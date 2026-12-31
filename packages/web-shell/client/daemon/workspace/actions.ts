@@ -1499,9 +1499,11 @@ export function createDaemonWorkspaceActions({
         'Load PR links timed out',
       );
       if (!res.ok) throw new Error(`GET ${path} failed`);
-      const { links, partial } = (await res.json()) as Awaited<
+      const response = (await res.json()) as Awaited<
         ReturnType<NonNullable<DaemonWorkspaceActions['listPrLinks']>>
       >;
+      const links = response?.links;
+      const partial = response?.partial;
       if (!Array.isArray(links)) throw new Error('Invalid PR links response');
       const journal = await withActionTimeout(
         client.workspaceByCwd(cwd).workspaceChannelEvents(),
@@ -1510,7 +1512,11 @@ export function createDaemonWorkspaceActions({
       return {
         links,
         partial: partial || !journal,
-        bindingsPartial: partial === true,
+        linksPartial: partial === true,
+        bindingsPartial:
+          typeof response?.bindingsPartial === 'boolean'
+            ? response.bindingsPartial
+            : partial === true,
         journal,
       };
     },

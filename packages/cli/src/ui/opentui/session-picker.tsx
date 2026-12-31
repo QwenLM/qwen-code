@@ -42,6 +42,7 @@ import {
   type SessionState,
 } from '../utils/sessionPickerUtils.js';
 import { formatRelativeTime } from '../utils/formatters.js';
+import { useWheelHoverGuard, dialogAreaWidth } from './dialogs-shared.js';
 import {
   isPrintableSearchChar,
   useSessionSearchInput,
@@ -50,11 +51,10 @@ import { toOriginalKey } from './key-map.js';
 import { isPrintableKeyInput } from './input-prompt-key.js';
 import { getCachedStringWidth, truncateToWidth } from '../utils/textUtils.js';
 import { useBatchSafeCursor, useBatchSafeState } from './batch-cursor.js';
-import { dialogAreaWidth } from './dialogs-shared.js';
 import { clampDialogHeight } from '../utils/layoutUtils.js';
 import { OpenTuiTranscriptView } from './transcript-view.js';
 import { resumeEventsFromSession } from './resume-session.js';
-import { foldLiveEvent, type LiveHistoryItem } from './live-session-model.js';
+import { foldLiveEvents, type LiveHistoryItem } from './live-session-model.js';
 import { C } from './theme.js';
 
 export interface OpenTuiSessionPickerProps {
@@ -107,11 +107,7 @@ type PreviewLoad =
 function foldPreviewItems(
   data: ResumedSessionData,
 ): readonly LiveHistoryItem[] {
-  let items: readonly LiveHistoryItem[] = [];
-  for (const event of resumeEventsFromSession(data)) {
-    items = foldLiveEvent(items, event);
-  }
-  return items;
+  return foldLiveEvents([], resumeEventsFromSession(data));
 }
 
 /** `listSessions` omits the count, so ink counts the unique user/assistant
@@ -221,6 +217,7 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
     useSessionSearchInput({ onExitToList: exitToList });
 
   const isLoadingMoreRef = useRef(false);
+  const pickerHoverGuard = useWheelHoverGuard();
 
   const filteredSessions = useMemo(
     () =>
@@ -580,7 +577,7 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
           </text>
         </box>
 
-        <Rule width={boxWidth} />
+        <box height={1} />
 
         <box flexDirection="column" flexGrow={1} overflow="hidden">
           {previewLoad.status === 'ready' ? (
@@ -598,7 +595,7 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
           )}
         </box>
 
-        <Rule width={boxWidth} />
+        <box height={1} />
 
         {previewMeta !== '' ? (
           <box paddingLeft={1} paddingRight={1}>
@@ -656,20 +653,21 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
 
       {/* Two states share this row at constant height so the visible-item
           count doesn't shift between them. */}
-      <box flexDirection="row" paddingLeft={1} paddingRight={1}>
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor={isSearchActive ? C.hover : undefined}
+        onMouseUp={() => setViewMode('search')}
+      >
         {isSearchActive ? (
-          <text fg={C.dim}>
-            {t('Search: ')}
+          <text fg={C.accent}>
+            {'/ '}
             <span fg={C.text}>
-              {truncateToWidth(
-                searchQuery,
-                Math.max(
-                  0,
-                  boxWidth - 4 - getCachedStringWidth(t('Search: ')) - 1,
-                ),
-              )}
+              {truncateToWidth(searchQuery, Math.max(0, boxWidth - 7))}
             </span>
-            <span fg={C.dim}>{'▌'}</span>
+            <span fg={C.accent}>{'▌'}</span>
           </text>
         ) : searchQuery !== '' ? (
           <text fg={C.dim}>
@@ -682,11 +680,16 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
             </span>
           </text>
         ) : (
-          <text fg={C.dim}>{t('Press / to search')}</text>
+          <text fg={C.dim}>{t('/ Search sessions…')}</text>
         )}
+        {showScrollUp || showScrollDown ? (
+          <text fg={C.dim}>
+            {`${showScrollUp ? '▲' : ''}${showScrollUp && showScrollDown ? ' ' : ''}${showScrollDown ? '▼' : ''}`}
+          </text>
+        ) : null}
       </box>
 
-      <Rule width={boxWidth} />
+      <box height={1} />
 
       <box
         flexDirection="column"
@@ -694,6 +697,14 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
         paddingLeft={1}
         paddingRight={1}
         overflow="hidden"
+        onMouseScroll={(e) => {
+          const direction = e.scroll?.direction;
+          if (direction !== 'up' && direction !== 'down') return;
+          e.stopPropagation?.();
+          pickerHoverGuard.recordWheel(e);
+          if (direction === 'up') moveSelection(-1);
+          else moveSelection(1);
+        }}
       >
         {!sessionService || isLoading ? (
           <CenteredNotice text={t('Loading sessions...')} />
@@ -711,19 +722,14 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
           />
         ) : (
           visibleSessions.map((session, visibleIndex) => {
+            const actualIndex = scrollOffset + visibleIndex;
             const isDisabled = disabledIdSet.has(session.sessionId);
             return (
               <SessionRow
                 key={session.sessionId}
                 session={session}
-                isSelected={
-                  !isSearchActive &&
-                  selectedIndex === scrollOffset + visibleIndex
-                }
-                isFirst={visibleIndex === 0}
+                isSelected={!isSearchActive && selectedIndex === actualIndex}
                 isLast={visibleIndex === visibleSessions.length - 1}
-                showScrollUp={showScrollUp}
-                showScrollDown={showScrollDown}
                 promptWidth={Math.max(1, maxPromptWidth - checkboxWidth)}
                 metaWidth={maxPromptWidth}
                 isChecked={
@@ -737,13 +743,28 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
                     ? t('current — cannot delete')
                     : undefined
                 }
+                onHover={(e) => {
+                  if (pickerHoverGuard.shouldIgnoreHover(e)) return;
+                  setViewMode('list');
+                  setSelectedIndex(actualIndex);
+                }}
+                onClick={() => {
+                  if (enableMultiSelect && isDisabled) return;
+                  setViewMode('list');
+                  setSelectedIndex(actualIndex);
+                  if (enableMultiSelect) {
+                    toggleChecked(session.sessionId);
+                  } else {
+                    onSelect(session.sessionId);
+                  }
+                }}
               />
             );
           })
         )}
       </box>
 
-      <Rule width={boxWidth} />
+      <box height={1} />
 
       <box flexDirection="row" paddingLeft={1} paddingRight={1}>
         {isSearchActive ? (
@@ -774,14 +795,6 @@ export function OpenTuiSessionPicker(props: OpenTuiSessionPickerProps) {
   );
 }
 
-function Rule({ width }: { width: number }) {
-  return (
-    <box>
-      <text fg={C.borderDefault}>{'─'.repeat(Math.max(0, width - 2))}</text>
-    </box>
-  );
-}
-
 function CenteredNotice({ text, color }: { text: string; color?: string }) {
   return (
     <box flexDirection="row" justifyContent="center" paddingY={1}>
@@ -793,10 +806,7 @@ function CenteredNotice({ text, color }: { text: string; color?: string }) {
 interface SessionRowProps {
   session: SessionListItem;
   isSelected: boolean;
-  isFirst: boolean;
   isLast: boolean;
-  showScrollUp: boolean;
-  showScrollDown: boolean;
   promptWidth: number;
   /** The meta line sits outside the checkbox column, so it gets the full budget. */
   metaWidth: number;
@@ -804,35 +814,24 @@ interface SessionRowProps {
   isChecked?: boolean;
   isDisabled: boolean;
   disabledHint?: string;
+  onHover?: (event?: { x?: number; y?: number }) => void;
+  onClick?: () => void;
 }
 
 function SessionRow({
   session,
   isSelected,
-  isFirst,
   isLast,
-  showScrollUp,
-  showScrollDown,
   promptWidth,
   metaWidth,
   isChecked,
   isDisabled,
   disabledHint,
+  onHover,
+  onClick,
 }: SessionRowProps) {
-  const showUpIndicator = isFirst && showScrollUp;
-  const showDownIndicator = isLast && showScrollDown;
-  const marker = isSelected
-    ? '› '
-    : showUpIndicator
-      ? '↑ '
-      : showDownIndicator
-        ? '↓ '
-        : '  ';
-  const markerColor = isSelected
-    ? C.accent
-    : showUpIndicator || showDownIndicator
-      ? C.dim
-      : C.text;
+  const marker = isSelected ? '› ' : '  ';
+  const markerColor = isSelected ? C.accent : C.text;
 
   const promptText =
     session.customTitle ||
@@ -840,14 +839,13 @@ function SessionRow({
     session.goalObjective ||
     '(empty prompt)';
   // Dim auto-generated titles so a model guess is distinguishable from a title
-  // the user chose with /rename. The focused row keeps the accent color —
-  // legibility of the selection wins over source hinting.
+  // the user chose with /rename. The focused row keeps primary text legibility.
   const isAutoTitle =
     session.titleSource === 'auto' && Boolean(session.customTitle);
   const titleColor = isDisabled
     ? C.dim
     : isSelected
-      ? C.accent
+      ? C.text
       : isAutoTitle
         ? C.dim
         : C.text;
@@ -873,7 +871,14 @@ function SessionRow({
       : metaLead;
 
   return (
-    <box flexDirection="column" marginBottom={isLast ? 0 : 1}>
+    <box
+      flexDirection="column"
+      marginBottom={isLast ? 0 : 1}
+      width="100%"
+      backgroundColor={isSelected ? C.hover : undefined}
+      onMouseOver={onHover}
+      onMouseUp={onClick}
+    >
       <box flexDirection="row">
         <box width={2} flexShrink={0}>
           <text fg={markerColor}>{marker}</text>

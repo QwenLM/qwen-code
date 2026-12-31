@@ -8,6 +8,10 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  BridgeSessionFeedbackRequest,
+  BridgeSessionFeedbackResult,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
 import {
   isProxyActiveForUrl,
   proxiedFetch,
@@ -23,6 +27,7 @@ import {
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 import { describeApprovalMode } from './session-approval-mode.js';
 
@@ -317,18 +322,19 @@ async function defaultSendRumPayload(
 }
 
 export async function handleSessionFeedback(
-  params: Record<string, unknown>,
+  params: { sessionId: string } & BridgeSessionFeedbackRequest,
   host: SessionFeedbackHost,
-): Promise<{ recorded: boolean }> {
-  const rawSessionId = params['sessionId'];
+): Promise<BridgeSessionFeedbackResult> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
-  const promptId = params['promptId'];
+  const promptId = raw['promptId'];
   if (typeof promptId !== 'string' || promptId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing promptId');
   }
-  const rating = params['rating'];
+  const rating = raw['rating'];
   if (rating !== 'up' && rating !== 'down') {
     throw RequestError.invalidParams(
       undefined,

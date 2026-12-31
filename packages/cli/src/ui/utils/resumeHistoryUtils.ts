@@ -218,6 +218,17 @@ function convertToHistoryItems(
     status: ToolCallStatus;
     confirmationDetails: undefined;
   }> = [];
+  const currentToolGroupById = new Map<
+    string,
+    (typeof currentToolGroup)[number]
+  >();
+  const flushCurrentToolGroup = () => {
+    if (currentToolGroup.length > 0) {
+      items.push({ type: 'tool_group', tools: [...currentToolGroup] });
+      currentToolGroup = [];
+      currentToolGroupById.clear();
+    }
+  };
 
   const buildAtCommandDisplays = (
     payload: AtCommandRecordPayload,
@@ -284,10 +295,7 @@ function convertToHistoryItems(
     // swallowed into it.
     const gap = gapByChildUuid.get(record.uuid);
     if (gap) {
-      if (currentToolGroup.length > 0) {
-        items.push({ type: 'tool_group', tools: [...currentToolGroup] });
-        currentToolGroup = [];
-      }
+      flushCurrentToolGroup();
       // Reset pending @-command state and the Goal card baseline at the
       // boundary as well: the divider means the records below begin a fresh
       // reachable island, so an unconsumed pre-gap at_command must never be
@@ -317,10 +325,7 @@ function convertToHistoryItems(
           lastGoalStateCause = payload.cause;
           lastGoalStateSnapshot = payload.snapshot;
           if (shouldDisplayGoalStateCause(payload.cause) && !bookkeepingOnly) {
-            if (currentToolGroup.length > 0) {
-              items.push({ type: 'tool_group', tools: [...currentToolGroup] });
-              currentToolGroup = [];
-            }
+            flushCurrentToolGroup();
             items.push({
               type: 'goal_state',
               snapshot: payload.snapshot,
@@ -332,13 +337,7 @@ function convertToHistoryItems(
       }
       if (record.subtype === 'slash_command') {
         // Flush any pending tool group to avoid mixing contexts.
-        if (currentToolGroup.length > 0) {
-          items.push({
-            type: 'tool_group',
-            tools: [...currentToolGroup],
-          });
-          currentToolGroup = [];
-        }
+        flushCurrentToolGroup();
         const payload = record.systemPayload as
           | SlashCommandRecordPayload
           | undefined;
@@ -434,10 +433,7 @@ function convertToHistoryItems(
             projectUserTranscriptForDisplay(record).displayText ||
             extractTextFromParts(record.message?.parts as Part[]);
           if (text) {
-            if (currentToolGroup.length > 0) {
-              items.push({ type: 'tool_group', tools: [...currentToolGroup] });
-              currentToolGroup = [];
-            }
+            flushCurrentToolGroup();
             items.push({
               type: 'notification',
               text: modPromptRow(payload?.mod ?? 'unknown', text),
@@ -464,13 +460,7 @@ function convertToHistoryItems(
         }
         if (pendingAtCommands.length > 0) {
           // Flush any pending tool group before user message
-          if (currentToolGroup.length > 0) {
-            items.push({
-              type: 'tool_group',
-              tools: [...currentToolGroup],
-            });
-            currentToolGroup = [];
-          }
+          flushCurrentToolGroup();
 
           const payload = pendingAtCommands.shift()!;
           const projection = projectUserTranscriptForDisplay(record);
@@ -496,13 +486,7 @@ function convertToHistoryItems(
           break;
         }
         // Flush any pending tool group before user message
-        if (currentToolGroup.length > 0) {
-          items.push({
-            type: 'tool_group',
-            tools: [...currentToolGroup],
-          });
-          currentToolGroup = [];
-        }
+        flushCurrentToolGroup();
 
         const projection = projectUserTranscriptForDisplay(record);
         const payload = record.systemPayload as
@@ -556,25 +540,13 @@ function convertToHistoryItems(
         // If there's thought content, add it as a gemini_thought message
         if (thoughtText) {
           // Flush any pending tool group before thought
-          if (currentToolGroup.length > 0) {
-            items.push({
-              type: 'tool_group',
-              tools: [...currentToolGroup],
-            });
-            currentToolGroup = [];
-          }
+          flushCurrentToolGroup();
           items.push({ type: 'gemini_thought', text: thoughtText });
         }
 
         if (displayRuns.length > 0) {
           // Flush any pending tool group before assistant output.
-          if (currentToolGroup.length > 0) {
-            items.push({
-              type: 'tool_group',
-              tools: [...currentToolGroup],
-            });
-            currentToolGroup = [];
-          }
+          flushCurrentToolGroup();
           for (const [index, run] of displayRuns.entries()) {
             const type = index === 0 ? 'gemini' : 'gemini_content';
             const timestamp =
@@ -608,7 +580,7 @@ function convertToHistoryItems(
           pendingToolCalls.set(fc.id, { name: fc.name, args: fc.args });
 
           // Add placeholder tool call to current group
-          currentToolGroup.push({
+          const entry = {
             callId: fc.id,
             ...toolSkillActivation(fc.name, fc.args),
             name: tool?.displayName || fc.name,
@@ -620,7 +592,11 @@ function convertToHistoryItems(
             // Without a recorded result, completion cannot be established.
             status: ToolCallStatus.Error,
             confirmationDetails: undefined,
-          });
+          };
+          currentToolGroup.push(entry);
+          if (!currentToolGroupById.has(fc.id)) {
+            currentToolGroupById.set(fc.id, entry);
+          }
         }
         break;
       }
@@ -629,7 +605,8 @@ function convertToHistoryItems(
         // Update the corresponding tool call in the current group
         if (record.toolCallResult) {
           const callId = record.toolCallResult.callId;
-          const toolCall = currentToolGroup.find((t) => t.callId === callId);
+          const toolCall =
+            callId !== undefined ? currentToolGroupById.get(callId) : undefined;
           if (toolCall) {
             const responseParts =
               (record.toolCallResult.responseParts as Part[] | undefined) ??
@@ -691,13 +668,7 @@ function convertToHistoryItems(
   if (pendingAtCommands.length > 0) {
     for (const payload of pendingAtCommands) {
       // Flush any pending tool group before standalone @-command
-      if (currentToolGroup.length > 0) {
-        items.push({
-          type: 'tool_group',
-          tools: [...currentToolGroup],
-        });
-        currentToolGroup = [];
-      }
+      flushCurrentToolGroup();
 
       const text = payload.userText;
       if (text) {

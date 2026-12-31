@@ -11,6 +11,11 @@ import {
   type SessionModeState,
 } from '@agentclientprotocol/sdk';
 import {
+  STATUS_SCHEMA_VERSION,
+  type SessionContextResult,
+} from '@qwen-code/acp-protocol/child/families/context-status.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
   formatReasoningEffortName,
   type AcpModelAdapter,
 } from '@qwen-code/cli/acp';
@@ -22,10 +27,10 @@ import {
 } from '@qwen-code/core';
 import { deriveProviders } from '../../legacy-providers.js';
 import { normalizeProtocol } from '../../legacy-settings-keys.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 import { buildSessionModesData } from './session-approval-mode.js';
 import type { SessionRecoveryStatus } from './session-continue.js';
-import { STATUS_SCHEMA_VERSION } from './workspace-mcp-status.js';
 import {
   stripProviderPrefix,
   type CustomProviderInfoLike,
@@ -417,7 +422,7 @@ function buildReasoningOptionForModel(
       name: formatReasoningEffortName(effort),
     })),
     _meta: {
-      'qwenCode/reasoning': {
+      [META_KEYS.reasoning]: {
         ...(defaultEffort ? { defaultEffort } : {}),
         ...(efforts.includes('none') ? {} : { thinkingMandatory: true }),
       },
@@ -691,10 +696,11 @@ export function normalizeModeConfigOptions(
 }
 
 export async function handleSessionContext(
-  params: Record<string, unknown>,
+  params: { sessionId: string },
   host: SessionContextHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<SessionContextResult> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }

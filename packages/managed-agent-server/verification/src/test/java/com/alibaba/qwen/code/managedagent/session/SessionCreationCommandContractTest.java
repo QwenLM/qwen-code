@@ -109,6 +109,7 @@ class SessionCreationCommandContractTest {
         assertThat(SessionCreationCommand.builder().delegation(delegation).build().delegation())
                 .isEqualTo(delegation);
         assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(36);
+        assertThat(SessionCreationCommand.class.getDeclaredConstructors()).hasSize(1);
     }
 
     @Test

@@ -135,7 +135,8 @@ final class RuntimeExecutionDispatcher {
         // even when a caller or test injects a single-threaded scheduler.
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
                 executionState, bindingRepository, executionRepository, scheduler,
-                renewalScheduler, this::dispatchClaimed, brokerOwnerId,
+                renewalScheduler, (ctx, claim, body, grant, channel) ->
+                        dispatchClaimed(ctx, claim, body, grant, channel, true), brokerOwnerId,
                 dispatchLeaseDuration, v3ResultWindow, clock, closed, externalShellLane);
     }
 
@@ -291,14 +292,21 @@ final class RuntimeExecutionDispatcher {
                     verifiedPayload, externalChannelId);
         }
         return externalShellLane.dispatchOrDiscard(claimed, context, prepared, grant,
-                () -> dispatchClaimed(context, claimed, payload, grant, externalChannelId));
+                () -> dispatchClaimed(context, claimed, payload, grant, externalChannelId, false));
     }
 
-    private CompletionStage<Void> dispatchClaimed(
-            SessionContext context, ToolExecutionRecord claimed,
-            Map<String, Object> payload,
-            RuntimePublicationGrant grant, String externalChannelId) {
-        ToolExecutionRecord executing = enterExecuting(claimed);
+    private CompletionStage<Void> dispatchClaimed(SessionContext context, ToolExecutionRecord claimed,
+            Map<String, Object> payload, RuntimePublicationGrant grant, String externalChannelId, boolean queued) {
+        ToolExecutionRecord executing;
+        try {
+            executing = enterExecuting(claimed);
+        } catch (RuntimeException failure) {
+            if ((!queued || !SharedDispatchWait.retryableWaitFailure(failure)) && payload != null
+                    && ("read_file".equals(payload.get("toolName")) || "glob".equals(payload.get("toolName")))) {
+                executionState.settleFailedReadClaim(claimed, failure);
+            }
+            throw failure;
+        }
         if (executing == null || executing.isTerminal()
                 || executing.getState()
                         != ToolExecutionRecord.State.EXECUTING
@@ -685,18 +693,10 @@ final class RuntimeExecutionDispatcher {
             if (current.getState() != ToolExecutionRecord.State.DISPATCHING) {
                 return null;
             }
-            ToolExecutionRecord replacement;
-            if (current.isCancelRequested()) {
-                replacement = current.withResult(
-                        current.cancellationBeforeDispatch(),
-                        current.getLastSequence(), clock.instant());
-            } else {
-                replacement = current.withState(
-                        ToolExecutionRecord.State.EXECUTING, false);
-            }
             ToolExecutionRecord updated = current.isCancelRequested()
-                    ? executionRepository.compareAndSet(current, replacement, brokerOwnerId,
-                            claimed.getDispatchGeneration())
+                    ? executionRepository.compareAndSet(current, current.withResult(
+                            current.cancellationBeforeDispatch(), current.getLastSequence(), clock.instant()),
+                            brokerOwnerId, claimed.getDispatchGeneration())
                     : bindingRepository.authorizeDispatch(sessionRepository, executionRepository, current,
                             brokerOwnerId, claimed.getDispatchGeneration());
             if (updated != null) {

@@ -122,6 +122,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1459,6 +1460,26 @@ public class ManagedAgentService implements UserMessagePolicy {
             String idempotencyKey, String sessionId,
             List<InputBlock> blocks, JsonNode environment, JsonNode additionalInstructions,
             JsonNode disabledSkillNames) {
+        return submitTurn(tenantId, actorId, idempotencyKey, sessionId, blocks, environment, additionalInstructions,
+                disabledSkillNames, Supplier::get);
+    }
+
+    /**
+     * Submits the Turn of a delegation that continues an existing Session
+     * (#22906): an ordinary Turn of the person who delegates. {@code admit}
+     * runs its admission in the transaction that records the delegation's answer.
+     */
+    public CommandAdmission submitDelegatedTurn(String tenantId, String actorId, DelegationOrigin origin,
+            String sessionId, String prompt, Function<Supplier<Admission>, Admission> admit) {
+        return submitTurn(tenantId, actorId,
+                ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
+                sessionId, List.of(new InputBlock("input_text", prompt)), null, null, null, admit);
+    }
+
+    private CommandAdmission submitTurn(String tenantId, String actorId,
+            String idempotencyKey, String sessionId,
+            List<InputBlock> blocks, JsonNode environment, JsonNode additionalInstructions,
+            JsonNode disabledSkillNames, Function<Supplier<Admission>, Admission> admit) {
         try (var span = tracer.spanBuilder("managed_agent.turn.admit")
                 .attribute("managed_agent.tenant_id", tenantId)
                 .attribute("session.id", sessionId)
@@ -1466,7 +1487,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             try {
                 CommandAdmission admitted = submitTurnInner(
                         tenantId, actorId, idempotencyKey, sessionId, blocks, environment, additionalInstructions,
-                        disabledSkillNames);
+                        disabledSkillNames, admit);
                 span.setAttribute("managed_agent.turn_id", admitted.turnId());
                 span.setAttribute("managed_agent.replayed", admitted.replayed());
                 return admitted;
@@ -1480,7 +1501,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     private CommandAdmission submitTurnInner(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
             List<InputBlock> blocks, JsonNode environment, JsonNode additionalInstructions,
-            JsonNode disabledSkillNames) {
+            JsonNode disabledSkillNames, Function<Supplier<Admission>, Admission> admit) {
         validateIdempotencyKey(idempotencyKey);
         List<Map<String, Object>> input = inputPolicy.input(blocks, true);
         Map<String, String> shellEnvironment = SessionShellEnvironmentService.optional(environment, true);
@@ -1539,9 +1560,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
         try {
-            admission = store.insertTurnCommand(tenantId, SUBMIT,
+            admission = admit.apply(() -> store.insertTurnCommand(tenantId, SUBMIT,
                     idempotencyKey, requestDigest, sessionId, input,
-                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions, disabledSkills));
+                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions, disabledSkills)));
         } catch (DuplicateKeyException error) {
             admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
