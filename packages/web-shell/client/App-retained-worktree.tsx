@@ -23,6 +23,7 @@ import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverl
 import {
   retainedWorktreeHint,
   useRetainedWorktree,
+  type RetainedWorktreeFailureStage,
 } from './hooks/use-retained-worktree.js';
 import type { UseComposerCoreOptions } from './hooks/useComposerCore.js';
 import { useI18n } from './i18n';
@@ -54,12 +55,17 @@ export function reportRetainedRestoreFailure(
   t: TranslateFn,
   setOverloadRefusal: OverloadSetter,
   pushToast: ToastFn,
+  stage: RetainedWorktreeFailureStage,
 ): void {
   if (
     isAbortError(error) ||
     isDaemonTurnError(error) ||
     isAlreadyDispatched(error)
   ) {
+    return;
+  }
+  if (stage === 'open') {
+    pushToast('error', t('worktreeRestore.openFailed'));
     return;
   }
   const message = formatWorktreeRestoreFailure(t, error);
@@ -129,12 +135,13 @@ export function useAppRetainedWorktree(
       retainedInvocation === sessionOpenInvocationRef.current &&
       navigationRevision === navigationRef.current?.historyRevision &&
       workspace.client === clientRef.current,
-    (error) =>
+    (error, stage) =>
       reportRetainedRestoreFailure(
         error,
         feedback.t,
         feedback.setOverloadRefusal,
         feedback.pushToast,
+        stage,
       ),
     workspace.client,
     (...args) => submitRef.current?.(...args) ?? false,

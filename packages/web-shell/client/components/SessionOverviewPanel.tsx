@@ -742,6 +742,9 @@ function SessionOverviewPanelInner({
     () => new Set(),
   );
   const [actionError, setActionError] = useState<string | null>(null);
+  const [restoreRefreshError, setRestoreRefreshError] = useState<Error | null>(
+    null,
+  );
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
     null,
   );
@@ -1255,7 +1258,7 @@ function SessionOverviewPanelInner({
       const settle = <T,>(request: Promise<T>) =>
         options?.failOnError ? request : request.catch(() => undefined);
       return Promise.all([
-        settle(reload()),
+        settle(options?.failOnError ? reload({ failOnError: true }) : reload()),
         settle(reloadOther()),
         needsFullStatusReport ? settle(statusReload()) : Promise.resolve(),
         settle(reloadStandalone()),
@@ -1490,6 +1493,7 @@ function SessionOverviewPanelInner({
       void runBusy(card, async () => {
         let restoredSession: DaemonSessionClient | undefined;
         let handedOff = false;
+        let refreshError: Error | null = null;
         try {
           const restored = await actions.restoreWorktreeSession(
             card.sessionId,
@@ -1499,8 +1503,14 @@ function SessionOverviewPanelInner({
           );
           restoredSession = restored;
           if (!mountedRef.current) return;
-          await reloadData({ failOnError: true });
+          try {
+            await reloadData({ failOnError: true });
+          } catch (error) {
+            refreshError = error instanceof Error ? error : null;
+            throw error;
+          }
           if (!mountedRef.current) return;
+          setRestoreRefreshError(null);
           await onOpenSession(
             card.sessionId,
             card.workspaceCwd,
@@ -1513,11 +1523,12 @@ function SessionOverviewPanelInner({
             },
           );
         } catch (error) {
-          setActionError(
-            restoredSession
-              ? t('worktreeRestore.openFailed')
-              : formatWorktreeRestoreFailure(t, error),
-          );
+          if (restoredSession) {
+            setActionError(t('worktreeRestore.openFailed'));
+            setRestoreRefreshError(refreshError);
+          } else {
+            setActionError(formatWorktreeRestoreFailure(t, error));
+          }
         } finally {
           if (restoredSession && !handedOff) {
             await restoredSession.detach().catch((error: unknown) => {
@@ -3485,6 +3496,7 @@ function SessionOverviewPanelInner({
         </div>
       )}
       {error &&
+        error !== restoreRefreshError &&
         cards.length > 0 &&
         managed.providerFilter !== 'managed' &&
         !activeCardsView && (

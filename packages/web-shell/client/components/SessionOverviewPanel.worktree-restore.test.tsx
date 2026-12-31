@@ -31,6 +31,7 @@ let connectionState: {
 };
 
 let scopedSessions: DaemonSessionSummary[] = [];
+let scopedError: Error | undefined;
 const sessionsReload = vi.fn(async () => scopedSessions);
 
 const workspaceClient = {
@@ -77,6 +78,7 @@ vi.mock('../hooks/useScopedSessions', () => ({
   useScopedSessions: () => ({
     sessions: scopedSessions,
     loading: false,
+    error: scopedError,
     reload: sessionsReload,
   }),
 }));
@@ -121,8 +123,24 @@ describe('SessionOverviewPanel worktree snapshot restore handoff and errors', ()
     return button!;
   }
 
+  function renderPanel() {
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <SessionOverviewPanel
+              onBack={vi.fn()}
+              onOpenSession={onOpenSession}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
+    scopedError = undefined;
     connectionState = {
       sessionId: 's-current',
       workspaceCwd: '/work/primary',
@@ -158,18 +176,7 @@ describe('SessionOverviewPanel worktree snapshot restore handoff and errors', ()
     document.body.appendChild(container);
     document.body.appendChild(portalRoot);
     root = createRoot(container);
-    act(() => {
-      root!.render(
-        <I18nProvider language="en">
-          <WebShellPortalRootContext.Provider value={portalRoot}>
-            <SessionOverviewPanel
-              onBack={vi.fn()}
-              onOpenSession={onOpenSession}
-            />
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      );
-    });
+    renderPanel();
   });
 
   afterEach(() => {
@@ -237,4 +244,23 @@ describe('SessionOverviewPanel worktree snapshot restore handoff and errors', ()
       expect(onOpenSession).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps unrelated catalog list errors visible alongside restore failure feedback', async () => {
+    scopedError = new Error('unrelated list failure');
+    renderPanel();
+    const restored = restoredClient();
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    sessionsReload.mockRejectedValueOnce(new Error('refresh failed'));
+    await act(async () => restoreButton().click());
+    await vi.waitFor(() => expect(restoreButton().disabled).toBe(false));
+    const alerts = Array.from(
+      container!.querySelectorAll('[role="alert"]'),
+    ).map((alert) => alert.textContent);
+    expect(alerts).toEqual([
+      'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
+      'Failed to load sessions: unrelated list failure',
+    ]);
+    expect(restored.detach).toHaveBeenCalledOnce();
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
 });

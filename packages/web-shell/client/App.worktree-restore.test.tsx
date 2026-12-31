@@ -188,6 +188,69 @@ describe('App — retained worktree restore', () => {
       }
     },
   );
+
+  it.each([
+    [
+      new Error('private load detail'),
+      '快照已恢复，但未能打开会话。请刷新会话列表后重新打开。',
+    ],
+    [new DOMException('cancelled', 'AbortError'), undefined],
+    [
+      Object.assign(new Error('handled'), { _alreadyDispatched: true }),
+      undefined,
+    ],
+  ] as const)(
+    'reports a load failure after a returned restore client as an open failure: %s',
+    async (error, message) => {
+      const target = {
+        sessionId: 'session-1',
+        workspaceCwd: mockConnection.workspaceCwd,
+      };
+      const connection = Object.assign(mockConnection, {
+        status: 'error' as const,
+        sessionContext: {
+          kind: 'workspace' as const,
+          cwd: target.workspaceCwd,
+        },
+        retainedWorktree: target,
+      });
+      connection.capabilities.features = ['session_worktree_restore_v1'];
+      const restored = {
+        sessionId: target.sessionId,
+        workspaceCwd: target.workspaceCwd,
+        clientId: 'restored-client',
+        worktreeState: 'persisted-v1',
+        worktree: {
+          path: `${target.workspaceCwd}/.qwen/worktrees/reclaimed`,
+          slug: 'reclaimed',
+          branch: '',
+        },
+        restoreStrategy: { kind: 'workspace' },
+        detach: vi.fn(async () => undefined),
+      };
+      const actions = Object.assign(mockSessionActions, {
+        restoreWorktreeSession: vi.fn().mockResolvedValueOnce(restored),
+      });
+      mockSessionActions.loadSession.mockRejectedValueOnce(error);
+      const onToast = vi.fn();
+      try {
+        const { container } = renderApp({ language: 'zh-CN', onToast });
+        await flush();
+        const button = container.querySelector<HTMLButtonElement>(
+          '[data-testid="retained-worktree"] button',
+        )!;
+        act(() => button.click());
+        await flush();
+        expect(onToast.mock.calls).toEqual(message ? [['error', message]] : []);
+        expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
+        expect(mockSessionActions.loadSession).toHaveBeenCalledOnce();
+        expect(button.disabled).toBe(false);
+      } finally {
+        Reflect.deleteProperty(connection, 'retainedWorktree');
+        Reflect.deleteProperty(actions, 'restoreWorktreeSession');
+      }
+    },
+  );
 });
 
 describe('App — worktree restore integrity toast surfacing', () => {

@@ -250,9 +250,19 @@ it('releases the guard after failure without retrying automatically', async () =
   const error = new Error('restore failed');
   actions.restoreWorktreeSession.mockRejectedValueOnce(error);
   await act(async () => result.current!.restore());
-  expect(failed).toHaveBeenCalledWith(error);
+  expect(failed).toHaveBeenCalledWith(error, 'restore');
   expect(result.current?.busy).toBe(false);
   expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
   await act(async () => result.current!.restore());
   expect(actions.loadSession).toHaveBeenCalledOnce();
+});
+
+it('reports a load failure after a returned client as an open failure', async () => {
+  const { result, actions, failed } = fixture();
+  const error = new Error('open failed');
+  actions.loadSession.mockRejectedValueOnce(error);
+  await act(async () => result.current!.restore());
+  expect(failed).toHaveBeenCalledExactlyOnceWith(error, 'open');
+  expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
+  expect(result.current?.busy).toBe(false);
 });

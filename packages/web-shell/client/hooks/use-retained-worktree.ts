@@ -25,6 +25,8 @@ import type { WebShellLanguage } from '../i18n-language.js';
 
 type Target = NonNullable<DaemonConnectionState['retainedWorktree']>;
 
+export type RetainedWorktreeFailureStage = 'restore' | 'open';
+
 export const retainedWorktreeHint: Record<WebShellLanguage, string> = {
   en: 'This worktree was reclaimed. Restore its snapshot to continue.',
   'zh-CN': '工作树已回收，恢复快照后可继续会话。',
@@ -38,7 +40,7 @@ export function useRetainedWorktree(
   connection: DaemonConnectionState,
   actions: Pick<DaemonSessionActions, 'restoreWorktreeSession' | 'loadSession'>,
   isCurrent: () => boolean,
-  onFailure: (error: unknown) => void,
+  onFailure: (error: unknown, stage: RetainedWorktreeFailureStage) => void,
   client: Pick<DaemonClient, 'listWorkspaceSessionsPage'>,
   submit: UseComposerCoreOptions['onSubmit'],
   writeBlocked: boolean,
@@ -120,6 +122,7 @@ export function useRetainedWorktree(
     pending.current.add(key);
     setBusy(new Set(pending.current));
     const { sessionId, workspaceCwd } = target;
+    let failureStage: RetainedWorktreeFailureStage = 'restore';
     try {
       let snapshot: DaemonSessionSummary | undefined;
       if (args) {
@@ -154,6 +157,7 @@ export function useRetainedWorktree(
         await restoredSession.detach().catch(() => {});
         throw new Error('Unexpected restored worktree');
       }
+      failureStage = 'open';
       await actions.loadSession(sessionId, {
         workspaceCwd,
         sessionContext: { kind: 'workspace', cwd: workspaceCwd },
@@ -163,11 +167,12 @@ export function useRetainedWorktree(
         handoff.current = {
           session: restoredSession,
           current: sameVisit,
-          resume: (send) => resumeEditorSubmit(args, send, onFailure),
+          resume: (send) =>
+            resumeEditorSubmit(args, send, (error) => onFailure(error, 'open')),
         };
       }
     } catch (error) {
-      if (sameVisit()) onFailure(error);
+      if (sameVisit()) onFailure(error, failureStage);
     } finally {
       pending.current.delete(key);
       setBusy(new Set(pending.current));
