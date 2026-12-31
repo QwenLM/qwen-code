@@ -1246,14 +1246,14 @@ export async function runManagedRuntimeAttestationWorker(
               (isWorkspaceToolCapability(contextBoot.capabilityDigest) ||
                 contextBoot.managedExtensions !== undefined)
               ? new ManagedShellPublisherRegistry({
-                  // Phase 3b: the worker-owned background capture is gated by the
-                  // worker capability, off by default until the registration chain
-                  // and characterization prove resident equivalence. An external
-                  // worker has no other way to run background work, so it is on
-                  // there unless the operator turns it off.
+                  // Phase 3b: a worker owns its background captures only if the
+                  // operator opts in, until the registration chain and
+                  // characterization prove resident equivalence. An external
+                  // worker has no other way to run background work, so it needs
+                  // no opt-in, and any value but '1' turns it off there.
                   enabled:
                     observationEnabled ||
-                    (observation !== '0' &&
+                    (observation === undefined &&
                       'storage' in contextBoot &&
                       contextBoot.managedExtensions?.mode ===
                         'developer-process-group'),
