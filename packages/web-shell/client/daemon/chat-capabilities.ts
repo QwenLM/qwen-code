@@ -170,6 +170,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_github_pr_review_guide: [],
   workspace_git_log_exclude_refs: [],
   workspace_git_worktrees: [],
+  workspace_git_worktree_artifact_release: [],
   workspace_git_check_ignore: [],
   workspace_input_history: [],
   workspace_input_history_metadata: [],

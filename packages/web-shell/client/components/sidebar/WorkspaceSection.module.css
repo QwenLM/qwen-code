@@ -150,7 +150,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-bottom: 12px;
+  margin-bottom: var(--sidebar-workspace-margin, 12px);
 }
 
 .empty {

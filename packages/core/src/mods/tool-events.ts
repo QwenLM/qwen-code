@@ -50,11 +50,23 @@ export type ModToolNext = (
   signal: AbortSignal,
   check: ModToolCheck,
 ) => Promise<ModToolResult>;
-export type ModToolCall = (
+export type ModToolRunner = (
   input: ModToolCallInput,
   next: ModToolNext,
   signal: AbortSignal,
 ) => Promise<ModToolResult>;
+export type ModToolCall = ModToolRunner & {
+  /** Whether a hook may hear the tool; its calls run without the Mods if not. */
+  hears(tool: string): boolean;
+};
+
+/** The tools that tool hooks may hear. */
+export interface ModToolsHeard {
+  /** Built-in tools. */
+  names: string[];
+  /** Whether a tool that is not built in may be heard. */
+  others: boolean;
+}
 
 export const MOD_TOOL_RESERVED = [
   'tool',

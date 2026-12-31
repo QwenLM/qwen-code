@@ -239,7 +239,12 @@ export function inspectGlobPattern(
     matcher.set.some((row, index) =>
       row.some((segment, column) => {
         const part = matcher.globParts[index]?.[column];
-        if (segment === GLOBSTAR || part === '*' || part === '*.*') {
+        if (
+          segment === GLOBSTAR ||
+          part === '*' ||
+          part === '*.*' ||
+          part === '.*'
+        ) {
           return false;
         }
         return sensitiveNames.some((name) => segmentCanMatch(segment, name));

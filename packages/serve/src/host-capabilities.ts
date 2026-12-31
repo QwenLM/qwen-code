@@ -9,11 +9,13 @@ import {
   isLocalPathOpenAvailable,
   isLocalTerminalAvailable,
 } from './local-path-open.js';
+import { isWorktreeArtifactReleaseSupported } from './worktree-artifact-release-platform.js';
 
 export type HostCapabilities = {
   nativeDirectoryPickerAvailable: boolean;
   localPathOpenAvailable: boolean;
   localTerminalOpenAvailable: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
 };
 
 /**
@@ -28,5 +30,6 @@ export function createHostCapabilitiesProbe(): () => HostCapabilities {
       nativeDirectoryPickerAvailable: isNativeDirectoryPickerAvailable(),
       localPathOpenAvailable: isLocalPathOpenAvailable(),
       localTerminalOpenAvailable: isLocalTerminalAvailable(),
+      worktreeArtifactReleaseAvailable: isWorktreeArtifactReleaseSupported(),
     });
 }
