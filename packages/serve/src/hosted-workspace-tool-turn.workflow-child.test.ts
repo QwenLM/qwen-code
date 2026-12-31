@@ -26,9 +26,11 @@ import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js
 import {
   HOSTED_CHILD_MOUNT_REFUSALS,
   HostedWorkspaceToolTurn,
+} from './hosted-workspace-tool-turn.js';
+import {
   HOSTED_WORKFLOW_TOOL,
   workflowDefinitionPin,
-} from './hosted-workspace-tool-turn.js';
+} from './hosted-workflow-launch.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
@@ -797,6 +799,7 @@ it('commits a pinned workflow launch and names it in the answer', async () => {
       byteLength: 5,
       digest: 'a'.repeat(64),
     },
+    disabledSkills: ['export'],
   };
   const turn = createTurn(0, false, undefined, turnSettings);
   const responses = await executeWorkflow(

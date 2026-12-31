@@ -30,7 +30,7 @@ public final class StoreModels {
             String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
             String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
             boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled, boolean confirmedNonPlanRoot,
-            boolean shellEnvironment, boolean hostInstructions) {
+            boolean shellEnvironment, boolean hostInstructions, boolean disabledSkills) {
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
                 String status, String harnessBootId, String harnessEventEpoch,
@@ -46,7 +46,7 @@ public final class StoreModels {
                     createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
                     ownerOnly, preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled,
-                    confirmedNonPlanRoot, false, false);
+                    confirmedNonPlanRoot, false, false, false);
         }
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
@@ -158,7 +158,7 @@ public final class StoreModels {
                     version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId, ownerOnly,
                     preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, confirmedNonPlanRoot,
-                    shellEnvironment, hostInstructions);
+                    shellEnvironment, hostInstructions, disabledSkills);
         }
     }
 
@@ -213,13 +213,13 @@ public final class StoreModels {
     }
 
     /**
-     * The model, the Shell environment and the host's instructions frozen for a Turn; null for each that the
-     * Turn does not have.
+     * The model, the Shell environment, the host's instructions and the disabled Skills frozen for a Turn; null
+     * for each that the Turn does not have.
      */
     public record TurnSelection(TurnModelSelection model, Map<String, String> shellEnvironment,
-            ToolResultResourceRef hostInstructions) {
+            ToolResultResourceRef hostInstructions, List<String> disabledSkills) {
         public TurnSelection(TurnModelSelection model, Map<String, String> shellEnvironment) {
-            this(model, shellEnvironment, null);
+            this(model, shellEnvironment, null, null);
         }
     }
 
@@ -234,10 +234,16 @@ public final class StoreModels {
             String reasoningEffort,
             Long contextWindowSize,
             List<String> reasoningEfforts,
-            boolean hostCatalog) {
+            boolean hostCatalog,
+            ReasoningDeclaration reasoning) {
         public TurnModelSelection {
             reasoningEfforts = reasoningEfforts == null || reasoningEfforts.isEmpty()
                     ? null : List.copyOf(reasoningEfforts);
+        }
+
+        public TurnModelSelection(String modelId, long revision, String reasoningEffort, Long contextWindowSize,
+                List<String> reasoningEfforts, boolean hostCatalog) {
+            this(modelId, revision, reasoningEffort, contextWindowSize, reasoningEfforts, hostCatalog, null);
         }
 
         public boolean requiresHostModelCatalog() {
@@ -290,16 +296,16 @@ public final class StoreModels {
     /**
      * H4b: a child Session's ancestry (V54). v1 children run at depth 1;
      * the tree root for a first-level child is the parent Session itself.
-     * At creation it also hands over the Shell environment of the parent's
-     * Turn and the parent's resource with the host's instructions; a lineage
-     * read back never has them.
+     * At creation it also hands over the Shell environment and the disabled
+     * Skills of the parent's Turn and the parent's resource with the host's
+     * instructions; a lineage read back never has them.
      */
     public record SessionLineage(String parentSessionId, String rootSessionId,
             String parentChildRunId, int depth, Map<String, String> shellEnvironment,
-            String hostInstructionsResourceId) {
+            String hostInstructionsResourceId, List<String> disabledSkills) {
         public SessionLineage(String parentSessionId, String rootSessionId,
                 String parentChildRunId, int depth) {
-            this(parentSessionId, rootSessionId, parentChildRunId, depth, null, null);
+            this(parentSessionId, rootSessionId, parentChildRunId, depth, null, null, null);
         }
     }
 

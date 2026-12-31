@@ -9,6 +9,7 @@ import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/m
 import { isHostedMemoryTool } from './hosted-memory-session.js';
 import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { HostedApprovalContinuation } from './hosted-approval-continuation.js';
+import { HOSTED_DELEGATION_TOOL } from './hosted-session-delegation.js';
 import { waitForWorkerFacts } from './hosted-worker-environment.js';
 import {
   HostedWorkspaceBroker,
@@ -51,7 +52,10 @@ export function resumeRequirements(plan: HostedApprovalContinuation) {
   return {
     infoOnly: other.length === 0,
     needsRuntime: other.some(
-      ({ call }) => call.name !== 'agent' && !isHostedMemoryTool(call.name),
+      ({ call }) =>
+        call.name !== 'agent' &&
+        call.name !== HOSTED_DELEGATION_TOOL.name &&
+        !isHostedMemoryTool(call.name),
     ),
   };
 }
