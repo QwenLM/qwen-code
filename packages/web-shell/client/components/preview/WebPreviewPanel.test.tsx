@@ -224,8 +224,11 @@ describe('WebPreviewPanel', () => {
       container!.querySelector<HTMLInputElement>('input[type=checkbox]')!;
     expect(toggle().checked).toBe(false);
     const failure = { status: 502, method: 'GET', path: '/*', ms: 12 };
-    await dispatchBridgeMessage(contentWindow, 'request-error', failure);
-    expect(container!.textContent).not.toContain('502 GET');
+    expect(contentWindow.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'observe-requests' }),
+      expect.anything(),
+      expect.anything(),
+    );
     act(() => toggle().click());
     expect(contentWindow.postMessage).toHaveBeenCalledWith(
       {

@@ -9,7 +9,7 @@ Repeated console events crowd out distinct failures. The flat list mixes reloads
 ## Design
 
 - `preview-diagnostics.ts` groups by kind and sanitized message, retaining the latest stack and occurrence count for the 50 most recently seen groups per round. The badge counts current error occurrences, excluding warnings. Different causes with identical summaries can merge.
-- On a revision change, keep only the prior round. A match means a similar issue was observed again, not proof of root cause. Silence is inconclusive. Clear, target change or stopping capture discards both rounds. In-page navigation is not a revision.
+- On a revision change, keep only the prior round and reset round and severity selection. A match means a similar issue was observed again, not proof of root cause. Silence is inconclusive. Clear, target change or stopping capture discards both rounds and resets round and severity selection. In-page navigation is not a revision, so it keeps diagnostics and round/severity selection.
 - `PreviewDiagnosticsDrawer.tsx` and local translations expose round, severity, expandable stack and explicit repair drafts for one group or the latest 15 matching groups. Bound each draft to 12000 characters. Use only `onInsertContext`, never submit. Treat logs as untrusted data; omit page URLs, mask common credentials and URL parameters before storage. Free text cannot be guaranteed secret-free: review before sending.
 
 ## Acceptance and open questions

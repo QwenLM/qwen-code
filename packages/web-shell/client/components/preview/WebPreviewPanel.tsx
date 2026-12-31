@@ -27,7 +27,11 @@ import {
   type PreviewBridgeSession,
 } from './preview-bridge';
 import { recordDiagnostic, type DiagnosticRounds } from './preview-diagnostics';
-import { PreviewDiagnosticsDrawer } from './PreviewDiagnosticsDrawer';
+import {
+  PreviewDiagnosticsDrawer,
+  type DiagnosticFilter,
+  type DiagnosticRound,
+} from './PreviewDiagnosticsDrawer';
 import {
   parseWebPreviewUrl,
   webPreviewDocument,
@@ -114,6 +118,10 @@ export function WebPreviewPanel({
   const [diagnostics, setDiagnostics] = useState<DiagnosticRounds>({
     current: [],
   });
+  const [diagnosticRound, setDiagnosticRound] =
+    useState<DiagnosticRound>('current');
+  const [diagnosticFilter, setDiagnosticFilter] =
+    useState<DiagnosticFilter>('all');
   const currentRouteHref = history.routes[history.index];
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const url = parseWebPreviewUrl(state.url, window.location.href, baseUrl);
@@ -178,10 +186,14 @@ export function WebPreviewPanel({
         ? { current: [], previous: current }
         : { current: [] },
     );
+    setDiagnosticRound('current');
+    setDiagnosticFilter('all');
   }, [revision, bridgeEnabled]);
 
   useEffect(() => {
     setDiagnostics({ current: [] });
+    setDiagnosticRound('current');
+    setDiagnosticFilter('all');
     setDirectLoaded(false);
     stopCapture(false);
   }, [state.url, baseUrl, stopCapture]);
@@ -511,7 +523,15 @@ export function WebPreviewPanel({
           frame={iframeRef}
           session={bridgeSession}
           rounds={diagnostics}
-          onClear={() => setDiagnostics({ current: [] })}
+          round={diagnosticRound}
+          filter={diagnosticFilter}
+          onRoundChange={setDiagnosticRound}
+          onFilterChange={setDiagnosticFilter}
+          onClear={() => {
+            setDiagnostics({ current: [] });
+            setDiagnosticRound('current');
+            setDiagnosticFilter('all');
+          }}
           onInsertContext={onInsertContext}
         />
       ) : null}

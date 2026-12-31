@@ -13,21 +13,37 @@ import { repairDraft, type DiagnosticRounds } from './preview-diagnostics';
 
 import { RequestDiagnostics, type RequestSource } from './RequestDiagnostics';
 
+export type DiagnosticRound = 'current' | 'previous';
+export type DiagnosticFilter = 'all' | 'errors' | 'warnings';
+
+const kindKeys = {
+  'console-error': 'consoleError',
+  'console-warn': 'consoleWarn',
+  'runtime-error': 'runtimeError',
+  'unhandled-rejection': 'unhandledRejection',
+} as const;
+
 export function PreviewDiagnosticsDrawer({
   frame,
   session,
   rounds,
+  round,
+  filter,
+  onRoundChange,
+  onFilterChange,
   onClear,
   onInsertContext,
 }: RequestSource & {
   rounds: DiagnosticRounds;
+  round: DiagnosticRound;
+  filter: DiagnosticFilter;
+  onRoundChange: (round: DiagnosticRound) => void;
+  onFilterChange: (filter: DiagnosticFilter) => void;
   onClear: () => void;
   onInsertContext?: (text: string) => void;
 }) {
   const { language, t } = useI18n();
   const m = diagnosticMessages[language];
-  const [round, setRound] = useState<'current' | 'previous'>('current');
-  const [filter, setFilter] = useState<'all' | 'errors' | 'warnings'>('all');
   const [requests, setRequests] = useState(false);
   const groups = rounds[round] ?? [];
   const shown = groups.filter(
@@ -51,7 +67,7 @@ export function PreviewDiagnosticsDrawer({
               size="sm"
               variant={r === round ? 'secondary' : 'ghost'}
               aria-pressed={r === round}
-              onClick={() => setRound(r)}
+              onClick={() => onRoundChange(r)}
             >
               {m[r]} <span className="tabular-nums">{rounds[r]!.length}</span>
             </Button>
@@ -66,7 +82,7 @@ export function PreviewDiagnosticsDrawer({
             size="sm"
             variant={filter === f ? 'secondary' : 'ghost'}
             aria-pressed={filter === f}
-            onClick={() => setFilter(f)}
+            onClick={() => onFilterChange(f)}
           >
             {m[f]}
           </Button>
@@ -80,8 +96,8 @@ export function PreviewDiagnosticsDrawer({
             aria-label={t('webPreview.clearDiagnostics')}
             title={t('webPreview.clearDiagnostics')}
             onClick={() => {
-              setRound('current');
-              setFilter('all');
+              onRoundChange('current');
+              onFilterChange('all');
               setRequests(false);
               onClear();
             }}
@@ -132,7 +148,7 @@ export function PreviewDiagnosticsDrawer({
                         : 'text-destructive'
                     }
                   >
-                    {group.kind}{' '}
+                    {m[kindKeys[group.kind]]}{' '}
                     <strong className="tabular-nums">×{group.count}</strong>
                   </span>
                   {round === 'current' &&

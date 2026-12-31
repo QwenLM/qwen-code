@@ -24,7 +24,7 @@ export const previewRequestDiagnostics = String.raw`
             response.status >= 400 && response.status <= 599) {
           const url = new URL(response.url);
           if (url.origin === location.origin && url.protocol === 'http:') {
-            const depth = url.pathname.split('/', 7).length - 1;
+            const depth = Math.min(6, Math.max(1, url.pathname.split('/').filter(Boolean).length));
             port.postMessage({ method, status: response.status,
               ms: Math.round(performance.now() - start), path: '/*'.repeat(depth) });
             if (remaining === 1) stop();
@@ -45,8 +45,13 @@ export const previewRequestDiagnostics = String.raw`
         const descriptor = init == null ? undefined : Object.getOwnPropertyDescriptor(init, 'method');
         if (descriptor ? !('value' in descriptor) : init != null && 'method' in init) return result;
         const method = descriptor?.value === undefined ? 'GET' : descriptor.value;
-        if (typeof method === 'string' && /^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH)$/.test(method)) {
-          return result.then(report(method, start));
+        if (typeof method === 'string') {
+          const normalized = /^(DELETE|GET|HEAD|OPTIONS|POST|PUT)$/i.test(method)
+            ? method.toUpperCase()
+            : method;
+          if (/^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH)$/.test(normalized)) {
+            return result.then(report(normalized, start));
+          }
         }
       } catch {}
       return result;

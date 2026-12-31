@@ -10,7 +10,15 @@ import {
   PREVIEW_BRIDGE_CHANNEL,
 } from './preview-bridge.js';
 
-function fixture() {
+function makePort() {
+  return {
+    postMessage: vi.fn(),
+    close: vi.fn(),
+    onmessage: undefined as undefined | (() => void),
+  };
+}
+
+function fixture(options: { baseURI?: string; fetchValue?: unknown } = {}) {
   const origin = 'http://localhost:55123';
   const parent = { postMessage: vi.fn() };
   const handlers = new Map<string, (e: unknown) => void>();
@@ -26,7 +34,9 @@ function fixture() {
     top: {},
     parent,
     location: { origin },
-    fetch: original,
+    fetch: ('fetchValue' in options
+      ? options.fetchValue
+      : original) as typeof original,
     addEventListener: handlers.set.bind(handlers),
     removeEventListener: handlers.delete.bind(handlers),
   };
@@ -37,13 +47,9 @@ function fixture() {
     'console',
     'history',
     buildPreviewBridgeScript('http://localhost:3000', 'test'),
-  )(page, page.location, { baseURI: origin }, {}, {});
-  const port = {
-    postMessage: vi.fn(),
-    close: vi.fn(),
-    onmessage: undefined as undefined | (() => void),
-  };
-  const enable = (nonce = 'test') =>
+  )(page, page.location, { baseURI: options.baseURI ?? origin }, {}, {});
+  const port = makePort();
+  const enable = (nonce = 'test', targetPort = port) =>
     handlers.get('message')!({
       source: parent,
       origin: 'http://localhost:3000',
@@ -52,7 +58,7 @@ function fixture() {
         nonce,
         type: 'observe-requests',
       },
-      ports: [port],
+      ports: [targetPort],
     });
   return { page, port, original, enable, response, handlers };
 }
@@ -119,4 +125,105 @@ it('limits concurrent results to 50 and stops', async () => {
   await Promise.all(Array.from({ length: 55 }, () => page.fetch('/x')));
   expect(port.postMessage).toHaveBeenCalledTimes(51);
   expect(page.fetch).toBe(original);
+});
+
+it('caps masked path depth and requires a same-origin document base', async () => {
+  const { page, port, original, enable, response } = fixture();
+  original.mockImplementation(async (path: string) => ({
+    ...response,
+    url: new URL(path, page.location.origin).href,
+  }));
+  enable();
+  await page.fetch('/a/b/c/d/e/f/g/h');
+  expect(port.postMessage.mock.calls[1]).toEqual([
+    {
+      status: 503,
+      method: 'GET',
+      path: '/*'.repeat(6),
+      ms: expect.any(Number),
+    },
+  ]);
+
+  const cross = fixture({ baseURI: 'http://localhost:55124/' });
+  cross.enable();
+  await cross.page.fetch('/secret/user');
+  expect(cross.port.postMessage.mock.calls).toEqual([['ready']]);
+});
+
+it('replaces an active observer and closes bridges it cannot install', async () => {
+  const { page, port, original, enable } = fixture();
+  enable();
+  const second = makePort();
+  enable('test', second);
+  expect(port.close).toHaveBeenCalledTimes(1);
+  await page.fetch('/x');
+  expect(port.postMessage.mock.calls).toEqual([['ready']]);
+  expect(second.postMessage.mock.calls).toEqual([
+    ['ready'],
+    [{ status: 503, method: 'GET', path: '/*/*', ms: expect.any(Number) }],
+  ]);
+  second.onmessage!();
+  expect(page.fetch).toBe(original);
+
+  const missing = fixture({ fetchValue: undefined });
+  missing.enable();
+  expect(missing.port.close).toHaveBeenCalledTimes(1);
+  expect(missing.port.postMessage).not.toHaveBeenCalled();
+
+  const blocked = fixture();
+  Object.defineProperty(blocked.page, 'fetch', {
+    value: blocked.original,
+    writable: false,
+    configurable: true,
+  });
+  blocked.enable();
+  expect(blocked.port.close).toHaveBeenCalledTimes(1);
+  expect(blocked.port.postMessage).not.toHaveBeenCalled();
+});
+
+it('ignores a late stop from a superseded observer', () => {
+  const { page, port, original, enable } = fixture();
+  enable();
+  const second = makePort();
+  enable('test', second);
+  port.onmessage!();
+  const third = makePort();
+  enable('test', third);
+  third.onmessage!();
+  expect(page.fetch).toBe(original);
+});
+
+it('does not overwrite a fetch wrapper installed by the application', () => {
+  const { page, response, enable, handlers } = fixture();
+  enable();
+  const appFetch = vi.fn(async (_url: string, _init?: RequestInit) => response);
+  page.fetch = appFetch;
+  handlers.get('pagehide')!({});
+  expect(page.fetch).toBe(appFetch);
+});
+
+it('masks path depth by non-empty segments for trailing slashes and root', async () => {
+  const { page, port, original, enable, response } = fixture();
+  original.mockImplementation(async (path: string) => ({
+    ...response,
+    url: new URL(path, page.location.origin).href,
+  }));
+  enable();
+  for (const path of ['/api/users/', '/api/', '/', '/a/b/c/d/e/f/g/h'])
+    await page.fetch(path);
+  expect(
+    port.postMessage.mock.calls.slice(1).map(([line]) => line.path),
+  ).toEqual(['/*/*', '/*', '/*', '/*'.repeat(6)]);
+});
+
+it('normalizes standard fetch methods before reporting', async () => {
+  const { page, port, enable } = fixture();
+  enable();
+  await page.fetch('/api/save', { method: 'post' });
+  await page.fetch('/api/save', { method: 'PATCH' });
+  await page.fetch('/api/save', { method: 'patch' });
+  await page.fetch('/api/save', { method: 'propfind' });
+  expect(
+    port.postMessage.mock.calls.slice(1).map(([line]) => line.method),
+  ).toEqual(['POST', 'PATCH']);
 });

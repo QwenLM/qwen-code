@@ -112,5 +112,8 @@ test('reviews preview errors across refresh without submitting a prompt', async 
     .getByRole('button', { name: 'Clear captured diagnostics' })
     .click();
   await expect(drawer.locator('li')).toHaveCount(0);
+  await expect(
+    drawer.getByRole('button', { name: /Before refresh/ }),
+  ).toHaveCount(0);
   expect(daemon.promptRequests()).toHaveLength(0);
 });
