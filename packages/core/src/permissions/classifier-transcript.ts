@@ -103,10 +103,27 @@ export const MAX_HISTORICAL_ACTIONS_TOTAL_CHARS = 40_000;
  * {@link formatHistoricalToolName} keeps the name itself from imitating it.
  */
 export const AUTO_DENIED_MARK = '[denied by AUTO mode, did not run] ';
+/**
+ * Put before every `Prior action:` in user text, which is otherwise rendered
+ * as it is, so that only the host's own lines have the bare form.
+ */
+export const USER_TEXT_LABEL = '[user text] ';
 const MAX_AUTO_DENIED_CALLS = 200;
 const autoDeniedCalls = new WeakMap<Config, Map<string, string>>();
 
 const autoDeniedKeyPrefix = (config: Config) => `${config.getSessionId?.()}:`;
+
+/**
+ * The main chat, or undefined while there is none: `getChat` throws then, and
+ * a missing mark must not replace the denial itself with an error.
+ */
+function getMainChat(config: Config): LlmChat | undefined {
+  try {
+    return config.getLlmClient?.()?.getChat();
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Remember that AUTO mode denied this call. An id is unique only while its
@@ -128,10 +145,8 @@ export function recordAutoDeniedCall(
   reviewedArgs?: Record<string, unknown>,
 ): void {
   if (!callId || getCurrentAgentId() !== null) return;
-  const call = config
-    .getLlmClient?.()
-    ?.getChat()
-    .getHistoryTailShallow(MAX_TRANSCRIPT_MESSAGES, false)
+  const call = getMainChat(config)
+    ?.getHistoryTailShallow(MAX_TRANSCRIPT_MESSAGES, false)
     .flatMap((message) => message.parts ?? [])
     .find((part) => part.functionCall?.id === callId)?.functionCall;
   if (!call) return;
@@ -170,7 +185,7 @@ export function pruneAutoDeniedCalls(
   getUsedIds: () => ReadonlySet<string>,
 ): void {
   const denied = autoDeniedCalls.get(config);
-  if (!denied?.size || config.getLlmClient?.()?.getChat() !== chat) return;
+  if (!denied?.size || getMainChat(config) !== chat) return;
   const usedIds = getUsedIds();
   const prefix = autoDeniedKeyPrefix(config);
   for (const key of denied.keys()) {
@@ -193,7 +208,8 @@ export function isAutoDeniedCall(config: Config, call: FunctionCall): boolean {
 /**
  * Build the `contents` array for the classifier sideQuery call.
  *
- * - Keeps user text (user intent is essential context).
+ * - Keeps user text (user intent is essential context), but labels any
+ *   `Prior action:` in it so it cannot pass for a host line.
  * - Renders each historical model functionCall as a user-role text turn
  *   (projected through `toAutoClassifierInput`).
  * - Strips model text parts (anti-self-injection).
@@ -238,7 +254,7 @@ export function buildClassifierContents(
       let textParts: Part[] = [];
       const flushTextParts = () => {
         if (textParts.length === 0) return;
-        transcript.push({ role: 'user', parts: textParts });
+        transcript.push({ role: 'user', parts: labelPriorActions(textParts) });
         textParts = [];
       };
       for (const part of msg.parts ?? []) {
@@ -317,6 +333,16 @@ export function buildClassifierContents(
   });
 
   return transcript;
+}
+
+/**
+ * Label each `Prior action:` in one user turn's text. The parts are checked
+ * joined, since a backend may join them, and stay as they are without one.
+ */
+function labelPriorActions(parts: Part[]): Part[] {
+  const text = parts.map((part) => part.text).join('');
+  const labeled = text.replace(/Prior\s+action\s*:/gi, `${USER_TEXT_LABEL}$&`);
+  return labeled === text ? parts : [{ text: labeled }];
 }
 
 function findTrustedAnswerForResponse(

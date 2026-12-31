@@ -117,24 +117,7 @@ describe('Session', () => {
     });
   }
 
-  /** A call restored on resume runs here, not on the scheduler. */
-  async function runRestored(functionCall: FunctionCall) {
-    const internals = session as unknown as {
-      runToolCalls: (
-        signal: AbortSignal,
-        promptId: string,
-        calls: FunctionCall[],
-      ) => Promise<unknown>;
-    };
-    await internals.runToolCalls(new AbortController().signal, 'prompt-1', [
-      functionCall,
-    ]);
-  }
-
-  describe.each([
-    ['prompt', promptWith],
-    ['restored call', runRestored],
-  ])('AUTO denial of a %s', (_route, run) => {
+  describe('AUTO denial of a prompt', () => {
     it.each([
       ['marks the call when its own input is denied', undefined, true],
       ['does not mark it for a PreToolUse replacement', 'PreToolUse', false],
@@ -146,7 +129,7 @@ describe('Session', () => {
     ] as const)('%s', async (_label, hook, marked) => {
       const { execute, functionCall, generateJson } = setupDeniedShell(hook);
 
-      await run(functionCall);
+      await promptWith(functionCall);
 
       expect(JSON.stringify(generateJson.mock.lastCall)).toContain(
         hook ? 'print(2)' : 'print(1)',

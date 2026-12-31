@@ -6513,7 +6513,7 @@ export class CoreToolScheduler {
         config: this.config,
         callId,
         toolName: call.request.name,
-        args: call.request.args,
+        reviewedArgs: this.getReviewedArgs(call.request),
         invocation: call.invocation,
         signal,
         hasExplicitAsk: this.preToolUseAsks.has(callId),
@@ -6546,15 +6546,15 @@ export class CoreToolScheduler {
   /**
    * The input under AUTO review, to compare with the call in the history. A
    * call made through `tool_call` is unwrapped here but not in the history, so
-   * its input is comparable, and known to differ, only once it was replaced.
+   * a replaced input is wrapped again. One that was not replaced is left out.
    */
   private getReviewedArgs(
     request: ToolCallRequestInfo,
   ): Record<string, unknown> | undefined {
     const { modelFacingArgs } = request as SchedulerToolCallRequestInfo;
-    return modelFacingArgs === undefined ||
-      this.replacedInputCallIds.has(request.callId)
-      ? request.args
+    if (modelFacingArgs === undefined) return request.args;
+    return this.replacedInputCallIds.has(request.callId)
+      ? { ...modelFacingArgs, arguments: request.args }
       : undefined;
   }
 

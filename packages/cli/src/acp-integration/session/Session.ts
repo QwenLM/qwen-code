@@ -15223,7 +15223,6 @@ export class Session implements SessionContext {
         const messageBusForTool = this.config.getMessageBus?.();
         let preToolUseAsk: PreToolUseAsk | undefined;
         let portableApproval: Record<string, unknown> | undefined;
-        let replacedArgs: Record<string, unknown> | undefined;
         if (hooksEnabledForTool && messageBusForTool) {
           const preHookResult = await firePreToolUseHook(
             messageBusForTool,
@@ -15257,10 +15256,7 @@ export class Session implements SessionContext {
           }
           preToolUseAsk = hookAsk;
           portableApproval = preHookResult.portableApproval;
-          if (preHookResult.updatedInput) {
-            args = preHookResult.updatedInput;
-            replacedArgs = args;
-          }
+          if (preHookResult.updatedInput) args = preHookResult.updatedInput;
         }
         const originalPolicyRequestArgs =
           policyToolName === ToolNames.SHELL ||
@@ -15639,8 +15635,7 @@ export class Session implements SessionContext {
           const classifyForAutoMode = async (
             params: Record<string, unknown>,
             flow: PermissionFlowResult,
-            forceReview: boolean,
-            reviewedArgs: Record<string, unknown> | undefined,
+            forceReview?: boolean,
           ): Promise<
             | {
                 response: Awaited<
@@ -15708,8 +15703,6 @@ export class Session implements SessionContext {
                 this.config,
                 denialState,
                 actionFingerprint,
-                callId,
-                reviewedArgs,
               ),
               policyToolName,
               params,
@@ -15800,7 +15793,6 @@ export class Session implements SessionContext {
               toolParams,
               flowResult,
               invocation.requiresAutoReviewOnAllow?.() === true,
-              replacedArgs,
             );
             if ('response' in classified) return classified.response;
             const { outcome, denialState } = classified;
@@ -16309,7 +16301,6 @@ export class Session implements SessionContext {
                           replacementParams,
                           replacementFlow,
                           replacement.requiresAutoReviewOnAllow?.() === true,
-                          replacementArgs,
                         );
                         if ('response' in classified) {
                           return classified.response;

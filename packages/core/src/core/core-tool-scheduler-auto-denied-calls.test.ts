@@ -212,28 +212,42 @@ describe('CoreToolScheduler AUTO denial of an input it normalized', () => {
   afterEach(() => evaluateAutoMode.mockReset());
 
   const rawArgs = { count: '3', note: ' x ' };
+  const direct = { name: 'mock_tool', args: rawArgs };
+  const bridged = {
+    name: ToolNames.TOOL_CALL,
+    args: { name: 'mock_tool', arguments: rawArgs },
+  };
 
-  it.each([
-    ['a direct call', { name: 'mock_tool', args: rawArgs }],
-    [
-      'a call made through tool_call',
-      {
-        name: ToolNames.TOOL_CALL,
-        args: { name: 'mock_tool', arguments: rawArgs },
-      },
-    ],
-  ])('marks %s', async (_label, sent) => {
+  /** Runs a call that AUTO denies, after `by` replaced its input, if given. */
+  async function runDenied(
+    sent: { name: string; args: Record<string, unknown> },
+    by?: 'hook' | 'host',
+    updatedInput?: Record<string, unknown>,
+  ) {
     const call = { id: 'call-1', ...sent };
     const history = [{ role: 'model', parts: [{ functionCall: call }] }];
     const config = makeFakeConfig({
       cwd: '/repo',
       targetDir: '/repo',
-      approvalMode: ApprovalMode.AUTO,
+      approvalMode: by === 'host' ? ApprovalMode.DEFAULT : ApprovalMode.AUTO,
       interactive: true,
-      disableAllHooks: true,
+      disableAllHooks: by !== 'hook',
       chatRecording: false,
       usageStatisticsEnabled: false,
     });
+    if (by === 'hook') {
+      config.hasHooksForEvent = () => true;
+      config.getMessageBus = () =>
+        ({
+          request: async ({ eventName }: { eventName: string }) => ({
+            success: true,
+            output:
+              eventName === 'PreToolUse'
+                ? { hookSpecificOutput: { updatedInput } }
+                : {},
+          }),
+        }) as unknown as ReturnType<Config['getMessageBus']>;
+    }
     config.getLlmClient = () =>
       ({
         getHistoryTail: () => history,
@@ -250,20 +264,29 @@ describe('CoreToolScheduler AUTO denial of an input it normalized', () => {
         properties: { count: { type: 'number' }, note: { type: 'string' } },
       },
       getDefaultPermission: async () => 'ask',
+      getConfirmationDetails: async () => ({
+        type: 'info',
+        title: 'Mock',
+        prompt: 'mock',
+        onConfirm: vi.fn(),
+      }),
     });
     registry.registerTool(tool);
     registry.recordReviewedDeclaration(tool);
     config.getToolRegistry = () => registry;
     evaluateAutoMode.mockResolvedValue(BLOCKED);
     const onAllToolCallsComplete = vi.fn();
+    const onToolCallsUpdate = vi.fn();
     const scheduler = new CoreToolScheduler({
       config,
       onAllToolCallsComplete,
+      onToolCallsUpdate,
       getPreferredEditor: () => undefined,
       onEditorClose: vi.fn(),
     });
 
-    await scheduler.schedule(
+    const { signal } = new AbortController();
+    void scheduler.schedule(
       {
         callId: call.id,
         name: call.name,
@@ -271,14 +294,54 @@ describe('CoreToolScheduler AUTO denial of an input it normalized', () => {
         isClientInitiated: false,
         prompt_id: 'prompt-1',
       },
-      new AbortController().signal,
+      signal,
     );
+    if (by === 'host') {
+      await vi.waitFor(() =>
+        expect(onToolCallsUpdate.mock.lastCall?.[0][0]?.status).toBe(
+          'awaiting_approval',
+        ),
+      );
+      config.getApprovalMode = () => ApprovalMode.AUTO;
+      await scheduler.handleConfirmationResponse(
+        call.id,
+        vi.fn(),
+        ToolConfirmationOutcome.ProceedOnce,
+        signal,
+        { updatedInput },
+      );
+    }
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+    expect(evaluateAutoMode).toHaveBeenCalledOnce();
+    return {
+      reviewed: evaluateAutoMode.mock.lastCall?.[0].toolParams,
+      marked: isAutoDeniedCall(config, call),
+    };
+  }
+
+  it.each([
+    ['a direct call', direct],
+    ['a call made through tool_call', bridged],
+  ])('marks %s', async (_label, sent) => {
+    const { reviewed, marked } = await runDenied(sent);
 
     // The reviewed input was coerced, so it is not the one in the history.
-    expect(evaluateAutoMode.mock.lastCall?.[0].toolParams).toMatchObject({
-      count: 3,
-    });
-    expect(isAutoDeniedCall(config, call)).toBe(true);
+    expect(reviewed).toMatchObject({ count: 3 });
+    expect(marked).toBe(true);
   });
+
+  it.each([
+    ['hook', 'the same input', rawArgs, true],
+    ['hook', 'another input', { ...rawArgs, count: '4' }, false],
+    ['host', 'the same input', rawArgs, true],
+    ['host', 'another input', { ...rawArgs, count: '4' }, false],
+  ] as const)(
+    'judges a tool_call mark by the input when the %s supplies %s',
+    async (by, _label, updatedInput, expected) => {
+      const { reviewed, marked } = await runDenied(bridged, by, updatedInput);
+
+      expect(reviewed).toMatchObject({ count: Number(updatedInput.count) });
+      expect(marked).toBe(expected);
+    },
+  );
 });

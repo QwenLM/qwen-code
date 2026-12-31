@@ -131,8 +131,8 @@ export async function checkHostInputApproval(options: {
   config: Config;
   callId: string;
   toolName: string;
-  /** The replacement as supplied, before the invocation normalized it. */
-  args: Record<string, unknown>;
+  /** The replacement, in the form that {@link applyAutoModeDecision} takes. */
+  reviewedArgs: Record<string, unknown> | undefined;
   invocation: AnyToolInvocation;
   signal: AbortSignal;
   hasExplicitAsk: boolean;
@@ -191,7 +191,7 @@ export async function checkHostInputApproval(options: {
       config.getAutoModeDenialState(),
       actionFingerprint,
       options.callId,
-      options.args,
+      options.reviewedArgs,
     );
     if (review.kind === 'blocked') {
       return { kind: 'denied', message: review.errorMessage };
