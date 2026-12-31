@@ -121,6 +121,25 @@ final class RuntimeExecutionState {
                 "Runtime execution changed while settling");
     }
 
+    void settleFailedReadClaim(ToolExecutionRecord claim, RuntimeException failure) {
+        if (claim.getState() != ToolExecutionRecord.State.DISPATCHING || claim.isCancelRequested()
+                || claim.getAuthorizedDispatchGeneration() != null) {
+            return;
+        }
+        // Authorization may have committed before throwing. Only the original live claim can prove non-start.
+        try {
+            var result = RuntimeBrokerSupport.notStarted(claim, failure instanceof RuntimeBrokerException denied
+                    ? denied : RuntimeBrokerSupport.unavailable(
+                            "runtime_execution_dispatch_failed", "Runtime execution dispatch failed", null));
+            executionRepository.compareAndSet(claim, claim.withResult(result, claim.getLastSequence(), clock.instant()),
+                    brokerOwnerId, claim.getDispatchGeneration());
+        } catch (RuntimeException cleanup) {
+            if (cleanup != failure) {
+                failure.addSuppressed(cleanup);
+            }
+        }
+    }
+
     void markUnknown(ToolExecutionRecord original) {
         String executionCallId = original.getExecutionCallId();
         long dispatchGeneration = original.getDispatchGeneration();
