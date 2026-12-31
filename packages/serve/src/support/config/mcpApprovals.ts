@@ -181,13 +181,16 @@ export class LoadedMcpApprovals {
     return record?.status !== 'approved' || typeof record.hash !== 'string';
   }
 
-  /** Persist an approve/reject decision bound to the current config hash. */
+  /**
+   * Persist an approve/reject decision bound to the current config hash.
+   * Returns false when the project record is invalid and needs recovery.
+   */
   async setState(
     projectRoot: string,
     serverName: string,
     config: MCPServerConfig,
     status: McpApprovalStatus,
-  ): Promise<void> {
+  ): Promise<void | false> {
     try {
       const filePath = await realpathNearestExistingAsync(this.file.path);
       await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
@@ -212,11 +215,14 @@ export class LoadedMcpApprovals {
 
         const root = normalizeProjectRoot(projectRoot);
         const existing = latest.file.config[root];
-        const project: Record<string, McpApprovalRecord> = isApprovalRecordMap(
-          existing,
-        )
-          ? existing
-          : Object.create(null);
+        if (existing !== undefined && !isApprovalRecordMap(existing)) {
+          writeStderrLine(
+            `Cannot save the MCP decision because the project approval record is invalid. Restore the entry for ${root} in ${filePath} before changing it.`,
+          );
+          return false;
+        }
+        const project: Record<string, McpApprovalRecord> =
+          existing ?? Object.create(null);
         Object.defineProperty(project, serverName, {
           value: { hash: hashMcpServerConfig(config), status },
           enumerable: true,

@@ -160,17 +160,26 @@ describe('mcpApprovals (hash-bound approval store)', () => {
     );
   });
 
-  it('recovers when a per-project approvals record is corrupted', async () => {
-    const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
-    fs.writeFileSync(
-      filePath,
-      JSON.stringify({ [path.resolve(projectRoot)]: 'garbage' }),
-    );
+  it('keeps the project withheld when a corrupt approval record cannot be updated', async () => {
     const approvals = loadMcpApprovals();
-    await expect(
-      approvals.setState(projectRoot, 'slack', server, 'approved'),
-    ).resolves.toBeUndefined();
-    expect(approvals.getState(projectRoot, 'slack', server)).toBe('approved');
+    const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
+    const content = JSON.stringify({ [expectedStoredKey(projectRoot)]: null });
+    fs.writeFileSync(filePath, content);
+
+    const saved = await approvals.setState(
+      projectRoot,
+      'slack',
+      server,
+      'rejected',
+    );
+
+    expect(
+      getRejectedGatedMcpServers({ slack: server, chat: server }, [
+        projectRoot,
+      ]),
+    ).toEqual(['slack', 'chat']);
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe(content);
+    expect(saved).toBe(false);
   });
 
   it('recovers when the approvals file is not a JSON object', () => {
