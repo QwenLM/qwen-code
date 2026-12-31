@@ -1446,6 +1446,15 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('Нет строк, соответствующих поиску.');
   });
 
+  it('keeps the active side-task list error out of the transcript bundle', () => {
+    const transcript = readTranscriptBundle();
+    expect(transcript).not.toContain('Could not load active side tasks');
+    expect(transcript).not.toContain('活动侧边任务加载失败');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('Could not load active side tasks');
+    expect(interactive).toContain('活动侧边任务加载失败');
+  });
+
   it('keeps image-proxy-auth stubbed in the transcript bundle so tldts stays in interactive only', () => {
     const transcript = readTranscriptBundle();
     expect(transcript).not.toContain('evervault');

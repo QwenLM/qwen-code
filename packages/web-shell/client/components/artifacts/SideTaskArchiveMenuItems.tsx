@@ -1,5 +1,5 @@
 import { ArchiveRestoreIcon } from 'lucide-react';
-import { useLayoutEffect, useRef } from 'react';
+import { Fragment, useLayoutEffect, useRef } from 'react';
 import { useI18n } from '../../i18n';
 import {
   DropdownMenuItem,
@@ -90,12 +90,18 @@ export function SideTaskArchiveMenuItems({
   return (
     <>
       {(loadFailed || retrying) && (
-        <SideTaskRetryMenuItem retrying={retrying} retry={onRetry} />
+        <SideTaskRetryMenuItem
+          key="retry"
+          retrying={retrying}
+          retry={onRetry}
+        />
       )}
       {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
-        <>
-          {hasActiveSideTasks && <DropdownMenuSeparator />}
-          <DropdownMenuSub>
+        <Fragment key="archived">
+          {hasActiveSideTasks && (
+            <DropdownMenuSeparator key="active-separator" />
+          )}
+          <DropdownMenuSub key="submenu">
             <DropdownMenuSubTrigger>
               <ArchiveRestoreIcon />
               <span className={styles.sideTaskListTitle}>
@@ -125,7 +131,7 @@ export function SideTaskArchiveMenuItems({
               ))}
             </DropdownMenuSubContent>
           </DropdownMenuSub>
-        </>
+        </Fragment>
       )}
     </>
   );

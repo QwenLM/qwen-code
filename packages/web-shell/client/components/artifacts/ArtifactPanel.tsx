@@ -158,10 +158,8 @@ import {
 } from './TurnOutputs';
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
-import {
-  SideTaskArchiveMenuItems,
-  SideTaskRetryMenuItem,
-} from './SideTaskArchiveMenuItems';
+import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
+import { useSideTaskEmptyMenu } from './use-side-task-empty-menu';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -974,28 +972,28 @@ export function ArtifactPanel({
       sideTaskMenuCloseTimerRef.current = null;
     }, 120);
   }, []);
-  const showSideTaskMenuItems =
-    items.includes('sideTask') &&
-    sideTaskAvailable &&
-    Boolean(onCreateSideTask);
-  const listFailed = Boolean(sideTaskListError);
-  const listError = sideTaskListError && t('sideTask.listLoadFailed');
-  const hasSideTaskMenu =
-    sideTasks.length > 0 ||
-    archivedSideTasks.length > 0 ||
-    listFailed ||
-    sideTaskArchiveLoadFailed ||
-    sideTaskArchiveRetrying;
-  const menuMounted =
-    showSideTaskMenuItems && hasSideTaskMenu && !restoring && tabs.length === 0;
-  const menuWasOpen = useRef(false);
-  useEffect(() => {
-    // Radix does not call onOpenChange(false) when the trigger is replaced.
-    if (!menuMounted && sideTaskMenuOpen) setSideTaskMenuOpen(false);
-    const open = menuMounted && sideTaskMenuOpen;
-    if (open && !menuWasOpen.current && !listFailed) onSideTaskMenuOpen?.();
-    menuWasOpen.current = open;
-  }, [menuMounted, onSideTaskMenuOpen, sideTaskMenuOpen, listFailed]);
+  const {
+    showSideTaskMenuItems,
+    hasSideTaskMenu,
+    listError,
+    retryItem,
+    shouldFocusEntry,
+  } = useSideTaskEmptyMenu({
+    items,
+    sideTaskAvailable,
+    canCreateSideTask: Boolean(onCreateSideTask),
+    sideTasks,
+    archivedSideTasks,
+    sideTaskListError,
+    sideTaskArchiveLoadFailed,
+    sideTaskArchiveRetrying,
+    restoring,
+    tabs,
+    overloadPaused,
+    open: sideTaskMenuOpen,
+    setOpen: setSideTaskMenuOpen,
+    onOpen: onSideTaskMenuOpen,
+  });
   useEffect(
     () => () => {
       if (sideTaskMenuCloseTimerRef.current) {
@@ -1054,13 +1052,6 @@ export function ArtifactPanel({
       : hasGitChangesItem
         ? t('changeOverview.description')
         : t('turnOutputs.reviewLatest');
-  const sideTaskRetryItem = sideTaskListError && (
-    <SideTaskRetryMenuItem
-      {...sideTaskListError}
-      disabled={overloadPaused}
-      error={listError}
-    />
-  );
   const hasArchivableSideTasks = sideTasks.some(
     (sideTask) => sideTask.archivable === true,
   );
@@ -1323,7 +1314,7 @@ export function ArtifactPanel({
           !hasSideTaskMenu
             ? {
                 key: 'sideTask',
-                autoFocus: sideTaskMenuOpen,
+                autoFocus: shouldFocusEntry,
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
                 title: t('sideTask.title'),
                 hint: t('sideTask.description'),
@@ -1344,6 +1335,7 @@ export function ArtifactPanel({
                         type="button"
                         className={styles.emptyAction}
                         aria-expanded={sideTaskMenuOpen}
+                        data-side-task-entry
                         onMouseEnter={openSideTaskMenu}
                         onMouseLeave={scheduleSideTaskMenuClose}
                       >
@@ -1358,7 +1350,7 @@ export function ArtifactPanel({
                         </span>
                         <span
                           className={styles.emptyActionHint}
-                          data-error={listFailed}
+                          data-error={listError ? 'true' : undefined}
                           title={listError}
                         >
                           {listError ?? t('sideTask.description')}
@@ -1373,10 +1365,11 @@ export function ArtifactPanel({
                     <DropdownMenuContent
                       align="end"
                       className="w-80"
+                      data-side-task-entry
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
-                      {sideTaskRetryItem}
+                      {retryItem}
                       {sideTasks.map((sideTask) => {
                         const content = (
                           <>
@@ -1434,10 +1427,11 @@ export function ArtifactPanel({
                         );
                       })}
                       {onArchiveSideTasks && sideTasks.length > 0 && (
-                        <DropdownMenuSeparator />
+                        <DropdownMenuSeparator key="archive-sep" />
                       )}
                       {onArchiveSideTasks && sideTasks.length > 0 && (
                         <DropdownMenuItem
+                          key="archive-completed"
                           disabled={!hasArchivableSideTasks}
                           onSelect={() => {
                             void onArchiveSideTasks(sideTasks);
@@ -1450,6 +1444,7 @@ export function ArtifactPanel({
                         </DropdownMenuItem>
                       )}
                       <SideTaskArchiveMenuItems
+                        key="archive-items"
                         archivedSideTasks={archivedSideTasks}
                         hasActiveSideTasks={sideTasks.length > 0}
                         loadFailed={sideTaskArchiveLoadFailed}
@@ -1459,8 +1454,11 @@ export function ArtifactPanel({
                         onMouseEnter={openSideTaskMenu}
                         onMouseLeave={scheduleSideTaskMenuClose}
                       />
-                      {sideTasks.length > 0 && <DropdownMenuSeparator />}
+                      {sideTasks.length > 0 && (
+                        <DropdownMenuSeparator key="new-sep" />
+                      )}
                       <DropdownMenuItem
+                        key="new"
                         disabled={sideTasksLoading || overloadPaused}
                         onSelect={onCreateSideTask}
                       >

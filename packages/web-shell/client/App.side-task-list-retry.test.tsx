@@ -78,6 +78,8 @@ describe('active side task catalog recovery', () => {
       await pending;
       return { sessions: [task] };
     });
+    const staleRetry =
+      testState.latestArtifactPanelProps!.sideTaskListError!.retry;
     const retry = menuItem('Try again')!;
     expect(retry.textContent).toContain(failure);
     await act(async () => {
@@ -88,9 +90,12 @@ describe('active side task catalog recovery', () => {
     expect(menuItem('Loading...')?.getAttribute('aria-disabled')).toBe('true');
     act(() => menuItem('Loading...')!.click());
     expect(active).toHaveBeenCalledTimes(2);
+    await act(async () => staleRetry());
+    expect(active).toHaveBeenCalledTimes(2);
     release();
     await flush();
     expect(trigger().textContent).not.toContain(failure);
+    expect(trigger().querySelector('[data-error]')).toBeNull();
     expect(menuItem('Cached child')).toBeDefined();
     expect(document.activeElement?.closest('[role="menu"]')).not.toBeNull();
     expect(active).toHaveBeenCalledTimes(2);
@@ -134,6 +139,74 @@ describe('active side task catalog recovery', () => {
     expect(active).toHaveBeenCalledTimes(4);
   });
 
+  it('restores focus to the entry when the menu closes before an empty retry resolves', async () => {
+    const { active } = await setup();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    active.mockImplementationOnce(async () => {
+      await pending;
+      return { sessions: [] };
+    });
+    await act(async () => {
+      const retry = menuItem('Try again')!;
+      retry.focus();
+      retry.click();
+    });
+    expect(menuItem('Loading...')).toBeDefined();
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          bubbles: true,
+        }),
+      );
+    });
+    await flush();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+    release();
+    await flush();
+    expect(trigger().hasAttribute('aria-haspopup')).toBe(false);
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('keeps focus outside when an outside click dismissed the menu before an empty retry resolves', async () => {
+    const { active } = await setup();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    active.mockImplementationOnce(async () => {
+      await pending;
+      return { sessions: [] };
+    });
+    await act(async () => {
+      const retry = menuItem('Try again')!;
+      retry.focus();
+      retry.click();
+    });
+    expect(menuItem('Loading...')).toBeDefined();
+    const outside = document.createElement('input');
+    document.body.appendChild(outside);
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    await act(async () => {
+      outside.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    await flush();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    release();
+    await flush();
+    expect(trigger().hasAttribute('aria-haspopup')).toBe(false);
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
   it('keeps archive recovery independent and disables retry while paused', async () => {
     overloadPauseStub.paused = true;
     const { active, archived, rerender } = await setup(true);
@@ -153,6 +226,45 @@ describe('active side task catalog recovery', () => {
     expect(menuItem('Click to retry')).toBeDefined();
     expect(menuItem(failure)).toBeUndefined();
     expect(archived).toHaveBeenCalledTimes(archiveCalls);
+  });
+
+  it('ignores a late reject after returning to the same parent', async () => {
+    const { active, rerender } = await setup();
+    let rejectOld!: (error: Error) => void;
+    const oldRequest = new Promise<never>((_, reject) => {
+      rejectOld = reject;
+    });
+    active.mockImplementationOnce(() => oldRequest);
+    await act(async () => menuItem('Try again')!.click());
+    expect(active).toHaveBeenCalledTimes(2);
+    active.mockResolvedValueOnce({ sessions: [] });
+    mockConnection.sessionId = 'session-2';
+    rerender();
+    await flush();
+    expect(active).toHaveBeenLastCalledWith('session-2');
+    active.mockResolvedValueOnce({ sessions: [task] });
+    mockConnection.sessionId = 'session-1';
+    rerender();
+    await flush();
+    expect(active).toHaveBeenLastCalledWith('session-1');
+    expect(testState.latestArtifactPanelProps?.sideTasks).toMatchObject([
+      { sessionId: 'child' },
+    ]);
+    expect(
+      testState.latestArtifactPanelProps?.sideTaskListError,
+    ).toBeUndefined();
+    await act(async () => {
+      rejectOld(new Error('late old parent'));
+      await oldRequest.catch(() => {});
+    });
+    await flush();
+    expect(testState.latestArtifactPanelProps?.sideTasks).toMatchObject([
+      { sessionId: 'child' },
+    ]);
+    expect(
+      testState.latestArtifactPanelProps?.sideTaskListError,
+    ).toBeUndefined();
+    expect(trigger().textContent).not.toContain(failure);
   });
 
   it.each(['resolve', 'reject'])(
