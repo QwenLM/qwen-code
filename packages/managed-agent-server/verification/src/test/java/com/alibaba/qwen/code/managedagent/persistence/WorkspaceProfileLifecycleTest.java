@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -187,6 +188,35 @@ class WorkspaceProfileLifecycleTest {
         assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
                 op.operationId(), op.leaseOwner(), op.claimGeneration(), true))).isTrue();
         assertThat(f.store.requireSession("tenant", f.session).status()).isEqualTo("DELETED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CLOSE", "DELETE"})
+    void onlyTheWinningCompletionReleasesTheLifecycleReservation(OperationKind kind) {
+        var f = fixture();
+        var first = admit(f, WorkspaceToolProfiles.SHELL, kind);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.recoverEffects(first));
+        f.jdbc.update("UPDATE ma_operation SET claim_until = 0 WHERE operation_id = ?", first.operationId());
+        var next = f.transactions.execute(ignored -> f.store.claimOperation("tenant", f.session, first.operationId(),
+                "server-1", Duration.ofSeconds(30)).orElseThrow());
+        var placements = new JdbcHarnessPlacementStore(f.jdbc);
+        placements.recordDemand("tenant", f.session);
+        var c = placements.findClaimCandidates(1).getFirst();
+        var claim = f.transactions.execute(ignored -> placements.claimForLifecycle(c.placement(), c.lifecycle(), "pod", "boot"));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                first.operationId(), first.leaseOwner(), first.claimGeneration(), true))).isFalse();
+        assertThat(placements.findReservedClaims("pod", "boot", 8)).containsExactly(claim);
+        var requests = new JdbcHarnessRequestStore(f.jdbc);
+        var exchange = new HarnessRequestStore.Exchange("POST", "/session/" + f.session + "/detach", Map.of(), null);
+        f.transactions.executeWithoutResult(ignored -> requests.enqueue(claim.placement(), "pending", exchange, 60_000));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                next.operationId(), next.leaseOwner(), next.claimGeneration(), true))).isTrue();
+        assertThat(placements.findReservedClaims("pod", "boot", 8)).isEmpty();
+        assertThat(placements.get("tenant", f.session)).isEqualTo(claim.placement());
+        assertThat(placements.unclaimedDemandAgeMillis("tenant", f.session)).isNull();
+        assertThat(requests.find("tenant", "pending").state()).isEqualTo(HarnessRequestStore.State.EXPIRED);
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> requests.enqueue(claim.placement(), "late", exchange, 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
     }
 
     @Test

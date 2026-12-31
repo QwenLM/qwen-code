@@ -723,6 +723,9 @@ final class AgentLifecycleOperations {
                             + " tenant_id = ? AND session_id = ?",
                     now, now, tenantId, sessionId);
         }
+        if (operation.kind() == OperationKind.CLOSE || operation.kind() == OperationKind.DELETE) {
+            JdbcHarnessPlacementStore.expireLifecycleClaim(jdbc, tenantId, sessionId);
+        }
         JdbcManagedUserMessageStore.retireQueued(jdbc, tenantId, sessionId);
         jdbc.update(
                 "UPDATE ma_operation SET failure_code = NULL, phase = 'COMPLETED', state ="

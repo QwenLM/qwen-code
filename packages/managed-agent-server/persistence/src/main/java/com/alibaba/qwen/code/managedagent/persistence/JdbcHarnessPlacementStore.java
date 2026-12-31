@@ -423,6 +423,21 @@ public class JdbcHarnessPlacementStore
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
+    // A queued MySQL locking read compares against its pre-wait statement time.
+    // Zero predates that read; NULL would mean a writer consumed the reservation.
+    static void expireLifecycleClaim(JdbcTemplate jdbc, String tenant, String session) {
+        var epochs = jdbc.queryForList("SELECT harness_placement_epoch FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ? AND harness_placement_state = 'ACTIVE'"
+                + " AND harness_claim_reserved_until IS NOT NULL FOR UPDATE", Long.class, tenant, session);
+        if (!epochs.isEmpty()) {
+            long epoch = epochs.getFirst();
+            jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL,"
+                    + " harness_claim_reserved_until = 0"
+                    + " WHERE tenant_id = ? AND session_id = ? AND harness_placement_epoch = ?", tenant, session, epoch);
+            JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch);
+        }
+    }
+
     /** Writer acquisition consumes the claim; the caller already holds the Session row lock. */
     static void consumeClaim(JdbcTemplate jdbc, String tenant, String session) {
         jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL, harness_claim_reserved_until = NULL"
