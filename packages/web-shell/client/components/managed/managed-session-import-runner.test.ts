@@ -524,4 +524,289 @@ describe('managed-session-import-runner', () => {
       diagnostics: [{ line: 1, code: 'SIZE_EXCEEDED', message: 'too big' }],
     });
   });
+
+  it('aborts sibling multipart workers on persistent 403, bounds retries, cancels staging, and emits no post-outcome PUTs or progress', async () => {
+    const partSize = 10;
+    const partCount = 6;
+    const now = 1_000_000;
+    const future = now + 900_000;
+    const cancelSpy = vi.fn().mockResolvedValue({
+      importId: 'imp_p403',
+      state: 'cancelled',
+      phase: 'cancelled',
+    });
+    const refreshSpy = vi.fn().mockImplementation(({ partNumbers }) =>
+      Promise.resolve({
+        mode: 'multipart',
+        partSizeBytes: partSize,
+        partCount,
+        urls: partNumbers.map((num: number) => ({
+          partNumber: num,
+          url: `https://oss.example.test/p403/${num}?refreshed=1`,
+          method: 'PUT' as const,
+          headers: {},
+          expiresAt: future + 900_000,
+        })),
+      } satisfies ManagedSessionImportUploadPlan),
+    );
+    const provider = makeProvider({
+      create: vi.fn().mockResolvedValue({
+        importId: 'imp_p403',
+        state: 'pending',
+        phase: 'awaiting_upload',
+        upload: {
+          mode: 'multipart',
+          partSizeBytes: partSize,
+          partCount,
+          urls: Array.from({ length: partCount }, (_, idx) => ({
+            partNumber: idx + 1,
+            url: `https://oss.example.test/p403/${idx + 1}`,
+            method: 'PUT' as const,
+            headers: {},
+            expiresAt: future,
+          })),
+        },
+      } satisfies ManagedSessionImport),
+      refreshUploadUrls: refreshSpy,
+      cancel: cancelSpy,
+    });
+
+    const putPartsBeforeOutcome: number[] = [];
+    const putPartsAfterOutcome: number[] = [];
+    const progressAfterOutcome: SessionImportProgressSnapshot[] = [];
+    let settled = false;
+    let part1Attempts = 0;
+
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation((url, init) => {
+      const partNumber = Number(new URL(String(url)).pathname.split('/').pop());
+      if (settled) {
+        putPartsAfterOutcome.push(partNumber);
+      } else {
+        putPartsBeforeOutcome.push(partNumber);
+      }
+      if (partNumber === 1) {
+        part1Attempts += 1;
+        return Promise.resolve(new Response(null, { status: 403 }));
+      }
+      // Parts 2 and 3 stay in flight until aborted by sibling failure.
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('Sibling aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    });
+
+    const outcome = await runManagedSessionImport({
+      sessionImports: provider,
+      file: makeBlob(partSize * partCount),
+      clientId: 'client-p403',
+      agentId: 'qwen-code',
+      signal: new AbortController().signal,
+      fetchImpl,
+      concurrency: 3,
+      now: () => now,
+      sleep: NO_SLEEP,
+      onProgress: (snapshot) => {
+        if (settled) progressAfterOutcome.push(snapshot);
+      },
+    });
+    settled = true;
+    await Promise.resolve();
+
+    expect(outcome).toMatchObject({
+      status: 'failed',
+      importId: 'imp_p403',
+      errorCode: 'upload_failed',
+    });
+    expect(part1Attempts).toBe(3);
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+    expect(putPartsBeforeOutcome.every((p) => p <= 3)).toBe(true);
+    expect(putPartsAfterOutcome).toEqual([]);
+    expect(progressAfterOutcome).toEqual([]);
+    expect(provider.start).not.toHaveBeenCalled();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries transient 503 failures during multipart upload-urls refresh', async () => {
+    const now = 1_000_000;
+    const future = now + 900_000;
+    let refreshAttempts = 0;
+    const refreshSpy = vi.fn().mockImplementation(({ partNumbers }) => {
+      refreshAttempts += 1;
+      if (refreshAttempts === 1) {
+        return Promise.reject(
+          new JavaManagedAgentHttpError(503, 'service_unavailable', 'retry'),
+        );
+      }
+      return Promise.resolve({
+        mode: 'multipart',
+        partSizeBytes: 10,
+        partCount: 2,
+        urls: partNumbers.map((num: number) => ({
+          partNumber: num,
+          url: `https://oss.example.test/retry-refresh/${num}`,
+          method: 'PUT' as const,
+          headers: {},
+          expiresAt: future,
+        })),
+      } satisfies ManagedSessionImportUploadPlan);
+    });
+    const provider = makeProvider({
+      create: vi.fn().mockResolvedValue({
+        importId: 'imp_refresh_retry',
+        state: 'pending',
+        phase: 'awaiting_upload',
+        upload: {
+          mode: 'multipart',
+          partSizeBytes: 10,
+          partCount: 2,
+          urls: [],
+        },
+      } satisfies ManagedSessionImport),
+      refreshUploadUrls: refreshSpy,
+      start: vi.fn().mockResolvedValue({
+        importId: 'imp_refresh_retry',
+        state: 'succeeded',
+        phase: 'completed',
+        sessionId: '44444444-4444-4444-8444-444444444444',
+      } satisfies ManagedSessionImport),
+    });
+
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation((url) => {
+      const part = new URL(String(url)).pathname.split('/').pop();
+      return Promise.resolve(
+        new Response(null, { status: 200, headers: { ETag: `"e-${part}"` } }),
+      );
+    });
+
+    const outcome = await runManagedSessionImport({
+      sessionImports: provider,
+      file: makeBlob(16),
+      clientId: 'client-rr',
+      agentId: 'qwen-code',
+      signal: new AbortController().signal,
+      fetchImpl,
+      concurrency: 2,
+      now: () => now,
+      sleep: NO_SLEEP,
+    });
+
+    expect(outcome.status).toBe('succeeded');
+    expect(refreshAttempts).toBe(2);
+  });
+
+  it('aborts in-flight multipart workers cleanly on caller abort without calling start', async () => {
+    const abort = new AbortController();
+    const cancelSpy = vi.fn().mockResolvedValue({
+      importId: 'imp_mp_abort',
+      state: 'cancelled',
+      phase: 'cancelled',
+    });
+    const now = 1_000_000;
+    const future = now + 900_000;
+    const provider = makeProvider({
+      create: vi.fn().mockResolvedValue({
+        importId: 'imp_mp_abort',
+        state: 'pending',
+        phase: 'awaiting_upload',
+        upload: {
+          mode: 'multipart',
+          partSizeBytes: 10,
+          partCount: 4,
+          urls: Array.from({ length: 4 }, (_, idx) => ({
+            partNumber: idx + 1,
+            url: `https://oss.example.test/mp-abort/${idx + 1}`,
+            method: 'PUT' as const,
+            headers: {},
+            expiresAt: future,
+          })),
+        },
+      } satisfies ManagedSessionImport),
+      cancel: cancelSpy,
+    });
+
+    let startedPuts = 0;
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          const rejectAbort = () => {
+            const err = new Error('Caller aborted');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          if (init?.signal?.aborted) {
+            rejectAbort();
+            return;
+          }
+          startedPuts += 1;
+          init?.signal?.addEventListener('abort', rejectAbort, { once: true });
+          if (startedPuts === 2) {
+            abort.abort();
+          }
+        }),
+    );
+
+    const outcome = await runManagedSessionImport({
+      sessionImports: provider,
+      file: makeBlob(40),
+      clientId: 'client-mp-abort',
+      agentId: 'qwen-code',
+      signal: abort.signal,
+      fetchImpl,
+      concurrency: 3,
+      now: () => now,
+      sleep: NO_SLEEP,
+    });
+
+    expect(outcome).toEqual({ status: 'cancelled', importId: 'imp_mp_abort' });
+    expect(provider.start).not.toHaveBeenCalled();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails fast with session_import_expired when a single-PUT URL has already expired', async () => {
+    const now = 1_000_000;
+    const provider = makeProvider({
+      create: vi.fn().mockResolvedValue({
+        importId: 'imp_single_exp',
+        state: 'pending',
+        phase: 'awaiting_upload',
+        upload: {
+          mode: 'single_put',
+          partSizeBytes: 32,
+          partCount: 1,
+          urls: [
+            {
+              partNumber: 1,
+              url: 'https://oss.example.test/expired',
+              method: 'PUT',
+              headers: {},
+              expiresAt: now - 1,
+            },
+          ],
+        },
+      } satisfies ManagedSessionImport),
+    });
+    const fetchImpl = vi.fn<typeof fetch>();
+
+    const outcome = await runManagedSessionImport({
+      sessionImports: provider,
+      file: makeBlob(16),
+      clientId: 'client-exp',
+      agentId: 'qwen-code',
+      signal: new AbortController().signal,
+      fetchImpl,
+      now: () => now,
+      sleep: NO_SLEEP,
+    });
+
+    expect(outcome).toMatchObject({
+      status: 'failed',
+      importId: 'imp_single_exp',
+      errorCode: 'session_import_expired',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(provider.start).not.toHaveBeenCalled();
+  });
 });

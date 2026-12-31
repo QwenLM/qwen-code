@@ -147,6 +147,11 @@ describe('WorkspaceBindingCreator JSONL session import entry gating', () => {
     expect(
       container.querySelector('[data-testid="managed-import-jsonl-trigger"]'),
     ).toBeNull();
+
+    await renderCreator(makeProvider({}));
+    expect(
+      container.querySelector('[data-testid="managed-import-jsonl-trigger"]'),
+    ).toBeNull();
   });
 
   it('hides the import trigger when provider.sessionImports is unavailable', async () => {

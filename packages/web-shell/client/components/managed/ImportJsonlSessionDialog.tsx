@@ -47,6 +47,7 @@ import {
   SelectValue,
 } from '../ui/select';
 import { Spinner } from '../ui/spinner';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
 import { useI18n } from '../../i18n';
 import type {
   ManagedAgentWorkspace,
@@ -179,7 +180,7 @@ function computeProgressPercent(
     progress.importedTurns !== undefined
   ) {
     const turnRatio = Math.min(1, progress.importedTurns / progress.totalTurns);
-    return Math.min(91, Math.round(76 + turnRatio * 15));
+    return Math.min(91, Math.round(82 + turnRatio * 9));
   }
   if (
     progress.phase === 'indexing' &&
@@ -190,7 +191,7 @@ function computeProgressPercent(
       1,
       progress.processedBytes / progress.totalBytes,
     );
-    return Math.min(78, Math.round(66 + byteRatio * 12));
+    return Math.min(81, Math.round(72 + byteRatio * 9));
   }
   return base;
 }
@@ -299,34 +300,7 @@ export function ImportJsonlSessionDialog({
     resolveInitialWorkspace,
   ]);
 
-  useEffect(() => {
-    if (!open) return;
-    // Mask Escape while IME composing so users can cancel composition without closing the dialog.
-    const preserveImeEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        (!event.isComposing && event.keyCode !== 229)
-      ) {
-        return;
-      }
-      Object.defineProperty(event, 'key', {
-        configurable: true,
-        value: 'Process',
-      });
-      document.addEventListener(
-        'keydown',
-        (currentEvent) => {
-          if (currentEvent === event) Reflect.deleteProperty(event, 'key');
-        },
-        { capture: true, once: true },
-      );
-    };
-    window.addEventListener('keydown', preserveImeEscape, { capture: true });
-    return () =>
-      window.removeEventListener('keydown', preserveImeEscape, {
-        capture: true,
-      });
-  }, [open]);
+  usePreserveImeEscape(open);
 
   const busy = phase.kind === 'running';
 
@@ -435,7 +409,10 @@ export function ImportJsonlSessionDialog({
     });
 
     if (!mountedRef.current) return;
-    if (abortRef.current === abort) abortRef.current = null;
+    if (abortRef.current === abort) {
+      abort.abort();
+      abortRef.current = null;
+    }
 
     if (outcome.status === 'succeeded') {
       setPhase({

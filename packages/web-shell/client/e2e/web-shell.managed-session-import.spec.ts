@@ -495,7 +495,7 @@ test.describe('desktop light end-to-end JSONL import', () => {
 test.describe('desktop dark Chinese error & retry', () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test('renders localized Chinese copy in dark theme and recovers cleanly from failure', async ({
+  test('renders localized Chinese copy in dark theme and recovers cleanly from failure @smoke', async ({
     page,
   }, testInfo) => {
     await setupManagedImportPage(page, {

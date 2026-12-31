@@ -297,6 +297,7 @@ export async function runManagedSessionImport(
   }
 
   let importId: string | undefined;
+  let uploadSubmitted = false;
   const totalBytes = file.size;
 
   try {
@@ -372,7 +373,7 @@ export async function runManagedSessionImport(
             'Server did not return a presigned single-PUT upload URL.',
           );
         }
-        await uploadSinglePut(entry, file, fetchImpl, sleep, signal);
+        await uploadSinglePut(entry, file, fetchImpl, now, sleep, signal);
         uploadedBytes = totalBytes;
         completedParts = 1;
         onProgress?.({
@@ -390,9 +391,53 @@ export async function runManagedSessionImport(
           urlMap.set(entry.partNumber, entry);
         }
 
+        const uploadAbort = new AbortController();
+        const forwardCallerAbort = () => uploadAbort.abort();
+        if (signal.aborted) {
+          uploadAbort.abort();
+        } else {
+          signal.addEventListener('abort', forwardCallerAbort, { once: true });
+        }
+        const uploadSignal = uploadAbort.signal;
+
         let nextPart = 1;
         let refreshInFlight: Promise<void> | null = null;
         const completedSet = new Set<number>();
+
+        const refreshPartBatchWithRetry = async (
+          activeImportId: string,
+          batch: number[],
+        ): Promise<void> => {
+          let lastError: unknown;
+          for (
+            let attempt = 1;
+            attempt <= MAX_PART_UPLOAD_ATTEMPTS;
+            attempt += 1
+          ) {
+            if (uploadSignal.aborted) throw createAbortError();
+            try {
+              const refreshed = await sessionImports.refreshUploadUrls(
+                { importId: activeImportId, partNumbers: batch },
+                { clientId, signal: uploadSignal },
+              );
+              for (const item of refreshed.urls) {
+                urlMap.set(item.partNumber, item);
+              }
+              return;
+            } catch (refreshError) {
+              if (isAbortError(refreshError, uploadSignal)) throw refreshError;
+              lastError = refreshError;
+              if (
+                !isTransientPollError(refreshError) ||
+                attempt === MAX_PART_UPLOAD_ATTEMPTS
+              ) {
+                throw refreshError;
+              }
+              await sleep(250 * attempt, uploadSignal);
+            }
+          }
+          throw lastError;
+        };
 
         const ensurePartUrl = async (
           partNumber: number,
@@ -402,6 +447,7 @@ export async function runManagedSessionImport(
             urlMap.delete(partNumber);
           }
           for (let round = 0; round < 2; round += 1) {
+            if (uploadSignal.aborted) throw createAbortError();
             const existing = urlMap.get(partNumber);
             if (
               existing &&
@@ -428,19 +474,12 @@ export async function runManagedSessionImport(
                 }
               }
               const activeImportId = importId!;
-              refreshInFlight = sessionImports
-                .refreshUploadUrls(
-                  { importId: activeImportId, partNumbers: batch },
-                  { clientId, signal },
-                )
-                .then((refreshed) => {
-                  for (const item of refreshed.urls) {
-                    urlMap.set(item.partNumber, item);
-                  }
-                })
-                .finally(() => {
-                  refreshInFlight = null;
-                });
+              refreshInFlight = refreshPartBatchWithRetry(
+                activeImportId,
+                batch,
+              ).finally(() => {
+                refreshInFlight = null;
+              });
             }
             await refreshInFlight;
             const updated = urlMap.get(partNumber);
@@ -459,47 +498,65 @@ export async function runManagedSessionImport(
           );
         };
 
+        let firstWorkerError: unknown = null;
+        let workerFailed = false;
         const workerCount = Math.max(1, Math.min(concurrency, partCount));
         const runWorker = async (): Promise<void> => {
-          while (!signal.aborted) {
-            const partNumber = nextPart;
-            if (partNumber > partCount) return;
-            nextPart += 1;
+          try {
+            while (!uploadSignal.aborted) {
+              const partNumber = nextPart;
+              if (partNumber > partCount) return;
+              nextPart += 1;
 
-            const start = (partNumber - 1) * partSizeBytes;
-            const end = Math.min(totalBytes, start + partSizeBytes);
-            const chunk = file.slice(start, end);
-            const etag = await uploadMultipartChunk(
-              partNumber,
-              chunk,
-              ensurePartUrl,
-              fetchImpl,
-              sleep,
-              signal,
-            );
-            completedSet.add(partNumber);
-            uploadedParts.push({ partNumber, etag });
-            uploadedBytes += end - start;
-            completedParts += 1;
-            onProgress?.({
-              stage: 'uploading',
-              importId,
-              uploadMode,
-              uploadedBytes,
-              totalBytes,
-              completedParts,
-              totalParts: partCount,
-            });
+              const start = (partNumber - 1) * partSizeBytes;
+              const end = Math.min(totalBytes, start + partSizeBytes);
+              const chunk = file.slice(start, end);
+              const etag = await uploadMultipartChunk(
+                partNumber,
+                chunk,
+                ensurePartUrl,
+                fetchImpl,
+                sleep,
+                uploadSignal,
+              );
+              if (uploadSignal.aborted) return;
+              completedSet.add(partNumber);
+              uploadedParts.push({ partNumber, etag });
+              uploadedBytes += end - start;
+              completedParts += 1;
+              onProgress?.({
+                stage: 'uploading',
+                importId,
+                uploadMode,
+                uploadedBytes,
+                totalBytes,
+                completedParts,
+                totalParts: partCount,
+              });
+            }
+          } catch (workerError) {
+            if (!signal.aborted && !workerFailed) {
+              workerFailed = true;
+              firstWorkerError = workerError;
+              uploadAbort.abort();
+            }
           }
         };
 
-        await Promise.all(
-          Array.from({ length: workerCount }, () => runWorker()),
-        );
+        try {
+          await Promise.allSettled(
+            Array.from({ length: workerCount }, () => runWorker()),
+          );
+        } finally {
+          signal.removeEventListener('abort', forwardCallerAbort);
+        }
 
         if (signal.aborted) {
           await cancelQuietly(sessionImports, importId, clientId);
           return { status: 'cancelled', importId };
+        }
+        if (workerFailed) {
+          throw firstWorkerError;
         }
         uploadedParts.sort((left, right) => left.partNumber - right.partNumber);
       }
@@ -521,6 +578,9 @@ export async function runManagedSessionImport(
         },
         { clientId, signal },
       );
+      uploadSubmitted = true;
+    } else {
+      uploadSubmitted = true;
     }
 
     let pollStep = 0;
@@ -620,6 +680,9 @@ export async function runManagedSessionImport(
       await cancelQuietly(sessionImports, importId, clientId);
       return { status: 'cancelled', importId };
     }
+    if (!uploadSubmitted) {
+      await cancelQuietly(sessionImports, importId, clientId);
+    }
     const classified = classifySessionImportError(error);
     return {
       status: 'failed',
@@ -636,12 +699,19 @@ async function uploadSinglePut(
   entry: ManagedSessionImportUploadUrl,
   body: Blob,
   fetchImpl: typeof fetch,
+  now: () => number,
   sleep: (ms: number, signal: AbortSignal) => Promise<void>,
   signal: AbortSignal,
 ): Promise<void> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_PART_UPLOAD_ATTEMPTS; attempt += 1) {
     if (signal.aborted) throw createAbortError();
+    if (entry.expiresAt <= now()) {
+      throw new ManagedSessionImportRunnerError(
+        'session_import_expired',
+        'Presigned upload URL expired before upload completed.',
+      );
+    }
     try {
       const response = await fetchImpl(entry.url, {
         method: entry.method,
@@ -665,8 +735,9 @@ async function uploadSinglePut(
       if (isAbortError(error, signal)) throw error;
       if (
         error instanceof ManagedSessionImportRunnerError &&
-        error.status !== undefined &&
-        !isRetryableUploadStatus(error.status)
+        (error.code === 'session_import_expired' ||
+          (error.status !== undefined &&
+            !isRetryableUploadStatus(error.status)))
       ) {
         throw error;
       }
@@ -701,6 +772,7 @@ async function uploadMultipartChunk(
     if (signal.aborted) throw createAbortError();
     const entry = await ensurePartUrl(partNumber, forceRefresh);
     forceRefresh = false;
+    if (signal.aborted) throw createAbortError();
     try {
       const response = await fetchImpl(entry.url, {
         method: entry.method,
