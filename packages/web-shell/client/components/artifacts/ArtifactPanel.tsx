@@ -211,7 +211,6 @@ import { TerminalPanel } from '../terminal/TerminalPanel';
 import {
   TerminalManagerHost,
   terminalManagerEmptyActions,
-  terminalManagerMenuEntries,
   type TerminalScope,
   useTerminalManager,
 } from './TerminalResources';
@@ -974,7 +973,6 @@ export function ArtifactPanel({
 }: ArtifactPanelProps) {
   const { t } = useI18n();
   const manager = useTerminalManager(terminalScope);
-  const addButtonRef = useRef<HTMLButtonElement>(null);
   const workspace = useWorkspace();
   const filesOwner = resolveArtifactWorkspaceOwner(
     workspace.capabilities,
@@ -1278,7 +1276,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...terminalManagerMenuEntries(manager, addButtonRef.current),
+    ...(manager.item ? [manager.item] : []),
     ...rename.items,
     ...(showWebPreviewMenuItem
       ? [
@@ -1527,7 +1525,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...terminalManagerEmptyActions(manager, addButtonRef.current),
+    ...terminalManagerEmptyActions(manager),
   ];
 
   const panelComposer =
@@ -1542,7 +1540,8 @@ export function ArtifactPanel({
       activeTabId={activeTabId}
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
-      addButtonRef={addButtonRef}
+      addButtonRef={manager.addButtonRef}
+      onAddMenuCloseAutoFocus={manager.onMenuCloseAutoFocus}
       menuEntries={menuEntries}
       emptyActions={emptyActions}
       headerLeading={
@@ -1650,6 +1649,7 @@ export function ArtifactPanel({
           .map((tab) => (
             <div
               key={tab.id}
+              ref={manager.terminalPaneRef}
               className={`${styles.terminalPane} ${
                 tab.id === activeTab?.id ? '' : styles.terminalPaneHidden
               }`.trim()}
@@ -2147,7 +2147,6 @@ export function ArtifactPanel({
           tabs={tabs}
           onSelect={onSelectTab}
           onClose={(id) => onCloseTab(id, true)}
-          fallbackFocusRef={addButtonRef}
         />
       )}
     </TableComposerProvider>

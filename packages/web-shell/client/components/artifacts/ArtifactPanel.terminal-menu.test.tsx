@@ -103,6 +103,23 @@ function click(label: string) {
   act(() => item!.click());
 }
 
+async function openManagerFromMenu(scope: Document | ShadowRoot) {
+  const manage = Array.from(
+    scope.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent === 'Manage terminals')!;
+  vi.useFakeTimers();
+  try {
+    act(() => manage.click());
+    expect(scope.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    return scope.querySelector<HTMLElement>('[role="dialog"]')!;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 async function dismissWithEscape(
   dialog: HTMLElement,
   expectedFocus: Element | null,
@@ -120,9 +137,7 @@ async function dismissWithEscape(
 
 it('returns focus to Add panel when Escape dismisses the terminal manager', async () => {
   renderMenu();
-  click('Manage terminals');
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  expect(dialog).not.toBeNull();
+  const dialog = await openManagerFromMenu(document);
   await dismissWithEscape(
     dialog,
     container.querySelector('button[aria-label="Add panel"]'),
@@ -209,7 +224,7 @@ it('returns focus to Add panel when the alert trigger is detached before dismiss
   );
 });
 
-it('keeps focus on the alert trigger inside a shadow-root portal', async () => {
+function renderShadowPanel() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.createElement('div');
   const shadow = host.attachShadow({ mode: 'open' });
@@ -250,12 +265,57 @@ it('keeps focus on the alert trigger inside a shadow-root portal', async () => {
       </WebShellPortalRootContext.Provider>,
     ),
   );
+  return { shadow, mount };
+}
+
+it('keeps focus in the shadow dialog when the Add panel menu finishes closing', async () => {
+  const { shadow, mount } = renderShadowPanel();
+  const add = mount.querySelector<HTMLButtonElement>(
+    '[aria-label="Add panel"]',
+  )!;
+  act(() => {
+    add.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  const dialog = await openManagerFromMenu(shadow);
+  expect(dialog.contains(shadow.activeElement)).toBe(true);
+});
+
+it('wraps Tab inside a shadow-root dialog and returns focus to the alert trigger', async () => {
+  const { shadow, mount } = renderShadowPanel();
   const trigger = Array.from(mount.querySelectorAll('button')).find(
     (button) => button.textContent === 'Manage from alert',
   )!;
   act(() => trigger.click());
   const dialog = shadow.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog).not.toBeNull();
+  const terminalPane = trigger.closest('[role="alert"]')!.parentElement!;
+  expect(terminalPane.inert).toBe(true);
+  const buttons = Array.from(dialog.querySelectorAll('button'));
+  const first = buttons[0]!;
+  const last = buttons.at(-1)!;
+  expect(first).not.toBe(last);
+  for (const button of buttons) {
+    Object.defineProperty(button, 'getClientRects', {
+      value: () => [button.getBoundingClientRect()],
+    });
+  }
+  act(() => last.focus());
+  for (const shiftKey of [false, true]) {
+    const tab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    });
+    act(() => {
+      shadow.activeElement!.dispatchEvent(tab);
+    });
+    expect(tab.defaultPrevented).toBe(true);
+    expect(shadow.activeElement).toBe(shiftKey ? last : first);
+  }
   await act(async () => {
     dialog.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -268,6 +328,7 @@ it('keeps focus on the alert trigger inside a shadow-root portal', async () => {
   });
   await vi.waitFor(() => {
     expect(shadow.querySelector('[role="dialog"]')).toBeNull();
+    expect(terminalPane.inert).toBe(false);
     expect(shadow.activeElement).toBe(trigger);
   });
 });

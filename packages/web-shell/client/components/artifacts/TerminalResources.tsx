@@ -3,13 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import {
-  useEffect,
-  useRef,
-  useState,
-  type MouseEvent,
-  type RefObject,
-} from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { SquareTerminalIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -23,6 +17,7 @@ import { useI18n } from '../../i18n';
 import { terminalResources } from '../../i18n/terminal-resources';
 import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-store';
 import { getShadowAwareActiveElement } from '../../utils/dom';
+import { handleShadowDialogTab } from '../table-analysis/shadow-dialog-tab';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -49,11 +44,13 @@ export function useTerminalManager(scope?: TerminalScope) {
   const [open, setOpen] = useState(false);
   const focus = useRef<(() => void) | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const emptyActionFocus = useRef<HTMLButtonElement>(null);
-  useEffect(
-    () => setOpen(false),
-    [scope?.cwd, scope?.sessionId, scope?.catalog?.client],
-  );
+  const pendingMenuOpen = useRef(false);
+  useEffect(() => {
+    pendingMenuOpen.current = false;
+    setOpen(false);
+  }, [scope?.cwd, scope?.sessionId, scope?.catalog?.client]);
   const show = (trigger?: HTMLElement | null) => {
     const active = document.activeElement;
     returnFocus.current =
@@ -69,7 +66,9 @@ export function useTerminalManager(scope?: TerminalScope) {
     ? {
         key: 'manage-terminals',
         label: terminalResources[language].manage,
-        onSelect: () => show(),
+        onSelect: () => {
+          pendingMenuOpen.current = true;
+        },
       }
     : undefined;
   return {
@@ -77,24 +76,25 @@ export function useTerminalManager(scope?: TerminalScope) {
     open,
     focus,
     returnFocus,
+    addButtonRef,
     emptyActionFocus,
     show,
+    terminalPaneRef(node: HTMLDivElement | null) {
+      // A late xterm mount or snapshot can focus the background pane.
+      if (node) node.inert = open;
+    },
+    onMenuCloseAutoFocus(event: Event) {
+      if (!pendingMenuOpen.current) return;
+      pendingMenuOpen.current = false;
+      event.preventDefault();
+      show(addButtonRef.current);
+    },
     dismiss: () => setOpen(false),
   };
 }
 
-export function terminalManagerMenuEntries(
-  manager: ReturnType<typeof useTerminalManager>,
-  trigger: HTMLElement | null,
-) {
-  return manager.item
-    ? [{ ...manager.item, onSelect: () => manager.show(trigger) }]
-    : [];
-}
-
 export function terminalManagerEmptyActions(
   manager: ReturnType<typeof useTerminalManager>,
-  trigger: HTMLElement | null,
 ) {
   return manager.item
     ? [
@@ -105,7 +105,7 @@ export function terminalManagerEmptyActions(
           testId: 'right-panel-manage-terminals',
           buttonRef: manager.emptyActionFocus,
           onSelect: (event?: MouseEvent<HTMLButtonElement>) =>
-            manager.show(event?.currentTarget ?? trigger),
+            manager.show(event?.currentTarget ?? manager.addButtonRef.current),
         },
       ]
     : [];
@@ -117,18 +117,16 @@ export function TerminalManagerHost({
   tabs,
   onSelect,
   onClose,
-  fallbackFocusRef,
 }: {
   manager: ReturnType<typeof useTerminalManager>;
   scope: TerminalScope;
   tabs: readonly ArtifactPanelTab[];
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
-  fallbackFocusRef: RefObject<HTMLElement | null>;
 }) {
   const restoreFocus = () => {
     const returnTarget = manager.returnFocus.current;
-    const fallbackTarget = fallbackFocusRef.current;
+    const fallbackTarget = manager.addButtonRef.current;
     const fallback = fallbackTarget?.isConnected
       ? fallbackTarget
       : manager.emptyActionFocus.current?.isConnected
@@ -368,6 +366,7 @@ export function TerminalResources({
         ref={contentRef}
         tabIndex={-1}
         className="grid-cols-1 sm:max-w-lg"
+        onKeyDown={handleShadowDialogTab}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           (afterClose.current ?? restoreFocus)?.();

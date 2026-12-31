@@ -95,6 +95,7 @@ export interface RightPanelShellProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   addButtonRef?: React.Ref<HTMLButtonElement>;
+  onAddMenuCloseAutoFocus?: (event: Event) => void;
   menuEntries?: readonly RightPanelMenuEntry[];
   emptyActions?: readonly RightPanelEmptyAction[];
   headerLeading?: ReactNode;
@@ -146,6 +147,7 @@ export function RightPanelShell({
   onSelectTab,
   onCloseTab,
   addButtonRef,
+  onAddMenuCloseAutoFocus,
   menuEntries = [],
   emptyActions = [],
   headerLeading,
@@ -329,7 +331,11 @@ export function RightPanelShell({
                   <PlusIcon className={styles.toolbarIcon} />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuContent
+                align="end"
+                className="w-64"
+                onCloseAutoFocus={onAddMenuCloseAutoFocus}
+              >
                 {menuEntries.map((entry) =>
                   'separator' in entry ? (
                     <DropdownMenuSeparator key={entry.key} />
