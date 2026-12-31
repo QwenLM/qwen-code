@@ -2763,7 +2763,8 @@ button.livePendingSession:hover {
     animation: none;
   }
 
-  .sessionRow .sessionStatusShape svg {
+  .sessionRow .sessionStatusShape svg,
+  .sessionStatusDotRunning svg {
     animation: none;
   }
 }
@@ -2861,16 +2862,16 @@ button.livePendingSession:hover {
     .sessionRow:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved)
     > .sessionActions:only-child
-    > button:only-child,
+    > .sessionActionButton:only-child,
   :is(.sidebar, .collapsedSessionPopover)
     .compactTreeRow
     .sessionMetaSlotReserved
     > .sessionActions:only-child
-    > button:only-child,
+    > .sessionActionButton:only-child,
   .sessionRow[data-managed-session-id]:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved)
     > .sessionActions:only-child
-    > button:only-child {
+    > .sessionActionButton:only-child {
     flex-basis: 24px;
   }
 
