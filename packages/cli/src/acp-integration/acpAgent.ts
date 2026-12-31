@@ -16036,13 +16036,9 @@ class QwenAgent implements Agent {
         }
 
         const liveSession = this.sessions.get(sessionId);
-        // Ungated read: isTurnIdle() is structurally false while the close
-        // gate is held, so sample hasActiveTurn() instead.
-        const turnIdleBeforeRead = liveSession
-          ? !liveSession.hasActiveTurn()
-          : true;
         let replayConfig = this.config;
         let sessionData: ResumedSessionData | undefined;
+        let turnIdleBeforeRead = true;
         if (liveSession) {
           const config = liveSession.getConfig();
           await this.assertLiveSessionScope(
@@ -16050,6 +16046,10 @@ class QwenAgent implements Agent {
             loadSessionSettings(this.config.getTargetDir(), cwd),
             cwd,
           );
+          // Ungated read: isTurnIdle() is structurally false while the close
+          // gate is held, so sample hasActiveTurn() instead. Scope first so
+          // a foreign-cwd request never samples a session it cannot read.
+          turnIdleBeforeRead = !liveSession.hasActiveTurn();
           const recording = config.getChatRecordingService();
           const loadAuthoritative = () =>
             config.getSessionService().loadSession(sessionId);
