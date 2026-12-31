@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.193.0",
+    "version": "1.194.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -4856,6 +4856,151 @@
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" },
           "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/remove": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRemoveWorkspace",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Retire an owned Workspace registration without deleting files or Session history. The server rechecks ownership, state and conflicts before removal.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceRemoveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace registration removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceActionResult"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/removed/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellQueryRemovedWorkspaces",
+        "x-qwen-implementation-status": "implemented",
+        "description": "List only the current actor's removed Workspace registrations, optionally filtered by local path. No match returns an empty list.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceRemovedQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed Workspace identities without storage paths.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceRemovedQueryResult"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/rename": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRenameWorkspace",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Change the display name of an owned Workspace without changing its ID or directory.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceRenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace renamed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceActionResult"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/restore": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRestoreWorkspace",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Explicitly restore an owned, removed registration by its original Workspace ID. A foreign registration is indistinguishable from a missing one.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceRestoreRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Restored Workspace.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebShellWorkspace" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -10426,6 +10571,11 @@
               "field": {
                 "type": "string",
                 "description": "Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field."
+              },
+              "removedWorkspaceId": {
+                "type": "string",
+                "maxLength": 128,
+                "description": "Present on 409 workspace_storage_removed refusals: the removed workspace that still owns the parent storage; omitted on other errors."
               },
               "availableApprovalModes": {
                 "type": "array",
@@ -22948,12 +23098,88 @@
           "gitOperations": {
             "$ref": "#/components/schemas/WebShellGitOperations"
           },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Per-Workspace hints for the current actor. Missing or false means unsupported. The server rechecks permission and availability on each action.",
+            "properties": {
+              "rename": { "type": "boolean" },
+              "remove": { "type": "boolean" },
+              "sharedStorage": { "type": "boolean" },
+              "blocked": { "type": "boolean" }
+            }
+          },
           "canSelectDirectory": {
             "type": "boolean",
             "description": "Current actor owns this active root Workspace; directory discovery rechecks authorization and native storage."
           }
         },
         "x-qwen-implementation-status": "partial"
+      },
+      "WebShellWorkspaceActionResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ok"],
+        "properties": {
+          "ok": { "type": "boolean", "const": true }
+        }
+      },
+      "WebShellWorkspaceRemoveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId"],
+        "properties": {
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      },
+      "WebShellWorkspaceRemovedQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "localPath": { "type": "string", "minLength": 1 }
+        }
+      },
+      "WebShellWorkspaceRemovedQueryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["data"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceId", "displayName"],
+              "properties": {
+                "workspaceId": { "type": "string" },
+                "displayName": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "WebShellWorkspaceRestoreRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId"],
+        "properties": {
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "localPath": { "type": "string", "minLength": 1 }
+        }
+      },
+      "WebShellWorkspaceRenameRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId", "displayName"],
+        "properties": {
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Trimmed display name, without control characters. The server validates the normalized name."
+          }
+        }
       },
       "WebShellWorkspaceArtifactQueryRequest": {
         "type": "object",
@@ -24877,6 +25103,10 @@
               "workspaceBinding": {
                 "type": "boolean",
                 "description": "Supports authorized Workspace discovery, Session creation, and saved binding read-back. This capability does not advertise execution readiness. Deployments may separately opt in to an initial Workspace Turn at creation: Read/Write/Edit under hosted-workspace-files/1, or file tools plus mandatory-approval foreground Shell under hosted-workspace-shell/1 when the Shell opt-in is enabled. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Callers holding the OPERATOR role may submit later Turns or rename under the same opt-in while the registry row stays ACTIVE and still backs the Session's binding and the actor recorded by the Workspace create command keeps OPERATOR or above, and may cancel a running Turn (its delivery re-checks no grants). Shell fresh sending also requires foregroundShell=true. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof, while close of other profiles follows its separate capability and lifecycle admission; archive, delete and unarchive follow their separate retention capabilities after reliable Workspace close."
+              },
+              "workspaceRestore": {
+                "type": "boolean",
+                "description": "Supports querying and explicitly restoring owned removed Workspaces. Missing or false means unsupported."
               },
               "workspaceCreation": {
                 "type": "boolean",

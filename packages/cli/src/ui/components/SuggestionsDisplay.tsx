@@ -7,6 +7,7 @@
 import { useRef } from 'react';
 import { Box, Text, type DOMElement } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import { RowMouseController } from './shared/RowMouseController.js';
 import { CompletionCategoryMouseController } from './CompletionCategoryMouseController.js';
 import { PrepareLabel, MAX_WIDTH } from './PrepareLabel.js';
@@ -197,7 +198,7 @@ export function SuggestionsDisplay({
                   bold={active}
                   color={active ? theme.text.primary : theme.text.secondary}
                   backgroundColor={
-                    active ? theme.background.surface : undefined
+                    active ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   {active ? (
