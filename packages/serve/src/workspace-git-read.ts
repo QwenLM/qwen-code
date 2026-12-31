@@ -311,22 +311,19 @@ function validQueryPath(path: string): boolean {
   }
 }
 
-async function canDiffFile(root: string, path: string) {
-  if (!validQueryPath(path)) return false;
+async function diffFileIdentity(root: string, path: string) {
+  if (!validQueryPath(path)) return undefined;
   let current = root;
   for (const segment of path.split('/')) {
     current = join(current, segment);
     const info = await stat(current);
     // A deleted HEAD path can now be a directory or have a file as its parent.
-    if (!info) break;
-    if (info.isFile()) {
-      if (info.nlink !== 1n) return false;
-      break;
-    }
+    if (!info) return 'missing';
+    if (info.isFile()) return info.nlink === 1n ? signature(info) : undefined;
     if (!info.isDirectory() || (await stat(join(current, '.git'))))
-      return false;
+      return undefined;
   }
-  return true;
+  return 'directory';
 }
 
 export async function copyIndex(
@@ -388,7 +385,7 @@ async function untracked(root: string, path: string, keep = false) {
   const file = join(root, path);
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    if (!(await canDiffFile(root, path))) return null;
+    if (!(await diffFileIdentity(root, path))) return null;
     const before = await lstat(file, { bigint: true });
     if (!before.isFile()) return null;
     handle = await openNoFollowWithParentIdentity(file, { nonBlocking: true });
@@ -397,7 +394,7 @@ async function untracked(root: string, path: string, keep = false) {
     if (
       !info.isFile() ||
       !isSameFileIdentity(before, info) ||
-      !(await canDiffFile(root, path))
+      !(await diffFileIdentity(root, path))
     )
       return null;
     const cap = Math.min(Number(info.size), MAX_DIFF_SIZE_BYTES);
@@ -469,7 +466,7 @@ async function summary(
   for (const [path, row] of perFileStats) {
     // Keep files.length + hiddenCount == filesCount and emit only rows diffFile can serve.
     if (row.oldPath && !validQueryPath(row.oldPath)) continue;
-    if (!(await canDiffFile(root, path).catch(() => false))) continue;
+    if (!(await diffFileIdentity(root, path).catch(() => false))) continue;
     files.push({
       path,
       ...row,
@@ -856,10 +853,11 @@ export const readWorkspaceGit: GitReader = async (
   try {
     const query = querySchema.parse(raw);
     if (!isAbsolute(root)) throw new ReadError('invalid_request');
-    if (
-      query.operation === 'diffFile' &&
-      !(await canDiffFile(root, query.path))
-    )
+    const fileBefore =
+      query.operation === 'diffFile'
+        ? await diffFileIdentity(root, query.path)
+        : undefined;
+    if (query.operation === 'diffFile' && !fileBefore)
       throw new ReadError('invalid_request');
     const deadline = Math.min(
       Date.now() + 25000,
@@ -892,6 +890,11 @@ export const readWorkspaceGit: GitReader = async (
     if (
       before !== undefined &&
       before !== (await headAndIndexSnapshot(dir, git))
+    )
+      throw new ReadError();
+    if (
+      query.operation === 'diffFile' &&
+      fileBefore !== (await diffFileIdentity(root, query.path))
     )
       throw new ReadError();
     return result;

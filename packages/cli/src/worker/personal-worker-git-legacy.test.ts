@@ -517,23 +517,31 @@ describe('personal worker workspace Git', () => {
   it.skipIf(process.platform !== 'linux')(
     'handles a non-UTF-8 tracked filename on Linux',
     async () => {
-      const raw = Buffer.concat([
-        Buffer.from(root + '/tracked-'),
-        Buffer.from([0xe9]),
-        Buffer.from('.txt'),
-      ]);
-      await writeFile(raw, 'x\n');
+      const files = [0xe9, 0xea].map((byte) =>
+        Buffer.concat([
+          Buffer.from(root + '/tracked-'),
+          Buffer.from([byte]),
+          Buffer.from('.txt'),
+        ]),
+      );
+      for (const file of files) await writeFile(file, 'x\n');
       execFileSync('git', ['add', '-A'], { cwd: root, stdio: 'ignore' });
       execFileSync(
         'git',
         ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'c'],
         { cwd: root, stdio: 'ignore' },
       );
-      await writeFile(raw, 'changed\n');
+      for (const [i, file] of files.entries())
+        await writeFile(file, `changed-${i}\n`);
       const status = await read('status');
       expect(status.status).toBe(200);
-      expect(JSON.parse(status.body!).changed).toBe(1);
-      expect((await read('diff')).status).toBe(200);
+      expect(JSON.parse(status.body!).changed).toBe(2);
+      const diff = await read('diff');
+      expect(diff.status).toBe(200);
+      const reply = JSON.parse(diff.body!);
+      expect(reply.changed).toBe(2);
+      expect(reply.diff).toContain('+changed-0');
+      expect(reply.diff).toContain('+changed-1');
     },
   );
   it('counts thousands of modified tracked files without hitting the response cap', async () => {

@@ -667,11 +667,20 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       { path: workspace, displayName: 'Repo' },
     );
     expect(register.status).toBe(200);
+    const { markerId } = await workspaceIdentity(workspace);
     expect(JSON.parse(register.body!)).toMatchObject({
       allowed: true,
       canonicalRoot: workspace,
-      markerId: (await workspaceIdentity(workspace)).markerId,
+      markerId,
     });
+    const again = await wsPost(
+      gateway,
+      'REGISTER_STORAGE',
+      '/register-storage',
+      { path: workspace },
+    );
+    expect(again.status).toBe(200);
+    expect(JSON.parse(again.body!).markerId).toBe(markerId);
 
     // 2. PROVISION with externalStorage (scoped per-test TMPDIR for hermetic spool assertion)
     const spoolRoot = await makeTempDir('qwen-pw-spool-');

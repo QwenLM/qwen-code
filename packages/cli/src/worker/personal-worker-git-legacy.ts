@@ -503,7 +503,7 @@ async function inspect(
         env: gitReaderEnv({ GIT_INDEX_FILE: index }),
       },
     );
-    const cachedPaths = new TextDecoder('utf8').decode(cachedBytes).split('\0');
+    const cachedPaths = cachedBytes.toString('utf8').split('\0');
     for (const entry of cachedPaths) {
       if (entry && !isWorkspaceFilePath(entry)) throw new Error();
     }
@@ -521,10 +521,15 @@ async function inspect(
       ),
       listUntrackedPaths(root, index, gitDir, deadline - Date.now(), signal),
     ]);
-    const raw = new TextDecoder('utf8').decode(statusBytes);
-    if (!raw.endsWith('\0')) throw new Error();
-    const [header, ...tokens] = raw.slice(0, -1).split('\0');
-    const branch = parseStatusBranchLine(header);
+    if (statusBytes.at(-1) !== 0) throw new Error();
+    const headerEnd = statusBytes.indexOf(0);
+    const branch = parseStatusBranchLine(
+      statusBytes.toString('utf8', 0, headerEnd),
+    );
+    // Git -z returns raw path bytes. Latin-1 round-trips them through the Set
+    // without conflating distinct names that decode to the same UTF-8 replacement.
+    const tokens = statusBytes.toString('latin1', headerEnd + 1).split('\0');
+    tokens.pop();
     if (!branch.detached && !branch.branch) throw new Error();
     const paths = new Set<string>();
     for (let i = 0; i < tokens.length; i++) {
@@ -537,8 +542,10 @@ async function inspect(
       changed: paths.size + untrackedListing.count,
     };
     if (operation === 'diff') {
+      const prefix = Buffer.from(`${root}/`);
       for (const path of paths) {
-        const info = await lstat(join(root, path), {
+        const file = Buffer.concat([prefix, Buffer.from(path, 'latin1')]);
+        const info = await lstat(file, {
           bigint: true,
         }).catch((error: NodeJS.ErrnoException) => {
           // A tracked file can be deleted by replacing its parent with a file.

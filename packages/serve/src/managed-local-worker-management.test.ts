@@ -657,12 +657,7 @@ it('backfills Java registration when only the Gateway record exists', async () =
     registeredAliasId: workspace.workspaceId,
     displayName: workspace.displayName,
     ownerActorId: options.actorId,
-    idempotencyKey: `pw-workspace-${createHash('sha256')
-      .update(
-        `${options.tenantId}\0${workspace.physicalKey}\0${workspace.workspaceId}`,
-      )
-      .digest('hex')
-      .slice(0, 32)}`,
+    idempotencyKey: 'pw-workspace-020c3bd371c657963475731ba6e79d37',
   });
   expect(upstream.mock.calls[4]?.[0]).toBe(
     `${options.java.url}/api/agent/web-shell/v1/workspaces/get`,
