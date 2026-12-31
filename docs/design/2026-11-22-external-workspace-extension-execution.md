@@ -67,10 +67,10 @@ Skill instructions identify the extension context and `$QWEN_EXTENSION_ROOT`.
 Python bytecode writes are disabled so imports do not mutate pinned packages.
 Child Agent degradation is explicit in the effective component contract.
 
-Background Shell commands and Monitors run on this profile once two switches are
-on: runtime observation on the server and on the Worker. The Worker declares that
-it can account for work that outlives its call, and the Broker admits such a
-call only then. See
+Background Shell commands and Monitors run on this profile without any setting.
+The Worker declares that it can account for work that outlives its call, and the
+Broker admits such a call only then. `QWEN_MANAGED_RUNTIME_OBSERVATION=0` on the
+Worker turns this off. See
 [background work on external Workers](2026-12-30-managed-external-background-work.md).
 Without the declaration, a call that asks for one gets a tool error once the
 Runtime is known, and the other calls of the same batch still run. The Broker

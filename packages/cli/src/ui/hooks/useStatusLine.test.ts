@@ -83,7 +83,6 @@ const getMockContentGeneratorConfig = (): MockContentGeneratorConfig => ({
 });
 
 const mockConfig = {
-  getShellExecutionConfig: vi.fn<() => object>(() => ({})),
   getShellExecutionSandbox: vi.fn<() => object | undefined>(() => undefined),
   getTargetDir: vi.fn(() => '/test/dir'),
   getModel: vi.fn(() => 'test-model'),
@@ -168,8 +167,6 @@ describe('useStatusLine', () => {
     vi.clearAllMocks();
     theme.text.accent = '';
     mockConfig.getShellExecutionSandbox.mockReturnValue(undefined);
-    mockConfig.getShellExecutionConfig.mockReturnValue({});
-    vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', undefined);
     lastExecCommand = undefined;
     stdinWrittenData = '';
     stdinErrorHandler = undefined;
@@ -224,7 +221,6 @@ describe('useStatusLine', () => {
   });
 
   afterEach(() => {
-    vi.unstubAllEnvs();
     chalk.level = originalChalkLevel;
     vi.useRealTimers();
   });
@@ -246,41 +242,6 @@ describe('useStatusLine', () => {
         act(() => {
           vi.advanceTimersByTime(10_000);
         });
-        expect(child_process.exec).not.toHaveBeenCalled();
-      },
-    );
-
-    it.each(['config', 'env'])(
-      'blocks command and PR lookups under the %s execution policy',
-      (source) => {
-        if (source === 'env') {
-          vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', '1');
-        } else {
-          mockConfig.getShellExecutionConfig.mockReturnValue({
-            executionPolicy: {
-              enabled: true,
-              filesystem: 'read-only',
-              writablePaths: [],
-              failClosed: true,
-            },
-          });
-        }
-        setStatusLineConfig({
-          type: 'command',
-          command: 'echo test',
-          refreshInterval: 1,
-        });
-        const { result, rerender } = renderHook(() => useStatusLine());
-        act(() => {
-          vi.advanceTimersByTime(2000);
-        });
-        expect(result.current.lines).toEqual([]);
-        setStatusLineConfig({
-          type: 'preset',
-          items: ['pull-request-number', 'model'],
-        });
-        rerender();
-        expect(result.current.lines.join(' ')).toContain('Test Model');
         expect(child_process.exec).not.toHaveBeenCalled();
       },
     );

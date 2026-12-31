@@ -12,6 +12,12 @@ import type {
 import type { PrAttention } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
+import {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+} from '@qwen-code/acp-protocol/child/load-replay.js';
 import type {
   ApprovalMode,
   ManagedToolV2Client,
@@ -803,10 +809,12 @@ export {
   WORKTREE_MCP_DEFER_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
-export const LOAD_REPLAY_BULK_MODE = 'bulk';
-export const LOAD_REPLAY_VERSION = 1 as const;
-export const LOAD_REPLAY_MAX_BYTES = 32 * 1024 * 1024;
-export const LOAD_REPLAY_MAX_UPDATES = 10_000;
+export {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+};
 
 export const MANAGED_SESSION_STORE_META_KEY = 'qwen.managedSessionStore.v1';
 export const SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND =

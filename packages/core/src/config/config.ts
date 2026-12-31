@@ -95,10 +95,6 @@ import {
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
-import {
-  resolveActiveExecutionPolicy,
-  resolveSessionExecutionPolicy,
-} from '../services/shell-execution-policy.js';
 import type { VisionBridgeModelSelection } from '../services/visionBridge/vision-bridge-service.js';
 import {
   getQualifiedVisionModelId,
@@ -256,6 +252,7 @@ import {
   createDenialState,
   resetDenialState,
 } from '../permissions/denialTracking.js';
+import { ClassifierHealth } from '../permissions/classifier-health.js';
 import { parseRule } from '../permissions/rule-parser.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
@@ -2692,6 +2689,7 @@ export class Config {
     seenVersion: 0,
   };
   private autoModeDenialState: AutoModeDenialState = createDenialState();
+  private classifierHealth?: { scope: string; health: ClassifierHealth };
   private readonly accessibility: AccessibilitySettings;
   private readonly showResponseTokensPerSecond: boolean;
   private readonly telemetrySettings: ResolvedTelemetrySettings;
@@ -2888,9 +2886,6 @@ export class Config {
   private readonly preventSystemSleep: boolean;
   private readonly skipNextSpeakerCheck: boolean;
   private shellExecutionConfig: ShellExecutionConfig;
-  // cwd is mutable. A directory change must never grant new writable mounts.
-  private readonly initialShellRoot: string;
-  private shellPolicySource: ShellExecutionConfig['executionPolicy'];
   private arenaManager: ArenaManager | null = null;
   private arenaManagerChangeCallback:
     | ((manager: ArenaManager | null) => void)
@@ -3446,13 +3441,14 @@ export class Config {
       params.shouldUseNodePtyShell ?? shouldDefaultToNodePty();
     this.preventSystemSleep = params.preventSystemSleep ?? true;
     this.skipNextSpeakerCheck = params.skipNextSpeakerCheck ?? true;
-    this.initialShellRoot = this.targetDir;
     this.shellExecutionConfig = {
-      terminalWidth: 80,
-      terminalHeight: 24,
-      showColor: false,
+      terminalWidth: params.shellExecutionConfig?.terminalWidth ?? 80,
+      terminalHeight: params.shellExecutionConfig?.terminalHeight ?? 24,
+      showColor: params.shellExecutionConfig?.showColor ?? false,
+      pager: params.shellExecutionConfig?.pager,
+      maxBufferedOutputBytes:
+        params.shellExecutionConfig?.maxBufferedOutputBytes,
     };
-    this.setShellExecutionConfig(params.shellExecutionConfig ?? {});
     this.truncateToolOutputThreshold =
       params.truncateToolOutputThreshold ??
       DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD;
@@ -6145,6 +6141,7 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
+    if (isSessionTransition) this.classifierHealth = undefined;
     if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
@@ -7082,6 +7079,8 @@ export class Config {
    * Pass undefined or an empty string to clear the fast model override.
    */
   setFastModel(model: string | undefined): void {
+    if (this.fastModel !== (model || undefined))
+      this.classifierHealth = undefined;
     this.fastModel = model || undefined;
   }
 
@@ -10028,6 +10027,23 @@ export class Config {
     return this.permissionsAutoMode;
   }
 
+  getClassifierHealth(): ClassifierHealth {
+    const generation = this.getContentGeneratorConfig();
+    const scope = JSON.stringify([
+      this.getSessionId(),
+      this.getApprovalModeRevision(),
+      generation?.authType,
+      generation?.baseUrl,
+      this.getModel(),
+      this.getFastModel(),
+      this.getAutoModeSettings().classifier,
+    ]);
+    if (this.classifierHealth?.scope !== scope) {
+      this.classifierHealth = { scope, health: new ClassifierHealth() };
+    }
+    return this.classifierHealth.health;
+  }
+
   /**
    * Returns the AUTO mode denialTracking state for the current session.
    * Used by the scheduler to decide whether to fall back from classifier
@@ -12718,21 +12734,6 @@ export class Config {
   }
 
   setShellExecutionConfig(config: ShellExecutionConfig): void {
-    const has = (k: keyof ShellExecutionConfig) =>
-      Object.prototype.hasOwnProperty.call(config, k);
-    // A resize may spread the last snapshot back into this setter. Keep the
-    // source policy so its derived root never becomes an explicit override.
-    const source =
-      has('executionPolicy') &&
-      config.executionPolicy !== this.shellExecutionConfig.executionPolicy
-        ? config.executionPolicy
-        : this.shellPolicySource;
-    this.shellPolicySource = resolveActiveExecutionPolicy(source);
-    const root = has('sessionRoot')
-      ? config.sessionRoot
-      : this.shellExecutionConfig.sessionRoot;
-    const sessionRoot =
-      root ?? (this.shellPolicySource ? this.initialShellRoot : undefined);
     this.shellExecutionConfig = {
       terminalWidth:
         config.terminalWidth ?? this.shellExecutionConfig.terminalWidth,
@@ -12740,19 +12741,12 @@ export class Config {
         config.terminalHeight ?? this.shellExecutionConfig.terminalHeight,
       showColor: config.showColor ?? this.shellExecutionConfig.showColor,
       // pager: undefined is a valid explicit clear; ?? would preserve the old value.
-      pager: has('pager') ? config.pager : this.shellExecutionConfig.pager,
+      pager: Object.prototype.hasOwnProperty.call(config, 'pager')
+        ? config.pager
+        : this.shellExecutionConfig.pager,
       maxBufferedOutputBytes:
         config.maxBufferedOutputBytes ??
         this.shellExecutionConfig.maxBufferedOutputBytes,
-      ...(sessionRoot !== undefined ? { sessionRoot } : {}),
-      ...(this.shellPolicySource
-        ? {
-            executionPolicy: resolveSessionExecutionPolicy(
-              this.shellPolicySource,
-              sessionRoot,
-            ),
-          }
-        : {}),
     };
   }
   getScreenReader(): boolean {

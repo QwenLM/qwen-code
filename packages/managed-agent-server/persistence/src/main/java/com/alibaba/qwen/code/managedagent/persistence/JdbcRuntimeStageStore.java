@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
 import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.persistence.BackgroundRunRows;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -100,23 +101,27 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
 
     @Override
     public List<PullableRun> findPullableRuns() {
+        String background = "SELECT b.tenant_id, b.workspace_id, e.harness_session_id, e.runtime_session_id,"
+                + " e.binding_id, e.runtime_generation, e.execution_call_id, e.traceparent, e.tracestate"
+                + " FROM ma_tool_execution e"
+                + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
+                + " AND b.runtime_generation = e.runtime_generation"
+                + " WHERE e.execution_state = 'PREPARED' AND b.binding_state = 'READY'"
+                // The suffix predicate must spend the LIMIT budget on
+                // background runs only: filtering in the row mapper
+                // let 256 foreground PREPARED rows starve every
+                // background run sorting past the cutoff.
+                // Exclude terminal holds (terminal-attach:*:process):
+                // terminals have no shell-publisher outbox and would
+                // otherwise poll as missing every cooldown tick.
+                + " AND e.execution_call_id LIKE '%:process'"
+                + " AND e.execution_call_id NOT LIKE 'terminal-attach:%'"
+                + " AND b.provisioner_kind ";
+        // A run on an external worker ends only when its last entry is pulled,
+        // so one that the LIMIT always cut off would keep its Session open.
         return jdbc.query(
-                "SELECT b.tenant_id, b.workspace_id, e.harness_session_id, e.runtime_session_id,"
-                        + " e.binding_id, e.runtime_generation, e.execution_call_id, e.traceparent, e.tracestate"
-                        + " FROM ma_tool_execution e"
-                        + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
-                        + " AND b.runtime_generation = e.runtime_generation"
-                        + " WHERE e.execution_state = 'PREPARED' AND b.binding_state = 'READY'"
-                        // The suffix predicate must spend the LIMIT budget on
-                        // background runs only: filtering in the row mapper
-                        // let 256 foreground PREPARED rows starve every
-                        // background run sorting past the cutoff.
-                        // Exclude terminal holds (terminal-attach:*:process):
-                        // terminals have no shell-publisher outbox and would
-                        // otherwise poll as missing every cooldown tick.
-                        + " AND e.execution_call_id LIKE '%:process'"
-                        + " AND e.execution_call_id NOT LIKE 'terminal-attach:%'"
-                        + " ORDER BY e.binding_id, e.execution_call_id LIMIT 256",
+                background + "= ? UNION ALL (" + background
+                        + "<> ? ORDER BY e.binding_id, e.execution_call_id LIMIT 256)",
                 (rs, index) -> {
                     String rawCallId = utf8(rs, "execution_call_id");
                     if (!rawCallId.endsWith(PROCESS_SUFFIX)) {
@@ -132,7 +137,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                             rs.getLong("runtime_generation"),
                             invocationId,
                             TraceContext.parse(rs.getString("traceparent"), rs.getString("tracestate")));
-                }).stream().filter(item -> item != null).toList();
+                }, RuntimeProviderKinds.EXTERNAL_WORKSPACE, RuntimeProviderKinds.EXTERNAL_WORKSPACE)
+                .stream().filter(item -> item != null).toList();
     }
 
     @Override
