@@ -443,7 +443,7 @@ export class TurnLifecycleController {
     };
 
     if (
-      isMcpEventUnreadNotice(origin, parsed) &&
+      isMcpEventUnreadNotice(parsed) &&
       this.host.shouldAdmitMcpEventNotice &&
       !this.host.shouldAdmitMcpEventNotice(sessionId)
     ) {
@@ -704,11 +704,9 @@ function isTurnScopedSessionUpdate(
 }
 
 function isMcpEventUnreadNotice(
-  origin: { kind?: string; taskType?: string } | undefined,
   parsed: ParsedTaskNotification | undefined,
 ): boolean {
   const isMcpEvent =
-    origin?.taskType === 'mcp_events' ||
     parsed?.taskId.startsWith('mcpev_') === true ||
     parsed?.summary?.startsWith('MCP events ') === true;
   if (!isMcpEvent) return false;

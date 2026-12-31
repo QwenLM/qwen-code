@@ -203,9 +203,33 @@ describe('sidecar persistence and collection', () => {
       projectTempDir: temp,
       sessionId: SID,
       task: makeBashTask({
-        id: 'b-subagent',
-        toolUseId: 'subagent-inner-call',
+        id: 'b-subagent-kept',
+        toolUseId: 'subagent-inner-call-1',
         ownerAgentId: 'agent-1',
+      }),
+      ownerCallId: 'call-agent-kept',
+      cwd: '/work',
+      interruptedBy: 'daemon_shutdown',
+    });
+    await writeInterruptedShellSidecar({
+      projectTempDir: temp,
+      sessionId: SID,
+      task: makeBashTask({
+        id: 'b-subagent-rewound',
+        toolUseId: 'subagent-inner-call-2',
+        ownerAgentId: 'agent-2',
+      }),
+      ownerCallId: 'call-agent-rewound',
+      cwd: '/work',
+      interruptedBy: 'daemon_shutdown',
+    });
+    await writeInterruptedShellSidecar({
+      projectTempDir: temp,
+      sessionId: SID,
+      task: makeBashTask({
+        id: 'b-subagent-legacy',
+        toolUseId: 'subagent-inner-call-3',
+        ownerAgentId: 'agent-3',
       }),
       cwd: '/work',
       interruptedBy: 'daemon_shutdown',
@@ -230,6 +254,13 @@ describe('sidecar persistence and collection', () => {
                 args: { command: 'sleep 60', run_in_background: true },
               },
             },
+            {
+              functionCall: {
+                id: 'call-agent-kept',
+                name: 'Agent',
+                args: { prompt: 'run bg shell' },
+              },
+            },
           ],
         },
       },
@@ -240,8 +271,11 @@ describe('sidecar persistence and collection', () => {
       sessionId: SID,
       activeTranscriptRecords: activeRecords,
     });
-    expect(notices).toHaveLength(2);
-    expect(notices.map((n) => n.taskId)).toEqual(['b-kept', 'b-subagent']);
+    expect(notices.map((n) => n.taskId)).toEqual([
+      'b-kept',
+      'b-subagent-kept',
+      'b-subagent-legacy',
+    ]);
     expect(notices[0]).toMatchObject({
       taskId: 'b-kept',
       displayText:
@@ -258,9 +292,12 @@ describe('sidecar persistence and collection', () => {
     expect(await markInterruptedShellReported(temp, SID, 'b-kept')).toBe(true);
     // Marking a second time is idempotent.
     expect(await markInterruptedShellReported(temp, SID, 'b-kept')).toBe(true);
-    expect(await markInterruptedShellReported(temp, SID, 'b-subagent')).toBe(
-      true,
-    );
+    expect(
+      await markInterruptedShellReported(temp, SID, 'b-subagent-kept'),
+    ).toBe(true);
+    expect(
+      await markInterruptedShellReported(temp, SID, 'b-subagent-legacy'),
+    ).toBe(true);
 
     const reportedStat = await lstat(
       path.join(temp, 'background-shells', SID, 'shell-b-kept.reported'),
@@ -317,12 +354,68 @@ describe('sidecar persistence and collection', () => {
       cwd: '/work',
       interruptedBy: 'daemon_shutdown',
     });
-    await collectInterruptedShells({
+    const emptyTranscriptNotices = await collectInterruptedShells({
       projectTempDir: temp,
       sessionId: SID,
       loadActiveTranscriptRecords,
     });
     expect(loadActiveTranscriptRecords).toHaveBeenCalledTimes(1);
+    // Empty active transcript fails open rather than suppressing real interruptions.
+    expect(emptyTranscriptNotices.map((n) => n.taskId)).toEqual([
+      'b-no-tool',
+      'b-with-tool-1',
+      'b-with-tool-2',
+    ]);
+  });
+
+  it('anchors on tool_result callId and rejects non-cancelled sidecar status', async () => {
+    const temp = await makeTempDir();
+    await writeInterruptedShellSidecar({
+      projectTempDir: temp,
+      sessionId: SID,
+      task: makeBashTask({ id: 'b-res-anchored', toolUseId: 'call-tr-1' }),
+      cwd: '/work',
+      interruptedBy: 'daemon_shutdown',
+    });
+    const shellDir = path.join(temp, 'background-shells', SID);
+    await writeFile(
+      path.join(shellDir, 'shell-b-not-cancelled.status'),
+      JSON.stringify({
+        id: 'b-not-cancelled',
+        status: 'completed',
+        interruptedBy: 'daemon_shutdown',
+        command: 'echo hi',
+        description: 'echo',
+        cwd: '/work',
+        startTime: 100,
+        endTime: 200,
+      }),
+      'utf8',
+    );
+    expect(readInterruptedShellSidecar(shellDir, 'b-not-cancelled')).toBeNull();
+
+    const toolResultOnlyRecords: ProjectedChatRecord[] = [
+      {
+        uuid: 'tr-1',
+        parentUuid: null,
+        sessionId: SID,
+        version: '1.0.0',
+        timestamp: '2026-12-30T00:00:00.000Z',
+        type: 'tool_result',
+        cwd: '/work',
+        toolCallResult: {
+          callId: 'call-tr-1',
+          status: 'success',
+          resultDisplay: 'started',
+        },
+      },
+    ];
+    const notices = await collectInterruptedShells({
+      projectTempDir: temp,
+      sessionId: SID,
+      activeTranscriptRecords: toolResultOnlyRecords,
+    });
+    expect(notices.map((n) => n.taskId)).toEqual(['b-res-anchored']);
   });
 
   it('omits truncated toolUseId from recovered notice backgroundTask', async () => {

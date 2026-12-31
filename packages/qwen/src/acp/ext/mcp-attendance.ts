@@ -25,7 +25,7 @@ import { normalizeSessionId } from '../session-id.js';
 /** Unattended MCP event notices allowed per session before auto-pausing. */
 export const MAX_UNATTENDED_MCP_NOTICES = 20;
 
-const MAX_RECENT_ATTENDANCE_KEYS = 5_000;
+export const MAX_RECENT_ATTENDANCE_KEYS = 5_000;
 
 export interface PromptAttendanceDecision {
   readonly attended: boolean;

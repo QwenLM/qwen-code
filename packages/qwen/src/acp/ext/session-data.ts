@@ -2933,10 +2933,33 @@ export async function loadSessionTranscriptRecords(
   return loaded?.projected.records;
 }
 
+export function selectVisibleHistoryRecords(
+  records: readonly ProjectedChatRecord[],
+  hideInheritedHistory: boolean,
+): ProjectedChatRecord[] {
+  const sourceBoundary = records.findIndex(
+    (record) =>
+      record.type === 'system' &&
+      (record as { subtype?: string }).subtype === 'session_source' &&
+      record.systemPayload?.['sourceType'] === 'side_task',
+  );
+  // A persisted side-task source boundary is authoritative for every replay;
+  // callers cannot opt inherited parent history back into that child session.
+  if (sourceBoundary >= 0) {
+    return records
+      .slice(sourceBoundary)
+      .filter((record) => record.forkedFrom === undefined);
+  }
+  return hideInheritedHistory
+    ? records.filter((record) => record.forkedFrom === undefined)
+    : [...records];
+}
+
 export async function loadSessionReplayRecords(
   sessionId: string,
   cwd: string | undefined,
   host: SessionDataHost,
+  options: { readonly hideInheritedHistory?: boolean } = {},
 ): Promise<LoadedSessionReplay | undefined> {
   const normalizedId = normalizeSessionId(sessionId);
   const busyBeforeRead = isSessionBusy(host, normalizedId);
@@ -2948,9 +2971,13 @@ export async function loadSessionReplayRecords(
     loaded.projected.complete &&
     !busyBeforeRead &&
     !isSessionBusy(host, normalizedId);
+  const visibleRecords = selectVisibleHistoryRecords(
+    loaded.projected.records,
+    options.hideInheritedHistory === true,
+  );
   const updates =
-    loaded.projected.records.length > 0
-      ? projectRecordsToSessionUpdates(loaded.projected.records, {
+    visibleRecords.length > 0
+      ? projectRecordsToSessionUpdates(visibleRecords, {
           finalizeDangling,
         })
       : [];
@@ -3003,7 +3030,7 @@ export function buildBulkLoadReplayEnvelope<
   readonly includedNotices: TNotice[];
   readonly overflowNotices: TNotice[];
 } {
-  const maxBytes = options.maxBytes ?? LOAD_REPLAY_MAX_BYTES;
+  const maxBytes = options.maxBytes ?? UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES;
   const maxUpdates = options.maxUpdates ?? LOAD_REPLAY_MAX_UPDATES;
   const sourceUpdates = loaded?.updates ?? [];
   let hasMore = false;

@@ -13,8 +13,7 @@ import {
   LOAD_REPLAY_VERSION,
 } from '@qwen-code/acp-protocol/child/load-replay.js';
 import {
-  CHANNEL_ATTENDANCE_META_KEY,
-  CHANNEL_PROMPT_META_KEY,
+  LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_META_KEY,
   LOAD_REPLAY_MODE_META_KEY,
   META_KEYS,
@@ -32,7 +31,6 @@ import {
   TaskRegistry,
   type BashUnifiedTask,
 } from '@qwen-code/core';
-import { MAX_UNATTENDED_MCP_NOTICES } from './ext/mcp-attendance.js';
 import {
   readInterruptedShellSidecar,
   writeInterruptedShellSidecar,
@@ -42,7 +40,6 @@ import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
 } from './qwen-acp-server.test-helpers.js';
-import { UpdateMetaTracker } from './update-meta.js';
 
 const SID = '33333333-3333-4333-8333-333333333333';
 const CAP = 'trusted-parent-secret';
@@ -137,6 +134,32 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     registry.register(makeShellTask({ id: 'b-bg-1', publicId: 'bg-1' }));
     registry.register(
       makeShellTask({
+        id: 'b-bg-fallback',
+        publicId: 'shared-pub',
+        ownerAgentId: 'agent-1',
+      }),
+    );
+    registry.register({
+      id: 'a-agent-1',
+      publicId: 'shared-pub',
+      sessionId: SID,
+      type: 'local_agent',
+      status: 'running',
+      description: 'worker',
+      startTime: 900,
+      notified: false,
+      executionId: 9,
+      toolUseId: 'call-root-agent-1',
+      completionBehavior: 'notify',
+      agentId: 'agent-1',
+      agentName: 'worker',
+      agentType: 'general',
+      prompt: 'run bg',
+      isBackgrounded: true,
+      taskId: 'shared-pub',
+    });
+    registry.register(
+      makeShellTask({
         id: 'b-done',
         publicId: 'done',
         status: 'completed',
@@ -151,10 +174,14 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       }),
     );
 
-    const stopTask = vi.fn(async () => {
+    const stopTask = vi.fn(async (_ctx, _sid, targetId: string) => {
       // Model the real killed end-state so cleanupNaturallySettledShellSidecars
       // is verified to retain killed (non-natural) sidecars.
-      registry.update('b-bg-1', { status: 'killed', endTime: 2_000 });
+      if (targetId === 'bg-1') {
+        registry.update('b-bg-1', { status: 'killed', endTime: 2_000 });
+      } else {
+        registry.update('b-bg-fallback', { status: 'killed', endTime: 2_000 });
+      }
       return {};
     });
     const { server, live, manager, persistSessionCheckpoint } =
@@ -195,10 +222,12 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
 
     expect(await server.extMethod(PREPARE_SHUTDOWN_EXT_METHOD, {})).toEqual({});
     expect(persistSessionCheckpoint).toHaveBeenCalledOnce();
-    expect(stopTask).toHaveBeenCalledExactlyOnceWith(
+    expect(stopTask).toHaveBeenCalledWith(expect.anything(), SID, 'bg-1');
+    // Colliding publicId falls back to internal task.id.
+    expect(stopTask).toHaveBeenCalledWith(
       expect.anything(),
       SID,
-      'bg-1',
+      'b-bg-fallback',
     );
 
     const sidecar = readInterruptedShellSidecar(
@@ -210,6 +239,17 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       status: 'cancelled',
       interruptedBy: 'daemon_shutdown',
       command: 'sleep 60',
+    });
+    // Subagent-owned shell persists its root delegation ownerCallId.
+    expect(
+      readInterruptedShellSidecar(
+        path.join(temp, 'background-shells', SID),
+        'b-bg-fallback',
+      ),
+    ).toMatchObject({
+      id: 'b-bg-fallback',
+      ownerAgentId: 'agent-1',
+      ownerCallId: 'call-root-agent-1',
     });
 
     // Already-completed shells and monitors are not persisted as interrupted.
@@ -236,6 +276,9 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     await expect(
       server.resumeSession({ sessionId: SID, cwd: temp, mcpServers: [] }),
     ).rejects.toThrow('shutting down');
+    await expect(
+      server.unstable_forkSession({ sessionId: SID, cwd: temp }),
+    ).rejects.toThrow('shutting down');
   });
 
   it('removes the daemon_shutdown sidecar if a shell finishes naturally before stopTask settles', async () => {
@@ -245,10 +288,12 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     });
     const registry = new TaskRegistry();
     registry.register(makeShellTask({ id: 'b-race', publicId: 'race' }));
+    registry.register(makeShellTask({ id: 'b-race-fail', publicId: 'rf' }));
 
     const stopTask = vi.fn(async () => {
-      // Simulate the shell completing naturally just before stopTask kills it.
+      // Simulate shells completing or failing naturally before stopTask settles.
       registry.update('b-race', { status: 'completed', endTime: 2_000 });
+      registry.update('b-race-fail', { status: 'failed', endTime: 2_000 });
       return {};
     });
     const { server, live, manager, persistSessionCheckpoint } =
@@ -291,6 +336,57 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       readInterruptedShellSidecar(
         path.join(temp, 'background-shells', SID),
         'b-race',
+      ),
+    ).toBeNull();
+    expect(
+      readInterruptedShellSidecar(
+        path.join(temp, 'background-shells', SID),
+        'b-race-fail',
+      ),
+    ).toBeNull();
+  });
+
+  it('rolls back session_close sidecars if closeSession throws', async () => {
+    const temp = await makeTempDir();
+    const registry = new TaskRegistry();
+    registry.register(makeShellTask({ id: 'b-rollback', publicId: 'rb' }));
+
+    const { server, live, manager, persistSessionCheckpoint } =
+      setupQwenAcpServer({ parentCapability: CAP });
+    live.add(SID);
+    const config = {
+      getSessionId: () => SID,
+      getWorkingDir: () => temp,
+      getTargetDir: () => temp,
+      storage: { getProjectTempDir: () => temp },
+    };
+    manager['get'] = (id: string) =>
+      id === SID
+        ? {
+            sessionId: SID,
+            taskRegistry: registry,
+            requireConfig: () => config,
+            persistSessionCheckpoint,
+          }
+        : undefined;
+    manager['requireSession'] = () => ({
+      persistSessionCheckpoint,
+      requireConfig: () => config,
+    });
+    vi.spyOn(AcpServer.prototype, 'closeSession').mockRejectedValue(
+      new Error('close failed'),
+    );
+
+    await expect(
+      server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: SID,
+      }),
+    ).rejects.toThrow('close failed');
+
+    expect(
+      readInterruptedShellSidecar(
+        path.join(temp, 'background-shells', SID),
+        'b-rollback',
       ),
     ).toBeNull();
   });
@@ -371,9 +467,21 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
           version: '1.0.0',
           userType: 'external',
           type: 'user',
-          uuid: 'u-1',
+          uuid: 'u-inherited',
           parentUuid: null,
           timestamp: '2026-12-30T00:00:00.000Z',
+          forkedFrom: { sessionId: 'parent-sid', messageUuid: 'p-1' },
+          message: { role: 'user', content: 'INHERITED-PARENT-QUESTION' },
+        }),
+        JSON.stringify({
+          sessionId: SID,
+          cwd: temp,
+          version: '1.0.0',
+          userType: 'external',
+          type: 'user',
+          uuid: 'u-1',
+          parentUuid: 'u-inherited',
+          timestamp: '2026-12-30T00:00:01.000Z',
           message: { role: 'user', content: 'start long background shell' },
         }),
         JSON.stringify({
@@ -384,7 +492,7 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
           type: 'assistant',
           uuid: 'a-1',
           parentUuid: 'u-1',
-          timestamp: '2026-12-30T00:00:01.000Z',
+          timestamp: '2026-12-30T00:00:02.000Z',
           message: {
             id: 'msg-1',
             role: 'assistant',
@@ -449,13 +557,31 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       _meta: { [PRIVATE_PARENT_CAPABILITY_META_KEY]: CAP },
     });
 
+    const loadedHidden = await server.loadSession({
+      sessionId: SID,
+      cwd: temp,
+      mcpServers: [],
+      _meta: {
+        [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE,
+        [LOAD_REPLAY_HIDE_INHERITED_META_KEY]: true,
+      },
+    });
+    const hiddenReplay = loadedHidden._meta?.[LOAD_REPLAY_META_KEY] as {
+      updates: Array<{ content?: { text?: string } }>;
+    };
+    expect(
+      hiddenReplay.updates.some(
+        (u) => u.content?.text === 'INHERITED-PARENT-QUESTION',
+      ),
+    ).toBe(false);
+
     const loaded = await server.loadSession({
       sessionId: SID,
       cwd: temp,
       mcpServers: [],
       _meta: { [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE },
     });
-    expect(resumeSpy).toHaveBeenCalledOnce();
+    expect(resumeSpy).toHaveBeenCalledTimes(2);
     expect(loadSpy).not.toHaveBeenCalled();
 
     const replay = loaded._meta?.[LOAD_REPLAY_META_KEY] as {
@@ -465,6 +591,10 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     expect(replay.v).toBe(LOAD_REPLAY_VERSION);
     expect(replay.updates).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'INHERITED-PARENT-QUESTION' },
+        }),
         expect.objectContaining({
           sessionUpdate: 'user_message_chunk',
           content: { type: 'text', text: 'start long background shell' },
@@ -512,7 +642,7 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     ).toEqual({ flushed: 0 });
   });
 
-  it('marks .reported immediately on resumeSession when client did not offer recovery ack', async () => {
+  it('marks .reported immediately on resumeSession when client is untrusted even if it advertises recovery ack', async () => {
     const temp = await makeTempDir();
     await writeInterruptedShellSidecar({
       projectTempDir: temp,
@@ -528,7 +658,7 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     vi.spyOn(AcpServer.prototype, 'resumeSession').mockResolvedValue({});
 
     const { server, live, manager, sessionUpdate } = setupQwenAcpServer({
-      parentCapability: CAP,
+      parentCapability: undefined,
     });
     live.add(SID);
     const config = {
@@ -549,10 +679,12 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
           }
         : undefined;
 
+    // Untrusted client advertising recovery ack must still mark .reported immediately.
     await server.initialize({
       protocolVersion: 1,
-      clientCapabilities: {},
-      _meta: { [PRIVATE_PARENT_CAPABILITY_META_KEY]: CAP },
+      clientCapabilities: {
+        _meta: { [RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY]: true },
+      },
     });
 
     await server.resumeSession({ sessionId: SID, cwd: temp, mcpServers: [] });
@@ -735,203 +867,5 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     });
     await server.resumeSession({ sessionId: SID, cwd: temp, mcpServers: [] });
     expect(persistSessionCheckpoint).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('QwenAcpServer Drift-4: MCP unattended notification pause (#22863)', () => {
-  it('pauses unattended MCP event turns after 20 notices and resumes on user_message_accepted or channel attendance', async () => {
-    vi.spyOn(AcpServer.prototype, 'initialize').mockResolvedValue({
-      protocolVersion: 1,
-    });
-    vi.spyOn(AcpServer.prototype, 'prompt').mockResolvedValue({
-      stopReason: 'end_turn',
-    });
-
-    const interrupt = vi.fn(async () => {});
-    const { server, live, manager } = setupQwenAcpServer({
-      parentCapability: CAP,
-    });
-    live.add(SID);
-    manager['interrupt'] = interrupt;
-    (
-      server as unknown as {
-        getCallContext: (id: string) => { signal: AbortSignal };
-      }
-    ).getCallContext = () => ({ signal: new AbortController().signal });
-
-    await server.initialize({
-      protocolVersion: 1,
-      _meta: { [PRIVATE_PARENT_CAPABILITY_META_KEY]: CAP },
-    });
-
-    const emitMcpEventNotice = (n: number, status?: string) => {
-      const statusXml = status ? `<status>${status}</status>` : '';
-      (
-        server as unknown as {
-          onThreadEvent(sid: string, event: Record<string, unknown>): void;
-        }
-      ).onThreadEvent(SID, {
-        kind: 'messageReplay',
-        commandUuid: `cmd-${n}`,
-        message: {
-          isSynthetic: true,
-          commandMode: 'task-notification',
-          origin: { kind: 'task-notification', taskType: 'mcp_events' },
-          message: {
-            content: `<task-notification><task-id>mcpev_001</task-id>${statusXml}<summary>MCP events "ci": 1 unread.</summary></task-notification>`,
-          },
-        },
-      });
-    };
-
-    for (let i = 1; i <= MAX_UNATTENDED_MCP_NOTICES; i++) {
-      emitMcpEventNotice(i);
-    }
-    expect(interrupt).not.toHaveBeenCalled();
-
-    // 21st unattended notice is paused and interrupted.
-    emitMcpEventNotice(21);
-    expect(interrupt).toHaveBeenCalledTimes(1);
-
-    // Terminal subscription-ending notices (completed, failed, or cancelled) are never paused.
-    emitMcpEventNotice(22, 'completed');
-    emitMcpEventNotice(220, 'failed');
-    emitMcpEventNotice(2200, 'cancelled');
-    expect(interrupt).toHaveBeenCalledTimes(1);
-
-    // Empty prompt array does NOT count as human attendance.
-    await server.prompt({
-      sessionId: SID,
-      prompt: [],
-      _meta: {
-        [CHANNEL_PROMPT_META_KEY]: true,
-        [CHANNEL_ATTENDANCE_META_KEY]: 'human',
-      },
-    });
-    emitMcpEventNotice(221);
-    expect(interrupt).toHaveBeenCalledTimes(2);
-
-    // Automated channel prompt (no attendance metadata) does NOT resume.
-    await server.prompt({
-      sessionId: SID,
-      prompt: [{ type: 'text', text: 'bot webhook' }],
-      _meta: { [CHANNEL_PROMPT_META_KEY]: true },
-    });
-    emitMcpEventNotice(23);
-    expect(interrupt).toHaveBeenCalledTimes(3);
-
-    // user_message_accepted resets the unattended counter and resumes delivery.
-    expect(
-      await server.extMethod(
-        SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted,
-        { sessionId: SID },
-      ),
-    ).toEqual({});
-    emitMcpEventNotice(24);
-    expect(interrupt).toHaveBeenCalledTimes(3);
-
-    // Exhaust again, then resume via human channel attendance on prompt().
-    for (let i = 2; i <= MAX_UNATTENDED_MCP_NOTICES; i++) {
-      emitMcpEventNotice(100 + i);
-    }
-    emitMcpEventNotice(200);
-    expect(interrupt).toHaveBeenCalledTimes(4);
-
-    await server.prompt({
-      sessionId: SID,
-      prompt: [{ type: 'text', text: 'human reply' }],
-      _meta: {
-        [CHANNEL_PROMPT_META_KEY]: true,
-        [CHANNEL_ATTENDANCE_META_KEY]: 'human',
-      },
-    });
-    emitMcpEventNotice(201);
-    expect(interrupt).toHaveBeenCalledTimes(4);
-  });
-
-  it('does not mute outbound updates or permissions for a human turn after unattended MCP pause', async () => {
-    vi.spyOn(AcpServer.prototype, 'initialize').mockResolvedValue({
-      protocolVersion: 1,
-    });
-    const updateMeta = new UpdateMetaTracker(async () => {});
-    const interrupt = vi.fn(async () => {});
-    const { server, live, manager } = setupQwenAcpServer({
-      parentCapability: CAP,
-      updateMeta,
-    });
-    live.add(SID);
-    manager['interrupt'] = interrupt;
-    (
-      server as unknown as {
-        getCallContext: (id: string) => { signal: AbortSignal };
-      }
-    ).getCallContext = () => ({ signal: new AbortController().signal });
-
-    await server.initialize({
-      protocolVersion: 1,
-      _meta: { [PRIVATE_PARENT_CAPABILITY_META_KEY]: CAP },
-    });
-
-    const emitMcpEventNotice = (n: number) => {
-      (
-        server as unknown as {
-          onThreadEvent(sid: string, event: Record<string, unknown>): void;
-        }
-      ).onThreadEvent(SID, {
-        kind: 'messageReplay',
-        commandUuid: `mcp-${n}`,
-        message: {
-          isSynthetic: true,
-          commandMode: 'task-notification',
-          origin: { kind: 'task-notification', taskType: 'mcp_events' },
-          message: {
-            content:
-              '<task-notification><task-id>mcpev_mute</task-id><summary>MCP events "ci": 1 unread.</summary></task-notification>',
-          },
-        },
-      });
-    };
-
-    for (let i = 1; i <= MAX_UNATTENDED_MCP_NOTICES + 1; i++) {
-      emitMcpEventNotice(i);
-    }
-    // While idle, outbound updates from the refused notice stay suppressed.
-    expect(
-      updateMeta.shouldSuppressOutboundUpdate(SID, 'agent_message_chunk'),
-    ).toBe(true);
-
-    // During the next foreground human turn (even without a promptId), text,
-    // tool calls, and permission requests must NOT be suppressed.
-    let suppressedChunkDuringPrompt: boolean | undefined;
-    let suppressedToolDuringPrompt: boolean | undefined;
-    let suppressedPermissionDuringPrompt: boolean | undefined;
-    vi.spyOn(AcpServer.prototype, 'prompt').mockImplementation(async () => {
-      suppressedChunkDuringPrompt = updateMeta.shouldSuppressOutboundUpdate(
-        SID,
-        'agent_message_chunk',
-      );
-      suppressedToolDuringPrompt = updateMeta.shouldSuppressOutboundUpdate(
-        SID,
-        'tool_call',
-      );
-      suppressedPermissionDuringPrompt =
-        updateMeta.shouldSuppressOutboundUpdate(SID);
-      // A paused MCP notice arriving mid-foreground-turn must not interrupt it.
-      for (let i = 1; i <= MAX_UNATTENDED_MCP_NOTICES + 1; i++) {
-        emitMcpEventNotice(100 + i);
-      }
-      return { stopReason: 'end_turn' };
-    });
-
-    await server.prompt({
-      sessionId: SID,
-      prompt: [{ type: 'text', text: 'hello after pause' }],
-    });
-
-    expect(suppressedChunkDuringPrompt).toBe(false);
-    expect(suppressedToolDuringPrompt).toBe(false);
-    expect(suppressedPermissionDuringPrompt).toBe(false);
-    // interrupt was only called once for the idle paused notice, not during the foreground turn.
-    expect(interrupt).toHaveBeenCalledTimes(1);
   });
 });

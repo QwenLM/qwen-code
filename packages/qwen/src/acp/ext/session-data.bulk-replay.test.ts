@@ -10,11 +10,13 @@ import {
   LOAD_REPLAY_MAX_UPDATES,
   LOAD_REPLAY_VERSION,
 } from '@qwen-code/acp-protocol/child/load-replay.js';
+import type { ProjectedChatRecord } from '@qwen-code/acp-protocol/transcript/index.js';
 import {
   buildBulkLoadReplayEnvelope,
   LOAD_REPLAY_MAX_BYTES as SESSION_DATA_LOAD_REPLAY_MAX_BYTES,
   LOAD_REPLAY_MAX_UPDATES as SESSION_DATA_LOAD_REPLAY_MAX_UPDATES,
   LOAD_REPLAY_VERSION as SESSION_DATA_LOAD_REPLAY_VERSION,
+  selectVisibleHistoryRecords,
 } from './session-data.js';
 
 describe('buildBulkLoadReplayEnvelope truncation and overflow', () => {
@@ -160,5 +162,85 @@ describe('buildBulkLoadReplayEnvelope truncation and overflow', () => {
     expect(byBytes.envelope.hasMore).toBe(true);
     expect(byBytes.includedNotices).toHaveLength(0);
     expect(byBytes.overflowNotices).toEqual([notice]);
+  });
+
+  it('defaults maxBytes to the unpaged 64 MiB ceiling so 32-64 MiB histories arrive whole', () => {
+    // 34 updates of ~1 MiB each (~34 MiB total): above 32 MiB, below 64 MiB - 4 KiB.
+    const payload = 'a'.repeat(1024 * 1024);
+    const updates = Array.from({ length: 34 }, () => ({
+      sessionUpdate: 'agent_message_chunk' as const,
+      content: { type: 'text' as const, text: payload },
+    }));
+    const result = buildBulkLoadReplayEnvelope(
+      { records: [], complete: true, updates },
+      [],
+    );
+    expect(result.envelope.hasMore).toBeUndefined();
+    expect(result.envelope.updates).toHaveLength(34);
+  });
+
+  it('marks partial and replayError when loaded transcript is incomplete', () => {
+    const result = buildBulkLoadReplayEnvelope(
+      { records: [], complete: false, updates: [] },
+      [],
+    );
+    expect(result.envelope.partial).toBe(true);
+    expect(result.envelope.replayError).toBe(
+      'Transcript file ended unexpectedly',
+    );
+  });
+});
+
+describe('selectVisibleHistoryRecords', () => {
+  const makeRecord = (
+    overrides: Omit<Partial<ProjectedChatRecord>, 'subtype'> & {
+      uuid: string;
+      subtype?: string;
+    },
+  ): ProjectedChatRecord =>
+    ({
+      parentUuid: null,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      version: '1.0.0',
+      timestamp: '2026-12-30T00:00:00.000Z',
+      type: 'user',
+      cwd: '/work',
+      ...overrides,
+    }) as ProjectedChatRecord;
+
+  it('hides forkedFrom records when hideInheritedHistory is true and keeps them otherwise', () => {
+    const records = [
+      makeRecord({
+        uuid: 'parent-1',
+        forkedFrom: { sessionId: 'parent-sid', messageUuid: 'p1' },
+      }),
+      makeRecord({ uuid: 'branch-1' }),
+    ];
+    expect(
+      selectVisibleHistoryRecords(records, true).map((r) => r.uuid),
+    ).toEqual(['branch-1']);
+    expect(
+      selectVisibleHistoryRecords(records, false).map((r) => r.uuid),
+    ).toEqual(['parent-1', 'branch-1']);
+  });
+
+  it('enforces persisted side_task session_source boundary unconditionally', () => {
+    const records = [
+      makeRecord({ uuid: 'before-boundary' }),
+      makeRecord({
+        uuid: 'boundary',
+        type: 'system',
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'side_task' },
+      }),
+      makeRecord({
+        uuid: 'forked-after',
+        forkedFrom: { sessionId: 'parent-sid', messageUuid: 'p2' },
+      }),
+      makeRecord({ uuid: 'own-after' }),
+    ];
+    expect(
+      selectVisibleHistoryRecords(records, false).map((r) => r.uuid),
+    ).toEqual(['boundary', 'own-after']);
   });
 });

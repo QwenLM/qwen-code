@@ -19,6 +19,7 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods
 import {
   classifyPromptAttendance,
   createMcpAttendanceController,
+  MAX_RECENT_ATTENDANCE_KEYS,
   MAX_UNATTENDED_MCP_NOTICES,
 } from './mcp-attendance.js';
 
@@ -236,6 +237,45 @@ describe('createMcpAttendanceController', () => {
     }
     expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
     controller.dispose();
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(true);
+  });
+
+  it('tracks unattended budgets per session and evicts old attendance keys past the ring bound', () => {
+    const sid2 = '22222222-2222-4222-8222-222222222222';
+    const controller = createMcpAttendanceController({
+      isTrustedParent: () => true,
+      isLive: (id) => id === SID || id === sid2,
+    });
+
+    for (let i = 0; i < MAX_UNATTENDED_MCP_NOTICES; i++) {
+      expect(controller.tryDeliverMcpNotice(SID)).toBe(true);
+    }
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
+    // Exhausting SID must not pause sid2.
+    expect(controller.tryDeliverMcpNotice(sid2)).toBe(true);
+
+    // Record KEY_A, then push MAX_RECENT_ATTENDANCE_KEYS distinct keys to evict KEY_A.
+    controller.handleUserMessageAccepted({
+      sessionId: SID,
+      attendanceKeys: [KEY_A],
+    });
+    for (let i = 1; i <= MAX_RECENT_ATTENDANCE_KEYS; i++) {
+      const hexKey = i.toString(16).padStart(64, '0');
+      controller.handleUserMessageAccepted({
+        sessionId: SID,
+        attendanceKeys: [hexKey],
+      });
+    }
+    for (let i = 0; i < MAX_UNATTENDED_MCP_NOTICES; i++) {
+      controller.tryDeliverMcpNotice(SID);
+    }
+    expect(controller.tryDeliverMcpNotice(SID)).toBe(false);
+
+    // Evicted KEY_A is accepted as fresh again and resumes the paused session.
+    controller.handleUserMessageAccepted({
+      sessionId: SID,
+      attendanceKeys: [KEY_A],
+    });
     expect(controller.tryDeliverMcpNotice(SID)).toBe(true);
   });
 

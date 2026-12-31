@@ -38,8 +38,10 @@ import {
   CHANNEL_LIVENESS_META_KEY,
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   INVOCATION_CONTEXT_META_KEY,
+  LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_META_KEY,
   LOAD_REPLAY_MODE_META_KEY,
+  LOAD_REPLAY_PAGE_SIZE_META_KEY,
   META_KEYS,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
   RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY,
@@ -137,9 +139,11 @@ import { handleSessionContextUsage } from './ext/session-context-usage.js';
 import {
   buildBulkLoadReplayEnvelope,
   createSessionDataHandlers,
+  LOAD_REPLAY_MAX_BYTES,
   loadSessionReplayRecords,
   loadSessionTranscriptRecords,
   SessionRuntimeStatsTracker,
+  UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
   type LoadedSessionReplay,
   type SessionDataHost,
 } from './ext/session-data.js';
@@ -2122,6 +2126,26 @@ export class QwenAcpServer extends AcpServer {
     return tasks;
   }
 
+  private resolveRootOwnerCallId(
+    task: BashUnifiedTask,
+    registry: ReturnType<QwenAcpServer['getLiveTaskRegistry']>,
+  ): string | undefined {
+    if (!task.ownerAgentId || !registry) return undefined;
+    let currentAgentId: string | undefined = task.ownerAgentId;
+    const visited = new Set<string>();
+    let rootToolUseId: string | undefined;
+    while (currentAgentId && !visited.has(currentAgentId)) {
+      visited.add(currentAgentId);
+      const owner = registry.get(`a-${currentAgentId}`);
+      if (!owner) break;
+      if (owner.toolUseId) {
+        rootToolUseId = owner.toolUseId;
+      }
+      currentAgentId = owner.ownerAgentId;
+    }
+    return rootToolUseId;
+  }
+
   private async persistInterruptedShellsForSession(
     sessionId: string,
     reason: ShellInterruptionReason,
@@ -2141,6 +2165,7 @@ export class QwenAcpServer extends AcpServer {
         canonicalId,
       };
     }
+    const registry = this.getLiveTaskRegistry(this.getLiveSession(sessionId));
     const config = this.getLiveSessionConfig(sessionId);
     const projectTempDir = config?.storage?.getProjectTempDir?.();
     const cwd =
@@ -2161,6 +2186,7 @@ export class QwenAcpServer extends AcpServer {
             cwd,
             interruptedBy: reason,
             endTime,
+            ownerCallId: this.resolveRootOwnerCallId(task, registry),
           }),
         })),
       );
@@ -2262,6 +2288,13 @@ export class QwenAcpServer extends AcpServer {
   ): Promise<LoadSessionResponse> {
     const projectTempDir = this.getLiveSessionProjectTempDir(params.sessionId);
     const canonicalId = this.getLiveSessionCanonicalId(params.sessionId);
+    const hideInheritedHistory =
+      params._meta?.[LOAD_REPLAY_HIDE_INHERITED_META_KEY] === true;
+    const rawPageSize = params._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY];
+    const hasPageSize =
+      typeof rawPageSize === 'number' &&
+      Number.isFinite(rawPageSize) &&
+      rawPageSize > 0;
     let loaded: LoadedSessionReplay | undefined;
     let replayReadError: string | undefined;
     try {
@@ -2269,6 +2302,7 @@ export class QwenAcpServer extends AcpServer {
         params.sessionId,
         params.cwd,
         this.sessionDataHost,
+        { hideInheritedHistory },
       );
     } catch (error) {
       replayReadError = error instanceof Error ? error.message : String(error);
@@ -2281,7 +2315,12 @@ export class QwenAcpServer extends AcpServer {
         })
       : [];
     const { envelope, includedNotices, overflowNotices } =
-      buildBulkLoadReplayEnvelope(loaded, notices, { replayReadError });
+      buildBulkLoadReplayEnvelope(loaded, notices, {
+        replayReadError,
+        maxBytes: hasPageSize
+          ? LOAD_REPLAY_MAX_BYTES
+          : UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
+      });
     if (projectTempDir) {
       for (const notice of includedNotices) {
         await this.markOrDeferRecoveredShell(

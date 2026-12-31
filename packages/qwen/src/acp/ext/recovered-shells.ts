@@ -43,7 +43,11 @@ const SIDECAR_DISPLAY_FIELDS = [
   'cwd',
   'outputFile',
 ] as const;
-export const SIDECAR_IDENTITY_FIELDS = ['toolUseId', 'ownerAgentId'] as const;
+export const SIDECAR_IDENTITY_FIELDS = [
+  'ownerCallId',
+  'toolUseId',
+  'ownerAgentId',
+] as const;
 export type SidecarIdentityField = (typeof SIDECAR_IDENTITY_FIELDS)[number];
 const SIDECAR_IDENTITY_FIELD_SET = new Set<string>(SIDECAR_IDENTITY_FIELDS);
 
@@ -61,6 +65,7 @@ export interface PersistedInterruptedShellSidecar {
   readonly outputFile?: string;
   readonly toolUseId?: string;
   readonly ownerAgentId?: string;
+  readonly ownerCallId?: string;
   readonly truncatedIds?: readonly SidecarIdentityField[];
 }
 
@@ -212,8 +217,10 @@ export async function writeInterruptedShellSidecar(options: {
   readonly cwd: string;
   readonly interruptedBy: ShellInterruptionReason;
   readonly endTime?: number;
+  readonly ownerCallId?: string;
 }): Promise<boolean> {
-  const { projectTempDir, sessionId, task, cwd, interruptedBy } = options;
+  const { projectTempDir, sessionId, task, cwd, interruptedBy, ownerCallId } =
+    options;
   if (!VALID_SHELL_ID_PATTERN.test(task.id)) return false;
   const resolved = resolveSessionShellDir(projectTempDir, sessionId);
   if (!resolved) return false;
@@ -253,6 +260,7 @@ export async function writeInterruptedShellSidecar(options: {
       ...(task.outputPath ? { outputFile: task.outputPath } : {}),
       ...(task.toolUseId ? { toolUseId: task.toolUseId } : {}),
       ...(task.ownerAgentId ? { ownerAgentId: task.ownerAgentId } : {}),
+      ...(ownerCallId ? { ownerCallId } : {}),
     };
 
     const content = serializeBoundedShellSidecar(payload);
@@ -383,6 +391,9 @@ export function readInterruptedShellSidecar(
       ...(typeof parsed['ownerAgentId'] === 'string'
         ? { ownerAgentId: parsed['ownerAgentId'] }
         : {}),
+      ...(typeof parsed['ownerCallId'] === 'string'
+        ? { ownerCallId: parsed['ownerCallId'] }
+        : {}),
       ...(rawTruncatedIds && rawTruncatedIds.length > 0
         ? { truncatedIds: rawTruncatedIds }
         : {}),
@@ -509,11 +520,17 @@ export async function collectInterruptedShells(options: {
 
       const truncatedIds = new Set(sidecar.truncatedIds);
       const hasTruncatedToolUseId = truncatedIds.has('toolUseId');
-      if (
-        sidecar.ownerAgentId === undefined &&
-        sidecar.toolUseId !== undefined &&
-        !hasTruncatedToolUseId
-      ) {
+      const hasTruncatedOwnerId =
+        truncatedIds.has('ownerAgentId') || truncatedIds.has('ownerCallId');
+      const anchorCallId =
+        sidecar.ownerAgentId !== undefined
+          ? !hasTruncatedOwnerId
+            ? sidecar.ownerCallId
+            : undefined
+          : !hasTruncatedToolUseId
+            ? sidecar.toolUseId
+            : undefined;
+      if (anchorCallId !== undefined) {
         if (!transcriptRecordsLoaded && loadActiveTranscriptRecords) {
           transcriptRecordsLoaded = true;
           loadedTranscriptRecords = await loadActiveTranscriptRecords();
@@ -522,11 +539,12 @@ export async function collectInterruptedShells(options: {
           activeToolCallIds ??= collectActiveTranscriptToolCallIds(
             loadedTranscriptRecords,
           );
-          // A rewind removes the launching tool call from the active chain while
-          // the sidecar remains on disk; do not resurface rewound shells.
+          // A rewind removes the launching tool call (or root delegation call
+          // for a subagent-owned shell) from the active chain while the sidecar
+          // remains on disk; do not resurface rewound shells.
           if (
             loadedTranscriptRecords.length > 0 &&
-            !activeToolCallIds.has(sidecar.toolUseId)
+            !activeToolCallIds.has(anchorCallId)
           ) {
             continue;
           }
