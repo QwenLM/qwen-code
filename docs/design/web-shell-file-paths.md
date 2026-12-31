@@ -14,15 +14,17 @@ covers desktop and mobile Web Shell. Managed keeps its separate file policies.
 - In Web Shell, AddMenu opens the picker directly. ChatEditor defaults drops to
   session attachments and honors explicit host preferences. Keep workspace
   search and explicit directory uploads under `@`.
-- Send picked and dropped files through the existing session store (8 MiB per
-  file). Both prompt and mid-turn submissions mark ordinary stored resources
+- Allow ordinary files up to 50 MiB in session storage. Above 8 MiB, require
+  chunked upload and resolve by path even when replayed without the flag.
+  Images, folded pastes and single-request uploads keep their 8 MiB limits.
+  Both prompt and mid-turn submissions mark ordinary stored resources
   with `pathOnly: true`. The serve parser forwards only that opt-in. The ACP
   bridge validates the session reference, supplies its own absolute path in
   attachment context and leaves the resource body empty. This keeps transcript
   identity, download and cleanup without creating project files.
 - Keep ordinary workspace mentions in the prompt, including mid-turn. Retain
   the existing image handling and the context budget policy for folded pastes.
-  Unmarked SDK requests keep their original semantics.
+  Unmarked SDK requests up to 8 MiB keep their original semantics.
 
 ## Constraints and acceptance
 
@@ -31,4 +33,5 @@ permission. Older daemons can ignore the flag, so deploy the matching daemon.
 Check that a picker opens in one action, default drops skip the choice, and
 `@` still works. Verify text and binary sentinels stay out of model input, that
 tools can read the stored bytes, and that an unavailable file cannot resolve
-to another session. Check image, paste and Managed regressions.
+to another session. Check 50 MiB acceptance and rejection one byte above it,
+history downloads, images, pastes and Managed.

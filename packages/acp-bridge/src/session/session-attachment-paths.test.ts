@@ -47,3 +47,27 @@ it.each([
     }
   },
 );
+
+it('keeps large files out of replays even without pathOnly', async () => {
+  const store = new SessionAttachmentStore();
+  try {
+    const reference = await store.putAttachment(
+      Buffer.alloc(8 * 1024 * 1024 + 1, 65),
+      'text/plain',
+      'large.txt',
+    );
+    const [block] = await store.resolveContent([reference]);
+    expect(block).toMatchObject({
+      type: 'resource',
+      resource: { text: '' },
+      _meta: {
+        [DAEMON_ATTACHMENT_PATH_META_KEY]: expect.stringContaining('large.txt'),
+      },
+    });
+    await expect(
+      store.resolveContent([{ ...reference, size: 1 }]),
+    ).rejects.toThrow('Unknown or unavailable');
+  } finally {
+    await store.close();
+  }
+});

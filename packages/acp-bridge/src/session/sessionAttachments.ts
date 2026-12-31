@@ -35,6 +35,7 @@ export {
 } from './session-attachment-uploads.js';
 
 export const SESSION_ATTACHMENT_MAX_ITEM_BYTES = 8 * 1024 * 1024;
+const SESSION_FILE_MAX_BYTES = 50 * 1024 * 1024;
 const SESSION_ATTACHMENT_MAX_NAME_BYTES = 255;
 const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   'image/bmp',
@@ -270,6 +271,12 @@ export function isSupportedImageMimeType(mimeType: string): boolean {
   return SUPPORTED_IMAGE_MIME_TYPES.has(mimeType);
 }
 
+function attachmentByteLimit(mimeType: string): number {
+  return isSupportedImageMimeType(mimeType)
+    ? SESSION_ATTACHMENT_MAX_ITEM_BYTES
+    : SESSION_FILE_MAX_BYTES;
+}
+
 export async function listHistoryAttachments(
   root: HistoryAttachmentRoot,
   sessionIds: readonly string[],
@@ -290,7 +297,7 @@ export async function listHistoryAttachments(
         files = await listHistoryFiles(
           location,
           id,
-          SESSION_ATTACHMENT_MAX_ITEM_BYTES,
+          SESSION_FILE_MAX_BYTES,
           (name) => !seen.has(name) && safeAttachmentName(name) === name,
         );
       } catch (error) {
@@ -304,6 +311,8 @@ export async function listHistoryAttachments(
       directoryRead = true;
       for (const [name, stat] of files) {
         const mimeType = mimeTypeForName(name);
+        if (stat.size > attachmentByteLimit(mimeType))
+          throw new HistoryAttachmentUnsafeError();
         found.push({
           reference: {
             type: isSupportedImageMimeType(mimeType) ? 'image' : 'resource',
@@ -350,10 +359,11 @@ export async function readHistoryAttachmentWithPath(
   sessionIds: readonly string[],
   attachmentId: string,
   fallback?: HistoryAttachmentRoot,
-  maxBytes = SESSION_ATTACHMENT_MAX_ITEM_BYTES,
+  maxBytes = SESSION_FILE_MAX_BYTES,
 ): Promise<StoredAttachment | undefined> {
   if (safeAttachmentName(attachmentId) !== attachmentId) return undefined;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return undefined;
+  const mimeType = mimeTypeForName(attachmentId);
   for (const id of new Set(sessionIds)) {
     for (const location of fallback ? [root, fallback] : [root]) {
       try {
@@ -361,12 +371,12 @@ export async function readHistoryAttachmentWithPath(
           location,
           id,
           attachmentId,
-          Math.min(SESSION_ATTACHMENT_MAX_ITEM_BYTES, maxBytes),
+          Math.min(attachmentByteLimit(mimeType), maxBytes),
         );
         if (data)
           return {
             data,
-            mimeType: mimeTypeForName(attachmentId),
+            mimeType,
             absolutePath: path.join(
               location.root,
               'session-' + encodeURIComponent(id),
@@ -547,8 +557,11 @@ export class SessionAttachmentStore {
     if (!Number.isSafeInteger(metadata.size) || metadata.size < 0) {
       throw new TypeError('Attachment size must be a non-negative integer');
     }
-    if (metadata.size > SESSION_ATTACHMENT_MAX_ITEM_BYTES) {
-      throw new RangeError('Session attachment must be at most 8 MiB');
+    const limit = attachmentByteLimit(metadata.mimeType);
+    if (metadata.size > limit) {
+      throw new RangeError(
+        `Session attachment must be at most ${limit / 1048576} MiB`,
+      );
     }
     if (metadata.size === 0 && isSupportedImageMimeType(metadata.mimeType)) {
       throw new TypeError('Image attachments cannot be empty');
@@ -649,12 +662,10 @@ export class SessionAttachmentStore {
       throw new Error('Session attachment store is closed');
     }
     if (this.copying) throw new Error('Session attachments are being copied');
-    if (
-      (isImage && data.byteLength === 0) ||
-      data.byteLength > SESSION_ATTACHMENT_MAX_ITEM_BYTES
-    ) {
+    const limit = attachmentByteLimit(mimeType);
+    if ((isImage && data.byteLength === 0) || data.byteLength > limit) {
       throw new RangeError(
-        `Session attachment must be at most ${SESSION_ATTACHMENT_MAX_ITEM_BYTES} bytes and images cannot be empty`,
+        `Session attachment must be at most ${limit} bytes and images cannot be empty`,
       );
     }
     let filePath: string | undefined;
@@ -832,7 +843,12 @@ export class SessionAttachmentStore {
       content.map(async (block) => {
         if (!isSessionAttachmentReference(block)) return block;
         const id = block.attachmentId;
-        if (block.type === 'resource' && block.pathOnly === true) {
+        // Replays and older clients may omit pathOnly. Never inline a large file.
+        if (
+          block.type === 'resource' &&
+          (block.pathOnly === true ||
+            block.size > SESSION_ATTACHMENT_MAX_ITEM_BYTES)
+        ) {
           const absolutePath = this.assertStored(block);
           return {
             type: 'resource' as const,
@@ -1422,7 +1438,10 @@ export class SessionAttachmentStore {
   ): Promise<ContentBlock> {
     const id = reference.attachmentId;
     const attachment = await this.readStored(id);
-    if (!attachment) {
+    if (
+      !attachment ||
+      attachment.data.length > SESSION_ATTACHMENT_MAX_ITEM_BYTES
+    ) {
       throw new SessionAttachmentReferenceError(
         `Unknown or unavailable session attachment: ${id}`,
         'session_attachment_gone',

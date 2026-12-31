@@ -251,6 +251,8 @@ export type ComposerToolbarAction =
   // Like Plan, addMenu is only shown when explicitly listed by the host.
   | 'addMenu';
 
+const DEFAULT_FILE_UPLOAD_BYTES = 50 * 1024 * 1024;
+
 // Dropped folders surface in `dataTransfer.files` as 0-byte Files; only the
 // items API can tell them apart, and folder uploads are out of scope.
 function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
@@ -1610,7 +1612,7 @@ export const ChatEditor = memo(
     const maxUploadBytes =
       fileUploadTarget?.maxBytes ??
       uploadWorkspace?.capabilities?.limits?.maxWorkspaceFileUploadBytes ??
-      50 * 1024 * 1024;
+      DEFAULT_FILE_UPLOAD_BYTES;
     const uploadTargetKey = `${sessionId ?? '<no-session>'}:${
       uploadTarget?.targetKey ?? '<none>'
     }`;
@@ -1741,6 +1743,9 @@ export const ChatEditor = memo(
       oneShotShellMode,
       attachmentsEnabled,
       textAttachmentsEnabled,
+      maxFileAttachmentBytes: managedFileMenu
+        ? undefined
+        : DEFAULT_FILE_UPLOAD_BYTES,
       workspaceFeaturesEnabled,
       fileReferenceActions,
       persistFileReferences,

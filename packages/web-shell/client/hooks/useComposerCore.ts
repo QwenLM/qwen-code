@@ -1021,6 +1021,7 @@ export interface UseComposerCoreOptions {
   oneShotShellMode?: boolean;
   attachmentsEnabled?: boolean;
   textAttachmentsEnabled?: boolean;
+  maxFileAttachmentBytes?: number;
   onTablePaste?: (paste: TablePaste) => void;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
@@ -1348,6 +1349,7 @@ export function useComposerCore(
     oneShotShellMode = false,
     attachmentsEnabled = true,
     textAttachmentsEnabled = attachmentsEnabled,
+    maxFileAttachmentBytes = MAX_FILE_ATTACHMENT_DATA_BYTES,
     onTablePaste,
     workspaceFeaturesEnabled = true,
     fileReferenceActions,
@@ -2378,7 +2380,7 @@ export function useComposerCore(
               });
           if (imageIngestionLaneRef.current !== lane) return;
           const fileResult = await readFileTransfer(transfer.fileCandidates, {
-            maxBytes: MAX_FILE_ATTACHMENT_DATA_BYTES,
+            maxBytes: maxFileAttachmentBytes,
           });
           if (imageIngestionLaneRef.current !== lane) return;
           if (imageResult.accepted.length > 0) {
@@ -2458,7 +2460,7 @@ export function useComposerCore(
         });
       return true;
     },
-    [emitImageIngestionNotice, syncDraftAttachments],
+    [emitImageIngestionNotice, maxFileAttachmentBytes, syncDraftAttachments],
   );
   const enqueueImageTransfer = useCallback(
     (dataTransfer: DataTransfer, source: 'paste' | 'drop') =>
