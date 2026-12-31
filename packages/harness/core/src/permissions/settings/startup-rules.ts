@@ -19,12 +19,17 @@
  * here rather than being checked at call time against a list.
  */
 
+import type { LoadedSettings } from '@qwen-code/resource';
 import {
   permissionRuleValueFromString,
   permissionRuleValueToString,
   type PermissionRule,
   type PermissionRules,
 } from '../manager/decision/index.js';
+import {
+  hasManagedPermissionRulesOnly,
+  settingsToPermissionRules,
+} from './rule-sources.js';
 import {
   ALL_BUILTIN_TOOL_NAMES,
   CODE_MODE_TOOL_NAME,
@@ -99,6 +104,42 @@ export function permissionRulesFromStartup(
     ];
   }
 
+  return rules;
+}
+
+/**
+ * Builds the disk-sourced permission rules (`userSettings`, `projectSettings`,
+ * `localSettings`) from a reloaded `LoadedSettings`, preserving MCP server
+ * `alwaysAllow` entries in `localSettings` to match startup assembly.
+ */
+export function diskPermissionRulesFromLoadedSettings(
+  loadedSettings: LoadedSettings,
+  mcpServerAlwaysAllow?: Record<string, string[]>,
+): PermissionRules {
+  const settingsRules = hasManagedPermissionRulesOnly(loadedSettings.merged)
+    ? []
+    : [
+        ...settingsToPermissionRules(
+          loadedSettings.user.settings,
+          'userSettings',
+        ),
+        ...settingsToPermissionRules(
+          loadedSettings.project.settings,
+          'projectSettings',
+        ),
+        ...settingsToPermissionRules(
+          loadedSettings.local.settings,
+          'localSettings',
+        ),
+      ];
+  const rules = rulesToPermissionRules(settingsRules);
+  const mcpAllow = qualifiedMcpNames(mcpServerAlwaysAllow);
+  if (mcpAllow.length > 0) {
+    rules.allow.localSettings = [
+      ...(rules.allow.localSettings ?? []),
+      ...mcpAllow,
+    ];
+  }
   return rules;
 }
 

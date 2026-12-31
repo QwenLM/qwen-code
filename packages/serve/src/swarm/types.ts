@@ -55,6 +55,34 @@ export interface SwarmKvCacheWarmingStatus {
   lastContextTokens?: number;
 }
 
+export interface SwarmDreamConsolidationConfig {
+  enabled?: boolean;
+  maxEntries?: number;
+}
+
+export type SwarmDreamConsolidationStatus =
+  | 'merged'
+  | 'noop'
+  | 'skipped'
+  | 'conflict'
+  | 'failed';
+
+export interface SwarmDreamConsolidationResult {
+  schemaVersion: 1;
+  swarmId: string;
+  status: SwarmDreamConsolidationStatus;
+  reason?: string;
+  entryCount: number;
+  writtenFiles: string[];
+  skippedDuplicateCount: number;
+  rejectedInvalidCount: number;
+  rejectedSecretCount: number;
+  mergedCommitSha?: string;
+  error?: string;
+  startedAt: number;
+  completedAt: number;
+}
+
 export interface SwarmMetadata {
   swarmId: string;
   sessionId: string;
@@ -241,6 +269,7 @@ export interface SwarmLiveOrPersistedSnapshot {
   members: SwarmMemberRecord[];
   plan: SwarmPlanDocument | null;
   usage?: SwarmUsageLedger;
+  dream?: SwarmDreamConsolidationResult | null;
   head: number;
   posts: SwarmBoardMessage[];
   incremental: boolean;
@@ -340,6 +369,7 @@ export interface SwarmActivateParams {
   budget?: SwarmActivateBudgetInput;
   budgetTokens?: number | null;
   kvCacheWarming?: SwarmKvCacheWarmingConfig;
+  dreamConsolidation?: SwarmDreamConsolidationConfig;
 }
 
 export interface SwarmWorkflowItem {

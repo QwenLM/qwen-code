@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -197,11 +198,8 @@ final class RuntimeExecutionDispatcher {
                         || !prepared.isCancelRequested() && (grant == null
                                 || publicationVerifier == null
                                 || publicationVerifier.externalShell() == null
-                                || payload == null
-                                || !"run_shell_command".equals(String.valueOf(payload.get("toolName")))
-                                || !(payload.get("input") instanceof Map<?, ?> input)
-                                || Boolean.TRUE.equals(input.get("is_background"))
-                                || Boolean.TRUE.equals(input.get("is_monitor"))))) {
+                                || !RuntimeExecutionExternalShell.runs(
+                                        context.binding().getRequest(), payload)))) {
             throw invalid("runtime_payload_invalid",
                     "External Shell requires a foreground Tool v3 Shell payload");
         }
@@ -354,6 +352,7 @@ final class RuntimeExecutionDispatcher {
                 // Opening a channel is idempotent per execution, including recovery.
                 // The worker needs it before the Shell starts. Never wait under the session lock.
                 CompletionStage<String> channel = externalChannelId != null
+                        || ManagedHoldFamily.startedBy(payload) != null
                         ? CompletableFuture.completedFuture(externalChannelId)
                         : externalShellLane.channel(context, executing, grant);
                 boolean pendingChannel = !channel.toCompletableFuture().isDone();

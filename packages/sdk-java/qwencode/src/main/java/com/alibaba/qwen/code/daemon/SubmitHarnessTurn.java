@@ -251,11 +251,26 @@ public final class SubmitHarnessTurn {
                 Long contextWindowSize,
                 List<String> reasoningEfforts,
                 boolean hostCatalog) {
+            return modelSelection(modelId, revision, reasoningEffort, contextWindowSize, reasoningEfforts,
+                    hostCatalog, null);
+        }
+
+        /**
+         * @param reasoning how the model's gateway turns thinking on and off, or null. A selection that has it
+         *         also accepts the effort {@code none}, which turns thinking off. The Harness validates its content.
+         */
+        public Builder modelSelection(
+                String modelId,
+                long revision,
+                String reasoningEffort,
+                Long contextWindowSize,
+                List<String> reasoningEfforts,
+                boolean hostCatalog,
+                Map<String, Object> reasoning) {
             if (modelId == null || modelId.isBlank()
                     || modelId.getBytes(StandardCharsets.UTF_8).length > 512
                     || modelId.chars().anyMatch(Character::isISOControl)
                     || revision < 1 || revision > MAX_SAFE_INTEGER
-                    || (reasoningEffort != null && !VALID_REASONING_EFFORTS.contains(reasoningEffort))
                     || (contextWindowSize != null
                             && (contextWindowSize < 1L || contextWindowSize > MAX_SAFE_INTEGER))) {
                 throw new IllegalArgumentException("Invalid Hosted model selection");
@@ -270,11 +285,10 @@ public final class SubmitHarnessTurn {
                     }
                     copy.add(tier);
                 }
-                if (reasoningEffort != null && !seen.contains(reasoningEffort)) {
-                    throw new IllegalArgumentException("Invalid Hosted model selection");
-                }
                 normalizedEfforts = Collections.unmodifiableList(copy);
-            } else if (hostCatalog && reasoningEffort != null) {
+            }
+            if (reasoningEffort != null
+                    && !supportsEffort(reasoningEffort, reasoning, normalizedEfforts, hostCatalog)) {
                 throw new IllegalArgumentException("Invalid Hosted model selection");
             }
             Map<String, Object> fields = new LinkedHashMap<>();
@@ -292,8 +306,26 @@ public final class SubmitHarnessTurn {
             if (hostCatalog) {
                 fields.put("hostCatalog", true);
             }
+            if (reasoning != null) {
+                fields.put("reasoning", JsonSupport.immutableObject(reasoning));
+            }
             modelSelection = Collections.unmodifiableMap(fields);
             return this;
+        }
+
+        private static boolean supportsEffort(String effort, Map<String, Object> reasoning,
+                List<String> efforts, boolean hostCatalog) {
+            if (reasoning != null && "none".equals(effort)) {
+                return !Boolean.FALSE.equals(reasoning.get("canDisable"));
+            }
+            if (!VALID_REASONING_EFFORTS.contains(effort)) {
+                return false;
+            }
+            if (reasoning != null) {
+                return reasoning.get("efforts") instanceof List
+                        && ((List<?>) reasoning.get("efforts")).contains(effort);
+            }
+            return efforts == null ? !hostCatalog : efforts.contains(effort);
         }
 
         public Builder approvalSelection(String mode, long revision) {
