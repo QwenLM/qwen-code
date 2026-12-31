@@ -6,6 +6,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import {
+  AuthType,
   deleteCommentJsonProperty,
   toPlainJsonValue,
   type CustomProviderModelSetting,
@@ -464,7 +465,9 @@ export function findRecordedModel(
       ([id, provider]) =>
         typeof provider['baseUrl'] === 'string' &&
         matchesEndpoint(provider['baseUrl']) &&
-        isAvailable(`${id}/${endpointModelId}`),
+        // The Qwen account provider registers its models separately.
+        (id === AuthType.QWEN_SUBSCRIPTION ||
+          isAvailable(`${id}/${endpointModelId}`)),
     );
   if (!recorded.authType) {
     const atAddress = endpoint

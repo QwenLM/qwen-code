@@ -142,4 +142,25 @@ describe('findRecordedModel', () => {
       ),
     ).toBe('gateway/shared');
   });
+
+  it('matches the account provider at the recorded address when custom providers have the same model', () => {
+    const baseUrl = 'https://api.qwen.ai/compatible-mode/v1';
+    const lookup = createModelLookup({
+      providers: {
+        'qwen-subscription': {
+          baseUrl,
+          protocol: 'openai',
+          models: [{ model: 'shared' }],
+        },
+        openai: { baseUrl: 'http://other/v1', model: 'shared' },
+      },
+    });
+
+    expect(
+      findRecordedModel(
+        { ...lookup, availableModelKeys: new Set(['openai/shared']) },
+        { modelId: 'shared', authType: 'openai', baseUrl },
+      ),
+    ).toBe('qwen-subscription/shared');
+  });
 });
