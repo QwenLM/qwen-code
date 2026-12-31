@@ -363,10 +363,7 @@ async function openManagedTasks(page: Page, width: number) {
     .getByRole('button', { name: /managed-tasks-session/ })
     .first()
     .click();
-  const tasksButton = page.getByRole('button', {
-    name: 'Session tasks',
-    exact: true,
-  });
+  const tasksButton = page.locator('[data-web-shell-environment-toggle]');
   await expect(tasksButton).toBeVisible();
   await tasksButton.click();
   await expect(page.locator('[data-managed-task-panel]')).toBeVisible();

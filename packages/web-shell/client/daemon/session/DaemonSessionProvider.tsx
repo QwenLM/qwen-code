@@ -65,6 +65,8 @@ import {
   type DaemonUnrecognizedDiagnostic,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import { createReplayToolTiming } from './replay-tool-timing.js';
+import { parseSwarmUpdatedEvent } from './actions-swarm.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -133,6 +135,7 @@ import {
   isSessionArchivedHttpError,
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
+import * as retainedState from './retained-worktree-state.js';
 import {
   parseTranscriptTooLargeError,
   retainTranscriptTooLarge,
@@ -812,6 +815,11 @@ function projectSubagentToolUpdate(
         ...(taskDescription ? { taskDescription } : {}),
         ...(status ? { status } : {}),
         ...(isTaskExecutionMode(executionMode) ? { executionMode } : {}),
+        ...(rawOutput['executor'] === 'acp' ||
+        rawOutput['executor'] === 'codex' ||
+        rawOutput['executor'] === 'in-process'
+          ? { executor: rawOutput['executor'] }
+          : {}),
         ...(typeof rawOutput['subagentSessionReady'] === 'boolean'
           ? { subagentSessionReady: rawOutput['subagentSessionReady'] }
           : {}),
@@ -1915,6 +1923,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       const replayOpts = {
         ...eventOptionsRef.current,
         suppressOwnUserEcho: false,
+        replayToolTiming: createReplayToolTiming(),
       };
       const uiEvents: DaemonUiEvent[] = [];
       const encounteredRecordIds = new Set<string>();
@@ -2356,6 +2365,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         skipMetadataRefresh = false;
         let metadataApplied = false;
         let loadingRequestedSession = false;
+        const retained = retainedState.createRetainedWorktreeTracker(
+          pendingSessionLoadIdRef,
+          sessionRef,
+          setConnection,
+        );
         let generatedUiRestoreTarget:
           | { scopeId: string; sessionId: string }
           | undefined;
@@ -2441,6 +2455,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 ...current,
                 status: 'connecting',
                 worktreeRestoreCode: undefined,
+                retainedWorktree: undefined,
                 error: undefined,
                 errorStatus: resolveConnectionErrorStatus(
                   undefined,
@@ -2846,6 +2861,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const standaloneAdapter = standalone
                 ? sessionAdapterRef.current
                 : undefined;
+              retained.track(effectSessionContext, targetSessionId);
               if (workspaceAdapter && effectWorkspaceCwd) {
                 nextSession = await workspaceAdapter.load(
                   client,
@@ -2889,6 +2905,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   requestClientId,
                 );
               }
+              retained.clear();
               if (
                 standaloneAdapter ||
                 (workspaceAdapter && effectWorkspaceCwd)
@@ -3472,6 +3489,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             const replayOpts = {
               ...eventOptionsRef.current,
               suppressOwnUserEcho: false,
+              replayToolTiming: createReplayToolTiming(),
             };
             const sourceEvents =
               repairingEpisode && repairSuffix && markerStillVisible
@@ -4109,7 +4127,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 sessionRecoveryGenerationRef.current.get(activeSession) ===
                   recoveryGeneration;
               const nextContext =
-                configSnapshotCurrent && context
+                configSnapshotCurrent && context && !context.unavailable
                   ? context
                   : (current.context ??
                     (context?.recovery
@@ -4128,13 +4146,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               return {
                 ...current,
                 // Empty snapshots are authoritative too, unless a newer
-                // command list has already arrived on the stream.
+                // command list has already arrived on the stream or the engine
+                // marked the status method unavailable (`-32601`).
                 commands:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? commands
                     : current.commands,
                 skills:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? skills
                     : current.skills,
                 models:
@@ -4155,15 +4178,19 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
                 ...(configSnapshotCurrent && context !== undefined
-                  ? isFreshEmptySession
-                    ? mapWorkflowMode(context.state.configOptions ?? [])
-                    : {
-                        ...mapWorkflowMode(context.state.configOptions ?? []),
-                        workflowModeStatus: 'syncing' as const,
-                      }
+                  ? context.unavailable
+                    ? current.workflowModeStatus === 'syncing'
+                      ? { workflowModeStatus: 'unknown' as const }
+                      : {}
+                    : isFreshEmptySession
+                      ? mapWorkflowMode(context.state.configOptions ?? [])
+                      : {
+                          ...mapWorkflowMode(context.state.configOptions ?? []),
+                          workflowModeStatus: 'syncing' as const,
+                        }
                   : {}),
                 reasoning:
-                  modelCurrent && context !== undefined
+                  modelCurrent && context !== undefined && !context.unavailable
                     ? mapSessionContextReasoning(context)
                     : current.reasoning,
                 contextSummaryCount:
@@ -4554,6 +4581,20 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 invalidateGeneratedUi(activeSession, 'rewound');
                 clearSidechannelFollowupSuggestion(followupScope);
               }
+              const swarmUpdated = parseSwarmUpdatedEvent(
+                event,
+                activeSession.sessionId,
+              );
+              if (swarmUpdated.matched) {
+                if (swarmUpdated.signal) {
+                  setConnection((current) =>
+                    sessionRef.current === activeSession
+                      ? { ...current, swarmUpdate: swarmUpdated.signal }
+                      : current,
+                  );
+                }
+                continue;
+              }
 
               const followupSuggestion =
                 parseSidechannelFollowupSuggestion(event);
@@ -4738,10 +4779,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     const next =
                       policyConfigCurrent?.() && isConfigOwner()
                         ? updated?.sessionId === activeSession.sessionId
-                          ? applyConfigOptions(
-                              current,
-                              updated.state.configOptions ?? [],
-                            )
+                          ? updated.unavailable
+                            ? current.workflowModeStatus === 'syncing'
+                              ? {
+                                  ...current,
+                                  workflowModeStatus: 'unknown' as const,
+                                }
+                              : current
+                            : applyConfigOptions(
+                                current,
+                                updated.state.configOptions ?? [],
+                              )
                           : configReadSettled
                             ? {
                                 ...current,
@@ -4750,6 +4798,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                             : current
                         : current;
                     return updated?.sessionId === activeSession.sessionId &&
+                      !updated.unavailable &&
                       generation ===
                         sessionRecoveryGenerationRef.current.get(activeSession)
                       ? {
@@ -5405,6 +5454,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               pendingLoad.sessionContext,
               activeSessionContextRef.current,
             );
+          const retainedOutcome = retained.resolve(
+            error,
+            pendingLoadContextMatches,
+            pendingLoad?.sessionId,
+          );
+          if (retainedOutcome === 'stale') return;
           const restoreRetryDelayMs = getRestoreInProgressRetryDelayMs(error);
           const pendingLoadMatches =
             pendingLoadContextMatches &&
@@ -5493,7 +5548,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (pendingLoad.timeout !== undefined) {
               clearTimeout(pendingLoad.timeout);
             }
-            pendingLoad.reject(error);
+            pendingLoad.reject(retained.formatRejection(error));
+          }
+          if (retainedOutcome === 'park') {
+            retained.park(
+              runnerSession,
+              preservingTranscriptDuringLoad,
+              capabilities,
+              message,
+              errorStatus,
+            );
+            return;
           }
           if (
             capacityRejected ||
@@ -6504,6 +6569,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         const replayOpts = {
           ...eventOptionsRef.current,
           suppressOwnUserEcho: false,
+          replayToolTiming: createReplayToolTiming(),
         };
         const nextBeforeRecordId = page.events
           .map(getPersistedReplayRecordId)
@@ -7242,7 +7308,11 @@ function isPromptLifecycleTurnEvent(event: DaemonEvent): boolean {
 function normalizeAndFilterEvent(
   event: DaemonEvent,
   clientId: string | undefined,
-  opts: { suppressOwnUserEcho: boolean; includeRawEvent: boolean },
+  opts: {
+    suppressOwnUserEcho: boolean;
+    includeRawEvent: boolean;
+    replayToolTiming?: ReturnType<typeof createReplayToolTiming>;
+  },
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
   behavior: { updateConnection?: boolean; suppressLog?: boolean } = {},
 ): DaemonUiEvent[] {
@@ -7257,6 +7327,7 @@ function normalizeAndFilterEvent(
     suppressOwnUserEcho: opts.suppressOwnUserEcho,
     includeRawEvent: opts.includeRawEvent,
   });
+  opts.replayToolTiming?.(event, normalized);
   const goalStatusEvent = normalizeGoalStatusEvent(event);
   if (isPromptLifecycleTurnEvent(event)) {
     const cancellation = normalized.filter(

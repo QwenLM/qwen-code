@@ -362,6 +362,7 @@ describe('session-scoped client MCP lifetime', () => {
       expect(bus.subscriberCount).toBe(1);
       expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
       // B may have already replaced A in the child. Never send B's discovery to A.
+      expect(registry.hasSession('desktop-node-repl', 'session-1')).toBe(false);
       await expect(
         registry.lookup('desktop-node-repl')!(msg(1), {
           sessionId: 'session-1',
@@ -371,6 +372,9 @@ describe('session-scoped client MCP lifetime', () => {
       else if (action === 'failed') add.reject(new Error('discovery failed'));
       else add.resolve({ skipped: true, reason: 'budget_warning_only' });
       expect(await pending).toMatchObject({ kind: 'error' });
+      expect(registry.hasSession('desktop-node-repl', 'session-1')).toBe(
+        action === 'dispose' || action === 'unregister',
+      );
       if (action === 'accepted' || action === 'failed') {
         expect(registry.lookup('desktop-node-repl')).toBeUndefined();
         expect(bus.subscriberCount).toBe(0);

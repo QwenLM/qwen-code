@@ -14,12 +14,9 @@ async function expectUpdateInMore(page: Page) {
     .poll(async () => (await update.boundingBox())?.width ?? 0)
     .toBeGreaterThan(48);
   const settings = { name: '设置', exact: true };
-  await expect(
-    page
-      .locator('[data-web-shell-navigation-rail]')
-      .getByRole('button', settings),
-  ).toBeVisible();
-  await expect(more.getByRole('button', settings)).toHaveCount(0);
+  const rail = page.locator('[data-web-shell-navigation-rail]');
+  await expect(rail.getByRole('button', settings)).toHaveCount(0);
+  await expect(more.getByRole('button', settings)).toBeVisible();
 }
 
 test('downloads silently, shows an update action in More and restarts in place @smoke', async ({

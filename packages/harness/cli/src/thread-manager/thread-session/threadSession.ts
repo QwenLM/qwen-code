@@ -140,6 +140,9 @@ import type {
   ThreadPlanModeResult,
   ThreadProxyResult,
   ThreadLanguageResult,
+  ThreadSettingsReloadOnBusy,
+  ThreadSettingsReloadResult,
+  ThreadSettingsReloadScope,
   ThreadSessionTitleResult,
   ThreadSideQuestionResult,
   ThreadTaskResult,
@@ -2004,6 +2007,15 @@ export class ThreadSession implements ThreadSessionInternals {
     });
     // 镜像一份到 Config：子 agent 不经 SessionQueryRunner，只从 Config 取。
     config.setModelPolicyCallbacks(getModelPolicy);
+    const beforeInterTurnDrain =
+      this.host.requests.beforeInterTurnDrain?.bind(this.host.requests);
+    // Retiring still runs background continuations, but the host can no longer
+    // submit to this session: a message pulled then would be lost.
+    config.beforeInterTurnDrain =
+      beforeInterTurnDrain &&
+      (async (scope) => {
+        if (!this.terminated) await beforeInterTurnDrain(scope);
+      });
     config.queryEventRuntime = this.params.queryEventRuntime;
 
     const runnerConfig: SessionQueryRunnerConfig = {
@@ -2837,6 +2849,10 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.commands.interrupt(options);
   }
 
+  skipRetryDelay(): { skipped: boolean } {
+    return { skipped: this.requireConfig().getSessionState().skipRetryDelay() };
+  }
+
   /**
    * 按 commandUuid 作废一条**仍在排队**的消息。命中在途批次时回 `cancelled: false`：
    * 批次结算时会整批丢弃，但此刻命令已被取走，不能声称取消成功。
@@ -3041,6 +3057,14 @@ export class ThreadSession implements ThreadSessionInternals {
     return contextHandlers.rewindFiles(this, ctx, request);
   }
 
+  runSettingsWhenIdle<T>(
+    operation: () => Promise<T>,
+    interrupt: boolean,
+  ): Promise<T | undefined> {
+    if (interrupt && this.isTurnRunning()) this.hooks.cancelStart();
+    return this.commands.runWhenIdle(operation, interrupt);
+  }
+
   runFileRewindWhenIdle<T>(
     operation: () => Promise<T>,
   ): Promise<T | undefined> {
@@ -3113,6 +3137,22 @@ export class ThreadSession implements ThreadSessionInternals {
     return configurationHandlers.applyLanguage(this, language);
   }
 
+  /**
+   * Reloads selected settings scopes from disk onto this live session.
+   */
+  reloadSettingsFromDisk(
+    ctx: ThreadCallContext | undefined,
+    scopes: readonly ThreadSettingsReloadScope[],
+    onBusy?: ThreadSettingsReloadOnBusy,
+  ): Promise<ThreadSettingsReloadResult> {
+    return configurationHandlers.reloadSettingsFromDisk(
+      this,
+      ctx,
+      scopes,
+      onBusy,
+    );
+  }
+
   // ── taskHandlers ──
 
   stopTask(ctx: ThreadCallContext, taskId: string): Promise<ThreadTaskResult> {
@@ -3181,6 +3221,13 @@ export class ThreadSession implements ThreadSessionInternals {
 
   get cwd(): string {
     return this.params.cwd;
+  }
+
+  /** Returns the project root used for workspace-scoped settings filtering. */
+  getProjectRoot(): string {
+    return (
+      this.config?.getSessionArtifactProjectRoot?.() ?? this.params.cwd
+    );
   }
 
   get cliArgs(): CliArgs {

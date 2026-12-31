@@ -27,9 +27,16 @@ import {
   coreEvents,
   getSessionTranscriptPath,
   Storage,
+  type InterTurnDrainScope,
 } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { QwenAcpServer, type QwenAcpServerOptions } from './qwen-acp-server.js';
+import { QwenAcpAppFramework } from './qwen-acp-app-framework.js';
+import { QwenAcpServer } from './qwen-acp-server.js';
+import {
+  createdQwenAcpServers,
+  disposeCreatedQwenAcpServers,
+  setupQwenAcpServer,
+} from './qwen-acp-server.test-helpers.js';
 
 const ID = '11111111-1111-4111-8111-11111111111a';
 const CLOSE = 'qwen/control/session/close';
@@ -38,47 +45,8 @@ const CAPABILITY = 'qwen-code/private-parent-capability';
 const LIVENESS = 'qwen.daemon.channelLiveness';
 const GUARD_READY = 'qwen-code/external-tool-guard-ready';
 
-const createdServers: QwenAcpServer[] = [];
-
-function setup(options: Partial<QwenAcpServerOptions> = {}) {
-  const live = new Set<string>();
-  const persistSessionCheckpoint = vi.fn(async () => {});
-  const extNotification = vi.fn(async () => {});
-  const sessionUpdate = vi.fn(async () => {});
-  const observers: Array<(event: Record<string, unknown>) => void> = [];
-  const manager = {
-    provideHost: vi.fn(),
-    subscribe: vi.fn((fn: (event: Record<string, unknown>) => void) => {
-      observers.push(fn);
-      return () => {};
-    }),
-    isLive: (id: string) => live.has(id),
-    requireSession: () => ({ persistSessionCheckpoint }),
-    close: vi.fn(async (id: string) => void live.delete(id)),
-    shutdown: vi.fn(async () => {}),
-  };
-  const server = new QwenAcpServer(
-    {
-      argv: {},
-      connection: { extNotification, sessionUpdate },
-      manager,
-      managerReady: Promise.resolve(),
-    } as unknown as AcpServerParams,
-    { parentCapability: undefined, toolGuardInstalled: false, ...options },
-  );
-  createdServers.push(server);
-  return {
-    server,
-    live,
-    manager,
-    persistSessionCheckpoint,
-    extNotification,
-    sessionUpdate,
-    emitManagerEvent: (event: Record<string, unknown>) => {
-      for (const observer of observers) observer(event);
-    },
-  };
-}
+const createdServers = createdQwenAcpServers;
+const setup = setupQwenAcpServer;
 
 const init = (_meta?: Record<string, unknown>) => ({
   protocolVersion: 1,
@@ -109,7 +77,7 @@ function stubCreation() {
 }
 
 afterEach(async () => {
-  while (createdServers.length > 0) await createdServers.pop()?.dispose();
+  await disposeCreatedQwenAcpServers();
   vi.restoreAllMocks();
 });
 
@@ -132,6 +100,250 @@ describe('send now', () => {
       });
     },
   );
+});
+
+describe('beforeInterTurnDrain', () => {
+  const DRAIN = 'craft/drainMidTurnQueue';
+  const SEND_NOW = 'craft/midTurnSendNow';
+
+  type HostRequests = {
+    beforeInterTurnDrain?: (scope: InterTurnDrainScope) => Promise<void>;
+  };
+
+  function setupMidTurnServer(
+    drain: () => Promise<Record<string, unknown>> = async () => ({
+      items: [{ content: [{ type: 'text', text: 'queued-msg' }] }],
+    }),
+  ) {
+    const live = new Set<string>([ID]);
+    const extMethod = vi.fn(drain);
+    const submitMessage = vi.fn(async () => {});
+    const cancelQueuedMessage = vi.fn();
+    const subscribers: Array<(event: Record<string, unknown>) => void> = [];
+    const manager = {
+      provideHost: vi.fn(),
+      subscribe: vi.fn((fn: (event: Record<string, unknown>) => void) => {
+        subscribers.push(fn);
+        return () => {};
+      }),
+      isLive: (id: string) => live.has(id),
+      get: (id: string) =>
+        live.has(id)
+          ? {
+              cancelQueuedMessage,
+              requireConfig: () => ({}),
+            }
+          : undefined,
+      submitMessage,
+      requireSession: () => ({
+        cancelQueuedMessage,
+        requireConfig: () => ({}),
+      }),
+      interrupt: vi.fn(async () => {}),
+      close: vi.fn(async (id: string) => void live.delete(id)),
+      shutdown: vi.fn(async () => {}),
+    };
+    const server = new QwenAcpServer(
+      {
+        argv: {},
+        connection: {
+          extMethod,
+          extNotification: vi.fn(async () => {}),
+          sessionUpdate: vi.fn(async () => {}),
+        },
+        manager,
+        managerReady: Promise.resolve(),
+      } as unknown as AcpServerParams,
+      {
+        parentCapability: undefined,
+        toolGuardInstalled: false,
+      },
+    );
+    createdServers.push(server);
+    const state = (
+      server as unknown as {
+        createSessionState(input: {
+          sessionId: string;
+          cwd: string;
+          mcpServers: readonly unknown[];
+          additionalDirectories: readonly string[];
+        }): { host: { requests: HostRequests } };
+      }
+    ).createSessionState({
+      sessionId: ID,
+      cwd: '/work',
+      mcpServers: [],
+      additionalDirectories: [],
+    });
+    return {
+      server,
+      live,
+      extMethod,
+      submitMessage,
+      cancelQueuedMessage,
+      beforeDrain: state.host.requests.beforeInterTurnDrain!,
+      emitManagerEvent: (event: Record<string, unknown>) => {
+        for (const fn of subscribers) fn(event);
+      },
+    };
+  }
+
+  it('wires beforeInterTurnDrain on session host requests instead of an AppPlugin tool hook', async () => {
+    const framework = new QwenAcpAppFramework(new AbortController().signal);
+    const plugins = (
+      framework as unknown as {
+        createAppPlugins(): ReadonlyArray<{ id: string }>;
+      }
+    ).createAppPlugins();
+    expect(plugins.map((p) => p.id)).not.toContain('qwen-daemon-mid-turn');
+
+    const { beforeDrain, extMethod, submitMessage } = setupMidTurnServer();
+    expect(beforeDrain).toBeTypeOf('function');
+
+    await beforeDrain({
+      sessionId: ID,
+      isSubagent: false,
+      signal: new AbortController().signal,
+    });
+
+    expect(extMethod).toHaveBeenCalledExactlyOnceWith(DRAIN, { sessionId: ID });
+    expect(submitMessage).toHaveBeenCalledTimes(1);
+    expect(submitMessage).toHaveBeenCalledWith(
+      expect.anything(),
+      ID,
+      expect.objectContaining({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'queued-msg' }],
+        },
+      }),
+    );
+  });
+
+  it('skips draining for subagents, closed sessions, and while send-now is in flight', async () => {
+    const { server, live, beforeDrain, extMethod, submitMessage } =
+      setupMidTurnServer();
+
+    await beforeDrain({
+      sessionId: ID,
+      isSubagent: true,
+      agentId: 'sub-1',
+      signal: new AbortController().signal,
+    });
+    expect(extMethod).not.toHaveBeenCalled();
+
+    const cancelGate = Promise.withResolvers<void>();
+    vi.spyOn(AcpServer.prototype, 'cancel').mockReturnValueOnce(
+      cancelGate.promise,
+    );
+    const sending = server.extMethod(SEND_NOW, { sessionId: ID });
+    await beforeDrain({
+      sessionId: ID,
+      isSubagent: false,
+      signal: new AbortController().signal,
+    });
+    expect(extMethod).not.toHaveBeenCalled();
+
+    cancelGate.resolve();
+    await sending;
+
+    // Resumes after send-now completes on a live session.
+    await beforeDrain({
+      sessionId: ID,
+      isSubagent: false,
+      signal: new AbortController().signal,
+    });
+    expect(extMethod).toHaveBeenCalledTimes(1);
+    expect(submitMessage).toHaveBeenCalledTimes(1);
+
+    // Closed session must not pull.
+    live.delete(ID);
+    await beforeDrain({
+      sessionId: ID,
+      isSubagent: false,
+      signal: new AbortController().signal,
+    });
+    expect(extMethod).toHaveBeenCalledTimes(1);
+  });
+
+  it('recalls unread messages on turn end, prepends them to the next prompt, and safely handles torn-down sessions', async () => {
+    const {
+      server,
+      live,
+      beforeDrain,
+      submitMessage,
+      cancelQueuedMessage,
+      emitManagerEvent,
+    } = setupMidTurnServer();
+
+    await beforeDrain({
+      sessionId: ID,
+      isSubagent: false,
+      signal: new AbortController().signal,
+    });
+    const submittedUuid = (
+      submitMessage.mock.calls[0] as unknown as [
+        unknown,
+        string,
+        { uuid: string },
+      ]
+    )[2].uuid;
+
+    const internal = server as unknown as {
+      onThreadEvent(sessionId: string, event: Record<string, unknown>): void;
+      decorateUserMessage(
+        params: PromptRequest,
+        message: Record<string, unknown>,
+      ): { message: { content: unknown[] } };
+    };
+    cancelQueuedMessage.mockImplementationOnce((uuid: string) => {
+      internal.onThreadEvent(ID, {
+        kind: 'commandLifecycle',
+        commandUuid: uuid,
+        state: 'cancelled',
+      });
+    });
+
+    internal.onThreadEvent(ID, {
+      kind: 'threadMessage',
+      message: { type: 'result' },
+    });
+    expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(submittedUuid);
+
+    const decorated = internal.decorateUserMessage(
+      {
+        sessionId: ID,
+        prompt: [{ type: 'text', text: 'next prompt' }],
+      },
+      {
+        type: 'user',
+        uuid: 'prompt-next',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'next prompt' }],
+        },
+        parent_tool_use_id: null,
+      },
+    );
+    expect(decorated.message.content).toEqual([
+      { type: 'text', text: 'queued-msg' },
+      { type: 'text', text: 'next prompt' },
+    ]);
+
+    // A terminal event arriving after the session is gone must not throw.
+    await beforeDrain({
+      sessionId: ID,
+      isSubagent: false,
+      signal: new AbortController().signal,
+    });
+    live.delete(ID);
+    expect(() =>
+      internal.onThreadEvent(ID, { kind: 'turnFailed' }),
+    ).not.toThrow();
+
+    emitManagerEvent({ type: 'sessionClosed', sessionId: ID });
+  });
 });
 
 describe('initialize', () => {
@@ -173,7 +385,13 @@ describe('initialize', () => {
       }),
     );
     expect(response._meta).toEqual({
+      'qwen/control/channel/prepare_shutdown': 1,
       [LIVENESS]: { v: 1 },
+      'qwen.daemon.activeWorkHeartbeat': {
+        v: 1,
+        intervalMs: 5000,
+        categories: ['agent', 'notification'],
+      },
       [GUARD_READY]: 'required-v1',
     });
   });
@@ -346,12 +564,9 @@ describe('session close', () => {
     expect(manager.close).not.toHaveBeenCalled();
   });
 
-  it('refuses conditional closes it cannot answer', async () => {
+  it('closes an idle live session on onlyIfUnheld and refuses strict retirement', async () => {
     const { server, live, manager } = setup();
     live.add(ID);
-    expect(
-      await server.extMethod(CLOSE, { sessionId: ID, onlyIfUnheld: true }),
-    ).toEqual({ sessionId: ID, closed: false, holds: [] });
     expect(await server.extMethod(CLOSE, retirement)).toEqual({
       sessionId: ID,
       closed: false,
@@ -360,6 +575,10 @@ describe('session close', () => {
       retirementOperationId: operationId,
     });
     expect(manager.close).not.toHaveBeenCalled();
+    expect(
+      await server.extMethod(CLOSE, { sessionId: ID, onlyIfUnheld: true }),
+    ).toEqual({ sessionId: ID, closed: true });
+    expect(manager.close).toHaveBeenCalledExactlyOnceWith(ID);
     live.clear();
     await expect(server.extMethod(CLOSE, retirement)).rejects.toThrow(
       'Retirement requires a live native session',

@@ -1,9 +1,12 @@
 package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +17,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -574,6 +579,31 @@ class ManagedAcpStoreTest {
     }
 
     @Test
+    void modeConfigOptionsAdvertisePlanExactlyWhenPlanModeIsSupported() {
+        var supportedInPlan = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
+                "default", 1L, List.of("default", "auto-edit", "yolo"),
+                true, true, true, true, false, null);
+        var supportedNotInPlan = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
+                "default", 0L, List.of("default", "auto-edit", "yolo"),
+                true, false, true, true, false, null);
+        var unsupported = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
+                "default", 0L, List.of("default", "auto-edit", "yolo"),
+                true, false, false, true, false, null);
+
+        var inPlanOptions = ManagedAcpFrames.configOptions(supportedInPlan, null);
+        assertThat(inPlanOptions.get(0).path("currentValue").asText()).isEqualTo("plan");
+        assertThat(inPlanOptions.get(0).path("options").findValuesAsText("value")).contains("plan");
+
+        var readyOptions = ManagedAcpFrames.configOptions(supportedNotInPlan, null);
+        assertThat(readyOptions.get(0).path("currentValue").asText()).isEqualTo("default");
+        assertThat(readyOptions.get(0).path("options").findValuesAsText("value")).contains("plan");
+
+        var unsupportedOptions = ManagedAcpFrames.configOptions(unsupported, null);
+        assertThat(unsupportedOptions.get(0).path("currentValue").asText()).isEqualTo("default");
+        assertThat(unsupportedOptions.get(0).path("options").findValuesAsText("value")).doesNotContain("plan");
+    }
+
+    @Test
     void touchControlRequestRenewsGmtModifiedWhilePendingAndFailsOnceSettled() {
         String id = store.createConnection(tenant, false);
         String hash = ManagedAcpStore.hash(id);
@@ -669,5 +699,38 @@ class ManagedAcpStoreTest {
                 .isInstanceOf(ManagedAgentException.class)
                 .extracting("code")
                 .isEqualTo("acp_replay_expired");
+    }
+
+    @Test
+    void hidesMountWaitOnlyUpdatesAndItemsFromAcpFrames() {
+        ObjectMapper mapper = new ObjectMapper();
+        List<JsonNode> frames = new ArrayList<>();
+        Set<String> seenTools = new HashSet<>();
+        EventRecord waitEvent = new EventRecord("tenant-1", "s1", 8L, "evt-8", "turn-1",
+                "item.tool_call.updated",
+                Map.of("kind", "tool_call_update", "status", "queued", "name", "task_create",
+                        "toolCallId", "call-1"),
+                false, "s1:wait", 10L, 1, 1, "item-1", null);
+        ManagedAcpFrames.event(waitEvent, false, seenTools, mapper, frames::add);
+        ItemRecord waitItem = new ItemRecord("tenant-1", "s1", "item-1", "turn-1", "tool_call",
+                "assistant", "in_progress",
+                Map.of("kind", "tool_call_update", "status", "pending", "name", "task_create",
+                        "toolCallId", "call-1"),
+                8L, 9L, 10L, 11L, 2L, List.of());
+        ManagedAcpFrames.item(waitItem, null, seenTools, mapper, frames::add);
+        assertThat(frames).isEmpty();
+        assertThat(seenTools).isEmpty();
+
+        EventRecord live = new EventRecord("tenant-1", "s1", 10L, "evt-10", "turn-1",
+                "item.tool_call.updated",
+                Map.of("kind", "tool_call_update", "status", "in_progress", "name", "task_create",
+                        "toolCallId", "call-1"),
+                false, "s1:live", 12L, 1, 1, "item-1", null);
+        ManagedAcpFrames.event(live, false, seenTools, mapper, frames::add);
+        assertThat(frames).hasSize(1);
+        JsonNode update = frames.getFirst().path("params").path("update");
+        assertThat(update.path("sessionUpdate").asText()).isEqualTo("tool_call");
+        assertThat(update.path("status").asText()).isEqualTo("in_progress");
+        assertThat(update.path("title").asText()).isEqualTo("task_create");
     }
 }

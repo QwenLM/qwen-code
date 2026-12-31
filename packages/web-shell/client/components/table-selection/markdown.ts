@@ -12,7 +12,11 @@ import type {
 } from '../messages/EnhancedMarkdownTable';
 import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { SelectionRange } from '../messages/table-value-format';
-import { isChartEligible, type TableSelection } from './selection';
+import {
+  isChartEligible,
+  selectionRevision,
+  type TableSelection,
+} from './selection';
 
 const contentRevisions = new WeakMap<EnhancedTableData, string>();
 const rowIndexes = new WeakMap<
@@ -89,10 +93,8 @@ export function markdownSelection(
   filters: Record<number, ColumnFilter>,
   sort: { columnIndex: number; direction: string } | null,
 ): TableSelection | undefined {
-  if (
-    (!bounds && !search.trim() && !Object.keys(filters).length) ||
-    (bounds && bounds.maxRow >= rows.length)
-  )
+  const hasFilter = search.trim() !== '' || Object.keys(filters).length > 0;
+  if ((!bounds && !hasFilter) || (bounds && bounds.maxRow >= rows.length))
     return undefined;
   const start = bounds?.minRow ?? 0;
   const filtered = !bounds;
@@ -100,6 +102,11 @@ export function markdownSelection(
   const chartEligible = isChartEligible({ rowCount, columns, filtered });
   return {
     source: 'Markdown',
+    totalRows: table.rows.length,
+    filteredRows: hasFilter ? rows.length : undefined,
+    startRow: start,
+    viewRevision: () =>
+      `${contentRevision(table)}:${visibleRevision(table, rows)}`,
     filtered,
     search: search.trim() || undefined,
     filters: Object.entries(filters).map(([index, f]) => {
@@ -118,7 +125,9 @@ export function markdownSelection(
     columns,
     dataRevision: chartEligible
       ? `${contentRevision(table)}:${visibleRevision(table, rows)}:${bounds?.minRow ?? ''}:${bounds?.maxRow ?? ''}`
-      : undefined,
+      : rowCount && columns.length
+        ? selectionRevision([table, rows, start])
+        : undefined,
     heading: (col) => table.headers[col]?.text ?? '',
     sourceRow: (i) => table.rows.indexOf(rows[start + i]!) + 1,
     value: (i, col) => rows[start + i]!.cells[col]?.text ?? '',
@@ -179,9 +188,4 @@ export function selectWithKeyboard(
     focusRow: row,
     focusCol: col,
   });
-  event.currentTarget
-    .querySelector<HTMLElement>(
-      `td[data-row-index="${row}"][data-column-index="${col}"]`,
-    )
-    ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 }

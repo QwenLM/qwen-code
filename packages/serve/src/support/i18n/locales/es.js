@@ -7,6 +7,26 @@
 // Traducciones en español para Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'En modo automático, leer fuera del espacio de trabajo requiere aprobación manual.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'En modo automático, escribir fuera del espacio de trabajo requiere aprobación manual.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'En modo automático, ejecutar comandos fuera del espacio de trabajo requiere aprobación manual.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'En modo automático, reescribir un commit requiere aprobación manual.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'El modo automático ya bloqueó esta misma acción. Revísala manualmente.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'El modo automático alcanzó el límite de rechazos consecutivos para esta acción{{detail}}. Revísala manualmente.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'El modo automático alcanzó el límite de rechazos de la sesión{{detail}}. Revisa la acción manualmente.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'El modo automático no pudo clasificar varias acciones consecutivas. Revisa esta acción manualmente.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'El modo automático no pudo clasificar esta acción{{detail}}. Revísala manualmente. Para continuar sin el clasificador, se recomienda cambiar al modo predeterminado.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'El modo automático no pudo clasificar esta acción{{detail}}. Revísala manualmente.',
   'Media upload failed. No video generation request was sent.':
     'No se pudo subir el archivo multimedia. No se envió ninguna solicitud de generación de vídeo.',
   'Video submission timed out.':
@@ -234,6 +254,15 @@ export default {
   'Claude plugin marketplace': 'Marketplace de plugins de Claude',
   Commands: 'Comandos',
   'Components:': 'Componentes:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'no se ejecuta: {{reason}}',
+  'Skipped:': 'Omitidos:',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Fallos:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} en esta sesión, el último: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'se desactivó o eliminó otro Mod; reinicia para ejecutar los demás',
   'Could not load this marketplace.': 'No se pudo cargar este marketplace.',
   'Current: {{scope}}': 'Actual: {{scope}}',
   Disabled: 'Desactivado',
@@ -427,6 +456,7 @@ export default {
   'toolDisplayName.ConvertImage': 'Convertir imagen',
   'toolDisplayName.TranscribeAudio': 'Transcribir audio',
   'toolDisplayName.RecallMediaMemory': 'Recuperar memoria multimedia',
+  'toolDisplayName.GetContextRemaining': 'Consultar contexto restante',
   '[fixed-only: runs via media policies, not the model]':
     '[solo fijo: se ejecuta mediante políticas de medios, no el modelo]',
   '↑ to manage attachments': '↑ para gestionar adjuntos',
@@ -1201,6 +1231,9 @@ export default {
     'No hay extensiones activas en este espacio de trabajo. Usa --all para ver todas las versiones instaladas.',
   'Removes unreferenced versioned extensions.':
     'Elimina extensiones versionadas sin referencias.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Comprueba el Mod de una extensión local y muestra qué funciona en Qwen Code.',
+  'The directory of the extension.': 'El directorio de la extensión.',
   'Show what would be pruned without modifying disk or store state.':
     'Mostrar lo que se eliminaría sin modificar el disco ni el estado del almacén.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1585,12 +1618,12 @@ export default {
     'Ninguna entrada de memoria automática gestionada coincidió: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincular un pull request de GitHub a esta sesión',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Uso: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Uso: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'No hay PR vinculados a esta sesión.',
   'Bound PRs: {{list}}': 'PR vinculados: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Referencia de PR no válida. Uso: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Referencia de PR no válida. Uso: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'No se pudo resolver el PR #{{number}} con gh. Pasa la URL completa del PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2342,6 +2375,9 @@ export default {
   'Approve or deny the request above':
     'Aprueba o deniega la solicitud de arriba',
   'from nested agent': 'de un agente anidado',
+  'Requested by {{agent}}': 'Solicitado por {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" necesita tu aprobación. Envía o borra tu entrada para responder.',
   Running: 'En ejecución',
   Pausing: 'Pausando',
   Paused: 'En pausa',
@@ -3180,4 +3216,21 @@ export default {
     'Los recuerdos son contexto orientativo, no reglas obligatorias. Usa /permissions para reglas que deban aplicarse.',
   'advisory context only; use /permissions for enforced rules':
     'solo contexto orientativo; usa /permissions para reglas obligatorias',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Dependencia de PR establecida: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'Dependencia de PR eliminada: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Las dependencias de PR solo admiten URL de pull request HTTPS de GitHub.',
+  'A PR cannot depend on itself.': 'Una PR no puede depender de sí misma.',
+  'Cannot set a dependency on a review or verify PR.':
+    'No se puede establecer una dependencia en una PR de revisión o verificación.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Varias vinculaciones coinciden con la PR #{{number}}; no se puede elegir una dependencia.',
+  'Failed to update PR dependency: {{message}}':
+    'No se pudo actualizar la dependencia de PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Conflicto de dependencia de PR. Actualiza la lista con /pr antes de volver a intentarlo.',
+  'Failed to update PR dependency.':
+    'No se pudo actualizar la dependencia de PR.',
 };

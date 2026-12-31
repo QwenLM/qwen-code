@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
@@ -12,7 +12,6 @@ import {
 } from '@qwen-code/sdk/daemon';
 import {
   GitHubPrsContentInner,
-  type GitHubPrsAdapter,
   type GitHubPrsContentProps,
 } from './GitHubPrsDialogContent';
 import { useWorkspacePrSessionLinks } from './github-prs-session-links-daemon';
@@ -30,37 +29,15 @@ export {
   type PrRowActionsRenderArgs,
 } from './GitHubPrsDialogContent';
 
-type DaemonGitHubPrsContentProps = Omit<GitHubPrsContentProps, 'adapter'> & {
-  /** Optional custom adapter; defaults to the Daemon workspace. */
-  adapter?: GitHubPrsAdapter;
-};
+type DaemonGitHubPrsContentProps = Omit<GitHubPrsContentProps, 'adapter'>;
 
 /**
- * Pull Requests tab content for Daemon sessions. Without an explicit adapter it
- * loads PRs through the current Daemon workspace and renders the Daemon-only
- * row actions and decision console. Managed callers import the daemon-free
- * `GitHubPrsContent` from `./GitHubPrsDialogContent` and supply their own
- * read-only adapter.
+ * Pull Requests tab content for Daemon sessions. Loads PRs through the current
+ * Daemon workspace and renders the Daemon-only row actions and decision
+ * console. Managed callers import the daemon-free `GitHubPrsContent` from
+ * `./GitHubPrsDialogContent` and supply their own read-only adapter.
  */
 export function GitHubPrsContent(props: DaemonGitHubPrsContentProps) {
-  if (props.adapter) {
-    return (
-      <GitHubPrsContentInner
-        {...props}
-        listPullRequests={props.adapter.listPullRequests}
-        detailListFiles={props.adapter.listPullRequestFiles}
-        decisionSupported={false}
-        supportsRefresh={props.adapter.supportsRefresh ?? true}
-        readOnly={props.adapter.readOnly ?? true}
-        linksByPrUrl={props.adapter.linkedSessionsByPrUrl ?? new Map()}
-        activityByPrUrl={props.adapter.activityByPrUrl ?? new Map()}
-      />
-    );
-  }
-  return <DaemonGitHubPrsContent {...props} />;
-}
-
-function DaemonGitHubPrsContent(props: DaemonGitHubPrsContentProps) {
   const { client, capabilities } = useWorkspace();
   const supportsRefresh =
     capabilities?.features?.includes('workspace_github_prs_refresh') === true;
@@ -68,8 +45,26 @@ function DaemonGitHubPrsContent(props: DaemonGitHubPrsContentProps) {
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
     ) === true;
-  const { linksByPrUrl, activityByPrUrl, recordBoundSession } =
-    useWorkspacePrSessionLinks(props.workspaceCwd);
+  const [sessionLinksNonce, setSessionLinksNonce] = useState(0);
+  const refreshSessionLinks = useCallback(() => {
+    setSessionLinksNonce((value) => value + 1);
+  }, []);
+  const {
+    linksByPrUrl,
+    activityByPrUrl,
+    recordBoundSession: recordBoundSessionOptimistic,
+    stackSessions,
+  } = useWorkspacePrSessionLinks(
+    props.workspaceCwd,
+    (props.reloadNonce ?? 0) + sessionLinksNonce,
+  );
+  const recordBoundSession = useCallback(
+    (prUrl: string, sessionId: string) => {
+      recordBoundSessionOptimistic(prUrl, sessionId);
+      refreshSessionLinks();
+    },
+    [recordBoundSessionOptimistic, refreshSessionLinks],
+  );
   const listPullRequests = useCallback(
     (query: DaemonGitHubPullRequestsQuery) =>
       client
@@ -98,7 +93,9 @@ function DaemonGitHubPrsContent(props: DaemonGitHubPrsContentProps) {
       renderDecisionConsole={(args) => <PrDecisionConsole {...args} />}
       renderPrRowActions={(args) => <GitHubPrRowActions {...args} />}
       supportsRefresh={supportsRefresh}
+      onReload={refreshSessionLinks}
       readOnly={false}
+      stackSessions={stackSessions}
       linksByPrUrl={linksByPrUrl}
       activityByPrUrl={activityByPrUrl}
       recordBoundSession={recordBoundSession}

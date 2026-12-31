@@ -17,7 +17,7 @@
 本切片交付两项相互正交、职责清晰的改进，与切片 1（PR #19834，负责 worktree 保留、增量快照与快照生命周期回收）保持**零文件重叠**，仅对 `packages/core` 做增量改动（项目目录清理的中止支持及其测试，以及共享的 OpenAI 保留期默认值），且不修改卡在 TS 行数棘轮上限（`4962` 行）的 `packages/cli/src/serve/server.ts`：
 
 - **范围内（能力 A）：** 新增可启停的 Daemon housekeeping 控制器并接入 `qwen serve` 运行时生命周期（`run-qwen-serve.ts` + `serveAppLifecycle`），直接复用既有清理器、`runThrottledOnce` 跨进程锁/标记文件以及 `general.cleanupPeriodDays` / `model.openAILogRetentionDays` / `model.openAILoggingDir` 配置。
-- **范围内（能力 B）：** 在 `packages/acp-bridge` 抛出 `SessionLimitExceededError` 之前，按 LRU（最久未活跃优先）查找并安全关闭至多 1 条合格的零订阅空闲会话，覆盖会话新建、恢复及分支/侧任务创建三条准入路径。
+- **范围内（能力 B）：** 在 `packages/acp-bridge` 抛出 `SessionLimitExceededError` 之前，按 LRU（最久未活跃优先）查找并安全关闭至多 1 条合格的空闲会话（零订阅会话，或仅由通道 worker SSE 泵挂载的空闲 `sourceType: 'channel'` 会话），覆盖会话新建、恢复及分支/侧任务创建三条准入路径。
 - **范围外：** worktree 保留策略、快照修剪、归档触发 worktree 回收（切片 1 / 切片 2）、自动删除用户 `.jsonl` 主会话记录、托管 npm 更新版本 GC 以及磁盘水位 HTTP 管理端点。
 
 ## 3. 能力 A：Daemon 后台定时清理
@@ -70,12 +70,12 @@
 在抛出 `SessionLimitExceededError` 之前，bridge 在 `byId` 活跃会话中查找可驱逐候选。会话**必须同时满足以下全部条件**才具备资格：
 
 1. 不在排除集合中（`excludeSessionId`，例如 `branchSession` / `createSideTaskSession` 的源/父会话），且未在本轮准入中尝试过。
-2. 通过 `entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: false })`，校验：
+2. 通过 `entryIsAutoCloseCandidate` 的 `worker-only` 订阅策略检查，校验：
    - 仍在 `byId` 中且未处于关闭或关闭确认中（`!closing && !activeWorkCloseInFlight`）；
    - `!entryHasLocalWork(entry)`（无 `mcpAppCalls`、`pendingPromptCount === 0`、`pendingAgentNotificationCount === 0`、`sideRequestCount === 0`、`!backgroundTurn`）；
    - 不在 pending restore 中；
    - 子进程协商的 active-work hold 类别完整；
-   - **零活跃 SSE/事件流订阅（`entry.events.subscriberCount === 0`）**；
+   - **零活跃订阅**。唯一例外是 `channel` 会话仅有一条事件流，且与 [worker 角色下发的客户端 ID](channel-session-idle-reclaim.zh-CN.md) 之一匹配。前台、匿名或任何额外订阅都会阻止容量淘汰。
    - 不在 active-work 重试退避期或 `sessionPromptSettledCloseGraceMs` 宽限窗内；
    - 子进程未上报有效活跃 hold（`!childReportsHeldWork(entry)`）。
 3. 显式本地状态守卫：
@@ -147,5 +147,5 @@
 ### 验收标准
 
 - `qwen serve` 通过单进程单 `.unref()` 定时器按日运行后台 housekeeping，关机时优雅排空零泄漏，不删用户 `.jsonl` 主会话记录，且不与 ACP 子进程 OpenAI 日志清理冲突。
-- `maxSessions` 触顶前先按 LRU 安全关闭至多 1 条合格的零订阅空闲会话（尊重全部本地与子进程后台工作守卫），无法腾出槽位时仍按原契约抛出 `SessionLimitExceededError`（HTTP 503），且并发下永不突破 `maxSessions`。
+- `maxSessions` 触顶前先按 LRU 安全关闭至多 1 条合格的空闲会话（零订阅，或仅由通道 SSE 泵订阅的 `sourceType: 'channel'` 会话，尊重全部本地与子进程后台工作守卫），无法腾出槽位时仍按原契约抛出 `SessionLimitExceededError`（HTTP 503），且并发下永不突破 `maxSessions`。
 - 与 PR #19834 零文件冲突、TS 行数棘轮零新增违规、所有目标单测与构建/类型/静态检查全绿。

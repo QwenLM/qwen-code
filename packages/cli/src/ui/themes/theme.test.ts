@@ -101,8 +101,8 @@ describe('themeManager.loadCustomThemes', () => {
     const result = themeManager.getTheme('Legacy Custom Theme')!;
 
     // Should use DEFAULT_THEME (QwenDark) values for missing fields
-    expect(result.colors.DiffAdded).toBe('#AAD94C');
-    expect(result.colors.DiffRemoved).toBe('#F26D78');
+    expect(result.colors.DiffAdded).toBe('#182B1E');
+    expect(result.colors.DiffRemoved).toBe('#2F191C');
     expect(result.colors.AccentBlue).toBe(legacyTheme.AccentBlue);
     expect(result.name).toBe(legacyTheme.name);
   });

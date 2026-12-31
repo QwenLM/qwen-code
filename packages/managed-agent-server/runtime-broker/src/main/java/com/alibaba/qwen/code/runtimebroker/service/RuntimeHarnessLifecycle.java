@@ -8,8 +8,10 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
@@ -49,6 +51,30 @@ final class RuntimeHarnessLifecycle {
             }
             return bindingRepository.findLatestForRequest(provisionRequest.apply(scope, harnessId));
         });
+    }
+
+    RuntimeBindingRecord idleBinding(String tenantId, String bindingId, long generation) {
+        requireOpen(closed);
+        var binding = bindingRepository.findById(bindingId);
+        if (binding == null || binding.getGeneration() != generation || !binding.getBindingId().equals(bindingId)
+                || binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested()
+                || binding.getOperationOwner() != null || binding.getLease() == null
+                || !binding.getRequest().getScope().getTenantId().equals(tenantId)
+                || !"session".equals(binding.getRequest().getScope().getIsolationClass())
+                || !RuntimeProviderKinds.LOCAL_PROCESS.equals(binding.getRequest().getProvisionerKind())
+                || !provisioner.supportsDrainedStop(binding)
+                || !bindingRepository.isIdleBinding(binding)
+                || provisioner.registeredLocalPid(binding.getProvisionSeed().getProvisionRequestId(),
+                        binding.getResourceHandle().toJson()) == null) {
+            return null;
+        }
+        return binding;
+    }
+
+    CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) {
+        var binding = idleBinding(tenantId, bindingId, generation);
+        return binding == null ? CompletableFuture.completedFuture(false)
+                : drainCoordinator.drainBinding(binding, null, null, null, true).thenApply(ignored -> true);
     }
 
     public boolean supportsDrainedStop() {

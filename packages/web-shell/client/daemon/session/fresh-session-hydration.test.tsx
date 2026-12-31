@@ -1035,4 +1035,64 @@ describe('fresh empty session hydration & in-flight deduplication', () => {
 
     queue.end();
   });
+
+  it('settles workflowModeStatus to unknown without re-fetching when a fresh session context returns unavailable', async () => {
+    const freshQueue = createEventQueue();
+    const { session: freshSession } = createMockSession('sess-fresh-unavail', {
+      attached: false,
+      queue: freshQueue,
+    });
+    freshSession.context.mockResolvedValue({
+      v: 1,
+      sessionId: 'sess-fresh-unavail',
+      workspaceCwd: '/mock-workspace',
+      state: { configOptions: [] },
+      unavailable: true,
+    });
+    sdkMocks.createOrAttach.mockResolvedValueOnce(freshSession);
+
+    let probe: ProbeState | undefined;
+    await act(async () => {
+      root.render(
+        <DaemonWorkspaceProvider baseUrl="http://daemon.test">
+          <DaemonSessionProvider
+            baseUrl="http://daemon.test"
+            workspaceCwd="/mock-workspace"
+            autoConnect
+            deferSessionCreation
+          >
+            <HydrationProbe
+              onUpdate={(next) => {
+                probe = next;
+              }}
+            />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      await probe!.actions.createSession({ workspaceCwd: '/mock-workspace' });
+    });
+    let attachPromise!: Promise<void>;
+    await act(async () => {
+      attachPromise = probe!.actions.attachSession();
+    });
+    await flushMicrotasks();
+    await attachPromise;
+
+    await act(async () => {
+      freshQueue.push({
+        id: 1,
+        type: 'replay_complete',
+        data: {},
+      } as unknown as DaemonEvent);
+    });
+    await flushMicrotasks();
+
+    expect(probe!.connection.workflowModeStatus).toBe('unknown');
+    expect(freshSession.context).toHaveBeenCalledTimes(1);
+    freshQueue.end();
+  });
 });

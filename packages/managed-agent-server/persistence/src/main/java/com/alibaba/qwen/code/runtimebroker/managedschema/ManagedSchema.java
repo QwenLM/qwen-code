@@ -36,6 +36,7 @@ public final class ManagedSchema {
     private static final String MIGRATION_PATTERN = "classpath*:db/managed-schema/**";
     private static final Pattern MIGRATION_NAME =
             Pattern.compile("^V(\\d+(?:[._]\\d+)*)__.+\\.[sS][qQ][lL]$");
+    private static final Pattern SAFE_IDENTIFIER = Pattern.compile("^[a-z][a-z0-9_]*$");
     private static final Comparator<MigrationScript> VERSION_ORDER =
             (left, right) -> compareVersionStrings(left.version(), right.version());
     private static volatile List<MigrationScript> cachedMigrations;
@@ -91,6 +92,9 @@ public final class ManagedSchema {
                 execute(connection, script.sql());
             }
             ManagedSchemaCatalog.validate(connection, parsed, expectedTables, false);
+            if (!connection.getAutoCommit()) {
+                connection.commit();
+            }
         } catch (SQLException exception) {
             throw new IllegalStateException(
                     "Fresh Managed schema initialization failed", exception);
@@ -154,6 +158,124 @@ public final class ManagedSchema {
                 Objects.requireNonNull(allowedTables, "allowedTables"),
                 Objects.requireNonNull(knownVersions, "knownVersions"),
                 Objects.requireNonNull(latestVersion, "latestVersion"));
+    }
+
+    /**
+     * Checks existing rows with aggregate-only {@code OCTET_LENGTH} queries before a migration
+     * narrows a text column, aborting if any row exceeds the target byte limit.
+     */
+    public static void validateNarrowingPreflight(
+            DataSource source,
+            List<MigrationScript> appliedPrefix,
+            List<MigrationScript> targetScripts) {
+        Objects.requireNonNull(source, "source");
+        List<MigrationScript> orderedBefore = requireNonEmptyOrdered(appliedPrefix);
+        List<MigrationScript> orderedAfter = requireNonEmptyOrdered(targetScripts);
+        try (Connection connection = source.getConnection()) {
+            validateNarrowingPreflight(connection, orderedBefore, orderedAfter);
+        } catch (SQLException exception) {
+            throw new IllegalStateException("Managed schema narrowing preflight failed", exception);
+        }
+    }
+
+    public static void validateNarrowingPreflight(
+            Connection connection,
+            List<MigrationScript> appliedPrefix,
+            List<MigrationScript> targetScripts)
+            throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        var before = parseScripts(requireNonEmptyOrdered(appliedPrefix));
+        var after = parseScripts(requireNonEmptyOrdered(targetScripts));
+        Map<String, List<NarrowedColumn>> byTable = new LinkedHashMap<>();
+        for (ManagedSchemaDdlParser.TableSpec beforeTable : before.tables().values()) {
+            ManagedSchemaDdlParser.TableSpec afterTable = after.tables().get(beforeTable.name());
+            if (afterTable == null) {
+                continue;
+            }
+            Map<String, ManagedSchemaDdlParser.ColumnSpec> afterColumns = new LinkedHashMap<>();
+            for (ManagedSchemaDdlParser.ColumnSpec column : afterTable.columns()) {
+                afterColumns.put(column.name(), column);
+            }
+            for (ManagedSchemaDdlParser.ColumnSpec beforeCol : beforeTable.columns()) {
+                ManagedSchemaDdlParser.ColumnSpec afterCol = afterColumns.get(beforeCol.name());
+                if (afterCol == null) {
+                    continue;
+                }
+                long beforeCap = textCapacityBytes(beforeCol.type());
+                long afterCap = textCapacityBytes(afterCol.type());
+                if (beforeCap > 0 && afterCap > 0 && afterCap < beforeCap) {
+                    requireSafeIdentifier(beforeTable.name());
+                    requireSafeIdentifier(beforeCol.name());
+                    byTable.computeIfAbsent(beforeTable.name(), ignored -> new ArrayList<>())
+                            .add(new NarrowedColumn(
+                                    beforeTable.name(), beforeCol.name(), beforeCol.type(), afterCol.type(), afterCap));
+                }
+            }
+        }
+        if (byTable.isEmpty()) {
+            return;
+        }
+        List<String> violations = new ArrayList<>();
+        for (Map.Entry<String, List<NarrowedColumn>> entry : byTable.entrySet()) {
+            String table = entry.getKey();
+            List<NarrowedColumn> columns = entry.getValue();
+            StringBuilder sql = new StringBuilder("SELECT ");
+            for (int i = 0; i < columns.size(); i++) {
+                if (i > 0) {
+                    sql.append(", ");
+                }
+                String col = columns.get(i).column();
+                sql.append("COALESCE(MAX(OCTET_LENGTH(").append(col).append(")), 0), ")
+                        .append("COALESCE(SUM(CASE WHEN OCTET_LENGTH(").append(col)
+                        .append(") > ? THEN 1 ELSE 0 END), 0)");
+            }
+            sql.append(" FROM ").append(table);
+            try (var statement = connection.prepareStatement(sql.toString())) {
+                for (int i = 0; i < columns.size(); i++) {
+                    statement.setLong(i + 1, columns.get(i).maxBytes());
+                }
+                try (var rows = statement.executeQuery()) {
+                    if (rows.next()) {
+                        for (int i = 0; i < columns.size(); i++) {
+                            long maxBytes = rows.getLong(i * 2 + 1);
+                            long oversizedRows = rows.getLong(i * 2 + 2);
+                            if (oversizedRows > 0) {
+                                NarrowedColumn target = columns.get(i);
+                                violations.add(target.table() + "." + target.column()
+                                        + " (" + target.fromType() + "->" + target.toType()
+                                        + ", limit=" + target.maxBytes()
+                                        + ", max_bytes=" + maxBytes
+                                        + ", oversized_rows=" + oversizedRows + ")");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new SQLException(
+                    "Managed schema narrowing preflight aborted before migration;"
+                            + " incompatible rows exist: "
+                            + String.join("; ", violations));
+        }
+    }
+
+    private record NarrowedColumn(
+            String table, String column, String fromType, String toType, long maxBytes) {}
+
+    private static long textCapacityBytes(String type) {
+        return switch (type) {
+            case "TEXT" -> 65_535L;
+            case "MEDIUMTEXT" -> 16_777_215L;
+            case "LONGTEXT" -> 4_294_967_295L;
+            default -> -1L;
+        };
+    }
+
+    private static void requireSafeIdentifier(String identifier) throws SQLException {
+        if (!SAFE_IDENTIFIER.matcher(identifier).matches()) {
+            throw new SQLException("Unsafe identifier in narrowing preflight: " + identifier);
+        }
     }
 
     public static Set<String> canonicalTargetTables(List<MigrationScript> scripts) {
@@ -222,6 +344,21 @@ public final class ManagedSchema {
         }
     }
 
+    public record MigrationHistory(String latestAppliedVersion, String incompatibleFutureVersion) {}
+
+    public static MigrationHistory migrationHistory(Connection connection, String latestVersion)
+            throws SQLException {
+        if (!ManagedSchemaCatalog.hasHistory(connection)) {
+            return new MigrationHistory(null, null);
+        }
+        var report = ManagedSchemaCatalog.readHistory(connection, latestVersion);
+        String applied = report.applied().stream()
+                .max(ManagedSchema::compareVersionStrings)
+                .map(ManagedSchema::normalizeVersion)
+                .orElse(null);
+        return new MigrationHistory(applied, report.incompatibleFutureVersion());
+    }
+
     public static int schemaVersion(DataSource source) {
         List<MigrationScript> scripts = migrations();
         return schemaVersion(source, scripts, canonicalTargetTables(scripts));
@@ -232,13 +369,9 @@ public final class ManagedSchema {
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         validate(source, ordered, expectedTables);
         try (Connection connection = source.getConnection()) {
-            List<String> applied = ManagedSchemaCatalog.appliedHistoryVersions(connection);
-            if (!applied.isEmpty()) {
-                String highest =
-                        applied.stream()
-                                .max(ManagedSchema::compareVersionStrings)
-                                .orElseThrow();
-                String normalized = normalizeVersion(highest);
+            String normalized = migrationHistory(connection, ordered.getLast().normalizedVersion())
+                    .latestAppliedVersion();
+            if (normalized != null) {
                 int dot = normalized.indexOf('.');
                 return Integer.parseInt(dot < 0 ? normalized : normalized.substring(0, dot));
             }

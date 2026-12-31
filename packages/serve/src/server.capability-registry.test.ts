@@ -89,6 +89,19 @@ describe('createServeApp', () => {
       // predicate must be false, otherwise the tag would fail the
       // "default-off" property baseline tags get for free.
       for (const [feature, predicate] of CONDITIONAL_SERVE_FEATURES) {
+        if (feature === 'workspace_session_transfer_v1') {
+          expect(getAdvertisedServeFeatures()).toContain(feature);
+          for (const toggles of [
+            { hostedHarness: true },
+            { sessionTransferDisabled: true },
+            { executionSandboxEnabled: true },
+          ]) {
+            expect(
+              getAdvertisedServeFeatures(undefined, toggles),
+            ).not.toContain(feature);
+          }
+          continue;
+        }
         if (
           feature === 'session_message_deletion' ||
           feature === 'session_pr_actions' ||
@@ -645,6 +658,24 @@ describe('createServeApp', () => {
           expect(
             getAdvertisedServeFeatures(undefined, {
               nativeDirectoryPickerAvailable: true,
+            }),
+          ).toContain(feature);
+          expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
+            feature,
+          );
+          continue;
+        }
+        if (feature === 'workspace_git_worktree_artifact_release') {
+          expect(predicate({ worktreeArtifactReleaseAvailable: true })).toBe(
+            true,
+          );
+          expect(predicate({ worktreeArtifactReleaseAvailable: false })).toBe(
+            false,
+          );
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              worktreeArtifactReleaseAvailable: true,
             }),
           ).toContain(feature);
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(

@@ -7,40 +7,29 @@
 import { expect, expectTypeOf, it } from 'vitest';
 import type {
   ChildToDaemonNotifications,
+  ChildToDaemonRequests,
   DaemonToChildRequests,
+  ParamsOf,
+  ResultOf,
 } from './contract.js';
 import * as methods from './methods.js';
 
 // The names on the wire, by sender and kind. They are spelled out here so that
-// a changed or misplaced constant fails a test. The TYPED lists are the keys of
-// the maps in `contract.ts`; a family that gets types moves its names there.
-const TYPED_DAEMON_TO_CHILD_REQUESTS = [
-  'qwen/control/session/cd',
-  'qwen/control/session/close',
-  'qwen/control/session/parent',
-  'qwen/control/session/source',
-  'qwen/control/workspace/change',
-  'qwen/control/workspace/directories',
-  'qwen/control/workspace/reload',
-  'qwen/status/channel/ping',
-  'qwen/status/workspace/resource',
-] as const;
-
-const TYPED_CHILD_TO_DAEMON_NOTIFICATIONS = [
-  'qwen/notify/channel/active-work',
-] as const;
-
+// a changed or misplaced constant fails a test.
 const DAEMON_TO_CHILD_REQUESTS = [
-  ...TYPED_DAEMON_TO_CHILD_REQUESTS,
   '_qwencode/skip_retry_delay',
   'craft/cancelPendingPrompt',
   'craft/midTurnSendNow',
+  'qwen/control/channel/prepare_shutdown',
+  'qwen/control/compiled-index/reload',
   'qwen/control/session/approval_mode',
   'qwen/control/session/artifacts/persist',
   'qwen/control/session/background_notification',
   'qwen/control/session/branch',
   'qwen/control/session/btw',
+  'qwen/control/session/cd',
   'qwen/control/session/chapter_title',
+  'qwen/control/session/close',
   'qwen/control/session/continue',
   'qwen/control/session/external_record',
   'qwen/control/session/feedback',
@@ -60,11 +49,14 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/control/session/messages_delete',
   'qwen/control/session/mod_row',
   'qwen/control/session/model-usage',
+  'qwen/control/session/parent',
   'qwen/control/session/recap',
+  'qwen/control/session/recovered-shells-delivered',
   'qwen/control/session/restrictedTurn',
   'qwen/control/session/rewind',
   'qwen/control/session/shell_history',
   'qwen/control/session/side_task',
+  'qwen/control/session/source',
   'qwen/control/session/task/cancel',
   'qwen/control/session/task/retry-download',
   'qwen/control/session/task/workflow-action',
@@ -73,8 +65,11 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/control/session/title/suggest/cancel',
   'qwen/control/session/turnSkillLease',
   'qwen/control/session/turn_status',
+  'qwen/control/session/user_message_accepted',
   'qwen/control/user/language',
   'qwen/control/workspace/agents/generate',
+  'qwen/control/workspace/change',
+  'qwen/control/workspace/directories',
   'qwen/control/workspace/extensions/refresh',
   'qwen/control/workspace/generation/cancel',
   'qwen/control/workspace/generation/start',
@@ -92,6 +87,7 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/control/workspace/memory/remember',
   'qwen/control/workspace/memory/remember/availability',
   'qwen/control/workspace/model-providers/reload',
+  'qwen/control/workspace/reload',
   'qwen/control/workspace/session-workflow',
   'qwen/control/workspace/skills/refresh',
   'qwen/permissions/setRules',
@@ -104,6 +100,7 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/session/sources/list',
   'qwen/session/sources/remove',
   'qwen/session/sources/upsert',
+  'qwen/status/channel/ping',
   'qwen/status/session/agent_trace',
   'qwen/status/session/agents',
   'qwen/status/session/context',
@@ -128,6 +125,7 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/status/workspace/mcp/tools',
   'qwen/status/workspace/preflight',
   'qwen/status/workspace/providers',
+  'qwen/status/workspace/resource',
   'qwen/status/workspace/skills',
   'qwen/status/workspace/tools',
 ] as const;
@@ -147,6 +145,7 @@ const CHILD_TO_DAEMON_REQUESTS = [
   'qwen/control/live/speak-to-user',
   'qwen/control/live/task-tool',
   'qwen/control/query-sub-sessions',
+  'qwen/control/resolve-session-access',
   'qwen/control/resolve-sub-session-workspace',
   'qwen/control/scheduled-task/create-current',
   'qwen/control/session-reference',
@@ -154,14 +153,15 @@ const CHILD_TO_DAEMON_REQUESTS = [
 ] as const;
 
 const CHILD_TO_DAEMON_NOTIFICATIONS = [
-  ...TYPED_CHILD_TO_DAEMON_NOTIFICATIONS,
   '_qwencode/end_turn',
   '_qwencode/start_turn',
+  'qwen/notify/channel/active-work',
   'qwen/notify/daemon/model-route-health',
   'qwen/notify/session/artifact-event',
   'qwen/notify/session/generation/event',
   'qwen/notify/session/goal-changed',
   'qwen/notify/session/last-user-prompt',
+  'qwen/notify/session/llm-request-dispatched',
   'qwen/notify/session/mcp-budget-event',
   'qwen/notify/session/mcp-changed',
   'qwen/notify/session/mod-log',
@@ -210,16 +210,38 @@ it('uses only start_turn in more than one way', () => {
   ]);
 });
 
-it('types exactly the methods listed as typed', () => {
-  type Requests = (typeof TYPED_DAEMON_TO_CHILD_REQUESTS)[number];
-  type Notifications = (typeof TYPED_CHILD_TO_DAEMON_NOTIFICATIONS)[number];
+it('gives every method its types', () => {
+  type Requests = (typeof DAEMON_TO_CHILD_REQUESTS)[number];
+  type RequestsToDaemon = (typeof CHILD_TO_DAEMON_REQUESTS)[number];
+  type Notifications = (typeof CHILD_TO_DAEMON_NOTIFICATIONS)[number];
   expectTypeOf<keyof DaemonToChildRequests>().toEqualTypeOf<Requests>();
+  expectTypeOf<keyof ChildToDaemonRequests>().toEqualTypeOf<RequestsToDaemon>();
   expectTypeOf<
     keyof ChildToDaemonNotifications
   >().toEqualTypeOf<Notifications>();
 
-  // The comparison notices a method that one of the two lacks.
+  // The comparison notices a method that one of the two lacks, and
+  // `_qwencode/start_turn` in one map does not stand in for the other.
   expectTypeOf<
     Exclude<keyof DaemonToChildRequests, 'qwen/status/channel/ping'>
   >().not.toEqualTypeOf<Requests>();
+  expectTypeOf<
+    Exclude<keyof ChildToDaemonRequests, '_qwencode/start_turn'>
+  >().not.toEqualTypeOf<RequestsToDaemon>();
+  expectTypeOf<
+    Exclude<keyof ChildToDaemonNotifications, '_qwencode/start_turn'>
+  >().not.toEqualTypeOf<Notifications>();
+});
+
+it('keeps the two uses of start_turn apart', () => {
+  type StartTurn = typeof methods.START_TURN_METHOD;
+  type Request = ParamsOf<ChildToDaemonRequests, StartTurn>;
+  type Notification = ParamsOf<ChildToDaemonNotifications, StartTurn>;
+  expectTypeOf<Request['source']>().toEqualTypeOf<'background_notification'>();
+  expectTypeOf<Notification['source']>().toEqualTypeOf<'goal'>();
+  expectTypeOf<Request>().not.toExtend<Notification>();
+  expectTypeOf<Notification>().not.toExtend<Request>();
+  expectTypeOf<ResultOf<ChildToDaemonRequests, StartTurn>>().toEqualTypeOf<{
+    accepted: boolean;
+  }>();
 });

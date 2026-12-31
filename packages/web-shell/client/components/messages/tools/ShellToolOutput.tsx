@@ -11,7 +11,7 @@ import type { ACPToolCall } from '../../../adapters/types';
 import { backgroundShellTaskId } from '../../../adapters/toolClassification';
 import { useSharedNow } from '../../../hooks/useSharedNow';
 import { parseShellLiveOutput } from './shellLiveOutput';
-import { formatElapsed } from './toolDisplay';
+import { formatElapsed, formatFinishedElapsed } from './toolDisplay';
 import { useCopiedFlash } from '../../../hooks/useCopiedFlash';
 import { useI18n } from '../../../i18n';
 import { useTranscriptRenderMode } from '../../../transcriptRenderMode';
@@ -27,6 +27,9 @@ import {
   sanitizeControlChars,
 } from '../toolFormatting';
 import styles from './ToolChrome.module.css';
+
+// Keep the guard inline so esbuild drops clipboard actions from HTML exports.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
@@ -93,9 +96,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   }, [output, documentMode, active]);
   const elapsed = active
     ? formatElapsed(tool.startTime, now)
-    : tool.endTime !== undefined
-      ? formatElapsed(tool.startTime, tool.endTime)
-      : '';
+    : formatFinishedElapsed(tool);
   const command =
     typeof tool.args?.command === 'string' ? tool.args.command : '';
   const legacyOutputRepeatsCommand =
@@ -221,7 +222,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                 {sanitizeControlChars(command)}
               </pre>
             </details>
-            {!documentMode && (
+            {typeof __QWEN_HTML_EXPORT__ === 'undefined' && !documentMode && (
               <Button
                 type="button"
                 variant="ghost"
@@ -239,7 +240,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
             )}
           </div>
         )}
-        {copyFailed && (
+        {typeof __QWEN_HTML_EXPORT__ === 'undefined' && copyFailed && (
           <div role="status" className={styles.shellFailure}>
             {t('copy.failedFallback')}
           </div>
@@ -268,7 +269,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   : emptyOutput}
             </pre>
           </details>
-          {!documentMode && (
+          {typeof __QWEN_HTML_EXPORT__ === 'undefined' && !documentMode && (
             <Button
               type="button"
               variant="ghost"

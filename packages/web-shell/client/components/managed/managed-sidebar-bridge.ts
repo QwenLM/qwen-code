@@ -20,6 +20,16 @@ import type {
   ManagedSessionSearchMatch,
   ManagedSessionSearchResult,
 } from './managed-agent-provider';
+import {
+  hasWorkerWorkspaceContext,
+  usePersonalWorkerCatalog,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  formatPersonalWorkerBadgeParts,
+  type PersonalWorkerBadgeStatus,
+  formatPersonalWorkerTooltip,
+} from './compute-nodes/personal-worker-workspace-meta';
+import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 
 export const MANAGED_WORKSPACE_FILTER_PREFIX = 'managed:';
 export const MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS = 300;
@@ -79,6 +89,10 @@ export interface ManagedSidebarWorkspaceOption {
   readonly workspaceId: string;
   readonly label: string;
   readonly count?: number;
+  readonly executionLabel?: string;
+  readonly executionStatus?: PersonalWorkerBadgeStatus;
+  readonly remoteWorker?: boolean;
+  readonly title?: string;
 }
 
 export interface ManagedSidebarSearchCandidate {
@@ -86,6 +100,7 @@ export interface ManagedSidebarSearchCandidate {
   readonly title: string;
   readonly workspaceId?: string;
   readonly workspaceLabel?: string;
+  readonly workspaceSearchText?: string;
   readonly updatedAt?: number;
   readonly snippet?: string;
   readonly matchStart?: number;
@@ -96,6 +111,7 @@ export interface ManagedSidebarSearchCandidate {
 
 export interface ManagedSidebarSnapshot {
   readonly workspaces: readonly ManagedSidebarWorkspaceOption[];
+  readonly canCreateWorkspace?: boolean;
   readonly searchCandidates: readonly ManagedSidebarSearchCandidate[];
   readonly searchLoading?: boolean;
   readonly searchFailed?: boolean;
@@ -211,6 +227,22 @@ export function replaceManagedSessionCatalog(
   });
 }
 
+export function mergeManagedSessionCatalog(
+  current: readonly ManagedAgentSessionSummary[],
+  page: readonly ManagedAgentSessionSummary[],
+): ManagedAgentSessionSummary[] {
+  const merged = new Map(
+    replaceManagedSessionCatalog(current, page).map((session) => [
+      session.sessionId,
+      session,
+    ]),
+  );
+  for (const session of current) {
+    if (!merged.has(session.sessionId)) merged.set(session.sessionId, session);
+  }
+  return [...merged.values()];
+}
+
 export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
   MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS;
 
@@ -272,10 +304,25 @@ export function syncManagedSessionSummary(
 }
 
 export interface ManagedSidebarHostFilters {
+  readonly onWorkspaceRemoved?: (workspaceId: string) => void;
+  readonly workspaceTargets?: ReadonlyMap<string, HTMLElement>;
+  /** Both sources have rows, so the sidebar labels each one. */
+  readonly mixed?: boolean;
   readonly workspaceFilter: string;
   readonly archivedSearchQuery: string;
   readonly archivedWorkspaceFilter: string;
   readonly useActionSheet: boolean;
+}
+
+/** Both sources carry rows, which is what the source labels describe. */
+export function managedSidebarMixed(
+  workspaces: readonly { kind?: 'live' }[],
+  snapshot: { workspaces: readonly unknown[] } | undefined,
+): boolean {
+  return (
+    workspaces.some((workspace) => workspace.kind !== 'live') &&
+    Boolean(snapshot?.workspaces.length)
+  );
 }
 
 export function isManagedWorkspaceFilter(filter: string): boolean {
@@ -359,6 +406,7 @@ export function matchesManagedSearchQuery(
     title: string;
     workspaceId?: string;
     workspaceLabel?: string;
+    workspaceSearchText?: string;
     snippet?: string;
   },
   query: string,
@@ -367,7 +415,7 @@ export function matchesManagedSearchQuery(
   if (!normalized) return true;
   if (
     foldManagedSearchCase(
-      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`,
+      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''} ${candidate.workspaceSearchText ?? ''}`,
     ).includes(normalized)
   ) {
     return true;
@@ -536,13 +584,43 @@ export function useManagedSidebarBridge({
   const [knownWorkspaces, setKnownWorkspaces] = useState<
     ManagedAgentWorkspace[]
   >([]);
+  const [canCreateWorkspace, setCanCreateWorkspace] = useState(false);
   const workspaceLabelMap = useMemo(
     () => buildManagedWorkspaceLabelMap(knownWorkspaces),
     [knownWorkspaces],
   );
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
+  const workspaceSearchLabels = useMemo(() => {
+    if (!personalWorkerCatalog.workspaces.length) return workspaceLabelMap;
+    const labels = new Map(workspaceLabelMap);
+    const nodes = new Map(
+      personalWorkerCatalog.nodes.map((node) => [
+        node.nodeId,
+        node.displayName,
+      ]),
+    );
+    for (const {
+      workspaceId,
+      displayName,
+      nodeId,
+      canonicalRoot,
+    } of personalWorkerCatalog.workspaces) {
+      const name = workspaceLabelMap.get(workspaceId) ?? displayName;
+      labels.set(
+        workspaceId,
+        `${name} · ${nodes.get(nodeId)?.trim() || nodeId} · ${canonicalRoot}`,
+      );
+    }
+    return labels;
+  }, [
+    workspaceLabelMap,
+    personalWorkerCatalog.nodes,
+    personalWorkerCatalog.workspaces,
+  ]);
   const handleKnownWorkspacesChange = useCallback(
-    (next: ManagedAgentWorkspace[]) => {
+    (next: ManagedAgentWorkspace[], canCreate = false) => {
       setKnownWorkspaces(next);
+      setCanCreateWorkspace(canCreate);
       onWorkspacesChange?.(next);
     },
     [onWorkspacesChange],
@@ -552,7 +630,7 @@ export function useManagedSidebarBridge({
     const localMatches = filterManagedNavigationSessionsForQuery(
       unfilteredSessions,
       listTitleQuery,
-      workspaceLabelMap,
+      workspaceSearchLabels,
     );
     const merged = new Map<string, ManagedAgentSessionSummary>();
     for (const s of sessions) merged.set(s.sessionId, s);
@@ -565,7 +643,7 @@ export function useManagedSidebarBridge({
     navigationSummaries,
     sessions,
     unfilteredSessions,
-    workspaceLabelMap,
+    workspaceSearchLabels,
   ]);
   const callbackRef = useRef(onSidebarSnapshotChange);
   callbackRef.current = onSidebarSnapshotChange;
@@ -586,14 +664,46 @@ export function useManagedSidebarBridge({
     },
     [],
   );
-  const workspaces = useMemo(
-    () =>
-      knownWorkspaces.map((ws) => ({
+  const workerCopy = useWorkerWorkspaceMessages();
+  const workspaces = useMemo(() => {
+    const hasWorkerContext = hasWorkerWorkspaceContext(
+      personalWorkerCatalog,
+      knownWorkspaces,
+    );
+    return knownWorkspaces.map((ws): ManagedSidebarWorkspaceOption => {
+      const label = ws.displayName || ws.workspaceId;
+      const workerMeta = personalWorkerCatalog.getWorkspaceMeta(ws.workspaceId);
+      if (workerMeta) {
+        const { host, status } = formatPersonalWorkerBadgeParts(
+          workerMeta,
+          workerCopy,
+        );
+        return {
+          workspaceId: ws.workspaceId,
+          label,
+          remoteWorker: true,
+          executionLabel: host,
+          executionStatus: status,
+          title: formatPersonalWorkerTooltip(
+            label,
+            workerMeta,
+            workerCopy,
+            ws.defaultCwdRelative,
+          ),
+        };
+      }
+      return {
         workspaceId: ws.workspaceId,
-        label: ws.displayName || ws.workspaceId,
-      })),
-    [knownWorkspaces],
-  );
+        label,
+        ...(hasWorkerContext
+          ? {
+              executionLabel: workerCopy.localBadge,
+              title: workerCopy.tooltipLocal(label),
+            }
+          : {}),
+      };
+    });
+  }, [knownWorkspaces, personalWorkerCatalog, workerCopy]);
   const searchCandidates = useMemo(() => {
     const map = new Map<string, ManagedAgentSessionSummary>();
     for (const s of unfilteredSessions) map.set(s.sessionId, s);
@@ -625,6 +735,9 @@ export function useManagedSidebarBridge({
           workspaceLabel: wsId
             ? (workspaceLabelMap.get(wsId) ?? wsId)
             : undefined,
+          workspaceSearchText: wsId
+            ? workspaceSearchLabels.get(wsId)
+            : undefined,
           updatedAt: s.updatedAt,
           ...contentSnippet,
           onSelect: () => selectRef.current(s.sessionId, wsId),
@@ -637,11 +750,13 @@ export function useManagedSidebarBridge({
     searchMatches,
     unfilteredSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
   ]);
   const hasCallback = onSidebarSnapshotChange !== undefined;
   useEffect(() => {
     callbackRef.current?.({
       workspaces,
+      canCreateWorkspace,
       searchCandidates,
       ...(searchLoading !== undefined ? { searchLoading } : {}),
       ...(searchFailed !== undefined ? { searchFailed } : {}),
@@ -655,6 +770,7 @@ export function useManagedSidebarBridge({
   }, [
     hasCallback,
     workspaces,
+    canCreateWorkspace,
     searchCandidates,
     searchLoading,
     searchFailed,
@@ -673,6 +789,7 @@ export function useManagedSidebarBridge({
   return {
     navigationSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
     handleKnownWorkspacesChange,
     managedWorkspaceFilterId,
   };
@@ -729,17 +846,45 @@ export function useManagedSidebarHostSync({
   const [managedHostNode, setManagedHostNode] = useState<HTMLDivElement | null>(
     null,
   );
+  const [workspaceTargets, setWorkspaceTargets] = useState(
+    () => new Map<string, HTMLElement>(),
+  );
+  const registerWorkspace = useCallback(
+    (id: string, node: HTMLElement | null) => {
+      setWorkspaceTargets((current) => {
+        const next = new Map(current);
+        if (node) next.set(id, node);
+        else next.delete(id);
+        return next;
+      });
+    },
+    [],
+  );
   const onFiltersRef = useRef(onManagedHostFiltersChange);
   onFiltersRef.current = onManagedHostFiltersChange;
   const hasFiltersCallback = onManagedHostFiltersChange !== undefined;
   const {
+    mixed,
     workspaceFilter,
     archivedSearchQuery,
     archivedWorkspaceFilter,
     useActionSheet,
+    onWorkspaceRemoved,
   } = filters;
+  const onWorkspaceRemovedRef = useRef(onWorkspaceRemoved);
+  onWorkspaceRemovedRef.current = onWorkspaceRemoved;
+  const hasWorkspaceRemoved = onWorkspaceRemoved !== undefined;
+  const notifyWorkspaceRemoved = useCallback(
+    (id: string) => onWorkspaceRemovedRef.current?.(id),
+    [],
+  );
   useEffect(() => {
     onFiltersRef.current?.({
+      ...(hasWorkspaceRemoved
+        ? { onWorkspaceRemoved: notifyWorkspaceRemoved }
+        : {}),
+      ...(workspaceTargets.size ? { workspaceTargets } : {}),
+      ...(mixed ? { mixed } : {}),
       workspaceFilter,
       archivedSearchQuery,
       archivedWorkspaceFilter,
@@ -747,6 +892,10 @@ export function useManagedSidebarHostSync({
     });
   }, [
     hasFiltersCallback,
+    hasWorkspaceRemoved,
+    notifyWorkspaceRemoved,
+    workspaceTargets,
+    mixed,
     workspaceFilter,
     archivedSearchQuery,
     archivedWorkspaceFilter,
@@ -791,5 +940,10 @@ export function useManagedSidebarHostSync({
     };
   }, [managedHostNode, searchOpen]);
 
-  return { setManagedSearchSlot, setManagedHomeNode, setManagedHostNode };
+  return {
+    setManagedSearchSlot,
+    setManagedHomeNode,
+    setManagedHostNode,
+    registerWorkspace,
+  };
 }

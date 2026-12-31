@@ -822,13 +822,14 @@ describe(
       vi.stubEnv('QWEN_HOME', 'caller-qwen-home');
       vi.stubEnv('HOSTED_CALLER_ONLY', 'leaked');
       vi.stubEnv('QWEN_CODE_MODELS_DEV_REFRESH', 'on');
+      vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', 'true');
       try {
         cli = new HostedHarnessProcess();
         await expect(
           cli.start('http://127.0.0.1:9/v1', {
             args: [
               '-e',
-              'const e = process.env; process.stdout.write(JSON.stringify([e.HOME, e.USERPROFILE, e.QWEN_HOME, e.HOSTED_CALLER_ONLY, e.QWEN_CODE_MODELS_DEV_REFRESH]))',
+              'const e = process.env; process.stdout.write(JSON.stringify([e.HOME, e.USERPROFILE, e.QWEN_HOME, e.HOSTED_CALLER_ONLY, e.QWEN_CODE_MODELS_DEV_REFRESH, e.QWEN_USAGE_STATISTICS_ENABLED]))',
             ],
           }),
         ).rejects.toThrow('Hosted CLI exited');
@@ -843,6 +844,7 @@ describe(
         path.join(cli.root, '.qwen'),
         null,
         'off',
+        'false',
       ]);
     });
 

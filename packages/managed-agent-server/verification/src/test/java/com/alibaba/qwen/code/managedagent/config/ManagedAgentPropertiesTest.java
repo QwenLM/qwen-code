@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.HostedCleanupRetryCoordinator;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleCoordinator;
 import com.alibaba.qwen.code.managedagent.session.WakeRecovery;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.ChildResultRelay;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -201,6 +202,12 @@ public class ManagedAgentPropertiesTest {
         assertThatThrownBy(properties::validateWorkspaceFiles)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("max-payload-bytes");
+        properties.getClientFiles().setMaxPayloadBytes(ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES + 1);
+        assertThatThrownBy(properties::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("max-payload-bytes");
+        properties.getClientFiles().setMaxPayloadBytes(ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES);
+        assertThatCode(properties::validateWorkspaceFiles).doesNotThrowAnyException();
         properties.getClientFiles().setMaxPayloadBytes(61440);
         properties.getClientFiles().setRequestTtl(java.time.Duration.ZERO);
         assertThatThrownBy(properties::validateWorkspaceFiles)
@@ -1400,6 +1407,10 @@ public class ManagedAgentPropertiesTest {
                     + ".concurrency")).isTrue();
             assertThat(source.containsProperty("qwen.managed-agent.automation"
                     + ".scanner-threads")).isTrue();
+            assertThat(source.containsProperty("qwen.managed-agent.automation"
+                    + ".scanner-queue-capacity")).isTrue();
+            assertThat(source.containsProperty("qwen.managed-agent.automation"
+                    + ".scanner-pages-per-scan")).isTrue();
         });
         var runner = new ApplicationContextRunner()
                 .withUserConfiguration(PropertiesConfiguration.class)
@@ -1431,6 +1442,8 @@ public class ManagedAgentPropertiesTest {
             assertThat(automation.getMaxSlotsPerTick()).isEqualTo(1000);
             assertThat(automation.getConcurrency()).isEqualTo(4);
             assertThat(automation.getScannerThreads()).isEqualTo(4);
+            assertThat(automation.getScannerQueueCapacity()).isEqualTo(100);
+            assertThat(automation.getScannerPagesPerScan()).isEqualTo(1);
         });
         for (String override : List.of(
                 "QWEN_MANAGED_AGENT_AUTOMATION_ENABLED=false",
@@ -1449,6 +1462,8 @@ public class ManagedAgentPropertiesTest {
                 p -> p.getAutomation().setMaxSlotsPerTick(0),
                 p -> p.getAutomation().setConcurrency(0),
                 p -> p.getAutomation().setScannerThreads(0),
+                p -> p.getAutomation().setScannerQueueCapacity(0),
+                p -> p.getAutomation().setScannerPagesPerScan(0),
                 p -> p.getAutomation().setScanDelay(
                         java.time.Duration.ZERO),
                 p -> p.getAutomation().setLease(java.time.Duration.ZERO),
@@ -1562,6 +1577,24 @@ public class ManagedAgentPropertiesTest {
         brokerOff.getRuntimeBroker().setEnabled(false);
         brokerOff.getRuntimeBroker().setLocalGithubAuthEnabled(true);
         assertThatThrownBy(brokerOff::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
+
+        ManagedAgentProperties sshEnabled = new ManagedAgentProperties();
+        sshEnabled.getHarness().setEnabled(true);
+        sshEnabled.getHarness().setWorkspaceFilesEnabled(true);
+        sshEnabled.getSessionStore().setEnabled(true);
+        sshEnabled.getRuntimeBroker().setEnabled(true);
+        sshEnabled.getRuntimeBroker().setProvisioner("local-process");
+        sshEnabled.getRuntimeBroker().setIsolationClass("session");
+        sshEnabled.getRuntimeBroker().setCredentialKeyId("k1");
+        sshEnabled.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        sshEnabled.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        sshEnabled.getRuntimeBroker().getSsh().setEnabled(true);
+        sshEnabled.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node(
+                "remote", "Remote", "remote-host", "/node", "/cli.js", "/state",
+                List.of("/work"), 41270, "0.25.1", List.of())));
+        assertThatThrownBy(sshEnabled::validateWorkspaceFiles)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Local GitHub auth fallback");
     }

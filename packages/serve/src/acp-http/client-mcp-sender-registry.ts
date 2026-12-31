@@ -252,6 +252,14 @@ export class ClientMcpSenderRegistry {
     );
   }
 
+  /** Whether any connection currently owns a sender route for the session. */
+  hasSession(serverName: string, sessionId: string): boolean {
+    return (
+      currentSender(this.sessionSenders.get(serverName)?.get(sessionId)) !==
+      undefined
+    );
+  }
+
   hasFirstPartySession(serverName: string, sessionId: string): boolean {
     return (
       currentSender(this.sessionSenders.get(serverName)?.get(sessionId))

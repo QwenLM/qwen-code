@@ -119,13 +119,13 @@ const zhCN: WatchFixRoundMessages = {
     sync: '同步',
     fix: '修复',
     publish: '推送',
-    watch: '看守',
+    watch: '监视',
   },
   stageActive: {
     sync: '正在同步与检查…',
     fix: '正在修复与验证…',
     publish: '正在推送与回复…',
-    watch: '正在更新看守…',
+    watch: '正在更新监视…',
   },
   expand: (count) => `展开 ${count} 个编排步骤`,
   collapse: (count) => `收起 ${count} 个编排步骤`,
@@ -145,12 +145,12 @@ const zhCN: WatchFixRoundMessages = {
         return `${chip.count} 项需人工`;
       case 'watching':
         return chip.everyMinutes !== undefined
-          ? `看守中 · 每 ${chip.everyMinutes} 分钟`
-          : '看守中';
+          ? `监视中 · 每 ${chip.everyMinutes} 分钟`
+          : '监视中';
       case 'watch_stopped':
         if (chip.state === 'merged') return '已合入';
         if (chip.state === 'closed') return '已关闭';
-        return '已停止看守';
+        return '已停止监视';
       case 'blocked':
         return chip.reason ? `阻塞：${chip.reason}` : '已阻塞';
       case 'error':
@@ -164,13 +164,13 @@ const zhTW: WatchFixRoundMessages = {
     sync: '同步',
     fix: '修復',
     publish: '推送',
-    watch: '看守',
+    watch: '監視',
   },
   stageActive: {
     sync: '正在同步與檢查…',
     fix: '正在修復與驗證…',
     publish: '正在推送與回覆…',
-    watch: '正在更新看守…',
+    watch: '正在更新監視…',
   },
   expand: (count) => `展開 ${count} 個編排步驟`,
   collapse: (count) => `摺疊 ${count} 個編排步驟`,
@@ -190,12 +190,12 @@ const zhTW: WatchFixRoundMessages = {
         return `${chip.count} 項需人工`;
       case 'watching':
         return chip.everyMinutes !== undefined
-          ? `看守中 · 每 ${chip.everyMinutes} 分鐘`
-          : '看守中';
+          ? `監視中 · 每 ${chip.everyMinutes} 分鐘`
+          : '監視中';
       case 'watch_stopped':
         if (chip.state === 'merged') return '已合入';
         if (chip.state === 'closed') return '已關閉';
-        return '已停止看守';
+        return '已停止監視';
       case 'blocked':
         return chip.reason ? `阻塞：${chip.reason}` : '已阻塞';
       case 'error':

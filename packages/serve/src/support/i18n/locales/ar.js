@@ -24,6 +24,26 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'تتطلب القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'تتطلب الكتابة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'يتطلب تنفيذ الأوامر خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'تتطلب إعادة كتابة التزام Git موافقة يدوية في الوضع التلقائي.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'سبق أن حظر الوضع التلقائي هذا الإجراء نفسه. راجعه يدويًا.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'بلغ الوضع التلقائي الحد الأقصى لمرات الرفض المتتالية لهذا الإجراء{{detail}}. راجعه يدويًا.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'بلغ الوضع التلقائي الحد الأقصى لمرات الرفض في هذه الجلسة{{detail}}. راجع الإجراء يدويًا.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا.',
   'Media upload failed. No video generation request was sent.':
     'تعذّر رفع الوسائط. لم يُرسل أي طلب لإنشاء فيديو.',
   'Video submission timed out.': 'انتهت مهلة إرسال طلب الفيديو.',
@@ -276,6 +296,15 @@ export default {
   'Claude plugin marketplace': 'متجر إضافات Claude',
   Commands: 'الأوامر',
   'Components:': 'المكوّنات:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'لا يعمل: {{reason}}',
+  'Skipped:': 'تم تخطيها:',
+  'hooks for {{events}}': 'خطافات {{events}}',
+  'Failures:': 'الإخفاقات:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} في هذه الجلسة، الأخير: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'تم تعطيل Mod آخر أو إزالته؛ أعد التشغيل لتشغيل البقية',
   'Could not load this marketplace.': 'تعذّر تحميل هذا المتجر.',
   'Current: {{scope}}': 'الحالي: {{scope}}',
   Disabled: 'معطّل',
@@ -429,6 +458,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'سرد الجلسات الفرعية',
   'toolDisplayName.WaitSubSessions': 'انتظار الجلسات الفرعية',
   'toolDisplayName.ListAgents': 'سرد الوكلاء',
+  'toolDisplayName.GetContextRemaining': 'استعلام السياق المتبقي',
   'toolDisplayName.TaskCreate': 'إنشاء مهمة',
   'toolDisplayName.TaskUpdate': 'تحديث مهمة',
   'toolDisplayName.TaskList': 'قائمة الأعمال',
@@ -1229,6 +1259,9 @@ export default {
     'لا توجد إضافات مفعّلة في مساحة العمل هذه. استخدم --all لعرض جميع الإصدارات المثبتة.',
   'Removes unreferenced versioned extensions.':
     'يزيل الإضافات متعددة الإصدارات غير المرجعية.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'يفحص الـ Mod في إضافة محلية ويعرض ما يعمل منه في Qwen Code.',
+  'The directory of the extension.': 'مجلد الإضافة.',
   'Show what would be pruned without modifying disk or store state.':
     'عرض ما سيتم تنظيفه دون تعديل القرص أو حالة المخزن.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1613,12 +1646,12 @@ export default {
     'لم تطابق أي إدخالات ذاكرة تلقائية مدارة: {{query}}',
   'Bind a GitHub pull request to this session':
     'ربط طلب سحب GitHub (PR) بهذه الجلسة',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'لا توجد طلبات سحب (PR) مرتبطة بهذه الجلسة.',
   'Bound PRs: {{list}}': 'طلبات السحب المرتبطة: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'تعذّر تحليل طلب السحب #{{number}} عبر gh. مرّر رابط طلب السحب الكامل بدلاً من ذلك.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2414,6 +2447,9 @@ export default {
   'Background agent needs approval': 'وكيل الخلفية يحتاج إلى موافقة',
   'Approve or deny the request above': 'وافق على الطلب أعلاه أو ارفضه',
   'from nested agent': 'من وكيل متداخل',
+  'Requested by {{agent}}': 'بطلب من {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    'يحتاج "{{agent}}" إلى موافقتك. أرسل النص المُدخل أو امسحه للرد.',
   Running: 'قيد التشغيل',
   Pausing: 'جارٍ الإيقاف المؤقت',
   Paused: 'متوقف مؤقتاً',
@@ -3283,4 +3319,19 @@ export default {
     'الذكريات سياق استشاري فقط وليست قواعد ملزمة. استخدم /permissions للقواعد التي يجب فرضها.',
   'advisory context only; use /permissions for enforced rules':
     'سياق استشاري فقط؛ استخدم /permissions للقواعد الملزمة',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'تم تعيين تبعية PR: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'تم مسح تبعية PR: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'تبعيات PR مدعومة فقط لروابط pull request بنظام HTTPS على GitHub.',
+  'A PR cannot depend on itself.': 'لا يمكن أن يعتمد PR على نفسه.',
+  'Cannot set a dependency on a review or verify PR.':
+    'لا يمكن تعيين تبعية لـ PR قيد المراجعة أو التحقق.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'تطابق PR #{{number}} عدة ارتباطات؛ لا يمكن اختيار هدف التبعية.',
+  'Failed to update PR dependency: {{message}}':
+    'فشل تحديث تبعية PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'تعارض في تبعية طلب السحب. حدّث القائمة باستخدام /pr قبل إعادة المحاولة.',
+  'Failed to update PR dependency.': 'فشل تحديث تبعية PR.',
 };

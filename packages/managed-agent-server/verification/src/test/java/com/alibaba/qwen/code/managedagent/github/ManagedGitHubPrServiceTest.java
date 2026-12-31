@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.RegisterChannelRequest;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.BindSessionPrCommand;
@@ -27,7 +28,10 @@ import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtecto
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -35,6 +39,8 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -69,6 +75,22 @@ class ManagedGitHubPrServiceTest {
     private ManagedAgentProperties properties;
     private ManagedGitHubPrService service;
 
+    @Test
+    void previewCredentialBindsTheEncryptedRevisionWithoutFallback() {
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", "example.org", true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", "github.com", true);
+        var first = credentialStore.workspaceToken(TENANT, WORKSPACE);
+        assertThat(first.token()).isEqualTo("private-key");
+        assertThat(first.toString()).doesNotContain(first.token(), first.generation());
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isEqualTo(first);
+        credentialStore.clearWorkspaceCredential(TENANT, WORKSPACE, true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", null, true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE).generation()).isNotEqualTo(first.generation());
+    }
+
     @BeforeEach
     void setUp() {
         var source = new DriverManagerDataSource(
@@ -88,7 +110,7 @@ class ManagedGitHubPrServiceTest {
         executor = mock(WorkspaceGitHubExecutor.class);
         properties = new ManagedAgentProperties();
         service = new ManagedGitHubPrService(
-                sessions, workspaces, prStore, credentialStore, executor, internalSessions, properties, json);
+                sessions, workspaces, prStore, credentialStore, executor, internalSessions, properties, json, true);
 
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
@@ -168,6 +190,104 @@ class ManagedGitHubPrServiceTest {
                     assertThat(ex.getCode()).isEqualTo("github_credential_required");
                 });
         verifyNoInteractions(executor);
+    }
+
+    @Test
+    void validatesNegotiationBeforeNormalizingDefaultsAndKeepsLegacyReadsLive() {
+        for (var extra : List.of(Map.of("cacheMode", "revalidate"), Map.of("cacheMode", "unknown"),
+                Map.of("refresh", true), Map.of("cacheMode", "prefer", "ifEntryId", "x"),
+                Map.of("cacheMode", "revalidate", "ifEntryId", "x", "refresh", true),
+                Map.of("cacheMode", "prefer", "limit", 30.1), Map.of("cacheMode", "prefer", "author", ""),
+                Map.of("cacheMode", "prefer", "search", "-x"), Map.of("cacheMode", "prefer", "refresh", "true"))) {
+            var request = new java.util.HashMap<String, Object>(extra);
+            request.put("workspaceId", WORKSPACE);
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, request))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(400));
+        }
+        verifyNoInteractions(executor);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        for (var query : List.of(Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer"),
+                Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer", "state", "open", "limit", 30))) {
+            assertThat(service.listWorkspacePrs(TENANT, ACTOR, new java.util.HashMap<>(query))).isSameAs(ok);
+        }
+        var nullable = new java.util.HashMap<String, Object>(Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer"));
+        nullable.put("state", null);
+        nullable.put("limit", null);
+        nullable.put("cwdRelative", null);
+        nullable.put("author", null);
+        nullable.put("search", null);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR, nullable)).isSameAs(ok);
+        properties.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR, Map.of("workspaceId", WORKSPACE))).isSameAs(ok);
+    }
+
+    @Test
+    void enforcesOpenApiLengthBoundsOnNegotiatedListRequests() {
+        String maxWorkspace = "w".repeat(128);
+        String overWorkspace = "w".repeat(129);
+        String maxCwd = "a".repeat(1024);
+        String overCwd = "a".repeat(1025);
+        String unicodeCwd512 = "\uD834\uDD1E".repeat(512);
+        String unicodeCwd600 = "\uD834\uDD1E".repeat(600);
+        String unicodeCwd1025 = "\uD834\uDD1E".repeat(1025);
+        for (var invalid : List.of(
+                Map.<String, Object>of("workspaceId", "", "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", " ", "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", overWorkspace, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", overCwd, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd600,
+                        "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd1025,
+                        "cacheMode", "prefer"))) {
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                        assertThat(error.getMessage()).isEqualTo("Invalid GitHub list request.");
+                    });
+        }
+        verifyNoInteractions(executor);
+        when(workspaces.canRead(TENANT, ACTOR, maxWorkspace)).thenReturn(true);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", maxWorkspace, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", maxCwd, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd512, "cacheMode", "prefer"))).isSameAs(ok);
+    }
+
+    @Test
+    void enforcesConsistentLengthBoundsForSearchAndIfEntryId() {
+        String searchMaxUtf16 = "s".repeat(256);
+        String entryId128 = "\uD834\uDD1E".repeat(128);
+        for (var invalid : List.of(
+                Map.<String, Object>of("workspaceId", WORKSPACE, "search", "s".repeat(257), "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "search", "\uD834\uDD1E".repeat(129), "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", "i".repeat(129),
+                        "refresh", true, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", "\uD834\uDD1E".repeat(129),
+                        "refresh", true, "cacheMode", "prefer"))) {
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                        assertThat(error.getMessage()).isEqualTo("Invalid GitHub list request.");
+                    });
+        }
+        verifyNoInteractions(executor);
+        when(workspaces.canRead(TENANT, ACTOR, WORKSPACE)).thenReturn(true);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(false), eq(30), any(), any())).thenReturn(ok);
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "search", searchMaxUtf16, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "ifEntryId", entryId128,
+                        "refresh", true, "cacheMode", "prefer"))).isSameAs(ok);
     }
 
     @Test
@@ -623,6 +743,488 @@ class ManagedGitHubPrServiceTest {
                 null, null, null, null, null, null, null));
         assertThat(bound.prs()).hasSize(1);
         assertThat(prStore.findSessionPrs(TENANT, noWorkspaceSession)).hasSize(1);
+    }
+
+    @Test
+    void recordCreatedPrsInternalRejectsBlankRequiredFieldsWith400() {
+        List<InternalCreatedPr> sample = List.of(
+                new InternalCreatedPr(7, "https://github.com/org/repo/pull/7", "open", "feat/7"));
+        for (Object[] invalid : List.of(
+                new Object[] {" ", "writer-1", 1L},
+                new Object[] {WORKSPACE, "", 1L},
+                new Object[] {WORKSPACE, "writer-1", 0L})) {
+            assertThatThrownBy(() -> service.recordCreatedPrsInternal(
+                    TENANT, SESSION, "tok", (String) invalid[0], (String) invalid[1],
+                    (Long) invalid[2], sample))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(err -> {
+                        var ex = (ManagedAgentException) err;
+                        assertThat(ex.getStatus()).isEqualTo(400);
+                        assertThat(ex.getCode()).isEqualTo("invalid_request");
+                    });
+        }
+        verifyNoInteractions(internalSessions);
+    }
+
+    @Test
+    void sessionPrMutationsEnforceOperatorAccessAndRejectDeletedSessions() {
+        // READER on workspace-backed session may refresh but cannot bind/unbind or set credentials.
+        when(workspaces.accessOf(TENANT, ACTOR, WORKSPACE)).thenReturn(WorkspaceAccess.READER);
+        assertThat(service.refreshSessionPrs(TENANT, ACTOR, SESSION).prs()).isEmpty();
+        assertThatThrownBy(() -> service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/9",
+                null, null, null, null, null, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(403);
+                    assertThat(ex.getCode()).isEqualTo("session_operation_forbidden");
+                });
+        assertThatThrownBy(() -> service.unbindSessionPr(TENANT, ACTOR, SESSION, 9, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(403);
+                    assertThat(ex.getCode()).isEqualTo("session_operation_forbidden");
+                });
+        assertThatThrownBy(() -> service.setWorkspaceCredential(
+                TENANT, ACTOR, WORKSPACE, "ghp_tok", null, false))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(403);
+                    assertThat(ex.getCode()).isEqualTo("workspace_forbidden");
+                });
+
+        // Soft-deleted session returns 404 session_not_found even for OPERATOR.
+        when(workspaces.accessOf(TENANT, ACTOR, WORKSPACE)).thenReturn(WorkspaceAccess.OPERATOR);
+        ContextBinding binding = new ContextBinding(TENANT, WORKSPACE, 1L, "storage-1", ".", "cfg", 1);
+        SessionRecord deleted = new SessionRecord(
+                TENANT, SESSION, "agent-1", "1", "test", "ACTIVE", "boot", "ep",
+                0L, 0L, 0L, 1L, 1L, 999L, 1L, binding, "default", "workspace", null, 0);
+        when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(deleted);
+        assertThatThrownBy(() -> service.unbindSessionPr(TENANT, ACTOR, SESSION, 9, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(404);
+                    assertThat(ex.getCode()).isEqualTo("session_not_found");
+                });
+    }
+
+    @Test
+    void storeRejectsGrowingPayloadAbove64KiBWith413AndAllowsShrinkingLegacyRewrite() throws Exception {
+        var hugeActivity = json.createObjectNode().put("blob", "x".repeat(70_000));
+        WebShellSessionPr oversized = new WebShellSessionPr(
+                1, "https://github.com/org/repo/pull/1", "2026-12-20T00:00:00Z",
+                "open", "feat/1", "main", false, "clean", "manual", "author", hugeActivity);
+        assertThatThrownBy(() -> prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(oversized)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(413);
+                    assertThat(ex.getCode()).isEqualTo("payload_too_large");
+                });
+
+        String legacySession = "sess-gh-legacy";
+        List<WebShellSessionPr> legacyPrs = new ArrayList<>();
+        for (int number = 1; number <= 9; number++) {
+            legacyPrs.add(new WebShellSessionPr(
+                    number,
+                    "https://github.com/org/repo/pull/" + number,
+                    "2026-12-20T00:00:00Z",
+                    "open", "feat/" + number, "main", false, "clean", "manual", "author",
+                    json.createObjectNode().put("blob", "x".repeat(8200))));
+        }
+        ObjectNode legacyRoot = json.createObjectNode();
+        legacyRoot.put("version", 1);
+        var legacyArray = legacyRoot.putArray("prs");
+        for (WebShellSessionPr legacyPr : legacyPrs) {
+            legacyArray.add(json.valueToTree(legacyPr));
+        }
+        byte[] legacyBytes = legacyRoot.toString().getBytes(StandardCharsets.UTF_8);
+        assertThat(legacyBytes.length)
+                .isGreaterThan(ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES);
+        String digest = DigestUtils.sha256Hex(legacyBytes);
+        String resourceId = JdbcManagedSessionPrStore.RESOURCE_KIND + ":" + digest;
+        jdbc.update(
+                "INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind,"
+                        + " schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                        + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                TENANT, WORKSPACE, legacySession, resourceId, JdbcManagedSessionPrStore.RESOURCE_KIND,
+                legacyBytes.length, digest, legacyBytes);
+        jdbc.update(
+                "INSERT INTO ma_session_record (record_kind, tenant_id, workspace_id, session_id,"
+                        + " domain, record_id, revision, record_resource_id, gmt_create)"
+                        + " VALUES ('DOMAIN', ?, ?, ?, ?, ?, 1, ?, 1)",
+                TENANT, WORKSPACE, legacySession, JdbcManagedSessionPrStore.DOMAIN,
+                JdbcManagedSessionPrStore.RECORD_ID, resourceId);
+        assertThat(prStore.findSessionPrs(TENANT, legacySession)).hasSize(9);
+
+        WebShellSessionPr growing = new WebShellSessionPr(
+                10,
+                "https://github.com/org/repo/pull/10",
+                "2026-12-20T00:00:00Z",
+                "open", "feat/10", "main", false, "clean", "manual", "author",
+                json.createObjectNode().put("blob", "x".repeat(9000)));
+        assertThatThrownBy(() -> prStore.upsertPrs(TENANT, legacySession, WORKSPACE, List.of(growing)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(413);
+                    assertThat(ex.getCode()).isEqualTo("payload_too_large");
+                });
+
+        List<WebShellSessionPr> afterUnbind =
+                prStore.unbindPr(TENANT, legacySession, WORKSPACE, 1, null);
+        assertThat(afterUnbind).hasSize(8);
+        assertThat(prStore.findSessionPrs(TENANT, legacySession)).hasSize(8);
+    }
+
+    @Test
+    void storePreservesCommentActivityOnDegradedRefreshAndReplacesOnFreshComments() throws Exception {
+        var initialActivity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","commentsObservedAt":"2026-12-20T01:00:00Z",
+                 "headSha":"AAAA1111","checks":"passing","reviewDecision":"changes_requested",
+                 "approvedBy":["alice"],"changesRequestedBy":["bob"],
+                 "unresolvedReviewThreads":2,
+                 "unresolvedReviewThreadAuthors":[{"author":"bob","count":2}],
+                 "latestComment":{"author":"bob","at":"2026-12-20T00:59:00Z"}}""");
+        String prUrl = "https://github.com/org/repo/pull/50";
+        WebShellSessionPr initial = new WebShellSessionPr(
+                50, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/50", "main", false, "clean", "manual", "author", initialActivity);
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(initial));
+        assertThat(prStore.findSessionPrs(TENANT, List.of(SESSION, "missing"))).containsKey(SESSION);
+
+        var viewOnlyActivity = json.readTree("""
+                {"observedAt":"2026-12-20T02:00:00Z","headSha":"AAAA1111","checks":"failing"}""");
+        List<WebShellSessionPr> afterDegraded = prStore.applyRefreshUpdates(
+                TENANT, SESSION, WORKSPACE,
+                Map.of(prUrl, new WebShellSessionPr(
+                        50, prUrl, initial.createdAt(), "open", "feat/50", "main",
+                        false, "dirty", "manual", "author", viewOnlyActivity)));
+        var mergedActivity = afterDegraded.getFirst().activity();
+        assertThat(mergedActivity.path("checks").asText()).isEqualTo("failing");
+        assertThat(mergedActivity.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T01:00:00Z");
+        assertThat(mergedActivity.path("reviewDecision").asText()).isEqualTo("changes_requested");
+        assertThat(mergedActivity.path("approvedBy").get(0).asText()).isEqualTo("alice");
+        assertThat(mergedActivity.path("changesRequestedBy").get(0).asText()).isEqualTo("bob");
+        assertThat(mergedActivity.path("unresolvedReviewThreads").asInt()).isEqualTo(2);
+        assertThat(mergedActivity.path("unresolvedReviewThreadAuthors").get(0).path("author").asText())
+                .isEqualTo("bob");
+        var persistedDegraded = prStore.findSessionPrs(TENANT, SESSION).getFirst().activity();
+        assertThat(persistedDegraded.path("checks").asText()).isEqualTo("failing");
+        assertThat(persistedDegraded.path("approvedBy").get(0).asText()).isEqualTo("alice");
+        assertThat(persistedDegraded.path("latestComment").path("author").asText()).isEqualTo("bob");
+
+        var freshCommentsActivity = json.readTree("""
+                {"observedAt":"2026-12-20T03:00:00Z","commentsObservedAt":"2026-12-20T03:00:00Z",
+                 "headSha":"AAAA1111","checks":"passing","approvedBy":["alice"],"changesRequestedBy":[]}""");
+        List<WebShellSessionPr> afterFresh = prStore.applyRefreshUpdates(
+                TENANT, SESSION, WORKSPACE,
+                Map.of(prUrl, new WebShellSessionPr(
+                        50, prUrl, initial.createdAt(), "open", "feat/50", "main",
+                        false, "clean", "manual", "author", freshCommentsActivity)));
+        assertThat(afterFresh.getFirst().activity().has("unresolvedReviewThreads")).isFalse();
+        assertThat(afterFresh.getFirst().activity().path("changesRequestedBy")).isEmpty();
+        var persistedFresh = prStore.findSessionPrs(TENANT, SESSION).getFirst().activity();
+        assertThat(persistedFresh.has("unresolvedReviewThreads")).isFalse();
+        assertThat(persistedFresh.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T03:00:00Z");
+    }
+
+    @Test
+    void storeDropsApprovalsWhenDegradedRefreshChangesHeadCommit() throws Exception {
+        String prUrl = "https://github.com/org/repo/pull/60";
+        var initialActivity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","commentsObservedAt":"2026-12-20T01:00:00Z",
+                 "headSha":"AAAA1111","checks":"passing","reviewDecision":"approved",
+                 "approvedBy":["alice"],"approvedByTotal":1,"changesRequestedBy":["bob"],
+                 "unresolvedReviewThreads":2,
+                 "latestComment":{"author":"bob","at":"2026-12-20T00:59:00Z"}}""");
+        WebShellSessionPr initial = new WebShellSessionPr(
+                60, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/60", "main", false, "clean", "manual", "author", initialActivity);
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(initial));
+
+        var newHeadDegraded = json.readTree("""
+                {"observedAt":"2026-12-20T02:00:00Z","headSha":"BBBB2222",
+                 "checks":"failing","reviewDecision":"review_required"}""");
+        List<WebShellSessionPr> refreshed = prStore.applyRefreshUpdates(
+                TENANT, SESSION, WORKSPACE,
+                Map.of(prUrl, new WebShellSessionPr(
+                        60, prUrl, initial.createdAt(), "open", "feat/60", "main",
+                        false, "dirty", "manual", "author", newHeadDegraded)));
+
+        var merged = refreshed.getFirst().activity();
+        assertThat(merged.path("checks").asText()).isEqualTo("failing");
+        assertThat(merged.path("reviewDecision").asText()).isEqualTo("review_required");
+        assertThat(merged.has("approvedBy")).isFalse();
+        assertThat(merged.has("approvedByTotal")).isFalse();
+        assertThat(merged.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T01:00:00Z");
+        assertThat(merged.path("latestComment").path("author").asText()).isEqualTo("bob");
+        assertThat(merged.path("unresolvedReviewThreads").asInt()).isEqualTo(2);
+        var persisted = prStore.findSessionPrs(TENANT, SESSION).getFirst().activity();
+        assertThat(persisted.has("approvedBy")).isFalse();
+        assertThat(persisted.has("approvedByTotal")).isFalse();
+        assertThat(persisted.path("reviewDecision").asText()).isEqualTo("review_required");
+    }
+
+    @Test
+    void storeKeepsNewerCommentObservationWhenOlderRefreshArrives() throws Exception {
+        String prUrl = "https://github.com/org/repo/pull/61";
+        var newerActivity = json.readTree("""
+                {"observedAt":"2026-12-20T02:00:00Z","commentsObservedAt":"2026-12-20T02:00:00Z",
+                 "headSha":"AAAA1111","checks":"passing","reviewDecision":"approved",
+                 "approvedBy":["alice"],"unresolvedReviewThreads":3,
+                 "latestComment":{"author":"t2","at":"2026-12-20T01:59:00Z"}}""");
+        WebShellSessionPr initial = new WebShellSessionPr(
+                61, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/61", "main", false, "clean", "manual", "author", newerActivity);
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(initial));
+
+        var olderActivity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","commentsObservedAt":"2026-12-20T01:00:00Z",
+                 "headSha":"AAAA1111","checks":"failing","reviewDecision":"changes_requested",
+                 "approvedBy":["bob"],"changesRequestedBy":["bob"],
+                 "unresolvedReviewThreads":1,
+                 "latestComment":{"author":"t1","at":"2026-12-20T00:59:00Z"}}""");
+        List<WebShellSessionPr> refreshed = prStore.applyRefreshUpdates(
+                TENANT, SESSION, WORKSPACE,
+                Map.of(prUrl, new WebShellSessionPr(
+                        61, prUrl, initial.createdAt(), "open", "feat/61", "main",
+                        false, "dirty", "manual", "author", olderActivity)));
+
+        var merged = refreshed.getFirst().activity();
+        assertThat(refreshed.getFirst().mergeStateStatus()).isEqualTo("clean");
+        assertThat(merged.path("observedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(merged.path("checks").asText()).isEqualTo("passing");
+        assertThat(merged.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(merged.path("latestComment").path("author").asText()).isEqualTo("t2");
+        assertThat(merged.path("unresolvedReviewThreads").asInt()).isEqualTo(3);
+        assertThat(merged.path("approvedBy").get(0).asText()).isEqualTo("alice");
+        assertThat(merged.path("reviewDecision").asText()).isEqualTo("approved");
+        assertThat(merged.has("changesRequestedBy")).isFalse();
+        var persisted = prStore.findSessionPrs(TENANT, SESSION).getFirst();
+        assertThat(persisted.mergeStateStatus()).isEqualTo("clean");
+        assertThat(persisted.activity().path("observedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(persisted.activity().path("checks").asText()).isEqualTo("passing");
+        assertThat(persisted.activity().path("commentsObservedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(persisted.activity().path("latestComment").path("author").asText()).isEqualTo("t2");
+    }
+
+    @Test
+    void storeKeepsCurrentApprovalsWhenAnOlderHeadArrivesLate() throws Exception {
+        String prUrl = "https://github.com/org/repo/pull/62";
+        var newerActivity = json.readTree("""
+                {"observedAt":"2026-12-20T02:00:00Z","commentsObservedAt":"2026-12-20T02:00:00Z",
+                 "headSha":"BBBB2222","checks":"failing","mergeStateStatus":"blocked",
+                 "reviewDecision":"approved","approvedBy":["alice"],"approvedByTotal":1,
+                 "unresolvedReviewThreads":0}""");
+        WebShellSessionPr initial = new WebShellSessionPr(
+                62, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/62", "main", false, "blocked", "manual", "author", newerActivity);
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(initial));
+
+        var olderActivity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","commentsObservedAt":"2026-12-20T01:00:00Z",
+                 "headSha":"AAAA1111","checks":"passing","mergeStateStatus":"clean",
+                 "reviewDecision":"review_required","unresolvedReviewThreads":0}""");
+        List<WebShellSessionPr> refreshed = prStore.applyRefreshUpdates(
+                TENANT, SESSION, WORKSPACE,
+                Map.of(prUrl, new WebShellSessionPr(
+                        62, "https://github.com/old/repo/pull/62", initial.createdAt(), "open", "feat/62", "main",
+                        false, "clean", "manual", "author", olderActivity)));
+
+        assertThat(refreshed).containsExactly(initial);
+        assertThat(prStore.findSessionPrs(TENANT, SESSION)).containsExactly(initial);
+    }
+
+    @Test
+    void lateCommentsDoNotOverrideTheNewerHeadsReviewDecision() throws Exception {
+        String url = "https://github.com/org/repo/pull/63";
+        var view = json.readTree("""
+                {"observedAt":"2026-12-20T02:00:00Z","headSha":"BBBB2222",
+                 "checks":"passing","reviewDecision":"changes_requested"}""");
+        var initial = new WebShellSessionPr(63, url, "2026-12-20T00:00:00Z",
+                "open", "feat/63", "main", false, "blocked", "manual", "author", view);
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(initial));
+
+        var comments = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","commentsObservedAt":"2026-12-20T01:00:00Z",
+                 "headSha":"AAAA1111","reviewDecision":"approved","approvedBy":["alice"],
+                 "latestComment":{"author":"bob"}}""");
+        var delayed = new WebShellSessionPr(63, url, initial.createdAt(),
+                "open", "feat/63", "main", false, "clean", "manual", "author", comments);
+        prStore.applyRefreshUpdates(TENANT, SESSION, WORKSPACE, Map.of(url, delayed));
+
+        var stored = prStore.findSessionPrs(TENANT, SESSION).getFirst().activity();
+        assertThat(stored.path("headSha").asText()).isEqualTo("BBBB2222");
+        assertThat(stored.path("reviewDecision").asText()).isEqualTo("changes_requested");
+        assertThat(stored.has("approvedBy")).isFalse();
+        assertThat(stored.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T01:00:00Z");
+        assertThat(stored.path("latestComment").path("author").asText()).isEqualTo("bob");
+    }
+
+    @Test
+    void storeFailsClosedWhenStoredDigestIsTampered() throws Exception {
+        String prUrl = "https://github.com/org/repo/pull/51";
+        var activity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","checks":"passing"}""");
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(new WebShellSessionPr(
+                51, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/51", "main", false, "clean", "manual", "author", activity)));
+        jdbc.update(
+                "UPDATE ma_resource SET sha256 = 'deadbeef' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        assertThatThrownBy(() -> prStore.findSessionPrs(TENANT, SESSION))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("integrity verification");
+    }
+
+    @Test
+    void storeRejectsDanglingResourceReferenceWithoutOverwritingBindings() throws Exception {
+        String prUrl = "https://github.com/org/repo/pull/52";
+        var activity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","checks":"passing"}""");
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(new WebShellSessionPr(
+                52, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/52", "main", false, "clean", "manual", "author", activity)));
+        Map<String, Object> before = jdbc.queryForMap(
+                "SELECT record_resource_id, revision FROM ma_session_record"
+                        + " WHERE tenant_id = ? AND session_id = ? AND domain = ? AND record_id = ?",
+                TENANT, SESSION, JdbcManagedSessionPrStore.DOMAIN, JdbcManagedSessionPrStore.RECORD_ID);
+        jdbc.update("DELETE FROM ma_resource WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
+
+        assertThatThrownBy(() -> prStore.findSessionPrs(TENANT, SESSION))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("integrity verification");
+        assertThatThrownBy(() -> prStore.findSessionPrs(TENANT, List.of(SESSION, "missing")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("integrity verification");
+        assertThatThrownBy(() -> prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(new WebShellSessionPr(
+                53, "https://github.com/org/repo/pull/53", "2026-12-20T00:00:00Z",
+                "open", "feat/53", "main", false, "clean", "manual", "author", activity))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("integrity verification");
+
+        Map<String, Object> after = jdbc.queryForMap(
+                "SELECT record_resource_id, revision FROM ma_session_record"
+                        + " WHERE tenant_id = ? AND session_id = ? AND domain = ? AND record_id = ?",
+                TENANT, SESSION, JdbcManagedSessionPrStore.DOMAIN, JdbcManagedSessionPrStore.RECORD_ID);
+        assertThat(after).isEqualTo(before);
+        assertThat(prStore.findSessionPrs(TENANT, "session-with-no-bindings")).isEmpty();
+    }
+
+    @Test
+    void storeRejectsAllIntegrityMetadataMismatchesAndMalformedPayloads() throws Exception {
+        var activity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","checks":"passing"}""");
+        List<String> tampers = List.of(
+                "kind = 'other-kind'",
+                "state = 'DELETED'",
+                "storage_kind = 'OTHER'",
+                "byte_length = byte_length + 1",
+                "inline_bytes = NULL");
+        for (int index = 0; index < tampers.size(); index++) {
+            String sessionId = "sess-tamper-" + index;
+            prStore.upsertPrs(TENANT, sessionId, WORKSPACE, List.of(new WebShellSessionPr(
+                    1, "https://github.com/org/repo/pull/1", "2026-12-20T00:00:00Z",
+                    "open", "feat/1", "main", false, "clean", "manual", "author", activity)));
+            jdbc.update(
+                    "UPDATE ma_resource SET " + tampers.get(index) + " WHERE tenant_id = ? AND session_id = ?",
+                    TENANT, sessionId);
+            assertThatThrownBy(() -> prStore.findSessionPrs(TENANT, sessionId))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("integrity verification");
+        }
+
+        String malformedSession = "sess-malformed-payload";
+        prStore.upsertPrs(TENANT, malformedSession, WORKSPACE, List.of(new WebShellSessionPr(
+                2, "https://github.com/org/repo/pull/2", "2026-12-20T00:00:00Z",
+                "open", "feat/2", "main", false, "clean", "manual", "author", activity)));
+        byte[] malformed = "{}".getBytes(StandardCharsets.UTF_8);
+        jdbc.update(
+                "UPDATE ma_resource SET inline_bytes = ?, byte_length = ?, sha256 = ?"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                malformed, malformed.length, DigestUtils.sha256Hex(malformed), TENANT, malformedSession);
+        assertThatThrownBy(() -> prStore.findSessionPrs(TENANT, malformedSession))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Malformed stored session PR bindings");
+
+        String emptySession = "sess-empty-payload";
+        prStore.upsertPrs(TENANT, emptySession, WORKSPACE, List.of(new WebShellSessionPr(
+                3, "https://github.com/org/repo/pull/3", "2026-12-20T00:00:00Z",
+                "open", "feat/3", "main", false, "clean", "manual", "author", activity)));
+        byte[] empty = new byte[0];
+        jdbc.update(
+                "UPDATE ma_resource SET inline_bytes = ?, byte_length = 0, sha256 = ?"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                empty, DigestUtils.sha256Hex(empty), TENANT, emptySession);
+        assertThatThrownBy(() -> prStore.findSessionPrs(TENANT, emptySession))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("payload is empty");
+    }
+
+    @Test
+    void channelCredentialLookupMatchesMixedCaseGitHubPlatform() {
+        insertChannel("ch-mixed-case", "GitHub", "connected", 1L);
+        credentialStore.setChannelCredential(
+                TENANT, WORKSPACE, "ch-mixed-case", 1L, "ghp_mixed_tok", "ghe.example.com");
+        var resolved = credentialStore.resolve(TENANT, WORKSPACE, false);
+        assertThat(resolved.source()).isEqualTo(Source.CHANNEL);
+        assertThat(resolved.token()).isEqualTo("ghp_mixed_tok");
+        assertThat(resolved.host()).isEqualTo("ghe.example.com");
+    }
+
+    @Test
+    void channelRegistrationRollsBackInstanceRowWhenCredentialWriteFails() {
+        SecretProtector failingProtector = mock(SecretProtector.class);
+        when(failingProtector.protect(any(), any())).thenThrow(new RuntimeException("kms down"));
+        var failingCredStore = new JdbcWorkspaceGitHubCredentialStore(
+                jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), json, failingProtector);
+        var channelStore = new JdbcChannelInstanceStore(jdbc);
+        properties.getChannels().setEnabled(true);
+        var channelService = new ManagedChannelService(
+                channelStore,
+                new JdbcChannelRouteRepository(jdbc),
+                new JdbcChannelDeliveryRepository(jdbc),
+                new JdbcChannelSegmentRepository(jdbc),
+                sessions,
+                workspaces,
+                mock(HarnessConnector.class),
+                json,
+                properties);
+        channelService.configureGitHubCredentials(failingCredStore);
+        var policy = new ChannelPolicy("github", "allowlist", List.of("octocat"), "followup");
+
+        assertThatThrownBy(() -> channelService.register(TENANT, "ch-rollback", new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy,
+                new ChannelCredential("ghp_fail_tok", "github.com"))))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("kms down");
+        assertThat(channelStore.findInstance(TENANT, "ch-rollback")).isEmpty();
+    }
+
+    @Test
+    void bindSessionPrByUrlAndNumberCanonicalizesAndRejectsNumberMismatch() {
+        var bound = service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, null, 42, "https://github.com/org/repo/pull/42/files",
+                "OPEN", "feat/42", "main", false, "author"));
+        assertThat(bound.prs()).hasSize(1);
+        assertThat(bound.prs().getFirst().url()).isEqualTo("https://github.com/org/repo/pull/42");
+        assertThat(bound.prs().getFirst().state()).isEqualTo("open");
+
+        assertThatThrownBy(() -> service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, null, 43, "https://github.com/org/repo/pull/42",
+                "open", null, null, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_pr_reference");
+                });
+        assertThat(prStore.findSessionPrs(TENANT, SESSION)).hasSize(1);
     }
 
     private void insertChannel(String channelId, String platform, String state, long accountGeneration) {

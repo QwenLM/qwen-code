@@ -9,6 +9,7 @@ import {
   MCPDiscoveryState,
   MCPServerConfig,
   MCPServerStatus,
+  McpSettingsGate,
 } from '@qwen-code/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -51,6 +52,42 @@ describe('workspace MCP status projections', () => {
     );
     expect(sanitizeUrlCredentials('https://example.com/mcp')).toBe(
       'https://example.com/mcp',
+    );
+    expect(
+      sanitizeUrlCredentials('https://user:s3cret@example.com:${PORT}/mcp'),
+    ).toBe('https://example.com:${PORT}/mcp');
+    expect(sanitizeUrlCredentials('https://user:s3cret@${HOST}/mcp')).toBe(
+      'https://${HOST}/mcp',
+    );
+    expect(
+      sanitizeUrlCredentials('https://${USER}:s3cret@example.com:${PORT}/mcp'),
+    ).toBe('https://example.com:${PORT}/mcp');
+    expect(
+      sanitizeUrlCredentials('https://${USER}:${PASS}@example.com:${PORT}/mcp'),
+    ).toBe('https://${USER}:${PASS}@example.com:${PORT}/mcp');
+    expect(
+      sanitizeUrlCredentials('https://example.com:${PORT}/a@b?to=c@d'),
+    ).toBe('https://example.com:${PORT}/a@b?to=c@d');
+    expect(sanitizeUrlCredentials('${PREFIX}user:s3cret@h.invalid/hook')).toBe(
+      '${PREFIX}h.invalid/hook',
+    );
+    expect(sanitizeUrlCredentials('${SCHEME}:user:s3cret@h.invalid/hook')).toBe(
+      '${SCHEME}:h.invalid/hook',
+    );
+    expect(
+      sanitizeUrlCredentials('${PREFIX}${USER}:${PASS}@h.invalid/hook'),
+    ).toBe('${PREFIX}${USER}:${PASS}@h.invalid/hook');
+    expect(sanitizeUrlCredentials('${BASE_URL}/users/alice@example.com')).toBe(
+      '${BASE_URL}/users/alice@example.com',
+    );
+    expect(sanitizeUrlCredentials('git@github.com:org/repo.git')).toBe(
+      'git@github.com:org/repo.git',
+    );
+    expect(sanitizeUrlCredentials('local:my-plugin@1.0.0')).toBe(
+      'local:my-plugin@1.0.0',
+    );
+    expect(sanitizeUrlCredentials('mailto:alice@example.com')).toBe(
+      'mailto:alice@example.com',
     );
     const config = new MCPServerConfig(
       'npx',
@@ -351,9 +388,12 @@ describe('workspace MCP status projections', () => {
       }),
     };
 
-    await expect(handleWorkspaceMcpToolsStatus({}, host)).rejects.toMatchObject(
-      { code: -32602 },
-    );
+    await expect(
+      handleWorkspaceMcpToolsStatus(
+        {} as Parameters<typeof handleWorkspaceMcpToolsStatus>[0],
+        host,
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleWorkspaceMcpResourcesStatus({ serverName: '' }, host),
     ).rejects.toMatchObject({ code: -32602 });
@@ -493,5 +533,163 @@ describe('workspace MCP status projections', () => {
     });
     expect(getDaemonMcpServer).not.toHaveBeenCalled();
     expect(listDaemonMcpResources).not.toHaveBeenCalled();
+  });
+
+  it('projects mcp.excluded servers as disabled and honors discovery overrides with zero servers', async () => {
+    const cfg = new MCPServerConfig('node', ['a.js']);
+    const sessionStatus = projectWorkspaceMcpStatusFromSession(
+      '/work',
+      {
+        listMcpServers: () => [
+          {
+            key: { scope: 'user', name: 'excluded-srv', id: '1' } as never,
+            name: 'excluded-srv',
+            config: cfg,
+            status: MCPServerStatus.DISCONNECTED,
+            allowed: false,
+            denyMessage:
+              "Server 'excluded-srv' is blocked by mcp.excluded. Remove it from settings.json mcp.excluded array to enable.",
+            hostPolicyBlocked: false,
+          },
+        ],
+        getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+        isServerEnabled: () => true,
+        getLastError: () => undefined,
+        getResources: () => [],
+        getPromptsByServer: () => [],
+        getMcpServers: () => ({ 'excluded-srv': cfg }),
+        getAllDiscoveredMcpTools: () => [],
+        getServerTools: () => null,
+      },
+      { excludedNames: ['excluded-srv'] },
+    );
+    expect(sessionStatus.servers[0]).toMatchObject({
+      name: 'excluded-srv',
+      disabled: true,
+      disabledReason: 'config',
+      status: 'disabled',
+      mcpStatus: 'disconnected',
+    });
+    expect(sessionStatus.servers[0]?.error).toBeUndefined();
+
+    const emptyCompleted = await handleWorkspaceMcpStatus(
+      {},
+      {
+        resolveSession: () => ({ workspaceCwd: '/work' }),
+        listDaemonMcpServers: async () => ({ servers: [] }),
+        getDiscoveryOverride: () => ({
+          initialized: true,
+          discoveryState: 'completed',
+        }),
+      },
+    );
+    expect(emptyCompleted).toMatchObject({
+      initialized: true,
+      discoveryState: 'completed',
+      servers: [],
+    });
+
+    const sessionNotStartedWithCompletedOverride =
+      projectWorkspaceMcpStatusFromSession(
+        '/work',
+        {
+          listMcpServers: () => [],
+          getDiscoveryState: () => MCPDiscoveryState.NOT_STARTED,
+          isServerEnabled: () => true,
+          getLastError: () => undefined,
+          getResources: () => [],
+          getPromptsByServer: () => [],
+          getMcpServers: () => ({}),
+          getAllDiscoveredMcpTools: () => [],
+          getServerTools: () => null,
+        },
+        {
+          discoveryOverride: {
+            initialized: true,
+            discoveryState: 'completed',
+          },
+        },
+      );
+    expect(sessionNotStartedWithCompletedOverride.discoveryState).toBe(
+      'completed',
+    );
+
+    const getDaemonMcpServer = vi.fn();
+    expect(
+      await handleWorkspaceMcpToolsStatus(
+        { serverName: 'excluded-srv' },
+        {
+          resolveSession: () => ({ workspaceCwd: '/work' }),
+          getExcludedServerNames: () => ['excluded-srv'],
+          listDaemonMcpServers: async () => ({
+            servers: [
+              {
+                serverId: 'user:excluded-srv',
+                configKey: 'excluded-srv',
+                source: 'user',
+                writable: true,
+                transport: 'stdio',
+                config: { command: 'node' },
+                enabled: true,
+                status: MCPServerStatus.CONNECTED,
+                hasCredentials: false,
+              },
+            ],
+          }),
+          getDaemonMcpServer,
+        },
+      ),
+    ).toMatchObject({ serverName: 'excluded-srv', tools: [] });
+    expect(getDaemonMcpServer).not.toHaveBeenCalled();
+  });
+
+  it('agrees with Harness McpSettingsGate exact matching when excludedNames contains a glob pattern', () => {
+    const cfg = new MCPServerConfig('node', ['docs.js']);
+    const gate = new McpSettingsGate();
+    const excludeList = ['doc*'];
+    expect(
+      gate.evaluate({
+        config: cfg,
+        serverName: 'docs',
+        allowList: [],
+        excludeList,
+      }).allowed,
+    ).toBe(true);
+
+    const status = projectWorkspaceMcpStatusFromSession(
+      '/work',
+      {
+        listMcpServers: () => [
+          {
+            key: { scope: 'user', name: 'docs', id: '1' } as never,
+            name: 'docs',
+            config: cfg,
+            status: MCPServerStatus.CONNECTED,
+            allowed: true,
+            hostPolicyBlocked: false,
+            tools: [],
+            prompts: [],
+            resources: [],
+          },
+        ],
+        getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+        isServerEnabled: () => true,
+        getLastError: () => undefined,
+        getResources: () => [],
+        getPromptsByServer: () => [],
+        getMcpServers: () => ({ docs: cfg }),
+        getAllDiscoveredMcpTools: () => [],
+        getServerTools: () => [],
+      },
+      { excludedNames: excludeList },
+    );
+
+    expect(status.servers).toEqual([
+      expect.objectContaining({
+        name: 'docs',
+        disabled: false,
+        mcpStatus: 'connected',
+      }),
+    ]);
   });
 });

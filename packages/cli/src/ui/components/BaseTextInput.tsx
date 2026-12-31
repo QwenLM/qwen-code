@@ -353,7 +353,7 @@ export const BaseTextInput = ({
   // during render rather than from another effect.
   setCursorPosition(cursorPosition);
 
-  const resolvedBorderColor = borderColor ?? theme.border.focused;
+  const resolvedBorderColor = borderColor ?? theme.border.default;
   const resolvedPrefix = prefix ?? (
     <Text color={theme.text.accent}>{'> '}</Text>
   );
@@ -364,13 +364,14 @@ export const BaseTextInput = ({
   const labelBudget =
     columns - BORDER_LABEL_DECORATION_WIDTH - BORDER_MIN_LEADING_DASHES;
   const renderBorder = (label?: string, labelColor?: string) => {
-    const renderedLabel = label ? truncateToWidth(label, labelBudget) : '';
+    const renderedLabel =
+      label && labelBudget > 0 ? truncateToWidth(label, labelBudget) : '';
     const labelWidth = renderedLabel
       ? stringWidth(renderedLabel) + BORDER_LABEL_DECORATION_WIDTH
       : 0;
     return (
       <Text color={resolvedBorderColor} wrap="truncate-end">
-        {'─'.repeat(columns - labelWidth)}
+        {'─'.repeat(Math.max(0, columns - labelWidth))}
         {renderedLabel && (
           <>
             {' '}
@@ -397,7 +398,7 @@ export const BaseTextInput = ({
       <Box
         borderStyle="single"
         borderTop={false}
-        borderBottom={!bottomRightLabel}
+        borderBottom={false}
         borderLeft={false}
         borderRight={false}
         borderColor={resolvedBorderColor}
@@ -438,11 +439,12 @@ export const BaseTextInput = ({
           )}
         </Box>
       </Box>
-      {bottomRightLabel &&
-        renderBorder(
-          bottomRightLabel,
-          bottomRightLabelColor ?? theme.text.secondary,
-        )}
+      {renderBorder(
+        bottomRightLabel,
+        bottomRightLabel
+          ? (bottomRightLabelColor ?? theme.text.secondary)
+          : undefined,
+      )}
     </Box>
   );
 };

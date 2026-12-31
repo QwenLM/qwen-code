@@ -27,7 +27,9 @@ import type {
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { PrDiffLinks } from './PrDiffLinks';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
@@ -111,14 +113,6 @@ type FilesLoadState =
   | { kind: 'error'; cliUnavailable: boolean; detail: string | null }
   | { kind: 'ready'; data: DaemonGitHubPullRequestFiles };
 
-export interface GitHubPrDetailAdapter {
-  listFiles: (
-    prNumber: number,
-    repo?: string,
-  ) => Promise<DaemonGitHubPullRequestFiles>;
-  readOnly?: boolean;
-}
-
 /** Arguments handed to the Daemon-supplied PR decision console renderer. */
 export interface PrDecisionConsoleRenderArgs {
   pr: DaemonGitHubPullRequest;
@@ -131,38 +125,26 @@ export interface PrDecisionConsoleRenderArgs {
 
 export interface GitHubPrDetailViewProps {
   pr: DaemonGitHubPullRequest;
+  stackSessions?: readonly DaemonSessionSummary[];
+  listedPrs?: readonly DaemonGitHubPullRequest[];
+  listedPrsComplete?: boolean;
   workspaceCwd: string;
   repo?: string;
   now: number;
   onBack: () => void;
   onActionTriggered?: () => void;
   onDecisionMutated?: () => void;
-  /** PR file loader. Daemon builds it from `useWorkspace`, Managed from its client. */
-  adapter: GitHubPrDetailAdapter;
   /** Extension slot reserved for follow-up PR mutation actions (e.g. #20346). */
   extraActions?: ReactNode;
   /** Extension slot reserved for follow-up detail panels (e.g. #20282). */
   extraSections?: ReactNode;
 }
 
-/**
- * Adapter-driven PR detail view. Daemon-free: the decision console (a Daemon
- * workspace mutation surface) is injected by the Daemon container; Managed
- * renders read-only without it.
- */
-export function GitHubPrDetailView(props: GitHubPrDetailViewProps) {
-  return (
-    <GitHubPrDetailViewContent
-      {...props}
-      listFiles={props.adapter.listFiles}
-      decisionSupported={false}
-      readOnly={props.adapter.readOnly ?? true}
-    />
-  );
-}
-
 export function GitHubPrDetailViewContent({
   pr,
+  stackSessions,
+  listedPrs,
+  listedPrsComplete,
   workspaceCwd,
   repo,
   now,
@@ -170,16 +152,19 @@ export function GitHubPrDetailViewContent({
   onActionTriggered,
   onDecisionMutated,
   listFiles,
+  cancelFileRequest,
   decisionSupported,
   renderDecisionConsole,
   readOnly,
   extraActions,
   extraSections,
-}: Omit<GitHubPrDetailViewProps, 'adapter'> & {
+}: GitHubPrDetailViewProps & {
   listFiles: (
     prNumber: number,
     repo?: string,
+    signal?: AbortSignal,
   ) => Promise<DaemonGitHubPullRequestFiles>;
+  cancelFileRequest?: boolean;
   decisionSupported: boolean;
   renderDecisionConsole?: (args: PrDecisionConsoleRenderArgs) => ReactNode;
   readOnly: boolean;
@@ -208,7 +193,11 @@ export function GitHubPrDetailViewContent({
   useEffect(() => {
     let cancelled = false;
     setFilesState({ kind: 'loading' });
-    listFiles(pr.number, repo)
+    const controller = cancelFileRequest ? new AbortController() : undefined;
+    const request = controller
+      ? listFiles(pr.number, repo, controller.signal)
+      : listFiles(pr.number, repo);
+    request
       .then((res) => {
         if (cancelled) return;
         if (!res.available) {
@@ -229,8 +218,9 @@ export function GitHubPrDetailViewContent({
       });
     return () => {
       cancelled = true;
+      controller?.abort();
     };
-  }, [listFiles, pr.number, repo, reloadNonce]);
+  }, [listFiles, pr.number, repo, reloadNonce, cancelFileRequest]);
 
   const hiddenCount =
     filesState.kind === 'ready' ? filesState.data.hiddenCount : 0;
@@ -443,6 +433,19 @@ export function GitHubPrDetailViewContent({
           <span>{checksBadge.label}</span>
         </span>
       </div>
+
+      <PrDiffLinks
+        pr={pr}
+        repo={repo}
+        workspaceCwd={workspaceCwd}
+        sessions={readOnly ? undefined : stackSessions}
+        listedPrs={listedPrs}
+        listedPrsComplete={listedPrsComplete}
+        decision={liveDecision}
+        filesHead={
+          filesState.kind === 'ready' ? filesState.data.headSha : undefined
+        }
+      />
 
       {decisionSupported &&
         renderDecisionConsole?.({

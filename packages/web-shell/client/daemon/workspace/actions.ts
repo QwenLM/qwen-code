@@ -82,6 +82,9 @@ function normalizeAutofixPrWatchList(raw: unknown): DaemonAutofixPrWatchList {
       : {};
   return {
     available: data.available === true,
+    ...(data.reason === 'not-a-repository'
+      ? { reason: 'not-a-repository' as const }
+      : {}),
     ...(typeof data.root === 'string' ? { root: data.root } : {}),
     ...(typeof data.now === 'string' ? { now: data.now } : {}),
     watches: Array.isArray(data.watches) ? data.watches : [],
@@ -1496,9 +1499,11 @@ export function createDaemonWorkspaceActions({
         'Load PR links timed out',
       );
       if (!res.ok) throw new Error(`GET ${path} failed`);
-      const { links, partial } = (await res.json()) as Awaited<
+      const response = (await res.json()) as Awaited<
         ReturnType<NonNullable<DaemonWorkspaceActions['listPrLinks']>>
       >;
+      const links = response?.links;
+      const partial = response?.partial;
       if (!Array.isArray(links)) throw new Error('Invalid PR links response');
       const journal = await withActionTimeout(
         client.workspaceByCwd(cwd).workspaceChannelEvents(),
@@ -1507,7 +1512,11 @@ export function createDaemonWorkspaceActions({
       return {
         links,
         partial: partial || !journal,
-        bindingsPartial: partial === true,
+        linksPartial: partial === true,
+        bindingsPartial:
+          typeof response?.bindingsPartial === 'boolean'
+            ? response.bindingsPartial
+            : partial === true,
         journal,
       };
     },
@@ -1570,6 +1579,7 @@ export function createDaemonWorkspaceActions({
             workspace?: unknown;
             available?: unknown;
             cloneKey?: unknown;
+            reason?: unknown;
             error?: { message?: unknown };
           }>;
         };
@@ -1620,7 +1630,13 @@ export function createDaemonWorkspaceActions({
           if (member.available === false) {
             out.set(member.workspace, {
               ok: true,
-              list: { available: false, watches: [] },
+              list: {
+                available: false,
+                ...(member.reason === 'not-a-repository'
+                  ? { reason: 'not-a-repository' as const }
+                  : {}),
+                watches: [],
+              },
             });
             continue;
           }

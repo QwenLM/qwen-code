@@ -43,16 +43,24 @@ assert(
 );
 // Without --single-process, ps samples the launcher. Compare worker RSS only in single-process runs.
 const emit = (row) => console.log(JSON.stringify(row));
-function isIncrementalMemoryRequest(body) {
-  return (
-    body.messages?.some(
+function incrementalMemoryResponseKey(body) {
+  if (
+    !body.messages?.some(
       (message) =>
         message.role === 'system' &&
         JSON.stringify(message.content ?? '').includes(
           'incremental-memory-extractor',
         ),
-    ) ?? false
-  );
+    )
+  )
+    return undefined;
+  return body.tools?.some(
+    ({ function: fn }) =>
+      fn?.name === 'respond_in_schema' &&
+      fn.parameters?.required?.includes('keep'),
+  )
+    ? 'keep'
+    : 'changes';
 }
 
 const calls = new Map();
@@ -92,7 +100,8 @@ const server = http.createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(data).toString());
     const tail = JSON.stringify(body.messages?.at(-1) ?? '').slice(-1500);
     mark = tail.match(/QWEN_REPLAY_(\d+)_END/)?.[1];
-    kind = isIncrementalMemoryRequest(body)
+    const memoryKey = incrementalMemoryResponseKey(body);
+    kind = memoryKey
       ? 'memory'
       : tail.includes('Reply with ONLY the suggestion')
         ? 'suggestion'
@@ -106,7 +115,7 @@ const server = http.createServer(async (req, res) => {
       kind === 'main'
         ? 'ACK_' + mark
         : kind === 'memory'
-          ? '{"changes":[]}'
+          ? JSON.stringify({ [memoryKey]: [] })
           : 'Continue';
     const meta = {
       id: 'local-' + id,

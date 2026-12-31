@@ -935,7 +935,7 @@ const DAEMON_PATH_SEGMENTS: readonly string[] = [
   '/workspaces/[^/?#]+/(?:voice|providers|settings(?:/vision-bridge)?|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata|models(?:/test)?)/?',
   '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|conflict-preflight|diff|log|remotes|remote(?:/remove)?))?/?',
   '/workspaces/[^?#]+/github/(?:prs(?:/(?:resolve|create))?|default-branch)/?',
-  '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
+  '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context(?:-usage)?|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
 ];
 
 const DAEMON_PATH_BODY = DAEMON_PATH_SEGMENTS.join('|');
@@ -1078,7 +1078,8 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (
     method === 'GET' &&
     (/^\/workspaces\/[^/]+\/channel-types\/?$/.test(path) ||
-      /^\/workspaces\/[^/]+\/channels\/?$/.test(path))
+      /^\/workspaces\/[^/]+\/channels\/?$/.test(path) ||
+      /^\/workspaces\/[^/]+\/channels\/events\/?$/.test(path))
   ) {
     return true;
   }
@@ -1250,7 +1251,9 @@ function isDaemonRoute(method: string, path: string): boolean {
   }
   return (
     (method === 'GET' &&
-      /^\/session\/[^/]+\/(context|supported-commands|tasks)\/?$/.test(path)) ||
+      /^\/session\/[^/]+\/(context(?:-usage)?|supported-commands|tasks)\/?$/.test(
+        path,
+      )) ||
     (method === 'GET' &&
       /^\/session\/[^/]+\/saved-workflows\/[^/]+\/?$/.test(path))
   );
@@ -1881,6 +1884,13 @@ export async function handleDaemonRoute(
   }
   if (method === 'GET' && /^\/workspaces\/[^/]+\/channels\/?$/.test(path)) {
     await json(route, scenario.channels);
+    return;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/[^/]+\/channels\/events\/?$/.test(path)
+  ) {
+    await json(route, { events: [], truncated: false });
     return;
   }
   const pairingMatch = path.match(
@@ -3249,6 +3259,54 @@ export async function handleDaemonRoute(
         sessionId,
         workspaceCwd: scenario.workspaceCwd,
         state: scenario.state,
+      });
+      return;
+    }
+    if (action === 'context-usage') {
+      const detail = searchParams.get('detail') === 'true';
+      const modelsState = scenario.state.models as
+        | {
+            currentModelId?: string;
+            availableModels?: ReadonlyArray<{
+              modelId?: string;
+              name?: string;
+              contextLimit?: number;
+              _meta?: { contextLimit?: number };
+            }>;
+          }
+        | undefined;
+      const currentModelId =
+        modelsState?.currentModelId ?? scenario.currentModel;
+      const matchedModel = modelsState?.availableModels?.find(
+        (candidate) => candidate.modelId === currentModelId,
+      );
+      const contextWindowSize =
+        matchedModel?.contextLimit ?? matchedModel?._meta?.contextLimit ?? 0;
+      await json(route, {
+        v: 1,
+        sessionId,
+        workspaceCwd: scenario.workspaceCwd,
+        formattedText: '',
+        usage: {
+          modelName: matchedModel?.name ?? currentModelId,
+          totalTokens: 0,
+          contextWindowSize,
+          breakdown: {
+            systemPrompt: 0,
+            builtinTools: 0,
+            mcpTools: 0,
+            memoryFiles: 0,
+            skills: 0,
+            messages: 0,
+            freeSpace: contextWindowSize,
+            autocompactBuffer: 0,
+          },
+          builtinTools: [],
+          mcpTools: [],
+          memoryFiles: [],
+          skills: [],
+          showDetails: detail,
+        },
       });
       return;
     }

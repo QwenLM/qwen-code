@@ -708,7 +708,7 @@ describe('persistModelReasoningPreference', () => {
     ).toBeUndefined();
   });
 
-  it('commitSessionReasoningPersistence persists per-model preference and reports scope metadata', () => {
+  it('commitSessionReasoningPersistence persists per-model preference and reports scope metadata', async () => {
     const session = {
       persistReasoningSelection: vi.fn(),
       persistModelReasoningPreference: vi.fn(() => ({
@@ -719,7 +719,7 @@ describe('persistModelReasoningPreference', () => {
       setSessionReasoningSelection: vi.fn(),
     };
 
-    const result = commitSessionReasoningPersistence({
+    const result = await commitSessionReasoningPersistence({
       session,
       selected: 'none',
       meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
@@ -739,7 +739,7 @@ describe('persistModelReasoningPreference', () => {
     });
   });
 
-  it('commitSessionReasoningPersistence gates seeding on tierSelected and reports legacy key', () => {
+  it('commitSessionReasoningPersistence gates seeding on tierSelected and reports legacy key', async () => {
     const session = {
       persistReasoningSelection: vi.fn(),
       persistModelReasoningPreference: vi.fn(() => ({
@@ -751,7 +751,7 @@ describe('persistModelReasoningPreference', () => {
     const meta = { [SEED_REASONING_DEFAULT_META_KEY]: true };
 
     expect(
-      commitSessionReasoningPersistence({
+      await commitSessionReasoningPersistence({
         session,
         selected: 'none',
         meta,
@@ -759,7 +759,7 @@ describe('persistModelReasoningPreference', () => {
       }),
     ).toEqual({ persisted: false });
     expect(
-      commitSessionReasoningPersistence({
+      await commitSessionReasoningPersistence({
         session,
         selected: 'default',
         meta,
@@ -769,7 +769,7 @@ describe('persistModelReasoningPreference', () => {
     expect(session.seedReasoningDefault).not.toHaveBeenCalled();
 
     expect(
-      commitSessionReasoningPersistence({
+      await commitSessionReasoningPersistence({
         session,
         selected: 'medium',
         meta,
@@ -786,7 +786,7 @@ describe('persistModelReasoningPreference', () => {
     expect(session.seedReasoningDefault).toHaveBeenCalledWith('medium');
   });
 
-  it('commitSessionReasoningPersistence reports the legacy key for strict persist', () => {
+  it('commitSessionReasoningPersistence reports the legacy key for strict persist', async () => {
     const session = {
       persistReasoningSelection: vi.fn(() => ({
         persisted: true as const,
@@ -799,7 +799,7 @@ describe('persistModelReasoningPreference', () => {
     };
 
     expect(
-      commitSessionReasoningPersistence({
+      await commitSessionReasoningPersistence({
         session,
         selected: 'high',
         meta: { [PERSIST_REASONING_SELECTION_META_KEY]: true },

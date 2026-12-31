@@ -74,6 +74,7 @@ export interface ResolveSessionPolicyOptions {
 
 export interface SubSessionPolicyFinalizeInput {
   callerStartupConfig?: SessionStartupConfig;
+  modelOnly?: boolean;
   readCallerEffort?: () => Promise<
     SessionStartupConfig['reasoningEffort'] | undefined
   >;
@@ -953,6 +954,13 @@ export async function prepareSubSessionPolicy(
   return {
     finalize: async (input: SubSessionPolicyFinalizeInput = {}) => {
       const { callerStartupConfig, readCallerEffort } = input;
+      if (input.modelOnly) {
+        const target =
+          pinnedTarget ??
+          callerStartupConfig ??
+          resolveDefaultChatTarget(loaded, environment);
+        return target && { modelServiceId: target.modelServiceId };
+      }
       const effectiveEffortPolicy = effortPolicy ?? 'default';
 
       if (pinnedTarget) {

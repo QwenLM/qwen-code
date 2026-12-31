@@ -15,7 +15,11 @@ import type {
 import { XIcon } from 'lucide-react';
 import type { DaemonSessionActions } from '../../daemon/session/types';
 import { useI18n } from '../../i18n';
-import { BARE_PR_NUMBER_PATTERN, canonicalPrUrl } from '../../utils/pr-command';
+import {
+  BARE_PR_NUMBER_PATTERN,
+  canonicalPrUrl,
+  canonicalSessionPrBindingUrl,
+} from '../../utils/pr-command';
 import { SessionPrStateIcon, sessionPrStateLabel } from '../SessionPrStateIcon';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -138,10 +142,26 @@ export function useSessionPrBindController<
       const target = candidate;
       const request = ++requestRef.current;
       const workspaceCwd = getWorkspaceCwd(target);
+      let effectiveMutation = mutation;
+      if (mutation.pr.url !== undefined) {
+        const canonical = canonicalSessionPrBindingUrl(mutation.pr.url);
+        const stored = target.prs?.find(
+          (entry) =>
+            entry.number === mutation.pr.number &&
+            canonicalSessionPrBindingUrl(entry.url) === canonical,
+        );
+        if (stored && stored.url !== mutation.pr.url) {
+          effectiveMutation = {
+            ...mutation,
+            pr: { ...mutation.pr, url: stored.url },
+          } as typeof mutation;
+        }
+      }
       const execute = async () => {
         if (mutation.kind === 'bind') setSubmitting(true);
         else setUnbindingPrNumber(mutation.pr.number);
         setError(undefined);
+        let succeeded = false;
         try {
           const result = await runSessionPrMetadataUpdate({
             isCurrentSession: isCurrentSession(target),
@@ -149,8 +169,9 @@ export function useSessionPrBindController<
             workspaceCwd,
             client,
             actions,
-            mutation,
+            mutation: effectiveMutation,
           });
+          succeeded = true;
           if (requestRef.current === request) {
             if (mutation.kind === 'bind') {
               setCandidate(null);
@@ -166,7 +187,6 @@ export function useSessionPrBindController<
               setUnbindingPrNumber(null);
             }
           }
-          await onSuccessRefresh(workspaceCwd);
         } catch (err: unknown) {
           onErrorRefresh(workspaceCwd);
           const base =
@@ -182,6 +202,13 @@ export function useSessionPrBindController<
           } else {
             onSupersededError?.(message);
           }
+        }
+        if (succeeded) {
+          await Promise.resolve()
+            .then(() => onSuccessRefresh(workspaceCwd))
+            .catch(() => {
+              // The mutation already succeeded; refresh failure is best-effort.
+            });
         }
       };
       if (wrapMutation) {

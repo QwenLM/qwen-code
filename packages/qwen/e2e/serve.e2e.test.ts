@@ -19,70 +19,27 @@ import {
   type Step,
 } from './helpers/fake-model.js';
 import {
+  alive,
   bareSandbox,
   EXECUTABLE,
   FAKE_MODEL,
   fakeProviderSettings,
+  killAll,
   killGroup,
   newSandbox,
+  processTree,
   qwen,
   runQwen,
+  until,
 } from './helpers/run-qwen.js';
 import type { Sandbox } from './helpers/sandbox.js';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 
-async function until<T>(
-  what: string,
-  probe: () => Promise<T | undefined> | T | undefined,
-): Promise<T> {
-  const deadline = Date.now() + 45_000;
-  for (;;) {
-    const value = await probe();
-    if (value !== undefined) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** `root` and every process below it, wherever their process groups are. */
-function processTree(root: number): number[] {
-  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], {
-    encoding: 'utf8',
-  })
-    .trim()
-    .split('\n')
-    .map((line) => line.trim().split(/\s+/).map(Number));
-  const tree = [root];
-  for (const pid of tree) {
-    for (const [child, parent] of rows) if (parent === pid) tree.push(child!);
-  }
-  return tree;
-}
-
 async function expectAllGone(pids: number[]): Promise<void> {
   await until(`processes ${pids.join(', ')} to exit`, () =>
     pids.some(alive) ? undefined : true,
   );
-}
-
-function killAll(pids: number[]): void {
-  for (const pid of pids) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-  }
 }
 
 function request(url: string, method: string, body?: unknown) {
@@ -878,6 +835,463 @@ it('serves workspace status endpoints (mcp, skills, tools, providers, hooks, ext
     initialized: true,
     extensions: expect.any(Array),
   });
+
+  await stop();
+});
+
+it('serves Class-E session data endpoints (transcript, turn-index, rewind snapshots, stats)', async () => {
+  const sandbox = await newSandbox();
+  const targetFile = path.join(sandbox.project, 'note.txt');
+  await fs.writeFile(targetFile, 'hello\n');
+  const fake = await startFakeModel([
+    toolCall('Edit', {
+      file_path: targetFile,
+      old_string: 'hello',
+      new_string: 'hello world',
+    }),
+    reply('Updated note.txt'),
+    reply('Second turn complete'),
+  ]);
+  onTestFinished(() => fake.close());
+  await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+  const { url, stop } = await startServe(sandbox, []);
+
+  const created = await createSession(url);
+  expect(created.status).toBe(200);
+  const { clientId } = (await created.json()) as { clientId: string };
+
+  const modeRes = await fetch(`${url}/session/${ID}/approval-mode`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-qwen-client-id': clientId,
+    },
+    body: JSON.stringify({ mode: 'yolo' }),
+  });
+  expect(modeRes.ok).toBe(true);
+
+  const abort = new AbortController();
+  onTestFinished(() => abort.abort());
+  const eventsRes = await fetch(`${url}/session/${ID}/events`, {
+    signal: abort.signal,
+    headers: { accept: 'text/event-stream' },
+  });
+  let stream = '';
+  void (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of eventsRes.body!) stream += decoder.decode(chunk);
+  })().catch(() => {});
+
+  const p1Res = await fetch(`${url}/session/${ID}/prompt`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-qwen-client-id': clientId,
+    },
+    body: JSON.stringify({ prompt: [{ type: 'text', text: 'Edit note.txt' }] }),
+  });
+  expect(p1Res.status).toBe(202);
+  const p1 = (await p1Res.json()) as { promptId: string };
+  await until('first turn settled', () =>
+    stream.includes('Updated note.txt') && stream.includes('end_turn')
+      ? true
+      : undefined,
+  );
+
+  const p2Res = await fetch(`${url}/session/${ID}/prompt`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-qwen-client-id': clientId,
+    },
+    body: JSON.stringify({
+      prompt: [{ type: 'text', text: 'Follow up question' }],
+    }),
+  });
+  expect(p2Res.status).toBe(202);
+  const p2 = (await p2Res.json()) as { promptId: string };
+  await until('second turn settled', () =>
+    stream.includes('Second turn complete') ? true : undefined,
+  );
+  // Wait for the second turn's prompt_complete so runner messages and file
+  // history snapshots are finalized.
+  await until('second turn completed', () =>
+    (stream.match(/end_turn/g)?.length ?? 0) >= 2 ? true : undefined,
+  );
+
+  const [transcriptRes, turnIndexRes, snapshotsRes, statsRes] =
+    await Promise.all([
+      fetch(`${url}/session/${ID}/transcript?limit=2`),
+      fetch(`${url}/session/${ID}/turn-index?limit=1`),
+      fetch(`${url}/session/${ID}/rewind/snapshots`),
+      fetch(`${url}/session/${ID}/stats`),
+    ]);
+
+  expect(transcriptRes.status).toBe(200);
+  const transcript = (await transcriptRes.json()) as {
+    v: number;
+    sessionId: string;
+    events: Array<{ data: Record<string, unknown> }>;
+    hasMore: boolean;
+    nextCursor?: string;
+  };
+  expect(transcript.v).toBe(1);
+  expect(transcript.sessionId).toBe(ID);
+  expect(transcript.events.length).toBeGreaterThan(0);
+
+  expect(turnIndexRes.status).toBe(200);
+  const turnIndex = (await turnIndexRes.json()) as {
+    v: number;
+    totalTurns: number;
+    start: number;
+    snapshot: string;
+    turns: Array<{ promptId?: string; label: string }>;
+  };
+  expect(turnIndex.totalTurns).toBe(2);
+  expect(turnIndex.start).toBe(1);
+  expect(turnIndex.turns[0]?.promptId).toBe(p2.promptId);
+  expect(turnIndex.turns[0]?.label).toContain('Follow up question');
+
+  const turnIndexPage0 = (await (
+    await fetch(
+      `${url}/session/${ID}/turn-index?snapshot=${encodeURIComponent(turnIndex.snapshot)}&start=0&limit=1`,
+    )
+  ).json()) as { turns: Array<{ promptId?: string; label: string }> };
+  expect(turnIndexPage0.turns[0]?.promptId).toBe(p1.promptId);
+  expect(turnIndexPage0.turns[0]?.label).toContain('Edit note.txt');
+
+  expect(snapshotsRes.status).toBe(200);
+  const snapshots = (await snapshotsRes.json()) as {
+    snapshots: Array<{
+      promptId: string;
+      daemonPromptId?: string;
+      diffStats: {
+        filesChanged: number;
+        insertions: number;
+        deletions: number;
+      };
+    }>;
+  };
+  expect(snapshots.snapshots).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        promptId: p1.promptId,
+        daemonPromptId: p1.promptId,
+      }),
+    ]),
+  );
+
+  expect(statsRes.status).toBe(200);
+  const stats = (await statsRes.json()) as {
+    v: number;
+    sessionId: string;
+    promptCount: number;
+    tools: { totalCalls: number };
+  };
+  expect(stats).toMatchObject({
+    v: 1,
+    sessionId: ID,
+    promptCount: 2,
+  });
+  expect(stats.tools.totalCalls).toBeGreaterThanOrEqual(1);
+
+  abort.abort();
+  await stop();
+});
+
+it('controls workspace MCP servers through qwen serve (restart, disable/enable under 0.28 keys, reload, runtime add/remove)', async () => {
+  const sandbox = await newSandbox();
+  const fake = await startFakeModel([reply('ok')]);
+  onTestFinished(() => fake.close());
+
+  const mcpScript = path.join(sandbox.root, 'demo-mcp.mjs');
+  await fs.writeFile(
+    mcpScript,
+    `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params?.protocolVersion ?? '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'demo-mcp', version: '1.0.0' },
+      },
+    }) + '\\n');
+    return;
+  }
+  if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [{
+          name: 'ping_demo',
+          description: 'Demo ping tool',
+          inputSchema: { type: 'object', properties: {} },
+        }],
+      },
+    }) + '\\n');
+    return;
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+});
+`,
+    'utf8',
+  );
+
+  await sandbox.writeUserSettings({
+    ...fakeProviderSettings(fake.baseUrl),
+    mcpServers: {
+      demo: { command: process.execPath, args: [mcpScript] },
+    },
+  });
+
+  const { url, stop } = await startServe(sandbox, []);
+  const sessionRes = await createSession(url);
+  expect(sessionRes.status).toBe(200);
+  const { clientId } = (await sessionRes.json()) as { clientId: string };
+  expect(typeof clientId).toBe('string');
+
+  // Wait for demo MCP server to connect and expose its tool
+  await until('demo MCP server connected', async () => {
+    const res = await fetch(`${url}/workspace/mcp`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      servers: Array<{ name: string; mcpStatus?: string; disabled: boolean }>;
+    };
+    return body.servers.some(
+      (s) => s.name === 'demo' && s.mcpStatus === 'connected' && !s.disabled,
+    )
+      ? body
+      : undefined;
+  });
+  await until('demo MCP tool discovered', async () => {
+    const res = await fetch(`${url}/workspace/mcp/demo/tools`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      tools: Array<{ serverToolName?: string }>;
+    };
+    return body.tools.some((t) => t.serverToolName === 'ping_demo')
+      ? body
+      : undefined;
+  });
+
+  // Restart
+  const restartRes = await request(`${url}/workspace/mcp/demo/restart`, 'POST');
+  expect(restartRes.status).toBe(200);
+  expect(await restartRes.json()).toMatchObject({
+    serverName: 'demo',
+    restarted: true,
+  });
+
+  // Disable -> persists to 0.28 mcp.excluded, updates live status, and clears tools
+  const disableRes = await request(`${url}/workspace/mcp/demo/disable`, 'POST');
+  expect(disableRes.status).toBe(200);
+  expect(await disableRes.json()).toMatchObject({
+    serverName: 'demo',
+    action: 'disable',
+    ok: true,
+  });
+  const settingsAfterDisable = JSON.parse(
+    readFileSync(path.join(sandbox.home, '.qwen', 'settings.json'), 'utf8'),
+  ) as { mcp?: { excluded?: string[] } };
+  expect(settingsAfterDisable.mcp?.excluded).toContain('demo');
+
+  await until('demo MCP server disabled', async () => {
+    const res = await fetch(`${url}/workspace/mcp`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      servers: Array<{ name: string; disabled: boolean }>;
+    };
+    return body.servers.some((s) => s.name === 'demo' && s.disabled)
+      ? body
+      : undefined;
+  });
+  const disabledToolsRes = await fetch(`${url}/workspace/mcp/demo/tools`);
+  expect(disabledToolsRes.status).toBe(200);
+  expect(await disabledToolsRes.json()).toMatchObject({ tools: [] });
+
+  // Enable -> removes from 0.28 mcp.excluded, reconnects, and restores tools
+  const enableRes = await request(`${url}/workspace/mcp/demo/enable`, 'POST');
+  expect(enableRes.status).toBe(200);
+  expect(await enableRes.json()).toMatchObject({
+    serverName: 'demo',
+    action: 'enable',
+    ok: true,
+  });
+  const settingsAfterEnable = JSON.parse(
+    readFileSync(path.join(sandbox.home, '.qwen', 'settings.json'), 'utf8'),
+  ) as { mcp?: { excluded?: string[] } };
+  expect(settingsAfterEnable.mcp?.excluded ?? []).not.toContain('demo');
+
+  await until('demo MCP server reconnected after enable', async () => {
+    const res = await fetch(`${url}/workspace/mcp`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      servers: Array<{ name: string; mcpStatus?: string; disabled: boolean }>;
+    };
+    return body.servers.some(
+      (s) => s.name === 'demo' && s.mcpStatus === 'connected' && !s.disabled,
+    )
+      ? body
+      : undefined;
+  });
+  await until('demo MCP tool restored after enable', async () => {
+    const res = await fetch(`${url}/workspace/mcp/demo/tools`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      tools: Array<{ serverToolName?: string }>;
+    };
+    return body.tools.some((t) => t.serverToolName === 'ping_demo')
+      ? body
+      : undefined;
+  });
+
+  // External 0.28 mcp.excluded disk edit + reload (no toggleMcp): proves live
+  // session gate actually disconnects demo and drops its tools.
+  const userSettingsFile = path.join(sandbox.home, '.qwen', 'settings.json');
+  const rawSettings = JSON.parse(
+    readFileSync(userSettingsFile, 'utf8'),
+  ) as Record<string, unknown>;
+  await fs.writeFile(
+    userSettingsFile,
+    JSON.stringify({ ...rawSettings, mcp: { excluded: ['demo'] } }, null, 2),
+  );
+  const reloadExcludeRes = await request(
+    `${url}/workspace/mcp/reload`,
+    'POST',
+    {},
+  );
+  expect(reloadExcludeRes.status).toBe(202);
+  expect(await reloadExcludeRes.json()).toEqual({ accepted: true });
+  await until('reload completed after disk exclude', async () => {
+    const res = await fetch(`${url}/workspace/mcp`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      discoveryState?: string;
+      servers: Array<{ name: string; disabled: boolean }>;
+    };
+    return body.discoveryState === 'completed' &&
+      body.servers.some((s) => s.name === 'demo' && s.disabled)
+      ? body
+      : undefined;
+  });
+  // Clear mcp.excluded on disk WITHOUT reloading yet so status/tools reflect
+  // the live SessionMcpManager state rather than the disk exclusion overlay.
+  await fs.writeFile(
+    userSettingsFile,
+    JSON.stringify({ ...rawSettings, mcp: { excluded: [] } }, null, 2),
+  );
+  const unmaskedStatus = (await (
+    await fetch(`${url}/workspace/mcp`)
+  ).json()) as {
+    servers: Array<{ name: string; mcpStatus?: string; disabled: boolean }>;
+  };
+  expect(unmaskedStatus.servers.find((s) => s.name === 'demo')?.mcpStatus).toBe(
+    'disconnected',
+  );
+  expect(
+    await (await fetch(`${url}/workspace/mcp/demo/tools`)).json(),
+  ).toMatchObject({ tools: [] });
+
+  // Reload with cleared disk mcp.excluded -> reconnects and restores tool
+  const reloadRes = await request(`${url}/workspace/mcp/reload`, 'POST', {});
+  expect(reloadRes.status).toBe(202);
+  expect(await reloadRes.json()).toEqual({ accepted: true });
+  await until(
+    'demo reconnected after clearing disk exclude + reload',
+    async () => {
+      const res = await fetch(`${url}/workspace/mcp`);
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as {
+        discoveryState?: string;
+        servers: Array<{ name: string; mcpStatus?: string; disabled: boolean }>;
+      };
+      return body.discoveryState === 'completed' &&
+        body.servers.some(
+          (s) =>
+            s.name === 'demo' && s.mcpStatus === 'connected' && !s.disabled,
+        )
+        ? body
+        : undefined;
+    },
+  );
+  await until('demo MCP tool restored after reload', async () => {
+    const res = await fetch(`${url}/workspace/mcp/demo/tools`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      tools: Array<{ serverToolName?: string }>;
+    };
+    return body.tools.some((t) => t.serverToolName === 'ping_demo')
+      ? body
+      : undefined;
+  });
+
+  // Runtime add and remove
+  const addRes = await fetch(`${url}/workspace/mcp/servers`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-qwen-client-id': clientId,
+    },
+    body: JSON.stringify({
+      name: 'dyn_demo',
+      config: { command: process.execPath, args: [mcpScript] },
+    }),
+  });
+  expect(addRes.status).toBe(200);
+  expect(await addRes.json()).toMatchObject({
+    name: 'dyn_demo',
+    transport: 'stdio',
+    toolCount: 1,
+  });
+
+  await until(
+    'dyn_demo runtime server visible in GET /workspace/mcp',
+    async () => {
+      const res = await fetch(`${url}/workspace/mcp`);
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as {
+        servers: Array<{ name: string; mcpStatus?: string }>;
+      };
+      return body.servers.some(
+        (s) => s.name === 'dyn_demo' && s.mcpStatus === 'connected',
+      )
+        ? body
+        : undefined;
+    },
+  );
+
+  const removeRes = await fetch(`${url}/workspace/mcp/servers/dyn_demo`, {
+    method: 'DELETE',
+    headers: { 'x-qwen-client-id': clientId },
+  });
+  expect(removeRes.status).toBe(200);
+  expect(await removeRes.json()).toMatchObject({
+    name: 'dyn_demo',
+    removed: true,
+  });
+
+  await until(
+    'dyn_demo runtime server removed from GET /workspace/mcp',
+    async () => {
+      const res = await fetch(`${url}/workspace/mcp`);
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as {
+        servers: Array<{ name: string }>;
+      };
+      return body.servers.every((s) => s.name !== 'dyn_demo')
+        ? body
+        : undefined;
+    },
+  );
 
   await stop();
 });

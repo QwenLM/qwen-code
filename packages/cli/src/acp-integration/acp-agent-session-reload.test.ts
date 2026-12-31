@@ -952,8 +952,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it.each(['non-pooled', 'pooled'])(
-    'reconnects an MCP server in every live %s runtime',
+  it.each(['pool disabled', 'no pool entry', 'live pool entry'])(
+    'reconnects an MCP server in every live runtime (%s)',
     async (mode) => {
       const getMcpServers = () => ({ aone: { command: 'node' } });
       const makeRegistry = (restorePooledConnection = vi.fn()) => ({
@@ -986,6 +986,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         getToolRegistry: () => session,
         getLlmClient: () => ({ isInitialized: () => true, setTools }),
       });
+      if (mode === 'pool disabled') vi.stubEnv('QWEN_SERVE_NO_MCP_POOL', '1');
       const { agent, agentPromise } = await bootAcpAgent();
       try {
         await agent.newSession({ cwd: '/tmp', mcpServers: [] });
@@ -995,22 +996,36 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             serverName: 'aone',
             entryIndex,
           });
-        if (mode === 'non-pooled') {
+        const pool = (agent as unknown as { mcpPool?: McpTransportPool })
+          .mcpPool;
+        if (mode !== 'live pool entry') {
+          const finish = vi.fn();
+          if (pool)
+            vi.mocked(pool.beginManualReconnect).mockReturnValueOnce(finish);
           await expect(restart()).resolves.toMatchObject({
             serverName: 'aone',
             restarted: true,
           });
           expect(workspace.discoverToolsForServer).toHaveBeenCalledWith('aone');
           expect(session.discoverToolsForServer).toHaveBeenCalledWith('aone');
+          if (mode === 'pool disabled') expect(pool).toBeUndefined();
+          else {
+            expect(pool!.beginManualReconnect).toHaveBeenCalledWith('aone');
+            expect(pool!.beginManualReconnect).toHaveBeenCalledBefore(
+              workspace.discoverToolsForServer,
+            );
+            expect(session.discoverToolsForServer).toHaveBeenCalledBefore(
+              finish,
+            );
+            expect(finish).toHaveBeenCalledOnce();
+          }
           return;
         }
-        const pool = (agent as unknown as { mcpPool: McpTransportPool })
-          .mcpPool;
         mockMcpPoolGetSnapshot.mockReturnValue({
           byName: { aone: { entryCount: 1 } },
         });
         const entries = [{ entryIndex: 1, restarted: true }];
-        vi.mocked(pool.restartByName)
+        vi.mocked(pool!.restartByName)
           .mockResolvedValueOnce([])
           .mockResolvedValueOnce([{ entryIndex: 1, restarted: false }])
           .mockResolvedValue(entries);
@@ -1026,6 +1041,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         restore.mockRejectedValueOnce(new Error('unreachable'));
         await expect(restart()).rejects.toMatchObject({ code: -32099 });
       } finally {
+        if (mode === 'pool disabled') vi.unstubAllEnvs();
         mockConnectionState.resolve();
         await agentPromise;
       }

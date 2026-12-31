@@ -17,12 +17,15 @@ import {
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
+import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
+import { LocalWorkersContext } from './components/managed/LocalWorkersPage';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
 import {
   ManagedGatewayContext,
   ManagedLocalOpsContext,
   ManagedLocalUpdateContext,
 } from './components/managed/ManagedStandaloneSidebar';
+import { DaemonAuditPanel } from './components/dialogs/DaemonAuditPanel';
 import { DaemonUpdateStatusRow } from './components/dialogs/DaemonUpdateStatusRow';
 import {
   MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
@@ -50,7 +53,9 @@ export { hasManagedAppMarker };
 
 interface ManagedLocalUpdateClient {
   daemonUpdateStatus: (refresh?: boolean) => Promise<DaemonUpdateStatus>;
-  prepareDaemonUpdate: () => Promise<DaemonUpdateStatus>;
+  prepareDaemonUpdate: (options?: {
+    adoptRuntime: true;
+  }) => Promise<DaemonUpdateStatus>;
   restartDaemonForUpdate: () => Promise<DaemonUpdateStatus>;
 }
 
@@ -84,11 +89,11 @@ function createManagedLocalUpdateClient(
   return {
     daemonUpdateStatus: (refresh = false) =>
       json(`/daemon/update${refresh ? '?refresh=true' : ''}`),
-    prepareDaemonUpdate: () =>
+    prepareDaemonUpdate: (options) =>
       json('/daemon/update/prepare', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: '{}',
+        body: JSON.stringify(options ?? {}),
       }),
     restartDaemonForUpdate: () =>
       json('/daemon/update/restart', {
@@ -103,10 +108,12 @@ function ManagedLocalUpdateSlot({
   client,
   collapsed,
   refreshTrigger,
+  registerErrorClear,
 }: {
   client: ManagedLocalUpdateClient;
   collapsed: boolean;
   refreshTrigger: number;
+  registerErrorClear?: (clear: (() => void) | null) => void;
 }) {
   const { t } = useI18n();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -114,6 +121,10 @@ function ManagedLocalUpdateSlot({
   useEffect(() => {
     setErrorMessage(null);
   }, [client]);
+  useEffect(() => {
+    registerErrorClear?.(() => setErrorMessage(null));
+    return () => registerErrorClear?.(null);
+  }, [registerErrorClear]);
   const dismissError = useCallback(() => {
     const anchor =
       slotRef.current?.querySelector<HTMLElement>('[data-web-shell-update]') ??
@@ -123,8 +134,15 @@ function ManagedLocalUpdateSlot({
   }, []);
   const slotClient = useMemo<ManagedLocalUpdateClient>(
     () => ({
-      daemonUpdateStatus: (refresh) => client.daemonUpdateStatus(refresh),
-      prepareDaemonUpdate: () => client.prepareDaemonUpdate(),
+      daemonUpdateStatus: async (refresh) => {
+        const result = await client.daemonUpdateStatus(refresh);
+        if (refresh && result.state !== 'error') setErrorMessage(null);
+        return result;
+      },
+      prepareDaemonUpdate: (options) => {
+        setErrorMessage(null);
+        return client.prepareDaemonUpdate(options);
+      },
       restartDaemonForUpdate: () => {
         setErrorMessage(null);
         return client.restartDaemonForUpdate();
@@ -233,6 +251,10 @@ export function ManagedStandaloneApp({
 }) {
   const [attempt, setAttempt] = useState(0);
   const [updateRefreshTrigger, setUpdateRefreshTrigger] = useState(0);
+  const clearUpdateSlotErrorRef = useRef<() => void>(() => {});
+  const registerErrorClear = useCallback((clear: (() => void) | null) => {
+    clearUpdateSlotErrorRef.current = clear ?? (() => {});
+  }, []);
   const [state, setState] = useState<{
     provider?: ManagedAgentProvider;
     gatewayOptions?: JavaManagedAgentProviderOptions;
@@ -265,12 +287,16 @@ export function ManagedStandaloneApp({
       daemonUpdateStatus: async (refresh?: boolean) => {
         const result = await localUpdateClient.daemonUpdateStatus(refresh);
         if (refresh) {
+          if (result.state !== 'error') {
+            clearUpdateSlotErrorRef.current();
+          }
           setUpdateRefreshTrigger((value) => value + 1);
         }
         return result;
       },
-      prepareDaemonUpdate: async () => {
-        const result = await localUpdateClient.prepareDaemonUpdate();
+      prepareDaemonUpdate: async (options?: { adoptRuntime: true }) => {
+        const result = await localUpdateClient.prepareDaemonUpdate(options);
+        clearUpdateSlotErrorRef.current();
         setUpdateRefreshTrigger((value) => value + 1);
         return result;
       },
@@ -281,15 +307,21 @@ export function ManagedStandaloneApp({
     state.localUpdateAvailable === true && !isDesktopShell();
   const renderLocalOps = useCallback(
     () => (
-      <ManagedLocalOpsCard
-        request={localOpsRequest}
-        standalone
-        updateSlot={
-          localUpdateEnabled ? (
-            <DaemonUpdateStatusRow client={localOpsUpdateClient} />
-          ) : undefined
-        }
-      />
+      <>
+        <ManagedLocalOpsCard
+          request={localOpsRequest}
+          standalone
+          updateSlot={
+            localUpdateEnabled ? (
+              <DaemonUpdateStatusRow client={localOpsUpdateClient} />
+            ) : undefined
+          }
+        />
+        <DaemonAuditPanel
+          baseUrl={window.location.origin}
+          request={localOpsRequest}
+        />
+      </>
     ),
     [localOpsRequest, localOpsUpdateClient, localUpdateEnabled],
   );
@@ -299,9 +331,10 @@ export function ManagedStandaloneApp({
         client={localUpdateClient}
         collapsed={collapsed}
         refreshTrigger={updateRefreshTrigger}
+        registerErrorClear={registerErrorClear}
       />
     ),
-    [localUpdateClient, updateRefreshTrigger],
+    [localUpdateClient, updateRefreshTrigger, registerErrorClear],
   );
   const gatewayImageProxyConfig = useMemo<ImageProxyConfig>(
     () => ({
@@ -379,6 +412,7 @@ export function ManagedStandaloneApp({
             productScope: boot.productScope,
             agentId: boot.agentId,
             enableWorkspaceBinding: true,
+            discoverWorkspaceGit: true,
             ...('localTelemetryAvailable' in boot &&
             boot.localTelemetryAvailable === true
               ? { enableLocalTelemetry: true }
@@ -446,11 +480,20 @@ export function ManagedStandaloneApp({
                 value={localUpdateEnabled ? renderLocalUpdate : undefined}
               >
                 <ImageProxyContext.Provider value={gatewayImageProxyConfig}>
-                  <ManagedGatewaySurface
-                    options={state.gatewayOptions}
-                    enableDeploymentUpgrade={state.enableDeploymentUpgrade}
-                    language={language}
-                  />
+                  <LocalWorkersContext.Provider
+                    value={
+                      state.localOpsAvailable ? localOpsRequest : undefined
+                    }
+                  >
+                    <ManagedGatewaySurface
+                      options={state.gatewayOptions}
+                      enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+                      language={language}
+                      personalWorkerRequester={
+                        state.localOpsAvailable ? localOpsRequest : undefined
+                      }
+                    />
+                  </LocalWorkersContext.Provider>
                 </ImageProxyContext.Provider>
               </ManagedLocalUpdateContext.Provider>
             </ManagedLocalOpsContext.Provider>
@@ -483,7 +526,11 @@ export function ManagedStandaloneApp({
   }
   return (
     <FontScaleProvider standalone>
-      {children(state.provider, state.enableDeploymentUpgrade === true)}
+      <LocalWorkersContext.Provider
+        value={state.localOpsAvailable ? localOpsRequest : undefined}
+      >
+        {children(state.provider, state.enableDeploymentUpgrade === true)}
+      </LocalWorkersContext.Provider>
     </FontScaleProvider>
   );
 }
@@ -499,10 +546,12 @@ function ManagedGatewaySurface({
   options,
   enableDeploymentUpgrade,
   language,
+  personalWorkerRequester,
 }: {
   options: JavaManagedAgentProviderOptions;
   enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
+  personalWorkerRequester?: WorkerGatewayRequester;
 }) {
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
   useEffect(() => {
@@ -515,6 +564,7 @@ function ManagedGatewaySurface({
       {...options}
       enableDeploymentUpgrade={enableDeploymentUpgrade}
       language={language}
+      personalWorkerRequester={personalWorkerRequester}
       sessionId={sessionId}
       onSessionChange={(next) => {
         setSessionId(next);

@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
@@ -80,6 +81,8 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final int MAX_PREPARATIONS = 8;
     private static final int MAX_CAPABILITIES_BYTES = 64 << 10;
+    // The capacity of the MEDIUMBLOB column reply_body.
+    private static final int MAX_REPLY_BODY_BYTES = 16_777_215;
     private static final int MAX_SUSPENSION_ENTRIES = 64;
     private static final int MAX_REFUSAL_REASON_LENGTH = 64;
     private static final List<String> REQUIRED_FEATURES = List.of("work-pull/1", "harness-pool-owner/1",
@@ -138,6 +141,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private final ExecutorService attempts = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("managed-harness-work-attempt-", 0).factory());
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record SuspensionReport(
             long cleanSuspensions,
             long revertedAttempts,
@@ -178,6 +182,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
      * receives its prompts as they come.
      * {@code suspension}: optional unacknowledged suspension deltas and reopen latency samples from the poller.
      */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
             int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
             List<StartedClaim> startedClaims, Integer turnSlots, SuspensionReport suspension) {
@@ -213,6 +218,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record StartedClaim(String tenantId, String sessionId, long placementEpoch) {
     }
 
@@ -253,11 +259,13 @@ public class HarnessWorkPoll implements SmartLifecycle {
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record RequestReply(String tenantId, String instanceId, String bootId, int status,
             Map<String, String> headers, byte[] body) {
     }
 
     /** A claim the poller's own load refused before it acquired a writer. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record ClaimRefusal(String tenantId, String sessionId, long placementEpoch, String instanceId,
             String bootId) {
     }
@@ -403,7 +411,8 @@ public class HarnessWorkPoll implements SmartLifecycle {
     /** Records the holder's reply to a request it received in a poll; a request no longer open refuses it. */
     public void reply(String token, String requestId, RequestReply reply) {
         authenticate(token, reply.instanceId(), reply.bootId(), true);
-        if (reply.status() < 100 || reply.status() > 599) {
+        if (reply.status() < 100 || reply.status() > 599
+                || reply.body() != null && reply.body().length > MAX_REPLY_BODY_BYTES) {
             throw new ManagedAgentException(400, "harness_request_reply_invalid", "The Harness request reply is invalid.");
         }
         var answer = new HarnessRequestStore.Reply(reply.status(),

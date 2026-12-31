@@ -28,6 +28,9 @@ import {
 import { AUTO_MEMORY_TYPES, type AutoMemoryType } from './types.js';
 import { EXTRACT_TAIL_ENTRIES } from './extract-cadence.js';
 import {
+  MAX_MEMORY_DESCRIPTION_CHARS,
+  MAX_MEMORY_TITLE_CHARS,
+  sanitizeAutoMemoryPromptField,
   scanAutoMemoryTopicDocuments,
   scanUserAutoMemoryTopicDocuments,
   type ScannedAutoMemoryDocument,
@@ -69,6 +72,7 @@ const EXTRACTION_AGENT_SYSTEM_PROMPT = [
   '- Keep one independently retrievable durable fact or rule per file. Keep a rule and all the conditions and exceptions that govern it in the same file.',
   '- Create a separate file for an independent fact or rule with different usage scenarios, keywords, or staleness.',
   '- Keep each memory body near or below 1,200 characters.',
+  `- Keep each memory description to a single concise line of at most ${MAX_MEMORY_DESCRIPTION_CHARS} characters; put details and updates in the body rather than appending them to description.`,
   '- Choose exactly one fixed category for every memory.',
   '- Add 1-3 usage_scenarios (at most 64 characters each) for future tasks where this memory would help. Do not repeat the description.',
   '- Add 2-6 discriminative retrieval terms or short phrases (at most 64 characters each, unique case-insensitively); prefer domain-qualified phrases over generic single words, with at most 2 exact identifiers last.',
@@ -178,12 +182,20 @@ async function buildExistingMemoryContext(
   ]);
 
   const renderDoc = (doc: (typeof projectDocs)[number], scope: string) => {
+    const title = sanitizeAutoMemoryPromptField(
+      doc.title,
+      MAX_MEMORY_TITLE_CHARS,
+    );
+    const description = sanitizeAutoMemoryPromptField(
+      doc.description,
+      MAX_MEMORY_DESCRIPTION_CHARS,
+    );
     const body = truncate(
       doc.body === '_No entries yet._' ? '' : doc.body,
       MAX_TOPIC_SUMMARY_CHARS,
     );
     return [
-      `- [${doc.title}](${doc.relativePath}) — ${doc.description || '(no description)'}`,
+      `- [${title}](${doc.relativePath}) — ${description || '(no description)'}`,
       `  scope=${scope}`,
       `  topic=${doc.type}`,
       `  path=${doc.filePath}`,

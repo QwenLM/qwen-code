@@ -125,10 +125,23 @@ After the SQL transaction commits, the request calls
 late notifications exactly as today.
 
 - Success: the journal copy matches; nothing further.
+- No live holder: the notification is skipped. The title is already durable, so
+  a rename never records claim demand for the Session. A Session without a Turn
+  has no journal to write the title to, and nothing would consume its demand, so
+  its claim would keep taking a cold-open slot (#22638). Demand that a waiting
+  Turn recorded stays as it is.
+- First attachment not finished: a live holder can still be opening the Session
+  for its first Turn. While no Harness boot is bound to the Session and this
+  replica has no attachment of its own, the notification is skipped. Opening the
+  Session would only load a journal that does not exist yet, and on another
+  replica that load could fail the Turn's own create (#23324). The first
+  attachment belongs to the Turn.
 - Failure (Harness unavailable, generation mismatch, sealed journal, transport
-  error): log at debug and return the confirmed SQL title anyway. The journal
-  copy lags until a later rename carries a higher revision. This is the same
-  divergence the system already tolerates for auto titles, in reverse.
+  error): log at debug and return the confirmed SQL title anyway.
+
+After a skipped or failed notification, the journal copy lags until a later
+rename reaches the Harness with a higher revision. This is the same divergence
+the system already tolerates for auto titles, in reverse.
 
 The notification is deliberately not retried by a background worker and is not
 coupled to the receipt. A late notification that reaches a closed Session fails
@@ -200,11 +213,13 @@ route/watermark stay.
 
 ## Risks
 
-- **Journal title lag after a failed notification.** The transcript/cold-load
-  copy shows the previous title until a later rename. Mitigation: the
-  notification is attempted synchronously within the request, so lag occurs only
-  on Harness failure; the public title is always correct. Accepted because the
-  system already tolerates auto-title divergence.
+- **Journal title lag after a failed or skipped notification.** The
+  transcript/cold-load copy shows the previous title until a later rename
+  reaches the Harness. The notification is attempted synchronously within the
+  request, so lag occurs only on Harness failure, when no Harness holds the
+  Session, or while its first attachment is not finished; the public title is
+  always correct. Accepted because the system
+  already tolerates auto-title divergence.
 - **In-flight deliveries at upgrade.** A catalog with PENDING rename deliveries
   from the old binary is not migrated by this change. Under the current
   fresh-schema alpha policy, development catalogs are recreated; a deployment
@@ -227,8 +242,11 @@ route/watermark stay.
   same-key replay returns the original outcome; changed content under the same
   key conflicts; concurrent renames increment `title_revision` and the journal
   notification carries the committed revision; a failed notification still
-  returns the SQL title and does not create a delivery or parked operation;
-  close/delete are no longer blocked by a rename.
+  returns the SQL title and does not create a delivery or parked operation; a
+  rename without a live holder leaves the Session's claim demand unchanged, and
+  one with a live holder reaches it; a rename during the first attachment on
+  another replica neither loads nor creates the Session, and one after it still
+  reaches the Harness; close/delete are no longer blocked by a rename.
 - Contract: `ManagedAgentApiContractTest` and `SurfaceRegistryGateTest` (route
   unchanged).
 - Architecture: ArchUnit gates after deleting the coordinator/evidence classes.
@@ -251,6 +269,9 @@ The exact affected test inventory is enumerated in the implementation plan.
   revision; an older notification cannot overwrite a newer journal title.
 - A failed or skipped journal notification does not fail the rename and does not
   schedule background redelivery.
+- A rename neither records nor changes the Session's claim demand.
+- A rename never performs a Session's first attachment, so it cannot fail the
+  first Turn.
 - Close, archive, delete, cwd change, and workspace migration are not blocked by
   a rename.
 - No background rename coordinator or parked-rename evidence remains.

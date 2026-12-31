@@ -624,7 +624,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ).toHaveBeenCalledWith('default');
       expect(
         lastSessionMock!.setSessionReasoningSelection,
-      ).toHaveBeenLastCalledWith('default');
+      ).toHaveBeenLastCalledWith('default', {
+        previousReasoningEffort: 'high',
+        nextReasoningEffort: 'default',
+      });
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -1212,17 +1215,21 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agent.newSession({ cwd: '/tmp', mcpServers: [] });
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
       expect(switchModel).toHaveBeenCalledWith('api-key', 'qwen3.7-plus');
-      expect(lastSessionMock!.reloadReasoningSelection).toHaveBeenCalledOnce();
       expect(
-        lastSessionMock!.reloadReasoningSelection.mock.invocationCallOrder[0],
+        lastSessionMock!.reloadReasoningForModelChange,
+      ).toHaveBeenCalledOnce();
+      expect(
+        lastSessionMock!.reloadReasoningForModelChange.mock
+          .invocationCallOrder[0],
       ).toBeGreaterThan(switchModel.mock.invocationCallOrder[0]);
 
       reasoningEffort = 'low';
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
       expect(switchModel).toHaveBeenCalledOnce();
-      expect(lastSessionMock!.reloadReasoningSelection).toHaveBeenCalledTimes(
-        2,
-      );
+      expect(
+        lastSessionMock!.reloadReasoningForModelChange,
+      ).toHaveBeenCalledOnce();
+      expect(lastSessionMock!.reloadReasoningSelection).toHaveBeenCalledOnce();
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -1612,10 +1619,22 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         lastSessionMock?.setSessionReasoningSelection,
       ).toHaveBeenCalledTimes(4);
       expect(lastSessionMock?.setSessionReasoningSelection.mock.calls).toEqual([
-        ['medium'],
-        ['none'],
-        ['medium'],
-        ['default'],
+        [
+          'medium',
+          { previousReasoningEffort: 'xhigh', nextReasoningEffort: 'medium' },
+        ],
+        [
+          'none',
+          { previousReasoningEffort: 'medium', nextReasoningEffort: 'none' },
+        ],
+        [
+          'medium',
+          { previousReasoningEffort: 'none', nextReasoningEffort: 'medium' },
+        ],
+        [
+          'default',
+          { previousReasoningEffort: 'medium', nextReasoningEffort: 'xhigh' },
+        ],
       ]);
       expect(generation.reasoning).toBeUndefined();
       expect(
@@ -2140,7 +2159,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect(generation.reasoning).toBeUndefined();
       expect(
         lastSessionMock?.setSessionReasoningSelection,
-      ).toHaveBeenLastCalledWith('default');
+      ).toHaveBeenLastCalledWith('default', {
+        previousReasoningEffort: 'none',
+        nextReasoningEffort: 'default',
+      });
       expect(
         enabled.configOptions.find((item) => item.id === 'reasoning_effort')
           ?.currentValue,

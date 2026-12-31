@@ -348,6 +348,7 @@ describe('Session', () => {
       expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
         modelId: 'qwen3-coder-plus',
         authType: AuthType.USE_OPENAI,
+        previousModelId: 'qwen3-code-plus',
       });
     });
 
@@ -549,6 +550,7 @@ describe('Session', () => {
         modelId: snapshotId,
         authType: AuthType.USE_OPENAI,
         isRuntime: true,
+        previousModelId: 'qwen3-code-plus',
       });
     });
 
@@ -644,6 +646,7 @@ describe('Session', () => {
         modelId: 'shared-model',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://two.example/v1',
+        previousModelId: 'qwen3-code-plus',
       });
     });
 
@@ -831,6 +834,7 @@ describe('Session', () => {
       expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
         modelId: 'qwen3-coder-flash',
         authType: AuthType.USE_OPENAI,
+        previousModelId: 'qwen3-code-plus',
       });
     });
 
@@ -1216,7 +1220,7 @@ describe('Session', () => {
       'keeps a session tier out of a fixed route %j and restores it on return',
       async (reasoning) => {
         const state = installReasoningPreference('low');
-        session.setSessionReasoningSelection('high');
+        await session.setSessionReasoningSelection('high');
         Object.assign(state.live, {
           authType: AuthType.USE_OPENAI,
           baseUrl: 'https://gateway.example/v1',
@@ -1237,7 +1241,7 @@ describe('Session', () => {
 
     it('falls back to a compatible persisted tier after dropping a session-only tier', async () => {
       const state = installReasoningPreference('low');
-      session.setSessionReasoningSelection('max');
+      await session.setSessionReasoningSelection('max');
 
       await session.setModel({
         sessionId: 'test-session-id',
@@ -1278,7 +1282,7 @@ describe('Session', () => {
             getGenerationConfig: () => rebuildable,
           })),
         });
-        session.setSessionReasoningSelection(selection);
+        await session.setSessionReasoningSelection(selection);
         switchModelSpy.mockImplementation(async (authType, nextModelId) => {
           setTestAuthType(authType);
           setTestModel(nextModelId);
@@ -1472,6 +1476,7 @@ describe('Session', () => {
       expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
         modelId: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
+        previousModelId: 'qwen3-code-plus',
       });
       expect(mockSettings.setValue).toHaveBeenCalledWith(
         expect.anything(),
@@ -1588,6 +1593,7 @@ describe('Session', () => {
         ).toHaveBeenCalledWith({
           modelId,
           authType,
+          previousModelId: 'qwen3-code-plus',
         });
       },
     );

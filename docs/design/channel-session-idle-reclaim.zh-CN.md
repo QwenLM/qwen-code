@@ -4,7 +4,9 @@
 
 **状态：** 已实现
 **日期：** 2026-11-07
-**范围：** `packages/acp-bridge/src/session-control-plane.ts`、
+**范围：** `packages/acp-bridge/src/session/`、`packages/acp-bridge/src/channel/`、
+`packages/acp-bridge/src/eventBus.ts`、`packages/sdk-typescript/src/daemon/`、
+`packages/serve/src/routes/session/`、`packages/serve/src/support/commands/channel/`、
 `packages/web-shell/client/**`
 
 ## 1. 问题
@@ -19,7 +21,7 @@ daemon 会对每个新会话返回 HTTP 503 和 `code: "session_limit_exceeded"`
 2026-11-07 `qwen-code` 就这样达到了 64/64；64 条全是空闲渠道会话，用户无法再创建
 新会话。
 
-## 2. 当前行为
+## 2. 原有行为
 
 - 对任何带有 live SSE 订阅者的会话，`entryIsAutoCloseCandidate` 都返回 false，
   不区分订阅者属于谁。
@@ -38,8 +40,7 @@ daemon 会对每个新会话返回 HTTP 503 和 `code: "session_limit_exceeded"`
 
 ## 4. 非目标
 
-- 在 `maxSessions` 边界做 LRU 驱逐。本设计不改准入；没有可回收会话时，工作区
-  满仍然返回 503。
+- 调高 `maxSessions`。无法释放名额时，准入仍返回 503。
 - 修改渠道 route 保留策略，或新增按渠道的会话上限。
 - 在 turn、后台任务或待答交互仍活跃时释放会话。
 
@@ -64,8 +65,19 @@ if (
 }
 ```
 
-只有会话 reaper 传入 `allowChannelSubscribers: true`。detach 关闭路径保留原
-保护，因此仍有其他订阅者的用户会话不会因为一次部分 detach 被关闭。
+定时回收器在空闲超时后允许回收仍有订阅者的渠道会话。
+detach 保留原有保护，仍有订阅者时不会关闭会话。
+
+触及 `maxSessions` 时，[容量 LRU](2026-12-10-daemon-housekeeping-and-idle-eviction.zh-CN.md)
+使用较短的宽限期，只允许跳过一条 worker 事件流。worker 在创建、恢复或工作树重置时
+发送客户端 ID 提示 `qwen-channel-worker:<pid>`；工作树重置时还会在请求体中发送
+`sourceType: "channel"`，因为替代会话不继承旧会话的来源元数据。
+bridge 在 entry 上记录 worker 角色，并维护该角色下发的所有 ID 集合；每次注销仅移除
+自己的 ID。不带该提示的注册永远不会激活角色，因此前台客户端自己的订阅始终保护会话。
+SDK 会保留该提示并在 client-id-heal 后的 re-attach 中重新发送，因此 worker 的 heal
+通过提示路径重新激活角色。只有唯一订阅的客户端 ID 属于该角色记录的 worker ID 集合时，
+才允许容量淘汰。
+匿名订阅、未知 ID 或任何额外订阅都会保护会话。该提示不授予任何权限。
 
 其他保护全部不变：
 
@@ -99,12 +111,11 @@ channel、qwen-live 三类行。
 
 ## 6. 被否决的替代方案
 
-| 替代方案                   | 不选的原因                                           |
-| -------------------------- | ---------------------------------------------------- |
-| 调大 `maxSessions`         | 只是推迟失败，并增加每工作区的内存占用。             |
-| 准入时做 LRU 驱逐          | 行为改动更大；idle-reaper 设计里仍列为 P1 后续工作。 |
-| 渠道侧 idle TTL            | 需要新增跨包的 bridge close 方法和按渠道配置。       |
-| reaper 一律忽略 SSE 订阅者 | 会关闭用户仍开着标签页的会话，不可接受。             |
+| 替代方案                   | 不选的原因                                     |
+| -------------------------- | ---------------------------------------------- |
+| 调大 `maxSessions`         | 只是推迟失败，并增加每工作区的内存占用。       |
+| 渠道侧 idle TTL            | 需要新增跨包的 bridge close 方法和按渠道配置。 |
+| reaper 一律忽略 SSE 订阅者 | 会关闭用户仍开着标签页的会话，不可接受。       |
 
 ## 7. 风险与缓解
 
@@ -118,6 +129,7 @@ channel、qwen-live 三类行。
 
 ## 8. 验证
 
+- `packages/acp-bridge/src/session/idle-session-eviction.channel.test.ts` 验证容量淘汰会跳过仍有前台或匿名订阅的会话，回收仅有 worker 订阅的会话。
 - `packages/acp-bridge/src/bridge.test.ts`：
   - 渠道订阅者仍挂着时，空闲渠道会话会被回收；
   - 带订阅者的非渠道会话超过 TTL 后仍保留。
@@ -132,7 +144,7 @@ channel、qwen-live 三类行。
   不带 source 过滤的情况下请求 live-only 会话；侧栏默认仍应用过滤。
 - `packages/web-shell/client/components/dialogs/ReleaseSessionDialog.test.tsx`：
   渠道会话会被列出，qwen-live 保留原有位置，agent 会话被排除。
-- `packages/cli/src/serve/multi-workspace-sessions.test.ts`：20 条更新的已关闭
+- `packages/serve/src/multi-workspace-sessions.test.ts`：20 条更新的已关闭
   渠道会话占满持久页时，活跃会话仍然可被列出。
 - 在构建版 Web Shell 上对 `--max-sessions 1` 的 daemon 做真实浏览器验证：用
   真实 `sourceType: "channel"` 会话占满名额，提交 prompt 出现横幅、释放该
@@ -146,9 +158,8 @@ channel、qwen-live 三类行。
 4. 释放一条空闲会话（包括工作区只被渠道会话占满、且更新的已关闭持久历史占满
    目录首屏的情况）后名额释放，下一次创建成功。
 5. 现有 reaper 测试和 web-shell 类型检查通过。
+6. 容量触顶时，较早且仍有前台订阅的渠道会话保持连接，较新且仅有 worker 订阅的合格会话被关闭。
 
 ## 10. 后续工作
 
-- 在 `maxSessions` 边界实现 LRU 驱逐，使工作区满时可以回收空闲会话而不是返回
-  503（已在 `docs/design/session-idle-reaper/README.md` 中列为 P1）。
 - 如果渠道会话量超过共享 idle TTL 的承受范围，再考虑按渠道的保留策略。
