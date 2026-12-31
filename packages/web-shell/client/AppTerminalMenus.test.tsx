@@ -83,6 +83,7 @@ it('creates a second terminal from Add panel and renames only that terminal', as
       { id: second, title: 'Build', selectedAt: 1700000001000 },
     ],
   });
+  now.mockRestore();
 });
 
 it('keeps Ctrl+Backquote working inside the floating artifact drawer', async () => {
@@ -403,6 +404,73 @@ it('routes Ctrl+Backquote to the active split pane workspace and reuses each ter
   await pressBackquote();
   expect(panelState().activeTabId).toBe(alphaId);
   expect(panelState().open).toBe(true);
+});
+
+it('assigns restored legacy terminal tabs to their own session in split reuse', async () => {
+  setupTerminalApp();
+  const sidebar: React.ComponentProps<typeof App>['sidebar'] = {
+    enabled: true,
+    footer: { items: ['splitView'] },
+  };
+  window.localStorage.setItem(
+    'qwen-code-web-shell-right-panel-state',
+    JSON.stringify({
+      v: 1,
+      '/tmp/project\0session-1': {
+        open: false,
+        activeTabId: 'terminal:legacy',
+        tabs: [
+          {
+            id: 'terminal:legacy',
+            kind: 'terminal',
+            title: 'Terminal',
+            workspaceCwd: '/tmp/project',
+          },
+        ],
+      },
+    }),
+  );
+  renderApp({ rightPanel: { items: ['terminal'] }, sidebar });
+  await flush();
+  expect(
+    panelState().tabs.find((tab) => tab.id === 'terminal:legacy'),
+  ).toMatchObject({ kind: 'terminal', sessionId: 'session-1' });
+
+  act(() =>
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: '\\',
+        code: 'Backslash',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  await flush();
+  act(() =>
+    testState.latestSplitViewProps!.onActivePaneChange?.({
+      sessionId: 'session-2',
+      workspaceCwd: '/tmp/project',
+    }),
+  );
+  await pressBackquote();
+  const betaId = panelState().activeTabId!;
+  expect(betaId).not.toBe('terminal:legacy');
+  expect(panelState().tabs.find((tab) => tab.id === betaId)).toMatchObject({
+    sessionId: 'session-2',
+    workspaceCwd: '/tmp/project',
+  });
+
+  await pressBackquote();
+  act(() =>
+    testState.latestSplitViewProps!.onActivePaneChange?.({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+    }),
+  );
+  await pressBackquote();
+  expect(panelState().activeTabId).toBe('terminal:legacy');
 });
 
 it('selects another live terminal or creates one when a reused terminal exits', async () => {

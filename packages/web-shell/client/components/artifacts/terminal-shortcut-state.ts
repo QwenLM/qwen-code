@@ -29,47 +29,45 @@ export class DeferredTerminalExitStore {
     runtimeTabs: readonly ArtifactPanelTab[] | undefined,
     persistedTabs: readonly DeferredTab[] | undefined,
   ): void {
-    if (deferredTabs.length > 0) {
-      const previous = this.sessions.get(sessionKey);
-      const ids = new Set<string>();
-      for (const tab of deferredTabs) {
-        if (tab.kind !== 'terminal') continue;
-        const ended =
-          previous?.has(tab.id) ||
-          runtimeTabs?.some(
-            (saved) =>
-              saved.kind === 'terminal' &&
-              saved.id === tab.id &&
-              saved.unavailable,
-          );
-        if (ended) ids.add(tab.id);
-      }
-      if (ids.size > 0) this.set(sessionKey, ids);
-      else this.sessions.delete(sessionKey);
-      return;
-    }
-    const remembered = this.sessions.get(sessionKey);
-    if (!remembered) return;
+    const previous = this.sessions.get(sessionKey);
     const persistedIds = new Set(
       (persistedTabs ?? []).flatMap((tab) =>
         tab.kind === 'terminal' ? [tab.id] : [],
       ),
     );
+    const remembered = new Set(previous ?? []);
     for (const id of remembered) {
       if (!persistedIds.has(id)) remembered.delete(id);
     }
-    if (remembered.size === 0) this.sessions.delete(sessionKey);
+    for (const tab of deferredTabs) {
+      if (tab.kind !== 'terminal') continue;
+      const ended =
+        previous?.has(tab.id) ||
+        runtimeTabs?.some(
+          (saved) =>
+            saved.kind === 'terminal' &&
+            saved.id === tab.id &&
+            saved.unavailable,
+        );
+      if (ended) remembered.add(tab.id);
+    }
+    if (remembered.size > 0) this.set(sessionKey, remembered);
+    else this.sessions.delete(sessionKey);
   }
 
   restore(
     sessionKey: string,
     tab: Extract<ArtifactPanelTab, { kind: 'terminal' }>,
     savedTabs?: readonly ArtifactPanelTab[],
+    fallbackSessionId?: string,
   ) {
     const restored = restoreTerminalTab(tab, savedTabs);
+    const owned = restored.sessionId
+      ? restored
+      : { ...restored, sessionId: fallbackSessionId };
     return this.sessions.get(sessionKey)?.has(tab.id)
-      ? { ...restored, unavailable: true }
-      : restored;
+      ? { ...owned, unavailable: true }
+      : owned;
   }
 
   forgetRestored(sessionKey: string, tabs: readonly ArtifactPanelTab[]) {

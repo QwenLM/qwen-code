@@ -8831,6 +8831,7 @@ export function App({
                         nextSessionId,
                         tab,
                         savedState?.tabs,
+                        connection.sessionId,
                       )
                     : undefined;
                 case 'trajectory': {
@@ -15937,8 +15938,8 @@ export function App({
   // btw capture-phase Escape handler from dismissing hidden content and
   // swallowing the Escape that shrinks the panel. Managed home also hides
   // this daemon composer; its shortcuts must not reach the Local session.
-  const chatViewBlocked = managedMode || dialogOpen || mainView !== 'chat';
-  const interactionBlocked = chatViewBlocked || artifactPanelFullscreen;
+  const interactionBlocked =
+    managedMode || dialogOpen || mainView !== 'chat' || artifactPanelFullscreen;
   chatFocusBlockedRef.current = interactionBlocked;
   const mainVoiceTarget = useMemo(
     () =>

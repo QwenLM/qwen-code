@@ -79,6 +79,7 @@ export function useTerminalTabs({
         );
       });
       const pending = pendingReuseRef.current;
+      if (unavailable && pending?.id === id) pendingReuseRef.current = null;
       if (
         !unavailable ||
         !replayedExit ||
@@ -87,7 +88,6 @@ export function useTerminalTabs({
         activeIdRef.current !== id
       )
         return;
-      pendingReuseRef.current = null;
       const tabs = tabsRef.current.map((tab) =>
         tab.kind === 'terminal' && tab.id === id
           ? { ...tab, unavailable: true }
