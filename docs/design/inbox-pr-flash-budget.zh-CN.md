@@ -8,7 +8,7 @@ Serve 需要为每次评审限定模型和耗用。本切片仅提供独立 Unix
 
 ## 设计决策
 
-- `github-pr-flash.ts`：`listenPrFlash` 仅接受 `POST /v1/chat/completions` 上的指定模型，并按显式顶层 Chat Completions 请求字段白名单转发；未知或路由字段一律 403。成功响应原样透传并保留上游 content-type；计量模式跟随该 content-type，缺失时回退客户端 `stream` 标志。上游重定向按手动处理，绝不跟随。每个获准请求有期限（`requestTimeoutMs`，默认 `300000` ms；无效值回退默认），请求体另有独立上限和 408/销毁守卫；监听器显式设置 headers 与 request 超时。
+- `github-pr-flash.ts`：`listenPrFlash` 仅接受 `POST /v1/chat/completions` 上的指定模型，并按显式顶层 Chat Completions 请求字段白名单转发；未知或路由字段一律 403，携带 `content-encoding` 的请求返回 403，超过 8 MiB（`8388608` 字节）的请求体返回空体 413。`stream: true` 时会合并 `stream_options` 并强制 `include_usage: true`（覆盖客户端显式值），确保计量总能收到 usage 帧。成功响应原样透传并保留上游 content-type；计量模式跟随该 content-type，缺失时回退客户端 `stream` 标志。上游重定向按手动处理，绝不跟随。每个获准请求有期限（`requestTimeoutMs`，默认 `300000` ms；无效值回退默认），请求体另有独立上限和 408/销毁守卫；监听器显式设置 headers 与 request 超时。
 - socket 发布使用独占启动锁、每次启动私有的 socket 目标与相对 `model.sock` 符号链接；仅在探测确认无活跃监听者后才清理残留 socket，并发启动只有一个胜者，超过保守 Unix 上限的路径会被拒绝，`stop()` 只清理自己的链接与目标。`maxConnections` 为 256，让并发拒绝仍由预算门禁处理。
 - `github-pr-usage.ts`：一次只放行一个请求。计入 JSON 用量或最后一个 SSE 用量帧，不累加中间值，并将不完整帧合并进先前完整帧；空用量帧和超长 SSE 行不会抹掉先前已计量的帧，中止时只留下未完成尾行不解析，并保留先前完整帧。非流式 JSON 保留检查上限的尾部滚动缓冲，并在流式接收时跟踪 JSON 括号与字符串嵌套状态，因此大响应（包括畸形或未闭合尾部）可按真实根深度选取最后一个可解析的根层 `usage` 对象（后面的空或残缺根层键会回退到更早的可解析对象；嵌套 `usage` 有意不计量，与小响应仅解析根层一致），不依赖启发式宽度回退；尾部耗尽或无法解析且无根层用量时释放名额且不改动累计值。单字段未上报时每请求列保持 null，一旦上报过，后续缺失按 0 累计；未上报的 `cached_tokens` 保持 null，已上报值按 `prompt_tokens` 裁剪。独占创建 `0600` 私有 JSONL 文件，追加计数、限额与单请求耗时，不记录内容或凭据。
 - 总量未知（上述超长 JSON 尾部耗尽且无用量时按释放名额处理者除外）或达到限额时，下次请求返回 429 并回调原因。并发请求返回 429 但不触发该回调。单次响应可能超过剩余 token 额度。

@@ -134,7 +134,7 @@ function extractTailUsage(
     finalInString,
   )) {
     const parsed = parseUsageObjectAt(text, start);
-    if (parsed) return parsed;
+    if (parsed && parsed.total !== null) return parsed;
   }
   return undefined;
 }

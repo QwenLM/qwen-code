@@ -267,6 +267,7 @@ export async function listenPrFlash(
         }, requestTimeoutMs);
         let received = 0;
         let emptyBody = false;
+        let upstreamBody = false;
         try {
           if (stream) {
             const existing = forwarded['stream_options'];
@@ -307,6 +308,7 @@ export async function listenPrFlash(
             res.writeHead(502).end();
             return;
           }
+          upstreamBody = true;
           const contentType = response.headers.get('content-type');
           const responseStream = contentType
             ? contentType.toLowerCase().includes('text/event-stream')
@@ -328,7 +330,7 @@ export async function listenPrFlash(
           emptyBody = received === 0;
         } finally {
           clearTimeout(timer);
-          if (emptyBody) charge.refuse();
+          if (emptyBody || (upstreamBody && received === 0)) charge.refuse();
           else charge.finish();
         }
         if (emptyBody) {

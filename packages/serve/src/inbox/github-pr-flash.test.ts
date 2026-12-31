@@ -343,6 +343,7 @@ it.skipIf(process.platform === 'win32')(
       `${prefix}"usage":${realPlain},"echo":{"usage":${decoyRich}}`,
       `${prefix}"echo":{"usage":${decoyPadded}},"usage":${realPlain}`,
       `${prefix}"usage":${realPlain},"usage":{}`,
+      `${prefix}"usage":${realPlain},"usage":{"prompt_tokens":7}`,
       JSON.stringify({
         choices: [
           {
