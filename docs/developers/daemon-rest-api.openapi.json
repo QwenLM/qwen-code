@@ -3460,6 +3460,10 @@
           "hasActivePrompt": {
             "type": "boolean"
           },
+          "hasActiveSideRequest": {
+            "type": "boolean",
+            "description": "A shell or other side request is currently running in the session. Absent when none is active; never false."
+          },
           "pendingPromptCount": {
             "type": "integer",
             "minimum": 0,
@@ -4074,6 +4078,10 @@
         "properties": {
           "slug": {
             "type": "string"
+          },
+          "lazy": {
+            "type": "boolean",
+            "description": "Internal hint: defer materialization of an eligible default Web Shell worktree. Accepted only as the object's sole property; ignored by daemons without lazy-worktree support."
           }
         },
         "additionalProperties": false
@@ -5004,6 +5012,10 @@
           },
           "hasActivePrompt": {
             "type": "boolean"
+          },
+          "hasActiveSideRequest": {
+            "type": "boolean",
+            "description": "A shell or other side request is currently running in the session. Absent when none is active; never false."
           },
           "activeWorkState": {
             "type": "string",

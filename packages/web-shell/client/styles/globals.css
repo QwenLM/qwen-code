@@ -4,6 +4,8 @@
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 
+@source not '../e2e/**/*.spec.ts';
+
 @custom-variant dark (&:is(:where([data-web-shell-root], [data-web-shell-portal-root]).dark *));
 
 @theme inline {
@@ -223,6 +225,14 @@
       font-size: max(16px, var(--web-shell-text-base, 14px));
     }
   }
+}
+
+/* The Radix wrapper can otherwise intercept clicks on adjacent queue rows. */
+:is([data-web-shell-root], [data-web-shell-portal-root])
+  [data-radix-popper-content-wrapper]:has(
+    > [data-web-shell-action-queue-tooltip]
+  ) {
+  pointer-events: none;
 }
 
 /*

@@ -6,6 +6,7 @@
 
 import type {
   ACTIVE_WORK_NOTIFICATION_METHOD,
+  PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '../methods.js';
@@ -21,6 +22,15 @@ export interface LifecycleRequests {
   [SERVE_STATUS_EXT_METHODS.workspaceResource]: {
     params: { cwd: string };
     result: WorkspaceResourceResult;
+  };
+  /**
+   * The daemon ends the child after the answer. The child stops its background
+   * shells and takes no new session. Only sent when the child's answer to the
+   * handshake has a 1 under this name in `_meta`.
+   */
+  [PREPARE_SHUTDOWN_EXT_METHOD]: {
+    params: Record<string, never>;
+    result: Record<string, never>;
   };
   [SERVE_CONTROL_EXT_METHODS.sessionClose]: {
     params: SessionCloseParams;

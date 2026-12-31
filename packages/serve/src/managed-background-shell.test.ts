@@ -7,12 +7,14 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChildProcess } from 'node:child_process';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import * as policy from '@qwen-code/qwen-code-core/services/shell-execution-policy.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
@@ -33,8 +35,10 @@ import type {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { HookCommandIsolationUnavailableError } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
+import { ManagedRuntimeLedger } from './managed-runtime-ledger.js';
 import {
   ManagedToolExecutor,
+  ManagedToolUnavailableError,
   type ManagedShellCapturePublisher,
   type ManagedShellCaptureSink,
   type ManagedToolSet,
@@ -196,6 +200,7 @@ function rig(
     withSupervisor?: boolean;
     prepareRejects?: boolean;
     sleepBlocked?: boolean;
+    ledger?: ManagedRuntimeLedger;
   } = {},
 ): Rig {
   const process = fakeProcess('qwen-bg-call-1');
@@ -252,6 +257,9 @@ function rig(
     options.withSupervisor === false
       ? undefined
       : (supervisor as unknown as ManagedChildRunSupervisor),
+    undefined,
+    undefined,
+    options.ledger ? { ledger: options.ledger } : undefined,
   );
   return {
     executor,
@@ -294,6 +302,71 @@ function execute(
     input,
   });
 }
+
+describe.each([
+  ['background shell', INPUT],
+  ['monitor', { command: 'echo hi', is_monitor: true }],
+] as const)('managed %s execution policy', (_name, input) => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('anchors the supervised command to the session even in a nested directory', async () => {
+    vi.stubEnv(policy.EXECUTION_POLICY_ENABLED_ENV, '1');
+    const wrap = vi
+      .spyOn(policy, 'wrapCommandWithExecutionPolicy')
+      .mockReturnValue({
+        executable: '/policy/runner',
+        args: ['wrapped'],
+        env: { SAFE: '1' },
+        isolated: true,
+      });
+    const ctx = rig();
+    const cwd = join(directory, 'nested');
+    await execute(ctx, { ...input, directory: cwd });
+    const shell = getShellConfiguration();
+    expect(wrap).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executable: shell.executable,
+        args: [...shell.argsPrefix, input.command],
+        cwd,
+      }),
+      expect.objectContaining({ enabled: true, sessionRoot: directory }),
+    );
+    expect(ctx.supervisor.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executable: '/policy/runner',
+        args: ['wrapped'],
+        env: { SAFE: '1' },
+        cwd,
+      }),
+    );
+    await ctx.executor.close();
+  });
+
+  it('discards the pending capture without spawning when policy resolution fails', async () => {
+    vi.stubEnv(policy.EXECUTION_POLICY_ENABLED_ENV, '1');
+    vi.stubEnv(policy.EXECUTION_POLICY_FILESYSTEM_ENV, 'invalid');
+    const ctx = rig();
+    expect(await execute(ctx, input)).toMatchObject({
+      state: 'settled',
+      result: {
+        executionStatus: 'not_started',
+        error: {
+          message: expect.stringContaining(
+            policy.EXECUTION_POLICY_FILESYSTEM_ENV,
+          ),
+        },
+      },
+    });
+    expect(ctx.supervisor.start).not.toHaveBeenCalled();
+    expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledWith(
+      CAPTURE.executionCallId,
+    );
+    expect(ctx.executor.hasActiveSession(REFERENCE.sessionId)).toBe(false);
+  });
+});
 
 describe('managed v3 Monitor watch', () => {
   const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
@@ -1243,6 +1316,70 @@ describe('managed v3 pre-launch cancellation', () => {
       await draining;
       expect(drained).toBe(true);
       expect(ctx.executor.hasActiveSession('rs-1')).toBe(true);
+    },
+  );
+});
+
+describe.skipIf(process.platform === 'win32')('managed v3 retirement', () => {
+  const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
+
+  it.each([
+    ['background Shell', INPUT, 'qwen-bg-call-1'],
+    ['Monitor watch', MONITOR_INPUT, 'qwen-mon-call-1'],
+  ] as const)(
+    'retires after a detached %s handle is acknowledged and its unit stops (#23170)',
+    async (_kind, input, unitName) => {
+      const ledgerFile = join(directory, 'runtime', 'ledger.json');
+      const ledger = ManagedRuntimeLedger.create({
+        workFile: ledgerFile,
+        worker: {
+          pid: process.pid,
+          pgid: process.pid,
+          incarnation: 'inc-1',
+          startedAt: Date.now(),
+        },
+      });
+      const ctx = rig({ ledger });
+      const child = fakeProcess(unitName, { proveTerminate: false });
+      ctx.supervisor.start.mockReturnValueOnce(child);
+      await execute(ctx, input);
+      const retirementId = '550e8400-e29b-41d4-a716-446655440000';
+      await expect(ctx.executor.retireSsh(retirementId)).rejects.toThrow(
+        new ManagedToolUnavailableError(
+          'Original Runtime work is not settled and acknowledged.',
+        ),
+      );
+      ctx.executor.acknowledgeV3(
+        {
+          ...REFERENCE,
+          callId: 'call-1',
+          argsDigest: `sha256:${managedToolDigest(input)}`,
+        },
+        {
+          executionCallId: CAPTURE.executionCallId,
+          manifest: null,
+          deliveryStatus: 'blocked',
+          historyRevision: null,
+        },
+      );
+      // Unproven unit stop must still refuse retirement and keep the ledger.
+      await expect(ctx.executor.retireSsh(retirementId)).rejects.toThrow(
+        new ManagedToolUnavailableError(
+          'Original Shell process groups are not proven stopped.',
+        ),
+      );
+      expect(existsSync(ledgerFile)).toBe(true);
+      (child.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+        0,
+        null,
+      );
+      await vi.waitFor(() =>
+        expect(ctx.executor.hasActiveSession('rs-1')).toBe(false),
+      );
+      await expect(
+        ctx.executor.retireSsh(retirementId),
+      ).resolves.toBeUndefined();
+      expect(existsSync(ledgerFile)).toBe(false);
     },
   );
 });

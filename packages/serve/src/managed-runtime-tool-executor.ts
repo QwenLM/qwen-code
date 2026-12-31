@@ -2332,8 +2332,8 @@ export class ManagedToolExecutor {
     const sink = prepared.sink;
     const publisher = prepared.publisher ?? this.capturePublisher!;
     const unitName = `qwen-bg-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
-    const [{ getShellConfiguration }, resolvedEnv] = await Promise.all([
-      import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
+    const [{ managedShellLaunch }, resolvedEnv] = await Promise.all([
+      import('./managed-shell-launch.js'),
       backgroundEnv(
         tools.sessionId,
         reference.promptId,
@@ -2361,7 +2361,6 @@ export class ManagedToolExecutor {
         },
       });
     }
-    const shellConfig = getShellConfiguration();
     let process: ManagedChildRunProcess | undefined;
     let bufferedBytes = 0;
     let paused = false;
@@ -2382,10 +2381,7 @@ export class ManagedToolExecutor {
     try {
       process = await this.backgroundSupervisor.start({
         unitName,
-        executable: shellConfig.executable,
-        args: [...shellConfig.argsPrefix, command],
-        env: resolvedEnv,
-        cwd: directory,
+        ...managedShellLaunch(command, directory, resolvedEnv, tools.directory),
         onOutput: (stream, chunk) => {
           bufferedBytes += chunk.byteLength;
           // flushStdio resumes the paused pipes when the launcher exits;
@@ -2760,7 +2756,12 @@ export class ManagedToolExecutor {
           // the durable capture below never goes through a line.
         },
         () => undefined,
-        { unitName, cwd: directory, onChunk: acceptChunk },
+        {
+          unitName,
+          cwd: directory,
+          sessionRoot: tools.directory,
+          onChunk: acceptChunk,
+        },
       );
       executionDurationMs = Math.max(
         0,
@@ -3275,7 +3276,8 @@ export class ManagedToolExecutor {
         entry.version === 3
           ? entry.state !== 'settled' ||
             (!entry.capturePublisher?.retiresOnDrainProof &&
-              entry.acknowledgement?.deliveryStatus !== 'committed')
+              entry.acknowledgement?.deliveryStatus !==
+                expectedV3AckDeliveryStatus(entry.v3Result))
           : entry.state !== 'acknowledged',
       )
     ) {
@@ -3296,6 +3298,8 @@ export class ManagedToolExecutor {
       ledger.hasIntegrityFailure ||
       this.ledgerIntegrityFailed ||
       remaining.length > 0 ||
+      this.backgroundRegistry.size > 0 ||
+      this.monitorRegistry.size > 0 ||
       !ledger.complete()
     )
       throw new ManagedToolUnavailableError(
@@ -4695,6 +4699,19 @@ function sanitizeManagedToolArtifacts(
     result.push(sanitized);
   }
   return result.length > 0 ? result : undefined;
+}
+
+function expectedV3AckDeliveryStatus(
+  result: ToolResultEnvelope | undefined,
+): ToolResultAcknowledgement['deliveryStatus'] {
+  // Detached launch handles (background Shell and Monitor watch) own no
+  // capture publication of their own and are acknowledged with `blocked`
+  // (#23170). Every other v3 call still requires `committed`.
+  return result?.executionStatus === 'success' &&
+    result.capture?.captureStatus === 'detached' &&
+    result.capture.manifest === null
+    ? 'blocked'
+    : 'committed';
 }
 
 function toPayload(

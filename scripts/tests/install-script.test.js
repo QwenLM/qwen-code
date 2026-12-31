@@ -3293,6 +3293,18 @@ describe('standalone release packaging', () => {
     }
   });
 
+  it('starts with a clean packaging fixture after interrupted cleanup', () => {
+    const root = ensureMinimalDist();
+    try {
+      const stale = path.join(root, 'dist/debug-cache.tmp');
+      writeFileSync(stale, 'stale');
+      ensureMinimalDist();
+      expect(existsSync(stale)).toBe(false);
+    } finally {
+      restoreMinimalDist(root);
+    }
+  });
+
   itWithZip('rejects unexpected dist assets', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
@@ -3736,11 +3748,13 @@ printf '%s' "$RELEASE_CHECKSUMS" > "$dir/SHA256SUMS"
       "startsWith(github.event.release.tag_name, 'v')",
     );
     expect(workflow).toContain('github.event.release.prerelease == false');
+    // The mutable ref resolves only in `prepare`, which pins `release_sha`;
+    // `build` checks out that pin and `publish` has no checkout at all.
     expect(
       workflow.match(
         /github\.event\.release\.tag_name \|\| github\.event\.inputs\.ref \|\| github\.sha/g,
       ) || [],
-    ).toHaveLength(3);
+    ).toHaveLength(1);
   });
 
   it('does not whitelist internal planning documents in gitignore', () => {
@@ -5714,6 +5728,7 @@ function ensureMinimalDist({
   includeCliEntry = true,
   includeNpmPackageArtifacts = false,
 } = {}) {
+  restoreMinimalDist(packageFixture);
   for (const file of [
     'package.json',
     'README.md',

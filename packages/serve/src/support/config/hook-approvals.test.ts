@@ -235,6 +235,19 @@ describe('hook-approvals (hash-bound approval store)', () => {
     expect(loadHookApprovals().getState(subject(changedCommand))).toBe(
       'pending',
     );
+    for (const requiresCheckout of [false, true]) {
+      const timed = subject({
+        SessionStart: [
+          {
+            hooks: [
+              { type: 'command', command: './setup.sh', requiresCheckout },
+            ],
+          },
+        ],
+      });
+      expect(hashProjectHooks(timed)).toBe(hashProjectHooks(subject()));
+      expect(loadHookApprovals().getState(timed)).toBe('approved');
+    }
   });
 
   it('hashes independently of key order', () => {
