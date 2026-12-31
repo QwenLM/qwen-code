@@ -49,6 +49,7 @@ export interface TeamCopy {
     passwordHint: string;
     passwordRule: string;
     passwordMismatch: string;
+    discardDraft: string;
     failed: string;
     wrongPassword: string;
     rateLimited: string;
@@ -129,6 +130,8 @@ const EN: TeamCopy = {
     passwordHint: '12–128 characters',
     passwordRule: 'Password must be 12–128 characters.',
     passwordMismatch: 'Passwords do not match.',
+    discardDraft:
+      'Closing the password form will discard the fields you entered. Continue?',
     failed: 'Request failed. Check your account details and try again.',
     wrongPassword: 'Current password is incorrect.',
     rateLimited: 'Too many attempts. Wait a minute and try again.',
@@ -209,6 +212,7 @@ const ZH_CN: TeamCopy = {
     passwordHint: '12–128 个字符',
     passwordRule: '密码应为 12–128 个字符。',
     passwordMismatch: '两次输入的密码不一致。',
+    discardDraft: '收起修改密码表单会丢弃已输入的内容。是否继续？',
     failed: '操作失败，请检查账户信息后重试。',
     wrongPassword: '当前密码不正确。',
     rateLimited: '尝试次数过多，请稍后再试。',
@@ -287,6 +291,7 @@ const ZH_TW: TeamCopy = {
     passwordHint: '12–128 個字元',
     passwordRule: '密碼應為 12–128 個字元。',
     passwordMismatch: '兩次密碼不一致。',
+    discardDraft: '收起修改密碼表單會捨棄已填寫內容。要繼續嗎？',
     failed: '操作失敗，請檢查帳號資訊後重試。',
     wrongPassword: '目前密碼不正確。',
     rateLimited: '嘗試次數過多，請稍後再試。',
@@ -369,6 +374,8 @@ const JA: TeamCopy = {
     passwordHint: '12～128 文字',
     passwordRule: 'パスワードは 12～128 文字にしてください。',
     passwordMismatch: 'パスワードが一致しません。',
+    discardDraft:
+      'パスワード変更フォームを閉じると、入力した内容は破棄されます。続けますか？',
     failed: '操作に失敗しました。アカウント情報を確認して再試行してください。',
     wrongPassword: '現在のパスワードが正しくありません。',
     rateLimited: '試行回数が多すぎます。しばらくしてから再試行してください。',
@@ -453,6 +460,8 @@ const RU: TeamCopy = {
     passwordHint: '12–128 символов',
     passwordRule: 'Пароль должен содержать 12–128 символов.',
     passwordMismatch: 'Пароли не совпадают.',
+    discardDraft:
+      'Закрытие формы смены пароля удалит введённые данные. Продолжить?',
     failed: 'Ошибка запроса. Проверьте данные учётной записи и повторите.',
     wrongPassword: 'Неверный текущий пароль.',
     rateLimited: 'Слишком много попыток. Повторите через минуту.',
@@ -537,6 +546,8 @@ const AR: TeamCopy = {
     passwordHint: '12–128 حرفًا',
     passwordRule: 'يجب أن تتكون كلمة المرور من 12–128 حرفًا.',
     passwordMismatch: 'كلمتا المرور غير متطابقتين.',
+    discardDraft:
+      'إغلاق نموذج تغيير كلمة المرور سيتجاهل البيانات المدخلة. هل تريد المتابعة؟',
     failed: 'فشل الطلب. تحقق من بيانات الحساب ثم أعد المحاولة.',
     wrongPassword: 'كلمة المرور الحالية غير صحيحة.',
     rateLimited: 'محاولات كثيرة جدًا. انتظر دقيقة ثم أعد المحاولة.',

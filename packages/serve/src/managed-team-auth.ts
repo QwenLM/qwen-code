@@ -6,7 +6,11 @@
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import express, { type Request, type Response } from 'express';
-import type { TeamUser, TeamUsers } from './managed-team-users.js';
+import {
+  reachesPasswordComparison,
+  type TeamUser,
+  type TeamUsers,
+} from './managed-team-users.js';
 
 const statuses = new Map([
   ['invalid_input', 400],
@@ -190,7 +194,9 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     const now = Date.now();
     const key = failureKey(req, 'login', username);
     assertAllowed(key, now);
-    recordFailure(key, now);
+    if (reachesPasswordComparison(username, password)) {
+      recordFailure(key, now);
+    }
     const user = await users.authenticate(username, password);
     if (user) clearFailure(key);
     issue(res, user);

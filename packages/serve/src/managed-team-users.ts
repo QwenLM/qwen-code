@@ -38,6 +38,13 @@ function validPassword(password: string) {
   return length >= 12 && length <= 128;
 }
 
+export function reachesPasswordComparison(
+  username: string,
+  password: string,
+): boolean {
+  return localUsername.safeParse(username).success && validPassword(password);
+}
+
 function derive(password: string, salt: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     scrypt(

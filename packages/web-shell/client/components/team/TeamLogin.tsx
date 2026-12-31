@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { clearTeamSetupToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -221,6 +222,7 @@ export function TeamLogin({
       .then((response) => response.json())
       .then(({ needsSetup }) => {
         if (typeof needsSetup !== 'boolean') throw new Error();
+        if (!needsSetup) clearTeamSetupToken();
         if (!signal.aborted) setSetup(needsSetup);
       })
       .catch(() => {
@@ -279,12 +281,14 @@ export function TeamLogin({
               error instanceof TeamRequestError &&
               error.status === 409
             ) {
+              clearTeamSetupToken();
               setSetup(false);
             }
             throw error;
           }
           const { user, token } = await response.json();
           if (!user?.actorId || !token) throw new Error();
+          if (setup) clearTeamSetupToken();
           if (!signal.aborted) onLogin(user, token);
         });
       }}
@@ -373,6 +377,7 @@ export function TeamAccount({
     useAuthAction();
   const copy = getTeamCopy(language);
   const [editing, setEditing] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const role = user.role === 'ADMIN' ? copy.account.admin : copy.account.member;
   return (
     <section className={styles.account} aria-label={copy.account.aria}>
@@ -387,6 +392,14 @@ export function TeamAccount({
         disabled={busy}
         aria-expanded={editing}
         onClick={() => {
+          if (editing) {
+            const inputs =
+              form.current?.querySelectorAll<HTMLInputElement>('input');
+            const hasDraft = inputs
+              ? Array.from(inputs).some((input) => input.value !== '')
+              : false;
+            if (hasDraft && !window.confirm(copy.account.discardDraft)) return;
+          }
           clearFailure();
           setEditing(!editing);
         }}
@@ -413,6 +426,7 @@ export function TeamAccount({
       </Button>
       {editing && (
         <form
+          ref={form}
           className={styles.form}
           aria-busy={busy}
           onSubmit={(event) => {

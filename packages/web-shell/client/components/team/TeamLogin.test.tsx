@@ -34,6 +34,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   fetchMock.mockReset();
+  window.sessionStorage.removeItem('qwen-team-setup-token');
 });
 
 function fill(label: string | RegExp, value: string) {
@@ -372,10 +373,65 @@ it('shows an alert instead of signing out when the current password is wrong', a
   );
   expect(onLogout).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledTimes(1);
+  vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
   click('Change password');
   expect(screen.queryByRole('alert')).toBeNull();
   click('Change password');
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('clears a persisted setup token once setup completes or is no longer needed', async () => {
+  const key = 'qwen-team-setup-token';
+  window.sessionStorage.setItem(key, 'setup-only');
+  fetchMock.mockResolvedValueOnce(Response.json({ needsSetup: false }));
+  render(
+    <I18nProvider language="en">
+      <TeamLogin bootstrapToken="setup-only" onLogin={vi.fn()} />
+    </I18nProvider>,
+  );
+  await screen.findByRole('heading', { name: 'Team sign in' });
+  expect(window.sessionStorage.getItem(key)).toBeNull();
+
+  cleanup();
+  fetchMock.mockReset();
+  window.sessionStorage.setItem(key, 'setup-only');
+  const onLogin = vi.fn();
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ needsSetup: true }))
+    .mockResolvedValueOnce(Response.json({ user, token }));
+  render(
+    <I18nProvider language="en">
+      <TeamLogin bootstrapToken="setup-only" onLogin={onLogin} />
+    </I18nProvider>,
+  );
+  await screen.findByRole('heading', { name: 'Set administrator password' });
+  fill('New password', password);
+  fill('Confirm password', password);
+  click('Set password and sign in');
+  await waitFor(() => expect(onLogin).toHaveBeenCalledWith(user, token));
+  expect(window.sessionStorage.getItem(key)).toBeNull();
+});
+
+it('asks before discarding typed password fields when collapsing the form', () => {
+  const confirm = vi.fn().mockReturnValue(false);
+  vi.stubGlobal('confirm', confirm);
+  render(
+    <I18nProvider language="en">
+      <TeamAccount user={user} token={token} onLogout={vi.fn()} />
+    </I18nProvider>,
+  );
+  click('Change password');
+  fill('New password', 'draft-password');
+  click('Change password');
+  expect(confirm).toHaveBeenCalledWith(
+    'Closing the password form will discard the fields you entered. Continue?',
+  );
+  expect(screen.getByLabelText<HTMLInputElement>('New password').value).toBe(
+    'draft-password',
+  );
+  confirm.mockReturnValue(true);
+  click('Change password');
+  expect(screen.queryByLabelText('New password')).toBeNull();
 });
 
 it('requires matching confirmation before changing the password', async () => {

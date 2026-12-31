@@ -268,6 +268,19 @@ it('limits failed logins per account and recovers after the window', async () =>
   await login();
 });
 
+it('does not spend the account budget on passwords rejected before comparison', async () => {
+  const { api, login, users } = fixture();
+  for (let i = 0; i < 10; i++) {
+    await api
+      .post('/team/auth/login')
+      .send({ username: admin.username, password: 'x' })
+      .expect(401, { error: 'invalid_credentials' });
+  }
+  expect(users.authenticate).toHaveBeenCalledTimes(10);
+  await login(admin);
+  expect(users.authenticate).toHaveBeenCalledTimes(11);
+});
+
 it('caps concurrent logins per address without denying an active session', async () => {
   const { api, login, users } = fixture();
   const token = await login();

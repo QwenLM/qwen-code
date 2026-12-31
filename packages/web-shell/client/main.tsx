@@ -50,7 +50,10 @@ import {
 import {
   getDaemonBaseUrl,
   getDaemonToken,
+  getTeamSetupToken,
   hasReloadSurvivableDaemonToken,
+  persistTeamSetupToken,
+  readTokenFromLocation,
   removeDaemonTokenFromUrl,
   waitForDaemonTokenMessage,
 } from './config/daemon';
@@ -559,10 +562,7 @@ async function main() {
     Boolean(
       document.querySelector('meta[name="qwen-local-team"][content="true"]'),
     );
-  const bootstrapToken = team
-    ? (new URLSearchParams(window.location.hash.slice(1)).get('token') ??
-      undefined)
-    : undefined;
+  const setupToken = team ? readTokenFromLocation() : undefined;
   const storedToken =
     INVALID_DAEMON_TARGET || team ? undefined : getDaemonToken(baseUrl);
   if (INVALID_DAEMON_TARGET) {
@@ -583,6 +583,7 @@ async function main() {
     document.documentElement.hasAttribute('data-web-shell-unsupported-browser')
   )
     return;
+  if (team && setupToken) persistTeamSetupToken(setupToken);
   let explicitLanguage = getInitialLanguage();
   const bootLanguage = explicitLanguage ?? browserLanguage();
   const localeReady = loadLanguage(bootLanguage);
@@ -622,6 +623,7 @@ async function main() {
     );
   }
   if (team) {
+    const bootstrapToken = setupToken ?? getTeamSetupToken();
     const { TeamGate } = await import('./components/team/TeamGate');
     root.render(
       <TeamGate language={bootLanguage} bootstrapToken={bootstrapToken}>
