@@ -398,7 +398,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
+        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 requires external-shell-approval-selection/1 for yolo and auto, and falls back to default and auto-edit on older Harnesses). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
         post: operations["changeWebShellSessionApproval"];
         delete?: never;
         options?: never;
@@ -704,7 +704,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Does not create a Session or change an existing policy. */
+        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Supply workspaceId for the built-in Agent to select the target Workspace's creation modes. Without it, mixed deployments publish the common approval modes. Does not create a Session or change an existing policy. */
         post: operations["queryWebShellSessionOptions"];
         delete?: never;
         options?: never;
@@ -5290,7 +5290,7 @@ export interface components {
             foregroundShell?: boolean;
             /** @description The caller may change the Session model selection for later Turns using the server model catalog, including while a Turn or approval is active. Missing means unsupported; authorization, recovery and revision admission still apply. */
             modelChange?: boolean;
-            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
+            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 supports yolo and auto with external-shell-approval-selection/1, falling back to default and auto-edit on older Harnesses) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
             approvalModeChange?: boolean;
             /** @description True when the Harness supports input-attachments/1 and the visible Session admits attachment input: a Workspace-bound Session requires the fresh Workspace Turn admission (files opt-in, current OPERATOR access and the original binding's frozen execution facts), while an unbound Session requires ACTIVE status and must not be a public child. An active Turn does not itself make this false; the composer separately disables sending while a Turn runs. Missing means false. */
             inputAttachments?: boolean;
@@ -5376,6 +5376,7 @@ export interface components {
             skillsSupported?: boolean;
         };
         WebShellSessionOptionsRequest: {
+            workspaceId?: string;
             agentId: string;
         };
         WebShellSessionPage: {
@@ -8134,6 +8135,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
         };
     };

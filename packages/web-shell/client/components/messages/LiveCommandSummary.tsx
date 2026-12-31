@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState } from 'react';
 import type { ACPToolCall } from '../../adapters/types';
+import { useShellDetails } from '../../shellDetailsContext';
 import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { useI18n } from '../../i18n';
@@ -30,13 +32,12 @@ export function liveCommands(tools: ACPToolCall[]) {
         !tool.args?.is_background &&
         !tool.args?.run_in_background,
     )
-    ? active.map((tool) => ({ tool, ...describeCommand(tool) }))
+    ? active.map((tool) => ({ tool, ...describeCommand(tool.args?.command) }))
     : undefined;
 }
 
-function describeCommand(tool: ACPToolCall) {
-  const command =
-    typeof tool.args?.command === 'string' ? tool.args.command : '';
+function describeCommand(command: unknown) {
+  if (typeof command !== 'string') return { core: 'Shell' };
   const sleep =
     /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/.exec(
       command,
@@ -106,6 +107,132 @@ function clock(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+function WaitActivity({ reason, now }: { reason?: string; now: number }) {
+  const { t } = useI18n();
+  const details = useShellDetails();
+  const { sessionId, getTaskRuntime, runningShells = [] } = details ?? {};
+  const matched = reason?.match(/\bbg_[0-9a-f]{8}\b/g);
+  const ids = matched ? [...new Set(matched)] : undefined;
+  const task = ids
+    ? ids.length === 1
+      ? details?.getTask(ids[0])
+      : undefined
+    : runningShells.length === 1
+      ? runningShells[0]
+      : undefined;
+  const running =
+    task && task.isBackgrounded !== false && task.status === 'running'
+      ? task
+      : undefined;
+  const targetKey = `${sessionId ?? ''}:${running?.id ?? ''}`;
+  const lastTargetRef = useRef(targetKey);
+  const epochRef = useRef(0);
+  if (lastTargetRef.current !== targetKey) {
+    lastTargetRef.current = targetKey;
+    epochRef.current += 1;
+  }
+  const [sample, setSample] = useState<{
+    sessionId: string;
+    id: string;
+    at: number;
+    epoch: number;
+  }>();
+  const requestRef = useRef(0);
+  const settledRef = useRef(0);
+  const mountedRef = useRef(false);
+  const [visible, setVisible] = useState(() => !document.hidden);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const update = () => {
+      const hidden = document.hidden;
+      setVisible(!hidden);
+      if (hidden) {
+        epochRef.current += 1;
+        setSample(undefined);
+      }
+    };
+    document.addEventListener('visibilitychange', update);
+    update();
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+
+  useEffect(() => {
+    setSample(undefined);
+  }, [targetKey]);
+
+  useEffect(() => {
+    if (!running || !sessionId || !getTaskRuntime || !visible) return;
+    const taskId = running.id;
+    const epoch = epochRef.current;
+    const requestedAt = Date.now();
+    const requestId = ++requestRef.current;
+    const isCurrent = () =>
+      mountedRef.current &&
+      !document.hidden &&
+      epochRef.current === epoch &&
+      lastTargetRef.current === targetKey;
+    void getTaskRuntime(taskId, { tailBytes: 1 })
+      .then((result) => {
+        if (!isCurrent() || requestId < settledRef.current) return;
+        settledRef.current = requestId;
+        const { runtime } = result;
+        if (
+          result.sessionId !== sessionId ||
+          result.taskId !== taskId ||
+          !runtime?.outputBytes ||
+          runtime.outputAgeMs === undefined
+        ) {
+          setSample(undefined);
+          return;
+        }
+        const at = requestedAt - runtime.outputAgeMs;
+        setSample({ sessionId, id: taskId, at, epoch });
+      })
+      .catch(() => {
+        if (!isCurrent() || requestId < settledRef.current) return;
+        settledRef.current = requestId;
+        setSample(undefined);
+      });
+  }, [getTaskRuntime, running, sessionId, targetKey, visible]);
+
+  // Session polling pauses while the tasks panel owns refreshes.
+  if (
+    (!task || running) &&
+    details?.snapshotAt !== undefined &&
+    now - details.snapshotAt > 10000
+  )
+    return null;
+  const background = t('runningCommands.live.background');
+  if (!task || task.isBackgrounded === false) {
+    return !ids && runningShells.length > 1 ? (
+      <span className={styles.activity}>
+        {background} · {t('tasks.running')} × {runningShells.length}
+      </span>
+    ) : null;
+  }
+  return (
+    <span className={styles.activity}>
+      {!ids && `${background} · `}
+      <MachineText>{describeCommand(task.command).core}</MachineText>
+      {' · '}
+      {t(`tasks.${task.status}`)}
+      {running &&
+        sample &&
+        sample.epoch === epochRef.current &&
+        sample.id === task.id &&
+        sample.sessionId === sessionId &&
+        ` · ${t('runningCommands.live.outputAge', { time: formatLiveElapsed(now - sample.at) })}`}
+    </span>
+  );
+}
+
 export function LiveCommandSummary({
   commands,
 }: {
@@ -122,8 +249,11 @@ export function LiveCommandSummary({
           seconds === undefined
             ? getShellToolSemanticDescription(tool)
             : getWaitReason(tool);
-        const formattedDescription = description
-          ? sanitizeControlChars(truncateText(description, 120))
+        const truncatedDescription = description
+          ? truncateText(description, 120)
+          : undefined;
+        const formattedDescription = truncatedDescription
+          ? sanitizeControlChars(truncatedDescription)
           : undefined;
         const inlineCommand = !formattedDescription && seconds === undefined;
         const showSecondaryRow =
@@ -189,6 +319,10 @@ export function LiveCommandSummary({
                     time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
                   })}
                 </span>
+                {commands.length === 1 &&
+                  truncatedDescription === description && (
+                    <WaitActivity reason={description} now={now} />
+                  )}
               </>
             )}
           </span>

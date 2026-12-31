@@ -12,7 +12,7 @@ mod projection;
 #[cfg(test)]
 mod tests;
 
-use linux::{entries, open, stamp, DIRECTORY, NONBLOCK, PATH};
+use linux::{DIRECTORY, NONBLOCK, PATH, entries, open, stamp};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::CStr;
 use std::fs::File;
@@ -36,6 +36,7 @@ pub struct Stamp {
 #[derive(PartialEq, Eq)]
 pub struct Root {
     pub before: Stamp,
+    /// Equal to `before` by construction; kept for the D65 adapter projection.
     pub after: Stamp,
     pub marker: Stamp,
     pub bytes: Vec<u8>,
@@ -44,6 +45,7 @@ pub struct Root {
 #[derive(PartialEq, Eq)]
 pub struct Scan {
     pub before: Stamp,
+    /// Equal to `before` by construction; kept for the D65 adapter projection.
     pub after: Stamp,
     pub roots: BTreeMap<String, Root>,
 }

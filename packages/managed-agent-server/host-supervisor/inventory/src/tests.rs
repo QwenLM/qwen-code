@@ -1,11 +1,16 @@
 use super::*;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 fn tree(name: &str) -> (PathBuf, File) {
-    let path = std::env::temp_dir().join(format!("inventory-{}-{name}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let path =
+        std::env::temp_dir().join(format!("inventory-{}-{nanos}-{name}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let file = File::open(&path).unwrap();
     (path, file)
@@ -80,8 +85,19 @@ fn reject_bad_reads() {
     }
     fs::write(&marker, [32; 4096]).unwrap();
     assert_eq!(collect(&dir).unwrap()[1].roots["root"].bytes.len(), 4096);
-    fs::set_permissions(&marker, fs::Permissions::from_mode(0)).unwrap();
+    fs::write(&marker, b"0").unwrap();
+    assert_eq!(collect(&dir).unwrap()[1].roots["root"].bytes, b"0".to_vec());
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o0)).unwrap();
     assert!(matches!(collect(&dir), Err(e) if e.kind() == ErrorKind::PermissionDenied));
+}
+
+#[test]
+fn byte_only_drift_is_rejected() {
+    let (path, dir) = tree("byteonly");
+    add(&path, "root");
+    let mut first = scan(&dir).unwrap();
+    first.roots.get_mut("root").unwrap().bytes.swap(1, 2);
+    assert!(matches!(confirm(&dir, first), Err(e) if e.kind() == ErrorKind::InvalidData));
 }
 
 #[test]
@@ -122,7 +138,7 @@ fn reject_directory_marker() {
 
 #[test]
 fn reject_fifo_marker() {
-    use std::ffi::{c_char, CString};
+    use std::ffi::{CString, c_char};
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
         fn mkfifo(path: *const c_char, mode: u32) -> i32;
@@ -134,6 +150,40 @@ fn reject_fifo_marker() {
     let name = CString::new(marker.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
     assert!(matches!(collect(&dir), Err(e) if e.kind() == ErrorKind::InvalidData));
+}
+
+#[test]
+fn accept_extra_workspace_content() {
+    let (path, dir) = tree("extra");
+    add(&path, "root");
+    let root = path.join("root");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), b"fn main() {}\n").unwrap();
+    fs::write(root.join("README"), b"x").unwrap();
+    fs::write(root.join("notes.tmp"), b"x").unwrap();
+    fs::write(root.join(".qwen-managed-storage.json.bak"), b"x").unwrap();
+    symlink("README", root.join("link")).unwrap();
+    let scans = collect(&dir).unwrap();
+    assert_eq!(scans[1].roots.len(), 1);
+    assert_eq!(scans[1].roots["root"].bytes, b"{ }\n".to_vec());
+}
+
+#[test]
+fn stamp_drift_is_rejected() {
+    let (path, dir) = tree("stampdrift");
+    let marker = add(&path, "root");
+    let first = scan(&dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(confirm(&dir, first), Err(e) if e.kind() == ErrorKind::InvalidData));
+    let second = scan(&dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::set_permissions(path.join("root"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(confirm(&dir, second), Err(e) if e.kind() == ErrorKind::InvalidData));
+    let third = scan(&dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(confirm(&dir, third), Err(e) if e.kind() == ErrorKind::InvalidData));
 }
 
 #[test]
