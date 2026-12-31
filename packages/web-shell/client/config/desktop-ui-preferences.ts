@@ -28,6 +28,17 @@ export async function restoreDesktopUiPreferences(): Promise<void> {
   save = undefined;
   const invoke = tauriInvoke();
   if (!invoke || window.top !== window) return;
+
+  // Serialize changes so a quick second selection or reset wins even if
+  // the first IPC request is still in flight. Installed before the read: a
+  // stalled or unreadable desktop copy must not drop the writes that follow.
+  let pending = Promise.resolve<unknown>(undefined);
+  save = (key, value) => {
+    pending = pending
+      .then(() => invoke('set_ui_preference', { key, value }))
+      .catch(() => undefined);
+  };
+
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const preferences = await Promise.race([
@@ -52,15 +63,6 @@ export async function restoreDesktopUiPreferences(): Promise<void> {
       }
       window.sessionStorage.setItem(HYDRATED, '1');
     }
-
-    // Serialize changes so a quick second selection or reset wins even if
-    // the first IPC request is still in flight.
-    let pending = Promise.resolve<unknown>(undefined);
-    save = (key, value) => {
-      pending = pending
-        .then(() => invoke('set_ui_preference', { key, value }))
-        .catch(() => undefined);
-    };
   } catch {
     // Older shells and storage-disabled WebViews still use the browser path.
   } finally {

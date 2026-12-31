@@ -31,6 +31,8 @@ describe('desktop ui preferences', () => {
   afterEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
+    // A failed case must not leave fake timers behind for the next one.
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -57,6 +59,77 @@ describe('desktop ui preferences', () => {
     expect(invoke).not.toHaveBeenCalled();
     expect(saved).toEqual({ [THEME_KEY]: 'dark' });
     expect(window.localStorage.getItem(THEME_KEY)).toBe('light');
+  });
+
+  it('keeps saving to the desktop when the startup read stalls', async () => {
+    vi.useFakeTimers();
+    const saved: Record<string, string | null> = {};
+    const invoke = vi.fn(
+      (
+        command: string,
+        args?: { key: string; value: string | null },
+      ): Promise<unknown> => {
+        if (command === 'read_ui_preferences') return new Promise(() => {});
+        if (command === 'set_ui_preference' && args) {
+          const { key, value } = args;
+          saved[key] = value;
+        }
+        return Promise.resolve(undefined);
+      },
+    );
+    vi.stubGlobal('__TAURI__', { core: { invoke } });
+
+    const restore = restoreDesktopUiPreferences();
+    // A read past the startup budget must not block rendering, and the
+    // choices made afterwards still belong in the desktop copy.
+    await vi.advanceTimersByTimeAsync(1500);
+    await restore;
+
+    writeUiPreference(THEME_KEY, 'light');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saved[THEME_KEY]).toBe('light');
+  });
+
+  it('keeps the last write when two selections overlap', async () => {
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const saved: Record<string, string | null> = {};
+    const release: Array<() => void> = [];
+    const invoke = vi.fn(
+      (
+        command: string,
+        args?: { key: string; value: string | null },
+      ): Promise<unknown> => {
+        if (command === 'read_ui_preferences') return Promise.resolve({});
+        if (command === 'set_ui_preference' && args) {
+          const { key, value } = args;
+          return new Promise<void>((resolve) => {
+            release.push(() => {
+              saved[key] = value;
+              resolve();
+            });
+          });
+        }
+        return Promise.resolve(undefined);
+      },
+    );
+    vi.stubGlobal('__TAURI__', { core: { invoke } });
+
+    await restoreDesktopUiPreferences();
+    writeUiPreference(THEME_KEY, 'dark');
+    writeUiPreference(THEME_KEY, null);
+    await flush();
+
+    // The reset waits for the in-flight write instead of racing it.
+    expect(release).toHaveLength(1);
+    expect(saved).toEqual({});
+
+    release[0]!();
+    await flush();
+    expect(release).toHaveLength(2);
+    release[1]!();
+    await flush();
+    expect(saved).toEqual({ [THEME_KEY]: null });
+    expect(window.localStorage.getItem(THEME_KEY)).toBeNull();
   });
 
   it('does not replay the desktop copy over a same-tab reload', async () => {
