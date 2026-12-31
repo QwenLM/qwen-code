@@ -97,7 +97,7 @@ export function WebPreviewViewport({
   );
   useEffect(() => {
     setDraftWidth(fixed?.width === undefined ? '' : String(fixed.width));
-  }, [fixed?.width]);
+  }, [fixed?.width, fixed?.height, fixed?.zoom]);
   return (
     <>
       {(['desktop', 'mobile'] as const).map((mode) => {
@@ -114,7 +114,10 @@ export function WebPreviewViewport({
             aria-pressed={selected}
             title={t(`webPreview.${mode}`)}
             aria-label={t(`webPreview.${mode}`)}
-            onClick={() => onChange(mode)}
+            onClick={() => {
+              setDraftWidth(mode === 'desktop' ? '' : '390');
+              onChange(mode);
+            }}
           >
             {mode === 'desktop' ? <MonitorIcon /> : <SmartphoneIcon />}
           </Button>
@@ -159,7 +162,10 @@ export function WebPreviewViewport({
                   size="sm"
                   variant={selected ? 'secondary' : 'outline'}
                   aria-pressed={selected}
-                  onClick={() => onChange({ width, height, zoom })}
+                  onClick={() => {
+                    setDraftWidth(String(width));
+                    onChange({ width, height, zoom });
+                  }}
                 >
                   {width} px
                 </Button>
@@ -202,7 +208,11 @@ export function WebPreviewViewport({
                   size="sm"
                   variant={fixed && zoom === value ? 'secondary' : 'outline'}
                   aria-pressed={!!fixed && zoom === value}
-                  onClick={() => fixed && onChange({ ...fixed, zoom: value })}
+                  onClick={() => {
+                    if (!fixed) return;
+                    setDraftWidth(String(fixed.width));
+                    onChange({ ...fixed, zoom: value });
+                  }}
                 >
                   {value === 'fit' ? text.fit : `${value}%`}
                 </Button>
@@ -212,10 +222,11 @@ export function WebPreviewViewport({
               variant="ghost"
               size="sm"
               disabled={!fixed}
-              onClick={() =>
-                fixed &&
-                onChange({ width: fixed.height, height: fixed.width, zoom })
-              }
+              onClick={() => {
+                if (!fixed) return;
+                setDraftWidth(String(fixed.height));
+                onChange({ width: fixed.height, height: fixed.width, zoom });
+              }}
             >
               {text.rotate}
             </Button>

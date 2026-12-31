@@ -10,9 +10,13 @@ import { QwenAcpServer, type QwenAcpServerOptions } from './qwen-acp-server.js';
 
 export const createdQwenAcpServers: QwenAcpServer[] = [];
 
-export function setupQwenAcpServer(
-  options: Partial<QwenAcpServerOptions> = {},
-) {
+export interface SetupQwenAcpServerOptions
+  extends Partial<QwenAcpServerOptions> {
+  readonly getLiveConfig?: (sessionId: string) => unknown;
+}
+
+export function setupQwenAcpServer(options: SetupQwenAcpServerOptions = {}) {
+  const { getLiveConfig, ...serverOptions } = options;
   const live = new Set<string>();
   const persistSessionCheckpoint = vi.fn(async () => {});
   const extNotification = vi.fn(async () => {});
@@ -25,6 +29,16 @@ export function setupQwenAcpServer(
       return () => {};
     }),
     isLive: (id: string) => live.has(id),
+    ...(getLiveConfig
+      ? {
+          get: (id: string) => {
+            const config = getLiveConfig(id);
+            return config !== undefined
+              ? { requireConfig: () => config }
+              : undefined;
+          },
+        }
+      : {}),
     requireSession: () => ({ persistSessionCheckpoint }),
     close: vi.fn(async (id: string) => void live.delete(id)),
     shutdown: vi.fn(async () => {}),
@@ -36,7 +50,11 @@ export function setupQwenAcpServer(
       manager,
       managerReady: Promise.resolve(),
     } as unknown as AcpServerParams,
-    { parentCapability: undefined, toolGuardInstalled: false, ...options },
+    {
+      parentCapability: undefined,
+      toolGuardInstalled: false,
+      ...serverOptions,
+    },
   );
   createdQwenAcpServers.push(server);
   return {

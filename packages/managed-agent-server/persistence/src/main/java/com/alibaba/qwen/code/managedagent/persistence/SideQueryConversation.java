@@ -22,6 +22,8 @@ import java.util.Set;
 final class SideQueryConversation {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String DOMAIN = "side_query_conversation";
+    static final int MAX_TURN_ID_BYTES = 512;
+    static final int MAX_STATE_BYTES = 16_777_215;
 
     private SideQueryConversation() {}
 
@@ -126,7 +128,8 @@ final class SideQueryConversation {
             var accepted = new HashMap<String, Boolean>();
             if (projected > 0) {
                 state.path("acceptedTurns").fields().forEachRemaining(entry -> {
-                    if (!entry.getValue().isBoolean()) {
+                    if (!entry.getValue().isBoolean()
+                            || entry.getKey().getBytes(StandardCharsets.UTF_8).length > MAX_TURN_ID_BYTES) {
                         throw corrupt();
                     }
                     accepted.put(entry.getKey(), entry.getValue().booleanValue());
@@ -184,6 +187,9 @@ final class SideQueryConversation {
                         JsonNode payload = event.path("payload");
                         String turn = payload.path("turnId").asText();
                         if ("input.accepted".equals(event.path("kind").asText())) {
+                            if (turn.getBytes(StandardCharsets.UTF_8).length > MAX_TURN_ID_BYTES) {
+                                throw corrupt();
+                            }
                             accepted.put(turn, Set.of("web_shell", "cli", "user", "channel")
                                     .contains(payload.path("source").asText()));
                             if (accepted.size() > 128) {
@@ -221,15 +227,19 @@ final class SideQueryConversation {
     }
 
     private static void save(JdbcTemplate jdbc, String tenant, String session, ObjectNode state) {
+        String encoded = state.toString();
+        if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_STATE_BYTES) {
+            throw corrupt();
+        }
         int updated = jdbc.update("UPDATE ma_session_record SET options_json=?, revision=revision+1"
                 + " WHERE tenant_id=? AND session_id=? AND domain=? AND record_id=? AND record_kind='CONVERSATION'",
-                state.toString(), tenant, session, DOMAIN, DOMAIN);
+                encoded, tenant, session, DOMAIN, DOMAIN);
         if (updated == 0) {
             String workspace = jdbc.queryForObject("SELECT workspace_id FROM ma_session WHERE tenant_id=? AND session_id=?",
                     String.class, tenant, session);
             jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,workspace_id,domain,"
                             + "record_id,revision,record_kind,options_json,gmt_create) VALUES (?,?,?,?,?,1,'CONVERSATION',?,?)",
-                    tenant, session, workspace, DOMAIN, DOMAIN, state.toString(), ToolPublicationRetentionStore.now(jdbc));
+                    tenant, session, workspace, DOMAIN, DOMAIN, encoded, ToolPublicationRetentionStore.now(jdbc));
         }
     }
 

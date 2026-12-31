@@ -496,9 +496,7 @@ for (const theme of THEMES) {
         await page
           .getByRole('button', { name: 'Add to message', exact: true })
           .tap();
-        await expect(
-          page.getByText('Reference file', { exact: true }),
-        ).toBeVisible();
+        await expect(page.getByText('Add file', { exact: true })).toBeVisible();
         await captureScreenshot(page, `mobile-composer-add-${theme}`);
       } finally {
         await context.close();

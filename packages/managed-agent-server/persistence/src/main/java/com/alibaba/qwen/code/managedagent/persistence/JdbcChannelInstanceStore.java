@@ -25,6 +25,8 @@ import java.util.Optional;
 @Repository
 public class JdbcChannelInstanceStore
         implements ChannelInstanceStore {
+    static final int MAX_POLICY_JSON_BYTES = 16_777_215;
+
     /** The states a registered connection reports. */
 
     /** One delivery record row the projection still shows as owed. */
@@ -60,6 +62,11 @@ public class JdbcChannelInstanceStore
 
     /** Registers or refreshes a connection; the generation never moves back. */
     public ChannelInstance register(ChannelInstance candidate) {
+        if (candidate.policyJson() == null
+                || candidate.policyJson().getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_JSON_BYTES) {
+            throw new IllegalArgumentException(
+                    "policy_json exceeds " + MAX_POLICY_JSON_BYTES + " UTF-8 bytes");
+        }
         long now = databaseNow();
         Optional<ChannelInstance> existing = findInstance(candidate.tenantId(),
                 candidate.channelId());

@@ -79,6 +79,7 @@ vi.mock('./web-shell-resolver.js', () => ({
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: mocks.stderr,
+  writeStderrLineSafe: mocks.stderr,
 }));
 
 import {
@@ -87,7 +88,7 @@ import {
 } from './managed-local-serve.js';
 
 function fakeState(
-  overrides: Partial<ManagedLocalState> = {},
+  overrides: Pick<ManagedLocalState, 'internalPort'> = {},
 ): ManagedLocalState {
   return {
     schemaVersion: 1,

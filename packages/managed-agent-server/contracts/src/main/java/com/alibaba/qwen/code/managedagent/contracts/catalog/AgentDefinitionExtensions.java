@@ -29,6 +29,10 @@ public final class AgentDefinitionExtensions {
     private AgentDefinitionExtensions() {
     }
 
+    public static boolean isSkillName(String value) {
+        return SKILL_NAME.matcher(value).matches();
+    }
+
     public static List<Map<String, Object>> skills(Object value, boolean workspaceBound) {
         return skills(value, workspaceBound, false);
     }

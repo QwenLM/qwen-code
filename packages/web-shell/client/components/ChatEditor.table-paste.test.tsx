@@ -409,6 +409,40 @@ it('discards pending choices on session, scope, capability or draft changes', ()
 });
 
 it.each([
+  [false, 50],
+  [true, 8],
+] as const)(
+  'limits drops with managedFileMenu=%s to %i MiB',
+  async (managedFileMenu, mib) => {
+    const onImageIngestionNotice = vi.fn();
+    mount(false, { managedFileMenu, onImageIngestionNotice });
+    const file = (name: string, size: number) =>
+      Object.defineProperty(new File(['x'], name), 'size', { value: size });
+    const size = mib * 1024 * 1024;
+    const files = [
+      file('at.csv', size),
+      file('over.csv', size + 1),
+      file('large.png', 8 * 1024 * 1024 + 1),
+    ];
+    const drop = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: { types: ['Files'], files },
+    });
+    await act(async () => {
+      editor().dispatchEvent(drop);
+    });
+    act(() => ref.current!.submit());
+    expect(onSubmit.mock.calls[0]?.[2]).toMatchObject([
+      { name: 'at.csv', size },
+    ]);
+    expect(onImageIngestionNotice).toHaveBeenCalledWith(
+      'warning',
+      expect.stringContaining('2'),
+    );
+  },
+);
+
+it.each([
   [4096, '4096 B', 'Split'],
   [12 * 1024 * 1024, '12 MiB', 'too large to attach'],
 ] as const)(
@@ -416,6 +450,7 @@ it.each([
   (maxBytes, limit, advice) => {
     const client = { uploadWorkspaceFile: vi.fn() };
     mount(false, {
+      managedFileMenu: true,
       fileUploadTarget: { targetKey: 'scoped', client, maxBytes },
     });
     const file = new File(['PK\0'], 'sample.xlsx');
