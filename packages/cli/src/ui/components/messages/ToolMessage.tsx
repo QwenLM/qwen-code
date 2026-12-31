@@ -66,6 +66,7 @@ import {
   STATUS_INDICATOR_WIDTH,
 } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
+import { ShimmerText } from '../shared/ShimmerText.js';
 import { TerminalImage } from '../TerminalImage.js';
 import { formatInlineImageOverflow } from '../../utils/inline-image-parts.js';
 import { AdvisorMessage } from './AdvisorMessage.js';
@@ -1386,9 +1387,12 @@ const ToolInfo: React.FC<ToolInfo> = ({
   return (
     <Box flexGrow={1}>
       <Text wrap="wrap" strikethrough={status === ToolCallStatus.Canceled}>
-        <Text color={nameColor} bold>
-          {localizeToolDisplayName(name)}
-        </Text>
+        <ShimmerText
+          text={localizeToolDisplayName(name)}
+          active={status === ToolCallStatus.Executing}
+          color={nameColor}
+          bold
+        />
         {collapseHint && (
           <Text color={theme.text.accent}>{` · ${collapseHint}`}</Text>
         )}
