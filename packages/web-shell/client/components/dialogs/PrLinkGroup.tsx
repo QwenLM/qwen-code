@@ -120,12 +120,7 @@ function mergePartialLinks(
 }
 
 function linksArePartial(snapshot: RawSnapshot): boolean {
-  return (
-    snapshot.bindingsPartial === true ||
-    (typeof snapshot.linksPartial === 'boolean'
-      ? snapshot.linksPartial
-      : snapshot.partial === true)
-  );
+  return snapshot.bindingsPartial === true || snapshot.linksPartial === true;
 }
 
 function buildSnapshot(
