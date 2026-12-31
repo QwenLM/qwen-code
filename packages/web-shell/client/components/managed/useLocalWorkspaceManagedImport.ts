@@ -505,6 +505,8 @@ export function useLocalWorkspaceManagedImport({
             'local',
           );
           const retryCreate = async () => {
+            inFlightRef.current.add(normalized);
+            setImportingPaths((prev) => new Set(prev).add(normalized));
             try {
               const created = await binding.createWorkspace!(
                 { displayName: stableName, localPath: normalized },
@@ -516,6 +518,24 @@ export function useLocalWorkspaceManagedImport({
                 failure instanceof Error ? failure.message : String(failure);
               if (!abort.signal.aborted) {
                 setErrorsByPath((prev) => ({ ...prev, [normalized]: message }));
+                if (onToast && translate) {
+                  onToast(
+                    translate('managedImport.toast.failed', {
+                      name: displayLabel,
+                      error: message,
+                    }),
+                    'error',
+                  );
+                }
+              }
+            } finally {
+              inFlightRef.current.delete(normalized);
+              if (!abort.signal.aborted) {
+                setImportingPaths((prev) => {
+                  const next = new Set(prev);
+                  next.delete(normalized);
+                  return next;
+                });
               }
             }
           };
