@@ -3,13 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type KeyboardEvent,
-} from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArchiveIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { DropdownMenuItem, DropdownMenuSeparator } from '../ui/dropdown-menu';
@@ -20,6 +14,12 @@ import {
   type useSideTaskStatus,
 } from './use-side-task-status';
 import styles from './ArtifactPanel.module.css';
+
+let submenuFocusRestoreToken = 0;
+
+export function isRestoringSideTaskSubmenuFocus(): boolean {
+  return submenuFocusRestoreToken !== 0;
+}
 
 export function shouldKeepSideTaskMenuOpen(): boolean {
   let active: Element | null = document.activeElement;
@@ -33,37 +33,8 @@ export function shouldKeepSideTaskMenuOpen(): boolean {
   );
 }
 
-// Radix consumes Tab and printable keys for menu typeahead. Keep editing local
-// and bridge the fields back to the menu's tab order.
-export function navigateSideTaskHistory(event: KeyboardEvent<HTMLDivElement>) {
-  const menu = event.currentTarget;
-  const target = event.target;
-  if (!(target instanceof HTMLElement) || !menu.contains(target)) return;
-  if (target.closest('[role="menu"]') !== menu) return;
-  const input = menu.querySelector('input');
-  const select = menu.querySelector('select');
-  if (!input || !select || event.key !== 'Tab') return;
-  const row = menu.querySelector<HTMLElement>(
-    '[role="menuitem"]:not([aria-disabled="true"])',
-  );
-  const next =
-    target === input
-      ? event.shiftKey
-        ? row
-        : select
-      : target === select
-        ? event.shiftKey
-          ? input
-          : row
-        : event.shiftKey
-          ? select
-          : input;
-  if (!next) return;
-  event.preventDefault();
-  next.focus();
-}
-
 export function SideTaskHistory({
+  open,
   tasks,
   status,
   more,
@@ -71,6 +42,7 @@ export function SideTaskHistory({
   onArchive,
   children,
 }: {
+  open: boolean;
   tasks: readonly SideTaskListItem[];
   status: ReturnType<typeof useSideTaskStatus>['status'];
   more?: { loading: boolean; failed: boolean; load: () => void };
@@ -84,6 +56,12 @@ export function SideTaskHistory({
   const filterFocusRef = useRef<HTMLElement | null>(null);
   const filterRef = useRef<HTMLDivElement>(null);
   const hasContent = tasks.length > 0 || Boolean(more);
+  useLayoutEffect(() => {
+    if (open) {
+      setQuery('');
+      setKind('');
+    }
+  }, [open]);
   useLayoutEffect(() => {
     if (!hasContent || !filterRef.current) return;
     const nodeRoot = filterRef.current.getRootNode();
@@ -118,7 +96,49 @@ export function SideTaskHistory({
       }
     };
     const onKeyDown = (event: Event) => {
-      if ((event as globalThis.KeyboardEvent).key === 'Tab') allow();
+      const keyEvent = event as globalThis.KeyboardEvent;
+      if (keyEvent.key !== 'Tab') return;
+      const raw = keyEvent.composedPath()[0] ?? keyEvent.target;
+      if (!(raw instanceof HTMLElement)) return;
+      const menu = filterRef.current?.closest('[role="menu"]');
+      if (!menu?.contains(raw)) return;
+      const input = filterRef.current?.querySelector('input');
+      const select = filterRef.current?.querySelector('select');
+      if (raw !== input && raw !== select) {
+        event.stopPropagation();
+        if (!keyEvent.shiftKey) return;
+        keyEvent.preventDefault();
+        const submenu = raw.closest('[role="menu"]');
+        const trigger =
+          submenu && submenu !== menu
+            ? Array.from(
+                menu.querySelectorAll<HTMLElement>('[aria-controls]'),
+              ).find(
+                (element) =>
+                  element.getAttribute('aria-controls') === submenu.id,
+              )
+            : undefined;
+        (trigger ?? select)?.focus();
+        return;
+      }
+      allow();
+      const row = menu.querySelector<HTMLElement>(
+        '[role="menuitem"]:not([aria-disabled="true"])',
+      );
+      const next =
+        raw === input
+          ? keyEvent.shiftKey
+            ? null
+            : select
+          : keyEvent.shiftKey
+            ? input
+            : row;
+      if (next) {
+        keyEvent.preventDefault();
+        next.focus();
+      } else {
+        event.stopPropagation();
+      }
     };
     const onPointerMove = (event: Event) => {
       markPointerFocus(event);
@@ -129,11 +149,14 @@ export function SideTaskHistory({
       const raw = focusEvent.composedPath()[0] ?? focusEvent.target;
       if (raw !== filterFocusRef.current) return;
       const next = focusEvent.relatedTarget;
-      const filterMenu =
-        filterFocusRef.current.closest('[role="menu"]') ?? null;
-      const nextMenu =
-        next instanceof Element ? next.closest('[role="menu"]') : null;
-      if (nextMenu !== filterMenu) filterFocusRef.current = null;
+      const filterMenu = filterFocusRef.current.closest('[role="menu"]');
+      if (
+        !filterMenu ||
+        !(next instanceof Element) ||
+        !filterMenu.contains(next)
+      ) {
+        filterFocusRef.current = null;
+      }
     };
     const onFocusIn = (event: Event) => {
       const focusEvent = event as FocusEvent;
@@ -152,13 +175,24 @@ export function SideTaskHistory({
       const filterMenu =
         filterFocusRef.current?.closest('[role="menu"]') ?? null;
       if (
-        menu &&
-        menu === filterMenu &&
+        filterMenu?.contains(target) &&
         filterFocusRef.current?.isConnected &&
         performance.now() <= pointerFocusUntil &&
         !allowFocusChange &&
         (target.matches('[role="menu"]') || item)
       ) {
+        const sourceMenu = target.closest('[role="menu"]');
+        if (sourceMenu && sourceMenu !== filterMenu) {
+          const token = ++submenuFocusRestoreToken;
+          queueMicrotask(() => {
+            if (submenuFocusRestoreToken === token) {
+              submenuFocusRestoreToken = 0;
+            }
+          });
+          event.stopPropagation();
+        } else {
+          submenuFocusRestoreToken = 0;
+        }
         filterFocusRef.current.focus();
         return;
       }

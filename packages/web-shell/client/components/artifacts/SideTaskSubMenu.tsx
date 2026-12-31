@@ -9,7 +9,52 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '../ui/dropdown-menu';
-import { shouldKeepSideTaskMenuOpen } from './SideTaskHistory';
+import {
+  isRestoringSideTaskSubmenuFocus,
+  shouldKeepSideTaskMenuOpen,
+} from './SideTaskHistory';
+
+interface MenuGuard {
+  refs: number;
+  cancel: boolean;
+  detach: () => void;
+}
+
+const guards = new WeakMap<Document | ShadowRoot, MenuGuard>();
+
+function acquireGuard(root: Document | ShadowRoot): MenuGuard {
+  let guard = guards.get(root);
+  if (!guard) {
+    const cancelHoverOpen = () => {
+      if (guard) guard.cancel = true;
+    };
+    const detach = () => {
+      root.removeEventListener('keydown', cancelHoverOpen, true);
+      root.removeEventListener('compositionstart', cancelHoverOpen, true);
+    };
+    guard = { refs: 0, cancel: false, detach };
+    root.addEventListener('keydown', cancelHoverOpen, true);
+    root.addEventListener('compositionstart', cancelHoverOpen, true);
+    guards.set(root, guard);
+  }
+  guard.refs += 1;
+  return guard;
+}
+
+function releaseGuard(root: Document | ShadowRoot, guard: MenuGuard): void {
+  guard.refs -= 1;
+  if (guard.refs > 0) return;
+  guard.detach();
+  guards.delete(root);
+}
+
+export function suppressReopen(
+  trusted: boolean | undefined,
+  closedAt: number,
+  now = Date.now(),
+): boolean {
+  return trusted === true && now - closedAt < 60;
+}
 
 export function SideTaskSubMenu({
   trigger,
@@ -26,44 +71,42 @@ export function SideTaskSubMenu({
 }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLDivElement>(null);
-  const cancelHoverOpenRef = useRef(false);
+  const guardRef = useRef<MenuGuard | null>(null);
   useLayoutEffect(() => {
     const nodeRoot = triggerRef.current?.getRootNode();
     const eventRoot =
       nodeRoot instanceof Document || nodeRoot instanceof ShadowRoot
         ? nodeRoot
         : document;
-    const cancelHoverOpen = () => {
-      cancelHoverOpenRef.current = true;
-    };
-    eventRoot.addEventListener('keydown', cancelHoverOpen, true);
-    eventRoot.addEventListener('compositionstart', cancelHoverOpen, true);
+    const guard = acquireGuard(eventRoot);
+    guardRef.current = guard;
     return () => {
-      eventRoot.removeEventListener('keydown', cancelHoverOpen, true);
-      eventRoot.removeEventListener('compositionstart', cancelHoverOpen, true);
+      guardRef.current = null;
+      releaseGuard(eventRoot, guard);
     };
   }, []);
   return (
     <DropdownMenuSub
       open={open}
       onOpenChange={(next) => {
-        if (
-          next &&
-          cancelHoverOpenRef.current &&
-          shouldKeepSideTaskMenuOpen()
-        ) {
-          cancelHoverOpenRef.current = false;
+        const guard = guardRef.current;
+        if (next && guard?.cancel && shouldKeepSideTaskMenuOpen()) {
+          guard.cancel = false;
           return;
         }
-        cancelHoverOpenRef.current = false;
+        if (guard) guard.cancel = false;
         setOpen(next);
       }}
     >
       <DropdownMenuSubTrigger
         ref={triggerRef}
         onPointerMove={(event) => {
-          if (!event.defaultPrevented && shouldKeepSideTaskMenuOpen()) {
-            cancelHoverOpenRef.current = false;
+          if (
+            !event.defaultPrevented &&
+            shouldKeepSideTaskMenuOpen() &&
+            guardRef.current
+          ) {
+            guardRef.current.cancel = false;
           }
         }}
       >
@@ -71,6 +114,14 @@ export function SideTaskSubMenu({
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent
         className={className}
+        onFocusOutside={(event) => {
+          if (
+            isRestoringSideTaskSubmenuFocus() &&
+            shouldKeepSideTaskMenuOpen()
+          ) {
+            event.preventDefault();
+          }
+        }}
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
       >

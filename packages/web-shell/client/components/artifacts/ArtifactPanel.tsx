@@ -157,12 +157,8 @@ import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
 import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
-import {
-  navigateSideTaskHistory,
-  shouldKeepSideTaskMenuOpen,
-  SideTaskHistory,
-} from './SideTaskHistory';
-import { SideTaskSubMenu } from './SideTaskSubMenu';
+import { shouldKeepSideTaskMenuOpen, SideTaskHistory } from './SideTaskHistory';
+import { SideTaskSubMenu, suppressReopen } from './SideTaskSubMenu';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -966,7 +962,7 @@ export function ArtifactPanel({
   > | null>(null);
   const menuClosedAtRef = useRef(0);
   const openSideTaskMenu = useCallback((event?: { isTrusted: boolean }) => {
-    if (event?.isTrusted && Date.now() - menuClosedAtRef.current < 60) return;
+    if (suppressReopen(event?.isTrusted, menuClosedAtRef.current)) return;
     if (sideTaskMenuCloseTimerRef.current) {
       clearTimeout(sideTaskMenuCloseTimerRef.current);
       sideTaskMenuCloseTimerRef.current = null;
@@ -1384,12 +1380,12 @@ export function ArtifactPanel({
                     <DropdownMenuContent
                       align="end"
                       className="w-80 max-w-[calc(100vw-1rem)]"
-                      onKeyDown={navigateSideTaskHistory}
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
                       <SideTaskHistory
-                        key={`${workspaceCwd}:${currentSessionId}:${sideTaskMenuOpen}`}
+                        key={`${workspaceCwd}:${currentSessionId}`}
+                        open={sideTaskMenuOpen}
                         tasks={sideTasks}
                         status={sideTaskStatus}
                         more={sideTaskMore}
