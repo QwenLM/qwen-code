@@ -228,9 +228,13 @@ export const DEFAULT_COMMAND_OPTIONS = {
   'approval-mode': {
     type: 'string' as const,
     choices: APPROVAL_MODES,
-    description: `Set the approval mode: ${APPROVAL_MODES.map(
-      (mode) => `${mode} (${APPROVAL_MODE_INFO[mode].description})`,
-    ).join(', ')}`,
+    description:
+      'In trusted folders, qwen and qwen -p default to auto unless configured otherwise. ' +
+      'Auto may read local files outside the workspace without asking. ' +
+      'With --approval-mode default, qwen -p declines reads that need confirmation. ' +
+      `Choose from ${APPROVAL_MODES.map(
+        (mode) => `${mode} (${APPROVAL_MODE_INFO[mode].description})`,
+      ).join(', ')}.`,
   },
   acp: {
     type: 'boolean' as const,

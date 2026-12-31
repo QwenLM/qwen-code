@@ -1038,6 +1038,32 @@ export {
 } from './core/tool-hook-context.js';
 
 // ============================================================================
+// Command execution isolation policy (opt-in Linux read-only bwrap)
+// ============================================================================
+
+export {
+  EXECUTION_POLICY_ENABLED_ENV,
+  EXECUTION_POLICY_FILESYSTEM_ENV,
+  EXECUTION_POLICY_SESSION_ROOT_ENV,
+  EXECUTION_POLICY_WRITABLE_PATHS_ENV,
+  EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV,
+  EXECUTION_POLICY_WRITABLE_ROOTS_ENV,
+  EXECUTION_POLICY_TEMP_DIR_ENV,
+  EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV,
+  EXECUTION_POLICY_BWRAP_PATH_ENV,
+  EXECUTION_POLICY_OPERATOR_ENV_KEYS,
+  resolveActiveExecutionPolicy,
+  resolveCommandExecutionPolicyFromEnv,
+  resolveSessionExecutionPolicy,
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+  type CommandLaunchSpec,
+  type ExecutionPolicyFilesystem,
+  type ExecutionPolicyRuntimeDeps,
+  type WrappedCommandLaunch,
+} from './services/shell-execution-policy.js';
+
+// ============================================================================
 // Startup profiler — cross-package event sink (first-screen perf observability)
 // ============================================================================
 

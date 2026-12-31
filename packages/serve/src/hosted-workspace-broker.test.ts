@@ -1853,6 +1853,31 @@ it('refuses a replayable reservation the Broker answers mid-flight', async () =>
   ).rejects.toThrow(/neither fresh nor settled/);
 });
 
+it('drops Worker facts when the binding changes or warm returns no runtime', async () => {
+  const facts = { platform: 'linux', arch: 'arm64', osVersion: 'Linux 6.8' };
+  let generation = '1';
+  const broker = await fixture(() => {
+    const response = runtimeResponse('external-workspace');
+    return {
+      body: {
+        ...response,
+        runtime: generation ? { ...response.runtime, generation } : undefined,
+        workerEnvironment: { ...facts, hostname: 'private' },
+      },
+    };
+  });
+  await broker.warm();
+  expect(broker.workerEnvironment).toEqual(facts);
+  generation = '2';
+  await broker.acquire();
+  expect(broker.workerEnvironment).toBeUndefined();
+  await broker.warm();
+  expect(broker.workerEnvironment).toEqual(facts);
+  generation = '';
+  await broker.warm();
+  expect(broker.workerEnvironment).toBeUndefined();
+});
+
 it('records only the latest warm selection and lets a child dispatch pin outrank it', async () => {
   const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
   let generation = '7';

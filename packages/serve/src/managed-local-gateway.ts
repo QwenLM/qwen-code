@@ -85,6 +85,7 @@ export interface ManagedLocalGatewayOptions {
   token: string;
   dataDirectory: string;
   managedOnlyWorkspaces?: string[];
+  team?: boolean;
   managedLocalWeb: Omit<ManagedLocalWebOptions, 'managedOnly'>;
   tlsFiles?: ServingTlsFiles;
   allowOrigins?: string[];
@@ -584,6 +585,7 @@ export async function startManagedLocalGateway(
           dataDirectory,
           approvalMode: options.managedLocalWeb.approvalMode,
           managedOnly: true,
+          team: options.team,
           databaseEngine: options.managedLocalWeb.localOps?.databaseEngine,
           databaseTarget: options.managedLocalWeb.localOps?.databaseTarget,
           databasePasswordProtected:
