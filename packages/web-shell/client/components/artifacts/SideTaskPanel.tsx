@@ -29,6 +29,7 @@ import { isCommandPrefix } from '../composer/shell-mode-input';
 import {
   SideTaskQuoteContext,
   SideTaskQuoteSelectionContext,
+  type SideTaskQuoteResult,
   type SideTaskQuoteSelection,
 } from '../reply-quote-bridge';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
@@ -458,25 +459,27 @@ function SideTaskSession({
   }, [parentComposer?.scope, sessionId, workspaceCwd]);
 
   const taskTitle = connection.displayName?.trim() || title;
-  const quoteReady =
+  const canQuote =
     parentComposer?.enabled &&
+    !!parentComposer.editor.current &&
+    parentComposer.isCurrent() &&
     connection.status === 'connected' &&
     connection.sessionId === sessionId &&
     connection.workspaceCwd === workspaceCwd &&
     !connection.loadingTranscript &&
     !connection.catchingUp;
   const appendQuotes = useCallback(
-    (quotes: readonly SideTaskQuoteSelection[], batch = false) => {
-      if (!quoteReady || !parentComposer?.enabled) return false;
+    (
+      quotes: readonly SideTaskQuoteSelection[],
+      batch = false,
+    ): SideTaskQuoteResult => {
+      if (!canQuote || !parentComposer?.enabled) return 'unavailable';
       const editor = parentComposer.editor.current;
-      if (
-        !parentComposer.isCurrent() ||
-        !editor?.insertText ||
-        editor.isShellMode()
-      )
-        return false;
-      const original = editor.getText();
-      if (isCommandPrefix(original)) return false;
+      if (!parentComposer.isCurrent() || !editor?.insertText)
+        return 'unavailable';
+      if (editor.isShellMode()) return 'command';
+      const draft = editor.getText();
+      if (isCommandPrefix(draft)) return 'command';
       const source = t('sideTask.quoteSource', {
         title: taskTitle.replace(/\s+/g, ' '),
       });
@@ -485,15 +488,12 @@ function SideTaskSession({
           formatReplyQuoteBodyAsBlockquote(`${source}\n${answer}`),
         )
         .join('\n\n');
-      const insertion = `${original ? '\n\n' : ''}${quoted}\n\n`;
+      const insertion = `${draft ? '\n\n' : ''}${quoted}\n\n`;
       if (
         batch &&
-        exceedsExpandedPromptLength(
-          original + insertion,
-          MAX_QUOTED_PROMPT_LENGTH,
-        )
+        exceedsExpandedPromptLength(draft + insertion, MAX_QUOTED_PROMPT_LENGTH)
       )
-        return false;
+        return 'unavailable';
       editor.insertText(insertion, {
         position: 'end',
         suppressSessionSuggestion: true,
@@ -507,14 +507,13 @@ function SideTaskSession({
       };
       parentComposer.reveal?.(focus);
       requestAnimationFrame(focus);
-      return true;
+      return 'inserted';
     },
-    [parentComposer, quoteReady, t, taskTitle],
+    [canQuote, parentComposer, taskTitle, t],
   );
   const quoteToMain = useCallback(
-    (answer: string) => {
-      return appendQuotes([{ messageId: 'single', answer }]);
-    },
+    (answer: string): SideTaskQuoteResult =>
+      appendQuotes([{ messageId: 'single', answer }]),
     [appendQuotes],
   );
   const toggleQuote = useCallback((quote: SideTaskQuoteSelection) => {
@@ -535,7 +534,11 @@ function SideTaskSession({
     [isQuoteSelected, toggleQuote],
   );
   const appendSelectedQuotes = () => {
-    if (!selectedQuotes.length || !appendQuotes(selectedQuotes, true)) return;
+    if (
+      !selectedQuotes.length ||
+      appendQuotes(selectedQuotes, true) !== 'inserted'
+    )
+      return;
     setSelectedQuotes([]);
   };
 
@@ -547,10 +550,10 @@ function SideTaskSession({
     );
   }
   return (
-    <SideTaskQuoteContext.Provider value={quoteReady ? quoteToMain : undefined}>
+    <SideTaskQuoteContext.Provider value={canQuote ? quoteToMain : undefined}>
       <SideTaskQuoteSelectionContext.Provider
         value={
-          quoteReady || selectedQuotes.length > 0 ? quoteSelection : undefined
+          canQuote || selectedQuotes.length > 0 ? quoteSelection : undefined
         }
       >
         <div className="flex h-full min-h-0 flex-col">
@@ -592,7 +595,7 @@ function SideTaskSession({
                   size="sm"
                   className="min-h-8 [@media(any-pointer:coarse)]:min-h-9"
                   data-side-task-quote-append=""
-                  disabled={!quoteReady}
+                  disabled={!canQuote}
                   onClick={appendSelectedQuotes}
                 >
                   {t('sideTask.appendSelectedQuotes')}

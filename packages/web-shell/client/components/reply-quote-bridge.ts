@@ -30,8 +30,10 @@ export interface SideTaskQuoteSelectionContextValue {
   isSelected: (messageId: string) => boolean;
 }
 
+export type SideTaskQuoteResult = 'inserted' | 'command' | 'unavailable';
+
 export const SideTaskQuoteContext = createContext<
-  ((answer: string) => boolean) | undefined
+  ((answer: string) => SideTaskQuoteResult) | undefined
 >(undefined);
 
 export const SideTaskQuoteSelectionContext = createContext<
