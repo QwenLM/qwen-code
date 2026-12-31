@@ -2880,11 +2880,6 @@ ${v.url}`
   'webPreview.entryAddress':
     '初期 URL · ページ内の移動は追跡されません。プレビューが空白のままなら、埋め込みが拒否されている可能性があります。外部で開いてください。',
   'webPreview.currentAddress': '現在の URL · 戻る・進むと再読み込みします。',
-  'webPreview.services.heading': 'このセッションのプレビューを開く',
-  'webPreview.services.monitor': 'タスク出力',
-  'webPreview.services.published': '公開済み',
-  'webPreview.services.local':
-    'localhost と 127.0.0.1 はリモートワークスペースではなく、このブラウザーのデバイスを指します。',
   'webPreview.open': '開く',
   'webPreview.refresh': 'プレビューを更新',
   'webPreview.desktop': 'デスクトップ幅',
