@@ -1595,7 +1595,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                     || binding.getState() == RuntimeBindingRecord.State.DRAINING)
                             && bindingRepository.isHarnessDraining(record.getSession().getScope().getTenantId(),
                                     harnessSessionId)) {
-                        return drainCoordinator.releaseSavedSession(binding, record, null).thenApply(ignored -> true);
+                        return drainCoordinator.releaseSavedSession(binding, record, null, true, authority).thenApply(ignored -> true);
                     }
                     if (RuntimeObservationCoordinator.isExternalRequestBinding(binding)
                             && binding.getGeneration() == record.getRuntimeGeneration()

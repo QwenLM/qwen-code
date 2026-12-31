@@ -148,10 +148,6 @@ final class RuntimeSessionRelease {
                 .thenCompose(ignored -> executionRecovery.releaseMountAfterSweep(context, op.id())));
     }
 
-    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed) {
-        return releaseSession(context, drain, drainClosed, context.session().getScope().getLifecycleAuthority());
-    }
-
     CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed,
             RuntimeLifecycleAuthority authority) {
         if (drainClosed != null && drainClosed.isDone()) {

@@ -137,9 +137,19 @@ class RuntimeBrokerServiceTest {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             var authority = new RuntimeLifecycleAuthority("close-operation", 3);
             var observed = new AtomicReference<RuntimeLifecycleAuthority>();
+            var cleanup = new AtomicReference<RuntimeLifecycleAuthority>();
             var repository = (RuntimeBindingRepository) Proxy.newProxyInstance(
                     RuntimeBindingRepository.class.getClassLoader(), new Class<?>[] {RuntimeBindingRepository.class},
                     (proxy, method, args) -> {
+                        if ("requireHarnessCleanup".equals(method.getName())) {
+                            assertEquals(4, args.length);
+                            assertEquals(SESSION_SCOPE, ((RuntimeProvisionRequest) args[0]).getScope());
+                            assertEquals(SESSION_SCOPE, args[1]);
+                            assertEquals("harness", args[2]);
+                            assertSame(authority, args[3]);
+                            cleanup.set((RuntimeLifecycleAuthority) args[3]);
+                            return null;
+                        }
                         if ("requireHarnessRecovery".equals(method.getName())) {
                             assertEquals(4, args.length);
                             assertEquals("harness", args[2]);
@@ -159,6 +169,7 @@ class RuntimeBrokerServiceTest {
                 assertTrue(join(broker.releaseOriginal("harness", "runtime", original.getBindingId(),
                         original.getRuntimeGeneration(), authority)));
                 assertSame(authority, observed.get());
+                assertSame(authority, cleanup.get());
                 assertEquals(1, fixture.transport.releaseCalls.get());
                 assertEquals(RuntimeSessionRecord.State.RELEASED,
                         fixture.sessionRepository.findById(SESSION_SCOPE, "runtime").getState());

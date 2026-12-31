@@ -675,6 +675,42 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void sharedDrainUsesTakeoverClaimInsteadOfCachedAcquisition() throws Exception {
+        try (var fixture = new Fixture(newDataSource(), "workspace")) {
+            var first = fixture.authority;
+            var current = new RuntimeLifecycleAuthority(first.operationId(), 2);
+            var jdbc = fixture.jdbc;
+            var binding = fixture.service.warm("harness").toCompletableFuture().join();
+            try (var connection = fixture.source.getConnection()) {
+                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.beginHarnessLifecycle(
+                        connection, "tenant", "harness", first.operationId());
+            }
+            fixture.claimLifecycle();
+            fixture.service.acquirePinned("harness", "runtime", "bootstrap", first, null,
+                    binding.getBindingId(), binding.getGeneration()).toCompletableFuture().join();
+            jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING', claim_generation = 2");
+            fixture.onDetach = session -> {
+                assertEquals(current, session.getScope().getLifecycleAuthority());
+                assertNotNull(session.getMountOperationId());
+                assertEquals(jdbc.queryForObject("SELECT mount_operation_id FROM ma_runtime_session", String.class),
+                        session.getMountOperationId());
+            };
+            java.util.function.Function<RuntimeLifecycleAuthority, CompletionStage<Void>> drain = authority ->
+                    fixture.service.drainHarnessResources("tenant", "harness", authority, false);
+            assertEquals("runtime_admission_closed", retryFailure(drain.apply(null)));
+            assertEquals("runtime_admission_closed", retryFailure(drain.apply(first)));
+            jdbc.update("UPDATE ma_session_head SET claim_lease_until = 1");
+            assertEquals("runtime_admission_closed", retryFailure(drain.apply(current)));
+            jdbc.update("UPDATE ma_session_head SET claim_lease_until = ?", fixture.clock.millis() + 60_000);
+            assertFalse(fixture.events.contains("detach"));
+            drain.apply(current).toCompletableFuture().join();
+            assertTrue(fixture.events.contains("detach"));
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            assertEquals(RuntimeBindingRecord.State.READY, fixture.binding().getState());
+        }
+    }
+
+    @Test
     void explicitRetryRefusesSessionIsolatedWorkspaceBindings() {
         try (var fixture = new Fixture()) {
             var service = fixture.service;
@@ -1788,8 +1824,15 @@ class RuntimeExternalWorkspaceDrainTest {
 
         RuntimeBrokerService newService(Duration operationLease, String owner) {
             return RuntimeBrokerTestAccess.service(
-                    ignored -> CompletableFuture.completedFuture(scope),
-                    brokerProvisioner, transport, repository, sessions, executions, owner,
+                    new HarnessSessionResolver() {
+                        public CompletionStage<RuntimeScope> resolve(String id) {
+                            return CompletableFuture.completedFuture(scope);
+                        }
+                        public CompletionStage<RuntimeScope> resolve(String id, RuntimeLifecycleAuthority claim) {
+                            bindings.requireHarnessAdmission(request(), scope, id, claim);
+                            return CompletableFuture.completedFuture(scope.withLifecycleAuthority(claim));
+                        }
+                    }, brokerProvisioner, transport, repository, sessions, executions, owner,
                     operationLease, Duration.ofMinutes(1), clock,
                     () -> UUID.randomUUID().toString());
         }
