@@ -37,6 +37,8 @@
   - `admitsExternalApprovalMode`：允许 `EXTERNAL_SHELL` 持有 `default`、`auto`、`auto-edit` 与 `yolo`。
   - `requiresExternalShellApprovalSelection(profile, mode)`：统一判定外部前台 Shell 持有 `yolo` 或 `auto` 时的特性依赖。
 - `SessionCreationCommand`、`ExternalWorkspaceSessionPolicies`、`AgentSessionPolicies`、`ManagedAgentStore` 与 `ManagedAgentService` 将 `harness.supportsExternalShellApprovalSelection()` 贯通至会话创建、`session-options/query`（含纯外部工作区部署）、`session-approval/query`、`session-approval/change` 与 `foregroundShell` 能力上报。
+- Web Shell 将可选的 `workspaceId` 传给 `session-options/query`，切换工作区后重新查询。对于内置智能体，服务端按调用者的工作区权限和创建时的优先级判断实际执行配置。旧版 Harness 仅允许外部 Shell 使用询问模式时，本地 Shell 仍可提供完全访问。未指定工作区的客户端获得两者都能使用的选项。
+- 公开接口和 Web Shell 在读取能力时，以及服务端准入新回合时，都会检查不可变的初始模式和当前选择。切回询问模式后，只有初始模式仍可执行的会话才能恢复发送。以 `yolo` 创建的会话需要等待能力恢复。已有提交仍可按原结果重放。
 - `QwenHostedHarnessConnector` 在 `createOrLoad` 与 `submitTurn` 前 fail-closed 校验：当 `EXTERNAL_SHELL` 会话的初始模式、已选覆盖模式或活动回合快照为 `yolo` / `auto` 且目标 Harness 缺少 `external-shell-approval-selection/1` 时拒绝派发。
 
 ### 3. Hosted Harness 执行层

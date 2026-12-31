@@ -70,6 +70,7 @@ class ManagedApprovalChangeTest {
     @Autowired private JdbcManagedWorkspaceRegistry registry;
     @Autowired private PlatformTransactionManager manager;
     @Autowired private JdbcManagedAgentDefinitionStore definitions;
+    @Autowired private ManagedAgentStore transactionalStore;
     private String tenant;
     private String session;
     private ManagedAgentStore store;
@@ -114,6 +115,30 @@ class ManagedApprovalChangeTest {
         when(harness.supportsSessionSkills()).thenReturn(false);
         assertThat(service.queryWebShellSessionOptions(tenant, "actor", "qwen-code").skillsSupported())
                 .isFalse();
+    }
+
+    @Test
+    void legacyApprovalEntriesRollBackRejectedReceiptsWithoutAnOuterTransaction() {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertCode(() -> transactionalStore.changeSessionApproval(tenant, "actor", session,
+                    "legacy", "digest", "default", 0, false, true), "unsupported_feature");
+            assertCode(() -> transactionalStore.changeSessionApproval(tenant, "actor", session,
+                    "live", "digest", "default", 0, false, true, null, false, true), "unsupported_feature");
+            assertCode(() -> transactionalStore.changeSessionApproval(tenant, "actor", session,
+                    "rules", "digest", "default", 0, false, true, null, false, true, null, false, false),
+                    "unsupported_feature");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id=? AND operation='SET_APPROVAL'",
+                    Integer.class, tenant)).isZero();
+        }
+    }
+
+    @Test
+    void legacyPlanEntryForwardsBothPlanValues() {
+        for (boolean plan : List.of(true, false)) {
+            var changed = transaction().execute(status -> store.changeSessionApproval(tenant, "actor", session,
+                    "plan-" + plan, "digest", "default", plan ? 0 : 1, true, true, plan, true));
+            assertThat(changed.planMode()).isEqualTo(plan);
+        }
     }
 
     @Test
@@ -1254,6 +1279,44 @@ class ManagedApprovalChangeTest {
     }
 
     @Test
+    void companionCreationModesFollowTheSelectedWorkspace() {
+        var mixed = spy(new JdbcManagedWorkspaceRegistry(jdbc));
+        org.mockito.Mockito.doReturn(true).when(mixed).externalShellAvailable();
+        org.mockito.Mockito.doReturn(true).when(mixed).externalExecutionAllowed(any());
+        org.mockito.Mockito.doReturn(true).when(mixed).isExternal(any());
+        org.mockito.Mockito.doReturn(true).when(mixed).externalShellAllowed(any());
+        var target = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class),
+                harness, mixed, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        var properties = new ManagedAgentProperties();
+        properties.getRuntimeBroker().setProvisioner(
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS);
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setExternalWorkspaceCompanionEnabled(true);
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(target, "configureExternalFiles", properties);
+
+        assertThat(target.queryWebShellSessionOptions(tenant, "actor", "qwen-code").availableApprovalModes())
+                .containsExactly("default", "auto-edit");
+        assertThat(transaction().execute(status ->
+                target.queryWebShellSessionOptions(tenant, "actor", "qwen-code", "ws")).availableApprovalModes())
+                .containsExactly("default", "auto-edit");
+        assertThat(registry.externalCreationProfile(tenant, "actor", "ws", true)).isNull();
+        assertCode(() -> registry.externalCreationProfile(tenant, "actor", "missing", true), "workspace_not_found");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        assertThat(transaction().execute(status ->
+                target.queryWebShellSessionOptions(tenant, "actor", "qwen-code", "ws")).availableApprovalModes())
+                .containsExactly("default", "auto-edit", "yolo");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        org.mockito.Mockito.doReturn(false).when(mixed).externalShellAllowed(any());
+        assertThat(transaction().execute(status ->
+                target.queryWebShellSessionOptions(tenant, "actor", "qwen-code", "ws")).availableApprovalModes())
+                .containsExactly("default", "auto-edit", "yolo");
+        org.mockito.Mockito.doReturn(false).when(mixed).isExternal(any());
+        assertThat(transaction().execute(status ->
+                target.queryWebShellSessionOptions(tenant, "actor", "qwen-code", "ws")).availableApprovalModes())
+                .containsExactly("default", "auto-edit", "yolo");
+    }
+
+    @Test
     void externalShellReadbackAndMutationMatchLocalShellWhenFeaturePresent() {
         var extRegistry = spy(new JdbcManagedWorkspaceRegistry(jdbc));
         org.mockito.Mockito.doReturn(true).when(extRegistry).isExternal(any());
@@ -1328,13 +1391,34 @@ class ManagedApprovalChangeTest {
         assertUnsupportedMode(() -> transaction().execute(status -> extService.changeWebShellSessionApproval(
                 tenant, "actor", extSession, "ext-shell-withdrawn-yolo", "yolo", 2)),
                 List.of("default", "auto-edit"));
+        when(harness.isAvailable()).thenReturn(true);
+        assertThat(extService.getPublicSession(tenant, "actor", extSession).capabilities().foregroundShell()).isFalse();
+        transaction().execute(status -> extService.changeWebShellSessionApproval(
+                tenant, "actor", yoloCreated, "back-to-asking", "default", 0));
+        var caps = extService.getWebShellSession(tenant, "actor", yoloCreated).capabilities();
+        assertThat(caps.foregroundShell()).isFalse();
+        assertThat(caps.workspaceTurns()).isFalse();
+        var blocks = List.of(new ApiModels.InputBlock("input_text", "hello"));
+        assertCode(() -> extService.submitTurn(tenant, "actor", "blocked", yoloCreated, blocks), "workspace_unavailable");
+        assertThat(extStore.findCommand(tenant, "SUBMIT_TURN", "blocked")).isEmpty();
         when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        assertThat(extService.getWebShellSession(tenant, "actor", yoloCreated).capabilities().foregroundShell()).isTrue();
         var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
         var turn = transaction().execute(status -> extStore.insertTurnCommand(tenant, "SUBMIT_TURN", "ext-shell-turn",
                 "ext-shell-digest", extSession, input, SubmitHarnessTurn.computePayloadDigest(input), "actor"));
         String prompt = extStore.findTurn(tenant, extSession, turn.turnId()).orElseThrow().promptId();
         assertThat(extStore.findTurnApprovalSelection(tenant, extSession, prompt))
                 .isEqualTo(new WebShellApprovalSelection("auto", 2));
+
+        jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND session_id=?", tenant, extSession);
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        transaction().execute(status -> extService.changeWebShellSessionApproval(
+                tenant, "actor", extSession, "recover-asking", "default", 2));
+        var recovered = extService.getWebShellSession(tenant, "actor", extSession).capabilities();
+        assertThat(recovered.foregroundShell()).isTrue();
+        assertThat(recovered.workspaceTurns()).isTrue();
+        assertThat(transaction().execute(status -> extService.submitTurn(tenant, "actor", "recovered", extSession, blocks))
+                .turnId()).isNotNull();
     }
 
     @Test

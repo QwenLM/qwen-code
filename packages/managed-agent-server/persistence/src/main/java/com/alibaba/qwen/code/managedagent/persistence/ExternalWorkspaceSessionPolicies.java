@@ -55,6 +55,11 @@ final class ExternalWorkspaceSessionPolicies {
         }
     }
 
+    static String defaultProfile(JdbcManagedWorkspaceRegistry workspaces, ContextBinding binding) {
+        return externalProfileAllowedOrRefuse(workspaces, binding, WorkspaceToolProfiles.EXTERNAL_SHELL)
+                ? WorkspaceToolProfiles.EXTERNAL_SHELL : WorkspaceToolProfiles.EXTERNAL_FILES;
+    }
+
     /**
      * Resolve the revision and compile the stored definition before Workspace
      * resolution. External-profile eligibility and requested approval/plan
@@ -81,9 +86,7 @@ final class ExternalWorkspaceSessionPolicies {
         if (external) {
             String profile = resolvedPin.digest() != null ? resolvedPin.toolProfile()
                     : requested == null
-                            ? (externalProfileAllowedOrRefuse(workspaces, binding, WorkspaceToolProfiles.EXTERNAL_SHELL)
-                                    ? WorkspaceToolProfiles.EXTERNAL_SHELL
-                                    : WorkspaceToolProfiles.EXTERNAL_FILES)
+                            ? defaultProfile(workspaces, binding)
                             : requested;
             if (!WorkspaceToolProfiles.isExternal(profile)
                     || !WorkspaceToolProfiles.hasAgentIdentity(command.agentId(), resolvedPin.digest())
