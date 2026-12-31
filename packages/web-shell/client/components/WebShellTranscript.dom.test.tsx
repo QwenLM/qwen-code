@@ -465,6 +465,7 @@ describe('WebShellTranscript DOM integration', () => {
     [{ query: 'private', args: '' }, true],
     [{ query: 'private', args: '/private/path' }, false],
     [{ query: 'private', skill: 'private' }, false],
+    [{ query: 'private', description: 'note' }, false],
     [{ pattern: 'private' }, false],
     [{ skillQuery: true }, false],
     [undefined, false],

@@ -75,4 +75,37 @@ describe('ACP tool cancellation', () => {
       );
     },
   );
+
+  it('does not mark an interrupted run_shell_command result as cancelled', async () => {
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+    const controller = new AbortController();
+    const execute = vi.fn(async () => {
+      controller.abort();
+      return { llmContent: 'partial', returnDisplay: 'partial' };
+    });
+    mockToolRegistry.getTool.mockReturnValue(
+      mockConfirmingTool('run_shell_command', execute),
+    );
+    vi.mocked(mockClient.requestPermission).mockResolvedValue({
+      outcome: { outcome: 'selected', optionId: 'proceed_once' },
+    });
+    const updates = vi.spyOn(session, 'sendUpdate');
+    await session['runToolCalls'](controller.signal, 'interrupted', [
+      { id: 'shell', name: 'run_shell_command', args: {} },
+    ]);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(updates).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionUpdate: 'tool_call_update',
+        status: 'failed',
+        _meta: expect.objectContaining({ toolName: 'run_shell_command' }),
+      }),
+    );
+    expect(updates).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionUpdate: 'tool_call_update',
+        _meta: expect.objectContaining({ wasCancelled: true }),
+      }),
+    );
+  });
 });
