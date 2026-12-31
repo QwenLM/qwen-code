@@ -19,6 +19,7 @@ import {
   useBrowserNotificationSettings,
   type BrowserNotificationPermissionState as Permission,
 } from './browser-notification-settings-context';
+import { isMacOSDesktopShell, tauriInvoke } from './utils/externalOpen';
 import {
   createTurnNotificationObserver,
   TurnNotificationContext,
@@ -115,6 +116,13 @@ function permission(): Permission {
     : 'unavailable';
 }
 
+// On the packaged macOS desktop WebKit never grants Web Notification
+// permission to the embedded web shell, so the desktop host authorizes and
+// posts the system notification itself over IPC.
+function hostDelivery(): boolean {
+  return isMacOSDesktopShell() && permission() !== 'granted';
+}
+
 function readStoredPreference(): string | null | undefined {
   try {
     return window.localStorage.getItem(BROWSER_NOTIFICATIONS_STORAGE_KEY);
@@ -124,6 +132,7 @@ function readStoredPreference(): string | null | undefined {
 }
 
 function readPreference(defaultEnabled: boolean) {
+  if (isMacOSDesktopShell()) return { enabled: false, persistent: true };
   const stored = readStoredPreference();
   return {
     enabled: stored === 'true' || (stored === null && defaultEnabled),
@@ -162,7 +171,12 @@ function StandaloneNotifications({
   const diagnosticRef = useRef<DiagnosticReporter | undefined>(undefined);
   const [navigationTarget] = useState(() => new EventTarget());
   const [appLanguage, syncLanguage] = useState<WebShellLanguage>();
-  const [defaultEnabled] = useState(options?.defaultEnabled ?? false);
+  // The macOS desktop host delivers without any browser permission prompt,
+  // so notifications
+  // stay off until the user explicitly turns them on.
+  const [defaultEnabled] = useState(
+    () => !isMacOSDesktopShell() && (options?.defaultEnabled ?? false),
+  );
   const [preference, setPreference] = useState(() =>
     readPreference(defaultEnabled),
   );
@@ -212,7 +226,21 @@ function StandaloneNotifications({
   useEffect(() => {
     mounted.current = true;
     const requestVersion = version;
+    // The daemon port changes on restart, so localStorage is not durable here.
+    if (isMacOSDesktopShell()) {
+      const request = version.current;
+      void tauriInvoke()?.('turn_notification_preference')
+        .then((value) => {
+          if (!mounted.current || request !== version.current) return;
+          enabledRef.current = value === true;
+          setPreference({ enabled: enabledRef.current, persistent: true });
+        })
+        .catch(() => {
+          if (mounted.current && request === version.current) setError(true);
+        });
+    }
     const sync = (event: StorageEvent) => {
+      if (isMacOSDesktopShell()) return;
       if (event.key !== null && event.key !== BROWSER_NOTIFICATIONS_STORAGE_KEY)
         return;
       version.current++;
@@ -246,6 +274,40 @@ function StandaloneNotifications({
         }));
       };
       setError(false);
+      if (isMacOSDesktopShell()) {
+        setPending(true);
+        if (!enabled) {
+          enabledRef.current = false;
+          setPreference({ enabled: false, persistent: false });
+        }
+        try {
+          const invoke = tauriInvoke();
+          if (!invoke) throw new Error('The desktop bridge is unavailable.');
+          if (enabled && hostDelivery()) {
+            await invoke('request_turn_notification_authorization');
+            if (!mounted.current || request !== version.current)
+              return finish('superseded');
+          }
+          const saved = await invoke('turn_notification_preference', {
+            enabled,
+          });
+          if (!mounted.current || request !== version.current)
+            return finish('superseded');
+          if (saved !== enabled)
+            throw new Error('Desktop settings unavailable');
+          enabledRef.current = enabled;
+          setPreference({ enabled, persistent: true });
+          finish('saved');
+        } catch {
+          if (!mounted.current || request !== version.current)
+            return finish('superseded');
+          setError(true);
+          finish('request_error');
+        } finally {
+          if (mounted.current && request === version.current) setPending(false);
+        }
+        return;
+      }
       if (!enabled) {
         setPending(false);
         return finish(savePreference(false) ? 'saved' : 'storage_error');
@@ -290,6 +352,7 @@ function StandaloneNotifications({
       !activeRef.current ||
       authorizationAttempted.current ||
       permission() !== 'default' ||
+      hostDelivery() ||
       readStoredPreference() === 'false'
     )
       return;
@@ -338,7 +401,8 @@ function StandaloneNotifications({
       if (!mounted.current || !activeRef.current) return false;
       if (request !== version.current) report('superseded');
       else if (!enabledRef.current) report('disabled');
-      else if (permission() !== 'granted') report('not_granted');
+      else if (!hostDelivery() && permission() !== 'granted')
+        report('not_granted');
       else if (document.visibilityState === 'visible' && document.hasFocus())
         report('foreground');
       else return true;
@@ -363,7 +427,7 @@ function StandaloneNotifications({
       const tag = `qwen-code-turn:${hash}`;
       tagHash = hash.slice(0, 16);
       let attempted = false;
-      const deliver = (shared: boolean) => {
+      const deliver = async (shared: boolean) => {
         attempted = true;
         if (!canShow()) return;
         if (shared) {
@@ -395,21 +459,26 @@ function StandaloneNotifications({
             : notificationExcerpt(turn.responseText ?? '', 120);
         const status = t(`browserNotifications.${turn.outcome}`);
         failure = 'constructor_error';
-        const notification = new window.Notification(
-          title ? `${appName} · ${title}` : appName,
-          {
-            body: [
-              status,
-              prompt && t('browserNotifications.prompt', { text: prompt }),
-              excerpt && t('browserNotifications.reply', { text: excerpt }),
-            ]
-              .filter(Boolean)
-              .join('\n'),
-            icon: options?.iconUrl?.trim() || NOTIFICATION_ICON_URL,
-            tag,
-            ...{ renotify: false },
-          },
-        );
+        const heading = title ? `${appName} · ${title}` : appName;
+        const body = [
+          status,
+          prompt && t('browserNotifications.prompt', { text: prompt }),
+          excerpt && t('browserNotifications.reply', { text: excerpt }),
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (hostDelivery()) {
+          const invoke = tauriInvoke();
+          if (!invoke) throw new Error('The desktop bridge is unavailable.');
+          await invoke('show_turn_notification', { title: heading, body });
+          return report('created');
+        }
+        const notification = new window.Notification(heading, {
+          body,
+          icon: options?.iconUrl?.trim() || NOTIFICATION_ICON_URL,
+          tag,
+          ...{ renotify: false },
+        });
         notification.onclick = () => {
           report('click');
           try {
@@ -447,9 +516,9 @@ function StandaloneNotifications({
           );
         } catch (failure) {
           if (attempted) throw failure;
-          deliver(false);
+          await deliver(false);
         }
-      } else deliver(false);
+      } else await deliver(false);
     };
     void show().catch(() => {
       if (mounted.current) setError(true);
