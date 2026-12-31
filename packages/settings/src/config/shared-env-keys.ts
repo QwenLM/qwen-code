@@ -57,6 +57,8 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   'QWEN_CONVERSATIONS_DIR',
   // Project reloads must not replace or relabel an operator container requirement.
   'QWEN_AGENT_EXECUTION_BACKEND',
+  // Lock-free extension reads require a host-provided, fixed snapshot.
+  'QWEN_CODE_IMMUTABLE_EXTENSION_STORE',
   'QWEN_CODE_MCP_APPROVALS_PATH',
   'QWEN_CODE_HOOK_APPROVALS_PATH',
   'QWEN_CODE_TRUSTED_FOLDERS_PATH',

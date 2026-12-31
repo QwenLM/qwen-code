@@ -19,6 +19,7 @@ import {
 } from '../../hooks/types.js';
 import { makeFakeConfig } from '../../test-utils/config.js';
 import { loadAgentPluginHooks } from './hooks.js';
+import { ExtensionStore } from '../extension-store.js';
 import { portableGrant, portableResult } from './hook-protocol.js';
 
 const schema = 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json';
@@ -107,6 +108,32 @@ describe('Agent Plugins 1.1 hooks', () => {
     await system.initialize({ skipFileWatching: true });
     return system;
   }
+
+  it.skipIf(process.platform === 'win32')(
+    'runs a hook with private writable data outside a read-only store',
+    async () => {
+      const storeDir = path.join(workspace, 'store');
+      const runtime = path.join(workspace, 'runtime');
+      fs.mkdirSync(storeDir, { mode: 0o555 });
+      vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+      vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
+      try {
+        data = new ExtensionStore({ storeDir }).agentPluginDataRoot(
+          'a'.repeat(64),
+        );
+        const system = await setup({
+          UserPromptSubmit: [command({ additional_context: 'ready' })],
+        });
+        await system.fireUserPromptSubmitEvent('request');
+        expect(events()).toHaveLength(1);
+        expect(data.startsWith(runtime + path.sep)).toBe(true);
+        expect(fs.readdirSync(storeDir)).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+        fs.chmodSync(storeDir, 0o700);
+      }
+    },
+  );
 
   it('isolates bad files, events and handlers before creating any state', () => {
     const valid = command({ additional_context: 'ok' });

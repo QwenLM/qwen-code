@@ -44,6 +44,57 @@ describe('immutable extension deployments', () => {
     }
   }
 
+  it.each(['previous state', 'installed directory'])(
+    'rejects %s without current state on every read path',
+    async (kind) => {
+      await fsp.mkdir(storeDir);
+      if (kind === 'previous state')
+        await fsp.writeFile(path.join(storeDir, 'state.previous.json'), '{}');
+      else await fsp.mkdir(path.join(extensionsDir, 'published'));
+      const store = reader();
+      await expect(store.readSnapshot()).rejects.toThrow(/initialized state/);
+      await expect(store.acquireTurnReader(0)).rejects.toThrow(
+        /initialized state/,
+      );
+      await expect(
+        store.readConsistent(async () => ({ extensions: [], value: null })),
+      ).rejects.toThrow(/initialized state/);
+      await expect(store.ensureInitialized([])).rejects.toThrow(
+        /initialized state/,
+      );
+    },
+  );
+
+  it('ignores only harmless transaction files', async () => {
+    const dir = path.join(storeDir, 'transactions');
+    await fsp.mkdir(dir, { recursive: true });
+    for (const file of ['.DS_Store', 'a'.repeat(36) + '.json.abcdef123456.tmp'])
+      await fsp.writeFile(path.join(dir, file), '');
+    const store = reader();
+    expect((await store.readSnapshot()).generation).toBe(0);
+    await fsp.writeFile(path.join(dir, 'pending.json.quarantine'), '');
+    await expect(store.acquireTurnReader(0)).rejects.toThrow(/clean snapshot/);
+  });
+
+  it('keeps Agent Plugin data writable outside the published snapshot', async () => {
+    const runtime = path.join(root, 'runtime');
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
+    vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+    try {
+      const id = 'a'.repeat(64);
+      const store = makeStore();
+      const data = store.agentPluginDataRoot(id);
+      expect(data).toBe(path.join(runtime, 'plugin-data', 'agent-plugins', id));
+      await fsp.mkdir(data, { recursive: true });
+      await fsp.writeFile(path.join(data, 'state'), 'ok');
+      await expect(fsp.stat(storeDir)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('uses an empty tree without writing state or leases', async () => {
     const store = reader();
     const snap = await store.ensureInitialized([]);

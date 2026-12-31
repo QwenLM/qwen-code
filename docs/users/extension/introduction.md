@@ -482,7 +482,7 @@ Qwen Code extensions allow variable substitution in `qwen-extension.json`. This 
 
 ## Running with an immutable extension store
 
-A host that publishes a fixed set of extensions can set `QWEN_CODE_IMMUTABLE_EXTENSION_STORE=1` before starting Qwen Code. The default remains the writable store.
+A host that publishes a fixed set of extensions can set `QWEN_CODE_IMMUTABLE_EXTENSION_STORE=1` before starting Qwen Code. The default remains the writable store. Set this in the launch environment. Settings and dotenv files cannot enable it. For Agent Plugins, set `QWEN_RUNTIME_DIR` to a private writable directory outside the published tree. Plugin data lives under `plugin-data/agent-plugins` there in immutable mode.
 
 1. Use a writable build environment to install extensions, select versions and finish all pending transactions. Close all writers.
 2. Publish the complete extension tree, including versioned artifacts, activation data and store state, as one read-only snapshot. Keep workspace paths consistent with the published bindings.

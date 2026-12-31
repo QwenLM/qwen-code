@@ -189,6 +189,13 @@ const STORE_TRANSACTION_DIRS = ['staging', 'rollback', 'transactions'];
 const STORE_FILES = new Set(['state.json', 'state.previous.json', 'lock']);
 // Temporary files left by atomicWriteJSON before publishing its target.
 const JOURNAL_WRITE_LEFTOVER = /^[0-9a-f-]{36}\.json\.[0-9a-f]{12}\.tmp$/;
+function blocksSnapshotRead(entry: Dirent): boolean {
+  return (
+    !entry.isFile() ||
+    (entry.name !== '.DS_Store' && !JOURNAL_WRITE_LEFTOVER.test(entry.name))
+  );
+}
+
 const STATE_WRITE_LEFTOVER = /^state(?:\.previous)?\.json\.[0-9a-f]{12}\.tmp$/;
 
 // Hidden entries do not denote installed artifacts; they include read leases
@@ -974,7 +981,7 @@ export class ExtensionStore {
       throw new Error(`Invalid extension id "${extensionId}".`);
     }
     return path.join(
-      this.storeDir,
+      this.immutable ? Storage.getRuntimeBaseDir() : this.storeDir,
       'plugin-data',
       'agent-plugins',
       extensionId,
@@ -1179,11 +1186,23 @@ export class ExtensionStore {
 
   private async withSnapshotRead<T>(read: () => Promise<T>): Promise<T> {
     if (!this.immutable) return this.withLock(read);
-    const journals = await readDirectoryIfPresent(
-      path.join(this.storeDir, 'transactions'),
-    );
-    if (journals?.length) {
-      throw new Error('Immutable extension store requires a clean snapshot');
+    try {
+      const journals = await fsp.readdir(
+        path.join(this.storeDir, 'transactions'),
+        { withFileTypes: true },
+      );
+      if (journals.some(blocksSnapshotRead)) {
+        throw new Error('Immutable extension store requires a clean snapshot');
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    // A filtered catalog can contain no identities despite installed files.
+    if (
+      !fs.existsSync(this.statePath) &&
+      (await this.inspectEmptiness()).status !== 'empty'
+    ) {
+      throw new Error('Immutable extension store requires initialized state');
     }
     return read();
   }
@@ -1502,12 +1521,7 @@ export class ExtensionStore {
       // artifact. A remaining journal (including a quarantined one) can.
       if (
         (snapshot?.generation ?? 0) !== expectedGeneration ||
-        entries.some(
-          (entry) =>
-            !entry.isFile() ||
-            (entry.name !== '.DS_Store' &&
-              !JOURNAL_WRITE_LEFTOVER.test(entry.name)),
-        )
+        entries.some(blocksSnapshotRead)
       ) {
         throw new Error('Extension store generation unavailable');
       }
