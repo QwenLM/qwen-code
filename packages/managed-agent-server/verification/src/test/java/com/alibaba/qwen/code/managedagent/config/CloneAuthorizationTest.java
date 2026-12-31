@@ -331,7 +331,7 @@ class CloneAuthorizationTest {
                 if (capacity) {
                     assertThat(authorization.hardLimit(ROOT, 1025)).isFalse();
                 } else {
-                    renew.accept(proof(1));
+                    renew.accept(new Proof(PIN, 2, System.nanoTime(), TimeUnit.SECONDS.toNanos(31)));
                 }
                 renew.accept(proof(2));
                 assertThat(live(authorization)).isFalse();

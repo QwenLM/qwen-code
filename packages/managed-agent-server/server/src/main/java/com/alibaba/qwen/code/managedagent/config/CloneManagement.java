@@ -260,25 +260,28 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
 
     @Override
     public void close() {
+        boolean notify;
         synchronized (this) {
-            if (stopped.getCount() == 0) {
-                return;
+            notify = stopped.getCount() != 0;
+            if (notify) {
+                stopped.countDown();
             }
-            stopped.countDown();
         }
+        first.countDown();
         try {
-            if (revoke != null) {
-                revoke.run();
+            if (active != null) {
+                active.close();
             }
-        } finally {
-            first.countDown();
+        } catch (IOException failure) {
+            System.getLogger(CloneManagement.class.getName()).log(System.Logger.Level.WARNING,
+                    "Clone management cleanup unconfirmed");
+        }
+        if (notify && revoke != null) {
             try {
-                if (active != null) {
-                    active.close();
-                }
-            } catch (IOException failure) {
+                revoke.run();
+            } catch (RuntimeException | AssertionError | LinkageError failure) {
                 System.getLogger(CloneManagement.class.getName()).log(System.Logger.Level.WARNING,
-                        "Clone management cleanup unconfirmed");
+                        "Clone management disconnect callback failed");
             }
         }
     }

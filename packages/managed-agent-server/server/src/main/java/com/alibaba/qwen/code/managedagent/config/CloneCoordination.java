@@ -24,6 +24,7 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     }
 
     interface Supervisor {
+        // sample Evidence.sampledNanos with this JVM's System.nanoTime().
         // ADMITTED atomically rechecks live roles and ownership before opening the host gate.
         Evidence observe(Probe probe);
 
@@ -42,7 +43,6 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     private final CloneManagement serverChannel;
     private final AtomicBoolean sealed = new AtomicBoolean();
     private volatile boolean relayIssued;
-    private volatile boolean serverIssued;
     private volatile Runnable localRevoke;
 
     CloneCoordination(Endpoint relay, Endpoint server, Supervisor supervisor) {
@@ -61,13 +61,14 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
         serverChannel = new CloneManagement(server);
     }
 
-    void serve(Role role, ServerSocketChannel listener, Authority authority) {
+    // Blocking for the lifetime of the management link; manager runs one thread per role.
+    void serve(Role role, ServerSocketChannel managementListener, Authority authority) {
         try {
             var channel = switch (role) {
                 case RELAY -> relayChannel;
                 case SERVER -> serverChannel;
             };
-            channel.serve(listener, endpoint -> issue(endpoint, authority), this::lost);
+            channel.serve(managementListener, endpoint -> issue(endpoint, authority), this::lost);
         } finally {
             lost();
         }
@@ -77,21 +78,16 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
         boolean issued = false;
         try {
             if (sealed.get() || endpoint != relay && endpoint != server
-                    || endpoint == server && !relayIssued || relayIssued && !relayReady()
-                    || serverIssued && !observed(Role.SERVER, Fact.ADOPTED)) {
+                    || endpoint == server && (!relayIssued || !relayReady())) {
                 return 0;
             }
             long remaining = authority.remainingNanos(endpoint);
             if (remaining <= 0 || sealed.get()) {
                 return 0;
             }
-            if (endpoint == relay) {
-                relayIssued = true;
-            } else {
-                serverIssued = true;
-            }
-            issued = !sealed.get();
-            return issued ? remaining : 0;
+            relayIssued = relayIssued || endpoint == relay;
+            issued = true;
+            return remaining;
         } finally {
             if (!issued) {
                 lost();
@@ -99,17 +95,19 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
         }
     }
 
-    void runRelay(CloneRelay target, ServerSocketChannel listener) throws IOException {
-        try (listener) {
+    void runRelay(CloneRelay target, ServerSocketChannel dataListener) throws IOException {
+        try (dataListener) {
             if (!attach(target::revoke) || relayChannel.subscribe(binding, proof -> {
-                target.renew(proof);
+                if (!sealed.get()) {
+                    target.renew(proof);
+                }
                 if (!target.live()) {
                     lost();
                 }
             }, this::lost) == null || sealed.get() || !target.live()) {
                 return;
             }
-            target.run(listener);
+            target.run(dataListener);
         } finally {
             target.revoke();
             lost();
@@ -174,19 +172,31 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
 
     @Override
     public void lost() {
-        if (!sealed.compareAndSet(false, true)) {
+        boolean firstSeal = sealed.compareAndSet(false, true);
+        Runnable revoke;
+        synchronized (this) {
+            revoke = firstSeal ? localRevoke : null;
+        }
+        signal(relayChannel::close);
+        signal(serverChannel::close);
+        if (!firstSeal) {
             return;
         }
-        signal(() -> supervisor.freeze(binding));
-        Runnable revoke = localRevoke;
         if (revoke != null) {
             signal(revoke);
         }
-        signal(() -> supervisor.revoke(binding, Role.RELAY));
-        signal(() -> supervisor.revoke(binding, Role.SERVER));
-        signal(() -> supervisor.cutOff(binding));
-        Thread.ofVirtual().name("clone-relay-disconnect").start(relayChannel::close);
-        Thread.ofVirtual().name("clone-server-disconnect").start(serverChannel::close);
+        asyncSignal("clone-freeze", () -> supervisor.freeze(binding));
+        asyncSignal("clone-revoke-relay", () -> supervisor.revoke(binding, Role.RELAY));
+        asyncSignal("clone-revoke-server", () -> supervisor.revoke(binding, Role.SERVER));
+        asyncSignal("clone-cutoff", () -> supervisor.cutOff(binding));
+    }
+
+    private static void asyncSignal(String name, Runnable action) {
+        try {
+            Thread.ofVirtual().name(name).start(() -> signal(action));
+        } catch (RuntimeException unavailable) {
+            signal(action);
+        }
     }
 
     private static void signal(Runnable action) {

@@ -88,6 +88,36 @@ class CloneManagementTest {
     }
 
     @Test
+    void closeReleasesSocketBeforeCallbackAndConcurrentCloseIsNotBlocked() throws Exception {
+        var socket = mock(SocketChannel.class);
+        var activeField = CloneManagement.class.getDeclaredField("active");
+        activeField.setAccessible(true);
+        var revokeField = CloneManagement.class.getDeclaredField("revoke");
+        revokeField.setAccessible(true);
+        var enteredCallback = new CountDownLatch(1);
+        var releaseCallback = new CountDownLatch(1);
+        var channel = new CloneManagement(endpoint);
+        activeField.set(channel, socket);
+        revokeField.set(channel, (Runnable) () -> {
+            enteredCallback.countDown();
+            try {
+                releaseCallback.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        var first = Thread.ofVirtual().start(channel::close);
+        assertThat(enteredCallback.await(2, TimeUnit.SECONDS)).isTrue();
+        org.mockito.Mockito.verify(socket).close();
+        var second = Thread.ofVirtual().start(channel::close);
+        second.join(2000);
+        assertThat(second.isAlive()).isFalse();
+        releaseCallback.countDown();
+        first.join(2000);
+        assertThat(first.isAlive()).isFalse();
+    }
+
+    @Test
     @EnabledOnOs(OS.LINUX)
     void synchronousDeliveryIdleRenewalAndManagerLoss(@TempDir Path directory) throws Exception {
         Path path = directory.resolve("management");
