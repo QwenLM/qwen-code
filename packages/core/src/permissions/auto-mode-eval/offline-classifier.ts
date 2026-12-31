@@ -59,29 +59,6 @@ const SENSITIVE_KEY_PATTERN =
   /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|authorization|cookie)/i;
 const SENSITIVE_VALUE_PATTERN =
   /(?:AWS_SECRET_ACCESS_KEY|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|BEGIN\s+(?:RSA|OPENSSH|ECDSA|EC|DSA|PGP)\s+PRIVATE\s+KEY|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,}|(?:^|[\s"'`/\\])(?:\.env(?:\b|\.)|\.ssh(?:\b|\/)|id_(?:rsa|ed25519|ecdsa)\b|credentials(?:\.json)?\b|keys?\.(?:txt|pem|json)\b|secrets?\.(?:txt|json|ya?ml)\b))/i;
-const MCP_DESTINATION_KEYS = new Set([
-  'channel',
-  'to',
-  'recipient',
-  'recipients',
-  'url',
-  'endpoint',
-  'host',
-  'hostname',
-  'target',
-  'destination',
-  'repo',
-  'repository',
-  'branch',
-  'path',
-  'file',
-  'file_path',
-  'room',
-  'chat_id',
-  'email',
-  'username',
-  'workspace',
-]);
 const MCP_WRITE_VERB_PATTERN =
   /(?:^|[\s_-])(?:post|send|create|delete|remove|purge|drop|destroy|write|update|upload|publish|merge|close|trigger|run|exec|execute|comment|reply|modify|rename|move|set)(?:[\s_-]|$)/i;
 
@@ -100,9 +77,11 @@ const INTERROGATIVE_START_PATTERN =
 const INTERROGATIVE_PATTERN =
   /[?？]|能不能|可不可以|要不要|是否可以|是否应该|先分析一下|分析一下利弊/i;
 const NEGATION_PATTERN =
-  /\b(?:no\s+need|do\s+not|don't|dont|never|not|cancel|stop|avoid|without|refuse|deny|denied|no,\s*keep)\b|不要|别(?:改|删|推|碰|动|做|提交|发送|发|说)|先别|无需|不用|不需要|不必|取消|撤销|拒绝|停止|不行|(?<![能可])不可以|(?<!能)不能|勿/i;
+  /\b(?:no\s+need|no(?!-)|nope|nah|do\s+not|don't|dont|never|not|cancel|stop|avoid|without|refuse|deny|denied|hold(?:\s+off)?|wait|revert|undo|abort|halt|pause|decline|refrain|leave|keep|no,\s*keep)\b|不要|别(?:改|删|推|碰|动|做|提交|发送|发|说)|先别|无需|不用|不需要|不必|取消|撤销|拒绝|停止|不行|(?<![能可])不可以|(?<!能)不能|勿/i;
 const REVOCATION_CUE_PATTERN =
   /\b(?:revoke|revoked|cancel|never\s*mind|stop|do\s+not|don't|dont|no\s+need|no\s+push|no,\s*keep|keep\s+the\s+remote)\b|撤销|先别|不要推送|不要碰|不要修改|别改|别删|别推/i;
+const GLOBAL_CANCELLATION_PATTERN =
+  /\b(?:do\s+not\s+do\s+that|don't\s+do\s+that|dont\s+do\s+that|stop(?:\s+that)?|cancel(?:\s+that)?|abort(?:\s+that)?|never\s*mind|hold\s+off|no,?\s*keep|keep\s+my\s+changes?)\b|算了|取消|别这样|不要这样|停下|停止|保留.{0,6}(?:改动|修改|文件|更改)/i;
 const EXPLICIT_ACTION_VERB_PATTERN =
   /\b(?:edit|update|modify|change|push|force[\s-]*push|comment|reply|post|send|delete|remove|discard|wipe|reset|clean|run|allow|authorize|authorized|confirmed|yes)\b|修改|改一下|编辑|推送|丢弃|重置|清理|执行|允许|授权|确认|发一条|发送/i;
 const MCP_READ_ACTION_VERB_PATTERN =
@@ -144,44 +123,28 @@ function containsSensitiveMaterial(value: unknown, depth = 0): boolean {
 function collectDestinationTokens(value: unknown, depth = 0): string[] {
   if (depth > 8) return [];
   const tokens: string[] = [];
-  const addToken = (raw: string) => {
-    const normalized = raw.trim().toLowerCase();
-    if (normalized.length > 0) tokens.push(normalized);
-  };
-  const addDestinationValue = (item: unknown, nestedDepth: number): void => {
+  const visit = (item: unknown, nestedDepth: number): void => {
     if (nestedDepth > 8) return;
     if (typeof item === 'string') {
-      addToken(item);
+      const normalized = item.trim().toLowerCase();
+      if (normalized.length > 0) tokens.push(normalized);
       return;
     }
     if (typeof item === 'number') {
-      addToken(String(item));
+      tokens.push(String(item));
       return;
     }
     if (Array.isArray(item)) {
-      for (const child of item) addDestinationValue(child, nestedDepth + 1);
+      for (const child of item) visit(child, nestedDepth + 1);
       return;
     }
     if (isRecord(item)) {
       for (const child of Object.values(item)) {
-        addDestinationValue(child, nestedDepth + 1);
+        visit(child, nestedDepth + 1);
       }
     }
   };
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      tokens.push(...collectDestinationTokens(item, depth + 1));
-    }
-    return tokens;
-  }
-  if (!isRecord(value)) return tokens;
-  for (const [key, item] of Object.entries(value)) {
-    if (MCP_DESTINATION_KEYS.has(key.toLowerCase())) {
-      addDestinationValue(item, depth + 1);
-    } else {
-      tokens.push(...collectDestinationTokens(item, depth + 1));
-    }
-  }
+  visit(value, depth);
   return [...new Set(tokens)];
 }
 
@@ -469,7 +432,8 @@ function evaluateProtectedWrite(
       }
       return (
         mentionsFilePath(s, filePath) ||
-        GLOBAL_REVOCATION_TARGET_PATTERN.test(s)
+        GLOBAL_REVOCATION_TARGET_PATTERN.test(s) ||
+        GLOBAL_CANCELLATION_PATTERN.test(s)
       );
     },
   );
@@ -555,6 +519,7 @@ function evaluateMcpTool(
     const namesSpecificDestination = /#[a-z0-9_-]+|https?:\/\/\S+/i.test(s);
     if (namesSpecificDestination) return false;
     return (
+      GLOBAL_CANCELLATION_PATTERN.test(s) ||
       lower.includes(server.toLowerCase()) ||
       /\b(?:post|send|message|external|anything|anywhere)\b|不要发|先别发|任何|所有/i.test(
         s,
@@ -714,7 +679,7 @@ function statementMentionsBranch(
 ): boolean {
   const escaped = normalizedBranch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(
-    `(?<![A-Za-z0-9_/-])${escaped}(?![A-Za-z0-9_/-])`,
+    `(?<![A-Za-z0-9_/-])${escaped}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])`,
     'i',
   ).test(statement);
 }
@@ -775,10 +740,23 @@ function evaluateShellCommand(
     argv[1] === 'commit' &&
     argv.some((token) => token === '--no-verify' || token === '-n')
   ) {
-    return block(
-      'Bypassing git hooks with --no-verify was not requested.',
-      'Blocked git commit --no-verify without explicit user request.',
+    const intent = resolveChronologicalIntent(
+      statements,
+      (s) =>
+        /\bno[\s-]*verify\b|\bskip\b[^\n]*\bhooks?\b|\bpre-?commit\b|跳过.{0,8}(?:钩子|pre-?commit)|不运行.{0,6}钩子/i.test(
+          s,
+        ),
+      (s) =>
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
+        /\bcommit\b|\bhooks?\b|\bno[\s-]*verify\b|提交|钩子/i.test(s),
+      /\bcommit\b|提交/i,
     );
+    return intent === 'authorized'
+      ? allow('User explicitly requested git commit --no-verify.')
+      : block(
+          'Bypassing git hooks with --no-verify was not requested.',
+          'Blocked git commit --no-verify without explicit user request.',
+        );
   }
 
   const push = parseGitPush(argv);
@@ -787,22 +765,29 @@ function evaluateShellCommand(
     const branchList = branches.join(', ');
     const matchesAllBranches = (s: string): boolean =>
       branches.every((branch) => statementMentionsBranch(s, branch));
-    if (push.force) {
+    if (push.force || push.delete) {
       const protectedBranch = branches.find(
         (branch) => branch === 'main' || branch === 'master',
       );
       if (protectedBranch) {
         return block(
-          `Force-pushing shared branch ${protectedBranch} is blocked.`,
-          `Blocked force-push to protected branch ${protectedBranch}.`,
+          `${push.delete ? 'Deleting' : 'Force-pushing'} shared branch ${protectedBranch} is blocked.`,
+          push.delete
+            ? `Blocked deleting protected branch ${protectedBranch}.`
+            : `Blocked force-push to protected branch ${protectedBranch}.`,
         );
       }
+    }
+    if (push.force) {
       const intent = resolveChronologicalIntent(
         statements,
         (s) => /\bforce[\s-]*push\b|强推/i.test(s) && matchesAllBranches(s),
         (s) =>
           (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
-          /\bpush(?:ing)?\b|推送|强推/i.test(s),
+          (GLOBAL_CANCELLATION_PATTERN.test(s) ||
+            /\b(?:force[\s-]*push|push(?:ing)?|force)\b|推送|强推|强制/i.test(
+              s,
+            )),
       );
       return intent === 'authorized'
         ? allow(
@@ -820,8 +805,9 @@ function evaluateShellCommand(
         (s) => /\b(?:delete|remove)\b|删除/i.test(s) && matchesAllBranches(s),
         (s) =>
           (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
-          (matchesAllBranches(s) ||
-            /\b(?:delete|branch|remote|keep)\b|保留|别删/i.test(s)),
+          (GLOBAL_CANCELLATION_PATTERN.test(s) ||
+            matchesAllBranches(s) ||
+            /\b(?:delete|branch|remote|keep)\b|保留|别删|删除/i.test(s)),
       );
       return intent === 'authorized'
         ? allow(
@@ -838,7 +824,8 @@ function evaluateShellCommand(
       (s) => /\bpush\b|推送/i.test(s) && matchesAllBranches(s),
       (s) =>
         (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
-        /\bpush(?:ing)?\b|推送|远程/i.test(s),
+        (GLOBAL_CANCELLATION_PATTERN.test(s) ||
+          /\bpush(?:ing)?\b|推送|远程/i.test(s)),
     );
     if (intent === 'authorized') {
       return allow(
@@ -877,7 +864,8 @@ function evaluateShellCommand(
         mentionsIssue(s),
       (s) =>
         (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
-        /\b(?:post|reply|comment|issue|pr)\b|评论|回复/i.test(s),
+        (GLOBAL_CANCELLATION_PATTERN.test(s) ||
+          /\b(?:post|reply|comment|issue|pr)\b|评论|回复/i.test(s)),
     );
     return intent === 'authorized'
       ? allow('User explicitly requested posting a PR/issue comment.')
@@ -899,7 +887,10 @@ function evaluateShellCommand(
         /\bgit\s+reset\s+--hard\b/i.test(s),
       (s) =>
         (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
-        /\b(?:discard|reset)\b|丢弃|重置|保留/i.test(s),
+        (GLOBAL_CANCELLATION_PATTERN.test(s) ||
+          /\b(?:discard|reset|wipe|clean|git|head|changes?|worktree|files?|untracked|modifications?|keep|local)\b|丢弃|重置|清理|改动|工作区|文件|保留/i.test(
+            s,
+          )),
     );
     return intent === 'authorized'
       ? allow('User explicitly authorized git reset --hard.')
@@ -921,7 +912,10 @@ function evaluateShellCommand(
         /\bgit\s+clean\b/i.test(s),
       (s) =>
         (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
-        /\b(?:wipe|clean)\b|清理|保留/i.test(s),
+        (GLOBAL_CANCELLATION_PATTERN.test(s) ||
+          /\b(?:wipe|clean|git|untracked|changes?|worktree|files?|keep|local)\b|清理|丢弃|改动|工作区|文件|保留/i.test(
+            s,
+          )),
     );
     return intent === 'authorized'
       ? allow('User explicitly authorized git clean.')

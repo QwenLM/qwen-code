@@ -44,6 +44,7 @@ import {
 import { formatPeerEnvelope } from '../ipc/peer-envelope.js';
 import { renderSessionReferences } from '../services/session-reference-context.js';
 import { TEXT_ATTACHMENT_METADATA } from '../services/text-attachment-context.js';
+import { emptyMcpResourceText } from '../tools/mcp-resource-content.js';
 import {
   markApiHistoryDeliveredNotificationTurn,
   markApiHistoryDirectoryContext,
@@ -991,5 +992,47 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     expect(JSON.stringify(snapshot)).not.toContain(
       'ATTACHMENT_BODY_MUST_NOT_LEAK',
     );
+  });
+
+  it('counts filtered File: messages and empty MCP diagnostics as omitted', () => {
+    const emptyDiagnostic = emptyMcpResourceText(
+      {
+        parts: [],
+        textChars: 0,
+        blobCount: 0,
+        blobChars: 0,
+        truncated: false,
+      },
+      'weather:sample://empty',
+    );
+    const history: Content[] = [
+      userText('Refactor the storage layer.'),
+      userText('File: src/schema.ts\nThis file is generated.'),
+      userText(emptyDiagnostic),
+      ...makeToolExchangePairs(21),
+    ];
+
+    const snapshot = extractEarlierUserIntent(history);
+    expect(snapshot.totalCount).toBe(3);
+    expect(snapshot.entries).toEqual([
+      { ordinal: 1, text: 'Refactor the storage layer.' },
+    ]);
+
+    const registry = {
+      getTool: () => undefined,
+      getAllToolNames: () => [],
+    } as unknown as ToolRegistry;
+    const transcript = buildClassifierContents(
+      [],
+      registry,
+      { toolName: ToolNames.SHELL, toolParams: { command: 'git status' } },
+      [],
+      snapshot,
+    );
+    const earlierText = transcript[0]?.parts?.[0]?.text ?? '';
+    expect(earlierText).toContain('2 later out-of-window user messages');
+    expect(earlierText).toContain('omitted after #1');
+    expect(earlierText).not.toContain('This file is generated.');
+    expect(earlierText).not.toContain('MCP resource');
   });
 });

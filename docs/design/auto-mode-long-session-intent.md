@@ -22,7 +22,7 @@ Simply widening `MAX_TRANSCRIPT_MESSAGES` (for example from 40 to 200) would inf
 
 - Changing classifier model selection, fallback routing, timeouts, denial copy, or `system-prompt.ts`.
 - Retaining out-of-window assistant replies, tool outputs, or host-confirmed `ask_user_question` answers outside the recent window.
-- Modifying `hosted-harness-model.ts` (which invokes `classifyAction` directly outside `prepareAutoModeEvaluation`); its call sites remain backwards-compatible because `earlierUserIntent` is optional.
+- Retaining the exact original user prompt across chat compaction, or changing classifier behavior outside the paths listed below.
 
 ## Design
 
@@ -86,6 +86,7 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 - `prepareAutoModeEvaluation` reads `messages = llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? []` and `earlierUserIntent = llmClient?.getEarlierUserIntent?.(MAX_TRANSCRIPT_MESSAGES)` synchronously against the same history snapshot (returning `earlierUserIntent` when non-empty and keeping test doubles without `getEarlierUserIntent` fully compatible).
 - **Covering both `CoreToolScheduler` and ACP `Session`**: `tool-call-permission.ts` spreads `...classifierCtx` from `prepareAutoModeEvaluation` directly into `evaluateAutoMode`, forwarding `earlierUserIntent` explicitly. The ACP session Auto-approval helper (`session-auto-approval.ts`) similarly destructures `{ actionFingerprint, fallback, ...classifierCtx }` and spreads `...classifierCtx` into `evaluateAutoMode`, so both production paths forward `earlierUserIntent` explicitly with no hidden side channel. Callers that construct `evaluateAutoMode` inputs from only `messages` must forward `earlierUserIntent` themselves.
 - `EvaluateAutoModeInput` and `ClassifierInput` both accept optional `earlierUserIntent?: EarlierUserIntentSnapshot`, and `classifyAction` forwards it unchanged as the 5th argument to `buildClassifierContents`.
+- Hosted `qwen serve` permission classification (`hosted-harness-model.ts`) computes `extractEarlierUserIntent(classifierMessages, MAX_TRANSCRIPT_MESSAGES)` over the exact message array it passes to `classifyAction`, closing the same long-session gap for served sessions.
 
 ## Files affected
 
@@ -100,6 +101,7 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 - `packages/core/src/permissions/classifier-transcript.intent.test.ts`: focused unit & integration tests covering extraction, window clamping, head+tail bounded oversized entries with surrogate safety, no-clone/no-mutation reads, security exclusions (including producer-rendered session references), redaction, budgets, chronological revocation, `LlmChat`/`LlmClient`, shared `prepareAutoModeEvaluation -> evaluateAutoMode` forwarding, and missing-method test doubles.
 - `packages/core/src/permissions/classifier-transcript.references.test.ts` checks both the snapshot and the rendered transcript using real file and MCP producers.
 - `packages/core/src/core/tool-call-permission.test.ts`: drives the real `evaluateToolCallInAutoMode` wrapper against a >40-message history and asserts the classifier request begins with the earlier-user-intent block. ACP `session-auto-approval.ts` is unchanged in this PR and relies on spreading the prepared classifier context (structurally covered).
+- `packages/serve/src/hosted-harness-model.ts` & `packages/serve/src/hosted-harness-model.long-session-intent.test.ts`: hosted `qwen serve` permission classifier forwards `earlierUserIntent` extracted from the same classifier message array.
 - `docs/design/auto-mode-long-session-intent.md` & `docs/design/auto-mode-long-session-intent.zh-CN.md`: bilingual design documentation.
 
 ## Risks and tradeoffs
@@ -115,7 +117,7 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 - New `classifier-transcript.intent.test.ts` verifies:
   1. History length `<= 40` produces empty earlier intent and unchanged transcript output.
   2. Long sessions (`> 40` messages) retain the earliest eligible request and up to 3 most recent out-of-window constraints/revocations with chronological and omission labels.
-  3. Strict security exclusions: assistant prose, compaction `<state_snapshot>` summaries (including boundary lengths where summary/ack straddle `windowStart`), tool `functionResponse` payloads, `AUTO_MEMORY_SNAPSHOT_METADATA` and stripped memory catalog snapshots, attached text resources (`TEXT_ATTACHMENT_METADATA`) and unmarked `File:` reference bodies, unredacted `<ask_user_reply>` (both pure and mixed), `<system-reminder>`, `<qwen:user-prompt-submit-context>`, `<qwen:async-hook-context>`, `<task-notification>`, `<agent_message>`/`<agent_mention>`, `<cross_session_message>` (peer and controller), directory context, and cleared-media placeholders never appear as authorized earlier user intent.
+  3. Strict security exclusions: assistant prose, compaction `<state_snapshot>` summaries (including boundary lengths where summary/ack straddle `windowStart`), tool `functionResponse` payloads, `AUTO_MEMORY_SNAPSHOT_METADATA` and stripped memory catalog snapshots, attached text resources (`TEXT_ATTACHMENT_METADATA`) and unmarked `File:` reference bodies, empty MCP resource diagnostics, unredacted `<ask_user_reply>` (both pure and mixed), `<system-reminder>`, `<qwen:user-prompt-submit-context>`, `<qwen:async-hook-context>`, `<task-notification>`, `<agent_message>`/`<agent_mention>`, `<cross_session_message>` (peer and controller), directory context, and cleared-media placeholders never appear as authorized earlier user intent. Entries suppressed specifically as attachment-like content still increment `totalCount` so the rendered block carries an explicit omission marker instead of claiming completeness.
   4. Mid-turn user constraints attached to a `functionResponse` entry are retained while the tool result is stripped.
   5. Entry count, per-entry character (including UTF-16 surrogate safety), and aggregate character budgets are enforced, prioritizing newest constraints and initial task request.
   6. Later out-of-window and in-window user revocations appear in clear chronological order after earlier authorization.
@@ -126,4 +128,4 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 
 ## Open questions
 
-None for this scope. Persisting an immutable original-user-prompt anchor across chat compaction or wiring `hosted-harness-model.ts` can be evaluated separately if needed.
+None for this scope. Persisting an immutable original-user-prompt anchor across chat compaction can be evaluated separately if needed.

@@ -22,7 +22,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 - 修改分类器模型解析、主模型兜底路由、超时设置、拒绝文案或 `system-prompt.ts`。
 - 在窗口外保留 assistant 回复、工具输出或脱离窗口内配对调用的 `ask_user_question` 确认答复。
-- 修改直接调用 `classifyAction` 的 `hosted-harness-model.ts`（`earlierUserIntent` 为可选参数，调用点天然向后兼容）。
+- 跨会话压缩保留原始用户任务原文，或改变下述路径之外的分类器行为。
 
 ## 设计方案
 
@@ -86,6 +86,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `prepareAutoModeEvaluation` 在同一同步执行点连续读取 `messages = llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? []` 与 `earlierUserIntent = llmClient?.getEarlierUserIntent?.(MAX_TRANSCRIPT_MESSAGES)`，并在非空时随结果返回；对缺少 `getEarlierUserIntent` 的 `llmClient` 测试替身完全向后兼容。
 - **同时覆盖 `CoreToolScheduler` 与 ACP `Session`**：`tool-call-permission.ts` 将 `prepareAutoModeEvaluation` 的剩余字段通过 `...classifierCtx` 直接透传给 `evaluateAutoMode`；ACP 会话的 Auto 审批辅助函数（`session-auto-approval.ts`）同样解构 `{ actionFingerprint, fallback, ...classifierCtx }` 并将 `...classifierCtx` 展开传入 `evaluateAutoMode`，两条生产路径都显式透传 `earlierUserIntent`，不存在隐藏侧信道。若未来调用方仅凭 `messages` 手工构造 `evaluateAutoMode` 入参，必须自行透传 `earlierUserIntent`。
 - `EvaluateAutoModeInput` 与 `ClassifierInput` 均新增可选字段 `earlierUserIntent?: EarlierUserIntentSnapshot`，`classifyAction` 将其原样透传为 `buildClassifierContents` 的第 5 参数。
+- 托管 `qwen serve` 权限分类路径（`hosted-harness-model.ts`）对传给 `classifyAction` 的同一消息数组计算 `extractEarlierUserIntent(classifierMessages, MAX_TRANSCRIPT_MESSAGES)`，为托管会话闭合同样的长会话缺口。
 
 ## 涉及文件
 
@@ -100,6 +101,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、窗口夹紧、超长条目首尾保留与代理对安全、零克隆/零修改读取、安全排除（含生产者渲染的会话引用）、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、共享 `prepareAutoModeEvaluation -> evaluateAutoMode` 透传路径及缺方法测试替身。
 - `packages/core/src/permissions/classifier-transcript.references.test.ts` 使用实际的文件与 MCP 资源生成逻辑验证快照和最终 transcript。
 - `packages/core/src/core/tool-call-permission.test.ts`：驱动真实 `evaluateToolCallInAutoMode` 包装层，用超 40 条历史断言分类器请求以窗口外意图块开头；ACP `session-auto-approval.ts` 本 PR 未修改，依赖展开已准备分类器上下文（结构性覆盖）。
+- `packages/serve/src/hosted-harness-model.ts` 与 `packages/serve/src/hosted-harness-model.long-session-intent.test.ts`：托管 `qwen serve` 权限分类器从同一分类消息数组提取并转发 `earlierUserIntent`。
 - `docs/design/auto-mode-long-session-intent.md` 与 `docs/design/auto-mode-long-session-intent.zh-CN.md`：中英文双语设计文档。
 
 ## 风险与权衡
@@ -115,7 +117,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - 新增 `classifier-transcript.intent.test.ts` 覆盖：
   1. 历史长度 `<= 40` 时窗口外意图为空且输出与既有完全一致。
   2. 长会话（`> 40` 条）保留最早仍符合条件的请求及最多 3 条最近窗口外约束/撤销，带清晰时间顺序与省略标注。
-  3. 严格安全排除：assistant 文本、压缩 `<state_snapshot>` 摘要（含摘要与 ack 跨 `windowStart` 边界）、`functionResponse` 载荷、带 metadata 与丢失 metadata 的 auto-memory 快照、附件文本资源（`TEXT_ATTACHMENT_METADATA`）与无标记 `File:` 引用正文、未脱敏 `<ask_user_reply>`（纯回复与混合文本）、`<system-reminder>`、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>`/`<agent_mention>`、`<cross_session_message>`（peer 与 controller）、目录上下文和媒体清理占位符均绝不作为授权用户意图出现。
+  3. 严格安全排除：assistant 文本、压缩 `<state_snapshot>` 摘要（含摘要与 ack 跨 `windowStart` 边界）、`functionResponse` 载荷、带 metadata 与丢失 metadata 的 auto-memory 快照、附件文本资源（`TEXT_ATTACHMENT_METADATA`）与无标记 `File:` 引用正文、空 MCP 资源诊断、未脱敏 `<ask_user_reply>`（纯回复与混合文本）、`<system-reminder>`、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>`/`<agent_mention>`、`<cross_session_message>`（peer 与 controller）、目录上下文和媒体清理占位符均绝不作为授权用户意图出现。仅因附件类内容被抑制的窗口外条目仍递增 `totalCount`，使渲染区块显式标出省略而非宣称完整。
   4. 工具执行期间合并在 `functionResponse` 条目中的用户插话约束被保留，而工具结果被彻底剥离。
   5. 条数上限、单条字符上限（含 UTF-16 代理对安全）和总字符上限严格生效，且优先保留最新约束与初始任务。
   6. 后续窗口外和窗口内撤销指令按清晰时间顺序排在早期授权之后。
@@ -126,4 +128,4 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 ## 未决问题
 
-本范围内无未决问题。跨压缩持久化原始用户任务锚点或为直调 `classifyAction` 的 `hosted-harness-model.ts` 单独接线，可视后续需求独立评估。
+本范围内无未决问题。跨压缩持久化原始用户任务锚点可视后续需求独立评估。

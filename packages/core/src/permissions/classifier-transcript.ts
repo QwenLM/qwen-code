@@ -601,7 +601,10 @@ export function extractEarlierUserIntent(
     }
     if (i >= windowStart) continue;
     const text = extractGenuineUserText(entry);
-    if (text === undefined) continue;
+    if (text === undefined) {
+      if (hasAttachmentLikeContent(entry)) totalCount++;
+      continue;
+    }
     eligible.push({ ordinal: ++totalCount, text });
   }
 
@@ -617,19 +620,35 @@ export function extractEarlierUserIntent(
   });
 }
 
-function extractGenuineUserText(entry: Content): string | undefined {
-  const parts = entry.parts;
-  if (!parts || parts.length === 0) return undefined;
-  if (!parts.some((part) => typeof part.text === 'string')) return undefined;
-  if (
+function isNonUserWholeEntry(entry: Content): boolean {
+  return (
     isSystemReminderContent(entry) ||
     isApiHistoryDirectoryContext(entry) ||
     isApiHistoryDeliveredNotificationTurn(entry) ||
     isDeliveredNotificationTurn(entry) ||
     isAgentEnvelopeContent(entry)
-  ) {
-    return undefined;
-  }
+  );
+}
+
+function isOmittableUserEntry(entry: Content): boolean {
+  const parts = entry.parts;
+  if (!parts || parts.length === 0) return false;
+  if (!parts.some((part) => typeof part.text === 'string')) return false;
+  return !isNonUserWholeEntry(entry);
+}
+
+function hasAttachmentLikeContent(entry: Content): boolean {
+  if (!isOmittableUserEntry(entry) || !entry.parts) return false;
+  return entry.parts.some(
+    (part) =>
+      part.partMetadata?.[TEXT_ATTACHMENT_METADATA] !== undefined ||
+      (typeof part.text === 'string' && isAttachedFileContentText(part.text)),
+  );
+}
+
+function extractGenuineUserText(entry: Content): string | undefined {
+  const parts = entry.parts;
+  if (!isOmittableUserEntry(entry) || !parts) return undefined;
 
   const texts: string[] = [];
   for (const { text } of classifierTextParts(parts)) {
@@ -666,6 +685,9 @@ export function* classifierTextParts(parts: readonly Part[]) {
     const marker = stripClosedSystemReminderBlocks(part.text)
       .replace(MID_TURN_USER_MESSAGE_PREFIX_PATTERN, '')
       .trim();
+    if (isMcpResourceDiagnosticText(marker)) {
+      continue;
+    }
     if (marker === REFERENCED_FILES_HEADER.trim()) {
       // readManyFiles wraps all files together. A body can itself contain a delimiter.
       fileEnd = parts.findLastIndex(
@@ -716,11 +738,16 @@ function isPeerEnvelopeText(text: string): boolean {
   );
 }
 
+function isMcpResourceDiagnosticText(text: string): boolean {
+  return /^--- MCP resource .+: [^\n]* ---$/.test(text.trim());
+}
+
 function isAttachedFileContentText(text: string): boolean {
   return (
     EMBEDDED_FILE_CONTEXT_PATTERN.test(text) ||
     text.startsWith(REFERENCED_FILES_HEADER.trim()) ||
     text.startsWith('--- Content from MCP resource ') ||
+    isMcpResourceDiagnosticText(text) ||
     /^Content from [^\n]+:\s*\n/.test(text)
   );
 }

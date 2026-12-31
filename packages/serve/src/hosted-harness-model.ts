@@ -41,6 +41,10 @@ import type {
 } from '@google/genai';
 import { classifyAction } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
+import {
+  extractEarlierUserIntent,
+  MAX_TRANSCRIPT_MESSAGES,
+} from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
 import type { HostedLoopClassifier } from './hosted-loop-session.js';
 import { withHostedStreamingFallback } from './hosted-streaming-fallback.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1517,10 +1521,16 @@ async function runPreparedHostedHarnessTextTurn(
       const prompt = userText.get(input.promptId);
       if (!input.resumeFromToolResults && !input.resumeModel && prompt)
         messages.push({ role: 'user', parts: [{ text: prompt }] });
+      const classifierMessages = [...messages, ...classifierActions];
+      const earlierUserIntent = extractEarlierUserIntent(
+        classifierMessages,
+        MAX_TRANSCRIPT_MESSAGES,
+      );
       const result = await classifyAction({
         toolName: call.name,
         toolParams: call.args,
-        messages: [...messages, ...classifierActions],
+        messages: classifierMessages,
+        ...(earlierUserIntent.entries.length > 0 ? { earlierUserIntent } : {}),
         config: withHostedStreamingFallback(config),
         signal,
       });
