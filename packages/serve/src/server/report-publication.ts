@@ -4,13 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
+import { scanForSecrets } from '@qwen-code/qwen-code-core/memory/secret-scanner.js';
 import {
   renderReportHtml,
   type ReportBlock,
   type ReportDocumentV1,
 } from '@qwen-code/web-templates';
 import { z } from 'zod';
+import { isCredentialName } from '../support/utils/credential-names.js';
 
 const lifetimeMs = 5 * 60_000;
 const maxPending = 256;
@@ -47,27 +50,64 @@ const confirmationSchema = z.strictObject({
 });
 
 const credentialName =
-  /(?:password|passwd|pwd|secret|token|api[ _-]?key|(?:access|refresh|auth|session|id)[ _-]?token|(?:client|app)[ _-]?secret|secret[ _-]?access[ _-]?key|access[ _-]?key[ _-]?secret|private[ _-]?key|authorization|密码|密钥|令牌)/i;
+  /(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|(?:access|refresh|auth|session|id)[ _-]?token|(?:client|app)[ _-]?secret|secret[ _-]?access[ _-]?key|access[ _-]?key(?:[ _-]?(?:secret|id))?|private[ _-]?key|authorization|session[ _-]?id|cookie|credentials?|\b(?:otp|pin)\b|密码|密钥|令牌)/i;
 const credentialField = new RegExp(`^${credentialName.source}$`, 'i');
-const assignment = new RegExp(
-  String.raw`${credentialName.source}["']?\s*[:=：]\s*["']?[^\s"',}]`,
+const tokenMetric =
+  /(?:input|output|total|prompt|completion|cost per|price per|输入|输出)[ _-]?token/i;
+const tokenColumn = new RegExp(
+  `^(?:${tokenMetric.source}|token)(?:[ _-]?(?:count|usage|cost|price))?$`,
   'i',
 );
+const amount = /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/;
+const metricValue = new RegExp(
+  String.raw`^${amount.source}(?=$|[\s,;。；]|[.](?:\s|$))`,
+);
+const numericCell = new RegExp(`^${amount.source}$`);
+const assignment = new RegExp(
+  String.raw`(${tokenMetric.source}|${credentialName.source})(["']?\s*[:=]\s*["']?)(?=[^\s"',}])`,
+  'gi',
+);
 const credentialValue =
-  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\bbearer\s+[\w+/.-]+|:\/\/[^\s/:@]+:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|LTAI[\w]{12,})/i;
+  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer\s+(?!tokens?\b\s+[a-z])[\w+/.-]+|:\/\/[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|LTAI\w{12,}|pypi-[\w-]{16,}|xox[baprs]-[\w-]{10,})/i;
 const sensitive =
-  /e[ _-]?mail|phone|mobile|address|ssn|passport|credit[ _-]?card|identity|password|secret|token|api[ _-]?key|邮箱|电话|手机|地址|身份证|银行卡|姓名|密码|密钥|令牌|\S@\S/i;
+  /e[ _-]?mail|phone|mobile|address|ssn|passport|credit[ _-]?card|identity|\b(?:full|first|last)[ _-]?name\b|邮箱|电话|手机|地址|身份证|银行卡|姓名|\S@\S|\b(?:1[3-9]\d{9}|\d{3}-\d{2}-\d{4}|(?:\d{4}[ -]?){3}\d{4}|\d{17}[\dX])\b/i;
 
-function inspectText(value: string): boolean {
-  if (credentialValue.test(value) || assignment.test(value)) {
+// Only the matching view changes. Render and bind the original snapshot.
+function matchingText(value: string): string {
+  return value
+    .normalize('NFKC')
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .replace(/\\+(['"])/g, '$1')
+    .replace(/&(?:quot|apos|#34|#39);/gi, '"')
+    .replace(/\\u003d/gi, '=')
+    .replace(/\\u003a/gi, ':');
+}
+
+function inspectText(input: string): boolean {
+  const value = matchingText(input);
+  if (scanForSecrets(value).length || credentialValue.test(value)) {
+    throw new Error('report-credential');
+  }
+  for (const match of value.matchAll(assignment)) {
+    const [prefix, name, separator] = match;
+    const rest = value.slice(match.index + prefix.length);
+    if (separator.trim() === ':') {
+      if (tokenMetric.test(name) && metricValue.test(rest)) continue;
+      if (/^[a-z]+(?:[ \t]+[a-z]+)+[.!?]?(?:$|\r?\n)/i.test(rest)) continue;
+    }
     throw new Error('report-credential');
   }
   for (const match of value.matchAll(/\bBasic\s+([A-Za-z0-9+/]+=*)/gi)) {
-    if (Buffer.from(match[1], 'base64').includes(':')) {
+    const decoded = Buffer.from(match[1], 'base64');
+    if (
+      decoded.includes(':') &&
+      isUtf8(decoded) &&
+      !/\p{Cc}/u.test(decoded.toString())
+    ) {
       throw new Error('report-credential');
     }
   }
-  return sensitive.test(value);
+  return sensitive.test(value) || credentialName.test(value);
 }
 
 function inspectBlock(block: ReportBlock) {
@@ -79,14 +119,27 @@ function inspectBlock(block: ReportBlock) {
     if (block.type === 'chart') fields.push(block.alt);
     else {
       block.columns.forEach(({ key, label }, index) => {
-        const secret =
-          credentialField.test(key.trim()) ||
-          credentialField.test(label.trim());
+        const credentials = [key, label]
+          .map((header) =>
+            matchingText(header)
+              .trim()
+              .replace(/^[A-Z]+ · /, ''),
+          )
+          .filter(
+            (name) => credentialField.test(name) || isCredentialName(name),
+          );
+        const metric = credentials.every((name) => tokenColumn.test(name));
         const headers = [key, label].map(inspectText);
-        let flagged = secret || headers.includes(true);
+        let flagged = credentials.length > 0 || headers.includes(true);
         for (const row of block.rows) {
           const cell = String(row[index] ?? '').trim();
-          if (secret && cell) throw new Error('report-credential');
+          if (
+            credentials.length &&
+            cell &&
+            !(metric && numericCell.test(cell))
+          ) {
+            throw new Error('report-credential');
+          }
           if (inspectText(cell)) flagged = true;
         }
         if (flagged) sensitiveColumns.push(index);

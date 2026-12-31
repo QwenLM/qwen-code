@@ -45,6 +45,12 @@ Core cleans the owning project's draft only after successful transcript removal,
 3. `publish` accepts only `publicationId`, `revision` and explicit confirmation, never arbitrary HTML, paths, commands or destinations. Recheck authorization and bindings. Support local artifacts; OSS additionally requires trusted host authorization and explicit user confirmation. Highlight public reads. Do not expose direct `host` commands. Keep downloads available without remote publishing; `file://` is not a share link.
 4. Give each new publication a distinct ID and deduplicate the same operation by ID. Never automatically retry unknown outcomes. Preserve the link and report separate statuses if upload succeeds but registration fails. Cancellation does not revoke an upload.
 
+### Publication checks
+
+Serve checks report text, scope labels, table headers and cells, and chart alt text. Normalize text only for matching. Bind and return the original rendered HTML. Reuse the shared credential scanner and block explicit assignments without echoing values. A usage note such as `输出 Token：128`, a price such as `Cost per token: $0.0001`, or a numeric `Token` column may trigger a warning. Each must remain confirmable with the original content, including when the editor prefixes a column label with its letter.
+
+The checks are heuristic. Reviewers must also inspect the charts. PNG validation checks structure and dimensions. Text in pixels and embedded metadata is outside the text scan.
+
 ### R4b host boundary
 
 Serve and the TypeScript SDK use POST `report/prepare` with `expectedRevision` and POST `report/publish` with the confirmation above. Both require an authenticated OAuth subject, a live owner with an internal artifact registrar and explicit writable publication authorization injected by the host for that subject, workspace and session. Shared tokens, loopback and client IDs are insufficient. Default CLI deployments remain disabled until a host provides policy. Only a private runtime directory or a host-selected OSS bucket with explicit ACL is eligible. Cancellation before handoff does not publish; after handoff a lost result is unknown. Registration uses the client-initiated source with server-only published storage, no turn and no tool. Local and OSS registrations are live-only to prevent durable artifact events from being copied into forked history. Test all destinations offline.

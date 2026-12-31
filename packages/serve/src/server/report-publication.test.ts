@@ -146,7 +146,100 @@ describe('report publication preflight', () => {
   );
 
   it.each([
+    'Basic Overview',
+    'Basic overview',
+    '输出 Token：128',
+    '输出 Token：128，输入 Token：256。',
+    'Cost per token: $0.0001',
+    'input_token: 1920',
+    'password: rotate quarterly in the admin console',
+    'Token: see the settings page',
+    'Secret: sauce recipe',
+    'Authorization: required for all endpoints',
+    'Bearer token rotation happens weekly',
+  ])(
+    'allows ordinary report text %s without altering the snapshot',
+    (title) => {
+      const doc = { ...report, title, description: '' };
+      const service = new ReportPublicationPreflight();
+      const preview = service.prepare(local, doc);
+      expect(
+        service.confirm(local, doc, {
+          publicationId: preview.publicationId,
+          revision: doc.revision,
+          confirmed: true,
+        }).html,
+      ).toBe(renderReportHtml(doc));
+    },
+  );
+
+  it.each([
+    ['B', 'B · Token', 128],
+    ['B', 'Token', '1,234,567'],
+    ['token', 'Token count', 0],
+    ['input_token', 'Input Token', '128'],
+    ['B', 'B · Cost per token', '$0.0001'],
+  ] as const)('warns on token counts in %s / %s', (key, label, count) => {
+    const { checks } = new ReportPublicationPreflight().prepare(local, {
+      ...report,
+      blocks: [
+        {
+          ...table,
+          columns: [
+            { key: 'A', label: 'Model' },
+            { key, label },
+          ],
+          rows: [['Qwen', count]],
+        },
+      ],
+    });
+    expect(checks.blocks[0].sensitiveColumns).toEqual([1]);
+  });
+
+  it('warns on the title alone without rewriting the original text', () => {
+    const doc = { ...report, title: 'E\u200bmail summary', description: '' };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.sensitiveHeader).toBe(true);
+    expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it.each([
+    ['Full Name', 'Alice'],
+    ['Email', 'example'],
+    ['Contact', 'person@example.org'],
+    ['Contact', '13800138000'],
+    ['Contact', '4111 1111 1111 1111'],
+    ['Contact', '123-45-6789'],
+  ])('warns on the label or cell alone #%#', (label, value) => {
+    const { checks } = new ReportPublicationPreflight().prepare(local, {
+      ...report,
+      description: '',
+      blocks: [
+        {
+          ...table,
+          columns: [{ key: 'A', label }, table.columns[1]],
+          rows: [[value, 0]],
+        },
+      ],
+    });
+    expect(checks.sensitiveHeader).toBe(false);
+    expect(checks.blocks[0].sensitiveColumns).toEqual([0]);
+  });
+
+  it.each([
     { description: 'password=fixture' },
+    { description: 'token=fixture' },
+    { description: 'token: 123456' },
+    { description: 'password: "two words"' },
+    { description: 'Authorization: Bearer fixture' },
+    { description: 'access_token: 123456' },
+    { description: '输出 Token：128, password=fixture' },
+    { description: 'pass\u200bword=fixture' },
+    { description: 'ｐａｓｓｗｏｒｄ：fixture' },
+    { description: '{\\"password\\":\\"fixture\\"}' },
+    { description: '&quot;password&quot;: &quot;fixture&quot;' },
+    { description: 'password\\u003dfixture' },
+    { description: 'redis://:fixture@example.org/' },
     { title: 'Bearer fixture' },
     { title: `Basic ${Buffer.from('a:b').toString('base64')}` },
     { title: 'https://user:fixture@example.org/' },
@@ -184,6 +277,54 @@ describe('report publication preflight', () => {
   ])('blocks credentials without echoing data #%#', (patch) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, { ...report, ...patch }),
+    ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    'ghp_' + 'x'.repeat(36),
+    'github_pat_' + 'x'.repeat(82),
+    'AKIA' + 'X'.repeat(16),
+    'LTAI' + 'X'.repeat(16),
+    'ASIA' + 'X'.repeat(16),
+    'AIza' + 'x'.repeat(35),
+    'glpat-' + 'x'.repeat(20),
+    'npm_' + 'x'.repeat(36),
+    'hf_' + 'x'.repeat(34),
+    'pypi-' + 'x'.repeat(24),
+    'xox' + 'b-' + 'x'.repeat(24),
+    'sk_live_' + 'x'.repeat(24),
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+  ])('blocks recognizable credentials in cells #%#', (value) => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [{ ...table, rows: [['example', value]] }],
+      }),
+    ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    ['user_password', 'Value'],
+    ['B', 'B · API Key'],
+    ['openaiApiKey', 'Key'],
+    ['access_key', 'Access Key'],
+    ['session_id', 'Session ID'],
+    ['passphrase', 'Value'],
+    ['B', 'B · PIN'],
+    ['refresh_token', 'Token'],
+    ['token', 'Token'],
+  ])('blocks nonempty credential columns %s / %s', (key, label) => {
+    expect(() =>
+      new ReportPublicationPreflight().prepare(local, {
+        ...report,
+        blocks: [
+          {
+            ...table,
+            columns: [{ key, label }, table.columns[1]],
+            rows: [['fixture', 0]],
+          },
+        ],
+      }),
     ).toThrow(/^report-credential$/);
   });
 
