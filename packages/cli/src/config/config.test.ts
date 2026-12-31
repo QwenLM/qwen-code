@@ -53,7 +53,10 @@ import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
 } from '@qwen-code/settings/config/trustedFolders.js';
-import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
+import {
+  loadMcpApprovals,
+  resetMcpApprovalsForTesting,
+} from './mcpApprovals.js';
 import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
 import {
   applyProjectHooksApproval,
@@ -3760,31 +3763,11 @@ describe('loadCliConfig', () => {
     expect(config.getMcpServers()).toEqual({});
   });
 
-  it('gates unapproved workspace MCP servers in non-interactive runs', async () => {
-    process.argv = ['node', 'script.js', '-p', 'hello'];
-    const argv = await parseArguments();
-    const config = await loadCliConfig(
-      {
-        mcpServers: {
-          'workspace-server': {
-            command: 'workspace-cmd',
-            scope: 'workspace',
-          },
-          'user-server': {
-            command: 'user-cmd',
-          },
-        },
-      },
-      argv,
-    );
-
-    expect(config.isInteractive()).toBe(false);
-    expect(config.isMcpServerPendingApproval('workspace-server')).toBe(true);
-    expect(config.isMcpServerPendingApproval('user-server')).toBe(false);
-  });
-
   it('keeps session-injected MCP servers ungated in non-interactive runs', async () => {
     process.argv = ['node', 'script.js', '-p', 'hello'];
+    for (const name of ['workspace-server', 'ide-only']) {
+      await loadMcpApprovals().setState(process.cwd(), name, {}, 'rejected');
+    }
     const argv = await parseArguments();
     const config = await loadCliConfig(
       {
@@ -6682,9 +6665,15 @@ describe('loadCliConfig with includeDirectories', () => {
         .projectHooksPendingApproval;
 
     const lastParams = () => mockConfigConstructorParams.mock.lastCall?.[0];
+    const originalIsTTY = process.stdin.isTTY;
 
     beforeEach(() => {
+      process.stdin.isTTY = true;
       vi.mocked(getProjectHooksApprovalState).mockReturnValue('pending');
+    });
+
+    afterEach(() => {
+      process.stdin.isTTY = originalIsTTY;
     });
 
     it.each([
@@ -6733,7 +6722,7 @@ describe('loadCliConfig with includeDirectories', () => {
       });
 
       expect(vi.mocked(getProjectHooksApprovalState).mock.calls).toEqual([
-        [approval],
+        [approval, false, cwd],
       ]);
     });
 

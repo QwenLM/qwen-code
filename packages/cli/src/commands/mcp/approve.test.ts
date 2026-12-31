@@ -10,9 +10,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
+const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
-  writeStderrLine: vi.fn(),
+  writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),
 }));
 
@@ -51,6 +52,7 @@ describe('qwen mcp approve / reject', () => {
     resetMcpApprovalsForTesting();
     cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(dir);
     mockWriteStdoutLine.mockClear();
+    mockWriteStderrLine.mockClear();
   });
 
   afterEach(() => {
@@ -122,6 +124,44 @@ describe('qwen mcp approve / reject', () => {
     writeMcpJson({ slack: { command: 'node' } });
     await run(rejectCommand, { name: 'slack', all: false });
     expect(stateOf('slack')).toBe('rejected');
+  });
+
+  it('reports a failed rejection when the project approval record is invalid', async () => {
+    writeMcpJson({ slack: { command: 'node' } });
+    const root = os.platform() === 'win32' ? dir.toLowerCase() : dir;
+    fs.writeFileSync(
+      path.join(dir, MCP_APPROVALS_FILENAME),
+      JSON.stringify({ [root]: null }),
+    );
+
+    const exitCode = process.exitCode;
+    try {
+      await run(rejectCommand, { name: 'slack', all: false });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = exitCode;
+    }
+    expect(output()).not.toContain('Rejected MCP server');
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('approval record is invalid'),
+    );
+  });
+
+  it('reports a failed rejection when the approvals file contains malformed JSON', async () => {
+    writeMcpJson({ slack: { command: 'node' } });
+    fs.writeFileSync(path.join(dir, MCP_APPROVALS_FILENAME), '{bad json');
+
+    const exitCode = process.exitCode;
+    try {
+      await run(rejectCommand, { name: 'slack', all: false });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = exitCode;
+    }
+    expect(output()).not.toContain('Rejected MCP server');
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('could not be loaded'),
+    );
   });
 
   it('approves all with --all', async () => {

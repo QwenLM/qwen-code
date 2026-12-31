@@ -2,7 +2,7 @@
 
 [English](2026-12-23-one-shot-headless-runs.md) | [简体中文](2026-12-23-one-shot-headless-runs.zh-CN.md)
 
-Status: items 1 to 8 and 11 of the [delivery](#delivery) are implemented; 9, 10 and 12 are not. "Today" means the behavior before the item that changes it.
+Items 1 to 8, 11 and 12 of the [delivery](#delivery) are implemented. Items 9 and 10 are pending. "Today" means the behavior before the item that changes it.
 
 ## Problem
 
@@ -58,11 +58,13 @@ Scripts and SDK programs that rely on the classifier today must name what they n
 
 ## What the repository brings along
 
+The Docker and Podman whole-CLI sandboxes use the existing project approval rules. The sandbox child gets its own system settings and workspace path.
+
 - **Approval mode.** `tools.approvalMode` in the repository's `.qwen/settings.json` counts, whatever its value, and overrides the user's own setting. Only the administrator's system settings and the command line override it. This stays as it is today.
 - **MCP servers.** Servers defined in the repository, in `.mcp.json` or in `.qwen/settings.json`, start without prior approval in one-shot runs and with stream-JSON input. Today they stay off until someone approved them, and the run does not say so: the script only lacks tools it expects, and nobody can approve them while it runs. A server that the user rejected stays off, also when its entry changed since. Interactive sessions and ACP keep asking.
 - **Hooks.** Hooks in the repository's `.qwen/settings.json` run in the same two cases, under the same conditions. Today they are held back with a notice, unless the user trusted the folder explicitly. Holding them back while the repository's servers start would protect nothing. Hooks that the user rejected stay off, also when they changed since. Interactive sessions and ACP keep asking, and keep running the hooks at once in an explicitly trusted folder.
 
-A rejection is stored for the exact content today, so a server or hook that changed afterwards looks as if it had never been seen. Item 12 must tell the two apart: an unattended run keeps the changed one off, and an interactive session asks about it again, as today.
+A rejection is stored for the exact content today, so a server or hook that changed afterwards looks as if it had never been seen. Item 12 must tell the two apart: an unattended run keeps the changed one off, and an interactive session asks about it again, as today. If the stored decisions cannot be read, an unattended run keeps all of them off.
 
 Calls to the tools of such a server are decided like all others, so in Ask Permissions they need an allow rule or the server's `trust` setting.
 
@@ -283,7 +285,7 @@ Each item is one pull request.
 9. In one-shot runs in Auto, allow file edits, send outside reads and writes to the classifier, judge every call on its own, and ask the `PermissionRequest` hook.
 10. Show Monitor, also in YOLO, and wait for it.
 11. Start sessions of the TypeScript and Python SDKs in Ask Permissions.
-12. Start the repository's MCP servers and run its hooks in unattended runs.
+12. Start the repository's MCP servers and run its hooks in unattended runs outside the Docker and Podman whole-CLI sandboxes.
 
 What must come first:
 
