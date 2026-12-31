@@ -93,8 +93,15 @@ describe('DaemonMidTurnController', () => {
     ]);
   });
 
+  // User-facing subagents (agentId set) and internal forks (agentId unset,
+  // e.g. forked skills / background helpers) are distinct kernel paths that
+  // both share the root sessionId and set isSubagent=true; neither may pull
+  // the main session's queued messages.
   it.each([
-    ['named sub-agent', { isSubagent: true, agentId: 'agent-1' }],
+    [
+      'user-facing subagent with agentId',
+      { isSubagent: true, agentId: 'agent-1' },
+    ],
     ['internal fork without agentId', { isSubagent: true }],
   ])('does not ask for a %s', async (_label, scope) => {
     const { beforeDrain, send } = setup(async () => items('a'));
@@ -110,6 +117,10 @@ describe('DaemonMidTurnController', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  // Also covers interrupted forked skills: the forked child runs with
+  // isSubagent=true (skipped above), and an interrupted parent turn exits
+  // before prepareRequest with an aborted signal, so the old
+  // PostToolUseFailure(is_interrupt=true) path is unreachable by construction.
   it('does not ask when the turn signal is already aborted', async () => {
     const { beforeDrain, send } = setup(async () => items('a'));
     const abort = new AbortController();

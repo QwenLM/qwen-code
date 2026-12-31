@@ -268,7 +268,6 @@ export interface QwenAcpServerOptions {
   /** The secret a private parent must repeat in `initialize`. */
   readonly parentCapability: string | undefined;
   readonly toolGuardInstalled: boolean;
-  readonly midTurn?: DaemonMidTurnController;
   readonly subSessions?: DaemonSubSessionsPlugin;
   readonly sessionAccess?: DaemonSessionAccessPlugin;
   readonly skillHookTrust?: DaemonSkillHookTrustPlugin;
@@ -330,7 +329,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly retryStatus: RetryStatusTracker;
   private readonly permissionCancellation: PermissionCancellationTracker;
   private readonly planApproval: DaemonPlanApprovalController;
-  private readonly midTurn: DaemonMidTurnController;
+  private readonly midTurn = new DaemonMidTurnController();
   private readonly isWorkspaceTrusted: (workspaceDir: string) => boolean;
   private readonly workspaceReload: ReturnType<typeof createWorkspaceReload>;
   private readonly sessionContinueHost: SessionContinueHost;
@@ -640,7 +639,6 @@ export class QwenAcpServer extends AcpServer {
         this.getLiveSessionConfig(sessionId),
       );
     }
-    this.midTurn = options.midTurn ?? new DaemonMidTurnController();
     this.midTurn.connect(params.connection, {
       isLive: (sessionId) => this.manager.isLive(sessionId),
       submit: async (sessionId, uuid, content) => {

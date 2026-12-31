@@ -103,7 +103,10 @@ export class DaemonMidTurnController {
   }
 
   async beforeInterTurnDrain(scope: InterTurnDrainScope): Promise<void> {
-    // The user writes to the main agent, not to its sub-agents or internal forks.
+    // Both user-facing subagents (agentId set) and internal forks (agentId
+    // unset, e.g. forked skills and background helpers) share the root
+    // sessionId and run with isSubagent=true; neither should drain user input
+    // queued for the main session.
     if (scope.isSubagent) return;
     await this.pull(scope.sessionId, scope.signal);
   }
@@ -164,8 +167,9 @@ export class DaemonMidTurnController {
   private async pull(sessionId: string, signal?: AbortSignal): Promise<void> {
     const key = normalizeSessionId(sessionId);
     const generation = this.generationOf(key);
+    const connection = this.connection;
     if (
-      typeof this.connection?.extMethod !== 'function' ||
+      !hasExtMethod(connection) ||
       !this.queue?.isLive(sessionId) ||
       signal?.aborted ||
       this.isSendNowInFlight(key)
@@ -173,7 +177,7 @@ export class DaemonMidTurnController {
       return;
     }
     if (!this.unavailable) {
-      await this.request(sessionId, key, generation, signal);
+      await this.request(connection, sessionId, key, generation, signal);
     }
     // A message that arrives after a cancel, close, or send-now waits for the
     // next prompt rather than entering a turn that is ending.
@@ -205,15 +209,12 @@ export class DaemonMidTurnController {
 
   /** Waits for the answer for a while; a late one is held all the same. */
   private async request(
+    connection: Pick<AgentSideConnection, 'extMethod'>,
     sessionId: string,
     key: string,
     generation: number,
     signal?: AbortSignal,
   ): Promise<void> {
-    const connection = this.connection as Pick<
-      AgentSideConnection,
-      'extMethod'
-    >;
     const answered = requestDaemon(connection, MID_TURN_QUEUE_DRAIN_METHOD, {
       sessionId,
     }).then(
@@ -301,6 +302,12 @@ export class DaemonMidTurnController {
     if (held) held.unshift(...messages);
     else this.held.set(key, [...messages]);
   }
+}
+
+function hasExtMethod(
+  connection: Partial<Pick<AgentSideConnection, 'extMethod'>> | undefined,
+): connection is Pick<AgentSideConnection, 'extMethod'> {
+  return typeof connection?.extMethod === 'function';
 }
 
 /** Reads `items`, or from an older host the plain `messages`. */
