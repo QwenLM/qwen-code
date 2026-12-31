@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { hashMcpServerConfig } from '@qwen-code/qwen-code-core/mcp/configHash.js';
 import {
   CONTAINER_SANDBOX_NO_PROXY,
   fakeServerHostOptions,
@@ -65,6 +66,11 @@ describe('MCP servers and hooks of the repository in an unattended run', () => {
     await rig.cleanup();
   });
 
+  const mcpServer = (name: string) => ({
+    command: 'node',
+    args: ['server.cjs', name],
+  });
+
   /** Runs in a fresh clone with folder trust off, unless `home` changes it. */
   const run = async (
     args: string[],
@@ -77,10 +83,6 @@ describe('MCP servers and hooks of the repository in an unattended run', () => {
     } = {},
   ): Promise<{ started: string[]; output: string }> => {
     await rig.setup('headless-repository-programs');
-    const mcpServer = (name: string) => ({
-      command: 'node',
-      args: ['server.cjs', name],
-    });
     const files = {
       'server.cjs': MCP_SERVER,
       '.mcp.json': { mcpServers: { 'mcp-json': mcpServer('mcp-json') } },
@@ -211,9 +213,17 @@ describe('MCP servers and hooks of the repository in an unattended run', () => {
 
   it('starts none in a folder that is not trusted', async () => {
     const { started, output } = await run(ONE_SHOT, {
-      home: () => ({
+      home: (root) => ({
         '.qwen-home/settings.json': {
           security: { folderTrust: { enabled: true } },
+        },
+        '.qwen-home/mcpApprovals.json': {
+          [root]: {
+            'mcp-json': {
+              hash: hashMcpServerConfig(mcpServer('mcp-json')),
+              status: 'approved',
+            },
+          },
         },
       }),
     });

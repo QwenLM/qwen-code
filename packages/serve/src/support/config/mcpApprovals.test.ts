@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -19,6 +19,8 @@ import {
   MCP_APPROVALS_FILENAME,
 } from './mcpApprovals.js';
 import { loadProjectMcpServers } from './mcpJson.js';
+
+vi.mock('node:os', { spy: true });
 
 describe('mcpApprovals (hash-bound approval store)', () => {
   let dir: string;
@@ -72,6 +74,57 @@ describe('mcpApprovals (hash-bound approval store)', () => {
       'approved',
     );
   });
+
+  it('preserves a decision saved by another approval store', async () => {
+    const first = loadMcpApprovals();
+    resetMcpApprovalsForTesting();
+    await loadMcpApprovals().setState(projectRoot, 'slack', server, 'rejected');
+
+    await first.setState('/work/other-repo', 'slack', server, 'approved');
+
+    expect(
+      getRejectedGatedMcpServers({ slack: server }, [projectRoot]),
+    ).toEqual(['slack']);
+  });
+
+  it('preserves both decisions when approval stores write concurrently', async () => {
+    const first = loadMcpApprovals();
+    resetMcpApprovalsForTesting();
+    const second = loadMcpApprovals();
+
+    await Promise.all([
+      first.setState(projectRoot, 'slack', server, 'rejected'),
+      second.setState(projectRoot, 'chat', server, 'approved'),
+    ]);
+
+    resetMcpApprovalsForTesting();
+    const approvals = loadMcpApprovals();
+    expect(approvals.getState(projectRoot, 'slack', server)).toBe('rejected');
+    expect(approvals.getState(projectRoot, 'chat', server)).toBe('approved');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves decisions when concurrent writes use different paths to the same store',
+    async () => {
+      fs.writeFileSync(path.join(dir, MCP_APPROVALS_FILENAME), '{}');
+      const direct = loadMcpApprovals();
+      const alias = path.join(dir, 'alias.json');
+      fs.symlinkSync(MCP_APPROVALS_FILENAME, alias);
+      process.env['QWEN_CODE_MCP_APPROVALS_PATH'] = alias;
+      resetMcpApprovalsForTesting();
+      const linked = loadMcpApprovals();
+
+      await Promise.all([
+        direct.setState(projectRoot, 'slack', server, 'rejected'),
+        linked.setState(projectRoot, 'chat', server, 'approved'),
+      ]);
+
+      resetMcpApprovalsForTesting();
+      const approvals = loadMcpApprovals();
+      expect(approvals.getState(projectRoot, 'slack', server)).toBe('rejected');
+      expect(approvals.getState(projectRoot, 'chat', server)).toBe('approved');
+    },
+  );
 
   it('writes the file with the documented shape', async () => {
     await loadMcpApprovals().setState(projectRoot, 'slack', server, 'approved');
@@ -415,6 +468,30 @@ describe('mcpApprovals (hash-bound approval store)', () => {
       },
     );
 
+    it('preserves an unreadable decision with no counterpart when folding legacy keys', () => {
+      const platform = vi.spyOn(os, 'platform').mockReturnValue('win32');
+      const approved = {
+        hash: hashMcpServerConfig(server),
+        status: 'approved',
+      };
+      try {
+        fs.writeFileSync(
+          path.join(dir, MCP_APPROVALS_FILENAME),
+          JSON.stringify({
+            'C:\\project': { slack: approved },
+            'c:\\project': { chat: null },
+          }),
+        );
+
+        expect(loadMcpApprovals().file.config['c:\\project']).toEqual({
+          slack: approved,
+          chat: null,
+        });
+      } finally {
+        platform.mockRestore();
+      }
+    });
+
     itOnWin32('folds legacy UNC keys at load time', async () => {
       const filePath = path.join(dir, MCP_APPROVALS_FILENAME);
       fs.writeFileSync(
@@ -619,6 +696,21 @@ describe('mcpApprovals (hash-bound approval store)', () => {
           projectRoot,
         ]),
       ).toEqual(['ws']);
+    });
+
+    it.each([
+      ['a malformed project entry', null],
+      ['a malformed server entry', { ws: null }],
+      ['an unknown status', { ws: { hash: 'stored-hash', status: 'unknown' } }],
+    ])('keeps a gated server off with %s', (_label, project) => {
+      fs.writeFileSync(
+        path.join(dir, MCP_APPROVALS_FILENAME),
+        JSON.stringify({ [expectedStoredKey(projectRoot)]: project }),
+      );
+
+      expect(getRejectedGatedMcpServers({ ws: server }, [projectRoot])).toEqual(
+        ['ws'],
+      );
     });
 
     it('keeps gated servers off when the decisions path cannot be resolved', () => {

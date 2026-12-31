@@ -472,6 +472,18 @@ describe('hook-approvals (hash-bound approval store)', () => {
       expect(getProjectHooksApprovalState(subject(), true)).toBe('rejected');
     });
 
+    it.each([
+      ['a malformed entry', null],
+      ['an unknown status', { hash: 'stored-hash', status: 'unknown' }],
+    ])('keeps the hooks off with %s', (_label, decision) => {
+      fs.writeFileSync(
+        path.join(dir, HOOK_APPROVALS_FILENAME),
+        JSON.stringify({ [normalizeProjectRoot(projectRoot)]: decision }),
+      );
+
+      expect(getProjectHooksApprovalState(subject(), true)).toBe('rejected');
+    });
+
     it('keeps the hooks off when the decisions path cannot be resolved', () => {
       const parent = path.join(dir, 'not-a-directory');
       fs.writeFileSync(parent, '');

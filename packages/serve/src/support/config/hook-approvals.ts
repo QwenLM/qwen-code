@@ -526,14 +526,17 @@ export class LoadedHookApprovals {
   }
 
   /**
-   * Whether the user's last decision on this project's hooks was a rejection,
-   * also when they changed since. A file that cannot be read may hold one.
+   * Keeps recorded rejections in effect after edits, and withholds hooks
+   * when their decision cannot be read.
    */
   isRejected(root: string): boolean {
     const record: unknown = this.file.config[normalizeProjectRoot(root)];
     return (
       this.errors.length > 0 ||
-      (isRecord(record) && record['status'] === 'rejected')
+      (record !== undefined &&
+        (!isRecord(record) ||
+          record['status'] !== 'approved' ||
+          typeof record['hash'] !== 'string'))
     );
   }
 
