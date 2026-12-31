@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useCallback, useRef } from 'react';
 import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import { t } from '../../i18n/index.js';
 import { formatDuration, formatTokenCount } from '../utils/formatters.js';
+import { sanitizeTerminalLine } from '../utils/textUtils.js';
 
 export type AutoApprovalDisplay = {
   label: string;
@@ -15,6 +17,30 @@ export type AutoApprovalDisplay = {
 };
 
 export const autoApprovalReviewDelayMs = 500;
+
+export function useClampedAutoApproval() {
+  const seenRef = useRef(new Map<string, number>());
+  return useCallback((snapshot: AutoApprovalSnapshot | undefined) => {
+    if (!snapshot) return snapshot;
+    if (snapshot.result !== 'reviewing') {
+      seenRef.current.delete(snapshot.id);
+      return snapshot;
+    }
+    const startedAt = snapshot.stages[0]?.startedAt;
+    if (startedAt === undefined) return snapshot;
+    // A remote daemon clock can run ahead; bound the reveal wait to one delay from first sight.
+    const seenAt = seenRef.current.get(snapshot.id) ?? Date.now();
+    seenRef.current.set(snapshot.id, seenAt);
+    if (startedAt <= seenAt) return snapshot;
+    return {
+      ...snapshot,
+      stages: [
+        { ...snapshot.stages[0], startedAt: seenAt },
+        ...snapshot.stages.slice(1),
+      ],
+    };
+  }, []);
+}
 
 const sources = {
   classifier: 'classifier',
@@ -53,7 +79,7 @@ function stageLabel(stage: AutoApprovalSnapshot['stages'][number]): string {
   const parts: string[] = [t(stageName)];
   if (stage.status === 'unavailable' || stage.status === 'cancelled')
     parts.push(t(stage.status));
-  if (stage.model) parts.push(stage.model);
+  if (stage.model) parts.push(sanitizeTerminalLine(stage.model));
   if (stage.status !== 'completed') return parts.join(' · ');
   const tokenParts = [
     ['input', stage.inputTokens],

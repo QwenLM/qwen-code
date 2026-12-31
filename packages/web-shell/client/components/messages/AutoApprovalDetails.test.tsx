@@ -215,6 +215,54 @@ describe('agent launch approval', () => {
     expect(badge()?.textContent).toContain('Reviewing · Fast');
   });
 
+  it('keeps the parallel summary badge for a single foreground reviewing agent only', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const reviewing = (id: string, callId: string, extra = {}) => ({
+      ...tool,
+      callId,
+      status: 'in_progress' as const,
+      ...extra,
+      autoApproval: snapshot({
+        id,
+        result: 'reviewing',
+        stages: [
+          {
+            stage: 'fast',
+            model: 'fast-model',
+            status: 'running',
+            startedAt: 1000,
+          },
+        ],
+      }),
+    });
+    const badge = (container: HTMLElement) =>
+      container.querySelector('[data-testid="auto-approval-status"]');
+
+    const multiple = render(
+      <ParallelAgentsGroup
+        agents={[
+          reviewing('review-a', 'agent-a'),
+          reviewing('review-b', 'agent-b'),
+        ]}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    expect(badge(multiple)).toBeNull();
+
+    const background = render(
+      <ParallelAgentsGroup
+        agents={[
+          reviewing('review-bg', 'agent-bg', {
+            executionMode: 'background' as const,
+          }),
+        ]}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    expect(badge(background)).toBeNull();
+  });
+
   it('keeps the launch review reachable from a disabled group summary', () => {
     const view = render(
       <ToolGroup

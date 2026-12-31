@@ -61,6 +61,7 @@ import {
 import {
   autoApprovalDisplay,
   autoApprovalReviewDelayMs,
+  useClampedAutoApproval,
 } from '../../opentui/auto-approval-ui.js';
 import { TOOL_DISPLAY_BY_NAME } from '../../utils/tool-display-map.js';
 import { toggleKeyHint } from './ConversationMessages.js';
@@ -811,8 +812,10 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   const [autoApprovalNow, setAutoApprovalNow] = React.useState(() =>
     Date.now(),
   );
-  const autoApprovalResult = autoApproval?.result;
-  const autoApprovalStartedAt = autoApproval?.stages[0]?.startedAt;
+  const clampAutoApproval = useClampedAutoApproval();
+  const clampedAutoApproval = clampAutoApproval(autoApproval);
+  const autoApprovalResult = clampedAutoApproval?.result;
+  const autoApprovalStartedAt = clampedAutoApproval?.stages[0]?.startedAt;
   React.useEffect(() => {
     if (autoApprovalResult !== 'reviewing') return;
     const startedAt = autoApprovalStartedAt ?? Date.now();
@@ -823,8 +826,8 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
     const timer = setTimeout(() => setAutoApprovalNow(Date.now()), delay);
     return () => clearTimeout(timer);
   }, [autoApprovalResult, autoApprovalStartedAt]);
-  const autoApprovalRow = autoApproval
-    ? autoApprovalDisplay(autoApproval, autoApprovalNow)
+  const autoApprovalRow = clampedAutoApproval
+    ? autoApprovalDisplay(clampedAutoApproval, autoApprovalNow)
     : undefined;
   const isThisShellFocused =
     (name === SHELL_COMMAND_NAME || name === SHELL_NAME) &&
