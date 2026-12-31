@@ -43,6 +43,13 @@ import { executeSshBootstrap } from './managed-runtime-bootstrap.js';
 import { pinHostMachineId } from './managed-runtime-bootstrap.test-helper.js';
 import { isValidSessionPrUnresolvedReviewThreadAuthors } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 
+vi.mock('./routes/workspace-github-prs.js', () => {
+  throw new Error('Managed PR operations must not load HTTP routes');
+});
+vi.mock('./server/pr-watch-observation.js', () => {
+  throw new Error('Managed PR operations must not load PR watch observation');
+});
+
 async function writeGitRepo(
   dir: string,
   remotes: Record<string, { url?: string; ghResolved?: string }>,
@@ -84,6 +91,75 @@ describe('managed-workspace-github follow-up fixes', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await fs.rm(path.dirname(rootDir), { recursive: true, force: true });
+  });
+
+  it('redacts the working directory and Git root in a failed batch item', async () => {
+    const cwd = path.join(rootDir, 'sub');
+    await fs.mkdir(cwd);
+    const url = 'https://github.com/org/repo/pull/91';
+    const binary = '/Users/John Smith/.local/bin/gh';
+    mocks.fetchGitHubPullRequestViewsBatch.mockResolvedValue(
+      new Map([
+        [
+          url,
+          {
+            kind: 'failed',
+            reason: 'gh_failed',
+            message: `failed at ${cwd}/in and ${rootDir}/out using ${binary} with test-token`,
+            binary,
+          },
+        ],
+      ]),
+    );
+    mocks.fetchGitHubPullRequestCommentActivitiesBatch.mockResolvedValue(
+      new Map(),
+    );
+    const result = await runManagedWorkspaceGitHub(
+      rootDir,
+      'sub',
+      {
+        protocolVersion: 1,
+        operation: 'refresh',
+        urls: [url],
+        auth: { mode: 'token', token: 'test-token' },
+      },
+      rootIdentity,
+    );
+    expect(result['results']).toMatchObject([
+      {
+        url,
+        kind: 'failed',
+        message:
+          'failed at <workspace>/in and <workspace>/out using <path> with <redacted>',
+      },
+    ]);
+  });
+
+  it('returns a redacted string for a failed files operation', async () => {
+    const binary = '/Users/John Smith/.local/bin/gh';
+    const gitRoot = '/srv/git-root';
+    mocks.fetchGitHubPullRequestFiles.mockResolvedValue({
+      kind: 'failed',
+      message: `files failed at ${rootDir}/a and ${binary} and ${gitRoot} with test-token`,
+      binary,
+      gitRoot,
+    });
+    const result = await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'files',
+        number: 91,
+        auth: { mode: 'token', token: 'test-token' },
+      },
+      rootIdentity,
+    );
+    expect(result).toMatchObject({
+      kind: 'failed',
+      message:
+        'files failed at <workspace>/a and <path> and <workspace> with <redacted>',
+    });
   });
 
   it('refuses hostless gh-resolved when the remote URL is absent or unparseable', async () => {

@@ -1061,9 +1061,12 @@ describe('background status tag stylesheet contract', () => {
 
   it('mixes background work teal with the sidebar foreground for readable text', () => {
     const tag = declsOf('.sessionBackgroundTag');
-    expect(tag.get('color')).toContain('var(--session-background-color)');
-    expect(tag.get('color')).toContain('var(--sidebar-foreground)');
-    expect(tag.get('background')).toContain('var(--session-background-color)');
+    expect(tag.get('color')?.replace(/\s+/g, ' ')).toBe(
+      'color-mix( in srgb, var(--session-background-color) 45%, var(--sidebar-foreground) )',
+    );
+    expect(tag.get('background')?.replace(/\s+/g, ' ')).toBe(
+      'color-mix( in srgb, var(--session-background-color) 10%, transparent )',
+    );
   });
 });
 

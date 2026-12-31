@@ -398,6 +398,48 @@ it('ignores ambient Git settings and rejects local and worktree executable confi
   expect(existsSync(join(root, 'marker'))).toBe(false);
 });
 
+it('permits overridden hooksPath and offline partial clone only when opted in, still rejecting unsafe config', async () => {
+  write('a', 'one\n');
+  commit();
+  git('config', '--local', 'core.hooksPath', '.husky/_');
+  git('config', '--local', 'extensions.partialClone', 'origin');
+  git('config', '--local', 'remote.origin.promisor', 'true');
+
+  await expect(read({ operation: 'status' })).rejects.toMatchObject({
+    code: 'workspace_git_unavailable',
+  });
+
+  const optedIn = await readWorkspaceGit(
+    root,
+    { operation: 'status' },
+    undefined,
+    {
+      allowOverriddenHooksPath: true,
+      allowOfflinePartialClone: true,
+    },
+  );
+  expect(optedIn.operation).toBe('status');
+  expect(optedIn.data).toMatchObject({ v: 2, branch: 'main' });
+
+  for (const [key, value] of [
+    ['core.fsmonitor', 'touch marker'],
+    ['filter.test.clean', 'touch marker'],
+    ['include.path', 'other'],
+    ['diff.external', 'touch marker'],
+    ['core.worktree', root],
+  ]) {
+    git('config', '--local', key, value);
+    await expect(
+      readWorkspaceGit(root, { operation: 'status' }, undefined, {
+        allowOverriddenHooksPath: true,
+        allowOfflinePartialClone: true,
+      }),
+    ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+    git('config', '--local', '--unset', key);
+  }
+  expect(existsSync(join(root, 'marker'))).toBe(false);
+});
+
 it.each([
   ['merge', 'side'],
   ['cherry-pick', 'side'],
