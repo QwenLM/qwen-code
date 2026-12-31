@@ -25,7 +25,8 @@ fn encode(scans: [Scan; 2]) -> Result<Vec<u8>> {
         put(&mut out, &scan.after)?;
         for (name, root) in scan.roots {
             require(name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))?;
-            require((1..=4096).contains(&root.bytes.len()) && root.marker.size == root.bytes.len() as u64)?;
+            require((1..=4096).contains(&root.bytes.len()) && root.marker.size == root.bytes.len() as u64
+                && std::str::from_utf8(&root.bytes).is_ok())?;
             out.extend(name.as_bytes());
             put(&mut out, &root.before)?;
             put(&mut out, &root.after)?;
@@ -88,6 +89,11 @@ fn rejects_drift_padding_and_oversize() {
     }
     let mut scans = [sample(), sample()];
     for scan in &mut scans {
+        scan.roots.get_mut(NAME).unwrap().bytes[0] = 0xff;
+    }
+    assert!(encode(scans).is_err());
+    let mut scans = [sample(), sample()];
+    for scan in &mut scans {
         let root = scan.roots.get_mut(NAME).unwrap();
         root.bytes.resize(4097, 0);
         root.marker.size = 4097;
@@ -97,7 +103,11 @@ fn rejects_drift_padding_and_oversize() {
 
 #[test]
 fn from_trusted_handle() -> Result<()> {
-    let path = std::env::temp_dir().join(format!("projection-{}", std::process::id()));
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| invalid())?
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("projection-{}-{unique}", std::process::id()));
     std::fs::create_dir(&path)?;
     let parent = File::open(&path)?;
     assert_eq!(encode(collect(&parent)?)?.len(), 292);

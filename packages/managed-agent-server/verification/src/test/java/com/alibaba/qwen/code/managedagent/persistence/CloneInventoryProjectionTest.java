@@ -109,11 +109,37 @@ class CloneInventoryProjectionTest {
                 Long.toUnsignedString((Long) stat.get("ino")), ((FileTime) stat.get("creationTime")).toInstant().toString());
     }
 
-    private static void stamp(ByteBuffer out, Identity id, int kind, int size) {
+    private static void stamp(ByteBuffer out, Identity id, int kind, int size, long mount) {
         Instant birth = Instant.parse(id.birthTime());
-        out.putLong(Long.parseUnsignedLong(id.device())).putLong(Long.parseUnsignedLong(id.inode())).putLong(7)
+        out.putLong(Long.parseUnsignedLong(id.device())).putLong(Long.parseUnsignedLong(id.inode())).putLong(mount)
                 .putInt(1).putShort((short) kind).putLong(size).putLong(birth.getEpochSecond()).putLong(birth.getNano())
                 .putLong(2).putLong(0);
+    }
+
+    private static byte[] emptyFrame(Identity parent, long mount) {
+        var frame = ByteBuffer.allocate(292).putInt(0x43495631).putInt(284);
+        for (int i = 0; i < 2; i++) {
+            frame.putShort((short) 0);
+            stamp(frame, parent, 0040000, 4096, mount);
+            stamp(frame, parent, 0040000, 4096, mount);
+        }
+        return frame.array();
+    }
+
+    private static byte[] frame(Identity parent, String name, Identity child, Identity marker, byte[] bytes, long mount) {
+        int length = 2 * (416 + bytes.length);
+        var frame = ByteBuffer.allocate(length + 8).putInt(0x43495631).putInt(length);
+        for (int i = 0; i < 2; i++) {
+            frame.putShort((short) 1);
+            stamp(frame, parent, 0040000, 4096, mount);
+            stamp(frame, parent, 0040000, 4096, mount);
+            frame.put(name.getBytes(StandardCharsets.US_ASCII));
+            stamp(frame, child, 0040000, 4096, mount);
+            stamp(frame, child, 0040000, 4096, mount);
+            stamp(frame, marker, 0100000, bytes.length, mount);
+            frame.put(bytes);
+        }
+        return frame.array();
     }
 
     @Test
@@ -122,23 +148,22 @@ class CloneInventoryProjectionTest {
         Path parent = Files.createDirectory(base.resolve(ManagedSchemaKeys.key("tenant")));
         Identity pin = identity(parent);
         Domain domain = new Domain(MACHINE, HOST, 7, pin);
-        var empty = ByteBuffer.allocate(292).putInt(0x43495631).putInt(284);
-        for (int i = 0; i < 2; i++) {
-            empty.putShort((short) 0);
-            stamp(empty, pin, 0040000, 4096);
-            stamp(empty, pin, 0040000, 4096);
-        }
-        assertThat(compare(empty.array(), base, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_MATCH);
+        byte[] empty = emptyFrame(pin, 7);
+        assertThat(compare(empty, base, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_MATCH);
+        var badRuntime = new Domain("not-a-machine-id", HOST, 7, pin);
+        assertThat(compare(empty, base, badRuntime, badRuntime, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
+        var zero = new Domain(MACHINE, HOST, 0, pin);
+        assertThat(compare(emptyFrame(pin, 0), base, zero, zero, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
         for (var other : List.of(new Domain("c".repeat(32), HOST, 7, pin), new Domain(MACHINE, "d".repeat(64), 7, pin),
                 new Domain(MACHINE, HOST, 8, pin), new Domain(MACHINE, HOST, 7, null))) {
-            assertThat(compare(empty.array(), base, domain, other, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
+            assertThat(compare(empty, base, domain, other, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
         }
-        assertThat(compare(empty.array(), parent, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
-        assertThat(compare(empty.array(), base, domain, domain, "other", "actor", List.of())).isEqualTo(HOLD_REJECT);
+        assertThat(compare(empty, parent, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
+        assertThat(compare(empty, base, domain, domain, "other", "actor", List.of())).isEqualTo(HOLD_REJECT);
         var reservation = reservation(pin);
         String name = reservation.receiptKey();
         Path child = Files.createDirectory(parent.resolve(name));
-        assertThat(compare(empty.array(), base, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
+        assertThat(compare(empty, base, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
         Identity id = identity(child);
         var owner = new Marker(2, "tenant", "created-" + name, id.root(), HOST, id.device(), id.inode(), id.birthTime(),
                 "22222222-2222-4222-8222-222222222222");
@@ -148,24 +173,43 @@ class CloneInventoryProjectionTest {
                 mountRegistrationId, owner, "workspace-" + name, "ACTIVE", "actor", "OWNER"));
         byte[] bytes = new ObjectMapper().writeValueAsBytes(owner);
         Path file = Files.write(child.resolve(WorkspaceStorageMarkers.FILE_NAME), bytes);
-        int length = 2 * (416 + bytes.length);
-        var frame = ByteBuffer.allocate(length + 8).putInt(0x43495631).putInt(length);
-        for (int i = 0; i < 2; i++) {
-            frame.putShort((short) 1);
-            stamp(frame, pin, 0040000, 4096);
-            stamp(frame, pin, 0040000, 4096);
-            frame.put(name.getBytes(StandardCharsets.US_ASCII));
-            stamp(frame, id, 0040000, 4096);
-            stamp(frame, id, 0040000, 4096);
-            stamp(frame, identity(file), 0100000, bytes.length);
-            frame.put(bytes);
-        }
-        assertThat(compare(frame.array(), base, domain, domain, "tenant", "actor", rows)).isEqualTo(HOLD_MATCH);
+        byte[] frame = frame(pin, name, id, identity(file), bytes, 7);
+        assertThat(compare(frame, base, domain, domain, "tenant", "actor", rows)).isEqualTo(HOLD_MATCH);
         var wrongMount = List.of(new Registration(reservation, job, "LOCAL", "REGISTERED", "READY", 1, OPERATION,
                 "33333333-3333-4333-8333-333333333333", owner, "workspace-" + name, "ACTIVE", "actor", "OWNER"));
-        assertThat(compare(frame.array(), base, domain, domain, "tenant", "actor", wrongMount)).isEqualTo(HOLD_REJECT);
+        assertThat(compare(frame, base, domain, domain, "tenant", "actor", wrongMount)).isEqualTo(HOLD_REJECT);
         bytes[0] = ' ';
         Files.write(file, bytes);
-        assertThat(compare(frame.array(), base, domain, domain, "tenant", "actor", rows)).isEqualTo(HOLD_REJECT);
+        assertThat(compare(frame, base, domain, domain, "tenant", "actor", rows)).isEqualTo(HOLD_REJECT);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void comparesPublisherBytesForSupplementaryPaths(@TempDir Path temp) throws Exception {
+        Path base = Files.createDirectory(temp.resolve("🐚"));
+        Path parent = Files.createDirectory(base.resolve(ManagedSchemaKeys.key("tenant")));
+        Identity pin = identity(parent);
+        var reservation = reservation(pin);
+        String name = reservation.receiptKey();
+        Path child = Files.createDirectory(parent.resolve(name));
+        Identity id = identity(child);
+        String mount = "22222222-2222-4222-8222-222222222222";
+        var owner = new Marker(2, "tenant", "created-" + name, id.root(), HOST, id.device(), id.inode(), id.birthTime(),
+                mount);
+        var job = new Observation("succeeded", 1, name, reservation.parentId(), LocalStorageOwners.physicalKey(id));
+        var rows = List.of(new Registration(reservation, job, "LOCAL", "REGISTERED", "READY", 1, OPERATION, mount, owner,
+                "workspace-" + name, "ACTIVE", "actor", "OWNER"));
+        var domain = new Domain(MACHINE, HOST, 7, pin);
+        Path marker = child.resolve(WorkspaceStorageMarkers.FILE_NAME);
+        new WorkspaceStorageMarkers(new ObjectMapper()).publish(child, owner);
+        byte[] escaped = Files.readAllBytes(marker);
+        assertThat(new String(escaped, StandardCharsets.UTF_8)).contains("\\uD83D\\uDC1A");
+        assertThat(compare(frame(pin, name, id, identity(marker), escaped, 7), base, domain, domain, "tenant", "actor", rows))
+                .isEqualTo(HOLD_MATCH);
+        byte[] literal = new ObjectMapper().writeValueAsString(owner).getBytes(StandardCharsets.UTF_8);
+        assertThat(new String(literal, StandardCharsets.UTF_8)).contains("🐚");
+        Files.write(marker, literal);
+        assertThat(compare(frame(pin, name, id, identity(marker), literal, 7), base, domain, domain, "tenant", "actor", rows))
+                .isEqualTo(HOLD_REJECT);
     }
 }
