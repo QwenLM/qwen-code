@@ -47,6 +47,7 @@ import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
+import { makeSessionReport } from './report-draft.js';
 import { makeSessionSwarmRequests } from './session-swarm-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
@@ -5726,6 +5727,8 @@ export class DaemonClient {
     if (!res.ok) throw await this.failOnError(res, 'POST /session/:id/recap');
     return (await res.json()) as DaemonSessionRecapResult;
   }
+
+  readonly sessionReport = makeSessionReport(this.jsonRequest.bind(this));
 
   suggestSessionTitle(
     sessionId: string,

@@ -1644,6 +1644,15 @@ export async function runManagedLocalServe(
       directory,
       runtime.cliEntry,
       launcherBaseEnv,
+      managedSpawn
+        ? {
+            internalUrl,
+            harnessToken: state.harnessToken,
+            isAlive: () =>
+              serverEntry?.process.exitCode === null &&
+              serverEntry.process.signalCode === null,
+          }
+        : undefined,
     );
     const management =
       workerGatewayConfig.mode === 'external'
