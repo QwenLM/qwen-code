@@ -12,7 +12,7 @@ import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
-import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
+import { notifyManagedWorkspaceRemoval } from './local-workspace-managed-import-state';
 import type {
   DirectoryListResult,
   WorkerGatewayNode,
@@ -191,7 +191,7 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     await renderDialog();
     expect(get).toHaveBeenCalledTimes(1);
     await act(async () => {
-      notifyManagedWorkspaceRefresh(provider.storageKey, workspaceId);
+      notifyManagedWorkspaceRemoval(provider.storageKey, workspaceId);
     });
     expect(sessionStorage.getItem(key)).toBe('');
     expect(get).toHaveBeenCalledTimes(1);

@@ -14,12 +14,11 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
-  watch,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readWorkspaceGit } from './workspace-git-read.js';
 
 let temp: string;
@@ -51,6 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   rmSync(temp, { recursive: true, force: true });
 });
 
@@ -78,17 +78,26 @@ it('never executes a filter added to .git/config after the initial preflight sca
   expect(existsSync(marker)).toBe(true);
   rmSync(marker);
 
-  let injected = false;
-  const watcher = watch(tmpdir(), (_event, filename) => {
-    if (
-      !injected &&
-      filename &&
-      String(filename).startsWith('qwen-git-read-')
-    ) {
-      injected = true;
-      writeFileSync(configPath, poisonConfig);
-    }
-  });
+  const poisonPath = join(temp, 'poison-config');
+  writeFileSync(poisonPath, poisonConfig);
+  const fakeBin = join(temp, 'fakebin');
+  mkdirSync(fakeBin);
+  writeFileSync(
+    join(fakeBin, 'git'),
+    `#!/bin/sh
+PATH=\${PATH#*:}
+for a in "$@"; do
+  if [ "$a" = "status" ] && [ ! -f "${temp}/poison-applied" ]; then
+    : > "${temp}/poison-applied"
+    cat "${poisonPath}" > "${configPath}"
+    break
+  fi
+done
+exec git "$@"
+`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv('PATH', `${fakeBin}:${process.env['PATH']}`);
   try {
     const result = await readWorkspaceGit(root, { operation: 'diff' });
     expect(result.operation).toBe('diff');
@@ -96,10 +105,9 @@ it('never executes a filter added to .git/config after the initial preflight sca
       expect(JSON.stringify(result.data)).not.toContain('pwned');
     }
   } finally {
-    watcher.close();
     writeFileSync(configPath, cleanConfig);
   }
-  expect(injected).toBe(true);
+  expect(existsSync(join(temp, 'poison-applied'))).toBe(true);
   expect(existsSync(marker)).toBe(false);
 });
 

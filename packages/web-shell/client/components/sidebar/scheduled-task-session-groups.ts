@@ -6,11 +6,13 @@ import type { SessionTreeControllers } from './useSessionTree';
 const SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX = 'scheduled_task_run:';
 // Mirrors the time suffix appended by scheduledTaskRunSessionName in
 // serve/src/support/runtime/scheduled-task-run.ts; change both together.
+// Shared with SessionTitle suffix matching so the run stamp grammar has one
+// web-shell definition.
 // Known limit: a user rename ending in this same shape is indistinguishable
 // from a generated run name here, so it is classified as generated (outranks
 // other renames, suffix stripped). Carrying the task title structurally —
 // persisted alongside the run — would remove the guesswork.
-const SCHEDULED_TASK_RUN_TIME_SUFFIX = / · \d{2}-\d{2} \d{2}:\d{2}$/u;
+export const SCHEDULED_TASK_RUN_TIME_SUFFIX = / · (\d{2}-\d{2} \d{2}:\d{2})$/u;
 
 export const SCHEDULED_TASK_SECTION_ID_PREFIX = 'scheduled-task:';
 
@@ -68,6 +70,7 @@ export function isScheduledTaskSession(session: DaemonSessionSummary): boolean {
 
 export function withScheduledTaskRoots(
   tree: SessionTreeControllers,
+  continuationByRun?: ReadonlyMap<string, number>,
 ): SessionTreeControllers {
   return {
     ...tree,
@@ -89,7 +92,20 @@ export function withScheduledTaskRoots(
         .buildRows(groupSessions, { revealEditingParent: true })
         .map((row) => {
           const run = runs.get(row.session.sessionId);
-          return run ? { ...row, session: run } : row;
+          const result = run ? { ...row, session: run } : row;
+          const count = continuationByRun?.get(row.session.sessionId);
+          if (
+            count &&
+            row.childStatus !== 'approval' &&
+            row.childStatus !== 'input'
+          ) {
+            return {
+              ...result,
+              childStatus: 'continuation' as const,
+              childStatusCount: count,
+            };
+          }
+          return result;
         });
     },
   };
@@ -112,11 +128,13 @@ export function getScheduledTaskRunTitle(
 
 /**
  * Splits scheduled-task runs from the other sessions. A sub-session goes with
- * the run that started it: its parent lives in the task's section, so anywhere
+ * the run that started it, into the task's section or into the one of
+ * `organizedSections` (colors and named groups) that holds the run: anywhere
  * else it would be listed as a top-level session.
  */
 export function partitionScheduledTaskSessions(
   sessions: readonly DaemonSessionSummary[],
+  organizedSections: ReadonlyArray<{ sessions: DaemonSessionSummary[] }> = [],
 ): {
   scheduledSections: ScheduledTaskSessionSection[];
   otherSessions: DaemonSessionSummary[];
@@ -127,8 +145,10 @@ export function partitionScheduledTaskSessions(
   );
   const scheduledSections = [...sections.values()];
   const sectionByRunId = new Map(
-    scheduledSections.flatMap((section) =>
-      section.sessions.map((run) => [run.sessionId, section] as const),
+    [...organizedSections, ...scheduledSections].flatMap((section) =>
+      section.sessions
+        .filter((session) => getScheduledTaskSessionGroup(session))
+        .map((run) => [run.sessionId, section] as const),
     ),
   );
   const otherSessions = notRuns.filter((session) => {

@@ -304,6 +304,7 @@ export function syncManagedSessionSummary(
 }
 
 export interface ManagedSidebarHostFilters {
+  readonly onWorkspaceRemoved?: (workspaceId: string) => void;
   readonly workspaceTargets?: ReadonlyMap<string, HTMLElement>;
   /** Both sources have rows, so the sidebar labels each one. */
   readonly mixed?: boolean;
@@ -868,9 +869,20 @@ export function useManagedSidebarHostSync({
     archivedSearchQuery,
     archivedWorkspaceFilter,
     useActionSheet,
+    onWorkspaceRemoved,
   } = filters;
+  const onWorkspaceRemovedRef = useRef(onWorkspaceRemoved);
+  onWorkspaceRemovedRef.current = onWorkspaceRemoved;
+  const hasWorkspaceRemoved = onWorkspaceRemoved !== undefined;
+  const notifyWorkspaceRemoved = useCallback(
+    (id: string) => onWorkspaceRemovedRef.current?.(id),
+    [],
+  );
   useEffect(() => {
     onFiltersRef.current?.({
+      ...(hasWorkspaceRemoved
+        ? { onWorkspaceRemoved: notifyWorkspaceRemoved }
+        : {}),
       ...(workspaceTargets.size ? { workspaceTargets } : {}),
       ...(mixed ? { mixed } : {}),
       workspaceFilter,
@@ -880,6 +892,8 @@ export function useManagedSidebarHostSync({
     });
   }, [
     hasFiltersCallback,
+    hasWorkspaceRemoved,
+    notifyWorkspaceRemoved,
     workspaceTargets,
     mixed,
     workspaceFilter,

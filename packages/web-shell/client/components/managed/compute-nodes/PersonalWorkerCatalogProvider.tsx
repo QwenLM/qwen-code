@@ -15,7 +15,10 @@ import {
   type ReactNode,
 } from 'react';
 import { withWorkerTimeout } from './personal-worker-binding';
-import { notifyManagedWorkspaceRefresh } from '../local-workspace-managed-import-state';
+import {
+  notifyManagedWorkspaceRefresh,
+  notifyManagedWorkspaceRemoval,
+} from '../local-workspace-managed-import-state';
 import {
   isPersonalWorkerWorkspaceId,
   notifyPersonalWorkerCatalogRefresh,
@@ -364,7 +367,7 @@ export function usePersonalWorkerCatalogController({
         }
       } finally {
         notifyPersonalWorkerCatalogRefresh();
-        notifyManagedWorkspaceRefresh(
+        notifyManagedWorkspaceRemoval(
           managedProviderStorageKey,
           removedWorkspaceId,
         );

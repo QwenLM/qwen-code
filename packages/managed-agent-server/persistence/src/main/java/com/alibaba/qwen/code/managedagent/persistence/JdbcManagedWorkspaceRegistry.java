@@ -287,6 +287,11 @@ public class JdbcManagedWorkspaceRegistry
 
     public List<WorkspaceSummary> listReadable(String tenantId,
             String actorId, String afterId, int limit) {
+        return listReadable(tenantId, actorId, afterId, limit, true);
+    }
+
+    public List<WorkspaceSummary> listReadable(String tenantId,
+            String actorId, String afterId, int limit, boolean includeRemoved) {
         ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
         String after = afterId == null ? "" : afterId;
         List<Object> arguments = new ArrayList<>();
@@ -296,13 +301,15 @@ public class JdbcManagedWorkspaceRegistry
         String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
                 jdbc, tenantId, actorId, arguments, "r.storage_id");
         arguments.add(limit);
+        String removedClause = includeRemoved ? "" : " AND r.state <> 'REMOVED'";
         List<WorkspaceRow> rows = jdbc.query("SELECT r.workspace_id, r.display_name, r.state, r.workspace_kind, r.workspace_generation,"
                         + " r.storage_id, r.config_ref, r.policy_ref, s.storage_kind, a.role FROM ma_workspace r"
                         + " JOIN ma_workspace_access a ON a.tenant_id = r.tenant_id AND a.workspace_id = r.workspace_id"
                         + " LEFT JOIN ma_storage s ON s.tenant_id = r.tenant_id AND s.storage_id = r.storage_id"
                         + " WHERE r.tenant_id = ? AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
+                        + " AND r.workspace_id > ?" + removedClause
                         + " AND NOT (r.state = 'REMOVED' AND s.storage_kind IS NOT NULL AND s.storage_kind = 'EXTERNAL' AND s.registration_state = 'RETIRED')"
-                        + " AND r.workspace_id > ?" + privateClause + " ORDER BY r.workspace_id LIMIT ?",
+                        + privateClause + " ORDER BY r.workspace_id LIMIT ?",
                 (result, row) -> workspaceRow(result), arguments.toArray());
         return withDefaults(tenantId, summarize(tenantId, rows));
     }

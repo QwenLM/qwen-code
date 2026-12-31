@@ -108,6 +108,7 @@ vi.mock('./web-shell-resolver.js', () => ({
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: mocks.stderr,
+  writeStderrLineSafe: mocks.stderr,
 }));
 
 describe('Managed local service environment', () => {

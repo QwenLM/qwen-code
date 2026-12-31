@@ -20,7 +20,7 @@ import {
   makePersonalWorkspace,
   makeWorkerNode,
 } from './compute-nodes/personal-worker-test-fixtures';
-import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
+import { notifyManagedWorkspaceRemoval } from './local-workspace-managed-import-state';
 import { WorkerGatewayClientError } from './compute-nodes/worker-gateway-client';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -733,7 +733,7 @@ describe('Personal worker workspace navigation', () => {
       expect(group(workspaceId)).not.toBeNull();
       list.mockRejectedValueOnce(new Error('refresh failed'));
       await act(async () =>
-        notifyManagedWorkspaceRefresh(provider.storageKey, workspaceId),
+        notifyManagedWorkspaceRemoval(provider.storageKey, workspaceId),
       );
       expect(container.textContent).toContain('refresh failed');
       expect(group(workspaceId)).toBeNull();
@@ -744,7 +744,7 @@ describe('Personal worker workspace navigation', () => {
       await render({ workspaceId, onClearWorkspace }, catalog);
       const refresh = (removedId?: string) =>
         act(async () =>
-          notifyManagedWorkspaceRefresh(provider.storageKey, removedId),
+          notifyManagedWorkspaceRemoval(provider.storageKey, removedId),
         );
       await refresh(workspaceId);
       await render({ sessionId: undefined }, catalog);
