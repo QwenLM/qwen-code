@@ -421,6 +421,15 @@ it('keeps a published link through edits and updates it on a new publication', a
   await click(review);
   await click(confirm);
   expect(h.portal.textContent).toContain(published.url);
+  expect(h.portal.textContent).not.toContain('Check the scope and data');
+  expect(h.portal.textContent).not.toContain('Confirm before');
+  expect(h.portal.textContent?.split(destination.id)).toHaveLength(3);
+  expect(
+    [...h.portal.querySelectorAll('button')].filter((b) =>
+      [review, confirm, 'Publish publicly'].includes(b.textContent ?? ''),
+    ),
+  ).toHaveLength(0);
+  expect(publish).toHaveBeenCalledTimes(1);
   input('Changed title');
   expect(h.portal.textContent).toContain(published.url);
   expect(h.portal.textContent).not.toContain(confirm);
@@ -506,6 +515,11 @@ it('keeps the destination visible and offers review again after an unknown outco
       (b) => b.textContent === review,
     ),
   ).toHaveLength(1);
+  expect(
+    [...h.portal.querySelectorAll('button')].some(
+      (b) => (b.textContent ?? '').toLowerCase() === 'cancel',
+    ),
+  ).toBe(false);
   await tick(60000);
   expect(h.portal.textContent).toContain(
     'Publication outcome unknown. Check the destination before publishing again.',
@@ -516,4 +530,16 @@ it('keeps the destination visible and offers review again after an unknown outco
   await click(review);
   expect(prepare).toHaveBeenCalledTimes(2);
   expect(h.portal.textContent).toContain(confirm);
+});
+it('routes a rejected forced re-prepare to the conflict alert', async () => {
+  await mount();
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce({ publicationId: 'pub', status: 'unknown' });
+  await click(review);
+  await click(confirm);
+  prepare.mockRejectedValueOnce({ status: 409 });
+  await click(review);
+  expect(h.portal.textContent).toContain('The server version changed');
+  expect(h.portal.textContent).not.toContain('Confirmation expired or invalid');
+  expect(h.portal.textContent).not.toContain(confirm);
 });
