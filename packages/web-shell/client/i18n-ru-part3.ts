@@ -958,6 +958,7 @@ export const RU_PART3: Record<
   'sidebar.workspaceOrderError':
     'Не удалось загрузить или сохранить порядок рабочих областей. Обновите и повторите.',
   'sidebar.workspaceReadOnly': 'только чтение',
+  'sidebar.workspaceDiff': 'Изменения',
   'sidebar.workspaceTrustToOpen':
     'Чтобы открыть сессию, доверьтесь этой рабочей области.',
   'sidebar.addWorkspace': 'Добавить рабочую область',

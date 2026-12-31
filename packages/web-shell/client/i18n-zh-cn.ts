@@ -3103,6 +3103,7 @@ export const ZH: Messages = {
   'sidebar.expandAllWorkspaces': '展开所有工作区',
   'sidebar.workspaceOrderError': '无法加载或保存工作区顺序，请刷新后重试。',
   'sidebar.workspaceReadOnly': '只读',
+  'sidebar.workspaceDiff': '差异',
   'sidebar.workspaceTrustToOpen': '信任此工作区后才能打开会话。',
   'sidebar.addWorkspace': '添加工作区',
   'sidebar.newWorkspace': '新建工作区',

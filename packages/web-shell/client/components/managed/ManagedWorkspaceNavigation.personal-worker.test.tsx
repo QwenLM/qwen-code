@@ -497,9 +497,10 @@ describe('Personal worker workspace navigation', () => {
       ).map((el) => el.textContent);
       expect(labels).not.toContain('Rename…');
       expect(labels).not.toContain('Remove workspace');
-      expect(document.body.textContent).toContain(
+      expect(document.body.textContent).not.toContain(
         'Renaming and removal are unavailable',
       );
+      expect(document.body.textContent).toContain('Loading…');
     });
 
     it.each([

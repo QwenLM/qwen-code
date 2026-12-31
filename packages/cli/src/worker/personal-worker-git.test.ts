@@ -646,14 +646,16 @@ describe('personal worker workspace Git', () => {
     },
   );
   it('preserves core.autocrlf=input when comparing CRLF worktree content', async () => {
-    git('config', 'core.autocrlf', 'input');
     await writeFile(join(root, 'a.txt'), 'before\n');
     git('add', 'a.txt');
     git('commit', '-qm', 'seed');
-    await writeFile(join(root, 'a.txt'), 'after\r\n');
-    const patch = JSON.parse((await read('diff')).body!).diff;
-    expect(patch).toContain('+after\n');
-    expect(patch).not.toContain('\r');
+    for (const spelling of ['input', 'INPUT']) {
+      git('config', 'core.autocrlf', spelling);
+      await writeFile(join(root, 'a.txt'), 'after\r\n');
+      const patch = JSON.parse((await read('diff')).body!).diff;
+      expect(patch).toContain('+after\n');
+      expect(patch).not.toContain('\r');
+    }
   });
   it('honours repository -diff attributes so large marked files stay binary in previews', async () => {
     await writeFile(join(root, 'big.txt'), 'x'.repeat(200_000) + '\n');

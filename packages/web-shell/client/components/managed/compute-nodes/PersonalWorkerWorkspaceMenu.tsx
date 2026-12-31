@@ -102,7 +102,7 @@ export function PersonalWorkerWorkspaceMenu({
   const [status, setStatus] = useState<GitResult | 'upgrade'>();
   const [failed, setFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [diff, setDiff] = useState<GitResult | 'upgrade' | 'failed'>();
+  const [diff, setDiff] = useState<GitResult | 'failed'>();
   const [diffRetry, setDiffRetry] = useState(0);
   useEffect(() => {
     if (!summary.current || typeof IntersectionObserver === 'undefined') return;
@@ -142,7 +142,8 @@ export function PersonalWorkerWorkspaceMenu({
           isWorkerGatewayClientError(failure) && failure.status === 501
             ? 'upgrade'
             : 'failed';
-        if (operation === 'diff') setDiff(reason);
+        if (operation === 'diff')
+          setDiff(reason === 'failed' ? 'failed' : undefined);
         if (operation === 'status') {
           setStatus(reason === 'upgrade' ? 'upgrade' : undefined);
           setFailed(reason === 'failed');
@@ -170,7 +171,7 @@ export function PersonalWorkerWorkspaceMenu({
     nodeState && nodeState !== 'ONLINE'
       ? `${formatPersonalWorkerNodeStateLabel(nodeState, copy)} · ${t('gitDiff.unavailable')}`
       : t('gitDiff.unavailable');
-  const diffTitle = `Diff · ${t('sidebar.workspaceReadOnly')}`;
+  const diffTitle = `${t('sidebar.workspaceDiff')} · ${t('sidebar.workspaceReadOnly')}`;
   const removing = panel === 'remove';
   const title =
     panel === 'diff'
@@ -330,6 +331,10 @@ export function PersonalWorkerWorkspaceMenu({
                 {t('sidebar.removeWorkspace')}
               </DropdownMenuItem>
             </>
+          ) : git && status === undefined && !failed ? (
+            <div className="px-1.5 py-1 text-xs text-muted-foreground">
+              {t('managed.loading')}
+            </div>
           ) : (
             <div className="px-1.5 py-1 text-xs text-muted-foreground">
               {copy.managementUnavailable}
@@ -464,7 +469,7 @@ function WorkerDiff({
   result,
   onRetry,
 }: {
-  result?: GitResult | 'failed' | 'upgrade';
+  result?: GitResult | 'failed';
   onRetry: () => void;
 }) {
   const { t } = useI18n();
@@ -481,8 +486,7 @@ function WorkerDiff({
       </div>
     );
   }
-  if (typeof result !== 'object')
-    return result ? t('gitDiff.unavailable') : t('gitDiff.loading');
+  if (typeof result !== 'object') return t('gitDiff.loading');
   return (
     <>
       <div className="flex min-w-0 items-center gap-1 tabular-nums">

@@ -698,6 +698,9 @@ function ManagedSessionsContent({
       onSessionWorkspaceChange?.(sessionWorkspaceId);
     }
   }, [sessionWorkspaceId, onSessionWorkspaceChange]);
+  const handleClearWorkspace = useCallback(() => {
+    onSessionWorkspaceChange?.(null);
+  }, [onSessionWorkspaceChange]);
   const fileReferences = useManagedFileReferences(
     provider,
     clientId,
@@ -3326,7 +3329,7 @@ function ManagedSessionsContent({
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}
           onSelectWorkspace={workersNav.leave(onSelectWorkspace)}
-          onClearWorkspace={() => onSessionWorkspaceChange?.(null)}
+          onClearWorkspace={handleClearWorkspace}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
           onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}

@@ -2439,6 +2439,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.workspaceOrderError':
     'تعذر تحميل ترتيب مساحات العمل أو حفظه. أعد التحميل وحاول مرة أخرى.',
   'sidebar.workspaceReadOnly': 'للقراءة فقط',
+  'sidebar.workspaceDiff': 'التغييرات',
   'sidebar.workspaceTrustToOpen': 'ثِق في مساحة العمل هذه لفتح الجلسة.',
   'sidebar.addWorkspace': 'إضافة مساحة عمل',
   'sidebar.newWorkspace': 'مساحة عمل جديدة',

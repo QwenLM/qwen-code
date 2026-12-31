@@ -2947,6 +2947,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.expandAllWorkspaces': '展開所有工作區',
   'sidebar.workspaceOrderError': '無法載入或儲存工作區順序，請重新整理後重試。',
   'sidebar.workspaceReadOnly': '只讀',
+  'sidebar.workspaceDiff': '差異',
   'sidebar.workspaceTrustToOpen': '信任此工作區後才能開啟會話。',
   'sidebar.addWorkspace': '新增工作區',
   'sidebar.newWorkspace': '新建工作區',
