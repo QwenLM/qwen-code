@@ -279,9 +279,17 @@
       "en": "How long the automation scanner waits between the end of one tick and the start of the next. Startup refuses a non-positive value when automation is enabled. A plain number is milliseconds.",
       "zh": "自动化扫描器从一轮扫描结束到下一轮开始之间等待的时长。开启自动化时，非正值启动时拒绝。不带单位的数字按毫秒计。"
     },
+    "qwen.managed-agent.automation.scanner-pages-per-scan": {
+      "en": "Maximum candidate pages per scheduled scan, up to 100 definitions per page. A full queue stops paging. Must be positive when automation is enabled.",
+      "zh": "每轮定时扫描最多读取的候选页数，每页最多 100 条定义。扫描队列满时停止翻页。开启自动化时必须为正数。"
+    },
+    "qwen.managed-agent.automation.scanner-queue-capacity": {
+      "en": "Maximum waiting tasks in each of the scan and delivery pools. Rejected work remains eligible for a later scan. Must be positive when automation is enabled.",
+      "zh": "扫描池和投递池各自的最大排队任务数。被拒绝的工作留待后续扫描。开启自动化时必须为正数。"
+    },
     "qwen.managed-agent.automation.scanner-threads": {
-      "en": "How many definition rows one scanner tick works in parallel; the tick waits for all of them before the next tick starts. Because a lease is not counted from the tick's start (see `qwen.managed-agent.automation.lease`), a long tick hands out no already-expired lease. Startup refuses a value below 1 when `qwen.managed-agent.automation.enabled` is true.",
-      "zh": "单个扫描轮次并行处理的定义行数；该轮会等待所有行处理完毕，下一轮才开始。由于租约不是从本轮开始时起算（见 `qwen.managed-agent.automation.lease`），扫描轮次再长也不会发放已经过期的租约。`qwen.managed-agent.automation.enabled` 为 true 时，小于 1 的值启动时拒绝。"
+      "en": "Worker threads in each of the scan and delivery pools. Scheduled scans return after submission without waiting for delivery. Leases start at claim time. Must be positive when automation is enabled.",
+      "zh": "扫描池和投递池各自的工作线程数。定时扫描提交后即返回，不等待投递完成。租约从认领时开始计算。开启自动化时必须为正数。"
     },
     "qwen.managed-agent.channels.claim-lease": {
       "en": "How long a channel adapter's claim on an outbound delivery stays valid without a receipt. Once it lapses, the reconcile pass records the delivery's outcome as unknown and never resends it automatically. A plain number is seconds.",

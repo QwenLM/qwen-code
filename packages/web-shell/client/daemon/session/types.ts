@@ -418,6 +418,8 @@ export interface DaemonPromptSettledEvent {
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
   replay?: boolean;
+  /** Terminal for a prompt that never became the session's active turn. */
+  queued?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission
