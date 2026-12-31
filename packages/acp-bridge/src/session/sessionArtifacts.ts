@@ -1417,6 +1417,7 @@ export class SessionArtifactStore {
         : snapshot.artifacts.filter((artifact) =>
             this.allowsArtifact(artifact),
           );
+      const hiddenArtifactCount = snapshot.artifacts.length - artifacts.length;
       const warnings = [...(snapshot?.warnings ?? [])];
       const baselineWarnings = [...warnings];
       const previousState = this.cloneState();
@@ -1427,6 +1428,7 @@ export class SessionArtifactStore {
         : [];
       let restoredCount = 0;
       let expectedExpiredDrops = 0;
+      let hiddenMarkerCount = 0;
       const droppedLegacyIds: string[] = [];
       this.artifacts.clear();
       this.tombstonedIds.clear();
@@ -1451,7 +1453,9 @@ export class SessionArtifactStore {
           ...this.stickyEphemeralIds,
         ]);
         for (const artifact of snapshot.markerArtifacts ?? []) {
-          if (!markerIds.has(artifact.id) || !this.allowsArtifact(artifact)) {
+          if (!markerIds.has(artifact.id)) continue;
+          if (!this.allowsArtifact(artifact)) {
+            hiddenMarkerCount++;
             continue;
           }
           const markerArtifact = await this.normalizeRestoredMarkerArtifact(
@@ -1463,6 +1467,13 @@ export class SessionArtifactStore {
           if (markerArtifact)
             this.markerArtifacts.set(artifact.id, markerArtifact);
         }
+      }
+      if (hiddenArtifactCount + hiddenMarkerCount > 0) {
+        writeStderrLine(
+          `[artifacts] session=${this.sessionId} action=private_workspace_hidden count=${
+            hiddenArtifactCount + hiddenMarkerCount
+          }`,
+        );
       }
       for (const artifact of artifacts) {
         if (this.dropLegacyLocalPublished(artifact)) {
@@ -1673,6 +1684,11 @@ export class SessionArtifactStore {
       return [
         'artifact persistence unavailable; restored artifacts not snapshotted',
       ];
+    }
+    // A private store only sees part of the child's artifacts; writing its
+    // filtered view back would replace the child's record and drop the rest.
+    if (!this.allowWorkspaceArtifacts) {
+      return [];
     }
     return this.enqueue(async () => {
       const recordedAt = new Date().toISOString();
@@ -1968,7 +1984,7 @@ export class SessionArtifactStore {
   }
 
   private async maybeRecordSnapshot(recordedAt: string): Promise<void> {
-    if (!this.persistence) return;
+    if (!this.persistence || !this.allowWorkspaceArtifacts) return;
     this.durableEventsSinceSnapshot++;
     const snapshotThreshold =
       SNAPSHOT_AFTER_DURABLE_EVENTS *
@@ -2182,7 +2198,7 @@ export class SessionArtifactStore {
     if (!this.allowsArtifact(artifact)) {
       throw new SessionArtifactValidationError(
         'Workspace artifacts are unavailable in private sessions',
-        'workspacePath',
+        artifact.workspacePath?.trim() ? 'workspacePath' : 'storage',
       );
     }
   }
