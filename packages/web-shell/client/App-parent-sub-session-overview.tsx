@@ -123,7 +123,7 @@ export function ParentSubSessionOverview({
             manageLiveState={false}
             onOpenSession={(...args) => {
               close();
-              onOpenSession(...args);
+              return onOpenSession(...args);
             }}
             onOpenSessionInPanel={
               onOpenSessionInPanel &&

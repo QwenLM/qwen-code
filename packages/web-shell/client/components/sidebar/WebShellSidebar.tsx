@@ -61,6 +61,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSessions';
 import {
+  getSidebarRemovedWorktree,
+  SidebarWorktreeSleepStatus,
+} from './WebShellSidebarWorktreeSleep';
+import {
   appendManagedArchivedWorkspaceOptions,
   isManagedWorkspaceFilter,
   managedSidebarMixed,
@@ -1221,17 +1225,17 @@ export function WebShellSidebar({
   // collapse preference untouched. Only an actually collapsed rail restores:
   // the mobile drawer forces `collapsed` false, and writing the expansion
   // from there would silently clear the user's desktop collapse preference.
-  const openNavigation = (
-    open: (() => void) | undefined,
-    restoresColumn = false,
-  ) => {
-    if (railLayout) {
-      setMoreOpen(false);
-      setHomePreviewOpen(false);
-      if (restoresColumn && collapsed) onCollapsedChange(false);
-    }
-    open?.();
-  };
+  const openNavigation = useCallback(
+    (open: (() => void) | undefined, restoresColumn = false) => {
+      if (railLayout) {
+        setMoreOpen(false);
+        setHomePreviewOpen(false);
+        if (restoresColumn && collapsed) onCollapsedChange(false);
+      }
+      open?.();
+    },
+    [railLayout, collapsed, onCollapsedChange],
+  );
   const handleLoadStandaloneSession = useMemo(
     () =>
       onLoadStandaloneSession
@@ -7001,6 +7005,13 @@ export function WebShellSidebar({
     ],
   );
 
+  const showOverview =
+    projectFeaturesEnabled &&
+    canOpenSessionsOverview &&
+    footerItems.has('sessionsOverview');
+  const showRestoreShortcut =
+    showOverview &&
+    connection.capabilities?.features?.includes('session_worktree_restore_v1');
   const renderSessionRow = useCallback(
     (
       session: DaemonSessionSummary,
@@ -7436,6 +7447,12 @@ export function WebShellSidebar({
         secondaryStatusBadge,
         dotLabel: statusLabel,
       } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
+      const removedWorktree = getSidebarRemovedWorktree(
+        session,
+        running,
+        liveStarting,
+        attention,
+      );
       const bgStatus = classifySessionBackgroundState(session);
       const bgTagVariant = getSidebarBackgroundTagVariant({
         status: bgStatus,
@@ -7571,7 +7588,8 @@ export function WebShellSidebar({
           className={cx(
             details
               ? styles.detailedRow
-              : isMobileTwoLineRow && styles.sessionRowTwoLine,
+              : (isMobileTwoLineRow || (removedWorktree && !isEditing)) &&
+                  styles.sessionRowTwoLine,
             tree && tree.depth > 0 && styles.sessionTreeRow,
             tree &&
               (tree.depth > 0 || tree.childCount > 0) &&
@@ -7869,12 +7887,22 @@ export function WebShellSidebar({
                   </>
                 }
               />
+              <SidebarWorktreeSleepStatus
+                worktree={removedWorktree}
+                showRestoreShortcut={Boolean(showRestoreShortcut)}
+                detailsReadOnly={detailsReadOnly}
+                label={label}
+                onOpenOverview={() => openNavigation(onOpenSessions)}
+              />
             </>
           )}
         </SessionRowContainer>,
       );
     },
     [
+      showRestoreShortcut,
+      openNavigation,
+      onOpenSessions,
       buildSessionActions,
       sessionDragProps,
       editingRecent,
@@ -8931,10 +8959,6 @@ export function WebShellSidebar({
     </button>
   );
   const primaryNavEntries: SidebarNavEntry[] = [];
-  const showOverview =
-    projectFeaturesEnabled &&
-    canOpenSessionsOverview &&
-    footerItems.has('sessionsOverview');
   if (phoneNav && showOverview) {
     primaryNavEntries.push({
       key: 'sessions',

@@ -386,9 +386,10 @@ for (const mobile of [false, true]) {
       expect(restores).toEqual([]);
       if (mobile) await restore.tap();
       else await restore.click();
-      await expect(dialog.getByRole('alert')).toContainText(
-        'Snapshot restore failed',
+      await expect(dialog.getByRole('alert')).toHaveText(
+        'Could not confirm snapshot restoration. Check the connection and refresh the session list before retrying.',
       );
+      await expect(dialog).not.toContainText('Snapshot expired');
       expect(restores).toEqual(['POST']);
       expect(unrelatedRequests).toEqual([]);
       await expect(page).toHaveURL(url);
