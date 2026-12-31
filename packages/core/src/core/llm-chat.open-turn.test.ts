@@ -33,7 +33,12 @@ const cut = (text: string, usage?: GenerateContentResponseUsageMetadata) =>
 const rejection = (status: number, message = 'unsupported template flag') =>
   Object.assign(new Error(message), { status });
 
-function setup(baseUrl = local, enabled = true, authType = 'openai') {
+function setup(
+  baseUrl = local,
+  enabled = true,
+  authType = 'openai',
+  extraConfig: Record<string, unknown> = {},
+) {
   const recordAssistantTurn = vi.fn();
   const getSessionId = vi.fn(() => 'session-a');
   const route = {
@@ -46,7 +51,11 @@ function setup(baseUrl = local, enabled = true, authType = 'openai') {
   }));
   const { chat, generateContentStream: generate } = createHarness(
     route,
-    { getSessionId, getModelsConfig: () => ({ getResolvedModel }) },
+    {
+      getSessionId,
+      getModelsConfig: () => ({ getResolvedModel }),
+      ...extraConfig,
+    },
     { recordAssistantTurn } as unknown as ChatRecordingService,
   );
   const run = async () => collect(await send(chat, 'length'));
@@ -121,7 +130,7 @@ describe('open-turn length recovery', () => {
     );
   });
 
-  it('records the latest prompt size and sums output and billed usage across cuts', async () => {
+  it('records the latest prompt size and self-consistent totals across cuts', async () => {
     const { generate, run, recordAssistantTurn } = setup();
     generate
       .mockResolvedValueOnce(
@@ -155,10 +164,14 @@ describe('open-turn length recovery', () => {
           promptTokenCount: 108,
           cachedContentTokenCount: 104,
           candidatesTokenCount: 9,
-          totalTokenCount: 321,
+          totalTokenCount: 117,
         },
       }),
     );
+    const recordedTokens = recordAssistantTurn.mock.calls[0]![0].tokens;
+    expect(
+      recordedTokens.totalTokenCount - recordedTokens.promptTokenCount,
+    ).toBe(9);
   });
 
   it('drops an unsigned trailing thought before appending a tool call', async () => {
@@ -350,13 +363,65 @@ describe('open-turn length recovery', () => {
     },
   );
 
+  it('skips prefill for one turn when a pending REPL notice appends a trailing user message', async () => {
+    const repl = {
+      resumeNoticePending: true,
+      getCompactedBindingNames: () => '',
+    };
+    const { chat, generate, requests } = setup(local, true, 'openai', {
+      getCodeModeSession: () => repl,
+    });
+    generate
+      .mockResolvedValueOnce(cut('first'))
+      .mockResolvedValueOnce(textStream(' rest'));
+    await collect(
+      await chat.sendMessageStream(
+        'test-model',
+        { message: 'test' },
+        'repl-notice',
+        undefined,
+        { isSessionTurn: true },
+      ),
+    );
+    expect(requests().map((r) => r.continueFinalMessage)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(requests()[1]?.contents.at(-1)?.parts?.[0]?.text).toContain(
+      'Output token limit hit',
+    );
+  });
+
+  it('does not disable prefill on a transient HTTP 500 error', async () => {
+    vi.useFakeTimers();
+    const { generate, run, requests, recordAssistantTurn } = setup();
+    generate
+      .mockResolvedValueOnce(cut('first '))
+      .mockRejectedValueOnce(rejection(500, 'internal server error'))
+      .mockResolvedValueOnce(textStream('done'));
+    const turn1 = run();
+    await vi.runAllTimersAsync();
+    await turn1;
+    expect(requests().map((r) => r.continueFinalMessage)).toEqual([
+      undefined,
+      true,
+      true,
+    ]);
+    expect(recordAssistantTurn).toHaveBeenCalledTimes(1);
+    generate
+      .mockResolvedValueOnce(cut('next '))
+      .mockResolvedValueOnce(textStream('end'));
+    await run();
+    expect(requests().at(-1)?.continueFinalMessage).toBe(true);
+  });
+
   it.each(
     [
       [{ text: 'thought', thought: true }],
       [{ text: 'partial' }, fnCall('write_file', { file_path: '/x' })],
     ].map((parts) => ({ parts })),
   )('does not prefill a thought or tool cutoff $parts', async ({ parts }) => {
-    const { generate, run, requests } = setup();
+    const { chat, generate, run, requests } = setup();
     generate
       .mockResolvedValueOnce(streamOf(modelChunk(parts, 'MAX_TOKENS')))
       .mockResolvedValueOnce(textStream('restart'));
@@ -368,7 +433,13 @@ describe('open-turn length recovery', () => {
     expect(requests()[1]!.config.maxOutputTokens).toBeGreaterThan(
       requests()[0]!.config.maxOutputTokens,
     );
-    expect(requests()[1]!.contents).toEqual(requests()[0]!.contents);
+    expect(requests()[1]!.contents).toEqual([
+      { role: 'user', parts: [{ text: 'test' }] },
+    ]);
+    expect(chat.getHistory()).toEqual([
+      { role: 'user', parts: [{ text: 'test' }] },
+      modelText('restart'),
+    ]);
   });
 
   it('flushes the accumulated answer when the recovery budget runs out', async () => {

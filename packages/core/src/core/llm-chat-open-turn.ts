@@ -112,14 +112,20 @@ function accumulateUsage(
     cachedContentTokenCount:
       next.cachedContentTokenCount ?? previous.cachedContentTokenCount,
   };
-  for (const field of [
-    'candidatesTokenCount',
-    'thoughtsTokenCount',
-    'totalTokenCount',
-  ] as const) {
+  for (const field of ['candidatesTokenCount', 'thoughtsTokenCount'] as const) {
     if (previous[field] != null && next[field] != null) {
       total[field] = previous[field] + next[field];
     }
+  }
+  if (
+    total.totalTokenCount != null &&
+    total.promptTokenCount != null &&
+    total.candidatesTokenCount != null
+  ) {
+    total.totalTokenCount =
+      total.promptTokenCount +
+      total.candidatesTokenCount +
+      (total.thoughtsTokenCount ?? 0);
   }
   return total;
 }
