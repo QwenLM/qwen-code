@@ -45,7 +45,7 @@ public final class CloneColdDrain {
 
     static void reconcile(JdbcTemplate jdbc, PlatformTransactionManager manager, long generation, Clearance clearance) {
         Claim previous = clearance.previous();
-        require(previous.generation() == generation);
+        require(previous.generation() == generation && (generation == 0 || previous.instance() != null));
         if (generation == 0) {
             require(previous.equals(new Claim(0, null, null)) && clearance.jobs().isEmpty()
                     && jdbc.queryForObject("SELECT COUNT(*) FROM ma_clone_claim", Long.class) == 0);

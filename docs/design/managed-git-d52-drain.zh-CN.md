@@ -12,7 +12,7 @@ CloneRestartFence 适配 [D48](managed-git-d48-wiring.zh-CN.md)。D54 须提供�
 
 ## 原子决策
 
-CloneColdDrain 锁域 1，核对前任及历史，锁全部 Clone 作业至多 1024 条（超限拒绝），比对清单、预留、重试链、发布及独占存储所有权。未知、running、cancelling 或 blocked 均拒绝。只有原始零代队列可经 WorkspaceGitJournal 转为 cancelled。保留回执和历史。同一事务内写精确许可并用 CloneOwnership 消费，避免崩溃遗留许可。失败回滚，提交不明不返回授权。即使后续启动失败也须重新交接。
+CloneColdDrain 锁域 1，核对前任及历史，锁全部 Clone 作业至多 1024 条（超限拒绝），比对清单、预留、重试链、发布及独占存储所有权。未知、running、cancelling 或 blocked 均拒绝；终态任务只接受前任运行期记录的 `notDispatched` 或 `exited` 证据（跨启动 `reboot` 证明拒绝，失败关闭）。只有原始零代队列可经 WorkspaceGitJournal 转为 cancelled。保留回执和历史。同一事务内写精确许可并用 CloneOwnership 消费，避免崩溃遗留许可。失败回滚，提交不明不返回授权。即使后续启动失败也须重新交接。
 
 ## 验收与待办
 

@@ -14,14 +14,20 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CloneRestartFenceTest {
     @Test
@@ -70,5 +76,96 @@ class CloneRestartFenceTest {
         assertThat(closed.get()).isEqualTo(4);
         assertThat(fence.acquireAfterReconciliation(inventory, revoked::incrementAndGet)).isNull();
         assertThat(jdbc.queryForList("SELECT generation FROM ma_clone_claim", Long.class)).containsExactly(7L);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void closesWatchEvenWhenRevokeThrowsAndPreservesCauses() {
+        var source = source();
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        var drain = new CloneColdDrain(jdbc, new DataSourceTransactionManager(source));
+        var inventory = inventory(3, "next-instance");
+        var first = new Claim(0, null, null);
+        var exact = new Clearance(first, new Claim(3, "next-instance", CloneInventoryDigest.of(inventory)),
+                "tenant", "actor", Map.of());
+        var closed = new AtomicInteger();
+        var fence = new CloneRestartFence((i, nonce, lost) -> new Watch(UUID.randomUUID(), exact, () -> {
+            closed.incrementAndGet();
+            throw new Exception("close-failed");
+        }), drain);
+        assertThatThrownBy(() -> fence.acquireAfterReconciliation(inventory, () -> {
+            throw new IllegalStateException("revoke-failed");
+        })).isInstanceOf(IllegalStateException.class).hasMessage("Clone watch closure unconfirmed")
+                .satisfies(error -> {
+                    assertThat(error.getCause()).hasMessage("close-failed");
+                    assertThat(error.getSuppressed()).extracting(Throwable::getMessage).containsExactly("revoke-failed");
+                });
+        assertThat(closed.get()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isZero();
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void lostDuringCommitConsumesGenerationWithoutReturningHandle() throws Exception {
+        var source = source();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var once = new AtomicBoolean(true);
+        var manager = new DataSourceTransactionManager(source) {
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+                super.doCommit(status);
+                if (once.getAndSet(false)) {
+                    entered.countDown();
+                    try {
+                        release.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        };
+        var drain = new CloneColdDrain(new ManagedSchemaJdbcTemplate(source), manager);
+        var inventory = inventory(8, "instance");
+        var exact = new Clearance(new Claim(0, null, null), new Claim(8, "instance", CloneInventoryDigest.of(inventory)),
+                "tenant", "actor", Map.of());
+        var lost = new AtomicReference<Runnable>();
+        var closed = new AtomicInteger();
+        var revoked = new AtomicInteger();
+        var fence = new CloneRestartFence((i, nonce, callback) -> {
+            lost.set(callback);
+            return new Watch(nonce, exact, closed::incrementAndGet);
+        }, drain);
+        try (var pool = Executors.newSingleThreadExecutor(Thread.ofPlatform().factory())) {
+            var result = pool.submit(() -> fence.acquireAfterReconciliation(inventory, revoked::incrementAndGet));
+            try {
+                assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+                lost.get().run();
+            } finally {
+                release.countDown();
+            }
+            assertThat(result.get(10, TimeUnit.SECONDS)).isNull();
+        }
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(8L);
+        assertThat(jdbc.queryForObject("SELECT approved_digest FROM ma_clone_gate", String.class)).isNull();
+        assertThat(jdbc.queryForList("SELECT generation FROM ma_clone_claim", Long.class)).containsExactly(8L);
+        assertThat(closed.get()).isEqualTo(1);
+        assertThat(revoked.get()).isEqualTo(1);
+    }
+
+    private static DriverManagerDataSource source() {
+        var source = new DriverManagerDataSource("jdbc:h2:mem:fence-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
+    }
+
+    private static Inventory inventory(long generation, String instance) {
+        var boot = UUID.randomUUID();
+        var binding = new Binding("tenant", "actor", "version", "a".repeat(64), Path.of("/relay"), "1:2",
+                "host", boot.toString(), instance, "b".repeat(64), generation);
+        var disk = new Expected(Path.of("/data"), 1024, boot, 11, 12, "8:1", 13, UUID.randomUUID(), UUID.randomUUID(), 2);
+        return new Inventory(binding, disk);
     }
 }

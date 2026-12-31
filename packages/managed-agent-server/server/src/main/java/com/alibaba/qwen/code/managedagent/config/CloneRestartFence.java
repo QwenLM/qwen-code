@@ -42,6 +42,7 @@ final class CloneRestartFence implements RestartFence {
         };
         Watch watch = null;
         boolean acquired = false;
+        RuntimeException pending = null;
         try {
             watch = witness.afterOfflineDrain(inventory, challenge, invalidate);
             if (watch == null || watch.subscription() == null || !challenge.equals(watch.challenge())) {
@@ -52,15 +53,36 @@ final class CloneRestartFence implements RestartFence {
                     && binding.tenant().equals(clearance.tenant()) && binding.actor().equals(clearance.actor())
                     && !lost.get() && drain.acquire(clearance) && !lost.get();
             return acquired ? watch.subscription() : null;
+        } catch (RuntimeException failure) {
+            pending = failure;
+            throw failure;
         } finally {
             if (!acquired) {
-                invalidate.run();
-                if (watch != null && watch.subscription() != null) {
-                    try {
+                RuntimeException revokeFailure = null;
+                try {
+                    invalidate.run();
+                } catch (RuntimeException failure) {
+                    revokeFailure = failure;
+                }
+                try {
+                    if (watch != null && watch.subscription() != null) {
                         watch.subscription().close();
-                    } catch (Exception unavailable) {
-                        throw new IllegalStateException("Clone watch closure unconfirmed");
                     }
+                } catch (Exception closeFailure) {
+                    var failure = new IllegalStateException("Clone watch closure unconfirmed", closeFailure);
+                    if (pending != null) {
+                        failure.addSuppressed(pending);
+                    }
+                    if (revokeFailure != null) {
+                        failure.addSuppressed(revokeFailure);
+                    }
+                    throw failure;
+                }
+                if (revokeFailure != null) {
+                    if (pending != null) {
+                        revokeFailure.addSuppressed(pending);
+                    }
+                    throw revokeFailure;
                 }
             }
         }

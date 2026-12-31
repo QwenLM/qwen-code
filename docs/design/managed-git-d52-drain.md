@@ -12,7 +12,7 @@ CloneRestartFence adapts [D48](managed-git-d48-wiring.md). D54 must supply a tru
 
 ## Atomic decision
 
-CloneColdDrain locks domain 1, checks the predecessor and history, locks all Clone jobs up to 1024 (overflow refuses), compares the manifest, reservations, retry links, publication and exclusive storage ownership. Unknown, running, cancelling or blocked jobs refuse. Only pristine generation-zero queues can transition via WorkspaceGitJournal to cancelled. Keep receipts and history. Stage the exact approval and consume it with CloneOwnership in the same transaction so no stale permit survives a crash. Failure rolls back; uncertain commit never returns authority. Even a later startup failure requires a fresh handover.
+CloneColdDrain locks domain 1, checks the predecessor and history, locks all Clone jobs up to 1024 (overflow refuses), compares the manifest, reservations, retry links, publication and exclusive storage ownership. Unknown, running, cancelling or blocked jobs refuse, and terminal jobs only reconcile `notDispatched` or `exited` evidence (cross-boot `reboot` proofs refuse closed). Only pristine generation-zero queues can transition via WorkspaceGitJournal to cancelled. Keep receipts and history. Stage the exact approval and consume it with CloneOwnership in the same transaction so no stale permit survives a crash. Failure rolls back; uncertain commit never returns authority. Even a later startup failure requires a fresh handover.
 
 ## Acceptance and pending work
 
