@@ -398,6 +398,8 @@ import {
   releaseDisconnectedSideTask,
 } from '../server/disconnect-release.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import { registerReportDraftRoutes } from './session/report-draft-routes.js';
+import { sessionMatchesAnyState } from './session/session-any-state.js';
 import type {
   WorkspaceEntry,
   WorkspaceRegistry,
@@ -2007,6 +2009,7 @@ export function registerSessionRoutes(
     res: Response,
     route: string,
     sessionId: string,
+    ignoreCase = false,
   ): Promise<WorkspaceRuntime | undefined> => {
     const owner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
     if (owner.kind === 'unavailable') {
@@ -2027,13 +2030,17 @@ export function registerSessionRoutes(
       }
       const runtime = generation.runtime;
       const service = createWorkspaceRuntimeSessionService(runtime);
-      const exists = await service.sessionExistsInAnyState(sessionId);
+      const matchedId = await sessionMatchesAnyState(
+        service,
+        sessionId,
+        ignoreCase,
+      );
       if (!assertCurrentInternalGeneration(entry, generation, res)) {
         return undefined;
       }
-      if (!exists) continue;
+      if (!matchedId) continue;
       const metadata = await readLoadableLiveConversationMetadata(
-        sessionId,
+        matchedId,
         service,
       );
       if (!assertCurrentInternalGeneration(entry, generation, res)) {
@@ -2045,7 +2052,7 @@ export function registerSessionRoutes(
     if (owner.kind !== 'found' || isInternalWorkspaceRuntime(owner.runtime)) {
       for (const runtime of workspaceRegistry.list()) {
         const service = createWorkspaceRuntimeSessionService(runtime);
-        if (await service.sessionExistsInAnyState(sessionId)) {
+        if (await sessionMatchesAnyState(service, sessionId, ignoreCase)) {
           matches.add(runtime);
         }
       }
@@ -10314,6 +10321,18 @@ export function registerSessionRoutes(
       },
     ),
   );
+
+  registerReportDraftRoutes(app, {
+    mutate,
+    archiveCoordinator,
+    workspaceRegistry,
+    resolveSessionAnyStateRuntime,
+    runOwnerRuntimeActivity,
+    isStandaloneOwner,
+    sendStandaloneActionUnsupported,
+    sendUntrustedSessionOwner,
+    sendBridgeError,
+  });
 
   app.post(
     '/session/:id/recap',
