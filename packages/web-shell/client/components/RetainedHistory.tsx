@@ -223,9 +223,7 @@ function Reader({ client, workspaceCwd, sessionId }: Props) {
               loadingOlderHistory={status === 'loading'}
               historyPaginationError={status === 'error'}
               historyCapacityReached={capacityReached}
-              onLoadOlderHistory={
-                status === 'error' && terminalError ? undefined : load
-              }
+              onLoadOlderHistory={noMoreOlder ? undefined : load}
             />
           </TranscriptRenderModeProvider>
         </McpAppReadOnlyContext.Provider>
