@@ -12,6 +12,7 @@ import {
   type ReportBlock,
   type ReportDocumentV1,
 } from '@qwen-code/web-templates';
+import { decodeHTML } from 'entities';
 import { z } from 'zod';
 import { isCredentialName } from '../support/utils/credential-names.js';
 
@@ -68,25 +69,30 @@ const assignment = new RegExp(
   'gi',
 );
 const encodedCharacter =
-  /&#(?:x[\da-f]{1,6}|\d{1,7});|\\u(?:[\da-f]{4}|\{[\da-f]{1,6}\})|(?:\\x|%)[\da-f]{2}/gi;
+  /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|(?:\\x|%)[\da-fA-F]{2}/g;
+const policyLanguage =
+  /^(?:rotate|change|reset|update|see|refer to|use|do not|never|always|only|must|should|cannot|can|may|require[sd]?|(?:set|[a-z]+ed) by|at (?:least|most))\b/i;
 const credentialValue =
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer\s+(?!tokens?\b\s+[a-z])[\w+/.-]+|:\/\/[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|LTAI\w{12,}|pypi-[\w-]{16,}|xox[baprs]-[\w-]{10,})/i;
 const sensitive =
   /e[ _-]?mail|phone|mobile|address|ssn|passport|credit[ _-]?card|identity|\b(?:full|first|last)[ _-]?name\b|邮箱|电话|手机|地址|身份证|银行卡|姓名|\S@\S|\b(?:1[3-9]\d{9}|\d{3}-\d{2}-\d{4}|(?:\d{4}[ -]?){3}\d{4}|\d{17}[\dX])\b/i;
 
-// Only the matching view changes. Render and bind the original snapshot.
+// Bound decoding of nested log and HTML escapes. Render and bind the original.
 function matchingText(value: string): string {
-  return value
-    .replace(encodedCharacter, (encoded) => {
-      const radix = /^&#\d/.test(encoded) ? 10 : 16;
-      const code = Number.parseInt(encoded.replace(/^[^\da-f]+/i, ''), radix);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : encoded;
-    })
-    .normalize('NFKC')
-    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-    .replace(/<\/[a-z][\w:-]*\s*>/gi, '')
-    .replace(/\\+(['"])/g, '$1')
-    .replace(/&(?:quot|apos);/gi, '"');
+  for (let pass = 0; pass < 3; pass++) {
+    const decoded = decodeHTML(value)
+      .replace(encodedCharacter, (encoded) => {
+        const code = Number.parseInt(encoded.replace(/^[^\da-f]+/i, ''), 16);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : encoded;
+      })
+      .normalize('NFKC')
+      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+      .replace(/<\/[a-z][\w:-]*\s*>/gi, '')
+      .replace(/\\+(['"])/g, '$1');
+    if (decoded === value) break;
+    value = decoded;
+  }
+  return value;
 }
 
 function inspectText(input: string): boolean {
@@ -103,8 +109,8 @@ function inspectText(input: string): boolean {
       // or ambiguous headings, never arbitrary phrases after credential fields.
       if (
         (/^(?:token|secret|authorization)$/i.test(name) ||
-          /^(?:rotate|change|reset|update|see|refer to)\s/i.test(rest)) &&
-        /^[a-z]+(?:[ \t]+[a-z]+)+[.!?]?(?:$|\r?\n)/i.test(rest)
+          policyLanguage.test(rest)) &&
+        /^[a-z]+(?:[ \t]+(?:[a-z]+|\d+))+[.!?]?(?:$|\r?\n)/i.test(rest)
       )
         continue;
     }
@@ -123,14 +129,31 @@ function inspectText(input: string): boolean {
   return sensitive.test(value) || credentialName.test(value);
 }
 
+function rejectChartMetadata(dataUri: string) {
+  // The renderer has already validated PNG chunk boundaries and CRCs.
+  const png = Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64');
+  for (
+    let offset = 8;
+    offset < png.length;
+    offset += 12 + png.readUInt32BE(offset)
+  ) {
+    const type = png.toString('ascii', offset + 4, offset + 8);
+    if (['tEXt', 'zTXt', 'iTXt', 'eXIf'].includes(type)) {
+      throw new Error('report-image-metadata');
+    }
+  }
+}
+
 function inspectBlock(block: ReportBlock) {
   const fields = [block.title];
   const sensitiveColumns: number[] = [];
   if (block.type === 'text') fields.push(block.text);
   else {
     fields.push(block.scope.sourceType, block.scope.selection);
-    if (block.type === 'chart') fields.push(block.alt);
-    else {
+    if (block.type === 'chart') {
+      rejectChartMetadata(block.image.dataUri);
+      fields.push(block.alt);
+    } else {
       block.columns.forEach(({ key, label }, index) => {
         const credentials = [key, label]
           .map((header) =>

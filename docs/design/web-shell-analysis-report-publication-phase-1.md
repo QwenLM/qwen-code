@@ -49,7 +49,9 @@ Core cleans the owning project's draft only after successful transcript removal,
 
 Serve checks report text, scope labels, table headers and cells, and chart alt text. Normalize text only for matching. Bind and return the original rendered HTML. Reuse the shared credential scanner and block explicit assignments without echoing values. A usage note such as `输出 Token：128`, a price such as `Cost per token: $0.0001`, or a numeric `Token` column may trigger a warning. Each must remain confirmable with the original content, including when the editor prefixes a column label with its letter.
 
-Check encoded assignments and multi-word passwords. Preserve ordinary instructions and abbreviated counts such as `1.2M` and `12k`. The checks are heuristic. Reviewers must also inspect the charts. PNG validation checks structure and dimensions. Text in pixels and embedded metadata is outside the text scan.
+For matching, decode up to three layers of HTML entities and common log escapes. Block detected assignments, including multi-word passwords. After an unquoted colon, recognizable English policy instructions such as `password: never reuse across sites` and abbreviated counts such as `1.2M` and `12k` under usage labels may pass with a warning. These rules are heuristic. Reviewers must check the content before confirming.
+
+Keep PNG structure and dimension validation for drafts. At publication, reject charts with PNG text or EXIF chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), even for benign metadata. Stripping chunks would change the reviewed image. Reviewers must inspect the visible chart because the text scan does not read pixels.
 
 The host must use the same preflight instance for preparation and confirmation. Each instance holds up to 256 pending confirmations for five minutes. Callers sharing that instance also share its capacity. At capacity, reject new preparations and preserve existing confirmations.
 
