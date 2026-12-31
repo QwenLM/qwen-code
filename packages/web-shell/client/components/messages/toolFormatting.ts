@@ -840,9 +840,16 @@ const SKILL_CREDENTIAL =
   /(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Za-z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|[A-Za-z]{2,10}_(?:live|test)_[A-Za-z0-9_]{16,}|sk-(?:proj-|ant-)[A-Za-z0-9_-]{4,}|(?<![\p{L}\p{N}])sk-[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,})/iu;
 
 const SKILL_SENSITIVE =
-  /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*(?=[^\s,;]*[A-Za-z])[^\s,;]+|\bp4ssw0rd\b|\b(?:auth|authentication|authenticator)\s+codes?\b|\b(?:auth|authentication|authenticator)[ _-]?codes?\b[^.\n]*?\d{3,}\b|\b(?:one[ _-]?time|verification|confirmation|security|access)\s+(?:pass)?codes?\b|\b(?:one[ _-]?time|verification|confirmation|security|access)[ _-]?(?:pass)?codes?\b[^.\n]*?\d{3,}\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\b(?:recovery\s+)?seed\s*[:=]|\byour\s+code\s+(?:is\s+)?\d{3,}\b|验证码|动态码|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ .-]?){3}\d{4}\b|\b\d(?:[ \t]+\d){7,}\b|\b\d{12,}\b|[\p{C}\p{Zl}\p{Zp}]/iu;
+  /password|passwd|passphrase|passcode|secret|\btokens?\b(?![-_])|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*(?=[^\s,;]*[A-Za-z])[^\s,;]+|\bp4ssw0rd\b|\b(?:auth|authentication|authenticator)\s+codes?\b|\b(?:auth|authentication|authenticator)[ _-]?codes?\b[^.\n]*?\d{3,}\b|\b(?:one[ _-]?time|verification|confirmation|security|access)\s+(?:pass)?codes?\b|\b(?:one[ _-]?time|verification|confirmation|security|access)[ _-]?(?:pass)?codes?\b[^.\n]*?\d{3,}\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\b(?:recovery\s+)?seed\s*[:=]|\byour\s+code\s+(?:is\s+)?\d{3,}\b|(?:密码|口令|令牌|密钥|凭证)\s*[:=]\s*\S+|\bssn\b\s*\d{3}[\s.-]?\d{2}[\s.-]?\d{4}\b|验证码|动态码|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ .-]?){3}\d{4}\b|\b\d(?:[ \t]+\d){7,}\b|\b\d{12,}\b|[\p{C}\p{Zl}\p{Zp}]/iu;
 
 function hasSensitiveOtp(text: string): boolean {
+  if (
+    /\b(?:totp|otp|2fa|mfa)\b[^.\n]{0,80}\b(?:is|are|was|were)\s+\d{3,}\b/iu.test(
+      text,
+    )
+  ) {
+    return true;
+  }
   const policyBefore =
     /\b(?:policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)(?:\s+notes?)?(?:\s+for)?(?:\s*(?:19|20)\d{2})?(?:\s*(?:,|and|&|[-/–—])\s*(?:19|20)\d{2})*\s*(?:,|and|&|[-/–—])?\s*$/i;
   const policyAfter =
@@ -871,18 +878,23 @@ function hasSensitiveOtp(text: string): boolean {
 }
 
 function hasSensitivePin(text: string): boolean {
-  if (/\bpin\b\s*[:=]\s*\d{3,}\b/iu.test(text)) return true;
-  for (const match of text.matchAll(/\bpin\b\s*(\d{3,})\b/giu)) {
+  for (const match of text.matchAll(
+    /\bpin\b\s*(?:(?:is|was|are|were)\b|[:=])?\s*(\d{3,})\b/giu,
+  )) {
+    if (!/^(?:19|20)\d{2}$/.test(match[1])) return true;
+    const tail = text
+      .slice((match.index ?? 0) + match[0].length)
+      .split(/[.\n]/, 1)[0];
+    const nextWord = /^\s+([\p{L}][\p{L}-]*)/u.exec(tail)?.[1] ?? '';
     if (
-      /^(?:19|20)\d{2}$/.test(match[1]) &&
-      !/\bPIN\b/.test(match[0]) &&
-      !/^\s+(?:unlocks?|for|is|to|code|access|cards?|login|required|needed|works?|do\s+not)\b/i.test(
-        text.slice((match.index ?? 0) + match[0].length),
+      /\bPIN\b/.test(match[0]) ||
+      /\b(?:is|was|are|were)\b|[:=]/i.test(match[0]) ||
+      !/^(?:roadmap|policy|policies|plans?|budget|release|notes?|guide|schedule|review|rollout|enrollment)$/i.test(
+        nextWord,
       )
     ) {
-      continue;
+      return true;
     }
-    return true;
   }
   return false;
 }
@@ -900,7 +912,13 @@ function hasSensitiveSkillText(text: string, prose = false): boolean {
   for (const match of text.matchAll(
     /\b(?:basic|ntlm|negotiate)\s+([A-Za-z0-9._~+/=-]{4,})/gi,
   )) {
-    if (match[1].length >= 20 || /[\dA-Z+/=]/.test(match[1])) return true;
+    if (
+      match[1].length >= 20 ||
+      /[\d+/=]/.test(match[1]) ||
+      /[A-Z]/.test(match[1].slice(1))
+    ) {
+      return true;
+    }
   }
   return /\bdigest\s+(?:username|uri|realm|nonce|response)\b/i.test(text);
 }
@@ -934,7 +952,7 @@ function skillDisplay(tool: ACPToolCall): string {
   if (
     hasSensitiveSkillText(text, true) ||
     // Even when replay omits args, quoted output may contain a truncated query.
-    /["“‘]|(?:^|[\s([{])['’][^'’]+['’]/u.test(text)
+    /["“‘]|(?:^|[\s([{:])['’][^'’]+['’]/u.test(text)
   )
     return '';
   const normalized = foldSkillEcho(text);
