@@ -80,10 +80,17 @@ export type Result =
   | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
   | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
   | { operation: 'log'; data: Public<DaemonGitLog> };
+export interface ReadWorkspaceGitOptions {
+  /** Safe only for read-only callers whose git invocations pass -c core.hooksPath=<devNull>. */
+  allowOverriddenHooksPath?: boolean;
+  /** Safe only for read-only callers whose git invocations disable lazy fetch and all protocols. */
+  allowOfflinePartialClone?: boolean;
+}
 export type GitReader = (
   repoRoot: string,
   query: Query,
   deadline?: number,
+  options?: ReadWorkspaceGitOptions,
 ) => Promise<Result>;
 
 type ReadFailure = 'timeout' | 'output_limit' | 'git_exit' | 'internal';
@@ -682,6 +689,7 @@ export async function checkedGitDirectory(
   root: string,
   deadline: number,
   signal?: AbortSignal,
+  options?: ReadWorkspaceGitOptions,
 ) {
   const marker = await stat(join(root, '.git'));
   if (!marker) throw new ReadError('workspace_git_not_repository');
@@ -693,10 +701,10 @@ export async function checkedGitDirectory(
   for (const key of keys) {
     if (
       /^(filter|include|includeif)\./i.test(key) ||
-      /^core\.(worktree|attributesfile|excludesfile|fsmonitor|hookspath)$/i.test(
-        key,
-      ) ||
-      /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key) ||
+      /^core\.(worktree|attributesfile|excludesfile|fsmonitor)$/i.test(key) ||
+      (!options?.allowOverriddenHooksPath && /^core\.hookspath$/i.test(key)) ||
+      (!options?.allowOfflinePartialClone &&
+        /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key)) ||
       /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
       /^merge\..*\.driver$/is.test(key)
     )
@@ -709,6 +717,7 @@ export const readWorkspaceGit: GitReader = async (
   root,
   raw,
   suppliedDeadline,
+  options,
 ) => {
   let indexTemp: string | undefined;
   try {
@@ -721,7 +730,7 @@ export const readWorkspaceGit: GitReader = async (
       Date.now() + 25000,
       suppliedDeadline ?? Number.POSITIVE_INFINITY,
     );
-    const dir = await checkedGitDirectory(root, deadline);
+    const dir = await checkedGitDirectory(root, deadline, undefined, options);
     // git diff can rewrite stat-dirty index entries even with optional locks off.
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
     const indexFile = join(indexTemp, 'index');
