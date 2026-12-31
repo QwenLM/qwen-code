@@ -82,6 +82,44 @@ export const EXPERIMENTAL_FEATURE_SETTINGS = {
       },
     },
   },
+  swarmDreamConsolidation: {
+    type: 'object' as const,
+    label: 'Swarm Offline Dream Consolidation',
+    category: 'Experimental',
+    requiresRestart: false,
+    default: {},
+    description:
+      'Opt-in post-Swarm asynchronous Dream consolidation that distills verified Swarm findings into Git team memory (.qwen/team-memory/) inside an isolated Git worktree and merges back with --ff-only. Requires experimental.swarm and memory.enableTeamMemory. Disabled by default.',
+    showInDialog: false,
+    properties: {
+      enabled: {
+        type: 'boolean' as const,
+        label: 'Enable Swarm Dream Consolidation',
+        category: 'Experimental',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Automatically run asynchronous post-Swarm Dream consolidation into team memory when a Swarm stops.',
+        showInDialog: false,
+      },
+      maxEntries: {
+        type: 'number' as const,
+        label: 'Swarm Dream Consolidation Max Entries',
+        category: 'Experimental',
+        requiresRestart: false,
+        default: 20,
+        description:
+          'Maximum number of distilled memory entries written per Swarm consolidation run (default 20).',
+        showInDialog: false,
+        jsonSchemaOverride: {
+          type: 'number',
+          minimum: 1,
+          maximum: 50,
+          default: 20,
+        },
+      },
+    },
+  },
   mcpEvents: {
     type: 'boolean' as const,
     label: 'MCP Events',
