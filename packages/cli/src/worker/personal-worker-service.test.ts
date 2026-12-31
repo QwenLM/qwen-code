@@ -484,6 +484,9 @@ describe.each(['darwin', 'linux'] as const)(
         configPath,
         env,
       });
+      expect(await fs.readFile(servicePath, 'utf8')).not.toContain(
+        'QWEN_ENGINE',
+      );
       env.runCommand = () => ({
         status: 1,
         stdout: '',
@@ -797,7 +800,11 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
       execPath: '/usr/bin/node',
       cliEntry: '/opt/qwen/dist/cli.js',
       isCompiledBun: false,
-      env: { XDG_CONFIG_HOME: xdg, PATH: '/usr/local/bin:/usr/bin' },
+      env: {
+        XDG_CONFIG_HOME: xdg,
+        PATH: '/usr/local/bin:/usr/bin',
+        QWEN_ENGINE: 'legacy',
+      },
       runCommand,
     };
 
@@ -806,7 +813,9 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
       path.join(xdg, 'systemd', 'user', SYSTEMD_UNIT_NAME),
     );
     const unitContent = await fs.readFile(installed.servicePath, 'utf8');
-    expect(unitContent).toContain(`--config ${configPath}`);
+    expect(unitContent).toContain(`worker start --config ${configPath}`);
+    expect(unitContent).toContain('Environment="QWEN_ENGINE=legacy"');
+    expect(unitContent).not.toContain('--engine');
     expect(unitContent).not.toContain('qpw_super_secret_token_never_in_unit');
 
     const status = await getPersonalWorkerServiceStatus({ configPath, env });

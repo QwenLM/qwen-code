@@ -617,7 +617,7 @@ async function installLockedService(
   // A published 0.x launcher rejects unknown arguments, so the engine selection
   // travels as service environment instead of in the saved argv.
   const extraEnv =
-    procEnv['QWEN_ENGINE'] === 'legacy' ? { QWEN_ENGINE: 'legacy' } : {};
+    procEnv['QWEN_ENGINE'] === 'legacy' ? { QWEN_ENGINE: 'legacy' } : undefined;
   const previous = await readServiceDefinition(target.servicePath);
   signal.throwIfAborted();
 
