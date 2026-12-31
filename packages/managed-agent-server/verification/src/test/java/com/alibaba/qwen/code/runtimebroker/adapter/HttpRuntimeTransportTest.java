@@ -173,6 +173,35 @@ class HttpRuntimeTransportTest {
     }
 
     @Test
+    void fencedFilesDrainRequiresAnExplicitValidatedReceipt() throws Exception {
+        var seed = ManagedContextProtocolTest.seed();
+        var lease = contextLease(seed);
+        var available = new java.util.concurrent.atomic.AtomicBoolean();
+        server.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if (available.get()) {
+                exchange.getResponseHeaders().set("X-Qwen-Drain-Receipt", "available");
+            }
+            exchange.sendResponseHeaders(403, -1);
+            exchange.close();
+        });
+        assertThrows(ExecutionException.class, () -> transport.stopExternalWorkspaceDrained(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(0, requestCount.get());
+        available.set(true);
+        reply.set(json(200, externalDrained().getBytes(StandardCharsets.UTF_8)));
+        transport.stopExternalWorkspaceDrained(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        assertEquals("/internal/managed-runtime/v2/publication:drain-receipt", capturedPath.get());
+        assertEquals(1, requestCount.get());
+        assertEquals(seed.getGatewayIncarnation(), capturedHeaders.get().getFirst("X-Qwen-Managed-Runtime-Incarnation"));
+        assertEquals("3", capturedHeaders.get().getFirst("X-Qwen-Managed-Storage-Revision"));
+        reply.set(json(200, "{\"state\":\"drained\"}".getBytes(StandardCharsets.UTF_8)));
+        assertThrows(ExecutionException.class, () -> transport.stopExternalWorkspaceDrained(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+    }
+
+    @Test
     void externalDrainAttestsThenPostsFixedBootHeadersWithoutRequiringAResponseIncarnation() throws Exception {
         var request = externalRequest();
         var seed = ManagedContextProtocolTest.seed();

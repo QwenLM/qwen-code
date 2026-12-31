@@ -922,12 +922,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             }
         });
         Executor inCaller = tracer.inCurrentContext();
-        Runnable sendExchange = () -> {
+        java.util.function.Consumer<HttpRequest> sendExchange = target -> {
             if (result.isDone()) {
                 return;
             }
             try {
-                var exchange = adapter.sendAsync(exchangeRequest, responseLimit,
+                var exchange = adapter.sendAsync(target, responseLimit,
                         WorkerHttpAdapter.PhaseObserver.NOOP);
                 active.set(exchange);
                 if (result.isDone()) {
@@ -972,7 +972,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             if (managedExtensionCacheDirectory != null) {
                 pinned.withManagedExtensionCacheDirectory(managedExtensionCacheDirectory, managedExtensionCgroupRoot);
             }
-            pinned.shareAttestationCacheFrom(this);
+            if (!EXTERNAL_STOP_PATH.equals(exchangeRequest.uri().getPath())) {
+                pinned.shareAttestationCacheFrom(this);
+            }
             var attestation = pinned.attest(lease, request, seed, true)
                     .toCompletableFuture();
             active.set(attestation);
@@ -980,14 +982,26 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 if (result.isDone()) {
                     return;
                 }
-                if (error != null) {
+                if (error == null) {
+                    sendExchange.accept(exchangeRequest);
+                } else if (EXTERNAL_STOP_PATH.equals(exchangeRequest.uri().getPath())
+                        && unwrap(error) instanceof RuntimeBrokerException failure
+                        && "drain_receipt_available".equals(failure.getCode())
+                        && "session".equals(request.getScope().getIsolationClass())
+                        && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(request.getScope().getCapabilityDigest())) {
+                    try {
+                        sendExchange.accept(HttpRequest.newBuilder(exchangeRequest, (name, header) -> true)
+                                .uri(lease.getEndpoint().resolve("/internal/managed-runtime/v2/publication:drain-receipt"))
+                                .build());
+                    } catch (RuntimeException invalid) {
+                        result.completeExceptionally(invalid);
+                    }
+                } else {
                     result.completeExceptionally(unwrap(error));
-                    return;
                 }
-                sendExchange.run();
             });
         } else {
-            sendExchange.run();
+            sendExchange.accept(exchangeRequest);
         }
         return result;
     }
@@ -2887,6 +2901,10 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
 
     private static RuntimeBrokerException contextFailure(
             HttpResponse<BoundedBody> response, BoundedBody body, String path) {
+        if (response.statusCode() == 403 && ManagedContextProtocol.ATTEST_PATH.equals(path)
+                && response.headers().allValues("X-Qwen-Drain-Receipt").equals(List.of("available"))) {
+            return error(403, "drain_receipt_available", "Runtime is stopped.", false);
+        }
         if (response.statusCode() == 501 && path.startsWith("/internal/managed-runtime/v4/")) {
             return error(501, "runtime_tool_v4_unsupported",
                     "Managed Runtime does not support Tool v4.", false);
