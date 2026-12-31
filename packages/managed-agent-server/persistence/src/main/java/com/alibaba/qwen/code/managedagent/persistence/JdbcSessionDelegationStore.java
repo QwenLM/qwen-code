@@ -22,7 +22,6 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -52,25 +51,26 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
     private static final String DUE = " AND o.available_at <= " + ManagedSchemaTime.SQL_NOW
             + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + " OR o.claim_owner = ?)";
     private static final String RUNNING_SQL = "SELECT o.tenant_id, o.session_id, o.operation_id AS record_id,"
-            + " 1 AS recorded, o.gmt_create, " + ManagedSchemaTime.SQL_NOW + " AS db_now FROM ma_operation o"
+            + " 1 AS recorded, o.gmt_create, o.id, " + ManagedSchemaTime.SQL_NOW + " AS db_now FROM ma_operation o"
             + " WHERE o.operation_kind = '" + KIND + "' AND o.state IN ('watching', 'delivering')"
             + " AND o.target_kind IN ('" + TARGETED + "', '" + TARGETED_TURN + "')" + DUE
             + " ORDER BY o.gmt_create, o.session_id, o.operation_id LIMIT ?";
     // Reads the records instead: these have no ledger row, or one that is
     // already ended and only has to reach the record.
     private static final String UNSTARTED_SQL = "SELECT r.tenant_id, r.session_id, r.record_id,"
-            + " CASE WHEN o.operation_ref IS NULL THEN 0 ELSE 1 END AS recorded, r.gmt_create, "
+            + " CASE WHEN o.operation_ref IS NULL THEN 0 ELSE 1 END AS recorded, r.gmt_create, r.id, "
             + ManagedSchemaTime.SQL_NOW + " AS db_now"
             + " FROM ma_session_record r LEFT JOIN ma_operation o ON o.operation_kind = '" + KIND + "'"
             + " AND o.tenant_id = r.tenant_id AND o.session_id = r.session_id AND o.operation_id = r.record_id"
             + " WHERE r.domain = 'child_run' AND r.delivery_state = 'planned'"
             + " AND r.task_kind = '" + ManagedDelegationRecords.KIND + "'"
             + " AND (o.operation_ref IS NULL OR (o.target_kind = '" + UNTARGETED + "'" + DUE + "))"
-            + " ORDER BY r.gmt_create, r.session_id, r.record_id LIMIT ?";
+            + " AND r.gmt_create >= ? AND (r.gmt_create > ? OR r.id > ?)"
+            + " ORDER BY r.gmt_create, r.id LIMIT ?";
 
     private static final RowMapper<Pending> PENDING_ROW = (row, index) -> new Pending(row.getString("tenant_id"),
             row.getString("session_id"), row.getString("record_id"), row.getInt("recorded") == 1,
-            row.getLong("db_now") - row.getLong("gmt_create"));
+            row.getLong("gmt_create"), row.getLong("id"), row.getLong("db_now") - row.getLong("gmt_create"));
 
     private final JdbcTemplate jdbc;
 
@@ -166,12 +166,15 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
     }
 
     @Override
-    public List<Pending> findPending(String worker, int limit) {
-        // Each kind has its own page: a delegation that cannot be dispatched
-        // for now is due at every scan and must not hide the running ones.
-        List<Pending> pending = new ArrayList<>(jdbc.query(RUNNING_SQL, PENDING_ROW, worker, limit));
-        pending.addAll(jdbc.query(UNSTARTED_SQL, PENDING_ROW, worker, limit));
-        return pending;
+    public List<Pending> findRunning(String worker, int limit) {
+        return jdbc.query(RUNNING_SQL, PENDING_ROW, worker, limit);
+    }
+
+    @Override
+    public List<Pending> findUnstarted(String worker, int limit, Pending after) {
+        long createdAt = after == null ? 0 : after.createdAt();
+        return jdbc.query(UNSTARTED_SQL, PENDING_ROW, worker, createdAt, createdAt, after == null ? 0 : after.id(),
+                limit);
     }
 
     @Override

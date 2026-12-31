@@ -26,8 +26,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -354,8 +356,48 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
         delegate(session, RUN, "ws-b", "sent", promptOf(session));
         dispatches.settle(tenant, session, RUN);
         elapse(10_000);
-        assertThat(delegations.findPending("anyone", 2)).extracting(Pending::childRunId)
-                .containsExactly(RUN, "waiting-0", "waiting-1");
+        assertThat(delegations.findRunning("anyone", 2)).extracting(Pending::childRunId).containsExactly(RUN);
+        var first = delegations.findUnstarted("anyone", 2, null);
+        assertThat(first).extracting(Pending::childRunId).containsExactly("waiting-0", "waiting-1");
+        assertThat(delegations.findUnstarted("anyone", 2, first.getLast())).extracting(Pending::childRunId)
+                .containsExactly("waiting-2");
+    }
+
+    @Test
+    void scansReachAFreeSessionBehindMoreBusyOnesThanAPageHolds() {
+        String busy = session("ws-b", "default");
+        String free = session("ws-b", "default");
+        String waiting = session("ws-a", "default");
+        for (int each = 0; each < SessionDelegationRelay.SCAN_LIMIT; each++) {
+            followUp(waiting, "waiting-" + each, "ws-b", busy);
+        }
+        String late = session("ws-a", "default");
+        followUp(late, RUN, "ws-b", free);
+        jdbc.update("UPDATE ma_session_record SET gmt_create = ? WHERE tenant_id = ? AND domain = 'child_run'",
+                databaseNow() - SessionDelegationRelay.REDISPATCH_AFTER_MS, tenant);
+        idle(free);
+        properties.getHarness().setEnabled(true);
+        relay.stopRenewals();
+        relay = new SessionDelegationRelay(delegations, dispatches, records, sessions, registry, harness, properties,
+                json, new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>()) {
+                    @Override
+                    public void execute(Runnable work) {
+                        work.run();
+                    }
+                });
+        long now = System.nanoTime();
+        relay.scan(now);
+        assertThat(delegations.find(tenant, late, RUN)).isNull();
+        relay.scan(now);
+        assertThat(delegations.find(tenant, late, RUN).targetSessionId()).isEqualTo(free);
+        assertThat(turnsOf(busy)).hasSize(1);
+
+        idle(busy);
+        relay.scan(now);
+        assertThat(turnsOf(busy)).hasSize(1);
+        relay.scan(now + TimeUnit.SECONDS.toNanos(5));
+        assertThat(delegations.find(tenant, waiting, "waiting-0").targetSessionId()).isEqualTo(busy);
+        assertThat(turnsOf(busy)).hasSize(2);
     }
 
     @Test
@@ -477,7 +519,7 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
         elapse(10_000);
         Row first = delegations.claim(tenant, session, RUN, "one", 30_000);
         assertThat(first).isNotNull();
-        assertThat(delegations.findPending("two", 100)).noneMatch(each -> each.sessionId().equals(session));
+        assertThat(delegations.findRunning("two", 100)).noneMatch(each -> each.sessionId().equals(session));
         assertThat(delegations.claim(tenant, session, RUN, "two", 30_000)).isNull();
         assertThat(delegations.renew(first, "one", 30_000)).isTrue();
 
@@ -601,7 +643,8 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
     }
 
     private List<Pending> pending(String session) {
-        return delegations.findPending("anyone", 1_000).stream()
+        return Stream.concat(delegations.findRunning("anyone", 1_000).stream(),
+                        delegations.findUnstarted("anyone", 1_000, null).stream())
                 .filter(each -> each.tenantId().equals(tenant) && each.sessionId().equals(session)).toList();
     }
 

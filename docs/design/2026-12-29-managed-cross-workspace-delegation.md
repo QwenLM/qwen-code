@@ -500,11 +500,14 @@ for them (§4.5). A chain of waiting delegations therefore stays one level deep.
 `session_context_busy` are not refusals. The endpoint answers them as "no answer yet",
 and no row is written. This is the existing path for an unknown outcome: the record
 stays at `dispatch_started`, `sent` returns the Task ID and says that the start is not
-confirmed, `first-turn` keeps waiting, and the relay repeats the dispatch at each scan.
+confirmed, `first-turn` keeps waiting, and the relay repeats the dispatch.
 
 - The relay takes over once the record is 15 s old. A dispatch that runs twice is
-  harmless, and the most common busy Session is one that is only
-  finishing the Turn whose result A has just received.
+  harmless, and the most common busy Session is one that is only finishing the Turn
+  whose result A has just received.
+- The scans take turns through the records without a target. Each scan takes the next
+  50, and a new round starts at least 5 s after the one before. Many waiting follow-ups
+  can slow a round down, but they cannot keep another delegation from its turn.
 - After 10 minutes, the existing limit, the relay gives up and the delegation ends as
   `target_refused`.
 - The prompt is never put into B's user message queue, which would inject it into
@@ -554,9 +557,11 @@ approval, and a follow-up right after a result would fail at random.
 - **A follow-up reads the Session's history.** Its answer can repeat anything said in
   that Session before, and everyone who can read A can read the answer. Both people
   could read it in B themselves, and private Sessions are excluded.
-- **Waiting follow-ups cost queries.** Each one runs the dispatch checks at every scan
-  after its first 15 s, for up to 10 minutes. A scan takes at most 50 records, and a
-  Session has at most 4 open. This cost has not been measured.
+- **Waiting follow-ups cost queries.** After its first 15 s, each one runs the dispatch
+  checks once per round, for up to 10 minutes. One attempt on a busy Session takes 38
+  SQL statements (measured on MySQL 8.4), so each server replica sends at most about 8
+  per second for one waiting follow-up. A scan takes at most 50 records, and a Session
+  has at most 4 open.
 - **A late refusal is silent.** A `sent` follow-up that is refused after waiting sends no
   notification, like every other refused or failed `sent` delegation. The Task shows
   it.
@@ -606,7 +611,8 @@ approval, and a follow-up right after a result would fail at random.
    approval matrix is tested cell by cell. Dispatch against early cancel and dispatch
    against dispatch leave exactly one row, and a Turn only if that row names it.
 9. **Busy and recursion.** Each of the three busy codes leaves no row, the relay starts
-   the Turn once the Session is free, and gives up after the limit. A stop during the
+   the Turn once the Session is free, and gives up after the limit. It also starts one
+   whose Session is free when more older ones wait than a scan takes. A stop during the
    wait starts nothing. A followed-up Turn cannot delegate, while the next Turn that a
    person starts in the same Session can. The relay keeps the row when its last attempt
    cannot read the target Turn.

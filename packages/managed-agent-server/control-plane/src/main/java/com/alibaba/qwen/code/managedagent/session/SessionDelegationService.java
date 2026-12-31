@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Answer;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Dispatch;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -159,7 +160,7 @@ public class SessionDelegationService {
             continueSession(tenantId, acting, origin, targetWorkspaceId, followUp);
             return;
         }
-        String mode = approvalMode(tenantId, sessionId,
+        String mode = approvalMode(policies.findApprovalSelections(tenantId, List.of(sessionId)).get(sessionId),
                 policies.workspaceSessionOptions(tenantId, "qwen-code").approvalMode(), false);
         sessions.createDelegatedSession(tenantId, acting, origin, targetWorkspaceId, launch.path("name").textValue(),
                 launch.required("prompt").textValue(), mode);
@@ -174,8 +175,8 @@ public class SessionDelegationService {
                 || target.ownerOnly() || target.child()) {
             throw refused(SESSION_UNAVAILABLE, "The Session to continue is not available for this delegation.");
         }
-        String mode = policies.findApprovalSelections(tenantId, List.of(targetSessionId)).get(targetSessionId).mode();
-        approvalMode(tenantId, origin.sessionId(), mode, true);
+        var modes = policies.findApprovalSelections(tenantId, List.of(origin.sessionId(), targetSessionId));
+        approvalMode(modes.get(origin.sessionId()), modes.get(targetSessionId).mode(), true);
         sessions.submitDelegatedTurn(tenantId, acting, origin, targetSessionId, followUp.required("prompt").textValue(),
                 admission -> delegations.admitTurn(tenantId, origin, acting, admission));
     }
@@ -188,8 +189,7 @@ public class SessionDelegationService {
     }
 
     /** The mode for work where {@code target} applies; one that is {@code fixed} cannot be narrowed, only refused. */
-    private String approvalMode(String tenantId, String sessionId, String target, boolean fixed) {
-        var caller = policies.findApprovalSelections(tenantId, List.of(sessionId)).get(sessionId);
+    private static String approvalMode(WebShellApprovalSelection caller, String target, boolean fixed) {
         if (caller.planMode()) {
             throw refused("delegation_plan_mode", "A Session in Plan mode cannot delegate work.");
         }

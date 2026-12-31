@@ -152,6 +152,8 @@ export function hostedDelegationArgumentError(
       if (!(cause instanceof ManagedSessionRecordError)) throw cause;
       return 'Hosted create_sub_session sessionId must be the ID of an existing Session in that Workspace.';
     }
+    if ((sessionId as string).trim() !== sessionId)
+      return 'Hosted create_sub_session sessionId must not begin or end with a space.';
   }
   if (Buffer.byteLength(prompt, 'utf8') > MANAGED_CHILD_LIMITS.maxEnvelopeBytes)
     return `Hosted create_sub_session prompt exceeds ${MANAGED_CHILD_LIMITS.maxEnvelopeBytes} bytes (byte_limit).`;

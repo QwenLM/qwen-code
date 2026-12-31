@@ -269,6 +269,8 @@ describe('create_sub_session admission', () => {
       ],
       [{ ...ARGS, sessionId: '' }, 'must be the ID of an existing Session'],
       [{ ...ARGS, sessionId: 7 }, 'must be the ID of an existing Session'],
+      [{ ...ARGS, sessionId: ' ' }, 'sessionId must not begin or end'],
+      [{ ...ARGS, sessionId: ' target ' }, 'sessionId must not begin or end'],
       [
         {
           ...ARGS,

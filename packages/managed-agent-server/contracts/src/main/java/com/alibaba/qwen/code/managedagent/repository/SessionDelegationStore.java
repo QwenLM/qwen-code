@@ -29,9 +29,12 @@ public interface SessionDelegationStore {
         }
     }
 
-    /** One delegation the relay owes a step. {@code recorded} says whether it has a ledger row. */
+    /**
+     * One delegation the relay owes a step. {@code recorded} says whether it
+     * has a ledger row; {@code createdAt} and {@code id} are its place in the list.
+     */
     record Pending(String tenantId, String sessionId, String childRunId,
-            boolean recorded, long ageMillis) {
+            boolean recorded, long createdAt, long id, long ageMillis) {
     }
 
     /** What decides whether a Session may delegate. */
@@ -69,11 +72,15 @@ public interface SessionDelegationStore {
     boolean recordWithoutTarget(String tenantId, String sessionId,
             String childRunId, String failureCode, String message);
 
+    /** The delegations with a target that {@code worker} may work on now, oldest first. */
+    List<Pending> findRunning(String worker, int limit);
+
     /**
-     * The delegations {@code worker} may work on now: up to {@code limit} that
-     * run and as many that have no target, oldest first.
+     * The delegations without a target that {@code worker} may work on now,
+     * oldest first: those behind {@code after}, or from the first one on when
+     * it is null. One that waits for a busy Session stays in this list.
      */
-    List<Pending> findPending(String worker, int limit);
+    List<Pending> findUnstarted(String worker, int limit, Pending after);
 
     /** The delegations of one Session whose record has not ended. */
     List<String> findLive(String tenantId, String sessionId);
