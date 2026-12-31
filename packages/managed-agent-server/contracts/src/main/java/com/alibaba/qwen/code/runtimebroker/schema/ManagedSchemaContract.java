@@ -88,7 +88,9 @@ public final class ManagedSchemaContract {
                                     "ma_ops_harness_drain",
                                     "ma_ops_tenant_throttle",
                                     "ma_workspace_git_journal",
-                                    "ma_model_catalog"))
+                                    "ma_model_catalog",
+                                    "ma_clone_gate",
+                                    "ma_clone_claim"))
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}
@@ -122,7 +124,8 @@ public final class ManagedSchemaContract {
         CHANNEL_INGRESS,
         PR_WATCH_INJECT,
         SUBMIT_INPUT,
-        CANCEL
+        CANCEL,
+        SESSION_IMPORT
     }
 
     public enum ReceiptNamespace {
@@ -140,7 +143,8 @@ public final class ManagedSchemaContract {
         EXTERNAL_WORKSPACE,
         MEMORY,
         SIDE_QUERY,
-        RESOURCE_ALLOCATE
+        RESOURCE_ALLOCATE,
+        SESSION_IMPORT
     }
 
     public enum ReceiptScope {

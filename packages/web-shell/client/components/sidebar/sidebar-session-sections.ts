@@ -9,10 +9,7 @@ import type {
   DaemonSessionGroupColor,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import {
-  collectScheduledTaskSession,
-  type ScheduledTaskSessionSection,
-} from './scheduled-task-session-groups';
+import { partitionScheduledTaskSessions } from './scheduled-task-session-groups';
 import { partitionSessionsByColor } from './sessionColorGroups';
 
 export const RECENT_SESSION_SECTION_ID = 'recent';
@@ -31,6 +28,8 @@ export interface SessionSection {
   color?: DaemonSessionGroupColor;
   group?: DaemonSessionGroup;
   sessions: DaemonSessionSummary[];
+  /** Rendered as a plain list directly under the workspace. */
+  hideHeader?: boolean;
 }
 
 export function buildSessionSections(
@@ -55,11 +54,10 @@ export function buildSessionSections(
   );
   const validGroupIds = new Set(groups.map((group) => group.id));
   const sessionsByGroupId = new Map<string, DaemonSessionSummary[]>();
-  const scheduledTaskSections = new Map<string, ScheduledTaskSessionSection>();
   for (const group of groups) {
     sessionsByGroupId.set(group.id, []);
   }
-  const recentSessions: DaemonSessionSummary[] = [];
+  const ungroupedSessions: DaemonSessionSummary[] = [];
   // Color partitioning and this pass both preserve catalog order, pinned rows
   // included. Pinned members still count in their color/group section even
   // when the rows are lifted into the Pinned section (#10391).
@@ -72,18 +70,22 @@ export function buildSessionSections(
       groupSessions.push(session);
       continue;
     }
-    if (collectScheduledTaskSession(scheduledTaskSections, session)) {
-      continue;
-    }
-    // On sources with a Pinned section, a pinned session without a
-    // (renderable) group stays Pinned-section-only; it never spills into
-    // Ungrouped. The channel source has no Pinned section, so its pinned
-    // rows keep the normal Ungrouped bucket.
-    if (session.isPinned && selectedSessionSource !== 'channel') {
-      continue;
-    }
-    recentSessions.push(session);
+    ungroupedSessions.push(session);
   }
+  const { scheduledSections, otherSessions } = partitionScheduledTaskSessions(
+    ungroupedSessions,
+    [
+      ...colorSections,
+      ...[...sessionsByGroupId.values()].map((sessions) => ({ sessions })),
+    ],
+  );
+  // On sources with a Pinned section, a pinned session without a
+  // (renderable) group stays Pinned-section-only; it never spills into
+  // Ungrouped. The channel source has no Pinned section, so its pinned
+  // rows keep the normal Ungrouped bucket.
+  const recentSessions = otherSessions.filter(
+    (session) => !session.isPinned || selectedSessionSource === 'channel',
+  );
   const sections: SessionSection[] = [];
   // Color buckets first, in palette order; only render non-empty ones so the
   // sidebar never shows six empty color headers.
@@ -110,17 +112,24 @@ export function buildSessionSections(
       sessions: groupSessions,
     });
   }
-  for (const section of scheduledTaskSections.values()) {
-    sections.push({ ...section, kind: 'scheduled-task' });
-  }
-  if (recentSessions.length > 0 && sections.length > 0) {
+  // The user's own sessions come before automated runs, and only need an
+  // "Ungrouped" header when there are colors or groups to tell them apart from.
+  const hasOrganizedSections = sections.length > 0;
+  if (
+    recentSessions.length > 0 &&
+    (hasOrganizedSections || scheduledSections.length > 0)
+  ) {
     sections.push({
       id: RECENT_SESSION_SECTION_ID,
       kind: 'recent',
       label: ungroupedLabel,
       countLabel: String(recentSessions.length),
       sessions: recentSessions,
+      hideHeader: !hasOrganizedSections,
     });
+  }
+  for (const section of scheduledSections) {
+    sections.push({ ...section, kind: 'scheduled-task' });
   }
   return sections;
 }

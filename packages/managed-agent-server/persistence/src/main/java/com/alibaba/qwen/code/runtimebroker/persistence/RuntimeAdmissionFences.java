@@ -131,10 +131,12 @@ public final class RuntimeAdmissionFences {
     }
 
     static void requireWorkspaceOwner(Connection connection, String tenant, String workspace) throws SQLException {
-        requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_workspace w"
-                + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
-                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id WHERE w.tenant_id = ? AND w.workspace_id = ?",
-                tenant, workspace);
+        // Keep the workspace lookup outside the locking join: H2 would otherwise hold
+        // the workspace while waiting for storage. Unlike binding admission, check every kind.
+        requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_storage s"
+                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
+                + " WHERE s.tenant_id = ? AND s.storage_id = (SELECT w.storage_id FROM ma_workspace w"
+                + " WHERE w.tenant_id = ? AND w.workspace_id = ?)", tenant, tenant, workspace);
     }
 
     static byte[] requireBindingStorage(Connection connection, String bindingId) throws SQLException {
@@ -370,9 +372,6 @@ public final class RuntimeAdmissionFences {
      */
     static void requireHarnessAdmission(Connection connection, RuntimeScope scope,
             String harnessSessionId, RuntimeLifecycleAuthority authority, Set<HarnessFence> fence) throws SQLException {
-        boolean legacyHook = fence.contains(HarnessFence.LEGACY_HOOK);
-        boolean retirement = fence.contains(HarnessFence.RETIREMENT);
-        boolean cleanup = fence.contains(HarnessFence.CLEANUP);
         if (fence.contains(HarnessFence.RUNTIME_SESSION_OWNER)) {
             BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
         } else if (!"session".equals(scope.getIsolationClass())
@@ -383,6 +382,14 @@ public final class RuntimeAdmissionFences {
             }
             return;
         }
+        requireHarnessPhase(connection, scope.getTenantId(), harnessSessionId, authority, fence);
+    }
+
+    static void requireHarnessPhase(Connection connection, String tenantId, String harnessSessionId,
+            RuntimeLifecycleAuthority authority, Set<HarnessFence> fence) throws SQLException {
+        boolean legacyHook = fence.contains(HarnessFence.LEGACY_HOOK);
+        boolean retirement = fence.contains(HarnessFence.RETIREMENT);
+        boolean cleanup = fence.contains(HarnessFence.CLEANUP);
         String claimLock = "";
         if (authority != null) {
             // Claim updates queue on the Session, independently of tenant placement.
@@ -392,7 +399,7 @@ public final class RuntimeAdmissionFences {
                         "SELECT tenant_id, harness_session_id, phase, operation_id,"
                                 + " claim_generation, claim_lease_until FROM ma_session_head WHERE"
                                 + " tenant_id = ? AND harness_session_id = ?" + claimLock)) {
-            JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
+            JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
             JdbcRepositorySupport.setIdentity(statement, 2, harnessSessionId);
             try (ResultSet row = statement.executeQuery()) {
                 if (!row.next()) {

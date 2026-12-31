@@ -684,7 +684,11 @@ export interface ServeAppDeps
   disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
   ) => readonly string[];
@@ -898,6 +902,7 @@ export interface ServeAppDeps
    * capability wiring is assertable on headless hosts too.
    */
   nativeDirectoryPickerAvailable?: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
   /**
    * Test/embed override for the local path open probe. Production evaluates
    * `isLocalPathOpenAvailable()`; tests pin this so the capability wiring is
@@ -1528,6 +1533,7 @@ export function createServeApp(
       nativeDirectoryPickerAvailable:
         deps.nativeDirectoryPickerAvailable ??
         isNativeDirectoryPickerAvailable(),
+      worktreeArtifactReleaseAvailable: deps.worktreeArtifactReleaseAvailable,
       workspaceRuntimeStopAvailable: () =>
         runtimeStopReady && !runtimeStopsClosing,
       workspaceRuntimeAvailable: () => {
@@ -3277,6 +3283,7 @@ export function createServeApp(
     hostedHarness: Boolean(hostedHarness),
     isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
+    managedUpdate: deps.managedUpdate,
     daemonUpdateManualOnlyInstructions: deps.daemonUpdateManualOnlyInstructions,
     mutate,
     serveAppLifecycle,
