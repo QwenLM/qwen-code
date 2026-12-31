@@ -311,7 +311,10 @@ test('compact PR rows keep the title and menu inside the sidebar', async ({
         expect(
           await row.evaluate((el) => el.scrollWidth - el.clientWidth),
         ).toBe(0);
-        if (width === 420) await expect(row).toHaveCSS('height', '34px');
+        if (width >= 360) await expect(row).toHaveCSS('height', '34px');
+        await expect(pr.locator(':scope > svg')).toBeVisible({
+          visible: width === 420,
+        });
       }
       await expect(row.locator('div[class*="sessionActions"]')).toHaveCSS(
         'opacity',

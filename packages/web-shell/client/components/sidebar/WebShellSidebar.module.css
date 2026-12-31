@@ -4736,26 +4736,27 @@ button.livePendingSession:hover {
   flex-basis: 0;
 }
 
+/* Reserve 48px for the title, 26px for the menu and 8px for gaps. */
 .compactPrMarkers {
-  display: contents;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  max-inline-size: calc(100% - 82px);
+  min-width: 0;
 }
 
-/* A full background + PR cluster and menu need about 185px before
-   the title. Measure the row after the rail and tree gutter, not the viewport. */
-@container compact-pr-row (max-width: 244px) {
+@container compact-pr-row (max-width: 229px) {
   .compactPrMarkers {
+    max-inline-size: none;
     order: 1;
     flex: 1 0 100%;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
     flex-wrap: wrap;
-    gap: 2px;
     padding-block-end: 4px;
   }
 
   /* Borrow the unused leading gutter, but keep tree controls clear. */
-  .sessionRow:not(.compactTreeRow) > .compactPrMarkers {
+  :where(.sessionRow:not(.compactTreeRow)) > .compactPrMarkers {
     margin-inline-start: -20px;
   }
 
@@ -4765,9 +4766,13 @@ button.livePendingSession:hover {
 }
 
 /* A PR alone fits inline about one background tag earlier. */
-@container compact-pr-row (min-width: 205px) {
+@container compact-pr-row (min-width: 205px) and (max-width: 229px) {
   .compactPrMarkers:has(> [data-web-shell-pr-badge]:only-child) {
-    display: contents;
+    max-inline-size: calc(100% - 82px);
+    order: 0;
+    flex: 0 1 auto;
+    margin-inline-start: 0;
+    padding-block-end: 0;
   }
 }
 
