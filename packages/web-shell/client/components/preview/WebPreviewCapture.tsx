@@ -91,11 +91,19 @@ export async function capturePreviewFrame(
     ]);
     await Promise.race([track.cropTo(target), cancellation]);
     if (cancelled) throw new Error();
-    const frameReady = new ImageCapture(track).grabFrame().then((bitmap) => {
-      if (cancelled) bitmap.close();
-      return bitmap;
-    });
-    return await Promise.race([frameReady, cancellation]);
+    const capture = new ImageCapture(track);
+    const sample = () =>
+      capture.grabFrame().then((bitmap) => {
+        if (cancelled) bitmap.close();
+        return bitmap;
+      });
+    try {
+      return await Promise.race([sample(), cancellation]);
+    } catch (error) {
+      // Chromium sometimes rejects the first post-crop grab with no reason.
+      if (error !== undefined || cancelled) throw error;
+      return await Promise.race([sample(), cancellation]);
+    }
   } finally {
     clearTimeout(timer);
     if (cancel) signal.removeEventListener('abort', cancel);

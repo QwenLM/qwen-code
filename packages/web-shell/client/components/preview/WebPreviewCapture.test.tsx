@@ -245,6 +245,26 @@ it.each(['monitor', 'window', 'unknown', 'browser'])(
   },
 );
 
+it('retries a transient empty rejection once on the same cropped track', async () => {
+  const { capture, grabFrame, track, getDisplayMedia } = setup();
+  grabFrame.mockRejectedValueOnce(undefined);
+  expect(await capture()).toBe('pixels');
+  expect(grabFrame).toHaveBeenCalledTimes(2);
+  expect(getDisplayMedia).toHaveBeenCalledOnce();
+  expect(track.cropTo).toHaveBeenCalledOnce();
+  expect(track.stop).toHaveBeenCalledOnce();
+});
+
+it('does not retry a failed grab after cancellation', async () => {
+  const { capture, grabFrame, controller } = setup();
+  grabFrame.mockImplementation(() => {
+    controller.abort();
+    return Promise.reject(undefined);
+  });
+  await expect(capture()).rejects.toThrow();
+  expect(grabFrame).toHaveBeenCalledOnce();
+});
+
 it('does not access pixels after denial', async () => {
   const { capture, getDisplayMedia, grabFrame } = setup();
   getDisplayMedia.mockRejectedValue(
