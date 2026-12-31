@@ -2,7 +2,7 @@
 
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
-状态：Slice 1 已实现，默认关闭；Slice 2 已有完整规格，尚未实现（日期：2026-12-30）。对应 Issue：[#22906](https://github.com/QwenLM/qwen-code/issues/22906)。
+状态：Slice 1 和 Slice 2 已实现，默认关闭（日期：2026-12-30）。对应 Issue：[#22906](https://github.com/QwenLM/qwen-code/issues/22906)。
 问题描述的基线：`main` @ `5cfafb5fa2e5`。
 
 本文规定 Slice 1，即委托到一个新建的 Session，以及 Slice 2，即跟进已有 Session（§4.10）。文中 **A** 指发起委托的 Workspace 和 Session，**B** 指目标。
@@ -221,7 +221,7 @@ Plan 模式与 daemon 不同：daemon 的函数可能返回 Plan；这里从 Pla
 
 | A 的记录                           | 账本行       | 动作                                                 |
 | ---------------------------------- | ------------ | ---------------------------------------------------- |
-| 未派发，超过 60 秒                 | 无           | 重新执行 §4.3 的派发。                               |
+| 未派发，超过 15 秒                 | 无           | 重新执行 §4.3 的派发。                               |
 | 未派发，超过 10 分钟，或已请求停止 | 无           | 插入不带目标的行。                                   |
 | 未到终态                           | 不带目标     | 把 A 的记录结算为拒绝或取消。                        |
 | `dispatch_started`                 | `watching`   | 把目标 ID 提交到 A。                                 |
@@ -268,7 +268,7 @@ External Workspace 同一时刻只有一个持有者，而 Session 在等待期�
 
 **工具。** `create_sub_session` 增加可选参数 `sessionId`。`workspace` 仍为必填，且必须是该 Session 所在的 Workspace。`name` 不能与 `sessionId` 同时使用。`first-turn` 等待这段 prompt 启动的那个 Turn。
 
-模型首先要知道这个 ID。`sent` 调用的回答及其结果通知已经给出目标 Session。而 `first-turn` 调用完成后目前只返回结果文本，因此 Slice 2 在其后追加一行，给出 Session ID 和 Workspace ID。写有"没有启动 Session"的文案改为中性表述，因为对跟进来说，没有启动的是 Turn。
+模型首先要知道这个 ID。`sent` 调用的回答及其结果通知会给出目标 Session。`first-turn` 调用完成后，结果末尾会多一行，给出该 Session 及其 Workspace。没有启动任何内容的调用只说明这一点，因为对跟进来说，没有启动的是 Turn。
 
 **记录与信封。** 记录不变。它规定 `targetSessionId` 和 `targetTurnId` 在目标存在时一起设置，且只设置一次，这条规则继续成立：跟进在其 Turn 获得准入后才写入这两个 ID。调用所指定的 Session 放在启动信封里，此时信封的键为 `schemaVersion`、`sourcePromptId`、`targetWorkspaceId` 和 `followUp: { targetSessionId, prompt }`，没有 `name` 和 `prompt`。新建 Session 的信封格式不变。不认识跟进的服务端找不到 `prompt`，会直接失败。如果只是在 `prompt` 旁边增加一个键，它就会新建一个 Session，而这绝不能发生。
 
@@ -278,11 +278,11 @@ External Workspace 同一时刻只有一个持有者，而 Session 在等待期�
 - 没有父 Session，因为子 Session 只接受委派给它的输入；
 - 不是 `owner_only`，即使两人都是它的所有者，因为它的上下文不能让 A 的其他读者看到。
 
-其他情况一律以 `delegation_session_unavailable` 拒绝，且文案相同，因此私有 Session 与不存在的 Session 看起来一样。新 Turn 的常规检查（例如模型、worktree 和该 Session 创建者的权限）同样适用，并以各自的错误码报告。
+其他情况一律以 `delegation_session_unavailable` 拒绝，且文案相同，因此私有 Session 与不存在的 Session 看起来一样。新 Turn 的常规检查（例如模型、worktree 和该 Session 创建者的权限）同样适用，其拒绝的记录方式与新建 Session 相同。
 
 **审批模式。** 该 Session 有自己的模式，跟进绝不修改它。把 A 的模式和该模式作为 §4.6 矩阵的两个输入，只有结果等于该 Session 的模式时才允许跟进。因此 `default` 的 Session 不能跟进 `yolo` 的 Session。B 处于 Plan 模式只会让 Turn 更受限，不构成拒绝理由。与 Slice 1 一样，有 B 权限的人可以在 Turn 运行期间修改模式。
 
-**准入。** 派发端点通过 `insertTurnCommand` 准入该 Turn，提交人为操作人，幂等键由 A 的 Session ID 和 `childRunId` 派生。同一事务随后再次检查其他人的权限，并写入账本行，因此 §4.4 的两条规则继续成立：Turn 与它的行一起提交；如果提前取消先占用了该键，Turn 会一起回滚。该事务锁定 B 的 Session 行，不锁定 A 的 Session 的任何行。
+**准入。** 派发端点通过 `insertTurnCommand` 准入该 Turn，提交人为操作人，幂等键由 A 的 Session ID 和 `childRunId` 派生。同一事务写入账本行，因此 §4.4 的两条规则继续成立：Turn 与它的行一起提交；如果提前取消先占用了该键，Turn 会一起回滚。该事务锁定 B 的 Session 行，不锁定 A 的 Session 的任何行。与其他所有 Turn 一样，权限在事务之前检查，事务内不再重复检查。
 
 账本行使用 `target_kind = 'DELEGATED_TURN'`，`target_id` 为 Turn ID，Session ID 放在 `result_json` 中。需要单独的种类，是因为 `DELEGATED_SESSION` 表示该 Session 由委托创建，如果沿用它，由人创建的 Session 就会失去委托的权利。
 
@@ -290,7 +290,7 @@ External Workspace 同一时刻只有一个持有者，而 Session 在等待期�
 
 **忙碌的 Session。** `turn_active`、`user_message_queue_pending` 和 `session_context_busy` 不算拒绝。端点对它们的回答是"尚无结论"，且不写入任何行。这就是结果未知时的现有路径：记录停在 `dispatch_started`；`sent` 返回任务 ID 并说明启动尚未确认；`first-turn` 继续等待；中继在每次扫描时重复派发。
 
-- 记录满 15 秒后由中继接手，目前为 60 秒。重复派发没有害处；而最常见的忙碌 Session，正是刚把结果送到 A、还在收尾上一个 Turn 的那个。
+- 记录满 15 秒后由中继接手。重复派发没有害处；而最常见的忙碌 Session，正是刚把结果送到 A、还在收尾上一个 Turn 的那个。
 - 10 分钟（现有上限）后中继放弃，委托以 `target_refused` 结束。
 - prompt 绝不放进 B 的用户消息队列，否则会被注入到别人正在运行的 Turn 中。B 中的人发起的 Turn 和消息优先，等待中的跟进之间没有先后顺序。
 - 等待期间停止委托或关闭 A，会结束委托且不启动 Turn，与 §4.8 相同。
@@ -334,7 +334,7 @@ External Workspace 同一时刻只有一个持有者，而 Session 在等待期�
 | 1a. 契约                 | 两种语言的记录种类、§4.2 中除启用列表外的登记项，以及任务字段 | 共享 fixtures 在 TypeScript 和 Java 中通过；尚无代码创建新种类 |
 | 1b. 控制面               | 派发端点、账本行、中继、取消，以及关闭级联分支                | 验证计划第 2 至 4 项在 H2 和 MySQL 上通过                      |
 | 1c. Harness 与 Web Shell | 启用新种类、工具、审批、等待、通知和任务链接                  | 两种模式下从 A 到 B 的真实进程运行通过；配置项默认保持关闭     |
-| 2. 跟进                  | §4.10                                                         | 编码之前先评审 §4.10；验证计划第 8 至 10 项通过                |
+| 2. 跟进                  | §4.10                                                         | 验证计划第 8 至 10 项通过                                      |
 | 3. 加固                  | 在每两次提交之间的每一步注入故障，以及一次完整的端到端运行    | 配置项可以默认打开                                             |
 
 ## 验证计划

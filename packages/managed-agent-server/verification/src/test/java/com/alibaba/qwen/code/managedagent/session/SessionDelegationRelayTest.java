@@ -281,6 +281,71 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
     }
 
     @Test
+    void startsAFollowUpOnceItsSessionIsFreeAndStopsOnlyThatTurn() {
+        String target = session("ws-b", "default");
+        String first = turnsOf(target).getFirst();
+        String session = session("ws-a", "default");
+        followUp(session, RUN, "ws-b", target);
+        age(session, SessionDelegationRelay.REDISPATCH_AFTER_MS);
+        step(session);
+        assertThat(delegations.find(tenant, session, RUN)).isNull();
+        assertThat(state(session)).isEqualTo("admitted");
+
+        idle(target);
+        step(session);
+        step(session);
+        Row row = ledger(session);
+        assertThat(state(session)).isEqualTo("running");
+        assertThat(record(session).path("targetSessionId").textValue()).isEqualTo(target);
+        assertThat(record(session).path("targetTurnId").textValue()).isEqualTo(row.targetTurnId())
+                .isNotEqualTo(first);
+
+        apply(session, DelegationOperations.of("cancel", RUN));
+        step(session);
+        assertThat(turnStatus(target, first)).isEqualTo("COMPLETED");
+        assertThat(turnStatus(target, row.targetTurnId())).isIn("CANCELLING", "CANCELLED");
+        ends(row, "CANCELLED");
+        step(session);
+        assertThat(state(session)).isEqualTo("cancelled");
+        assertThat(records.sessionStatus(tenant, target)).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void deliversTheResultOfAFollowUp() {
+        String target = session("ws-b", "default");
+        idle(target);
+        String session = session("ws-a", "default");
+        followUp(session, RUN, "ws-b", target);
+        Row row = dispatches.settle(tenant, session, RUN);
+        reply(row, "The second route lists users.");
+        ends(row, "COMPLETED");
+        step(session);
+        assertThat(text(session, record(session).get("resultRef"))).isEqualTo("The second route lists users.");
+        assertThat(ledger(session).state()).isEqualTo("done");
+    }
+
+    @Test
+    void aFollowUpThatIsStoppedOrRunsOutOfTimeStartsNothing() {
+        String target = session("ws-b", "default");
+        String stopped = session("ws-a", "default");
+        followUp(stopped, RUN, "ws-b", target);
+        apply(stopped, DelegationOperations.of("cancel", RUN));
+        step(stopped);
+        assertThat(state(stopped)).isEqualTo("cancelled");
+
+        String late = session("ws-a", "default");
+        followUp(late, RUN, "ws-b", target);
+        age(late, SessionDelegationRelay.GIVE_UP_AFTER_MS);
+        step(late);
+        assertFailed(late, "target_refused", false);
+
+        idle(target);
+        step(stopped);
+        step(late);
+        assertThat(turnsOf(target)).hasSize(1);
+    }
+
+    @Test
     void delegationsThatCannotStartDoNotHideARunningOne() {
         String session = session("ws-a", "default");
         for (int each = 0; each < 3; each++) {
@@ -370,6 +435,24 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
         assertThat(state(session)).isEqualTo("cancelled");
         assertThat(ledger(session).state()).isEqualTo("done");
         assertThat(records.sessionStatus(tenant, row.targetSessionId())).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void keepsADelegationWhoseTargetTurnItCannotReadAtTheLastAttempt() {
+        String session = delegating();
+        dispatches.settle(tenant, session, RUN);
+        step(session);
+        SessionDelegationStore unreadable = mock(SessionDelegationStore.class, delegatesTo(delegations));
+        doThrow(new IllegalStateException("down")).when(unreadable).targetTurn(anyString(), anyString(), anyString());
+        relay.stopRenewals();
+        relay = new SessionDelegationRelay(unreadable, dispatches, records, sessions, registry, harness, properties,
+                json, pool);
+        jdbc.update("UPDATE ma_operation SET attempt_count = 63 WHERE tenant_id = ? AND session_id = ?"
+                + " AND operation_id = ?", tenant, session, RUN);
+        step(session);
+        assertThat(state(session)).isEqualTo("running");
+        assertThat(ledger(session).state()).isEqualTo("watching");
+        assertThat(ledger(session).attempts()).isEqualTo(64);
     }
 
     @Test
@@ -539,6 +622,11 @@ class SessionDelegationRelayTest extends SessionDelegationFixture {
     private String turnStatus(String session) {
         return jdbc.queryForObject("SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ?", String.class,
                 tenant, session);
+    }
+
+    private String turnStatus(String session, String turn) {
+        return jdbc.queryForObject("SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                String.class, tenant, session, turn);
     }
 
     private void reply(Row row, String text) {

@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
@@ -19,22 +20,27 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The delegation ledger as {@code ma_operation} rows of the kind that child
  * creation uses, so the readers that wait for unfinished children wait for
- * unfinished delegations too. {@code target_kind} tells the two apart.
+ * unfinished delegations too. {@code target_kind} tells them apart.
  */
 @Repository
 public class JdbcSessionDelegationStore implements SessionDelegationStore {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String KIND = OperationKind.CHILD_SESSION_START.name();
+    /** The target is a Session that the delegation created. */
     private static final String TARGETED = "DELEGATED_SESSION";
+    /** The target is a Turn in a Session that existed before. */
+    private static final String TARGETED_TURN = "DELEGATED_TURN";
     private static final String UNTARGETED = "DELEGATION";
     private static final String REQUEST = "{\"version\":1}";
     private static final String ENDED = "('done', 'orphaned', 'unknown')";
@@ -48,7 +54,7 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
     private static final String RUNNING_SQL = "SELECT o.tenant_id, o.session_id, o.operation_id AS record_id,"
             + " 1 AS recorded, o.gmt_create, " + ManagedSchemaTime.SQL_NOW + " AS db_now FROM ma_operation o"
             + " WHERE o.operation_kind = '" + KIND + "' AND o.state IN ('watching', 'delivering')"
-            + " AND o.target_kind = '" + TARGETED + "'" + DUE
+            + " AND o.target_kind IN ('" + TARGETED + "', '" + TARGETED_TURN + "')" + DUE
             + " ORDER BY o.gmt_create, o.session_id, o.operation_id LIMIT ?";
     // Reads the records instead: these have no ledger row, or one that is
     // already ended and only has to reach the record.
@@ -78,11 +84,16 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
      */
     static void recordTarget(JdbcTemplate jdbc, String tenantId, DelegationOrigin origin, String actorId,
             String targetSessionId, String targetTurnId) {
+        recordTarget(jdbc, tenantId, origin, actorId, TARGETED, targetSessionId, "targetTurnId", targetTurnId);
+    }
+
+    private static void recordTarget(JdbcTemplate jdbc, String tenantId, DelegationOrigin origin, String actorId,
+            String targetKind, String targetId, String otherName, String otherId) {
         try {
-            insert(jdbc, tenantId, origin.sessionId(), origin.childRunId(), TARGETED, targetSessionId, actorId,
-                    MAPPER.createObjectNode().put("version", 1).put("targetTurnId", targetTurnId), "watching", null);
+            insert(jdbc, tenantId, origin.sessionId(), origin.childRunId(), targetKind, targetId, actorId,
+                    MAPPER.createObjectNode().put("version", 1).put(otherName, otherId), "watching", null);
         } catch (DuplicateKeyException taken) {
-            // Not a duplicate of the creation's own keys, which its caller would replay.
+            // Not a duplicate of the admission's own keys, which its caller would replay.
             throw new ManagedAgentException(409, ALREADY_RECORDED, "The delegation already has an answer.", taken);
         }
     }
@@ -112,16 +123,28 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
     }
 
     @Override
+    @Transactional
+    public Admission admitTurn(String tenantId, DelegationOrigin origin, String actorId,
+            Supplier<Admission> admission) {
+        Admission admitted = admission.get();
+        recordTarget(jdbc, tenantId, origin, actorId, TARGETED_TURN, admitted.turnId(), "targetSessionId",
+                admitted.sessionId());
+        return admitted;
+    }
+
+    @Override
     public Row find(String tenantId, String sessionId, String childRunId) {
         return jdbc.query("SELECT target_kind, target_id, actor_id, result_json, state, failure_code, attempt_count,"
                         + " claim_generation FROM ma_operation WHERE operation_ref = ? AND target_kind IN ('"
-                        + TARGETED + "', '" + UNTARGETED + "')",
+                        + TARGETED + "', '" + TARGETED_TURN + "', '" + UNTARGETED + "')",
                 (row, index) -> {
                     JsonNode result = JdbcManagedToolResultStore.parse(row.getString("result_json"));
-                    boolean targeted = TARGETED.equals(row.getString("target_kind"));
+                    String kind = row.getString("target_kind");
+                    String target = ManagedSchemaRows.identity(row, "target_id");
                     return new Row(tenantId, sessionId, childRunId, row.getString("actor_id"),
-                            targeted ? ManagedSchemaRows.identity(row, "target_id") : null,
-                            result.path("targetTurnId").textValue(), row.getString("state"),
+                            TARGETED.equals(kind) ? target : result.path("targetSessionId").textValue(),
+                            TARGETED_TURN.equals(kind) ? target : result.path("targetTurnId").textValue(),
+                            row.getString("state"),
                             row.getString("failure_code"), result.path("message").textValue(),
                             row.getInt("attempt_count"), row.getLong("claim_generation"));
                 }, (Object) ref(tenantId, sessionId, childRunId)).stream().findFirst().orElse(null);
@@ -249,6 +272,16 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
                     + " AND session_id = ? AND turn_id = ?", String.class, tenantId, sessionId, turnId));
         }
         return people.stream().allMatch(StringUtils::isNotBlank) ? List.copyOf(people) : List.of();
+    }
+
+    @Override
+    public boolean isDelegatedTurn(String tenantId, String sessionId, String promptId) {
+        // Two reads: a join would compare a binary identity with a text column.
+        return jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE prompt_id = ? AND tenant_id = ?"
+                        + " AND session_id = ?", String.class, promptId, tenantId, sessionId).stream()
+                .anyMatch(turnId -> !jdbc.queryForList("SELECT 1 FROM ma_operation WHERE operation_kind = '" + KIND
+                        + "' AND target_id = ? AND target_kind = '" + TARGETED_TURN + "' AND tenant_id = ? LIMIT 1",
+                        Integer.class, ManagedSchemaKeys.identity(turnId), tenantId).isEmpty());
     }
 
     @Override

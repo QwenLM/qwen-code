@@ -57,7 +57,7 @@ import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from '@qwen-code/qwen-code-core/m
 import type { ManagedToolResultPayload } from './managed-runtime-tool-executor.js';
 import {
   childRunEndedText,
-  childWorkspaceAnswerSuffix,
+  childAnswerSuffix,
   type HostedChildAgentSession,
 } from './hosted-child-agent-session.js';
 import type { HostedSessionMessageSession } from './hosted-session-message-session.js';
@@ -2066,10 +2066,8 @@ export async function fillParkedRoundAgentGaps(input: {
             callId,
             text,
             fits,
-            await childWorkspaceAnswerSuffix(
-              record?.kind === 'child_agent' ? record : undefined,
-              acceptance,
-              (ref) => input.managed.resources.read(ref),
+            await childAnswerSuffix(record, acceptance, (ref) =>
+              input.managed.resources.read(ref),
             ),
           );
           if (foldOwed) {

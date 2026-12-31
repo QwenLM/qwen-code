@@ -1,20 +1,23 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The ledger of cross-Workspace delegations (#22906) and the facts about the
  * delegating Session that decide one. A delegation has at most one ledger row.
- * The transaction that creates the target Session writes it as its last insert;
- * a refusal or an early stop writes one without a target instead, and whichever
- * commits first wins.
+ * The transaction that creates the target Session, or admits a Turn to an
+ * existing one, writes it as its last insert; a refusal or an early stop
+ * writes one without a target instead, and whichever commits first wins.
  */
 public interface SessionDelegationStore {
     /** The failure code of a delegation that was stopped before its target existed. */
     String STOP_REQUESTED = "stop_requested";
-    /** The code of a creation that found its delegation already recorded. */
+    /** The code of a dispatch that found its delegation already recorded. */
     String ALREADY_RECORDED = "delegation_already_recorded";
 
     record Row(String tenantId, String sessionId, String childRunId,
@@ -54,6 +57,14 @@ public interface SessionDelegationStore {
 
     Row find(String tenantId, String sessionId, String childRunId);
 
+    /**
+     * Runs {@code admission}, which admits a Turn to an existing Session, and
+     * records that Turn as the delegation's target in the same transaction. A
+     * delegation that already has an answer takes the Turn back.
+     */
+    Admission admitTurn(String tenantId, DelegationOrigin origin,
+            String actorId, Supplier<Admission> admission);
+
     /** Records a delegation that never got a target. False when it already has a row. */
     boolean recordWithoutTarget(String tenantId, String sessionId,
             String childRunId, String failureCode, String message);
@@ -91,6 +102,9 @@ public interface SessionDelegationStore {
      * submitter first, or an empty list when any of them is unknown.
      */
     List<String> actors(String tenantId, String sessionId, String promptId);
+
+    /** Whether a delegation started the Turn of one prompt in an existing Session. */
+    boolean isDelegatedTurn(String tenantId, String sessionId, String promptId);
 
     TargetTurn targetTurn(String tenantId, String sessionId, String turnId);
 

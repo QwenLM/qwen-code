@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -50,7 +51,7 @@ public class SessionDelegationRelay {
     /** The gap between two looks at a Turn that still runs. */
     private static final long HEARTBEAT_MS = 5_000;
     /** How long the Harness that asked keeps the dispatch to itself. */
-    static final long REDISPATCH_AFTER_MS = 60_000;
+    static final long REDISPATCH_AFTER_MS = 15_000;
     static final long GIVE_UP_AFTER_MS = 600_000;
     private static final String NO_TEXT = "The delegated Session finished its Turn without a text reply.";
 
@@ -142,7 +143,15 @@ public class SessionDelegationRelay {
         if (!stopped && pending.ageMillis() < REDISPATCH_AFTER_MS) {
             return false;
         }
-        dispatches.settle(pending.tenantId(), pending.sessionId(), pending.childRunId());
+        try {
+            dispatches.settle(pending.tenantId(), pending.sessionId(), pending.childRunId());
+        } catch (ManagedAgentException error) {
+            if (!SessionDelegationService.UNSETTLED.equals(error.getCode())) {
+                throw error;
+            }
+            // The Session to continue is still busy: the next scan asks again.
+            return false;
+        }
         return true;
     }
 

@@ -2,7 +2,7 @@
 
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
-Status: Slice 1 implemented, off by default; Slice 2 specified, not implemented (Date: 2026-12-30). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
+Status: Slices 1 and 2 implemented, off by default (Date: 2026-12-30). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
 Baseline of the problem statement: `main` at `5cfafb5fa2e5`.
 
 This document specifies Slice 1, delegation into a new Session, and Slice 2,
@@ -350,7 +350,7 @@ ledger rows. It claims existing rows with the claim columns the child relay uses
 
 | A's record                                               | Ledger row     | Action                                                                  |
 | -------------------------------------------------------- | -------------- | ----------------------------------------------------------------------- |
-| Not dispatched, over 60 s old                            | None           | Run the dispatch of §4.3 again.                                         |
+| Not dispatched, over 15 s old                            | None           | Run the dispatch of §4.3 again.                                         |
 | Not dispatched, over 10 min old, or a stop was requested | None           | Insert a row without a target.                                          |
 | Not terminal                                             | Without target | Settle A's record as refused or cancelled.                              |
 | `dispatch_started`                                       | `watching`     | Commit the target IDs to A.                                             |
@@ -443,10 +443,10 @@ required and must name the Workspace of that Session. `name` cannot be combined 
 `sessionId`. `first-turn` waits for the Turn that this prompt starts.
 
 The model has to learn the ID first. The answer of a `sent` call and the
-notification of its result already name the Session. A completed `first-turn` call
-returns only the result text today, so Slice 2 appends one line with the Session and
-Workspace IDs to it. Texts that say "no Session was started" become neutral, because
-for a follow-up it is a Turn that was not started.
+notification of its result name the Session. The result of a completed `first-turn`
+call ends with one more line that names the Session and its Workspace. A call that
+started nothing says just that, because for a follow-up it is a Turn that was not
+started.
 
 **Record and envelope.** The record does not change. Its rule that `targetSessionId`
 and `targetTurnId` are set together, exactly once the target exists, stays true: a
@@ -468,7 +468,7 @@ both people need `OPERATOR` or `OWNER` on B. After it, the Session must
 Anything else is refused as `delegation_session_unavailable`, with one text for all
 cases, so a private Session looks like one that does not exist. The ordinary checks of
 a new Turn, such as the model, the worktree and the rights of the Session's creator,
-apply as well and are reported with their own codes.
+apply as well, and their refusals are recorded like those of a new Session.
 
 **Approval mode.** The Session has its own mode, and a follow-up never changes it. With
 A's mode and that mode as the two inputs of the matrix in §4.6, the follow-up is
@@ -479,10 +479,11 @@ runs.
 
 **Admission.** The dispatch endpoint admits the Turn through `insertTurnCommand`, with
 the acting person as submitter and an idempotency key derived from A's Session ID and
-`childRunId`. The same transaction then checks the access of the other people again and
-inserts the ledger row, so the two rules of §4.4 hold: the Turn and its row commit
-together, and an early cancel that took the key first rolls the Turn back. The
-transaction locks B's Session row and no row of A's Session.
+`childRunId`. The same transaction inserts the ledger row, so the two rules of §4.4
+hold: the Turn and its row commit together, and an early cancel that took the key first
+rolls the Turn back. The transaction locks B's Session row and no row of A's Session. As
+for every other Turn, access is checked right before the transaction and not again
+inside it.
 
 The ledger row uses `target_kind = 'DELEGATED_TURN'`, the Turn ID as `target_id`, and
 the Session ID in `result_json`. A separate kind is needed because `DELEGATED_SESSION`
@@ -501,8 +502,8 @@ and no row is written. This is the existing path for an unknown outcome: the rec
 stays at `dispatch_started`, `sent` returns the Task ID and says that the start is not
 confirmed, `first-turn` keeps waiting, and the relay repeats the dispatch at each scan.
 
-- The relay takes over once the record is 15 s old, instead of 60 s today. A dispatch
-  that runs twice is harmless, and the most common busy Session is one that is only
+- The relay takes over once the record is 15 s old. A dispatch that runs twice is
+  harmless, and the most common busy Session is one that is only
   finishing the Turn whose result A has just received.
 - After 10 minutes, the existing limit, the relay gives up and the delegation ends as
   `target_refused`.
@@ -574,7 +575,7 @@ approval, and a follow-up right after a result would fail at random.
 | 1a. Contracts             | The record kind, the registries of §4.2 except the enabled list, and the Task fields, in both languages | Shared fixtures pass in TypeScript and Java; nothing creates the new kind yet          |
 | 1b. Control plane         | The dispatch endpoint, the ledger row, the relay, cancel and the close branch                           | Items 2 to 4 of the validation plan pass on H2 and MySQL                               |
 | 1c. Harness and Web Shell | The enabled kind, the tool, approval, the wait, the notification and the Task link                      | A real-process run from A to B in both modes; the setting stays off by default         |
-| 2. Follow-ups             | §4.10                                                                                                   | §4.10 is reviewed before the code; items 8 to 10 of the validation plan pass           |
+| 2. Follow-ups             | §4.10                                                                                                   | Items 8 to 10 of the validation plan pass                                              |
 | 3. Hardening              | Fault injection at every step between two commits, and a full end-to-end run                            | The setting can be on by default                                                       |
 
 ## Validation Plan

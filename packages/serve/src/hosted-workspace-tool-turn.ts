@@ -268,7 +268,7 @@ import type { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import {
   childLaunchAdmission,
   childRunEndedText,
-  childWorkspaceAnswerSuffix,
+  childAnswerSuffix,
 } from './hosted-child-agent-session.js';
 import {
   abandonChildWait,
@@ -9702,10 +9702,8 @@ export class HostedWorkspaceToolTurn {
             request.call.callId,
             text,
             (parts) => this.messageFitsInline('tool_result', parts, model),
-            await childWorkspaceAnswerSuffix(
-              record.kind === 'child_agent' ? record : undefined,
-              acceptance,
-              (ref) => this.session.resources.read(ref),
+            await childAnswerSuffix(record, acceptance, (ref) =>
+              this.session.resources.read(ref),
             ),
           );
           if (!journaled?.has(request.call.callId))
