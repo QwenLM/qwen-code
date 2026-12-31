@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CLI_RUNNER_DIST_PATHS } from './runner-assets.mjs';
 import {
   MessageChannel,
   receiveMessageOnPort,
@@ -549,8 +550,7 @@ function verifyBundleArtifacts(rootDir, distDir) {
     path.join(distDir, 'mem0', 'main.js'),
     path.join(distDir, 'mem0', 'write-confirmation.js'),
     path.join(distDir, 'worker-gateway', 'cli.js'),
-    path.join(distDir, 'ephemeral-runner', 'fleet.mjs'),
-    path.join(distDir, 'ephemeral-runner', 'manager.mjs'),
+    ...CLI_RUNNER_DIST_PATHS.map((file) => path.join(distDir, file)),
     path.join(distDir, 'generated-ui', 'main.js'),
     path.join(distDir, 'generated-ui', 'app.html'),
     path.join(distDir, 'generated-ui', 'skills', 'generated-ui', 'SKILL.md'),
@@ -891,8 +891,7 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       'sandboxFileWorker.js',
       'mem0',
       'worker-gateway',
-      'ephemeral-runner/fleet.mjs',
-      'ephemeral-runner/manager.mjs',
+      ...CLI_RUNNER_DIST_PATHS,
       'generated-ui',
       'chunks',
       'vendor',

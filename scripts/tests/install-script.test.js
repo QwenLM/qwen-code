@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+import { DIST_REQUIRED_PATHS } from '../create-standalone-package.js';
 
 const {
   appendFileSync,
@@ -818,7 +819,7 @@ describe('standalone release packaging', () => {
       const dir = file.split('/')[0];
       expect(allowedBlock[1]).toContain(`'${dir}'`);
       expect(npmOnlyBlock[1]).not.toContain(`'${dir}'`);
-      expect(requiredBlock[1]).toContain(`'${file}'`);
+      expect(DIST_REQUIRED_PATHS).toContain(file);
     }
   });
 
@@ -5747,6 +5748,7 @@ function ensureMinimalDist({
     'LICENSE',
     'scripts/create-standalone-package.js',
     'scripts/managed-local-package.js',
+    'scripts/runner-assets.mjs',
     'scripts/release-packages.mjs',
     'scripts/workspaces.js',
     'packages/serve/src/managed-runtime-manifest.json',

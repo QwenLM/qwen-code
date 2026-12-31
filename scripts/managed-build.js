@@ -23,6 +23,7 @@ import {
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CLI_RUNNER_INPUT_PATHS } from './runner-assets.mjs';
 import {
   expandHomePrefix,
   parseMavenProjectVersion,
@@ -58,17 +59,14 @@ export const GLOBAL_BUILD_INPUT_PATHS = [
   'scripts/build.js',
   'scripts/managed-build.js',
   'scripts/managed-maven.js',
+  'scripts/runner-assets.mjs',
   'scripts/build_package.js',
   'scripts/copy_files.js',
   'patches',
   'esbuild.config.js',
 ];
 
-// Copied into both the workspace CLI and bundled CLI outside the TS graph.
-export const CLI_RUNNER_INPUT_PATHS = [
-  'scripts/ci/ephemeral-runner/fleet.mjs',
-  'scripts/ci/ephemeral-runner/manager.mjs',
-];
+export { CLI_RUNNER_INPUT_PATHS };
 
 export const OPENAPI_SPEC_RELATIVE_PATH = path.join(
   'packages',

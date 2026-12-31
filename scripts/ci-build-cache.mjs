@@ -32,6 +32,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { CLI_RUNNER_INPUT_PATHS } from './runner-assets.mjs';
 
 // The archive step in ci.yml shares `builtPaths()` with `pack` through the
 // `paths` mode, so the tree the shards unpack is defined once. The override
@@ -85,8 +86,7 @@ export const GLOBAL_BUILD_SCRIPTS = new Set([
   'scripts/build.js',
   'scripts/build_package.js',
   'scripts/ci-build-cache.mjs',
-  'scripts/ci/ephemeral-runner/fleet.mjs',
-  'scripts/ci/ephemeral-runner/manager.mjs',
+  'scripts/runner-assets.mjs',
   'scripts/copy_bundle_assets.js',
   'scripts/copy_files.js',
   'scripts/esbuild-shims.js',
@@ -126,7 +126,10 @@ export function hashWorkspaces(workspaces, files, includeTests = false) {
   // Longest directory first, so a nested workspace claims its own files.
   const byDir = [...workspaces].sort((a, b) => b.dir.length - a.dir.length);
   for (const { path, blob } of files) {
-    const owner = byDir.find((w) => path.startsWith(`${w.dir}/`));
+    // The CLI copies these modules from outside its workspace.
+    const owner = CLI_RUNNER_INPUT_PATHS.includes(path)
+      ? byDir.find((w) => w.dir === 'packages/cli')
+      : byDir.find((w) => path.startsWith(`${w.dir}/`));
     if (!owner) continue;
     // The companion checks tests. Tailwind scans Web Shell tests for CSS
     // that web-templates embeds in the exported transcript.

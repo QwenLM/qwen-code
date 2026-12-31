@@ -44,6 +44,7 @@ function createMinimalPackageFixture() {
     'LICENSE',
     'scripts/create-standalone-package.js',
     'scripts/managed-local-package.js',
+    'scripts/runner-assets.mjs',
     'scripts/release-packages.mjs',
     'scripts/workspaces.js',
   ]) {

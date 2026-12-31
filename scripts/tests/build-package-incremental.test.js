@@ -50,10 +50,12 @@ describe('scripts/build_package.js incremental safety', () => {
       path.join(repoRoot, 'scripts/copy_files.js'),
       path.join(scriptsDir, 'copy_files.js'),
     );
-    copyFileSync(
-      path.join(repoRoot, 'scripts/copy_bundle_assets.js'),
-      path.join(scriptsDir, 'copy_bundle_assets.js'),
-    );
+    for (const file of ['copy_bundle_assets.js', 'runner-assets.mjs']) {
+      copyFileSync(
+        path.join(repoRoot, 'scripts', file),
+        path.join(scriptsDir, file),
+      );
+    }
     symlinkSync(
       path.join(repoRoot, 'node_modules'),
       path.join(tmp, 'node_modules'),

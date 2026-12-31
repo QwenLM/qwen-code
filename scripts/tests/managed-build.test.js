@@ -535,6 +535,7 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
       'scripts/build.js',
       'scripts/managed-build.js',
       'scripts/managed-maven.js',
+      'scripts/runner-assets.mjs',
       'scripts/build_package.js',
       'scripts/copy_files.js',
       'patches',
@@ -568,6 +569,7 @@ describe('scripts/build.js --managed dispatch', () => {
         'build.js',
         'managed-build.js',
         'managed-maven.js',
+        'runner-assets.mjs',
         'generate-settings-schema.ts',
       ]) {
         copyFileSync(

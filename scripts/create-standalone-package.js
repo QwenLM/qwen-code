@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { CLI_RUNNER_DIST_PATHS } from './runner-assets.mjs';
 import { copyManagedLocalRuntime } from './managed-local-package.js';
 import {
   NATIVE_PLATFORM_SPECS,
@@ -102,8 +103,7 @@ const DIST_REQUIRED_PATHS = [
   'mem0/main.js',
   'mem0/write-confirmation.js',
   'worker-gateway/cli.js',
-  'ephemeral-runner/fleet.mjs',
-  'ephemeral-runner/manager.mjs',
+  ...CLI_RUNNER_DIST_PATHS,
   'generated-ui/main.js',
   'generated-ui/app.html',
   'generated-ui/skills/generated-ui/SKILL.md',

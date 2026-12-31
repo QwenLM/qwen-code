@@ -119,6 +119,11 @@ describe('ci-build-cache', () => {
   it('rebuilds a changed workspace and every workspace depending on it', () => {
     expect(changedBy('packages/core/src/index.ts')).toEqual(['core', 'cli']);
     expect(changedBy('packages/cli/src/index.ts')).toEqual(['cli']);
+    for (const file of ['fleet.mjs', 'manager.mjs']) {
+      const input = 'scripts/ci/ephemeral-runner/' + file;
+      expect(isGlobalInput(input)).toBe(false);
+      expect(changedBy(input)).toEqual(['cli']);
+    }
   });
 
   it('tracks test inputs compiled into the shared tree', () => {
@@ -190,8 +195,7 @@ describe('ci-build-cache', () => {
       'scripts/build.js',
       'scripts/build_package.js',
       'scripts/ci-build-cache.mjs',
-      'scripts/ci/ephemeral-runner/fleet.mjs',
-      'scripts/ci/ephemeral-runner/manager.mjs',
+      'scripts/runner-assets.mjs',
       'scripts/copy_bundle_assets.js',
       'scripts/copy_files.js',
       'scripts/esbuild-shims.js',
@@ -744,7 +748,12 @@ describe('ci-build-cache CLI', () => {
       fixture.run('pack', join(repo, '.qwen-build-cache'));
       writeFileSync(join(repo, 'packages/cli/dist/out.js'), 'rebuilt');
       mkdirSync(join(repo, 'scripts'));
-      copyFileSync(scriptPath, join(repo, 'scripts/ci-build-cache.mjs'));
+      for (const script of ['ci-build-cache.mjs', 'runner-assets.mjs']) {
+        copyFileSync(
+          join(dirname(scriptPath), script),
+          join(repo, 'scripts', script),
+        );
+      }
       const runnerTemp = dirname(repo);
       execFileSync('bash', ['-eo', 'pipefail', '-c', archive.run], {
         cwd: repo,

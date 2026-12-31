@@ -40,6 +40,7 @@ import { fileURLToPath } from 'node:url';
 import { glob } from 'glob';
 import fs from 'node:fs';
 import * as yaml from 'yaml';
+import { CLI_RUNNER_FILES } from './runner-assets.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const defaultRoot = join(__dirname, '..');
@@ -1101,7 +1102,7 @@ export function copyRunnerAssets(distDir, sourceDir) {
   // Standalone archives include this entire generated directory.
   fs.rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
-  for (const file of ['fleet.mjs', 'manager.mjs']) {
+  for (const file of CLI_RUNNER_FILES) {
     copyFileSync(join(sourceDir, file), join(target, file));
   }
 }
