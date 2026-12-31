@@ -1579,7 +1579,10 @@ export function ArtifactPanel({
               hidden={tab.id !== activeTab?.id}
             >
               <WebPreviewPanel
-                key={JSON.stringify([workspaceCwd, currentSessionId])}
+                selectionScope={JSON.stringify([
+                  workspaceCwd,
+                  currentSessionId,
+                ])}
                 onAddSelection={onAddPreviewSelection}
                 state={tab}
                 previewSources={

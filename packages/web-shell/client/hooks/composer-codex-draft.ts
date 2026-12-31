@@ -14,6 +14,7 @@ import {
 import {
   hasCodexReference,
   isCodexTag,
+  isPreviewSelectionTag,
   normalizeDraftTags,
 } from './composer-codex-tags';
 import {
@@ -25,6 +26,7 @@ import {
 export {
   hasCodexReference,
   isCodexTag,
+  isPreviewSelectionTag,
   normalizeDraftTags,
   restorableDraftTags,
 };

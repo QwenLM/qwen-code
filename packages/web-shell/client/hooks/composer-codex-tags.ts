@@ -12,6 +12,10 @@ export function isCodexTag(tag: WebShellComposerTag): boolean {
   return tag.id === 'builtin:codex';
 }
 
+export function isPreviewSelectionTag(tag: WebShellComposerTag): boolean {
+  return tag.kind === 'preview-selection';
+}
+
 /** Strip just the selected chip, keeping literal command arguments and other attachments. */
 export function resolveCodexShellInput(
   submitted: string,
@@ -81,6 +85,7 @@ export function normalizeDraftTags(
     tag: WebShellComposerTag,
   ): WebShellComposerTag | undefined {
     if (isCodexTag(tag)) return normalizeStoredCodexTag(tag);
+    if (isPreviewSelectionTag(tag)) return tag;
     if (tag.kind === 'file' && persistFiles) return tag;
     if (!mixed) return undefined;
     // Keep the chip removable and the mixed selection invalid without storing its payload.

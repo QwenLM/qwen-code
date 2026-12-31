@@ -28398,6 +28398,12 @@ export function App({
         ? (tags: WebShellComposerTag[], request: string) => {
             const editor = editorRef.current;
             if (!editor || editor.isShellMode()) return false;
+            const draftText = editor.getText();
+            if (
+              isCommandPrefix(draftText) ||
+              (!draftText.trimStart() && isCommandPrefix(request))
+            )
+              return false;
             editor.addTags(tags, { placement: 'top' });
             if (request) appendPreviewText(editor, request);
             revealPanelComposer();

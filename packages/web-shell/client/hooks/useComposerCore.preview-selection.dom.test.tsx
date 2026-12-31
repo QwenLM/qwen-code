@@ -1,0 +1,145 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import type React from 'react';
+import {
+  getPromptHistoryStorageKey,
+  getShellHistoryStorageKey,
+} from './useInputHistory';
+import {
+  mountComposerHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+} from '../test/composerHarness';
+import type { UseComposerCoreReturn } from './useComposerCore';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const workspace = '/workspace/preview-history';
+const previewTag = {
+  id: 'preview:cta',
+  kind: 'preview-selection' as const,
+  label: '<button> Save changes',
+  value: '#save',
+  serialized: '[Web Preview Element]\n#save',
+  removable: true,
+};
+
+let latest: UseComposerCoreReturn;
+
+async function mount(options: { shellModeEnabled?: boolean } = {}) {
+  const onSubmit = vi.fn();
+  const notices: Array<{ tone: 'warning' | 'error'; message: string }> = [];
+  const mounted = await mountComposerHarness({
+    coarse: false,
+    sessionId: 'session-a',
+    atWorkspaceCwd: workspace,
+    shellModeEnabled: options.shellModeEnabled,
+    onSubmit,
+    onImageIngestionNotice: (tone, message) => notices.push({ tone, message }),
+    onComposer: (composer) => {
+      latest = composer;
+    },
+  });
+  return { ...mounted, onSubmit, notices };
+}
+
+function pressHistoryKey(container: HTMLElement, key: 'ArrowUp' | 'ArrowDown') {
+  container.querySelector('.cm-content')!.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key,
+      code: key,
+      bubbles: true,
+    }),
+  );
+}
+
+function searchEnter(): React.KeyboardEvent<HTMLInputElement> {
+  return {
+    key: 'Enter',
+    ctrlKey: false,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  } as unknown as React.KeyboardEvent<HTMLInputElement>;
+}
+
+afterEach(() => {
+  unmountComposerMount();
+  restoreComposerPointerDevice();
+  localStorage.clear();
+});
+
+it('preserves preview-selection tags through ArrowUp recall and blocks recalled slash commands', async () => {
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspace),
+    JSON.stringify(['/model']),
+  );
+  const { container, onSubmit, notices } = await mount();
+  act(() => {
+    latest.setText('Make it green');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => pressHistoryKey(container, 'ArrowUp'));
+  expect(latest.getText()).toBe('/model');
+  expect(latest.composerTags).toEqual([previewTag]);
+  act(() => latest.submitText());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(latest.composerTags).toEqual([previewTag]);
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+  act(() => pressHistoryKey(container, 'ArrowDown'));
+  expect(latest.getText()).toBe('Make it green');
+  expect(latest.composerTags).toEqual([previewTag]);
+});
+
+it('preserves preview-selection tags when history search recalls a slash command', async () => {
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspace),
+    JSON.stringify(['/model --fast']),
+  );
+  const { onSubmit, notices } = await mount();
+  act(() => {
+    latest.setText('Make it green');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => latest.searchState.openHistorySearch());
+  act(() => latest.searchState.handleSearchKeyDown(searchEnter()));
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(latest.composerTags).toEqual([previewTag]);
+  expect(latest.getText()).toBe('/model --fast');
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});
+
+it('blocks shell history search matches when preview-selection tags are pending', async () => {
+  localStorage.setItem(
+    getShellHistoryStorageKey(workspace),
+    JSON.stringify(['ls']),
+  );
+  const { onSubmit, notices } = await mount({ shellModeEnabled: true });
+  act(() => {
+    latest.setShellMode(true);
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => latest.searchState.openHistorySearch());
+  act(() => latest.searchState.handleSearchKeyDown(searchEnter()));
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(latest.composerTags).toEqual([previewTag]);
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});

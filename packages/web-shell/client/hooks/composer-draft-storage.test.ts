@@ -31,6 +31,14 @@ const codexTag = {
   serialized: '@codex',
   metadata: { sessionId: 's', cwd: '/w', extra: 'drop' },
 };
+const previewTag = {
+  id: 'preview:cta',
+  kind: 'preview-selection' as const,
+  label: '<button> Submit',
+  value: '#cta-btn',
+  serialized: '[Web Preview Element]\n#cta-btn',
+  removable: true,
+};
 const text = 'check @src/notes.txt and @codex';
 const inlineTags: InlineTagPlacement[] = [
   {
@@ -145,6 +153,22 @@ describe('loadComposerDraftData', () => {
     const kept = loadComposerDraftData(key, false, true);
     expect(kept?.tags).toEqual([fileTag]);
     expect(kept?.inlineTags).toHaveLength(1);
+  });
+
+  it('restores preview-selection tags without persisted files', () => {
+    const key = 'qwen-draft-preview-selection';
+    localStorage.setItem(
+      key,
+      REFERENCE_DRAFT_PREFIX +
+        JSON.stringify({
+          text: 'Make it green',
+          inlineTags: [],
+          tags: [previewTag],
+        }),
+    );
+    const loaded = loadComposerDraftData(key, false, false);
+    expect(loaded?.tags).toEqual([previewTag]);
+    expect(restorableDraftTags(loaded!, false)).toEqual([previewTag]);
   });
 
   it('keeps custom inline references from a shared draft', () => {
