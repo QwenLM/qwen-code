@@ -188,17 +188,17 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
         synchronized (this) {
             revoke = localRevoke;
         }
-        asyncSignal("clone-relay-disconnect", relayChannel::close);
-        asyncSignal("clone-server-disconnect", serverChannel::close);
-        asyncSignal("clone-freeze", () -> supervisor.freeze(binding));
-        asyncSignal("clone-revoke-relay", () -> supervisor.revoke(binding, Role.RELAY));
-        asyncSignal("clone-revoke-server", () -> supervisor.revoke(binding, Role.SERVER));
-        asyncSignal("clone-cutoff", () -> supervisor.cutOff(binding));
         try {
+            asyncSignal("clone-relay-disconnect", relayChannel::close);
+            asyncSignal("clone-server-disconnect", serverChannel::close);
+            asyncSignal("clone-freeze", () -> supervisor.freeze(binding));
+            asyncSignal("clone-revoke-relay", () -> supervisor.revoke(binding, Role.RELAY));
+            asyncSignal("clone-revoke-server", () -> supervisor.revoke(binding, Role.SERVER));
+            asyncSignal("clone-cutoff", () -> supervisor.cutOff(binding));
+        } finally {
             if (revoke != null) {
                 signal(revoke);
             }
-        } finally {
             localRevoked.countDown();
         }
     }
@@ -206,7 +206,7 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     private static void asyncSignal(String name, Runnable action) {
         try {
             Thread.ofVirtual().name(name).start(() -> signal(action));
-        } catch (RuntimeException unavailable) {
+        } catch (RuntimeException | AssertionError | LinkageError unavailable) {
             signal(action);
         }
     }

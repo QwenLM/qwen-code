@@ -10,6 +10,8 @@ import com.alibaba.qwen.code.managedagent.config.CloneManagement.Endpoint;
 import com.alibaba.qwen.code.managedagent.config.CloneManagement.Role;
 import jdk.net.UnixDomainPrincipal;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.StandardProtocolFamily;
@@ -132,6 +134,7 @@ class CloneCoordinationTest {
                 p -> new Evidence(p, PIN, Role.SERVER, p.fact(), System.nanoTime()),
                 p -> new Evidence(p, PIN, p.role(), Fact.EXITED, System.nanoTime()),
                 p -> new Evidence(p, PIN, p.role(), p.fact(), System.nanoTime() - 60_000_000_000L),
+                p -> new Evidence(p, PIN, p.role(), p.fact(), System.nanoTime() + 60_000_000_000L),
                 p -> fresh(new Probe(PIN, p.role(), p.fact())),
                 p -> p.fact() == Fact.LOOP_READY ? null : fresh(p),
                 p -> { throw new IllegalStateException(); })) {
@@ -212,6 +215,42 @@ class CloneCoordinationTest {
             client.close();
             assertThat(localRevokes.get()).isOne();
             releaseFreeze.countDown();
+        }
+    }
+
+    @Test
+    void explicitCloseWaitsForOtherThreadsLocalRevoke() throws Exception {
+        var revokeStarted = new CountDownLatch(1);
+        var finishRevoke = new CountDownLatch(1);
+        var closeReturned = new CountDownLatch(1);
+        var localRevokes = new AtomicInteger();
+        try (var ignored = mockConstruction(CloneManagement.class, (channel, context) ->
+                when(channel.subscribe(eq(PIN), any(), any())).thenAnswer(call -> {
+                    call.<Consumer<Proof>>getArgument(1).accept(new Proof(PIN, 1, System.nanoTime(), 30_000_000_000L));
+                    return channel;
+                }))) {
+            var client = new CloneCoordination(relay, server, host);
+            assertThat(client.subscribe(PIN, proof -> {}, () -> {
+                localRevokes.incrementAndGet();
+                revokeStarted.countDown();
+                try {
+                    finishRevoke.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            })).isSameAs(client);
+            var loser = Thread.ofVirtual().start(client::lost);
+            assertThat(revokeStarted.await(2, TimeUnit.SECONDS)).isTrue();
+            var closer = Thread.ofVirtual().start(() -> {
+                client.close();
+                closeReturned.countDown();
+            });
+            assertThat(closeReturned.await(200, TimeUnit.MILLISECONDS)).isFalse();
+            finishRevoke.countDown();
+            loser.join(2000);
+            closer.join(2000);
+            assertThat(closeReturned.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(localRevokes.get()).isOne();
         }
     }
 
@@ -335,6 +374,7 @@ class CloneCoordinationTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void realUdsChannelsRenewBothRolesAndSealOnManagerLoss(@TempDir Path dir) throws Exception {
         UnixDomainPrincipal relayClient = principal();
         UnixDomainPrincipal serverClient = principal();
