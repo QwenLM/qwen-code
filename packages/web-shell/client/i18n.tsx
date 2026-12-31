@@ -2883,6 +2883,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sideTask.archiveCompleted': 'Archive completed',
   'sideTask.archiveUnavailable': 'Only completed side tasks can be archived.',
   'webPreview.title': 'Web preview',
+  'webPreview.reuse': 'Reuse blank preview',
+  'webPreview.new': 'New web preview',
   'webPreview.openHint': 'Preview web apps',
   'webPreview.address': 'Development URL',
   'webPreview.open': 'Open',

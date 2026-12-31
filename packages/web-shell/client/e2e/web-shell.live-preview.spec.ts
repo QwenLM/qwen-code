@@ -229,7 +229,7 @@ test('reuses a blank preview unless explicitly creating another', async ({
   await address.fill('draft');
   await add.click();
   await page
-    .getByRole('menuitem', { name: 'Web preview', exact: true })
+    .getByRole('menuitem', { name: 'Reuse blank preview', exact: true })
     .click();
   await expect(previews).toHaveCount(1);
   await expect(address).toHaveValue('draft');
@@ -237,7 +237,7 @@ test('reuses a blank preview unless explicitly creating another', async ({
   await add.press('Enter');
   await page
     .getByRole('menuitem', {
-      name: 'Add panel: Web preview',
+      name: 'New web preview',
       exact: true,
     })
     .click();
@@ -248,10 +248,10 @@ test('reuses a blank preview unless explicitly creating another', async ({
   await page.reload();
   await add.click();
   await expect(
-    page.getByRole('menuitem', { name: 'Add panel: Web preview', exact: true }),
+    page.getByRole('menuitem', { name: 'New web preview', exact: true }),
   ).toBeVisible();
   await page
-    .getByRole('menuitem', { name: 'Web preview', exact: true })
+    .getByRole('menuitem', { name: 'Reuse blank preview', exact: true })
     .click();
   await expect(previews).toHaveCount(2);
 });
