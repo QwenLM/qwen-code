@@ -25,9 +25,11 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 class ClonePhysicalInventoryTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -113,7 +115,7 @@ class ClonePhysicalInventoryTest {
         }
 
         // Same nine values with added whitespace or reordered keys must fail exact bytes.
-        var spaced = scan(root(file("7", OWNER_JSON.replace(":", ": "), "3", true, 1)));
+        var spaced = scan(root(file("7", OWNER_JSON.replaceFirst(":", ": "), "3", true, 1)));
         assertThat(matches(List.of(ROW), spaced, spaced)).isFalse();
         ObjectNode reversed = JSON.createObjectNode();
         var nameList = new java.util.ArrayList<String>();
@@ -136,6 +138,24 @@ class ClonePhysicalInventoryTest {
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    @Test
+    void requiresOnePublishedJobPerReceiptAndBoundsScans() {
+        Root entry = root(file("7", OWNER_JSON, "3", true, 1));
+        Scan good = scan(entry);
+        Scan duplicate = scan(entry, entry);
+        assertThat(matches(List.of(), good, good)).isFalse();
+        assertThat(matches(List.of(ROW), duplicate, duplicate)).isFalse();
+        for (var job : List.of(
+                new Observation("failed", 1, NAME, PARENT_KEY, JOB.physicalId()),
+                new Observation("succeeded", 2, NAME, PARENT_KEY, JOB.physicalId()),
+                new Observation("succeeded", 1, NAME, PARENT_KEY, "other-physical"))) {
+            assertThat(matches(List.of(row(RESERVATION, job, OWNER, MOUNT)), good, good)).isFalse();
+        }
+        assertThat(new Scan(DOMAIN, DOMAIN, Collections.nCopies(1024, entry), true).roots()).hasSize(1024);
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> new Scan(DOMAIN, DOMAIN, Collections.nCopies(1025, entry), true));
     }
 
     @Test
@@ -310,15 +330,14 @@ class ClonePhysicalInventoryTest {
     @Test
     @EnabledOnOs(OS.LINUX)
     void readsOnlyExpectedDirectoriesAndRegularMarkers(@TempDir Path lab) throws Exception {
-        Path parent = Files.createDirectory(lab.resolve("domain"));
+        Path parent = Files.createDirectory(lab.resolve("domain-目录"));
         Identity pin = productionIdentity(parent);
         var reservation = new Reservation("tenant", "actor", "demo", RESERVATION.url(), OPERATION,
                 LocalStorageOwners.physicalKey(pin));
         String receipt = reservation.receiptKey();
         Path root = Files.createDirectory(parent.resolve(receipt));
         Identity id = productionIdentity(root);
-        Marker owner = new Marker(2, "tenant", "created-" + receipt, id.root(), id.hostId(), id.device(),
-                id.inode(), id.birthTime(), MOUNT);
+        Marker owner = markerFor("tenant", receipt, id, MOUNT);
         new WorkspaceStorageMarkers(JSON).publish(root, owner);
         Path marker = root.resolve(WorkspaceStorageMarkers.FILE_NAME);
         byte[] bytes = Files.readAllBytes(marker);
@@ -356,14 +375,13 @@ class ClonePhysicalInventoryTest {
 
         // Same inode, size and mtime, one byte differs: only the live byte comparison can refuse.
         long inoBefore = (Long) Files.getAttribute(marker, "unix:ino", LinkOption.NOFOLLOW_LINKS);
-        var mtimeBefore = (FileTime) Files.getAttribute(marker, "unix:lastModifiedTime", LinkOption.NOFOLLOW_LINKS);
-        byte[] tampered = bytes.clone();
-        int mountAt = new String(bytes, StandardCharsets.UTF_8).indexOf(MOUNT);
-        assertThat(mountAt).isGreaterThan(0);
-        tampered[mountAt] ^= 0x01;
-        Files.write(marker, tampered, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+        var mtimeBefore = Files.getLastModifiedTime(marker, LinkOption.NOFOLLOW_LINKS);
+        Marker edited = markerFor("tenant", receipt, id, "3" + MOUNT.substring(1));
+        Files.write(marker, JSON.writeValueAsBytes(edited), StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
         Files.setLastModifiedTime(marker, mtimeBefore);
         assertThat(Files.getAttribute(marker, "unix:ino", LinkOption.NOFOLLOW_LINKS)).isEqualTo(inoBefore);
+        assertThat(Files.size(marker)).isEqualTo(bytes.length);
+        assertThat(Files.getLastModifiedTime(marker)).isEqualTo(mtimeBefore);
         assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
         Files.write(marker, bytes, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
         Files.setLastModifiedTime(marker, mtimeBefore);
@@ -395,20 +413,22 @@ class ClonePhysicalInventoryTest {
 
     @Test
     void usesPublisherByteEncodingForNonAsciiPaths() throws Exception {
-        Identity parent = new Identity("/lab🚀", HOST, "7", "1", TIME.toString());
+        Identity parent = new Identity("/lab🚀?", HOST, "7", "1", TIME.toString());
         var r = new Reservation("tenant", "actor", "demo", RESERVATION.url(), OPERATION,
                 LocalStorageOwners.physicalKey(parent));
         String name = r.receiptKey();
         Identity id = new Identity(parent.root() + "/" + name, HOST, "7", "2", TIME.toString());
         Marker m = markerFor("tenant", name, id, MOUNT);
         String publisherText = new String(JSON.writeValueAsBytes(m), StandardCharsets.UTF_8);
-        assertThat(publisherText).isNotEqualTo(json(m));
-        var reg = new Registration(r, jobFor(name, id), "LOCAL", "REGISTERED", "READY", 1, OPERATION, MOUNT, m,
-                r.details().workspaceId(), "ACTIVE", "actor", "OWNER");
+        var reg = row(r, jobFor(name, id), m, MOUNT);
         Directory pd = new Directory(parent, TIME, true);
         Directory d = new Directory(id, TIME, true);
-        var s = new Scan(pd, pd, List.of(new Root(name, d, d,
-                new MarkerFile(WorkspaceStorageMarkers.FILE_NAME, "7", "3", TIME, true, 1, publisherText), false)), true);
-        assertThat(ClonePhysicalInventory.matches(parent, "tenant", "actor", List.of(reg), s, s)).isTrue();
+        var good = new Scan(pd, pd, List.of(new Root(name, d, d, file("7", publisherText, "3", true, 1), false)), true);
+        assertThat(ClonePhysicalInventory.matches(parent, "tenant", "actor", List.of(reg), good, good)).isTrue();
+
+        // String.getBytes would silently replace the unpaired surrogate with the original '?'.
+        var malformed = file("7", publisherText.replace('?', '\uD800'), "3", true, 1);
+        var bad = new Scan(pd, pd, List.of(new Root(name, d, d, malformed, false)), true);
+        assertThat(ClonePhysicalInventory.matches(parent, "tenant", "actor", List.of(reg), bad, bad)).isFalse();
     }
 }
