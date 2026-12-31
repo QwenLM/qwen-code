@@ -939,10 +939,15 @@ function sanitizeModelPart(model: string): string {
   if (firstSlash > 0) {
     const firstSegment = trimmed.slice(0, firstSlash);
     const colonIndex = firstSegment.indexOf(':');
+    const hostPart =
+      colonIndex > 0 ? firstSegment.slice(0, colonIndex) : firstSegment;
     const hasKnownAuthPrefix =
       colonIndex > 0 && KNOWN_AUTH_TYPES.has(firstSegment.slice(0, colonIndex));
+    const alphaTld = /\.[A-Za-z]{2,}/.test(hostPart);
+    const ipv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostPart);
     const hostnameShaped =
-      firstSegment.includes('.') ||
+      alphaTld ||
+      ipv4 ||
       firstSegment === 'localhost' ||
       (colonIndex > 0 && !hasKnownAuthPrefix);
     if (hostnameShaped) {

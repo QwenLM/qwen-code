@@ -312,6 +312,7 @@ describe('diagnoseAutoModeConfig', () => {
       ['host:8080/v1/SEKRET', 'SEKRET'],
       ['host:SEKRET/v1', 'SEKRET'],
       ['localhost:8080/SEKRET', 'SEKRET'],
+      ['localhost/SEKRET', 'SEKRET'],
     ] as const) {
       const modelReport = diagnoseAutoModeConfig(
         makeMockConfig({
@@ -332,7 +333,15 @@ describe('diagnoseAutoModeConfig', () => {
       expect(JSON.stringify(baseUrlReport)).not.toContain(secret);
     }
 
-    for (const legitimate of ['provider/model-name', 'meta-llama/Llama-3']) {
+    for (const legitimate of [
+      'provider/model-name',
+      'meta-llama/Llama-3',
+      'qwen2.5-coder/32b',
+      'deepseek-v3.1/thinking',
+      'gpt-4.1/2025-04-14',
+      'qwen2.5-vl/7b-instruct',
+      'Llama-3.1-70B/8bit',
+    ]) {
       const modelReport = diagnoseAutoModeConfig(
         makeMockConfig({
           fastModel: 'qwen-turbo',
@@ -343,6 +352,43 @@ describe('diagnoseAutoModeConfig', () => {
       );
       expect(modelReport.stages.stage1.configuredModel).toBe(legitimate);
     }
+
+    const dottedUnregistered = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+          },
+        ],
+        autoMode: {
+          classifier: { stage1Model: 'qwen2.5-coder/32b' },
+        },
+      }),
+    );
+    expect(dottedUnregistered.stages.stage1).toMatchObject({
+      configuredModel: 'qwen2.5-coder/32b',
+      effectiveModel: 'qwen2.5-coder/32b',
+      modelId: 'qwen2.5-coder/32b',
+    });
+    expect(dottedUnregistered.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'unregistered_model_override',
+        message: expect.stringContaining('qwen2.5-coder/32b'),
+      }),
+    );
+
+    const ftpPath = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        baseUrl: 'ftp://files.example/custom-path/SEKRET',
+      }),
+    );
+    expect(ftpPath.stages.stage1.baseUrl).toBe('ftp://files.example');
+    expect(JSON.stringify(ftpPath)).not.toContain('SEKRET');
 
     const opaqueHostLeak = diagnoseAutoModeConfig(
       makeMockConfig({
@@ -371,6 +417,38 @@ describe('diagnoseAutoModeConfig', () => {
     expect(atPathBaseUrl.stages.stage1.baseUrl).toBeUndefined();
     expect(JSON.stringify(atPathBaseUrl)).not.toContain('sekret');
     expect(JSON.stringify(atPathBaseUrl)).not.toContain('evil.example');
+  });
+
+  it('treats an undefined candidate baseUrl as unknown rather than matching main', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://api.example.com/v1',
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://api.example.com/v1',
+          },
+          {
+            id: 'no-url-model',
+            label: 'No URL',
+            authType: AuthType.USE_OPENAI,
+          },
+        ],
+        autoMode: {
+          classifier: { stage1Model: 'openai:no-url-model' },
+        },
+      }),
+    );
+
+    expect(report.stages.stage1.baseUrl).toBeUndefined();
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.findings.map((f) => f.code)).toContain(
+      'cross_provider_data_flow',
+    );
   });
 
   it('preserves origins for non-allowlisted preset paths and still detects distinct endpoints', () => {
