@@ -153,6 +153,38 @@ fn reject_fifo_marker() {
 }
 
 #[test]
+fn accept_extra_workspace_content() {
+    let (path, dir) = tree("extra");
+    add(&path, "root");
+    let root = path.join("root");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), b"fn main() {}\n").unwrap();
+    fs::write(root.join("README"), b"x").unwrap();
+    symlink("README", root.join("link")).unwrap();
+    let scans = collect(&dir).unwrap();
+    assert_eq!(scans[1].roots.len(), 1);
+    assert_eq!(scans[1].roots["root"].bytes, b"{ }\n".to_vec());
+}
+
+#[test]
+fn stamp_drift_is_rejected() {
+    let (path, dir) = tree("stampdrift");
+    let marker = add(&path, "root");
+    let first = scan(&dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(confirm(&dir, first), Err(e) if e.kind() == ErrorKind::InvalidData));
+    let second = scan(&dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::set_permissions(path.join("root"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(confirm(&dir, second), Err(e) if e.kind() == ErrorKind::InvalidData));
+    let third = scan(&dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(confirm(&dir, third), Err(e) if e.kind() == ErrorKind::InvalidData));
+}
+
+#[test]
 fn bounded_multi_buffer_enumeration() {
     let (path, dir) = tree("many");
     for i in 0..1024 {
