@@ -268,13 +268,14 @@ function createControlCancel(requestId: string): ControlCancelRequest {
 async function respondToInitialize(
   transport: MockTransport,
   query: Query,
+  response: Record<string, unknown> = {},
 ): Promise<void> {
   await vi.waitFor(() => {
     expect(transport.writtenMessages.length).toBeGreaterThan(0);
   });
   const initRequest = transport.getLastWrittenMessage() as CLIControlRequest;
   transport.simulateMessage(
-    createControlResponse(initRequest.request_id, true, {}),
+    createControlResponse(initRequest.request_id, true, response),
   );
   await query.initialized;
 }
@@ -637,7 +638,7 @@ describe('Query', () => {
       await query.close();
     });
 
-    it('should use new session ID when forkSession is true', async () => {
+    it('should use the CLI session ID after initializing a fork', async () => {
       const resumeId = '123e4567-e89b-12d3-a456-426614174000';
       const query = new Query(transport, {
         cwd: '/test',
@@ -650,7 +651,9 @@ describe('Query', () => {
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
       );
 
-      await respondToInitialize(transport, query);
+      const forkId = '234e5678-e89b-42d3-a456-426614174001';
+      await respondToInitialize(transport, query, { session_id: forkId });
+      expect(query.getSessionId()).toBe(forkId);
       await query.close();
     });
 
