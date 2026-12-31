@@ -297,3 +297,32 @@ it('logs secret-free rejections for bad signatures and observer failures', async
   expect(failed.text).not.toContain(secret);
   expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
 });
+
+it('logs canonical or invalid delivery IDs on rejected requests', async () => {
+  const { send, warn } = fixture();
+  const raw = JSON.stringify(body);
+  for (const invalidId of ['a'.repeat(15_360), 'deadbeef', '-'.repeat(64)]) {
+    const response = await send(raw, invalidId)
+      .set('X-Hub-Signature-256', `sha256=${'0'.repeat(64)}`)
+      .expect(401);
+    expect(response.text).not.toContain(secret);
+    expect(warn).toHaveBeenLastCalledWith('Inbox GitHub PR webhook rejected', {
+      status: 401,
+      deliveryId: '<invalid>',
+      outcome: 'invalid-signature',
+    });
+  }
+  expect(warn).toHaveBeenCalledTimes(3);
+  for (const [, context] of warn.mock.calls) {
+    expect(context.deliveryId.length).toBeLessThanOrEqual(64);
+  }
+  const canonicalId = randomUUID();
+  await send(raw, canonicalId.toUpperCase())
+    .set('X-Hub-Signature-256', `sha256=${'0'.repeat(64)}`)
+    .expect(401);
+  expect(warn).toHaveBeenLastCalledWith('Inbox GitHub PR webhook rejected', {
+    status: 401,
+    deliveryId: canonicalId,
+    outcome: 'invalid-signature',
+  });
+});

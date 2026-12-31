@@ -10,7 +10,7 @@ Wave 1 定义了 Inbox GitHub PR 任务契约，但还没有可信的观测入�
 
 - `registerInboxGitHubPrRoutes` 注册 `POST /inbox/github/webhooks/pull_request`，并自行安装 `express.raw` 解析器。该路径位于通用 `/channels/:channelName/webhooks/:source` 通配路由之外，必须挂载在全应用 JSON 解析器和 daemon 的应用级 bearer 鉴权闸门之前；延迟启动闸门也必须扩展以豁免该路径，否则 GitHub 不带 Authorization 的投递会被 401 或延迟启动期间被丢弃。
 - 要求密钥非空白。仅接受不超过 1 MiB 的未压缩 `application/json`（`inflate: false` 拒绝 gzip、deflate 和 br）。先对原始请求字节做 `X-Hub-Signature-256` 的 HMAC-SHA256 常量时间校验，再检查事件头或解析 JSON。
-- 缺少或错误签名返回 401，不支持的内容类型返回 415，超限请求体返回 413，畸形 JSON 或非法载荷返回 400。仓库不在白名单返回 403；观察器拒绝时返回 503，且不记住失败的投递，因此同一 ID 可以重试。错误响应不暴露密钥或异常文本。可选的注入 `daemonLog` 会为每个非 2xx 结果记录一行不含敏感信息的警告，只包含状态码、投递 ID 与分类；绝不记录请求体、签名或异常文本。
+- 缺少或错误签名返回 401，不支持的内容类型返回 415，超限请求体返回 413，畸形 JSON 或非法载荷返回 400。仓库不在白名单返回 403；观察器拒绝时返回 503，且不记住失败的投递，因此同一 ID 可以重试。错误响应不暴露密钥或异常文本。可选的注入 `daemonLog` 会为每个非 2xx 结果记录一行不含敏感信息的警告，只包含状态码、规范化后的投递 UUID（非法或超长时为 `<invalid>`）与分类；绝不记录请求体、签名或异常文本。
 - 已通过鉴权的非 `pull_request` 事件，以及 `synchronize`、`closed`、`reopened` 之外的 `pull_request` 动作，会被忽略并返回 202，不读取权威状态也不调用观察器。
 - `classifyGitHubPrWebhook` 校验投递 UUID、动作、顶层与 base 仓库一致性、PR 编号、SHA-1 或 SHA-256 对象 ID（40 或 64 位十六进制）以及 `closed`/`reopened`/`merged` 一致性规则。企业版 `html_url` 按 URL 解析：仓库身份会去掉端口和开头的 `www.`，但拒绝 userinfo、查询参数和片段。只投影 `kind`、`deliveryId`、`repository`、`prNumber` 和 `headSha`；发送方提供的 workspace、model 和 task 字段会被剥离。`synchronize` 映射为 `pr_push`，`closed`/merged 映射为 `pr_closed`，`reopened` 映射为 `pr_reopened`。
 

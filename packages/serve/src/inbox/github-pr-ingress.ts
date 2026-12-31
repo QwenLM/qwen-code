@@ -28,7 +28,10 @@ export const repositoryKey = z
   )
   .toLowerCase();
 
-const deliveryIdPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+export const deliveryIdSchema = z
+  .string()
+  .regex(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i)
+  .toLowerCase();
 const supportedActions = new Set(['synchronize', 'closed', 'reopened']);
 
 const repository = z.object({
@@ -67,7 +70,8 @@ export function classifyGitHubPrWebhook(
   body: Buffer,
   deliveryId: string,
 ): GitHubPrWebhookResult {
-  if (!deliveryIdPattern.test(deliveryId)) return { kind: 'invalid' };
+  const parsedDeliveryId = deliveryIdSchema.safeParse(deliveryId);
+  if (!parsedDeliveryId.success) return { kind: 'invalid' };
   const decoded = decodeBody(body);
   if (!decoded) return { kind: 'invalid' };
   const value = decoded.value;
@@ -121,7 +125,7 @@ export function classifyGitHubPrWebhook(
           : action === 'reopened'
             ? 'pr_reopened'
             : 'pr_push',
-      deliveryId: deliveryId.toLowerCase(),
+      deliveryId: parsedDeliveryId.data,
       repository: key.data,
       prNumber: number,
       headSha: pr.head.sha,

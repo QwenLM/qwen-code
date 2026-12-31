@@ -14,6 +14,7 @@ import express, {
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   classifyGitHubPrWebhook,
+  deliveryIdSchema,
   type GitHubPrObservation,
 } from '../inbox/github-pr-ingress.js';
 
@@ -39,9 +40,15 @@ export function registerInboxGitHubPrRoutes(
     status: number,
     outcome: string,
   ): void => {
-    daemonLog?.warn('Inbox GitHub PR webhook rejected', {
+    if (!daemonLog) return;
+    const parsedDeliveryId = deliveryIdSchema.safeParse(
+      req.get('X-GitHub-Delivery') ?? '',
+    );
+    daemonLog.warn('Inbox GitHub PR webhook rejected', {
       status,
-      deliveryId: req.get('X-GitHub-Delivery') ?? '',
+      deliveryId: parsedDeliveryId.success
+        ? parsedDeliveryId.data
+        : '<invalid>',
       outcome,
     });
   };
