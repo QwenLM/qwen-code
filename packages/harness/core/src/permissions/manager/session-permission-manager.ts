@@ -265,6 +265,60 @@ export class SessionPermissionManager {
     if (this.applyRules(rules, opts)) this.notifyChecks();
   }
 
+  /**
+   * Replaces only the specified rule source buckets while preserving all other
+   * sources (such as cliArg, session, flagSettings, command, and managed
+   * policySettings). Returns true when the effective local rule set changed.
+   */
+  replaceRuleSources(
+    sources: readonly PermissionRuleSource[],
+    incoming: PermissionRules,
+  ): boolean {
+    if (this.disposed) return false;
+    const writableSources = sources.filter(
+      (source) => source !== 'policySettings',
+    );
+    if (writableSources.length === 0) return false;
+
+    const sessionId = this.options.getSessionId();
+    const inAutoMode = this.permissionMode === 'auto';
+    const baseRules = inAutoMode
+      ? this.autoClassifier.restoreDangerousAllowRules(sessionId, this.rules)
+      : this.rules;
+
+    let nextRules: PermissionRules = {
+      allow: { ...baseRules.allow },
+      deny: { ...baseRules.deny },
+      ask: { ...baseRules.ask },
+    };
+
+    for (const behavior of ['allow', 'deny', 'ask'] as const) {
+      const bucket = nextRules[behavior];
+      for (const source of writableSources) {
+        const replacement = incoming[behavior][source];
+        if (replacement && replacement.length > 0) {
+          bucket[source] = [...replacement];
+        } else {
+          delete bucket[source];
+        }
+      }
+    }
+
+    if (inAutoMode) {
+      nextRules = this.autoClassifier.stripDangerousAllowRules(
+        sessionId,
+        nextRules,
+      );
+    }
+
+    if (permissionRulesEqual(this.rules, nextRules)) {
+      return false;
+    }
+    this.rules = nextRules;
+    this.notifyChecks();
+    return true;
+  }
+
   getPermissionMode(): PermissionMode {
     return this.permissionMode;
   }
@@ -758,6 +812,31 @@ export class SessionPermissionManager {
 
 function emptyRules(): PermissionRules {
   return { allow: {}, deny: {}, ask: {} };
+}
+
+function permissionRulesEqual(
+  a: PermissionRules,
+  b: PermissionRules,
+): boolean {
+  for (const behavior of ['allow', 'deny', 'ask'] as const) {
+    const bucketA = a[behavior];
+    const bucketB = b[behavior];
+    const keys = new Set([
+      ...Object.keys(bucketA),
+      ...Object.keys(bucketB),
+    ]) as Set<PermissionRuleSource>;
+    for (const key of keys) {
+      const listA = bucketA[key];
+      const listB = bucketB[key];
+      const lenA = listA?.length ?? 0;
+      const lenB = listB?.length ?? 0;
+      if (lenA !== lenB) return false;
+      for (let i = 0; i < lenA; i++) {
+        if (listA![i] !== listB![i]) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function mergeRules(

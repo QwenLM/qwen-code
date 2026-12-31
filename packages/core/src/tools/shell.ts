@@ -24,6 +24,7 @@ import {
   statusFileGuidance,
 } from './shell-background-guidance.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
+import { resolveActiveExecutionPolicy } from '../services/shell-execution-policy.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import { ToolErrorType } from './tool-error.js';
@@ -111,16 +112,27 @@ import {
   type ShellType,
   splitCommands,
   stripShellWrapper,
+  trimBashEdgeSeparators,
   unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { parse, type ControlOperator } from 'shell-quote';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkPriorRead, StructuredToolError } from './priorReadEnforcement.js';
 import {
+  getShellReadContextChange,
+  isShellCommandReadOnlyAST,
   isShellCommandReadOnlyASTInDirectory,
-  extractCommandRules,
   parseShellCommand,
+  shellOutputPartsAfterDirectoryChanges,
 } from '../utils/shellAstParser.js';
+import {
+  extractShellRules,
+  hasReadOnlyShellPart,
+  isUnpromptedShellRead,
+  needsRuleForEveryPart,
+  unmatchedShellParts,
+} from '../permissions/shell-read-scope.js';
+import { canReadWithoutApproval } from './file-read-permission.js';
 import type Parser from 'web-tree-sitter';
 import {
   applySedSubstitution,
@@ -2945,9 +2957,33 @@ export class ShellToolInvocation extends BaseToolInvocation<
     this.callId = callId;
   }
 
-  private getSedEditInfo(): SedEditInfo | null {
+  // Helpers run in the parent process, outside either form of shell isolation.
+  private shellExecution(overrides?: ShellExecutionConfig) {
+    const session = this.config.getShellExecutionConfig?.();
+    const executionPolicy = resolveActiveExecutionPolicy(
+      session?.executionPolicy?.enabled
+        ? session.executionPolicy
+        : overrides?.executionPolicy,
+    );
+    if (!executionPolicy) {
+      return {
+        restricted: !!this.config.getShellExecutionSandbox?.(),
+        config: overrides,
+      };
+    }
+    const sessionRoot =
+      session?.sessionRoot ??
+      overrides?.sessionRoot ??
+      this.config.getTargetDir();
+    return {
+      restricted: true,
+      config: { ...session, ...overrides, executionPolicy, sessionRoot },
+    };
+  }
+
+  private getSedEditInfo(restricted: boolean): SedEditInfo | null {
     if (
-      this.config.getShellExecutionSandbox?.() ||
+      restricted ||
       this.params.is_background ||
       LEADING_ENV_ASSIGNMENT_RE.test(this.params.command)
     ) {
@@ -3322,11 +3358,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * AST-based permission check for the shell command.
    * - An explicit `directory` outside the workspace → 'ask'
    * - Substitution-bearing commands → 'ask'
-   * - Read-only commands (via AST analysis) → 'allow'
+   * - Read-only commands on paths `read_file` may read unasked → 'allow'
    * - All other commands → 'ask'
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    if (this.config.getShellExecutionSandbox?.()) return 'ask';
+    if (this.shellExecution().restricted) return 'ask';
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
@@ -3340,9 +3376,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // AST-based read-only detection
     try {
-      const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
+      const isReadOnly = await isUnpromptedShellRead(
         command,
         this.params.directory || this.config.getTargetDir(),
+        canReadWithoutApproval(this.config),
       );
       if (isReadOnly) {
         return 'allow';
@@ -3354,19 +3391,14 @@ export class ShellToolInvocation extends BaseToolInvocation<
     return 'ask';
   }
 
-  /**
-   * Constructs confirmation dialog details for a shell command that needs
-   * user approval.  For compound commands (e.g. `cd foo && npm run build`),
-   * sub-commands that are already allowed (read-only) are excluded from both
-   * the displayed root-command list and the suggested permission rules.
-   */
+  /** Show the pending commands and suggest permission rules for them. */
   override async getConfirmationDetails(
     _abortSignal: AbortSignal,
   ): Promise<ToolCallConfirmationDetails> {
-    const command = stripShellWrapper(this.params.command);
-    const pm = this.config.getPermissionManager?.();
+    const { restricted } = this.shellExecution();
+    const pm = restricted ? undefined : this.config.getPermissionManager?.();
     const cwd = this.params.directory || this.config.getTargetDir();
-    const sedInfo = this.getSedEditInfo();
+    const sedInfo = this.getSedEditInfo(restricted);
     let sedEditPreviewWarning: string | undefined;
 
     if (sedInfo) {
@@ -3411,30 +3443,41 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
     }
 
-    // Split compound command and filter out already-allowed (read-only) sub-commands
-    const subCommands = splitCommands(command);
+    const original = trimBashEdgeSeparators(this.params.command);
+    const topLevelParts = splitCommands(original);
+    // Stripping a leading wrapper would discard its top-level siblings.
+    const stripped = stripShellWrapper(original);
+    const command = topLevelParts.length > 1 ? original : stripped;
+    const isUnwrapped = command === original;
+    const subCommands = isUnwrapped ? topLevelParts : splitCommands(command);
+    const canRead = canReadWithoutApproval(this.config);
+    const checksWholeRead =
+      pm &&
+      isUnwrapped &&
+      subCommands.length > 1 &&
+      (await getShellReadContextChange(command)) === 'directory';
+    const listsEveryPart =
+      restricted ||
+      (!checksWholeRead &&
+        (await needsRuleForEveryPart(command, cwd, canRead)));
+    const independentOutputs =
+      checksWholeRead && getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(command, subCommands)
+        : undefined;
     const confirmableSubCommands: string[] = [];
-    for (const sub of subCommands) {
-      if (this.config.getShellExecutionSandbox?.()) {
-        confirmableSubCommands.push(sub);
-        continue;
-      }
-      let isReadOnly = false;
-      try {
-        isReadOnly = await isShellCommandReadOnlyASTInDirectory(sub, cwd);
-      } catch {
-        // conservative: treat unknown commands as requiring confirmation
-      }
-
-      if (isReadOnly) {
-        continue;
-      }
-
-      if (pm) {
+    for (const [index, sub] of subCommands.entries()) {
+      if (!listsEveryPart) {
         try {
-          if ((await pm.isCommandAllowed(sub, cwd)) === 'allow') {
-            continue;
-          }
+          const allowed = checksWholeRead
+            ? (await pm.isCommandAllowed(
+                sub,
+                cwd,
+                independentOutputs?.has(index) ? undefined : command,
+              )) === 'allow'
+            : (await isUnpromptedShellRead(sub, cwd, canRead).catch(
+                () => false,
+              )) || (await pm?.isCommandAllowed(sub, cwd)) === 'allow';
+          if (allowed) continue;
         } catch (e) {
           debugLogger.warn('PermissionManager command check failed:', e);
         }
@@ -3443,31 +3486,44 @@ export class ShellToolInvocation extends BaseToolInvocation<
       confirmableSubCommands.push(sub);
     }
 
-    // Fallback to all sub-commands if everything was filtered out (shouldn't
-    // normally happen since getDefaultPermission already returned 'ask').
     const effectiveSubCommands =
       confirmableSubCommands.length > 0 ? confirmableSubCommands : subCommands;
+    const rootCommands = new Set(
+      effectiveSubCommands.map(getCommandRoot).filter(Boolean),
+    );
 
-    const rootCommands = [
-      ...new Set(
-        effectiveSubCommands
-          .map((c) => getCommandRoot(c))
-          .filter((c): c is string => !!c),
-      ),
-    ];
-
-    // Extract minimum-scope permission rules only for sub-commands that
-    // actually need confirmation.
+    // Script rules miss wrappers, and a wrapper wildcard is too broad.
+    const plainScript = unwrapPlainShell(this.params.command);
+    const isPlainWrapper = plainScript !== this.params.command;
+    const isReadOnlyCommand = restricted
+      ? isPlainWrapper && (await isShellCommandReadOnlyAST(plainScript))
+      : listsEveryPart ||
+        (await isShellCommandReadOnlyASTInDirectory(plainScript, cwd));
+    let hideAlwaysAllow =
+      (isPlainWrapper && isReadOnlyCommand) ||
+      (command !== stripped && effectiveSubCommands[0] === topLevelParts[0]) ||
+      (checksWholeRead === true && confirmableSubCommands.length === 0);
     let permissionRules: string[] = [];
-    try {
-      const allRules: string[] = [];
-      for (const sub of effectiveSubCommands) {
-        const rules = await extractCommandRules(sub);
-        allRules.push(...rules);
+    if (!hideAlwaysAllow) {
+      try {
+        const allRules = await extractShellRules(effectiveSubCommands);
+        const unmatched = unmatchedShellParts(effectiveSubCommands, allRules);
+        hideAlwaysAllow =
+          unmatched.length > 0 &&
+          (isReadOnlyCommand ||
+            (!restricted &&
+              confirmableSubCommands.length > 0 &&
+              isUnwrapped &&
+              (await hasReadOnlyShellPart(unmatched, cwd))));
+        if (!hideAlwaysAllow) {
+          permissionRules = [...new Set(allRules)].map(
+            (rule) => `Bash(${rule})`,
+          );
+        }
+      } catch (e) {
+        hideAlwaysAllow = isReadOnlyCommand;
+        debugLogger.warn('Failed to extract command rules:', e);
       }
-      permissionRules = [...new Set(allRules)].map((rule) => `Bash(${rule})`);
-    } catch (e) {
-      debugLogger.warn('Failed to extract command rules:', e);
     }
 
     // Flag command substitution ($(), backticks, <(), >()) so the user
@@ -3478,7 +3534,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // and original command so wrappers like `bash -c "..."` are checked
     // along with their inner contents.
     const warnings = [
-      ...(buildShellExecWarnings(command, this.params.command) ?? []),
+      ...(buildShellExecWarnings(stripped, this.params.command) ?? []),
       ...(sedEditPreviewWarning ? [sedEditPreviewWarning] : []),
       ...(this.params.directory && this.isDirectoryOutsideWorkspace()
         ? [buildOutsideWorkspaceWarning(this.params.directory)]
@@ -3489,8 +3545,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
       type: 'exec',
       title: 'Confirm Shell Command',
       command: this.params.command,
-      rootCommand: rootCommands.join(', '),
+      rootCommand: [...rootCommands].join(', '),
       permissionRules,
+      ...(hideAlwaysAllow ? { hideAlwaysAllow: true } : {}),
       onConfirm: async (
         _outcome: ToolConfirmationOutcome,
         _payload?: ToolConfirmationPayload,
@@ -3529,8 +3586,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
       };
     }
 
+    const { restricted, config } = this.shellExecution(shellExecutionConfig);
     if (this.params.is_background) {
-      return this.executeBackground(signal, shellExecutionConfig);
+      return this.executeBackground(signal, restricted, config);
     }
 
     // Precedence: an explicit per-call `timeout` wins; otherwise fall back
@@ -3572,7 +3630,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ]);
     }
 
-    const sedInfo = this.getSedEditInfo();
+    const sedInfo = this.getSedEditInfo(restricted);
     if (sedInfo && !this.sedEditPreviewFailed) {
       if (this.preparedSedEdit) {
         debugLogger.debug('executing simulated sed edit', {
@@ -3601,12 +3659,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // are preserved through to execution; the rewriters operate at the
     // top-level shell layer and become no-ops when the commit hides
     // inside a wrapper.
-    const processedCommand = this.config.getShellExecutionSandbox?.()
-      ? this.params.command.trim()
-      : this.addAttributionToPR(
-          this.addCoAuthorToGitCommit(this.params.command.trim()),
-        );
-    const commandToExecute = processedCommand;
+    const command = this.params.command.trim();
+    const commandToExecute = restricted
+      ? command
+      : this.addAttributionToPR(this.addCoAuthorToGitCommit(command));
     const cwd = this.params.directory || this.config.getTargetDir();
 
     // Snapshot HEAD before running so attachCommitAttribution can detect
@@ -3632,7 +3688,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // execFileSync is dead work that just blocks the event loop before the
     // user's real command spawns.
     const preHead =
-      !this.config.getShellExecutionSandbox?.() && commitCtx.attributableInCwd
+      !restricted && commitCtx.attributableInCwd
         ? this.getGitHeadBeforeCommand(cwd)
         : null;
 
@@ -3657,10 +3713,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // otherwise snapshots the launch branch (no PR) and declines silently.
     let attributionDir = cwd;
     let ghPrCreateDirectory: GhPrCreateDirectory = { kind: 'launch' };
-    if (
-      !this.config.getShellExecutionSandbox?.() &&
-      mayRunGhPrCreate(commandToExecute)
-    ) {
+    if (!restricted && mayRunGhPrCreate(commandToExecute)) {
       ghPrCreateInvocations =
         await extractGhPrCreateInvocations(commandToExecute);
     }
@@ -4002,7 +4055,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         combinedSignal,
         rawCapture ? false : this.config.getShouldUseNodePtyShell(),
         {
-          ...shellExecutionConfig,
+          ...config,
           ...shellObserver(this.config, this.callId),
           ...(rawCapture ? { maxBufferedOutputBytes: 64 * 1024 } : {}),
         },
@@ -4155,7 +4208,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const wasPromoteRefused =
       result.aborted &&
       getShellAbortReasonKind(combinedSignal.reason) === 'background';
-    if ((!result.aborted || wasPromoteRefused) && result.exitCode === 0) {
+    if (
+      !restricted &&
+      (!result.aborted || wasPromoteRefused) &&
+      result.exitCode === 0
+    ) {
       const bindPromise = this.bindGhPrCreate(
         result.output,
         attributionDir,
@@ -4240,10 +4297,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // succeeded but the per-file git note didn't land — without it, the only
     // signal is a QWEN_DEBUG_LOG_FILE entry the user has likely never set up.
     let attributionWarning: string | null = null;
-    if (
-      !this.config.getShellExecutionSandbox?.() &&
-      commitCtx.attributableInCwd
-    ) {
+    if (!restricted && commitCtx.attributableInCwd) {
       // `git commit --amend` rewrites HEAD in place, so the standard
       // parent-vs-postHead diff (`${postHead}~1..${postHead}`) would
       // span the entire amended commit (the amended commit's parent
@@ -4378,6 +4432,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       : null;
     const recordArtifactReminder = (await this.shouldRemindToRecordArtifact(
       result,
+      restricted,
     ))
       ? SHELL_RECORD_ARTIFACT_REMINDER
       : null;
@@ -4655,6 +4710,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
    */
   private async shouldRemindToRecordArtifact(
     result: ShellExecutionResult,
+    restricted: boolean,
   ): Promise<boolean> {
     if (this.config.isRecordArtifactEnabled?.() !== true) return false;
     if (
@@ -4666,10 +4722,14 @@ export class ShellToolInvocation extends BaseToolInvocation<
       return false;
     }
     try {
-      const readOnly = await isShellCommandReadOnlyASTInDirectory(
-        stripShellWrapper(this.params.command),
-        this.params.directory || this.config.getTargetDir(),
-      );
+      const command = stripShellWrapper(this.params.command);
+      // The directory-aware check can spawn git to inspect local config.
+      const readOnly = restricted
+        ? await isShellCommandReadOnlyAST(command)
+        : await isShellCommandReadOnlyASTInDirectory(
+            command,
+            this.params.directory || this.config.getTargetDir(),
+          );
       return !readOnly;
     } catch {
       return true;
@@ -4721,7 +4781,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
     preRunHeadSnapshots: ReadonlyMap<string, HeadPullRequestsSnapshot>,
     onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void,
   ): Promise<void> {
-    if (this.config.getShellExecutionSandbox?.()) return Promise.resolve();
     return (async () => {
       try {
         await bindGhPrCreateOutcomes({
@@ -5283,6 +5342,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
    */
   private async executeBackground(
     signal: AbortSignal,
+    restricted: boolean,
     shellExecutionConfig?: ShellExecutionConfig,
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
@@ -5337,7 +5397,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         'Stripped trailing & from background shell command — managed path handles backgrounding',
       );
     }
-    const processedCommand = this.config.getShellExecutionSandbox?.()
+    const processedCommand = restricted
       ? noTrailingAmp
       : this.addAttributionToPR(this.addCoAuthorToGitCommit(noTrailingAmp));
     const cwd = this.params.directory || this.config.getTargetDir();
@@ -6114,7 +6174,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         () => {},
         AbortSignal.timeout(5000),
         false,
-        {},
+        this.config.getShellExecutionConfig?.() ?? {},
       );
       const r = await handle.result;
       return r.exitCode === 0 ? r.output : null;

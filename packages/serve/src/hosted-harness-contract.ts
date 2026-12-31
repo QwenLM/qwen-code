@@ -8,6 +8,10 @@ import { randomUUID } from 'node:crypto';
 import type { Application, RequestHandler } from 'express';
 import { markAccessLogError } from './server/access-log.js';
 import { MANAGED_SHELL_ENVIRONMENT_FEATURE } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
+import {
+  MANAGED_DISABLED_SKILLS_FEATURE,
+  MANAGED_HOST_INSTRUCTIONS_FEATURE,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import type { HostedHarnessCapabilities } from './types.js';
 import {
   HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
@@ -129,6 +133,8 @@ export function createHostedHarnessContract(
       'host-model-catalog/1',
       'model-reasoning/1',
       MANAGED_SHELL_ENVIRONMENT_FEATURE,
+      MANAGED_HOST_INSTRUCTIONS_FEATURE,
+      MANAGED_DISABLED_SKILLS_FEATURE,
       'side-query/1',
       'session-memory/1',
       'context-compression/1',
@@ -166,6 +172,8 @@ export function createHostedHarnessContract(
       // Turn's events when its submission asks for it.
       'event-ingest/1',
       'web-fetch/1',
+      // A create or load may let the Session delegate to another Workspace.
+      'cross-workspace-delegation/1',
       HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
       HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
     ]),

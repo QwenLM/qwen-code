@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChildProcess } from 'node:child_process';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import * as policy from '@qwen-code/qwen-code-core/services/shell-execution-policy.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
@@ -200,11 +201,13 @@ function rig(
     prepareRejects?: boolean;
     sleepBlocked?: boolean;
     ledger?: ManagedRuntimeLedger;
+    retiresOnDrainProof?: boolean;
   } = {},
 ): Rig {
   const process = fakeProcess('qwen-bg-call-1');
   const sink = fakeSink();
   const publisher = {
+    retiresOnDrainProof: options.retiresOnDrainProof,
     prepares: 0,
     preparedRequests: [] as unknown[],
     finished: [] as ToolResultEnvelope[],
@@ -301,6 +304,71 @@ function execute(
     input,
   });
 }
+
+describe.each([
+  ['background shell', INPUT],
+  ['monitor', { command: 'echo hi', is_monitor: true }],
+] as const)('managed %s execution policy', (_name, input) => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('anchors the supervised command to the session even in a nested directory', async () => {
+    vi.stubEnv(policy.EXECUTION_POLICY_ENABLED_ENV, '1');
+    const wrap = vi
+      .spyOn(policy, 'wrapCommandWithExecutionPolicy')
+      .mockReturnValue({
+        executable: '/policy/runner',
+        args: ['wrapped'],
+        env: { SAFE: '1' },
+        isolated: true,
+      });
+    const ctx = rig();
+    const cwd = join(directory, 'nested');
+    await execute(ctx, { ...input, directory: cwd });
+    const shell = getShellConfiguration();
+    expect(wrap).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executable: shell.executable,
+        args: [...shell.argsPrefix, input.command],
+        cwd,
+      }),
+      expect.objectContaining({ enabled: true, sessionRoot: directory }),
+    );
+    expect(ctx.supervisor.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executable: '/policy/runner',
+        args: ['wrapped'],
+        env: { SAFE: '1' },
+        cwd,
+      }),
+    );
+    await ctx.executor.close();
+  });
+
+  it('discards the pending capture without spawning when policy resolution fails', async () => {
+    vi.stubEnv(policy.EXECUTION_POLICY_ENABLED_ENV, '1');
+    vi.stubEnv(policy.EXECUTION_POLICY_FILESYSTEM_ENV, 'invalid');
+    const ctx = rig();
+    expect(await execute(ctx, input)).toMatchObject({
+      state: 'settled',
+      result: {
+        executionStatus: 'not_started',
+        error: {
+          message: expect.stringContaining(
+            policy.EXECUTION_POLICY_FILESYSTEM_ENV,
+          ),
+        },
+      },
+    });
+    expect(ctx.supervisor.start).not.toHaveBeenCalled();
+    expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledWith(
+      CAPTURE.executionCallId,
+    );
+    expect(ctx.executor.hasActiveSession(REFERENCE.sessionId)).toBe(false);
+  });
+});
 
 describe('managed v3 Monitor watch', () => {
   const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
@@ -1256,6 +1324,31 @@ describe('managed v3 pre-launch cancellation', () => {
 
 describe.skipIf(process.platform === 'win32')('managed v3 retirement', () => {
   const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
+
+  it('needs no acknowledgement of a start whose Broker saved it (#23129)', async () => {
+    const ledger = ManagedRuntimeLedger.create({
+      workFile: join(directory, 'runtime', 'ledger.json'),
+      worker: {
+        pid: process.pid,
+        pgid: process.pid,
+        incarnation: 'inc-1',
+        startedAt: Date.now(),
+      },
+    });
+    const ctx = rig({ ledger, retiresOnDrainProof: true });
+    await execute(ctx);
+    // The run itself still has to end first.
+    (ctx.process.child as unknown as ReturnType<typeof fakeChild>).emitExit(
+      0,
+      null,
+    );
+    await vi.waitFor(() =>
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(false),
+    );
+    await expect(
+      ctx.executor.retireSsh('550e8400-e29b-41d4-a716-446655440000'),
+    ).resolves.toBeUndefined();
+  });
 
   it.each([
     ['background Shell', INPUT, 'qwen-bg-call-1'],

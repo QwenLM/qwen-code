@@ -43,9 +43,12 @@ describe('session hooks status', () => {
         getWorkspaceCwd: () => '/work',
         getHookSystem: () => undefined,
       };
-      expect(() => handleSessionHooksStatus(params, host)).toThrow(
-        expect.objectContaining({ code: -32602 }),
-      );
+      expect(() =>
+        handleSessionHooksStatus(
+          params as Parameters<typeof handleSessionHooksStatus>[0],
+          host,
+        ),
+      ).toThrow(expect.objectContaining({ code: -32602 }));
     },
   );
 

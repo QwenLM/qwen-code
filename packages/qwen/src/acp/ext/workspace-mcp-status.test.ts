@@ -388,9 +388,12 @@ describe('workspace MCP status projections', () => {
       }),
     };
 
-    await expect(handleWorkspaceMcpToolsStatus({}, host)).rejects.toMatchObject(
-      { code: -32602 },
-    );
+    await expect(
+      handleWorkspaceMcpToolsStatus(
+        {} as Parameters<typeof handleWorkspaceMcpToolsStatus>[0],
+        host,
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleWorkspaceMcpResourcesStatus({ serverName: '' }, host),
     ).rejects.toMatchObject({ code: -32602 });

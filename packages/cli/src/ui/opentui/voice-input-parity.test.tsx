@@ -321,7 +321,10 @@ vi.mock('./dialogs-confirm.js', () => ({
   OpenTuiMcpApprovalDialog: () => null,
   OpenTuiProjectHooksApprovalDialog: () => null,
 }));
-vi.mock('./theme.js', () => ({ C: new Proxy({}, { get: () => '#ffffff' }) }));
+vi.mock('./theme.js', () => ({
+  C: new Proxy({}, { get: () => '#ffffff' }),
+  getModalBackground: () => '#121214',
+}));
 
 const extensionManager = {
   setRequestConsent: vi.fn(),
@@ -482,9 +485,10 @@ describe('OpenTUI voice input through the real shell and composer', () => {
       const borders = Array.from(root?.children ?? []).filter(
         (node) => node.tagName === 'SPAN',
       );
-      expect(borders).toHaveLength(1);
+      expect(borders).toHaveLength(2);
       expect(borders[0]?.textContent).toBe(expected);
       expect(getCachedStringWidth(borders[0]?.textContent ?? '')).toBe(width);
+      expect(getCachedStringWidth(borders[1]?.textContent ?? '')).toBe(width);
       expect(mocks.state.buffer?.text).toBe('');
       expect(mocks.stop).not.toHaveBeenCalled();
       expect(mocks.transcribe).not.toHaveBeenCalled();
