@@ -108,7 +108,7 @@ fn reject_non_utf8_root_name() {
     let other = path.join(OsStr::from_bytes(b"\xff"));
     fs::create_dir(&other).unwrap();
     fs::write(other.join(MARKER.to_str().unwrap()), "{ }\n").unwrap();
-    assert!(collect(&dir).is_err());
+    assert!(matches!(collect(&dir), Err(e) if e.kind() == ErrorKind::InvalidData));
 }
 
 #[test]
@@ -117,6 +117,22 @@ fn reject_directory_marker() {
     let child = path.join("root");
     fs::create_dir(&child).unwrap();
     fs::create_dir(child.join(MARKER.to_str().unwrap())).unwrap();
+    assert!(matches!(collect(&dir), Err(e) if e.kind() == ErrorKind::InvalidData));
+}
+
+#[test]
+fn reject_fifo_marker() {
+    use std::ffi::{c_char, CString};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn mkfifo(path: *const c_char, mode: u32) -> i32;
+    }
+    let (path, dir) = tree("fifo");
+    let child = path.join("root");
+    fs::create_dir(&child).unwrap();
+    let marker = child.join(MARKER.to_str().unwrap());
+    let name = CString::new(marker.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
     assert!(matches!(collect(&dir), Err(e) if e.kind() == ErrorKind::InvalidData));
 }
 
