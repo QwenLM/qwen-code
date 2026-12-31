@@ -972,13 +972,7 @@ export function ArtifactPanel({
       sideTaskMenuCloseTimerRef.current = null;
     }, 120);
   }, []);
-  const {
-    showSideTaskMenuItems,
-    hasSideTaskMenu,
-    listError,
-    retryItem,
-    shouldFocusEntry,
-  } = useSideTaskEmptyMenu({
+  const sideTaskMenu = useSideTaskEmptyMenu({
     items,
     sideTaskAvailable,
     canCreateSideTask: Boolean(onCreateSideTask),
@@ -990,6 +984,8 @@ export function ArtifactPanel({
     restoring,
     tabs,
     overloadPaused,
+    sideTaskEntryDisabled: sideTasksLoading || overloadPaused,
+    sessionKey: `${currentSessionId ?? ''}\0${workspaceCwd}`,
     open: sideTaskMenuOpen,
     setOpen: setSideTaskMenuOpen,
     onOpen: onSideTaskMenuOpen,
@@ -1218,10 +1214,10 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showChangesMenuItem && showSideTaskMenuItems
+    ...(showChangesMenuItem && sideTaskMenu.showSideTaskMenuItems
       ? [{ key: 'sep-review-side-task', separator: true as const }]
       : []),
-    ...(showSideTaskMenuItems
+    ...(sideTaskMenu.showSideTaskMenuItems
       ? [
           {
             key: 'sideTask',
@@ -1238,7 +1234,8 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showTerminalMenuItem && (showChangesMenuItem || showSideTaskMenuItems)
+    ...(showTerminalMenuItem &&
+    (showChangesMenuItem || sideTaskMenu.showSideTaskMenuItems)
       ? [{ key: 'sep-terminal', separator: true as const }]
       : []),
     ...(showTerminalMenuItem
@@ -1311,10 +1308,11 @@ export function ArtifactPanel({
       : []),
     ...(items.includes('sideTask') && sideTaskAvailable && onCreateSideTask
       ? [
-          !hasSideTaskMenu
+          !sideTaskMenu.hasSideTaskMenu
             ? {
-                key: 'sideTask',
-                autoFocus: shouldFocusEntry,
+                key: sideTaskMenu.entryKey,
+                sideTaskEntry: true,
+                autoFocus: sideTaskMenu.shouldFocusEntry,
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
                 title: t('sideTask.title'),
                 hint: t('sideTask.description'),
@@ -1335,6 +1333,7 @@ export function ArtifactPanel({
                         type="button"
                         className={styles.emptyAction}
                         aria-expanded={sideTaskMenuOpen}
+                        autoFocus={sideTaskMenu.shouldFocusEntry}
                         data-side-task-entry
                         onMouseEnter={openSideTaskMenu}
                         onMouseLeave={scheduleSideTaskMenuClose}
@@ -1350,10 +1349,12 @@ export function ArtifactPanel({
                         </span>
                         <span
                           className={styles.emptyActionHint}
-                          data-error={listError ? 'true' : undefined}
-                          title={listError}
+                          data-error={
+                            sideTaskMenu.listError ? 'true' : undefined
+                          }
+                          title={sideTaskMenu.listError}
                         >
-                          {listError ?? t('sideTask.description')}
+                          {sideTaskMenu.listError ?? t('sideTask.description')}
                         </span>
                         <ChevronRightIcon
                           className={styles.emptyActionChevron}
@@ -1369,7 +1370,7 @@ export function ArtifactPanel({
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
-                      {retryItem}
+                      {sideTaskMenu.retryItem}
                       {sideTasks.map((sideTask) => {
                         const content = (
                           <>
@@ -1455,7 +1456,7 @@ export function ArtifactPanel({
                         onMouseLeave={scheduleSideTaskMenuClose}
                       />
                       {sideTasks.length > 0 && (
-                        <DropdownMenuSeparator key="new-sep" />
+                        <DropdownMenuSeparator key="newSep" />
                       )}
                       <DropdownMenuItem
                         key="new"

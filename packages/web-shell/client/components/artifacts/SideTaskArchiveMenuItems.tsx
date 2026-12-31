@@ -32,7 +32,11 @@ export function SideTaskRetryMenuItem({
       const menu = item.closest<HTMLElement>('[role="menu"]');
       // Focusing before removal makes Radix select the disappearing item again.
       queueMicrotask(() => {
-        if (menu?.isConnected && document.activeElement === document.body) {
+        if (
+          menu?.isConnected &&
+          menu.getAttribute('data-state') !== 'closed' &&
+          document.activeElement === document.body
+        ) {
           menu.focus();
         }
       });

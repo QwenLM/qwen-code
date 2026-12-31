@@ -5,6 +5,10 @@ import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
 } from './vision-timeout-command.js';
+import {
+  canRetrySideTaskCatalog,
+  isLocalOverloadPaused,
+} from './components/artifacts/side-task-retry-guard';
 import { UsageNavigation } from './components/artifacts/UsageHistory';
 import { useUsageNavigation } from './components/artifacts/useUsageNavigation';
 import { useWorkspaceFileChanges } from './components/artifacts/useWorkspaceFileChanges';
@@ -28451,9 +28455,13 @@ export function App({
             retrying: !sideTaskCatalog.loaded,
             retry: () => {
               if (
-                (overloadPaused && !managedMode) ||
-                sideTaskCatalogRequestGenerationRef.current !==
-                  sideTaskCatalog.failedGeneration
+                !canRetrySideTaskCatalog({
+                  overloadPaused: overloadPausedRef.current,
+                  managedMode: managedModeRef.current,
+                  requestGeneration:
+                    sideTaskCatalogRequestGenerationRef.current,
+                  failedGeneration: sideTaskCatalog.failedGeneration,
+                })
               )
                 return;
               sideTaskCatalogRequestGenerationRef.current += 1;
@@ -28464,7 +28472,7 @@ export function App({
     sideTaskArchiveLoadFailed,
     sideTaskArchiveRetrying: archivedSideTaskCatalog.retrying,
     onRetrySideTaskArchive: retrySideTaskArchive,
-    overloadPaused: overloadPaused && !managedMode,
+    overloadPaused: isLocalOverloadPaused(overloadPaused, managedMode),
     onCreateSideTask: createEmptySideTask,
     onOpenSideTask: openSideTask,
     onArchiveSideTasks: sideTaskArchiveAvailable ? archiveSideTasks : undefined,

@@ -25,6 +25,8 @@ export function useSideTaskEmptyMenu({
   restoring,
   tabs,
   overloadPaused,
+  sideTaskEntryDisabled,
+  sessionKey,
   open,
   setOpen,
   onOpen,
@@ -40,6 +42,8 @@ export function useSideTaskEmptyMenu({
   restoring: boolean;
   tabs: readonly unknown[];
   overloadPaused: boolean;
+  sideTaskEntryDisabled: boolean;
+  sessionKey?: string;
   open: boolean;
   setOpen: (open: boolean) => void;
   onOpen?: () => void;
@@ -66,8 +70,17 @@ export function useSideTaskEmptyMenu({
       })
     : null;
   const wasOpenRef = useRef(false);
-  const wasMountedRef = useRef(false);
-  const focusWasInsideRef = useRef(false);
+  const focusWasInsideRef = useRef<{
+    sessionKey?: string;
+    inside: boolean;
+  }>({ sessionKey, inside: false });
+  const sessionKeyRef = useRef(sessionKey);
+  const sessionChanged = sessionKeyRef.current !== sessionKey;
+  useEffect(() => {
+    if (!sessionChanged) return;
+    sessionKeyRef.current = sessionKey;
+    setOpen(false);
+  }, [sessionChanged, sessionKey, setOpen]);
   useEffect(() => {
     if (typeof document === 'undefined' || typeof Element === 'undefined')
       return;
@@ -81,8 +94,11 @@ export function useSideTaskEmptyMenu({
       }
       return active;
     };
+    const setFocusInside = (inside: boolean) => {
+      focusWasInsideRef.current = { sessionKey, inside };
+    };
     const onFocusIn = () => {
-      focusWasInsideRef.current = isEntry(deepActiveElement());
+      setFocusInside(isEntry(deepActiveElement()));
     };
     const onPointerDown = (event: Event) => {
       const target =
@@ -90,7 +106,7 @@ export function useSideTaskEmptyMenu({
           .composedPath()
           .find((node): node is Element => node instanceof Element) ??
         event.target;
-      if (!isEntry(target)) focusWasInsideRef.current = false;
+      if (!isEntry(target)) setFocusInside(false);
     };
     document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -98,21 +114,27 @@ export function useSideTaskEmptyMenu({
       document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
     };
-  }, []);
+  }, [sessionKey]);
   useEffect(() => {
     // Radix does not call onOpenChange(false) when the trigger is replaced.
     if (!menuMounted && open) setOpen(false);
     const visibleOpen = menuMounted && open;
     if (visibleOpen && !wasOpenRef.current && !listFailed) onOpen?.();
     wasOpenRef.current = visibleOpen;
-    wasMountedRef.current = menuMounted;
   }, [menuMounted, onOpen, open, setOpen, listFailed]);
+  const shouldFocusEntry =
+    !sessionChanged &&
+    focusWasInsideRef.current.sessionKey === sessionKey &&
+    focusWasInsideRef.current.inside;
   return {
     showSideTaskMenuItems,
     hasSideTaskMenu,
     listError,
     retryItem,
-    shouldFocusEntry:
-      open || (wasMountedRef.current && focusWasInsideRef.current),
+    shouldFocusEntry,
+    entryKey:
+      shouldFocusEntry && sideTaskEntryDisabled
+        ? 'sideTask-waiting'
+        : 'sideTask',
   };
 }

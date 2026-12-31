@@ -74,6 +74,7 @@ export interface RightPanelEmptyAction {
   disabled?: boolean;
   busy?: boolean;
   testId?: string;
+  sideTaskEntry?: boolean;
   chevronStrokeWidth?: number;
   onSelect?: () => void;
   /** Host-rendered replacement for the standard action button. */
@@ -413,6 +414,7 @@ export function RightPanelShell({
                     disabled={action.disabled}
                     aria-busy={action.busy}
                     data-testid={action.testId}
+                    data-side-task-entry={action.sideTaskEntry || undefined}
                     onClick={action.onSelect}
                   >
                     <span className={styles.emptyActionIcon} aria-hidden="true">

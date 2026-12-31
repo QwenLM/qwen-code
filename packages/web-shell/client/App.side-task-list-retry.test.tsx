@@ -132,6 +132,7 @@ describe('active side task catalog recovery', () => {
       document.querySelector('[role="menu"], [role="menuitem"]'),
     ).toBeNull();
     expect(focusedAfterRetry).toBe(true);
+    expect(document.activeElement).toBe(trigger());
     await act(async () => {
       trigger().dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
     });
@@ -214,6 +215,10 @@ describe('active side task catalog recovery', () => {
     expect(menuItem('Try again')?.getAttribute('aria-disabled')).toBe('true');
     act(() => menuItem('Try again')!.click());
     expect(active).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      testState.latestArtifactPanelProps?.sideTaskListError?.retry();
+    });
+    expect(active).toHaveBeenCalledTimes(1);
     overloadPauseStub.paused = false;
     rerender();
     const beforeArchiveRetry = archived.mock.calls.length;
@@ -226,6 +231,43 @@ describe('active side task catalog recovery', () => {
     expect(menuItem('Click to retry')).toBeDefined();
     expect(menuItem(failure)).toBeUndefined();
     expect(archived).toHaveBeenCalledTimes(archiveCalls);
+  });
+
+  it('blocks a retry callback captured before overload paused', async () => {
+    const { active, rerender } = await setup();
+    const staleRetry =
+      testState.latestArtifactPanelProps!.sideTaskListError!.retry;
+    overloadPauseStub.paused = true;
+    rerender();
+    await act(async () => staleRetry());
+    expect(active).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores focus to a waiting entry after overload clears', async () => {
+    const { active, archived, rerender } = await setup(true);
+    active.mockResolvedValueOnce({ sessions: [] });
+    await act(async () => {
+      const retry = menuItem('Try again')!;
+      retry.focus();
+      retry.click();
+    });
+    await flush();
+    expect(menuItem('Click to retry')).toBeDefined();
+    overloadPauseStub.paused = true;
+    rerender();
+    archived.mockResolvedValueOnce({ sessions: [] });
+    await act(async () => {
+      const retryArchive = menuItem('Click to retry')!;
+      retryArchive.focus();
+      retryArchive.click();
+    });
+    await flush();
+    expect(trigger().hasAttribute('aria-haspopup')).toBe(false);
+    expect(trigger().disabled).toBe(true);
+    overloadPauseStub.paused = false;
+    rerender();
+    expect(trigger().disabled).toBe(false);
+    expect(document.activeElement).toBe(trigger());
   });
 
   it('ignores a late reject after returning to the same parent', async () => {
