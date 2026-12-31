@@ -136,6 +136,9 @@ describe('boundCodeModeOutput cuts', () => {
   // The lowest two-unit character: its units are the first of each surrogate
   // range, which is where a guard that starts one unit late lets it through.
   const LOWEST_PAIR = '\u{10000}';
+  // The highest two-unit character: its units are the last of each range,
+  // which is where a guard that ends one unit early lets it through.
+  const HIGHEST_PAIR = '\u{10FFFF}';
   const POWERLINE = '\uE0B0';
 
   it.each([
@@ -157,6 +160,16 @@ describe('boundCodeModeOutput cuts', () => {
     [
       'backs the tail cut off the lowest two-unit character',
       'a'.repeat(80) + LOWEST_PAIR + 'b'.repeat(33),
+      'a'.repeat(34) + MARKER + 'b'.repeat(33),
+    ],
+    [
+      'backs the head cut off the highest two-unit character',
+      'a'.repeat(33) + HIGHEST_PAIR + 'b'.repeat(100),
+      'a'.repeat(33) + MARKER + 'b'.repeat(34),
+    ],
+    [
+      'backs the tail cut off the highest two-unit character',
+      'a'.repeat(80) + HIGHEST_PAIR + 'b'.repeat(33),
       'a'.repeat(34) + MARKER + 'b'.repeat(33),
     ],
     [
