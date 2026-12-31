@@ -267,10 +267,27 @@ import {
 import type { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import {
   childLaunchAdmission,
-  childKindLabel,
   childRunEndedText,
   childWorkspaceAnswerSuffix,
 } from './hosted-child-agent-session.js';
+import {
+  abandonChildWait,
+  admitHostedDelegation,
+  dispatchHostedDelegation,
+  HOSTED_DELEGATION_MOUNT_HELD_TEXT,
+  HOSTED_DELEGATION_NOT_STARTED_TEXT,
+  HOSTED_DELEGATION_TOOL,
+  HOSTED_DELEGATION_UNAVAILABLE_TEXT,
+  hostedDelegationArgumentError,
+  hostedDelegationRefusedText,
+  hostedDelegationSentAnswer,
+  type HostedDelegationDispatch,
+} from './hosted-session-delegation.js';
+import {
+  CHILD_LEDGER_TOOL_NAMES,
+  HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
+  hostedChildBackgroundStartedText,
+} from './hosted-child-call-answers.js';
 import {
   memberMessageContent,
   type HostedSessionMessageSession,
@@ -297,13 +314,13 @@ import {
   encodeWorkflowLaunchEnvelope,
   MANAGED_CHILD_LIMITS,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
-import type { DefinitionPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
+import { workflowPreLaunchGate } from '@qwen-code/qwen-code-core/agents/runtime/workflow-sandbox.js';
 import {
-  ARGS_MAX_DEPTH,
-  extractAndStripMeta,
-  workflowPreLaunchGate,
-} from '@qwen-code/qwen-code-core/agents/runtime/workflow-sandbox.js';
-import { WORKFLOW_NAME_PATTERN } from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
+  HOSTED_WORKFLOW_TEXT_ONLY_AGENTS,
+  HOSTED_WORKFLOW_TOOL,
+  workflowArgsRefusal,
+  workflowDefinitionPin,
+} from './hosted-workflow-launch.js';
 import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import {
@@ -554,51 +571,6 @@ function unreservableBatchFit(
  */
 export const COMMAND_WAIT_MS = 120_000;
 
-/**
- * Walk one `args` value for nesting the launch could not commit. The
- * value sits one level under the tool input the protocol digest walks, so
- * the walk starts there and refuses exactly where that digest would throw
- * (64 levels under the input; the sandbox's own ARGS_MAX_DEPTH is the
- * same bound, counted from `args`, so it is never the tighter one). The
- * model fixes the value and retries; nothing commits and no slot or quota
- * is spent.
- */
-function workflowArgsRefusal(value: unknown): string | undefined {
-  const stack: Array<{ node: unknown; depth: number }> = [
-    { node: value, depth: 1 },
-  ];
-  while (stack.length > 0) {
-    const { node, depth } = stack.pop()!;
-    if (depth > ARGS_MAX_DEPTH) {
-      return `Hosted workflow args nest more than ${ARGS_MAX_DEPTH - 1} levels deep, past what the launch can commit (depth_limit).`;
-    }
-    if (node === null || typeof node !== 'object') {
-      continue;
-    }
-    for (const item of Object.values(node)) {
-      stack.push({ node: item, depth: depth + 1 });
-    }
-  }
-  return undefined;
-}
-
-/**
- * The launch-time definition pin of an inline workflow (#13803 decision
- * 2): id+revision classify, the digest binds the exact bytes the child
- * executes. Inline sources need no revision counter, so revision 1 is the
- * convention, as in the child agent's own pin.
- */
-export function workflowDefinitionPin(script: string): DefinitionPin {
-  const meta = extractAndStripMeta(script).meta;
-  const name =
-    meta && WORKFLOW_NAME_PATTERN.test(meta.name) ? meta.name : 'unnamed';
-  return Object.freeze({
-    definitionId: `workflow/${name}`,
-    definitionRevision: 1,
-    definitionDigest: createHash('sha256').update(script, 'utf8').digest('hex'),
-  });
-}
-
 export interface HostedApprovalTurnOptions {
   settings: HostedApprovalSettings;
   waiters: HostedApprovalWaiters;
@@ -831,6 +803,7 @@ export const HOSTED_INPUT_PREVIEW_TOOLS: readonly string[] = [
   'task_create',
   'task_update',
   'workflow',
+  HOSTED_DELEGATION_TOOL.name!,
   'request_shutdown',
   'exit_plan_mode',
   'team_plan_approval',
@@ -902,44 +875,6 @@ export const HOSTED_AGENT_TOOL: FunctionDeclaration = {
   },
 };
 
-/**
- * #13803 (K1): launch one child Session that runs one workflow instead of a
- * prompt. The script is the complete definition: the child executes exactly
- * these bytes, digest-pinned from the launch on and re-verified before it
- * runs. The result crosses on the same arms as a child agent — background
- * by default through a durable notification, or folded into this tool
- * result when run_in_background is false.
- */
-/** The posture of a managed workflow's agents, stated once for the
- * declaration and the admission refusal. */
-const HOSTED_WORKFLOW_TEXT_ONLY_AGENTS =
-  'In this profile agent() runs text-only agents: they carry no tools and use nothing on the host, so tools, agentType, isolation and workingDir are unavailable; model, effort and schema still apply.';
-
-export const HOSTED_WORKFLOW_TOOL: FunctionDeclaration = {
-  name: 'workflow',
-  description: `Launch one workflow as an independent child Session of this Workspace. The script is deterministic JavaScript with the injected globals phase(), log(), agent(), parallel(), pipeline(), args and budget, and cannot import anything; Date and Math.random() throw. ${HOSTED_WORKFLOW_TEXT_ONLY_AGENTS} Runs in the background by default: the run settles later and its result arrives as a notification input. With run_in_background false the call waits and returns the run result directly. Saved-workflow names, script paths, resume and nesting are unavailable in this profile: pass the complete script inline.`,
-  parametersJsonSchema: {
-    type: 'object',
-    properties: {
-      script: {
-        type: 'string',
-        description:
-          'The complete workflow source, optionally starting with a literal `export const meta = {...}` whose name labels the run.',
-      },
-      args: {
-        description:
-          'Optional structured JSON value bound to the `args` global.',
-      },
-      run_in_background: {
-        type: 'boolean',
-        description:
-          'Run the workflow in the background and notify at completion (default true).',
-      },
-    },
-    required: ['script'],
-    additionalProperties: false,
-  },
-};
 const SEND_MESSAGE_TEXT_SCHEMA = {
   type: 'string',
   description: 'The message text.',
@@ -1572,52 +1507,6 @@ export class HostedToolRecoveryRequiredError extends Error {
 }
 
 /**
- * The abandoned-wait answer's exact text, shared by every arm that can
- * write it: the live wait's abort branch, the continue route's resume arm
- * and the cancel route's settlement. One durable story of one situation.
- */
-export const HOSTED_AGENT_WAIT_ABANDONED_TEXT =
-  'The turn was cancelled before the child agent finished; the child keeps running and its committed result is retained.';
-
-/**
- * The tool names whose never-started proof is the child-run ledger
- * (admitLaunch commits the record before dispatch): one membership fact
- * for every arm that either reads that ledger or must decline without
- * it. A future child-run-backed tool joins HERE, never as another
- * inline two-name literal.
- */
-export const CHILD_LEDGER_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'agent',
-  'workflow',
-]);
-
-/**
- * The answer a settlement writes for a child-ledger call it cannot
- * prove anything about: the ledger is unavailable in this generation,
- * so the fold names the unknown instead of claiming the call never ran.
- */
-export const HOSTED_CHILD_LEDGER_UNKNOWN_TEXT =
-  'The child run for this call kept its own ledger, which this recovery does not hold; its outcome is unknown and its record is retained.';
-
-/**
- * The never-admitted answer for a sibling call the dead batch never
- * reached: the live admission's own wording, also what the cancel
- * route's settlement writes for the parked round's remaining agent
- * calls.
- */
-export const HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT =
-  'The turn was cancelled before this child agent was admitted.';
-
-/**
- * The same never-admitted answer phrased for the recovery family — the
- * continue route's gap fill and the interrupted-turn funnel, where
- * nothing was cancelled: the answer must be honest about there being no
- * ledger record without asserting a cause that never happened.
- */
-export const HOSTED_AGENT_CALL_NOT_REACHED_TEXT =
-  'The owning turn was interrupted before this child agent was admitted; the call never ran.';
-
-/**
  * Which of this Turn's tool_result parts are already durable — the
  * exactly-once predicate every replayed fold rides (never the process):
  * keyed on the functionResponse id, so a replay skips only the commit
@@ -1666,19 +1555,6 @@ export function hostedTeamJoinedText(member: {
   readonly name: string;
 }): string {
   return ` It joined team "${member.teamName}" as "${member.name}", and its result arrives labeled with that name.`;
-}
-
-/**
- * The live background arm's started receipt, shared with the recovery
- * gap fill's background-orphan branch: one sentence naming the child's
- * kind, the task the model should track and exactly how results land on
- * it.
- */
-export function hostedChildBackgroundStartedText(
-  kind: 'child_agent' | 'workflow',
-  taskId: string,
-): string {
-  return `${childKindLabel(kind)} started in the background as ${taskId}; the task surface stays current with it. A completed child delivers its result as a durable notification input; a failed or cancelled child produces no notification — read the task surface instead of waiting.`;
 }
 
 /**
@@ -1758,6 +1634,8 @@ interface HostedPreparedRequest {
   monitoring: boolean;
   agent: boolean;
   workflow: boolean;
+  delegation: boolean;
+  /** The launch returns before its work ends. */
   agentBackground: boolean;
   team: boolean;
   message: boolean;
@@ -1792,6 +1670,7 @@ function skipsRuntimeBroker(request: HostedPreparedRequest): boolean {
       request.cronDelete ||
       request.memory ||
       request.workflow ||
+      request.delegation ||
       request.clientFiles ||
       request.toolResult,
   );
@@ -1948,8 +1827,15 @@ export class HostedWorkspaceToolTurn {
   private readonly crons?: HostedCronSession;
   private readonly wakeKick?: () => void;
   private readonly backgroundLane?: HostedShellTurnOptions;
+  private readonly onWorkspaceWait?: (
+    call: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
+  ) => (() => void) | undefined;
+  private readonly onWorkspaceWaitResolved?: (
+    call: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
+  ) => void;
   private readonly childAgents?: HostedChildAgentSession;
   private readonly childWait: () => () => void;
+  private readonly delegate?: HostedDelegationDispatch;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
   private readonly publicChildren: boolean;
   private readonly externalPackageChildren: boolean;
@@ -2041,6 +1927,8 @@ export class HostedWorkspaceToolTurn {
     // (R1-2/R1-3 were exactly that), while a missing object field is named
     // at every call site.
     extras?: {
+      onWorkspaceWait?: HostedWorkspaceToolTurn['onWorkspaceWait'];
+      onWorkspaceWaitResolved?: HostedWorkspaceToolTurn['onWorkspaceWaitResolved'];
       memory?: HostedMemorySession;
       memoryOnly?: boolean;
       mcp?: HostedMcpSession;
@@ -2077,6 +1965,8 @@ export class HostedWorkspaceToolTurn {
         readonly queueConsumption: (childRunId: string) => void;
         /** Marks the Turn as waiting for a child; returns the end of the wait. */
         readonly childWait?: () => () => void;
+        /** #22906: set while the control plane lets this Session delegate. */
+        readonly delegate?: HostedDelegationDispatch;
       };
       messages?: HostedSessionMessageSession;
       teams?: HostedTeamSession;
@@ -2106,6 +1996,7 @@ export class HostedWorkspaceToolTurn {
       publicPlanMode?: boolean;
       shellEnvironment?: ManagedShellEnvironment;
       hostInstructionsRef?: ManagedTurnSettings['hostInstructionsRef'];
+      disabledSkills?: ManagedTurnSettings['disabledSkills'];
       recoveryBroker?: HostedWorkspaceBroker;
       /** Loads the Session's packages again on a restarted External worker. */
       restorePackages?: () => Promise<void>;
@@ -2174,6 +2065,8 @@ export class HostedWorkspaceToolTurn {
     this.mcp = this.foregroundOnly ? undefined : extras?.mcp;
     this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
+    this.onWorkspaceWait = extras?.onWorkspaceWait;
+    this.onWorkspaceWaitResolved = extras?.onWorkspaceWaitResolved;
     this.profile = extras?.profile;
     this.childRuns = this.foregroundOnly ? undefined : extras?.childRuns;
     this.monitors = this.foregroundOnly ? undefined : extras?.monitors;
@@ -2203,6 +2096,7 @@ export class HostedWorkspaceToolTurn {
     this.childConsumption =
       extras?.childAgents?.queueConsumption ?? (() => undefined);
     this.childWait = extras?.childAgents?.childWait ?? (() => () => undefined);
+    this.delegate = extras?.childAgents?.delegate;
     this.messages = this.foregroundOnly ? undefined : extras?.messages;
     this.teams = this.foregroundOnly ? undefined : extras?.teams;
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
@@ -2249,6 +2143,7 @@ export class HostedWorkspaceToolTurn {
     this.turnSettings = {
       shellEnvironment: extras?.shellEnvironment,
       hostInstructionsRef: extras?.hostInstructionsRef,
+      disabledSkills: extras?.disabledSkills,
     };
     this.planning = this.publicPlanMode;
     if (
@@ -2484,6 +2379,27 @@ export class HostedWorkspaceToolTurn {
           this.extensionAgents.length > 0
         : this.broker.provisionerKind !== 'external-workspace') &&
       childAgentAdmissionsEnabled()
+    );
+  }
+
+  /** #13803: the Workflow tool, behind its own kind reader. The funnel alone
+   * admits nothing: a Session may hold it only to delegate (#22906). */
+  private workflowsAdmitted(): boolean {
+    return (
+      !this.publicChildren &&
+      this.childAgents !== undefined &&
+      this.childLaunchEnabled() &&
+      (this.shell !== undefined || this.backgroundLane !== undefined) &&
+      this.childDepth === 0 &&
+      childWorkflowAdmissionsEnabled()
+    );
+  }
+
+  private delegationsAdmitted(): boolean {
+    return (
+      this.childAgents !== undefined &&
+      this.delegate !== undefined &&
+      this.childDepth === 0
     );
   }
 
@@ -2762,13 +2678,8 @@ export class HostedWorkspaceToolTurn {
       // #13803: the Workflow tool joins under the exact gate shape of the
       // Agent tool, behind its own kind reader — a child Session neither
       // advertises it nor may admit it (#13803 decision 5).
-      ...(!this.publicChildren &&
-      this.childAgents !== undefined &&
-      (this.shell !== undefined || this.backgroundLane !== undefined) &&
-      this.childDepth === 0 &&
-      childWorkflowAdmissionsEnabled()
-        ? [HOSTED_WORKFLOW_TOOL]
-        : []),
+      ...(this.workflowsAdmitted() ? [HOSTED_WORKFLOW_TOOL] : []),
+      ...(this.delegationsAdmitted() ? [HOSTED_DELEGATION_TOOL] : []),
     ];
     // H4e-b3: a member's board tools are its commands to the leader,
     // declared only on a lineage Session whose run's first input carries
@@ -3290,7 +3201,8 @@ export class HostedWorkspaceToolTurn {
   private async acquire(
     recovering = false,
     signal?: AbortSignal,
-  ): Promise<void> {
+    call?: Pick<ToolCallRequestInfo, 'callId' | 'name'>,
+  ): Promise<boolean> {
     if (this.retiredOwnerResults) {
       this.uncertain = false;
       throw new Error(
@@ -3299,6 +3211,7 @@ export class HostedWorkspaceToolTurn {
     }
     this.uncertain = true;
     let waitAborted = false;
+    let endWait: (() => void) | undefined;
     try {
       let queued = false;
       for (;;) {
@@ -3343,6 +3256,7 @@ export class HostedWorkspaceToolTurn {
             !isBusyWorkspaceAcquisition(cause)
           )
             throw cause;
+          if (call) endWait ??= this.onWorkspaceWait?.(call);
           if (!queued) {
             queued = true;
             writeStderrLineSafe(
@@ -3367,6 +3281,9 @@ export class HostedWorkspaceToolTurn {
         }
       }
       this.acquired = true;
+      const reportedWait = endWait !== undefined;
+      endWait?.();
+      endWait = undefined;
       if (this.fileBackupsEnabled) {
         try {
           await this.workerRestart.bindFileHistory();
@@ -3380,7 +3297,9 @@ export class HostedWorkspaceToolTurn {
           );
         }
       }
+      return reportedWait;
     } catch (cause) {
+      endWait?.();
       if (
         (!this.acquired &&
           (isRetryableWorkspaceAcquisition(cause) || waitAborted)) ||
@@ -3639,7 +3558,7 @@ export class HostedWorkspaceToolTurn {
         // committed (R1-62's recovery arm). The run id derives from the
         // same collapsed key the launcher wrote — a wake turn's id would
         // otherwise read as a hybrid between the two before the third hop.
-        this.childAgents?.record(this.childRunIdFor(call.callId)) !==
+        this.childAgents?.acceptedRun(this.childRunIdFor(call.callId)) !==
           undefined ||
         this.messages?.message(this.messageIdFor(call.callId)) !== undefined ||
         // H4e-b2: a broadcast's recipients commit under their own ids.
@@ -4321,11 +4240,16 @@ export class HostedWorkspaceToolTurn {
             !(await this.questionWaitAdmitted())
           )
             throw new Error('Original question Session is not qualified.');
+          const call = plan.calls[0]!.call;
           if (
             !(await acquireHostedQuestionRuntime(
               this.broker,
               plan.runtime,
               signal,
+              {
+                onWait: () => this.onWorkspaceWait?.(call),
+                clearPersistedWait: () => this.onWorkspaceWaitResolved?.(call),
+              },
             ))
           )
             return refuseCancelled();
@@ -4366,7 +4290,9 @@ export class HostedWorkspaceToolTurn {
               this.publicChildren &&
               !this.externalPackageChildren
               ? HOSTED_AGENT_TOOL
-              : declarations.find((tool) => tool.name === item.call.name),
+              : item.call.name === HOSTED_DELEGATION_TOOL.name
+                ? HOSTED_DELEGATION_TOOL
+                : declarations.find((tool) => tool.name === item.call.name),
           )
         )
           throw new Error('Original native tool definition changed.');
@@ -4422,11 +4348,16 @@ export class HostedWorkspaceToolTurn {
           monitoring: false,
           agent: item.call.name === 'agent',
           workflow: false,
-          agentBackground: !(
-            item.call.args['run_in_background'] === false ||
-            (typeof item.call.args['run_in_background'] === 'string' &&
-              item.call.args['run_in_background'].toLowerCase() === 'false')
-          ),
+          delegation: item.call.name === HOSTED_DELEGATION_TOOL.name,
+          agentBackground:
+            item.call.name === HOSTED_DELEGATION_TOOL.name
+              ? item.call.args['completion'] === 'sent'
+              : !(
+                  item.call.args['run_in_background'] === false ||
+                  (typeof item.call.args['run_in_background'] === 'string' &&
+                    item.call.args['run_in_background'].toLowerCase() ===
+                      'false')
+                ),
           team: false,
           message: false,
           command: false,
@@ -4520,6 +4451,7 @@ export class HostedWorkspaceToolTurn {
             request.mcp ||
             (commandStep && request.call.name === 'skill') ||
             (this.publicChildren && request.call.name === 'agent') ||
+            request.delegation ||
             (isHostedWorkspacePublicShellProfile(this.profile) &&
               request.call.name === 'run_shell_command') ||
             [
@@ -4757,7 +4689,10 @@ export class HostedWorkspaceToolTurn {
               )
             )) ||
           (!declarations.some((tool) => tool.name === call.name) &&
-            !(skill && call.isClientInitiated) &&
+            !(
+              skill &&
+              (call.isClientInitiated || this.skills!.hasDisabled())
+            ) &&
             !(
               call.name === 'ask_user_question' && !this.askUserQuestionEnabled
             )) ||
@@ -4783,6 +4718,7 @@ export class HostedWorkspaceToolTurn {
         let monitorAdmitted = false;
         let agentAdmitted = false;
         let workflowAdmitted = false;
+        let delegationAdmitted = false;
         let agentBackground = true;
         let messageAdmitted = false;
         let toolResult = false;
@@ -5321,12 +5257,7 @@ export class HostedWorkspaceToolTurn {
           const args = call.args;
           // #13803: the Workflow call answers the same admission shape as
           // the Agent call, behind its own kind reader.
-          workflowAdmitted =
-            !this.publicChildren &&
-            this.childAgents !== undefined &&
-            (this.shell !== undefined || this.backgroundLane !== undefined) &&
-            this.childDepth === 0 &&
-            childWorkflowAdmissionsEnabled();
+          workflowAdmitted = this.workflowsAdmitted();
           const unsupportedKey = Object.keys(args).find(
             (key) => !['script', 'args', 'run_in_background'].includes(key),
           );
@@ -5413,6 +5344,25 @@ export class HostedWorkspaceToolTurn {
             }
           }
           input = { ...args };
+        } else if (call.name === HOSTED_DELEGATION_TOOL.name) {
+          input = { ...call.args };
+          agentBackground = input['completion'] === 'sent';
+          delegationAdmitted = this.delegationsAdmitted();
+          validationError = delegationAdmitted
+            ? hostedDelegationArgumentError(
+                call.args,
+                this.session.authority.sessionHeader.sessionKey.workspaceId,
+              )
+            : denied(HOSTED_DELEGATION_UNAVAILABLE_TEXT);
+          if (
+            validationError === undefined &&
+            !agentBackground &&
+            this.broker.provisionerKind === 'external-workspace' &&
+            (this.acquired ||
+              this.sessionOwnerMayHoldMount() ||
+              calls.some((other) => !CHILD_LEDGER_TOOL_NAMES.has(other.name)))
+          )
+            validationError = denied(HOSTED_DELEGATION_MOUNT_HELD_TEXT);
         } else if (call.name === 'send_message') {
           const args = call.args;
           const role = this.sendMessageRole();
@@ -5597,6 +5547,7 @@ export class HostedWorkspaceToolTurn {
             (validationError === undefined &&
               call.name !== 'workflow' &&
               call.name !== 'send_message' &&
+              !delegationAdmitted &&
               !hookInputs)
           )
             throw cause;
@@ -5647,6 +5598,7 @@ export class HostedWorkspaceToolTurn {
           monitoring: mcpInput === undefined && monitorAdmitted,
           agent: mcpInput === undefined && agentAdmitted,
           workflow: mcpInput === undefined && workflowAdmitted,
+          delegation: mcpInput === undefined && delegationAdmitted,
           agentBackground,
           message:
             mcpInput === undefined && messageAdmitted && !memberMessageCommand,
@@ -5789,15 +5741,15 @@ export class HostedWorkspaceToolTurn {
     // shape (#13803). A session message (H4d-b) commits a record and
     // touches no Runtime either, and H4e-b1's team tools touch only
     // the journal.
-    if (
+    const mount =
       !this.acquired &&
-      requests.some(
+      requests.find(
         (request) =>
           !skipsRuntimeBroker(request) || request.planExit || request.question,
-      )
-    ) {
+      );
+    if (mount) {
       // Acquisition may have taken effect even when its reply is lost.
-      await this.acquire(false, signal);
+      await this.acquire(false, signal, mount.call);
     }
     await this.workerRestart.restore();
     if (signal.aborted) {
@@ -5965,15 +5917,14 @@ export class HostedWorkspaceToolTurn {
             skillOrigin,
             requests,
           );
-        if (
+        const afterHooks =
           !this.acquired &&
-          toolResultRef.needsBrokerAcquireAfterHooks(
+          toolResultRef.brokerRequestAfterHooks(
             requests,
             decided,
             skipsRuntimeBroker,
-          )
-        )
-          await this.acquire(false, signal);
+          );
+        if (afterHooks) await this.acquire(false, signal, afterHooks.call);
         await startPublisher(
           requests.filter((_, index) => decided[index] === undefined),
         );
@@ -6750,7 +6701,10 @@ export class HostedWorkspaceToolTurn {
             paths.length === 0 &&
             !reserved.has(index) &&
             !request.command &&
-            !((request.agent || request.workflow) && !request.agentBackground);
+            !(
+              (request.agent || request.workflow || request.delegation) &&
+              !request.agentBackground
+            );
           if (reusesResult(request)) {
             const committed = journaledMemory.find(
               (part) =>
@@ -7145,6 +7099,12 @@ export class HostedWorkspaceToolTurn {
     if (request.agent) {
       responses.push(
         ...(await this.acceptChildAgent(request, model, signal, messageId)),
+      );
+      return;
+    }
+    if (request.delegation) {
+      responses.push(
+        ...(await this.acceptDelegation(request, model, signal, messageId)),
       );
       return;
     }
@@ -8680,8 +8640,7 @@ export class HostedWorkspaceToolTurn {
         childSnapshots: this.childSnapshots,
         sameDefinition: true,
         closing: authority.currentActivation?.phase !== 'active',
-        activeInScope: children.activeChildRunsOf(key.sessionId).length,
-        launchedInScope: children.launchedChildRunsOf(key.sessionId).length,
+        ...children.launchCounts(key.sessionId),
         envelopeBytes,
       });
       if (!admission.admitted) {
@@ -8879,8 +8838,7 @@ export class HostedWorkspaceToolTurn {
         childSnapshots: false,
         sameDefinition: true,
         closing: authority.currentActivation?.phase !== 'active',
-        activeInScope: children.activeChildRunsOf(key.sessionId).length,
-        launchedInScope: children.launchedChildRunsOf(key.sessionId).length,
+        ...children.launchCounts(key.sessionId),
         envelopeBytes,
       });
       if (!admission.admitted) {
@@ -8947,6 +8905,87 @@ export class HostedWorkspaceToolTurn {
   }
 
   /**
+   * #22906: start one Session in another Workspace. The record commits before
+   * the control plane is asked, so a re-driven call or a recovered wait asks
+   * again for the same target, and the relay settles whatever this Turn
+   * leaves open.
+   */
+  private async acceptDelegation(
+    request: { call: ToolCallRequestInfo; agentBackground: boolean },
+    model: string,
+    signal: AbortSignal,
+    modelMessageId: string,
+  ): Promise<Part[]> {
+    const { name, callId, args } = request.call;
+    const children = this.childAgents!;
+    const childRunId = this.childRunIdFor(callId);
+    const { sessionId } = this.session.authority.sessionHeader.sessionKey;
+    const answer = async (error: boolean, text: string): Promise<Part[]> => {
+      const parts = error
+        ? convertToFunctionErrorResponse(name, callId, [], text)
+        : convertToFunctionResponse(name, callId, [{ text }]);
+      await this.commit('tool_result', parts, model);
+      return parts;
+    };
+    if (signal.aborted) {
+      this.noteDiagnostic(callId, { execution: 'not_started' });
+      return answer(true, HOSTED_DELEGATION_NOT_STARTED_TEXT);
+    }
+    const admitted = await admitHostedDelegation(children, {
+      childRunId,
+      ownerScopeId: sessionId,
+      completion: request.agentBackground ? 'sent' : 'tool',
+      sourcePromptId: this.promptId,
+      args,
+      available: this.delegationsAdmitted(),
+      closing: this.session.authority.currentActivation?.phase !== 'active',
+    });
+    if ('refusal' in admitted) {
+      this.noteDiagnostic(callId, {
+        admission: admitted.admission,
+        execution: 'not_started',
+      });
+      return answer(true, admitted.refusal);
+    }
+    this.agentDispatched.add(callId);
+    if (!request.agentBackground)
+      await this.harness.commitAwaitAgent(
+        [
+          {
+            childRunId,
+            functionCallId: callId,
+            toolName: name,
+            modelMessageId,
+            consumed: false,
+          },
+        ],
+        { turnId: this.promptId, promptId: this.promptId },
+        { attemptId: modelMessageId, routeRef: admitted.inputRef },
+      );
+    const started = this.delegate
+      ? await dispatchHostedDelegation(children, this.delegate, childRunId)
+      : undefined;
+    if (!request.agentBackground)
+      return this.awaitChildToolResult(
+        children,
+        request,
+        childRunId,
+        model,
+        signal,
+        undefined,
+        hostedDelegationRefusedText(started),
+      );
+    const taskId = managedChildTaskId(sessionId, childRunId);
+    this.noteDiagnostic(callId, { taskId });
+    const sent = hostedDelegationSentAnswer(
+      children.delegation(childRunId)!,
+      taskId,
+      started,
+    );
+    return answer(sent.error, sent.text);
+  }
+
+  /**
    * The recovered arm of the foreground wait (#13708): re-enter the poll
    * the dead owner's awaitChildToolResult ran, for every run the checkpoint
    * still owes. Exactly-once rides the journaled set, never the process:
@@ -8965,6 +9004,17 @@ export class HostedWorkspaceToolTurn {
     const journaled = await journaledToolResultIds(this.session, this.promptId);
     for (const run of runs) {
       if (run.consumed) continue;
+      const delegation = children.delegation(run.childRunId);
+      // The dead owner may have asked for the target or not; asking again
+      // gives the same answer either way.
+      const answer =
+        delegation?.run.state === 'admitted' && this.delegate
+          ? await dispatchHostedDelegation(
+              children,
+              this.delegate,
+              run.childRunId,
+            )
+          : undefined;
       await this.awaitChildToolResult(
         children,
         { call: { name: run.toolName, callId: run.functionCallId } },
@@ -8972,6 +9022,7 @@ export class HostedWorkspaceToolTurn {
         model,
         signal,
         journaled,
+        hostedDelegationRefusedText(answer),
       );
     }
   }
@@ -9432,10 +9483,15 @@ export class HostedWorkspaceToolTurn {
     const commands = this.commands;
     if (commands === undefined)
       throw new Error('Recovered command wait has no command funnel.');
-    if (holdsWorkspaceMount && !this.acquired) {
-      await this.acquire(false, signal);
-    }
     const journaled = await journaledToolResultIds(this.session, this.promptId);
+    if (holdsWorkspaceMount && !this.acquired) {
+      const run = runs.find(
+        (entry) => !entry.folded && !journaled.has(entry.functionCallId),
+      );
+      const call = run && { callId: run.functionCallId, name: run.toolName };
+      const reportedWait = await this.acquire(false, signal, call);
+      if (call && !reportedWait) this.onWorkspaceWaitResolved?.(call);
+    }
     await this.syncCommandTimedOutFromDurable();
     for (const run of runs) {
       if (run.folded) continue;
@@ -9587,6 +9643,8 @@ export class HostedWorkspaceToolTurn {
     model: string,
     signal: AbortSignal,
     journaled?: ReadonlySet<string>,
+    /** Why this run never started, in more words than its record has. */
+    refusal?: string,
   ): Promise<Part[]> {
     this.noteDiagnostic(request.call.callId, {
       taskId: managedChildTaskId(
@@ -9600,14 +9658,14 @@ export class HostedWorkspaceToolTurn {
           request.call.name,
           request.call.callId,
           [],
-          HOSTED_AGENT_WAIT_ABANDONED_TEXT,
+          await abandonChildWait(children, childRunId),
         );
         if (!journaled?.has(request.call.callId))
           await this.commit('tool_result', abandoned, model);
         await this.harness.resolveAwaitAgent(childRunId);
         return abandoned;
       }
-      const record = children.record(childRunId);
+      const record = children.acceptedRun(childRunId);
       if (record !== undefined) {
         // #14387: a recovery-blocked child is an ending too — its outcome
         // is unwitnessed, but the wait must not poll forever: the parent
@@ -9621,7 +9679,7 @@ export class HostedWorkspaceToolTurn {
             request.call.name,
             request.call.callId,
             [],
-            childRunEndedText(record),
+            refusal ?? childRunEndedText(record),
           );
           if (!journaled?.has(request.call.callId))
             await this.commit('tool_result', ended, model);
@@ -10567,7 +10625,7 @@ export class HostedWorkspaceToolTurn {
             .digest('hex'),
         decide: async (id, name, input) => {
           await waitForTurn(this.warmed, signal);
-          if (!this.acquired) await this.acquire(false, signal);
+          if (!this.acquired) await this.acquire(false, signal, call);
           return this.commandPermission(id, name, input, signal, call);
         },
         completed: async (id, name, input, result) => {
@@ -11101,6 +11159,7 @@ export class HostedWorkspaceToolTurn {
             this.broker,
             originalRuntime,
             signal,
+            { onWait: () => this.onWorkspaceWait?.(call) },
           );
           if (!acquired) return APPROVAL_REFUSALS.cancelled;
           this.acquired = true;
