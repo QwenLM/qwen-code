@@ -7,6 +7,137 @@
 // Traductions françaises pour Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, toute lecture hors de l’espace de travail nécessite une approbation manuelle.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, toute écriture hors de l’espace de travail nécessite une approbation manuelle.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, les commandes exécutées hors de l’espace de travail nécessitent une approbation manuelle.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'En mode automatique, la réécriture d’un commit nécessite une approbation manuelle.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Le mode automatique a déjà bloqué cette même action. Vérifiez-la manuellement.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Le mode automatique a atteint la limite de refus consécutifs pour cette action{{detail}}. Vérifiez-la manuellement.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Le mode automatique a atteint la limite de refus pour cette session{{detail}}. Vérifiez l’action manuellement.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Le mode automatique n’a pas pu classer plusieurs actions consécutives. Vérifiez cette action manuellement.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'Le mode automatique n’a pas pu classer cette action{{detail}}. Vérifiez-la manuellement. Pour continuer sans le classificateur, nous vous recommandons de passer au mode par défaut.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'Le mode automatique n’a pas pu classer cette action{{detail}}. Vérifiez-la manuellement.',
+  'Media upload failed. No video generation request was sent.':
+    'Échec du téléversement du média. Aucune demande de génération vidéo n’a été envoyée.',
+  'Video submission timed out.': 'Le délai d’envoi de la vidéo a expiré.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Réponse JSON non valide. Vérifiez l’URL de base et le protocole vidéo.',
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'Quota ou solde du service vidéo épuisé. Vérifiez vos crédits et votre facturation.',
+  'Reopen this session to resume tracking.':
+    'Rouvrez la session pour reprendre le suivi.',
+  'Reopen this session to resume downloading.':
+    'Rouvrez la session pour reprendre le téléchargement.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Réponse d’état vidéo non valide. Vérifiez l’URL de base et le protocole vidéo, puis rouvrez la session.',
+  'Video task {{taskId}} completed.': 'Tâche vidéo {{taskId}} terminée.',
+  'Video task {{taskId}} partially completed.':
+    'Tâche vidéo {{taskId}} partiellement terminée.',
+  'Video task {{taskId}} failed.': 'Échec de la tâche vidéo {{taskId}}.',
+  'Browse files with /artifacts.': 'Parcourez les fichiers avec /artifacts.',
+  'Video file': 'Fichier vidéo',
+  'Last frame': 'Dernière image',
+  'No failed video download to retry.':
+    'Aucun téléchargement vidéo en échec à relancer.',
+  'Video download retry started.': 'Téléchargement de la vidéo relancé.',
+  'Could not retry the video download.':
+    'Impossible de relancer le téléchargement vidéo.',
+  'No background tasks.': 'Aucune tâche en arrière-plan.',
+  'Background tasks ({{count}} total)':
+    'Tâches en arrière-plan ({{count}} au total)',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Astuce : dans le champ vide, appuyez sur ↓ pour sélectionner les tâches en bas de l’écran, puis sur Entrée pour afficher les détails et la progression en direct.',
+  videos: 'vidéos',
+  'text to video': 'texte vers vidéo',
+  'frames to video': 'images vers vidéo',
+  'reference to video': 'référence vers vidéo',
+  'video editing': 'montage vidéo',
+  'video extension': 'extension vidéo',
+  submitting: 'envoi en cours',
+  submission_unknown: 'envoi incertain',
+  queued: 'en attente',
+  running: 'en cours',
+  downloading: 'téléchargement',
+  download_failed: 'échec du téléchargement',
+  publishing: 'publication',
+  partial: 'partiellement terminée',
+  completed: 'terminée',
+  failed: 'échec',
+  unavailable: 'indisponible',
+  paused: 'en pause',
+  pending: 'en attente',
+  saved: 'enregistré',
+  registered: 'répertorié',
+  '1 task done': '1 tâche terminée',
+  '{{count}} tasks done': '{{count}} tâches terminées',
+  'Video generation failed or was canceled.':
+    'La génération vidéo a échoué ou a été annulée.',
+  'Remote video task is no longer available.':
+    'La tâche vidéo distante n’est plus disponible.',
+  'Video saved. Last frame unavailable.':
+    'Vidéo enregistrée. Dernière image indisponible.',
+  'Last frame saved. Video unavailable.':
+    'Dernière image enregistrée. Vidéo indisponible.',
+  'Some generated files could not be downloaded.':
+    'Certains fichiers générés n’ont pas pu être téléchargés.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'Suivi de la tâche vidéo suspendu. Rouvrez la session pour réessayer.',
+  'Restore the original video route and credentials to resume.':
+    'Rétablissez les paramètres et identifiants vidéo d’origine pour reprendre.',
+  'Restore video service authorization to resume.':
+    'Rétablissez l’autorisation du service vidéo pour reprendre.',
+  'Status temporarily unavailable. Retrying.':
+    'État temporairement indisponible. Nouvelle tentative en cours.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'Fichier enregistré. Rouvrez la session pour réessayer de répertorier l’artefact.',
+  'Saved output is missing or has changed.':
+    'Le fichier enregistré est manquant ou a changé.',
+  'File saved. Retrying artifact registration.':
+    'Fichier enregistré. Nouvelle tentative de référencement de l’artefact.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Envoi non confirmé. Aucun identifiant de tâche reçu. Le suivi en arrière-plan est inactif. Vérifiez auprès du fournisseur avant de renvoyer la demande.',
+  Artifacts: 'Artefacts',
+  'Browse files produced across workspace sessions':
+    'Parcourir les fichiers générés dans les sessions de cet espace de travail',
+  'Current session': 'Session actuelle',
+  'Previous sessions': 'Sessions précédentes',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Sélectionner · Entrée Ouvrir · Espace Aperçu · Échap Fermer',
+  '↑↓ Select · Enter Open · Esc Back':
+    '↑↓ Sélectionner · Entrée Ouvrir · Échap Retour',
+  'Esc Back': 'Échap Retour',
+  'Loading artifacts…': 'Chargement des artefacts…',
+  'No matching artifacts': 'Aucun artefact correspondant',
+  'No artifacts in this workspace': 'Aucun artefact dans cet espace de travail',
+  'Some sessions could not be read.': 'Certaines sessions sont illisibles.',
+  'Artifacts are unavailable in this workspace.':
+    'Les artefacts sont indisponibles dans cet espace de travail.',
+  'File changed or unavailable. Check the original path and file type.':
+    'Fichier modifié ou indisponible. Vérifiez le chemin d’origine et le type de fichier.',
+  'Opening files requires a local desktop.':
+    'Un bureau local est nécessaire pour ouvrir les fichiers.',
+  'Could not open this file. Check the path and default application.':
+    'Impossible d’ouvrir ce fichier. Vérifiez le chemin et l’application par défaut.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'Aperçu PNG indisponible. Appuyez sur Échap puis Entrée pour ouvrir le fichier localement.',
+  'toolDisplayName.VideoGen': 'Génération de vidéo',
+  Usage: 'Utilisation',
+  Account: 'Compte',
+  'Subscription plan': 'Abonnement',
+  'Remaining credits': 'Crédits restants',
+  'Credits exhausted': 'Crédits épuisés',
+  'Estimated weekly reset': 'Réinitialisation prévue',
+  'Weekly reset': 'Réinitialisation hebdo.',
   user: 'utilisateur',
   assistant: 'assistant',
   thinking: 'réflexion',
@@ -246,6 +377,8 @@ export default {
     'Impossible de revenir à un tour qui a été compressé. Essayez un tour plus récent.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     "Impossible de ramener la conversation à ce tour : il ne correspond plus à l'historique du modèle (par exemple après une nouvelle tentative). Essayez un tour plus récent.",
+  '{{count}} file changed': '{{count}} fichier modifié',
+  '{{count}} files changed': '{{count}} fichiers modifiés',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     'Restauration de {{files}} impossible en toute sécurité. Les fichiers ont changé ou leur historique est incomplet.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -482,6 +615,15 @@ export default {
   'Stopped because': 'Arrêté parce que',
   'Version:': 'Version :',
   'Status:': 'Statut :',
+  'Mod:': 'Mod :',
+  'not running: {{reason}}': "ne s'exécute pas : {{reason}}",
+  'Skipped:': 'Ignorés :',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Échecs :',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} dans cette session, dernier : {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'un autre Mod a été désactivé ou supprimé ; redémarrez pour exécuter les autres',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Êtes-vous sûr de vouloir désinstaller l\'extension "{{name}}" ?',
   'This action cannot be undone.': 'Cette action est irréversible.',
@@ -769,6 +911,9 @@ export default {
     'Aucune extension active dans cet espace de travail. Utilisez --all pour voir toutes les versions installées.',
   'Removes unreferenced versioned extensions.':
     'Supprime les extensions versionnées non référencées.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    "Vérifie le Mod d'une extension locale et liste ce qui fonctionne dans Qwen Code.",
+  'The directory of the extension.': "Le répertoire de l'extension.",
   'Show what would be pruned without modifying disk or store state.':
     "Afficher ce qui serait nettoyé sans modifier le disque ni l'état du magasin.",
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1718,6 +1863,9 @@ export default {
   'Background agent needs approval':
     "L'agent en arrière-plan nécessite une approbation",
   'from nested agent': "de l'agent imbriqué",
+  'Requested by {{agent}}': 'Demandé par {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" a besoin de votre approbation. Envoyez ou effacez votre saisie pour répondre.',
   'Approve or deny the request above':
     'Approuvez ou refusez la demande ci-dessus',
   Running: 'En cours',
@@ -1979,8 +2127,10 @@ export default {
     '(Utilisez les flèches ↑ ↓ pour naviguer, Enter pour sélectionner, Ctrl+C pour quitter)\n',
   'Switch to plan mode or exit plan mode':
     'Passer en mode plan ou quitter le mode plan',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    "Définit l'intensité de réflexion des modèles compatibles avec le raisonnement ({{tiers}}) ; mappée et limitée selon le fournisseur.",
+  'Set the reasoning effort for the current model.':
+    'Définir le niveau de raisonnement du modèle actuel.',
+  'The current model does not expose reasoning effort tiers.':
+    'Le modèle actuel ne permet pas de choisir le niveau de raisonnement.',
   'Exited plan mode. Previous approval mode restored.':
     "Mode plan quitté. Mode d'approbation précédent restauré.",
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
@@ -2099,12 +2249,12 @@ export default {
     'Aucune entrée de mémoire automatique gérée ne correspond à : {{query}}',
   'Bind a GitHub pull request to this session':
     'Lier une pull request GitHub à cette session',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'Aucune PR liée à cette session.',
   'Bound PRs: {{list}}': 'PR liées : {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Référence de PR invalide. Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Référence de PR invalide. Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Impossible de résoudre la PR #{{number}} via gh. Indiquez l’URL complète de la PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2148,6 +2298,8 @@ export default {
     "La porte du planificateur n'a pas vu l'horodatage de ce dream ; le prochain cycle de dream peut se relancer plus tôt que d'habitude.",
   '% used': '% utilisé',
   '% context used': '% de contexte utilisé',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Le texte du presse-papiers dépasse la limite de {{limit}} MiB. Essayez de coller moins de texte.',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Le contexte dépasse la limite ! Utilisez /compress ou /clear pour le réduire.',
   // === History collapse/expand commands ===
@@ -2491,4 +2643,20 @@ export default {
     'Espace ou d pour basculer · Échap pour revenir',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Pour ajouter ou modifier des hooks, éditez settings.json directement ou demandez à Qwen Code.',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Dépendance PR définie : {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'Dépendance PR effacée : {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Les dépendances PR ne sont prises en charge que pour les URL de pull request GitHub HTTPS.',
+  'A PR cannot depend on itself.': 'Une PR ne peut pas dépendre d’elle-même.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Impossible de définir une dépendance sur une PR de revue ou de vérification.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Plusieurs liaisons correspondent à la PR #{{number}} ; impossible de choisir une dépendance.',
+  'Failed to update PR dependency: {{message}}':
+    'Échec de la mise à jour de la dépendance PR : {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Conflit de dépendance de PR. Actualisez avec /pr avant de réessayer.',
+  'Failed to update PR dependency.':
+    'Échec de la mise à jour de la dépendance PR.',
 };

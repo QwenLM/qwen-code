@@ -17,9 +17,9 @@
  * row's selection key unchanged.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useModelSearch } from '../hooks/use-model-search.js';
-import { useKeyboard, useTerminalDimensions } from '@opentui/react';
+import { useKeyboard } from '@opentui/react';
 import { C } from './theme.js';
 import { t } from '../../i18n/index.js';
 import { toOriginalKey } from './key-map.js';
@@ -32,21 +32,19 @@ import {
   DialogFrame,
   DialogSelect,
   FooterHint,
-  dialogContentWidth,
   useDialogSelect,
   type DialogListItem,
 } from './dialogs-shared.js';
 
-export const MAX_MODEL_ITEMS_TO_SHOW = 10;
+export const MAX_MODEL_ITEMS_TO_SHOW = 18;
 
 /**
  * Height-cap parity of the ink ModelDialog: non-list chrome to reserve when
- * capping the visible model rows — outer border (2) + title/gap (2) + the
- * highlighted-entry detail panel (divider + up to 4 rows + margin, ~7) +
- * footer hint (2) + error-box rows when present. Compact mode removes the
- * detail panel and vertical padding, reclaiming 8 rows, as in ModelDialog.
+ * capping the visible model rows — outer border (2) + outer padding (2) +
+ * title (1) + search row + gap (2) + compact 2-row metadata panel + gap (3) +
+ * footer (2).
  */
-export const MODEL_DIALOG_FIXED_ROWS = 14;
+export const MODEL_DIALOG_FIXED_ROWS = 12;
 export const MODEL_OPTION_ROW_HEIGHT = 1;
 export const MODEL_OPTION_ROW_HEIGHT_WITH_DESCRIPTION = 2;
 
@@ -61,7 +59,7 @@ function isCompactModelDialog(
   return (
     availableTerminalHeight !== undefined &&
     availableTerminalHeight <
-      MODEL_DIALOG_FIXED_ROWS + rowHeight + errorMessageRows
+      MODEL_DIALOG_FIXED_ROWS + 2 * rowHeight + errorMessageRows
   );
 }
 
@@ -84,7 +82,7 @@ export function computeModelDialogMaxItems(
       hasDescriptions,
       errorMessageRows,
     )
-      ? 8
+      ? 7
       : 0);
   return Math.max(
     1,
@@ -106,7 +104,8 @@ export type ModelDialogMode =
   | 'voice'
   | 'vision'
   | 'compaction'
-  | 'image';
+  | 'image'
+  | 'video';
 
 /** Parity of `formatModalities` in ModelDialog.tsx. */
 export function formatModalities(modalities?: InputModalities): string {
@@ -137,67 +136,26 @@ export function formatContextWindow(size?: number): string {
   return `${size.toLocaleString('en-US')} tokens`;
 }
 
-/**
- * Parity of `buildModelSelectionKey` / `parseModelSelectionKey`: the \0
- * separator keeps same-id models on different baseUrls distinct.
- */
-export function buildModelSelectionKey(
-  authType: string,
-  modelId: string,
-  baseUrl?: string,
-): string {
-  const base = `${authType}::${modelId}`;
-  return baseUrl ? `${base}\0${baseUrl}` : base;
-}
-
-export function parseModelSelectionKey(key: string): {
-  authType: string;
-  modelId: string;
-  baseUrl?: string;
-} {
-  const sep = '::';
-  const idx = key.indexOf(sep);
-  if (idx < 0) return { authType: '', modelId: key };
-
-  const authType = key.slice(0, idx);
-  const rest = key.slice(idx + sep.length);
-  const nullIdx = rest.indexOf('\0');
-  if (nullIdx >= 0) {
-    return {
-      authType,
-      modelId: rest.slice(0, nullIdx),
-      baseUrl: rest.slice(nullIdx + 1),
-    };
+export function formatCompactContextWindow(size?: number): string {
+  if (!size) return `(${t('unknown')} context)`;
+  if (size >= 1_000_000) {
+    const m = size / 1_000_000;
+    const rounded = Math.round(m);
+    const label = Math.abs(m - rounded) < 0.06 ? rounded : Number(m.toFixed(1));
+    return `${label}M context`;
   }
-  return { authType, modelId: rest };
+  if (size >= 1_000) {
+    return `${Math.round(size / 1_000)}K context`;
+  }
+  return `${size} context`;
 }
 
-/**
- * Parity of `encodeAuxModelSelector` in ModelDialog.tsx: encode a selection
- * key into the `authType:modelId[\0baseUrl]` form persisted for the
- * fast/vision auxiliary models, keeping the baseUrl endpoint disambiguator
- * when the row carries one (#12760). Handles the three selection-key shapes.
- */
-export function encodeAuxModelSelector(selected: string): string {
-  if (selected.includes('::')) {
-    const parsed = parseModelSelectionKey(selected);
-    const selector = `${parsed.authType}:${parsed.modelId}`;
-    // Parity of the ink dialog: the suffix is persisted registry-exact because
-    // it is the routing key consumers compare with `===`. Egress surfaces scrub
-    // it through `aux-model-selector.ts`.
-    return parsed.baseUrl ? `${selector}\0${parsed.baseUrl}` : selector;
-  }
-  if (selected.startsWith('$runtime|')) {
-    const parts = selected.split('|');
-    return parts[1] && parts[2] ? `${parts[1]}:${parts[2]}` : selected;
-  }
-  return selected;
-}
-
-/** Keep the existing vision/image export while sharing aux-selector encoding. */
-export function encodeVisionModelSelector(selected: string): string {
-  return encodeAuxModelSelector(selected);
-}
+export {
+  buildModelSelectionKey,
+  parseModelSelectionKey,
+  encodeAuxModelSelector,
+  encodeAuxModelSelector as encodeVisionModelSelector,
+} from '../models/model-selection.js';
 
 /** Parity of the ModelDialog title line. */
 export function modelDialogTitle(
@@ -211,13 +169,15 @@ export function modelDialogTitle(
         ? t('Select Vision Model')
         : mode === 'compaction'
           ? t('Select Compaction Model')
-          : mode === 'image'
-            ? t('Select Image Model')
-            : mode === 'advisor'
-              ? t('Select Advisor Model')
-              : mode === 'fast'
-                ? t('Select Fast Model')
-                : t('Select Model');
+          : mode === 'video'
+            ? t('Select Video Model')
+            : mode === 'image'
+              ? t('Select Image Model')
+              : mode === 'advisor'
+                ? t('Select Advisor Model')
+                : mode === 'fast'
+                  ? t('Select Fast Model')
+                  : t('Select Model');
   const suffix =
     persistScope === 'workspace'
       ? t(' (this project)')
@@ -243,13 +203,48 @@ export interface OpenTuiModelEntry extends DialogListItem<string> {
   model?: AvailableModel;
 }
 
+export function splitModelOptionDisplay(entry: OpenTuiModelEntry): {
+  primaryName: string;
+  metaSuffix: string;
+  statusSuffix: string;
+} {
+  if (entry.key === ADVISOR_OFF_OPTION) {
+    return { primaryName: entry.label, metaSuffix: '', statusSuffix: '' };
+  }
+  const bracketMatch = entry.label.match(/^\[([^\]]+)\]\s*(.+)$/);
+  const providerTag = bracketMatch?.[1]?.trim();
+  const primaryName = bracketMatch?.[2]?.trim() || entry.label;
+  const idAlreadyShown =
+    !entry.modelId ||
+    primaryName.toLowerCase().includes(entry.modelId.toLowerCase()) ||
+    entry.label.toLowerCase().includes(entry.modelId.toLowerCase());
+  const metaParts: string[] = [];
+  if (!idAlreadyShown) metaParts.push(entry.modelId);
+  if (providerTag) metaParts.push(providerTag);
+  if (
+    entry.authType &&
+    (!providerTag || providerTag.toLowerCase() !== entry.authType.toLowerCase())
+  ) {
+    metaParts.push(entry.authType);
+  }
+  const statusParts: string[] = [];
+  if (entry.isRuntime) statusParts.push('Runtime');
+  if (entry.isQwenOAuth && !entry.isRuntime)
+    statusParts.push(t('Discontinued'));
+  return {
+    primaryName,
+    metaSuffix: metaParts.join(' · '),
+    statusSuffix: statusParts.join(' · '),
+  };
+}
+
 /** Plain-text row title (colors are applied at render time). */
 export function formatModelOptionLabel(entry: OpenTuiModelEntry): string {
-  if (entry.key === ADVISOR_OFF_OPTION) return entry.label;
-  let label = `[${entry.authType}] ${entry.label}`;
-  if (entry.modelId !== entry.label) label += ` (${entry.modelId})`;
-  if (entry.isRuntime) label += ' (Runtime)';
-  if (entry.isQwenOAuth && !entry.isRuntime) label += ` (${t('Discontinued')})`;
+  const { primaryName, metaSuffix, statusSuffix } =
+    splitModelOptionDisplay(entry);
+  let label = primaryName;
+  if (metaSuffix) label += `  ${metaSuffix}`;
+  if (statusSuffix) label += ` · ${statusSuffix}`;
   return label;
 }
 
@@ -281,10 +276,12 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   } = props;
 
   const isAuxMode = mode !== 'primary';
+  const [searchHovered, setSearchHovered] = useState(false);
   const {
     searching,
     matches,
     handleKey,
+    enterSearch,
     exitSearch,
     ignoreListKey,
     hint,
@@ -297,8 +294,6 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
       ),
     [allEntries, matches],
   );
-  const { width: terminalWidth } = useTerminalDimensions();
-  const ruleWidth = dialogContentWidth(terminalWidth);
 
   const initialIndex = initialKey
     ? Math.max(
@@ -352,12 +347,19 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   });
 
   const highlightedEntry = entries[list.activeIndex];
+  const totalCount = allEntries.length;
+  const countLabel = searching
+    ? `${entries.length} / ${totalCount} ${totalCount === 1 ? 'model' : 'models'}`
+    : `${entries.length} ${entries.length === 1 ? 'model' : 'models'}`;
 
   return (
     <DialogFrame bodyLayout={{ compact, border: true }}>
-      <text fg={C.text} attributes={1}>
-        {modelDialogTitle(mode, persistScope)}
-      </text>
+      <box flexDirection="row" justifyContent="space-between" width="100%">
+        <text fg={C.text} attributes={1}>
+          {modelDialogTitle(mode, persistScope)}
+        </text>
+        {hasModels && <text fg={C.dim}>{countLabel}</text>}
+      </box>
 
       {loading && <text fg={C.dim}>{t('Loading models from provider…')}</text>}
 
@@ -379,9 +381,20 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
         </box>
       ) : (
         <box flexDirection="column">
-          <text fg={C.dim} wrapMode="none">
-            {hint(entries.length)}
-          </text>
+          <box
+            marginBottom={compact ? 0 : 1}
+            backgroundColor={searchHovered ? C.hover : undefined}
+            onMouseOver={() => setSearchHovered(true)}
+            onMouseOut={() => setSearchHovered(false)}
+            onMouseUp={enterSearch}
+          >
+            <text
+              fg={searching || searchHovered ? C.text : C.dim}
+              wrapMode="none"
+            >
+              {hint(entries.length)}
+            </text>
+          </box>
           <DialogSelect
             items={entries}
             activeIndex={list.activeIndex}
@@ -389,6 +402,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
             maxItemsToShow={maxItemsToShow}
             showNumbers={!searching}
             focused={!loading}
+            highlightStyle="palette"
             onHover={list.setActiveIndex}
             onSelectIndex={list.selectIndex}
             onWheel={(direction) =>
@@ -396,12 +410,43 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
                 list.activeIndexRef.current + (direction === 'down' ? 1 : -1),
               )
             }
-            renderLabel={(item, { titleColor }) => (
-              <box flexDirection="column">
-                <text fg={titleColor}>{formatModelOptionLabel(item)}</text>
-                {item.description && <text fg={C.dim}>{item.description}</text>}
-              </box>
-            )}
+            renderLabel={(item, { isSelected, titleColor }) => {
+              const { primaryName, metaSuffix, statusSuffix } =
+                splitModelOptionDisplay(item);
+              const isCurrent = Boolean(initialKey) && item.key === initialKey;
+              return (
+                <box flexDirection="column" width="100%">
+                  <box
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    width="100%"
+                  >
+                    <box flexDirection="row" flexShrink={1}>
+                      <text
+                        fg={isCurrent ? C.green : titleColor}
+                        attributes={isSelected || isCurrent ? 1 : 0}
+                        wrapMode="none"
+                      >
+                        {primaryName}
+                      </text>
+                      {statusSuffix ? (
+                        <text fg={C.yellow}>{` · ${statusSuffix}`}</text>
+                      ) : null}
+                    </box>
+                    {metaSuffix ? (
+                      <box flexShrink={0} marginLeft={2}>
+                        <text fg={C.dim} wrapMode="none">
+                          {metaSuffix}
+                        </text>
+                      </box>
+                    ) : null}
+                  </box>
+                  {item.description && (
+                    <text fg={C.dim}>{item.description}</text>
+                  )}
+                </box>
+              );
+            }}
           />
         </box>
       )}
@@ -409,57 +454,44 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
       {highlightedEntry &&
         highlightedEntry.key !== ADVISOR_OFF_OPTION &&
         !compact && (
-          <box flexDirection="column" marginTop={1}>
-            <text fg={C.dim}>{'─'.repeat(ruleWidth)}</text>
+          <box
+            flexDirection="column"
+            marginTop={1}
+            paddingX={1}
+            backgroundColor={C.surface ?? C.hover}
+          >
             {highlightedEntry.isQwenOAuth && !highlightedEntry.isRuntime && (
-              <box marginTop={1}>
-                <text fg={C.yellow}>
-                  ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
-                </text>
-              </box>
+              <text fg={C.yellow} wrapMode="none">
+                ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
+              </text>
             )}
-            <DetailRow
-              label={t('Modality')}
-              value={formatModalities(highlightedEntry.modalities)}
-            />
-            <DetailRow
-              label={t('Context Window')}
-              value={formatContextWindow(highlightedEntry.contextWindowSize)}
-            />
+            <text fg={C.secondary ?? C.dim} wrapMode="none">
+              {mode === 'video'
+                ? `${t('Video API')} · ${highlightedEntry.model?.videoProtocol ?? t('(not set)')}`
+                : `${formatCompactContextWindow(highlightedEntry.contextWindowSize)} · ${formatModalities(highlightedEntry.modalities)}`}
+            </text>
             {!highlightedEntry.isQwenOAuth &&
               highlightedEntry.authType !== 'qwen-subscription' && (
-                <box flexDirection="column">
-                  <DetailRow
-                    label="Base URL"
-                    value={highlightedEntry.baseUrl ?? t('(default)')}
-                  />
-                  <DetailRow
-                    label="API Key"
-                    value={highlightedEntry.envKey ?? t('(not set)')}
-                  />
-                </box>
+                <text fg={C.dim} wrapMode="none">
+                  {`${highlightedEntry.baseUrl ?? t('(default)')} · ${highlightedEntry.envKey ?? t('(not set)')}`}
+                </text>
               )}
           </box>
         )}
 
       {errorMessage && (
         <box marginTop={1} paddingX={1}>
-          <text fg={C.red}>✕ {errorMessage}</text>
+          <text fg={C.red}>× {errorMessage}</text>
         </box>
       )}
 
-      <FooterHint text={footer} />
+      {compact ? (
+        <box marginTop={0}>
+          <text fg={C.dim}>{footer}</text>
+        </box>
+      ) : (
+        <FooterHint text={footer} />
+      )}
     </DialogFrame>
-  );
-}
-
-function DetailRow(props: { label: string; value: string }) {
-  return (
-    <box flexDirection="row">
-      <box width={16} flexShrink={0}>
-        <text fg={C.dim}>{props.label}:</text>
-      </box>
-      <text fg={C.text}>{props.value}</text>
-    </box>
   );
 }

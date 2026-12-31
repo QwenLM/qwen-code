@@ -18,7 +18,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -307,27 +306,19 @@ final class ManagedActivityDiagnosticProjection {
     private static JsonNode message(JsonNode ref, Function<String, StoredResource> resources) {
         StoredResource resource = resources.apply(ref.path("resourceId").asText());
         requireReference(resource, ref);
-        if (!"managed-message-chunks".equals(resource.kind())) {
+        if (!"managed-message-chunks".equals(resource.kind()) && resource.bytes() == null) {
             require("managed-message".equals(resource.kind()), "Invalid diagnostic message resource.");
-            if (resource.bytes() == null) {
-                if (resource.byteLength() > MAX_INLINE_RESOURCE_BYTES) {
-                    throw JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_RESOURCE_MISSING,
-                            "The external diagnostic message resource is unavailable.");
-                }
-                require(false, "Diagnostic message body is unavailable.");
+            if (resource.byteLength() > MAX_INLINE_RESOURCE_BYTES) {
+                throw JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_RESOURCE_MISSING,
+                        "The external diagnostic message resource is unavailable.");
             }
-            return readBody(resource);
+            require(false, "Diagnostic message body is unavailable.");
         }
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        for (JsonNode part : readBody(resource).path("parts")) {
+        return ManagedExtensionRecordStore.parseReassembled(resource, part -> {
             StoredResource bytes = resources.apply(part.path("resourceId").asText());
             requireReference(bytes, part);
-            require("managed-message-part".equals(bytes.kind()), "Invalid message part.");
-            body.writeBytes(bytes.bytes());
-        }
-        JsonNode record = ManagedExtensionRecordStore.parse(body.toString(StandardCharsets.UTF_8));
-        require(record != null, "Invalid diagnostic message.");
-        return record;
+            return bytes;
+        }, failure -> require(false, failure));
     }
 
     JsonNode find(String tenant, String session, String domain, String id) {

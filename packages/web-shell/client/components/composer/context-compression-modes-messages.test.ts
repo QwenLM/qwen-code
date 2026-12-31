@@ -6,6 +6,7 @@ import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import {
   CONTEXT_COMPRESSION_MODES_MESSAGES_AR,
   CONTEXT_COMPRESSION_MODES_MESSAGES_EN,
+  CONTEXT_COMPRESSION_MODES_MESSAGES_JA,
   CONTEXT_COMPRESSION_MODES_MESSAGES_RU,
   CONTEXT_COMPRESSION_MODES_MESSAGES_ZH,
   CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
@@ -18,6 +19,7 @@ const catalogs = {
   'zh-TW': CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ru: CONTEXT_COMPRESSION_MODES_MESSAGES_RU,
   ar: CONTEXT_COMPRESSION_MODES_MESSAGES_AR,
+  ja: CONTEXT_COMPRESSION_MODES_MESSAGES_JA,
 } as const;
 
 const CONFIG_PATH = fileURLToPath(
@@ -55,6 +57,7 @@ describe('context compression modes messages', () => {
     expect(transcriptStub.CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW).toEqual({});
     expect(transcriptStub.CONTEXT_COMPRESSION_MODES_MESSAGES_RU).toEqual({});
     expect(transcriptStub.CONTEXT_COMPRESSION_MODES_MESSAGES_AR).toEqual({});
+    expect(transcriptStub.CONTEXT_COMPRESSION_MODES_MESSAGES_JA).toEqual({});
   });
 
   it('maps the catalog module to its empty stub for transcript builds', () => {
@@ -69,7 +72,7 @@ describe('context compression modes messages', () => {
     for (const key of keys) {
       const enA = getTranslator('en')(key, varsA);
       expect(enA).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const a = getTranslator(language)(key, varsA);
         const b = getTranslator(language)(key, varsB);
         expect(a).not.toBe(key);
@@ -87,7 +90,14 @@ describe('context compression modes messages', () => {
   });
 
   it('interpolates distinct counter maxima in every catalog and pins defaults', () => {
-    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const language of [
+      'en',
+      'zh-CN',
+      'zh-TW',
+      'ru',
+      'ar',
+      'ja',
+    ] as const) {
       const t = getTranslator(language);
       expect(
         t('contextCompressionModes.instructionsCounter', {
@@ -108,7 +118,14 @@ describe('context compression modes messages', () => {
   });
 
   it('interpolates the cap into the at-limit warning in every catalog', () => {
-    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const language of [
+      'en',
+      'zh-CN',
+      'zh-TW',
+      'ru',
+      'ar',
+      'ja',
+    ] as const) {
       const limit = getTranslator(language)(
         'contextCompressionModes.instructionsLimit',
         { max: 4000 },

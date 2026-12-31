@@ -67,6 +67,7 @@ export interface ContextUsageView {
 
 export interface ContextUsageReading {
   usage: ContextUsageView;
+  unavailable?: boolean;
   /** Present when the backend identifies the owning session. */
   sessionId?: string;
   workspaceCwd?: string;

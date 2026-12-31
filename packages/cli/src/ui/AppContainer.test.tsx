@@ -5,6 +5,8 @@
  */
 // @vitest-environment jsdom
 
+import { onMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
+
 const {
   writeTerminalTitleSpy,
   useWakeRepaintMock,
@@ -387,9 +389,18 @@ import { useTerminalSize } from './hooks/useTerminalSize.js';
 import { useKeypress, type Key } from './hooks/useKeypress.js';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core';
 import { clearCiEnv } from '../test-utils/ci-env.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import { restorePromptStash } from '../services/prompt-stash.js';
 
 describe('AppContainer State Management', () => {
+  // One test below runs the real config.initialize(), which warms the tool
+  // registry; under heavy parallel CI load that can exceed the default
+  // timeout without any real hang. Vitest reads each test's timeout when it
+  // registers, so this must precede the first test.
+  const timeoutMs =
+    isSlowTestHost() || process.env['RUNNER_OS'] === 'macOS' ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
+
   it('hands the delete command the session logger, so the log purge is live', async () => {
     deleteCommandOptions.length = 0;
     const { unmount } = render(
@@ -410,11 +421,6 @@ describe('AppContainer State Management', () => {
     ).toBeInstanceOf(Function);
     unmount();
   });
-
-  // One test below runs the real config.initialize(), which warms the tool
-  // registry; under heavy parallel CI load that can exceed the default
-  // timeout without any real hang.
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
 
   // That same initialize() creates a real ExtensionStore under the resolved
   // QWEN_HOME (~/.qwen when unset); some runners — including the
@@ -1035,6 +1041,8 @@ describe('AppContainer State Management', () => {
   ] as const)(
     'accepts completed speculation only without a current workflow intent: %s',
     async (_label, text, human, optOut, reachable, acceptCached) => {
+      const attended = vi.fn();
+      onMcpEventAttendance(mockConfig, attended);
       vi.spyOn(interactiveMods, 'getInteractiveModSession').mockReturnValue(
         undefined,
       );
@@ -1125,6 +1133,7 @@ describe('AppContainer State Management', () => {
       await vi.waitFor(() =>
         expect(startSpeculationMock).toHaveBeenCalledOnce(),
       );
+      expect(attended).not.toHaveBeenCalled();
       if (
         _label === 'mode' ||
         _label === 'mode running' ||
@@ -1154,6 +1163,7 @@ describe('AppContainer State Management', () => {
           ...(human ? { humanInput: { text } } : {}),
         });
       });
+      expect(attended).toHaveBeenCalledOnce();
       if (acceptCached) {
         expect(markToolResultsInjected).toHaveBeenCalledOnce();
         expect(addHistory).toHaveBeenCalledOnce();
@@ -3475,6 +3485,8 @@ describe('AppContainer State Management', () => {
     });
 
     it('marks Ctrl+Q submissions to wait for the idle boundary', () => {
+      const attended = vi.fn();
+      onMcpEventAttendance(mockConfig, attended);
       const mockQueueMessage = vi.fn();
       const mockSubmitQuery = vi.fn();
 
@@ -3521,6 +3533,7 @@ describe('AppContainer State Management', () => {
         false,
       );
       expect(mockSubmitQuery).not.toHaveBeenCalled();
+      expect(attended).toHaveBeenCalledOnce();
     });
 
     // #11626: Ctrl+Q is not shell-gated — `keyMatchers[Command.QUEUE_MESSAGE]`
@@ -5130,6 +5143,7 @@ describe('AppContainer State Management', () => {
       } | null;
       canUndoLastLoggedUserMessage: boolean;
       turnProducedMeaningfulContent: boolean;
+      hasPendingToolWork?: boolean;
       wasGoalTurn?: boolean;
       wasModPromptTurn?: boolean;
     }) => void;
@@ -5570,7 +5584,7 @@ describe('AppContainer State Management', () => {
       );
     });
 
-    it('auto-restores the just-submitted prompt when cancelling before any meaningful output', async () => {
+    it('auto-restores the submitted prompt only before output or tool work', async () => {
       // claude-code parity: ESC immediately after submit (model produced
       // nothing) rewinds the user item + trailing INFO and pulls the prompt
       // text back into the input box. Up-arrow history is implicitly cleaned
@@ -5639,6 +5653,15 @@ describe('AppContainer State Management', () => {
 
       await Promise.resolve();
       await Promise.resolve();
+
+      triggerCancel({
+        ...cancelInfoFor('what time is it?'),
+        hasPendingToolWork: true,
+      });
+      expect(mockTruncateToItem).not.toHaveBeenCalled();
+      expect(mockSetText).not.toHaveBeenCalled();
+      expect(mockStripOrphans).not.toHaveBeenCalled();
+      expect(mockRemoveLastUserMessage).not.toHaveBeenCalled();
 
       triggerCancel(cancelInfoFor('what time is it?'));
 

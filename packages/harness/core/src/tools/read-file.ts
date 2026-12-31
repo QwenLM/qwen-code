@@ -48,6 +48,7 @@ import { ToolErrorType } from './tool-error.js';
 import type { PartListUnion, PartUnion } from '@google/genai';
 
 import type { Config } from '../config/config.js';
+import type { AgentLoopContext } from '../config/agent-loop-context.js';
 
 import {
   READ_FILE_TOOL_NAME,
@@ -94,7 +95,11 @@ import {
 } from './jit-context.js';
 import { isAutoMemoryFile } from '../memory/structured-memory-store.js';
 import { memoryFreshnessNote } from '../memory/memory-age.js';
-import { isVisionSupportedModel } from '../config/models.js';
+import {
+  isVisionSupportedModel,
+  isVisionSupportedWithFallback,
+} from '../config/models.js';
+import { runLogger } from '../utils/runLogger.js';
 import { resolvePromptBundleForModel } from '../prompts/bundle-resolver.js';
 import { getReadFileDescription } from './definitions/tool-prompts/read-file.js';
 
@@ -345,6 +350,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
   private readonly resolvedPath: string;
   private readonly cwd: string;
   private maxReadTokens = MAX_READ_TOKENS;
+  private grepDeclared = false;
   private defaultLineLimit: number | undefined = DEFAULT_MAX_LINES_TEXT_FILE;
   protected readonly readFileStage = readFileStage;
   /** A CodeMode host delivers the image itself, so the result must carry base64. */
@@ -420,6 +426,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
         ctx.resultConsumption !== 'programmatic' &&
         ctx.dedupUnchangedReads !== false,
       ctx.modelEntry,
+      ctx.agentLoopContext ?? ctx.config,
     );
   }
 
@@ -430,7 +437,13 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
     mainAgent = false,
     dedupUnchangedReads = false,
     modelEntry?: import('../provider/model/model.js').Model,
+    caller: Pick<AgentLoopContext, 'getParentToolSchemas'> = this.config,
   ): Promise<ToolResult> {
+    // Use the calling agent's request snapshot, not the session's registered tools.
+    this.grepDeclared =
+      caller
+        .getParentToolSchemas?.()
+        ?.some(({ name }) => name === GREP_TOOL_NAME) ?? false;
     const observation: ReadPartialObservation = {
       gate: resolveReadPartialGate(
         mainAgent &&
@@ -701,6 +714,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
           ext,
           modelKey,
           modelEntry,
+          signal,
         );
         if (visionGate) return visionGate;
         try {
@@ -793,6 +807,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
                 ext,
                 modelKey,
                 modelEntry,
+                signal,
               );
               if (visionGate) return visionGate;
               return await readFileStage('content_processing', () =>
@@ -861,7 +876,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
         : undefined);
     const mode =
       (modelEntry === undefined && modelKey === undefined) ||
-      isVisionSupportedModel(model)
+      (await this.canReadImages(model, signal))
         ? 'images'
         : 'text';
     if (observation) observation.details = { read_pdf: {
@@ -979,7 +994,8 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
     _mode: 'read',
     ext: string,
     currentModel: string | undefined,
-    modelEntry?: import('../provider/model/model.js').Model,
+    modelEntry: import('../provider/model/model.js').Model | undefined,
+    signal: AbortSignal,
   ): Promise<ToolResult | null> {
     if (
       currentModel === undefined &&
@@ -992,7 +1008,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
       (this.hostImageRead || currentModel === undefined
         ? undefined
         : await this.config.getModelProviderManager().getModel(currentModel));
-    if (isVisionSupportedModel(model)) return null;
+    if (await this.canReadImages(model, signal)) return null;
     const msg =
       `This file is an image (${ext}). The current model does not support reading image files. ` +
       `You can describe what you need from this image, and the user can switch to a vision-capable model, ` +
@@ -1001,6 +1017,23 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
       llmContent: msg,
       returnDisplay: msg,
     };
+  }
+
+  private async canReadImages(
+    model: import('../provider/model/model.js').Model | undefined,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (isVisionSupportedModel(model)) return true;
+    if (!model || this.hostImageRead) return false;
+    try {
+      const supported = await isVisionSupportedWithFallback(model, this.config);
+      signal.throwIfAborted();
+      return supported;
+    } catch (error) {
+      signal.throwIfAborted();
+      runLogger.warn('Read vision fallback lookup failed', error);
+      return false;
+    }
   }
 
   /**
@@ -1189,12 +1222,12 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
     // Build output
     let llmContent: PartListUnion;
 
-    if (pastEof) {
-      llmContent = `<system-reminder>Warning: the file exists but is shorter than the provided offset (${offset}). The file has ${totalLines} lines.</system-reminder>`;
-    } else if (totalLines <= 1 && content === '') {
+    if (totalBytes === 0) {
       // Empty file
       llmContent =
         '<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>';
+    } else if (pastEof) {
+      llmContent = `<system-reminder>Warning: the file exists but is shorter than the provided offset (${offset}). The file has ${totalLines} lines.</system-reminder>`;
     } else {
       // Normal content: add line numbers
       llmContent = addLineNumbers({
@@ -1202,22 +1235,23 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
         startLine,
       });
 
-      if (isAutoPartial) {
+      if (isPartialView) {
+        const nextOffset = startLine + lineCount;
+        const searchHint = this.grepDeclared
+          ? `, or ${GREP_TOOL_NAME} to find a specific section`
+          : '';
         const reason =
           truncatedByBytes && truncatedByTokens
             ? 'file-size and token budgets'
             : truncatedByBytes
               ? 'file-size budget'
               : 'token budget';
-        const nextOffset = startLine + lineCount;
+        const page = isAutoPartial
+          ? `PARTIAL view: showing lines ${startLine}-${nextOffset - 1} of ${totalLines} because the default read range exceeded the ${reason}.`
+          : `Showing lines ${startLine}-${nextOffset - 1} of ${totalLines} using the default ${DEFAULT_MAX_LINES_TEXT_FILE}-line limit.`;
         llmContent +=
-          `\n\n<system-reminder>PARTIAL view: showing lines ${startLine}-${nextOffset - 1} of ${totalLines} because the default read range exceeded the ${reason}. ` +
-          `Call ${READ_FILE_TOOL_NAME} with offset=${nextOffset} limit=${lineCount} for the next page, or ${GREP_TOOL_NAME} to find a specific section. ` +
-          `Do NOT answer from this page alone if the answer may be further in the file.</system-reminder>`;
-      } else if (defaultPageTruncated) {
-        llmContent +=
-          `\n\n<system-reminder>Showing lines ${startLine}-${startLine + lineCount - 1} of ${totalLines} using the default ${DEFAULT_MAX_LINES_TEXT_FILE}-line limit. ` +
-          `Call ${READ_FILE_TOOL_NAME} with offset=${startLine + lineCount} limit=${lineCount} for the next page, or ${GREP_TOOL_NAME} to find a specific section. ` +
+          `\n\n<system-reminder>${page} ` +
+          `Call ${READ_FILE_TOOL_NAME} with offset=${nextOffset} limit=${lineCount} for the next page${searchHint}. ` +
           `Do NOT answer from this page alone if the answer may be further in the file.</system-reminder>`;
       }
     }
@@ -1296,6 +1330,33 @@ export class ReadFileTool extends BaseDeclarativeTool<
     };
   }
 
+  override validateToolParams(
+    params: ReadFileToolParams,
+    context?: ToolUseContext,
+  ): string | null {
+    const rawLimit: unknown = params?.limit;
+    if (rawLimit !== undefined) {
+      const input: unknown =
+        Array.isArray(rawLimit) && rawLimit.length === 1 ? rawLimit[0] : rawLimit;
+      const decimal = typeof input === 'string' ? input.trim() : '';
+      const limit = /^[+-]?\d+(\.\d+)?$/.test(decimal) ? Number(decimal) : input;
+      if (typeof limit !== 'number' || !Number.isFinite(limit)) {
+        return 'params/limit must be integer';
+      }
+      // Nonpositive numbers are omitted before checking for an integer.
+      // A quoted limit must represent an integer even when it is nonpositive.
+      if (!Number.isInteger(limit) && (typeof input === 'string' || limit > 0)) {
+        return 'params/limit must be integer';
+      }
+      if (limit <= 0) {
+        delete params.limit;
+      } else {
+        params.limit = limit;
+      }
+    }
+    return super.validateToolParams(params, context);
+  }
+
   protected override validateToolParamValues(
     params: ReadFileToolParams,
   ): string | null {
@@ -1316,13 +1377,6 @@ export class ReadFileTool extends BaseDeclarativeTool<
     if (hasBinaryExtension(resolvedPath)) {
       const ext = path.extname(resolvedPath).toLowerCase();
       return `This tool cannot read binary files. The file appears to be a binary ${ext} file. Please use appropriate tools for binary file analysis.`;
-    }
-
-    if (params.offset !== undefined && params.offset < 0) {
-      return 'offset must be a non-negative integer';
-    }
-    if (params.limit !== undefined && params.limit < 1) {
-      return 'limit must be a positive integer';
     }
 
     const pages = params.pages?.trim();
@@ -1358,7 +1412,14 @@ export class ReadFileTool extends BaseDeclarativeTool<
     context?: ToolUseContext,
   ): ToolInvocation<ReadFileToolParams, ToolResult> {
     if (context?.config) return this.bindToConfig(context.config).build(params);
-    return super.build(params, context);
+    const rawLimit = params?.limit;
+    try {
+      return super.build(params, context);
+    } catch (error) {
+      // The shared diagnostic pass may coerce a rejected limit in place.
+      if (rawLimit !== undefined) params.limit = rawLimit;
+      throw error;
+    }
   }
 
   protected createInvocation(

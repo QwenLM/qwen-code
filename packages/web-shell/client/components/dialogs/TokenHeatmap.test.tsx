@@ -86,6 +86,23 @@ describe('TokenHeatmap', () => {
     expect(container!.textContent).not.toContain('Cache: 150%');
   });
 
+  it('shows an unavailable cache marker when a day has no cache telemetry', () => {
+    const key = todayKey();
+    render(
+      <TokenHeatmap
+        heatmap={{ [key]: { tokens: 1_395_800_000, cacheReadRate: null } }}
+        days={365}
+      />,
+    );
+    const cell = container!.querySelector(`[data-date="${key}"]`)!;
+    expect(cell.getAttribute('data-cache')).toBeNull();
+    act(() => {
+      cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(container!.textContent).toContain('Cache: —');
+    expect(container!.textContent).not.toContain('Cache: 0%');
+  });
+
   it('localizes the month labels to the app language (zh-CN)', () => {
     render(
       <TokenHeatmap

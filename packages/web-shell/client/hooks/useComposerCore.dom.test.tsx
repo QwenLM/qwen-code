@@ -1891,7 +1891,13 @@ describe('useComposerCore paste', () => {
 
   it.each([
     { draft: 'old draft', from: 0, to: 9, paste: 'x'.repeat(8000) },
-    { draft: '', from: 0, to: 0, paste: '!echo ' + 'x'.repeat(8000) },
+    {
+      draft: '',
+      from: 0,
+      to: 0,
+      paste: '!echo ' + 'x'.repeat(8000),
+      shellModeEnabled: false,
+    },
     { draft: '', from: 0, to: 0, paste: '/fork ' + 'x'.repeat(8000) },
     { draft: '/fork ', from: 6, to: 6, paste: 'x'.repeat(8000) },
     { draft: '/clear', from: 0, to: 0, paste: 'x'.repeat(8000) },
@@ -1900,8 +1906,8 @@ describe('useComposerCore paste', () => {
     { draft: '  !echo ', from: 8, to: 8, paste: 'x'.repeat(8000) },
   ])(
     'keeps replacement and command pastes inline: $draft',
-    async ({ draft, from, to, paste }) => {
-      const { onSubmit } = await mount();
+    async ({ draft, from, to, paste, shellModeEnabled }) => {
+      const { onSubmit } = await mount({ shellModeEnabled });
       act(() => {
         latest!.setText(draft);
         latest!.viewRef.current!.dispatch({
@@ -2256,6 +2262,36 @@ describe('useComposerCore paste', () => {
       expect(latest!.getText()).toBe('');
     } finally {
       host.remove();
+    }
+  });
+
+  it('only takes typing from its own focused transcript', async () => {
+    await mount();
+    container!.setAttribute('data-web-shell-chat-surface', '');
+    const other = document.createElement('div');
+    other.setAttribute('data-web-shell-chat-surface', '');
+    document.body.append(other);
+    const list = document.createElement('div');
+    list.setAttribute('data-web-shell-message-list', '');
+    list.tabIndex = -1;
+    const button = document.createElement('button');
+    list.append(button);
+    const type = (target: HTMLElement) => {
+      target.focus();
+      expect(document.activeElement).toBe(target);
+      const init = { key: 'x', bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent('keydown', init));
+    };
+    try {
+      other.append(list);
+      act(() => type(list));
+      container!.prepend(list);
+      act(() => type(button));
+      expect(latest!.getText()).toBe('');
+      act(() => type(list));
+      expect(latest!.getText()).toBe('x');
+    } finally {
+      other.remove();
     }
   });
 
@@ -3994,6 +4030,7 @@ describe('useComposerCore tags', () => {
           undefined,
           undefined,
           expect.any(Function),
+          { shellMode: true },
         );
       }
       const panelDraft = action === 'edit' ? 'echo selected' : '';
@@ -4018,6 +4055,7 @@ describe('useComposerCore tags', () => {
       undefined,
       undefined,
       expect.any(Function),
+      { shellMode: true },
     );
     // Managed shell admission is asynchronous: until the host admits the
     // command, the selected match stays in the composer and shell mode is
@@ -4042,6 +4080,7 @@ describe('useComposerCore tags', () => {
       undefined,
       undefined,
       expect.any(Function),
+      { shellMode: true },
     );
     // A refused admission never fires the commit callback, so the command
     // stays in the composer as the live draft and shell mode is left on.

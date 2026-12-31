@@ -196,7 +196,7 @@ describe('WatchDiagnosticsSummary', () => {
     const toggle = container?.querySelector<HTMLButtonElement>(
       '[data-testid="pr-watch-diagnostics-toggle"]',
     );
-    expect(toggle?.textContent).toContain('看守诊断：');
+    expect(toggle?.textContent).toContain('监视诊断：');
     expect(toggle?.textContent).toContain('2 个待处理事件');
     expect(toggle?.textContent).toContain('2 个状态文件异常');
   });

@@ -20,7 +20,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
  - Always quote file paths that contain spaces with double quotes in your command (e.g., cd "path with spaces/file.txt")
  - Prefer absolute paths. Use \`(cd "path" && command)\` to change directories for one call. In particular, never prepend \`cd <current-directory>\` to a \`git\` command — \`git\` already operates on the current working tree, and the compound triggers a permission prompt.
  - For non-PTY foreground commands, \`timeout\` is in milliseconds (default 120000, max 600000). Eligible commands move to the background at this limit.
- - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default 600000, max 7200000). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.
+ - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default 1800000, max 7200000). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.
  - For git commands:
   - Prefer to create a new commit rather than amending an existing commit.
   - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.
@@ -30,7 +30,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
   - If your command is long running and you would like to be notified when it finishes — use \`run_in_background\`. No sleep needed.
   - Do not retry failing commands in a sleep loop — diagnose the root cause.
   - If waiting for a background task you started with \`run_in_background\`, you will be notified when it completes — do not poll.
-  - Keep foreground sleeps short. A leading literal \`sleep\` of at least 25 seconds starts in the background when eligible. Use Monitor with an \`until\` loop to wait for a condition when Monitor is available.
+  - Long leading \`sleep\` commands are blocked. To poll until a condition is met, use Monitor with an until-loop (e.g. \`until <check>; do sleep 2; done\`) — you get a notification when the loop exits. Do not chain shorter sleeps to work around the block.
  - When running \`find\`, search from \`.\` (or a specific path), not \`/\` — scanning the full filesystem can exhaust system resources on large trees.
  - When using \`find -regex\` with alternation, put the longest alternative first. Example: use \`'.*\\.\\(tsx\\|ts\\)'\` not \`'.*\\.\\(ts\\|tsx\\)'\` — the second form silently skips \`.tsx\` files.
 
@@ -136,7 +136,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
  - Always quote file paths that contain spaces with double quotes in your command (e.g., cd "path with spaces/file.txt")
  - Prefer absolute paths. Use \`(cd "path" && command)\` to change directories for one call. In particular, never prepend \`cd <current-directory>\` to a \`git\` command — \`git\` already operates on the current working tree, and the compound triggers a permission prompt.
  - For non-PTY foreground commands, \`timeout\` is in milliseconds (default 120000, max 600000). Eligible commands move to the background at this limit.
- - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default 600000, max 7200000). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.
+ - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default 1800000, max 7200000). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.
  - For git commands:
   - Prefer to create a new commit rather than amending an existing commit.
   - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.
@@ -146,7 +146,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
   - If your command is long running and you would like to be notified when it finishes — use \`run_in_background\`. No sleep needed.
   - Do not retry failing commands in a sleep loop — diagnose the root cause.
   - If waiting for a background task you started with \`run_in_background\`, you will be notified when it completes — do not poll.
-  - Keep foreground sleeps short. A leading literal \`sleep\` of at least 25 seconds starts in the background when eligible. Use Monitor with an \`until\` loop to wait for a condition when Monitor is available.
+  - Long leading \`sleep\` commands are blocked. To poll until a condition is met, use Monitor with an until-loop (e.g. \`until <check>; do sleep 2; done\`) — you get a notification when the loop exits. Do not chain shorter sleeps to work around the block.
  - When running \`find\`, search from \`.\` (or a specific path), not \`/\` — scanning the full filesystem can exhaust system resources on large trees.
  - When using \`find -regex\` with alternation, put the longest alternative first. Example: use \`'.*\\.\\(tsx\\|ts\\)'\` not \`'.*\\.\\(ts\\|tsx\\)'\` — the second form silently skips \`.tsx\` files.
 
@@ -500,7 +500,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
  - Always quote file paths that contain spaces with double quotes in your command (e.g., cd "path with spaces/file.txt")
  - Prefer absolute paths. Use \`(cd "path" && command)\` to change directories for one call. In particular, never prepend \`cd <current-directory>\` to a \`git\` command — \`git\` already operates on the current working tree, and the compound triggers a permission prompt.
  - For non-PTY foreground commands, \`timeout\` is in milliseconds (default 120000, max 600000). Eligible commands move to the background at this limit.
- - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default 600000, max 7200000). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.
+ - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default 1800000, max 7200000). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.
  - For git commands:
   - Prefer to create a new commit rather than amending an existing commit.
   - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.
@@ -510,7 +510,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
   - If your command is long running and you would like to be notified when it finishes — use \`run_in_background\`. No sleep needed.
   - Do not retry failing commands in a sleep loop — diagnose the root cause.
   - If waiting for a background task you started with \`run_in_background\`, you will be notified when it completes — do not poll.
-  - Keep foreground sleeps short. A leading literal \`sleep\` of at least 25 seconds starts in the background when eligible. Use Monitor with an \`until\` loop to wait for a condition when Monitor is available.
+  - Long leading \`sleep\` commands are blocked. To poll until a condition is met, use Monitor with an until-loop (e.g. \`until <check>; do sleep 2; done\`) — you get a notification when the loop exits. Do not chain shorter sleeps to work around the block.
  - When running \`find\`, search from \`.\` (or a specific path), not \`/\` — scanning the full filesystem can exhaust system resources on large trees.
  - When using \`find -regex\` with alternation, put the longest alternative first. Example: use \`'.*\\.\\(tsx\\|ts\\)'\` not \`'.*\\.\\(ts\\|tsx\\)'\` — the second form silently skips \`.tsx\` files.
 
@@ -641,7 +641,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
  - Always quote file paths that contain spaces with double quotes in your command (e.g., cd "path with spaces/file.txt")
  - Prefer absolute paths. Use \`(cd "path" && command)\` to change directories for one call. In particular, never prepend \`cd <current-directory>\` to a \`git\` command — \`git\` already operates on the current working tree, and the compound triggers a permission prompt.
  - For non-PTY foreground commands, \`timeout\` is in milliseconds (default 120000, max 600000). Eligible commands move to the background at this limit.
- - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default 600000, max 7200000). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.
+ - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default 1800000, max 7200000). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.
  - For git commands:
   - Prefer to create a new commit rather than amending an existing commit.
   - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.
@@ -651,7 +651,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
   - If your command is long running and you would like to be notified when it finishes — use \`run_in_background\`. No sleep needed.
   - Do not retry failing commands in a sleep loop — diagnose the root cause.
   - If waiting for a background task you started with \`run_in_background\`, you will be notified when it completes — do not poll.
-  - Keep foreground sleeps short. A leading literal \`sleep\` of at least 25 seconds starts in the background when eligible. Use Monitor with an \`until\` loop to wait for a condition when Monitor is available.
+  - Long leading \`sleep\` commands are blocked. To poll until a condition is met, use Monitor with an until-loop (e.g. \`until <check>; do sleep 2; done\`) — you get a notification when the loop exits. Do not chain shorter sleeps to work around the block.
  - When running \`find\`, search from \`.\` (or a specific path), not \`/\` — scanning the full filesystem can exhaust system resources on large trees.
  - When using \`find -regex\` with alternation, put the longest alternative first. Example: use \`'.*\\.\\(tsx\\|ts\\)'\` not \`'.*\\.\\(ts\\|tsx\\)'\` — the second form silently skips \`.tsx\` files.
 

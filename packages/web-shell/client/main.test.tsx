@@ -452,22 +452,19 @@ describe('StandaloneApp', () => {
     expect(reloadUrl).toContain('workspace=workspace-1');
   });
 
-  it('passes no app opinion while retaining standalone document defaults (#11955)', () => {
-    // "No opinion" (undefined) lets App resolve the daemon's effective
-    // ui.theme / general.language. The concrete document fallbacks stay on
-    // the separate chrome channel, where they cannot shadow settings.json.
+  it('provides the browser theme while allowing daemon language settings', () => {
     window.localStorage.clear();
     vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
     act(() => root.render(<StandaloneApp daemonToken="token" />));
 
-    expect(testState.props?.webShellProps.theme).toBeUndefined();
+    expect(testState.props?.webShellProps.theme).toBe('light');
     expect(testState.props?.webShellProps.language).toBeUndefined();
-    expect(testState.props?.chromeTheme).toBe('dark');
+    expect(testState.props?.chromeTheme).toBe('light');
     expect(testState.props?.chromeLanguage).toBe('zh-CN');
-    expect(document.documentElement.classList.contains('theme-dark')).toBe(
+    expect(document.documentElement.classList.contains('theme-light')).toBe(
       true,
     );
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
   it('keeps the stored theme and language as the entry opinion', () => {
@@ -482,34 +479,10 @@ describe('StandaloneApp', () => {
     window.localStorage.clear();
   });
 
-  it('syncs document chrome to settings-resolved values without adopting them as its opinion', ({
-    onTestFinished,
-  }) => {
+  it('keeps the document theme local while syncing the resolved language', () => {
     window.localStorage.clear();
-    const meta = document.createElement('meta');
-    meta.name = 'theme-color';
-    document.head.append(meta);
-    onTestFinished(() => meta.remove());
-    document.documentElement.classList.add('theme-dark', 'dark');
     act(() => root.render(<StandaloneApp daemonToken="token" />));
-    expect(document.documentElement.classList.contains('theme-dark')).toBe(
-      true,
-    );
-
-    expect(meta.content).toBe('#0d0d0d');
-    act(() => {
-      testState.props?.webShellProps.onThemeResolved?.('light');
-    });
-    expect(meta.content).toBe('#f8f9fb');
-
-    expect(document.documentElement.classList.contains('theme-light')).toBe(
-      true,
-    );
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-    // The resolved value stays settings-owned: never re-issued as a host
-    // prop and never written to localStorage, or the next settings.json
-    // edit would be shadowed by the stale copy.
-    expect(testState.props?.webShellProps.theme).toBeUndefined();
+    expect(testState.props?.webShellProps.onThemeResolved).toBeUndefined();
     expect(testState.props?.chromeTheme).toBe('light');
     expect(window.localStorage.getItem('qwen-code-web-shell-theme')).toBeNull();
 

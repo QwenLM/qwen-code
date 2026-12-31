@@ -14,6 +14,7 @@ import {
   getRemoteRunChipTasks,
   isComposerTask,
   sessionTabId,
+  sessionTabIdForTask,
 } from './composerTasks';
 
 const base = {
@@ -207,6 +208,22 @@ describe('getComposerTaskChipGroups', () => {
       group.kind,
       group.tasks.map((task) => task.id),
     ]);
+
+  it('omits foreground shells and idle teammates from background chips', () => {
+    expect(
+      summary([
+        {
+          ...base,
+          kind: 'shell',
+          isBackgrounded: false,
+          command: 'ls',
+          cwd: '/',
+        },
+        { ...base, kind: 'agent', isBackgrounded: true, isIdle: true },
+        shell('background', 'running'),
+      ]),
+    ).toEqual([['shell', ['background']]]);
+  });
 
   it('merges degraded tracking of duplicate session sends, preferring lost contact', () => {
     const session = (
@@ -725,5 +742,25 @@ describe('findComposerTaskTab', () => {
     expect(findComposerTaskTab([local], session, 'source')).toBe(local);
     expect(findComposerTaskTab([local], remote, 'source')).toBeUndefined();
     expect(findComposerTaskTab([local, linked], remote, 'source')).toBe(linked);
+  });
+
+  it('keeps local same-id session tabs separate by workspace identity', () => {
+    const taskA = { ...session, workspaceCwd: '/ws/a' };
+    const taskB = { ...session, workspaceCwd: '/ws/b' };
+    const tabA: ArtifactPanelTab = {
+      ...tab(sessionTabId(taskA)),
+      workspaceCwd: '/ws/a',
+    };
+    expect(sessionTabIdForTask([tabA], taskA)).toBe(tabA.id);
+    const idB = sessionTabIdForTask([tabA], taskB);
+    expect(idB).not.toBe(tabA.id);
+    const tabB: ArtifactPanelTab = {
+      ...tab(idB),
+      workspaceCwd: '/ws/b',
+    };
+    expect(findComposerTaskTab([tabA, tabB], taskA, 'source')).toBe(tabA);
+    expect(findComposerTaskTab([tabA, tabB], taskB, 'source')).toBe(tabB);
+    expect(findComposerTaskTab([tabA], taskB, 'source')).toBeUndefined();
+    expect(sessionTabIdForTask([tabA, tabB], taskB)).toBe(idB);
   });
 });

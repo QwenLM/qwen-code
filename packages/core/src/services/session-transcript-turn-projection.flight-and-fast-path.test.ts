@@ -19,6 +19,7 @@ import {
 } from './session-scanner.js';
 import {
   clearSessionTranscriptIndexCacheEntriesForTest,
+  getSessionTranscriptBuildSemaphoreStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
   SessionTranscriptSnapshotUnavailableError,
@@ -33,9 +34,13 @@ import {
 } from './session-transcript-turn-projection.js';
 import { getTurnProjectionFlightStatsForTest } from './session-transcript-turn-projection-flight.js';
 import {
+  beginTurnProjectionWarm,
+  persistedTranscriptTurnProjectionCachePath,
   setPersistedTranscriptIndexBodyDecodeHookForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
+  setPersistedTranscriptIndexInspectLockReadHookForTest,
   setPersistedTranscriptIndexLookupEntryHookForTest,
+  waitForTurnProjectionWarm,
 } from './session-transcript-index-cache.js';
 
 const SESSION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -190,6 +195,149 @@ describe('session-transcript-turn-projection single-flight, fallback memo, and s
       allowPersistedIndexCache: true,
     });
   }
+
+  async function createWarmTarget() {
+    await fs.writeFile(filePath, buildMultiTurnHooksTranscript(4).content);
+    const st = await fs.stat(filePath);
+    return {
+      runtimeBaseDir: runtimeDir,
+      filePath,
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize: st.size,
+      lastUpdated: new Date(st.mtimeMs).toISOString(),
+    };
+  }
+
+  it('joins publication before taking a permit, then validates and reuses the disk projection', async () => {
+    const target = await createWarmTarget();
+    const reader = newTrustedReader();
+    const expected = await reader.readTurnIndexPage(SESSION_ID);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const projection = persistedTranscriptTurnProjectionCachePath(
+      runtimeDir,
+      filePath,
+    );
+    const staged = path.join(tmpDir, 'staged');
+    await fs.rename(projection, staged);
+    const finish = await beginTurnProjectionWarm(target);
+    expect(finish).toBeDefined();
+    const inspected = createDeferred();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(() =>
+      inspected.resolve(),
+    );
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => events.push(e));
+    const page = reader.readTurnIndexPage(SESSION_ID);
+    await inspected.promise;
+    expect(getSessionTranscriptBuildSemaphoreStatsForTest().active).toBe(0);
+    await fs.rename(staged, projection);
+    await finish!();
+    expect(await page).toEqual(expected);
+    expect(events.map((e) => e.mode)).toEqual(['disk_hit']);
+  });
+
+  it('does not wait on a different runtime, rewrite, append or replacement', async () => {
+    const target = await createWarmTarget();
+    const finish = await beginTurnProjectionWarm(target);
+    expect(finish).toBeDefined();
+    const inspect = vi.fn();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(inspect);
+    for (const change of [
+      { runtimeBaseDir: tmpDir },
+      { lastUpdated: new Date(0).toISOString() },
+      { snapshotSize: target.snapshotSize + 1 },
+      {
+        fileIdentity: {
+          ...target.fileIdentity,
+          ino: target.fileIdentity.ino + 1,
+        },
+      },
+    ]) {
+      await waitForTurnProjectionWarm(
+        { ...target, ...change },
+        new AbortController().signal,
+      );
+    }
+    expect(inspect).not.toHaveBeenCalled();
+    await finish!();
+  });
+
+  it('detaches a cancelled reader without releasing the producer marker and falls back after a failed warm', async () => {
+    const target = await createWarmTarget();
+    const finish = await beginTurnProjectionWarm(target);
+    expect(finish).toBeDefined();
+    const ctrl = new AbortController();
+    const inspected = createDeferred();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(() =>
+      inspected.resolve(),
+    );
+    const reader = newTrustedReader();
+    const pending = reader.readTurnIndexPage(SESSION_ID, {
+      signal: ctrl.signal,
+    });
+    await inspected.promise;
+    ctrl.abort();
+    await expect(pending).rejects.toBe(ctrl.signal.reason);
+    expect(await beginTurnProjectionWarm(target)).toBeUndefined();
+    const retry = createDeferred();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(() =>
+      retry.resolve(),
+    );
+    const page = reader.readTurnIndexPage(SESSION_ID);
+    await retry.promise;
+    await finish!();
+    expect((await page).totalTurns).toBe(4);
+  });
+
+  it('bounds a live wait and leaves stale markers to cache maintenance', async () => {
+    const target = await createWarmTarget();
+    const finish = await beginTurnProjectionWarm(target);
+    expect(finish).toBeDefined();
+    const signal = new AbortController().signal;
+    let marker = '';
+    setPersistedTranscriptIndexInspectLockReadHookForTest((file) => {
+      marker = file;
+    });
+    let clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => {
+      clock += 7000;
+      return clock;
+    });
+    try {
+      await waitForTurnProjectionWarm(target, signal);
+      expect(marker).toBeTruthy();
+      expect(now.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      now.mockRestore();
+    }
+    await fs.utimes(marker, 0, 0);
+    const inspect = vi.fn();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(inspect);
+    await waitForTurnProjectionWarm(target, signal);
+    expect(inspect).not.toHaveBeenCalled();
+    await finish!();
+  });
+
+  it('keeps a frozen cursor off the live wait path', async () => {
+    const target = await createWarmTarget();
+    const reader = newTrustedReader();
+    const { snapshot } = await reader.readTurnIndexPage(SESSION_ID, {
+      limit: 1,
+    });
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const finish = await beginTurnProjectionWarm(target);
+    expect(finish).toBeDefined();
+    const inspect = vi.fn();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(inspect);
+    const page = await reader.readTurnIndexPage(SESSION_ID, {
+      snapshot,
+      start: 0,
+      limit: 1,
+    });
+    expect(page.turns[0]?.ordinal).toBe(0);
+    expect(inspect).not.toHaveBeenCalled();
+    await finish!();
+  });
 
   it.skipIf(!resolveSessionScanner())(
     'deduplicates 6 concurrent cold readTurnHooksPage requests into a single native scan and disk probe',

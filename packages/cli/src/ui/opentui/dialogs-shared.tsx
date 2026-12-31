@@ -41,6 +41,7 @@ import {
   applyNumberSelectKey,
   computeInitialActiveIndex,
   findNextEnabledIndex,
+  findNextEnabledIndexClamped,
   followScrollOffset,
   getSelectionScrollOffset,
   selectionWindow,
@@ -118,7 +119,6 @@ export function DialogFrame(props: {
       borderStyle="rounded"
       border={props.bodyLayout?.border === false ? [] : true}
       borderColor={props.borderColor ?? C.borderDefault}
-      backgroundColor={C.surface}
       paddingLeft={1}
       paddingRight={1}
       paddingTop={props.bodyLayout?.compact ? 0 : 1}
@@ -181,7 +181,7 @@ export function DialogTabBar(props: {
                   ? 'screen-reader-selected-tab'
                   : 'screen-reader-unselected-tab'
               }
-              fg={active ? '#000000' : C.dim}
+              fg={active ? C.hover : C.dim}
               bg={active ? C.accent : undefined}
               attributes={active ? 1 : undefined}
             >
@@ -232,6 +232,8 @@ export interface UseDialogSelectResult<TItem extends DialogListItem<unknown>> {
   setActiveIndex: (index: number) => void;
   /** Click-to-choose: highlight + select the row (disabled rows ignored). */
   selectIndex: (index: number) => void;
+  /** Scroll one enabled row up or down without wrapping (mouse wheel). */
+  wheelScroll: (direction: 'up' | 'down') => void;
   highlightIndex: (index: number) => void;
   items: readonly TItem[];
 }
@@ -437,6 +439,18 @@ export function useDialogSelect<TItem extends DialogListItem<unknown>>(
     onSelect?.(item.value);
   };
 
+  const wheelScroll = (direction: 'up' | 'down') => {
+    if (items.length === 0) return;
+    const next = findNextEnabledIndexClamped(
+      items,
+      cursorRef.current,
+      direction,
+    );
+    if (next !== cursorRef.current) {
+      setActiveIndex(next);
+    }
+  };
+
   const handleKey = (key: KeyEvent) => {
     if (!focused || items.length === 0) return;
     const original = toOriginalKey(key);
@@ -579,6 +593,7 @@ export function useDialogSelect<TItem extends DialogListItem<unknown>>(
     setScrollOffset,
     setActiveIndex,
     selectIndex,
+    wheelScroll,
     highlightIndex,
     items,
   };
@@ -598,6 +613,7 @@ export interface DialogSelectProps<TItem extends DialogListItem<unknown>> {
   onWheel?: (direction: 'up' | 'down') => void;
   /** Click-to-choose (highlight + select in one gesture). */
   onSelectIndex?: (index: number) => void;
+  highlightStyle?: 'classic' | 'palette';
   renderLabel?: (
     item: TItem,
     context: { isSelected: boolean; titleColor: string },
@@ -609,9 +625,33 @@ export interface DialogSelectProps<TItem extends DialogListItem<unknown>> {
  * 2-wide `›` indicator, right-aligned `N.` number column, then the label;
  * selected rows use the success color, disabled rows dim.
  */
+export function useWheelHoverGuard() {
+  const wheelPosRef = useRef<{ x: number; y: number } | null>(null);
+  return {
+    recordWheel(event?: { x?: number; y?: number }) {
+      if (typeof event?.x === 'number' && typeof event?.y === 'number') {
+        wheelPosRef.current = { x: event.x, y: event.y };
+      }
+    },
+    shouldIgnoreHover(event?: { x?: number; y?: number }): boolean {
+      const pos = wheelPosRef.current;
+      if (!pos) return false;
+      if (typeof event?.x !== 'number' || typeof event?.y !== 'number') {
+        return false;
+      }
+      if (event.x === pos.x && event.y === pos.y) {
+        return true;
+      }
+      wheelPosRef.current = null;
+      return false;
+    },
+  };
+}
+
 export function DialogSelect<TItem extends DialogListItem<unknown>>(
   props: DialogSelectProps<TItem>,
 ) {
+  const hoverGuard = useWheelHoverGuard();
   const {
     items,
     activeIndex,
@@ -623,39 +663,55 @@ export function DialogSelect<TItem extends DialogListItem<unknown>>(
     onHover,
     onWheel,
     onSelectIndex,
+    highlightStyle = 'classic',
     renderLabel,
   } = props;
 
   const window_ = selectionWindow(scrollOffset, items.length, maxItemsToShow);
   const visible = items.slice(window_.start, window_.end);
   const numberColumnWidth = String(items.length).length;
+  const isPalette = highlightStyle === 'palette';
 
   return (
     <box
       flexDirection="column"
       onMouseScroll={(e) => {
         const direction = e.scroll?.direction;
-        if (direction === 'up' || direction === 'down') onWheel?.(direction);
+        if (direction === 'up' || direction === 'down') {
+          e.stopPropagation?.();
+          hoverGuard.recordWheel(e);
+          onWheel?.(direction);
+        }
       }}
     >
       {showScrollArrows && <text fg={window_.showUp ? C.text : C.dim}>▲</text>}
       {visible.map((item, rowIndex) => {
         const itemIndex = window_.start + rowIndex;
         const isSelected = focused && activeIndex === itemIndex;
-        const titleColor = isSelected
-          ? C.green
-          : item.disabled
+        const titleColor = isPalette
+          ? item.disabled
             ? C.dim
-            : C.text;
-        const numberColor =
-          !showNumbers || (!focused && !item.disabled) ? C.dim : titleColor;
+            : C.text
+          : isSelected
+            ? C.green
+            : item.disabled
+              ? C.dim
+              : C.text;
+        const numberColor = isPalette
+          ? C.dim
+          : !showNumbers || (!focused && !item.disabled)
+            ? C.dim
+            : titleColor;
         const numberText = `${String(itemIndex + 1).padStart(numberColumnWidth)}.`;
         return (
           <box
             key={item.key}
             id={`screen-reader-${isSelected ? 'selected' : 'unselected'}-option${item.disabled ? '-disabled' : ''}`}
             flexDirection="row"
-            onMouseOver={() => {
+            width={isPalette ? '100%' : undefined}
+            backgroundColor={isPalette && isSelected ? C.hover : undefined}
+            onMouseOver={(e) => {
+              if (hoverGuard.shouldIgnoreHover(e)) return;
               if (!item.disabled) onHover?.(itemIndex);
             }}
             onMouseUp={(e) => {
@@ -665,7 +721,7 @@ export function DialogSelect<TItem extends DialogListItem<unknown>>(
             }}
           >
             <box width={2} flexShrink={0}>
-              <text fg={isSelected ? C.green : C.text}>
+              <text fg={isSelected ? (isPalette ? C.accent : C.green) : C.text}>
                 {isSelected ? '›' : ' '}
               </text>
             </box>
@@ -674,7 +730,7 @@ export function DialogSelect<TItem extends DialogListItem<unknown>>(
                 <text fg={numberColor}>{numberText}</text>
               </box>
             )}
-            <box flexGrow={1}>
+            <box flexGrow={1} flexShrink={1}>
               {renderLabel ? (
                 renderLabel(item, { isSelected, titleColor })
               ) : (

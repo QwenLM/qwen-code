@@ -5,6 +5,7 @@ import {
   EllipsisIcon,
   FolderClosedIcon,
   GaugeIcon,
+  Globe2Icon,
   LayoutListIcon,
   LayersIcon,
   PackageIcon,
@@ -101,6 +102,8 @@ interface ChatContextHeaderProps {
   workspaceName?: string;
   /** Full workspace path, shown as the leading icon's hover tooltip. */
   workspacePath?: string;
+  /** Marks the header workspace icon with a remote globe indicator when backed by a remote worker. */
+  workspaceRemote?: boolean;
   /**
    * Hides the leading workspace icon when the new-task composer's workspace
    * selector is visible and already names the workspace.
@@ -145,6 +148,8 @@ interface ChatContextHeaderProps {
   ) => ReactNode;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
+  /** Renders an optional trailing action button at the end of header actions. */
+  renderTrailingAction?: (actionClassName: string) => ReactNode;
 }
 
 export function ChatContextHeader({
@@ -155,6 +160,7 @@ export function ChatContextHeader({
   location,
   workspaceName,
   workspacePath,
+  workspaceRemote = false,
   hideWorkspaceIcon,
   environmentOpen,
   environmentAvailable,
@@ -176,6 +182,7 @@ export function ChatContextHeader({
   compactActions,
   renderMobileAccess,
   renderLeadingAction,
+  renderTrailingAction,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
   const header = useRef<HTMLElement>(null);
@@ -276,13 +283,30 @@ export function ChatContextHeader({
                 onClick={onOpenFiles}
                 className={styles.workspaceIcon}
                 data-testid="chat-header-workspace"
+                data-workspace-execution={
+                  workspaceRemote ? 'remote-worker' : undefined
+                }
                 aria-label={
                   onOpenFiles
                     ? `${t('files.description')}: ${workspaceAriaLabel}`
                     : workspaceAriaLabel
                 }
               >
-                <FolderClosedIcon />
+                {workspaceRemote ? (
+                  <span className={styles.workspaceRemoteWrap}>
+                    <FolderClosedIcon
+                      className={styles.workspaceIconFolder}
+                      aria-hidden="true"
+                    />
+                    <Globe2Icon
+                      className={styles.workspaceRemoteBadge}
+                      data-testid="chat-header-workspace-remote-icon"
+                      aria-hidden="true"
+                    />
+                  </span>
+                ) : (
+                  <FolderClosedIcon />
+                )}
               </WorkspaceIcon>
             </TooltipTrigger>
             <TooltipContent side="bottom">
@@ -543,6 +567,7 @@ export function ChatContextHeader({
             </span>
           </button>
         )}
+        {renderTrailingAction?.(styles.action)}
       </div>
     </header>
   );

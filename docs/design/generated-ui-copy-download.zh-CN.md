@@ -89,7 +89,7 @@ Web Shell 自己校验每个请求，不依赖 App 的检查。以下情况宿�
 
 **下载。** 宿主用文本构造一个 `Blob`，以清理后的文件名点击一个临时链接，随后释放 object URL。浏览器仍可能询问或拦截，所以结果只说明下载已开始，而不说明文件已保存。
 
-**结果。** 宿主栏在一个 `role="status"` 元素里显示每次结果。它的 `data-generated-ui-effect` 属性取值为 `copied`、`copy-pending`（等待点击宿主栏的 Copy 按钮）、`downloaded` 和 `refused`。`data-generated-ui-effect-count` 属性随每次结果递增（包括宿主栏 Copy 按钮带来的结果），所以重复的结果（例如连续两次 `copied`）也是一次新的观测。保存状态仍使用自己的 `data-generated-ui-save` 属性。只要卡片有动作结果，宿主栏就会显示，而不再只在卡片被保留或保存状态时显示；宿主也会为内置卡片安装请求处理函数，无论它有没有卡片 id。
+**结果。** 视图下方的宿主栏在一个 `role="status"` 元素里显示每次结果。它的 `data-generated-ui-effect` 属性取值为 `copied`、`copy-pending`（等待点击宿主栏的 Copy 按钮）、`downloaded` 和 `refused`。`data-generated-ui-effect-count` 属性随每次结果递增（包括宿主栏 Copy 按钮带来的结果），所以重复的结果（例如连续两次 `copied`）也是一次新的观测。保存状态仍使用自己的 `data-generated-ui-save` 属性。只要卡片有动作结果或保存失败，宿主栏就会显示；宿主也会为内置卡片安装请求处理函数，无论它有没有卡片 id。
 
 ## 限制
 

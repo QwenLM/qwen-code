@@ -33,8 +33,10 @@ import {
 import { AlreadyReportedError } from './utils/errors.js';
 import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
+import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
 import { commandMetadata } from './commands/command-metadata.js';
 import {
   MCP_COMMANDS,
@@ -69,21 +71,29 @@ const mocks = vi.hoisted(() => ({
   runSessionSendMcp: vi.fn(),
   runManagedRuntimeAttestationWorker: vi.fn(),
   runManagedRuntimeBootstrap: vi.fn(),
+  runManagedRuntimeBootstrapWorker: vi.fn(),
 }));
 
-vi.mock('./serve/managed-runtime-bootstrap.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
 }));
 
-vi.mock('./commands/agents/session-send-mcp-server.js', () => ({
-  runSessionSendMcp: mocks.runSessionSendMcp,
+vi.mock('@qwen-code/serve/managed-runtime-ssh-worker.js', () => ({
+  runManagedRuntimeBootstrapWorker: mocks.runManagedRuntimeBootstrapWorker,
 }));
 
-vi.mock('./serve/workspace-recovery-worker.js', () => ({
+vi.mock(
+  '@qwen-code/serve/support/commands/agents/session-send-mcp-server.js',
+  () => ({
+    runSessionSendMcp: mocks.runSessionSendMcp,
+  }),
+);
+
+vi.mock('@qwen-code/serve/workspace-recovery-worker.js', () => ({
   runWorkspaceRecoveryWorker: mocks.runWorkspaceRecoveryWorker,
 }));
 
-vi.mock('./serve/managed-runtime-attestation-worker.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-attestation-worker.js', () => ({
   runManagedRuntimeAttestationWorker: mocks.runManagedRuntimeAttestationWorker,
 }));
 
@@ -91,11 +101,15 @@ vi.mock('./llm.js', () => ({
   main: mocks.main,
 }));
 
+vi.mock('./utils/flush-stdout.js', () => ({
+  exitAfterStdout: vi.fn((code: number) => process.exit(code)),
+}));
+
 vi.mock('./utils/bundled-chunk-resolver.js', () => ({
   installBundledChunkResolver: mocks.installBundledChunkResolver,
 }));
 
-vi.mock('./serve/fast-path.js', () => ({
+vi.mock('@qwen-code/serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 
@@ -183,9 +197,7 @@ describe('resolveBootstrapRoute', () => {
     expect(resolveBootstrapRoute(['mcp', '--version'])).toBe('version');
     expect(resolveBootstrapRoute(['serve', '--help'])).toBe('serve');
     expect(resolveBootstrapRoute(['mcp', '--help'])).toBe('mcp');
-    expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe(
-      'managed-runtime-worker',
-    );
+    expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe('worker');
     expect(
       resolveBootstrapRoute([
         'agents',
@@ -193,7 +205,7 @@ describe('resolveBootstrapRoute', () => {
         '--url',
         'http://127.0.0.1:4170/x/send',
       ]),
-    ).toBe('session-send-mcp');
+    ).toBe('worker');
     expect(
       resolveBootstrapRoute(['agents', 'join', 'https://hub/join/w']),
     ).toBe('default');
@@ -815,7 +827,14 @@ describe('runCliEntry', () => {
   });
 
   it('prints the version without loading the full CLI graph', async () => {
-    await runCliEntry(['--version']);
+    process.env['QWEN_SERVE_PROCESS_STARTED_AT'] =
+      `${process.pid}:2026-12-23T00:00:00.000Z`;
+    try {
+      await runCliEntry(['--version']);
+      expect(process.env['QWEN_SERVE_PROCESS_STARTED_AT']).toBeUndefined();
+    } finally {
+      delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
+    }
 
     expect(stdout.join('')).toContain('9.9.9');
     expect(mocks.main).not.toHaveBeenCalled();
@@ -915,12 +934,31 @@ describe('runCliEntry', () => {
   });
 
   it('starts the Runtime worker in standby mode without starting the CLI', async () => {
+    process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'] = 'guard-secret';
+    mocks.runManagedRuntimeAttestationWorker.mockImplementationOnce(
+      async () => {
+        expect(
+          process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'],
+        ).toBeUndefined();
+      },
+    );
     await runCliEntry(['managed-runtime-worker', '--standby']);
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       undefined,
       undefined,
       { standby: true },
     );
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
+  it('runs the worker role it routed to when the script path is repeated', async () => {
+    await runCliEntry([
+      '/repo/dist/cli.js',
+      '/repo/dist/cli.js',
+      'managed-runtime-worker',
+      '--standby',
+    ]);
+    expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledOnce();
     expect(mocks.main).not.toHaveBeenCalled();
   });
 
@@ -932,6 +970,7 @@ describe('runCliEntry', () => {
     ]);
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       '/boot.json',
+      undefined,
       undefined,
     );
     expect(mocks.main).not.toHaveBeenCalled();
@@ -947,6 +986,7 @@ describe('runCliEntry', () => {
       expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
         '/boot.json',
         4096,
+        undefined,
       );
       expect(mocks.main).not.toHaveBeenCalled();
     },
@@ -955,13 +995,21 @@ describe('runCliEntry', () => {
   it('runs a managed update worker without starting the CLI', async () => {
     process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'] = '2.0.0';
     process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'] = 'guard-secret';
+    process.env['QWEN_SERVE_PROCESS_STARTED_AT'] =
+      `${process.pid}:2026-12-23T00:00:00.000Z`;
     mocks.installManagedNpmUpdate.mockImplementationOnce(async () => {
       expect(
         process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'],
       ).toBeUndefined();
+      expect(process.env['QWEN_SERVE_PROCESS_STARTED_AT']).toBeUndefined();
     });
 
-    await runCliEntry([]);
+    try {
+      await runCliEntry([]);
+      expect(process.env['QWEN_SERVE_PROCESS_STARTED_AT']).toBeUndefined();
+    } finally {
+      delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
+    }
 
     expect(mocks.installManagedNpmUpdate).toHaveBeenCalledWith('2.0.0');
     expect(process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION']).toBeUndefined();
@@ -1319,6 +1367,33 @@ describe('runCliEntry', () => {
           '/tmp/test-compile-cache',
         );
 
+        const checkWorkerCached = async (args: string[]) => {
+          enableSpy.mockClear();
+          process.env['NODE_COMPILE_CACHE'] = '/tmp/inherited-cache';
+          delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+          const worker =
+            args[0] === 'managed-runtime-worker'
+              ? mocks.runManagedRuntimeAttestationWorker
+              : mocks.runManagedRuntimeBootstrapWorker;
+          worker.mockImplementationOnce(() => {
+            expect(enableSpy).toHaveBeenCalledTimes(1);
+          });
+          await runCliEntry(args);
+          expect(enableSpy).toHaveBeenCalledTimes(1);
+          expect(process.env['NODE_COMPILE_CACHE']).toBeUndefined();
+          expect(
+            process.env['QWEN_CODE_PENDING_COMPILE_CACHE'],
+          ).toBeUndefined();
+        };
+        await checkWorkerCached(['managed-runtime-worker']);
+        await checkWorkerCached([
+          'managed-runtime-bootstrap-worker',
+          '/tmp/runtime',
+        ]);
+        expect(mocks.runManagedRuntimeBootstrapWorker).toHaveBeenCalledWith(
+          '/tmp/runtime',
+        );
+
         // An explicit cache directory always wins over the generated one.
         enableSpy.mockClear();
         process.env['NODE_COMPILE_CACHE'] = '/tmp/explicit-cache';
@@ -1386,8 +1461,22 @@ describe('runCliEntry', () => {
     },
   );
 
-  it.each([[], ['--help'], ['--version'], ['--acp=false']])(
-    'does not install the chunk resolver for %j',
+  it.each([[], ['--acp=false']])(
+    'installs the chunk resolver once before default full CLI startup for %j',
+    async (...argv) => {
+      mocks.main.mockImplementationOnce(async () => {
+        expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      });
+
+      await runCliEntry(argv);
+
+      expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      expect(mocks.main).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([['--help'], ['--version']])(
+    'does not install the chunk resolver for lightweight fast path %j',
     async (...argv) => {
       await runCliEntry(argv);
 
@@ -1573,10 +1662,19 @@ describe('bootstrap import boundaries', () => {
     const install = source.indexOf(
       'installBundledChunkResolver(import.meta.url)',
     );
-    const fastPathImport = source.indexOf("import('./serve/fast-path.js')");
+    const fastPathImport = source.indexOf("'@qwen-code/serve/fast-path.js'");
 
     expect(install).toBeGreaterThan(-1);
     expect(fastPathImport).toBeGreaterThan(install);
+  });
+
+  it('does not statically import the full gemini entry before the serve fast path can run', () => {
+    const cliSource = readFileSync('src/cli.ts', 'utf8');
+
+    expect(cliSource).not.toContain("import './llm.js'");
+    expect(cliSource).not.toContain("import { main } from './llm.js'");
+    expect(cliSource).not.toContain("process.argv[2] === 'serve'");
+    expect(cliSource).toContain("'@qwen-code/serve/fast-path.js'");
   });
 
   it('keeps fast-path-only dependencies out of static imports', () => {
@@ -2198,6 +2296,16 @@ describe('bootstrap import boundaries', () => {
       ),
     ]);
     expect(bootstrapCommands).toEqual(registeredCommands);
+
+    const bootstrapDescriptions = Object.fromEntries(
+      TOP_LEVEL_COMMANDS.map(([command, description]) => [
+        command.split(' ')[0],
+        description,
+      ]),
+    );
+    for (const metadata of Object.values(serveCommandMetadata)) {
+      expect(bootstrapDescriptions[metadata.command]).toBe(metadata.describe);
+    }
   });
 
   it('keeps bootstrap MCP help commands aligned with MCP registrations', () => {
@@ -2405,16 +2513,18 @@ describe('bootstrap error handling', () => {
     },
   );
 
-  it('prints FatalError messages and exits with their code', async () => {
+  it('prints FatalError messages before waiting for stdout', async () => {
     process.env['NO_COLOR'] = '1';
+    vi.mocked(exitAfterStdout).mockImplementationOnce((code) => {
+      const output = stderr.join('');
+      expect(output).toContain('fatal boom');
+      expect(output).not.toContain('\x1b[31m');
+      return process.exit(code);
+    });
 
     await expect(
       handleCriticalError(new FatalError('fatal boom', 42)),
     ).rejects.toThrow('process.exit:42');
-
-    const output = stderr.join('');
-    expect(output).toContain('fatal boom');
-    expect(output).not.toContain('\x1b[31m');
   });
 
   it('prints FatalError messages in red when color is enabled', async () => {
@@ -2433,16 +2543,20 @@ describe('bootstrap error handling', () => {
     ).rejects.toThrow('process.exit:7');
 
     expect(stderr.join('')).toBe('');
+    expect(exitAfterStdout).toHaveBeenCalledWith(7);
   });
 
-  it('prints unexpected errors with the generic critical header', async () => {
+  it('prints unexpected errors before waiting for stdout', async () => {
+    vi.mocked(exitAfterStdout).mockImplementationOnce((code) => {
+      const output = stderr.join('');
+      expect(output).toContain('An unexpected critical error occurred:');
+      expect(output).toContain('generic boom');
+      return process.exit(code);
+    });
+
     await expect(
       handleCriticalError(new Error('generic boom')),
     ).rejects.toThrow('process.exit:1');
-
-    const output = stderr.join('');
-    expect(output).toContain('An unexpected critical error occurred:');
-    expect(output).toContain('generic boom');
   });
 
   it('recognizes expected PTY race errors', () => {

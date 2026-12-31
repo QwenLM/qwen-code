@@ -7,6 +7,7 @@
 
 import type { ApiKeyResolver } from '../../auth/apiKeyResolver.js';
 import type { BearerResolver } from '../../auth/bearerResolver.js';
+import type { ProxyInstance } from '../../client/proxy/proxyInstance.js';
 import type { CustomProviderRoutingPurpose } from '../custom/types.js';
 import type {
   ResolvedEndpoint,
@@ -79,6 +80,8 @@ export class CustomProviderConfig
   readonly routing: Partial<Record<CustomProviderRoutingPurpose, string>>;
   /** model.key → 提示词缓存断点；缺席的模型不发送缓存断点。 */
   readonly promptCache: ReadonlyMap<string, ModelCacheControl>;
+  /** 借用宿主共享的代理实例，由出站管线在每次请求时读取。 */
+  readonly proxyInstance?: ProxyInstance;
 
   constructor(options: {
     providerId: string;
@@ -91,6 +94,8 @@ export class CustomProviderConfig
     streamIdleTimeoutMs?: number;
     routing?: Partial<Record<CustomProviderRoutingPurpose, string>>;
     promptCache?: ReadonlyMap<string, ModelCacheControl>;
+    /** 由宿主提供并管理生命周期的共享代理实例。 */
+    proxyInstance?: ProxyInstance;
   }) {
     this.providerId = options.providerId;
     this.baseUrl = options.baseUrl;
@@ -102,6 +107,7 @@ export class CustomProviderConfig
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs;
     this.routing = options.routing ?? {};
     this.promptCache = options.promptCache ?? new Map();
+    this.proxyInstance = options.proxyInstance;
   }
 
   /**

@@ -11,8 +11,10 @@ import type { ToolFactory } from '../../tools/tool-registry.js';
 import type { ToolName } from '../../tools/tool-utils.js';
 
 /**
- * MCP Events run behind `experimental.mcpEvents`, and only in the interactive
- * TUI: no other surface delivers the notices of a running subscription.
+ * MCP Events run behind `experimental.mcpEvents`, in the interactive TUI and in
+ * ACP sessions: only these deliver the notices of a running subscription and
+ * can ask a person to approve one. Stream-json sessions also resolve to the ACP
+ * interaction mode, so the ACP check reads the ACP flag itself.
  */
 export function isMcpEventsActive(
   config: Pick<
@@ -25,7 +27,8 @@ export function isMcpEventsActive(
 ): boolean {
   return (
     config.mcpEvents === true &&
-    resolveInteractionMode(config) === 'interactive'
+    (config.getExperimentalZedIntegration() ||
+      resolveInteractionMode(config) === 'interactive')
   );
 }
 

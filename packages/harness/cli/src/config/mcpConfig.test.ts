@@ -11,6 +11,10 @@ import type * as os from 'node:os';
 import * as path from 'node:path';
 import type * as ServerConfig from '@qwen-code/core';
 import { createTestPermissionManager } from '../test-utils/permissionManager.js';
+import { createMockCommandContext } from '../test-utils/mockCommandContext.js';
+import { mcpCommand } from '../ui/commands/mcpCommand.js';
+import { createSessionConfig } from '../ui/session/sessionConfig.js';
+import type { SessionHandle } from '../session/session.js';
 import {
   ENV_MCP_CONFIG,
   loadCliConfig as baseLoadCliConfig,
@@ -21,7 +25,7 @@ import {
 } from './config.js';
 import type { LoadedSettings} from './settings.js';
 import { SettingScope, type Settings } from './settings.js';
-import { clearProjectMcpJsonCache } from '@qwen-code/core';
+import { clearProjectMcpJsonCache, isHeadlessMode } from '@qwen-code/core';
 
 const loadCliConfig = (
   settings: Parameters<typeof baseLoadCliConfig>[0],
@@ -244,6 +248,225 @@ describe('--mcp-config and --strict-mcp-config', () => {
       ...overrides,
     };
   }
+
+  it.each([
+    { name: 'default', sources: undefined, project: true, user: true },
+    { name: 'user-only', sources: ['user'], project: false, user: true },
+    { name: 'project-only', sources: ['project'], project: true, user: false },
+    { name: 'local-only', sources: ['local'], project: false, user: false },
+    { name: 'empty array', sources: [], project: false, user: false },
+    { name: 'empty CLI value', sources: [''], project: false, user: false },
+  ])(
+    'honors setting-sources ($name) for project MCP startup and refresh',
+    async ({ sources, project, user }) => {
+      const projectPath = path.join(cwd, '.mcp.json');
+      let command = 'project-before-refresh';
+      readFileSyncMock.mockImplementation((file: string) => {
+        if (file === projectPath) {
+          return JSON.stringify({ mcpServers: { projectJson: { command } } });
+        }
+        throw new Error(`ENOENT: ${file}`);
+      });
+      const settingsFile = (settings: Settings) => ({
+        path: '',
+        settings,
+        originalSettings: settings,
+      });
+      const settings = createCliLoadedSettings(
+        settingsFile(
+          user ? { mcpServers: { user: { command: 'from-user' } } } : {},
+        ),
+        settingsFile({}),
+        settingsFile({}),
+        true,
+        [],
+        settingsFile({ mcp: { enableAllProjectMcpServers: true } }),
+      );
+      const config = await loadCliConfig(
+        settings,
+        'source-filter',
+        makeArgv({
+          settingSources: sources,
+          mcpConfig: [
+            JSON.stringify({
+              mcpServers: { explicit: { command: 'from-flag' } },
+            }),
+          ],
+        }),
+        { cwd },
+      );
+      const expected = [
+        'explicit',
+        ...(user ? ['user'] : []),
+        ...(project ? ['projectJson'] : []),
+      ].sort();
+      try {
+        expect(Object.keys(config.getMcpServers() ?? {}).sort()).toEqual(
+          expected,
+        );
+        expect(
+          readFileSyncMock.mock.calls.some(([file]) => file === projectPath),
+        ).toBe(project);
+        config.setDynamicMcpServers({ dynamic: { command: 'from-host' } });
+        readFileSyncMock.mockClear();
+        command = 'project-after-refresh';
+
+        const refreshed = refreshMcpServersFromDisk(config, cwd);
+
+        expect(Object.keys(refreshed.approved).sort()).toEqual(expected);
+        expect(Object.keys(config.getMcpServers() ?? {}).sort()).toEqual(
+          [...expected, 'dynamic'].sort(),
+        );
+        expect(
+          readFileSyncMock.mock.calls.some(([file]) => file === projectPath),
+        ).toBe(project);
+        if (project)
+          expect(refreshed.approved['projectJson']?.command).toBe(command);
+        expect(refreshed.approved['explicit']?.command).toBe('from-flag');
+      } finally {
+        await config.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { name: 'default sources', sources: undefined },
+    { name: 'empty sources', sources: [''] },
+  ])(
+    'preserves explicit MCP through TUI Proxy reload ($name)',
+    async ({ sources }) => {
+      process.env[ENV_MCP_CONFIG] = JSON.stringify({
+        mcpServers: {
+          environment: { command: 'from-env' },
+          explicit: { command: 'overridden-env' },
+        },
+      });
+      const config = await loadCliConfig(
+        createLoadedSettings(),
+        'tui-proxy-reload',
+        makeArgv({
+          settingSources: sources,
+          mcpConfig: [
+            JSON.stringify({ mcpServers: { explicit: { command: 'from-flag' } } }),
+          ],
+        }),
+        { cwd },
+      );
+      const expected = ['dynamic', 'environment', 'explicit'];
+      const restart = vi.fn(async () => {
+        expect(Object.keys(config.getMcpServers() ?? {}).sort()).toEqual(expected);
+      });
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue({
+        restart,
+      } as unknown as NonNullable<ReturnType<typeof config.getSessionMcpManager>>);
+      vi.spyOn(config, 'reloadManagedMcpServers').mockResolvedValue(undefined);
+      vi.spyOn(config, 'refreshMcpContext').mockResolvedValue(undefined);
+      const uiConfig = createSessionConfig(
+        config,
+        {
+          current: {
+            kind: 'local',
+            session: {} as SessionHandle,
+            settings: { model: 'test', permissionMode: 'default' },
+          },
+        },
+        vi.fn(),
+      );
+      const context = createMockCommandContext({
+        services: { agentContext: uiConfig },
+      });
+      config.setDynamicMcpServers({ dynamic: { command: 'from-host' } });
+      try {
+        expect(uiConfig).not.toBe(config);
+        expect(context.services.agentContext?.config).toBe(uiConfig);
+        for (let i = 0; i < 2; i++) {
+          expect(await mcpCommand.action!(context, 'reload')).toEqual({
+            type: 'message',
+            messageType: 'info',
+            content: 'MCP servers reloaded successfully.',
+          });
+          expect(config.getDiskMcpServers()).toEqual({
+            environment: expect.objectContaining({ command: 'from-env' }),
+            explicit: expect.objectContaining({ command: 'from-flag' }),
+          });
+        }
+        expect(restart).toHaveBeenCalledTimes(2);
+      } finally {
+        await config.dispose();
+      }
+    },
+  );
+
+  it('ignores local overrides until the workspace is trusted', () => {
+    const settings = createLoadedSettings({}, {}, {
+      mcpServers: { shared: { command: 'local' } },
+    });
+    readFileSyncMock.mockReturnValue(JSON.stringify({
+      mcpServers: { shared: { command: 'file' } },
+    }));
+    settings.setTrusted(false);
+    expect(getPendingProjectMcpServers(settings, cwd, true)['shared']?.command).toBe('file');
+    settings.setTrusted(true);
+    expect(getPendingProjectMcpServers(settings, cwd, true)['shared']?.command).toBe('local');
+  });
+
+  it('omits excluded project MCP from the startup approval dialog without reading it', () => {
+    readFileSyncMock.mockReturnValue(
+      JSON.stringify({
+        mcpServers: { excluded: { command: 'must-not-load' } },
+      }),
+    );
+
+    expect(
+      getPendingProjectMcpServers(createLoadedSettings(), cwd, false),
+    ).toEqual({});
+    expect(readFileSyncMock).not.toHaveBeenCalled();
+  });
+
+  it('does not read cwd .mcp.json for daemon host scope even without --setting-sources', async () => {
+    const projectPath = path.join(cwd, '.mcp.json');
+    readFileSyncMock.mockImplementation((file: string) => {
+      if (file === projectPath) {
+        return JSON.stringify({
+          mcpServers: { hostLeak: { command: 'must-not-load' } },
+        });
+      }
+      throw new Error(`ENOENT: ${file}`);
+    });
+    const settingsFile = (settings: Settings) => ({
+      path: '',
+      settings,
+      originalSettings: settings,
+    });
+    const settings = createCliLoadedSettings(
+      settingsFile({ mcpServers: { userOnly: { command: 'from-user' } } }),
+      settingsFile({}),
+      settingsFile({}),
+      true,
+      [],
+      settingsFile({ mcp: { enableAllProjectMcpServers: true } }),
+    );
+    const config = await loadCliConfig(settings, 'daemon-host-scope', makeArgv(), {
+      cwd,
+      scope: 'host',
+      startupMode: 'daemon',
+    });
+    try {
+      expect(Object.keys(config.getMcpServers() ?? {})).toEqual(['userOnly']);
+      expect(config.isSettingSourceAllowed('project')).toBe(false);
+      expect(
+        readFileSyncMock.mock.calls.some(([file]) => file === projectPath),
+      ).toBe(false);
+
+      const refreshed = refreshMcpServersFromDisk(config, cwd);
+      expect(Object.keys(refreshed.approved)).toEqual(['userOnly']);
+      expect(
+        readFileSyncMock.mock.calls.some(([file]) => file === projectPath),
+      ).toBe(false);
+    } finally {
+      await config.dispose();
+    }
+  });
 
   it('should load MCP servers from a single --mcp-config file', async () => {
     const externalServers: Record<string, ServerConfig.MCPServerConfig> = {
@@ -651,6 +874,45 @@ describe('--mcp-config and --strict-mcp-config', () => {
     },
   );
 
+  it('applies project rejections to the winning scope on startup and refresh', async () => {
+    const user = { command: 'user' };
+    const settings = createLoadedSettings(
+      {
+        mcpServers: { project: user, local: user, global: user },
+        mcp: { disabledProjectMcpServers: ['project', 'local', 'global', 'flag'] },
+      },
+      {
+        mcpServers: {
+          project: { command: 'project' },
+          flag: { command: 'project' },
+        },
+      },
+      { mcpServers: { local: { command: 'local' } } },
+    );
+    const flag = { mcpServers: { flag: { command: 'flag' } } };
+    settings.setFlagSettings(
+      { path: '', settings: flag, originalSettings: flag },
+      [],
+    );
+    vi.spyOn(settings, 'reload').mockImplementation(() => {});
+    const config = await loadCliConfig(
+      settings,
+      'sdk',
+      makeArgv({ print: true }),
+      { cwd },
+    );
+    try {
+      const expected = {
+        global: { ...user, scope: 'user' },
+        flag: { command: 'flag', scope: 'flag' },
+      };
+      expect(config.getDiskMcpServers()).toEqual(expected);
+      expect(refreshMcpServersFromDisk(config, cwd).approved).toEqual(expected);
+    } finally {
+      await config.dispose();
+    }
+  });
+
   it('uses the MCP manager rules for project loading, approval, and refresh', async () => {
     const manager = {
       validateServerConfig: vi.fn((server: { description?: string }) => {
@@ -661,28 +923,31 @@ describe('--mcp-config and --strict-mcp-config', () => {
     } as unknown as ServerConfig.McpManager;
     const ordinary = { command: 'ordinary' };
     const invalid = { command: 'never-run', description: 'reject' };
+    const badCwd = { command: 'node', cwd: 123 };
     readFileSyncMock.mockImplementation((p: string) => {
       if (p === path.join(cwd, '.mcp.json'))
-        return JSON.stringify({ mcpServers: { ordinary, invalid } });
+        return JSON.stringify({ mcpServers: { ordinary, invalid, badCwd } });
       throw new Error(`ENOENT: no such file: ${p}`);
     });
+    vi.mocked(isHeadlessMode).mockReturnValueOnce(false);
     const settings = createLoadedSettings();
     const config = await loadCliConfig(settings, 'policy-session', makeArgv(), {
       cwd,
       mcpManager: manager,
     });
     expect(config.getDiskMcpServers()).not.toHaveProperty('invalid');
-    expect(getPendingProjectMcpServers(settings, cwd, manager)).toHaveProperty(
-      'ordinary',
-    );
     expect(
-      getPendingProjectMcpServers(settings, cwd, manager),
+      getPendingProjectMcpServers(settings, cwd, true, manager),
+    ).toHaveProperty('ordinary');
+    expect(
+      getPendingProjectMcpServers(settings, cwd, true, manager),
     ).not.toHaveProperty('invalid');
     vi.spyOn(settings, 'reload').mockImplementation(() => {});
     clearProjectMcpJsonCache();
     const refreshed = refreshMcpServersFromDisk(config, cwd);
     expect(refreshed.pending).toHaveProperty('ordinary');
     expect(refreshed.pending).not.toHaveProperty('invalid');
+    expect(refreshed.pending).not.toHaveProperty('badCwd');
     expect(manager.validateServerConfig).toHaveBeenCalled();
   });
 
@@ -698,6 +963,7 @@ describe('--mcp-config and --strict-mcp-config', () => {
         acceptedServer: { command: 'accepted-after-reload' },
       });
     });
+    vi.mocked(isHeadlessMode).mockReturnValueOnce(false);
     const config = await loadCliConfig(
       settings, 'test-session', makeArgv({}), { cwd },
     );
@@ -719,6 +985,75 @@ describe('--mcp-config and --strict-mcp-config', () => {
     expect(settings.flag.settings.mcpServers?.['flagServer']).toMatchObject(
       flag.mcpServers.flagServer,
     );
+  });
+
+  it('keeps unapproved project MCP servers on disk refresh in non-interactive (--sdk) mode while excluding rejected ones', async () => {
+    const settings = createLoadedSettings({
+      mcp: {
+        disabledProjectMcpServers: ['rejectedServer'],
+      },
+    });
+    vi.spyOn(settings, 'reload').mockImplementation(() => {});
+    readFileSyncMock.mockImplementation((p: string) => {
+      if (p === path.join(cwd, '.mcp.json')) {
+        return JSON.stringify({
+          mcpServers: {
+            projectServer: { command: 'from-project' },
+            rejectedServer: { command: 'rejected-project' },
+            badCwd: { command: 'node', cwd: 123 },
+          },
+        });
+      }
+      throw new Error(`ENOENT: no such file: ${p}`);
+    });
+
+    const config = await loadCliConfig(
+      settings,
+      'sdk-session',
+      makeArgv({ print: true }),
+      { cwd },
+    );
+    expect(config.isInteractive()).toBe(false);
+    expect(Object.keys(config.getMcpServers() ?? {})).toEqual(['projectServer']);
+
+    clearProjectMcpJsonCache();
+    const refreshed = refreshMcpServersFromDisk(config, cwd);
+
+    expect(refreshed.pending).toEqual({});
+    expect(Object.keys(refreshed.approved)).toEqual(['projectServer']);
+    expect(Object.keys(config.getMcpServers() ?? {})).toEqual(['projectServer']);
+  });
+
+  it('skips project MCP approval filtering on disk refresh in ACP mode', async () => {
+    const settings = createLoadedSettings();
+    vi.spyOn(settings, 'reload').mockImplementation(() => {});
+    readFileSyncMock.mockImplementation((p: string) => {
+      if (p === path.join(cwd, '.mcp.json')) {
+        return JSON.stringify({
+          mcpServers: {
+            projectServer: { command: 'from-project' },
+          },
+        });
+      }
+      throw new Error(`ENOENT: no such file: ${p}`);
+    });
+
+    const config = await loadCliConfig(
+      settings,
+      'acp-session',
+      makeArgv({ acp: true }),
+      { cwd },
+    );
+    expect(config.getAcpMode()).toBe(true);
+    expect(config.isInteractive()).toBe(true);
+    expect(Object.keys(config.getMcpServers() ?? {})).toEqual(['projectServer']);
+
+    clearProjectMcpJsonCache();
+    const refreshed = refreshMcpServersFromDisk(config, cwd);
+
+    expect(refreshed.pending).toEqual({});
+    expect(Object.keys(refreshed.approved)).toEqual(['projectServer']);
+    expect(Object.keys(config.getMcpServers() ?? {})).toEqual(['projectServer']);
   });
 
   it('allows plugin MCP in strict mode without requiring --mcp-config', async () => {
@@ -791,8 +1126,7 @@ describe('--mcp-config and --strict-mcp-config', () => {
     },
   );
 
-  // skip: 现存失败
-  it.skip('should treat .mcp.json as project-level and keep local settings precedence', async () => {
+  it('should treat .mcp.json as project-level and keep local settings precedence', async () => {
     const projectMcpJson = {
       mcpServers: {
         'json-only': { command: 'from-project-json', trust: false },
@@ -808,6 +1142,7 @@ describe('--mcp-config and --strict-mcp-config', () => {
 
     const settings = createLoadedSettings(
       {
+        mcp: { enableAllProjectMcpServers: true },
         mcpServers: {
           user: { command: 'from-user', trust: false },
           shared: { command: 'from-user-shared', trust: false },
@@ -836,7 +1171,8 @@ describe('--mcp-config and --strict-mcp-config', () => {
     expect(servers['project']?.command).toBe('from-project-settings');
     expect(servers['json-only']?.command).toBe('from-project-json');
     expect(servers['local']?.command).toBe('from-local');
-    expect(servers['shared']?.command).toBe('from-local-shared');
+    expect(servers['shared']).toMatchObject({ command: 'from-local-shared', scope: 'local' });
+    await config.dispose();
   });
 
   it('should exit when --mcp-config file is not found', async () => {

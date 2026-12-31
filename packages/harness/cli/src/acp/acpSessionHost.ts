@@ -142,11 +142,13 @@ export interface CreateAcpSessionHostParams {
   readonly connection: acp.AgentSideConnection;
   readonly ensureAuthReady: () => Promise<void>;
   readonly prepareInference?: ThreadHostRequests['prepareInference'];
+  readonly beforeInterTurnDrain?: ThreadHostRequests['beforeInterTurnDrain'];
   readonly resolveConfig: (sessionId: string) => Config;
   readonly setModeForExitPlan: (
     sessionId: string,
     modeId: string,
   ) => Promise<void>;
+  readonly onEvent?: (event: ThreadEvent) => void;
 }
 
 export function createAcpSessionHost(params: CreateAcpSessionHostParams): {
@@ -193,6 +195,15 @@ export function createAcpSessionHost(params: CreateAcpSessionHostParams): {
   }
 
   function enqueueEvent(event: ThreadEvent): void {
+    try {
+      params.onEvent?.(event);
+    } catch (error) {
+      runLogger.warn('[acp] session event observer failed', {
+        sessionId: state.sessionId,
+        kind: event.kind,
+        error: getErrorMessage(error),
+      });
+    }
     state.eventChain = state.eventChain
       .then(() => handleEvent(event))
       .catch((error: unknown) => {
@@ -1235,6 +1246,7 @@ export function createAcpSessionHost(params: CreateAcpSessionHostParams): {
   const requests: ThreadHostRequests = {
     ensureAuthReady: () => params.ensureAuthReady(),
     prepareInference: params.prepareInference,
+    beforeInterTurnDrain: params.beforeInterTurnDrain,
     canUseTool: (request, options) => canUseTool(request, options),
     elicit: (payload, options) => elicit(payload, options),
     runHookCallback: async () => {

@@ -50,6 +50,73 @@ export const MANAGED_LIFECYCLE_MESSAGES_EN = {
   'managed.lifecycle.storageUnavailable':
     'Browser storage is unavailable. The operation could not be safely saved.',
 };
+export const MANAGED_LIFECYCLE_MESSAGES_JA = {
+  'managed.sessionActions': 'セッションアクション',
+  'managed.historyFilter': 'セッション履歴フィルター',
+  'managed.history.unarchived': 'セッション',
+  'managed.history.archived': 'アーカイブ済み',
+  'managed.exportHtml': 'HTML をエクスポート',
+  'managed.exportMarkdown': 'Markdown をエクスポート',
+  'managed.exportHtmlDescription':
+    'オフライン閲覧中です。スクリプトとリモート画像はブロックされています。',
+  'managed.exportMarkdownDescription':
+    '元のソースには HTML やリモート画像のリンクが含まれる場合があります。スクリプトとリモートリクエストをブロックするビューアーを使用してください。',
+  'managed.exportFailed':
+    'この会話をエクスポートできませんでした。アクセス権と接続を確認して、再試行してください。',
+  'managed.exporting': 'エクスポートを準備中…',
+  'managed.exportNotReady':
+    '会話履歴をまだ同期中です。しばらくしてから再試行してください。',
+  'managed.exportTooLarge':
+    'この会話はエクスポートの上限である 32 MiB を超えています。',
+  'managed.result.downloadTooLarge': (v?: Record<string, string | number>) =>
+    `次のサイズを超える出力 ${v?.limit ?? ''} には、ストリーミングダウンロードに対応したブラウザまたはホストが必要です。`,
+  'managed.exportChanged':
+    'エクスポートのスナップショットは利用できなくなりました。新しいエクスポートを開始してください。',
+  'managed.sessionState.active': 'アクティブ',
+  'managed.sessionState.closing': 'クローズ中',
+  'managed.sessionState.closed': 'クローズ済み · 読み取り専用',
+  'managed.sessionState.archived': 'アーカイブ済み · 読み取り専用',
+  'managed.sessionState.deleting': '削除中',
+  'managed.sessionState.deleted': '削除済み',
+  'managed.lifecycle.close': 'セッションを閉じる',
+  'managed.lifecycle.close_archive': '閉じてアーカイブ',
+  'managed.lifecycle.archive': 'アーカイブ',
+  'managed.lifecycle.unarchive': 'アーカイブから復元',
+  'managed.lifecycle.delete': 'セッションを削除',
+  'managed.lifecycle.submitting': '操作を送信中',
+  'managed.lifecycle.pending': '操作を受け付けました',
+  'managed.lifecycle.running': '処理中',
+  'managed.lifecycle.recovery_blocked': '復旧を待機中',
+  'managed.lifecycle.failed': '操作に失敗しました',
+  'managed.lifecycle.unconfirmed': '結果は未確認',
+  'managed.lifecycle.retry': '操作を再試行',
+  'managed.lifecycle.confirm': '動作を確認',
+  'managed.lifecycle.deleteDescription':
+    'このセッションを完全に削除しますか? 共有ワークスペースのファイルと他のセッションは保持されます。',
+  'managed.lifecycle.closeDescription':
+    'このセッションは読み取り専用になります。履歴の表示とエクスポートはできますが、会話を続けることはできません。共有 Workspace のファイルは保持されます。',
+  'managed.lifecycle.archiveIncomplete':
+    'セッションは閉じられていますが、アーカイブは完了していません。',
+  'managed.lifecycle.openTask': 'タスクを開く',
+  'managed.lifecycle.stopFirst':
+    '先に実行中のタスクを停止してから、もう一度お試しください。',
+  'managed.lifecycle.storageUnavailable':
+    'ブラウザのストレージが利用できません。操作を安全に保存できませんでした。',
+  'managed.gitChanges.title': 'セッション変更',
+  'managed.gitChanges.download': 'パッチをダウンロード',
+  'managed.gitChanges.preparing': 'パッチを準備中…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `${v?.base} からの差分 · ${v?.count} 件のファイル`,
+  'managed.gitChanges.empty': '差分はありません',
+  'managed.gitChanges.tooLarge':
+    '結果が大きすぎます。変更を減らして更新してください。',
+  'managed.gitChanges.binary':
+    'バイナリ変更が含まれているためパッチをダウンロードできません。',
+  'managed.gitChanges.error':
+    'セッション変更を取得できませんでした。更新して再試行してください。',
+  'managed.gitChanges.exportError':
+    'パッチをダウンロードできませんでした。更新して再試行してください。',
+};
 
 export const MANAGED_LIFECYCLE_MESSAGES_ZH = {
   'managed.sessionActions': '会话操作',
@@ -149,6 +216,19 @@ export const MANAGED_LIFECYCLE_MESSAGES_RU = {
     'Сначала остановите выполняющуюся задачу, затем повторите.',
   'managed.lifecycle.storageUnavailable':
     'Хранилище браузера недоступно. Операцию нельзя было безопасно сохранить.',
+  'managed.gitChanges.title': 'Изменения сессии',
+  'managed.gitChanges.download': 'Скачать патч',
+  'managed.gitChanges.preparing': 'Подготовка патча…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `Чистые изменения с ${v?.base} · файлов: ${v?.count}`,
+  'managed.gitChanges.empty': 'Нет чистых изменений',
+  'managed.gitChanges.tooLarge':
+    'Результат слишком большой. Уменьшите изменения и обновите.',
+  'managed.gitChanges.binary': 'Патч недоступен для бинарных изменений.',
+  'managed.gitChanges.error':
+    'Изменения сессии недоступны. Обновите и повторите.',
+  'managed.gitChanges.exportError':
+    'Не удалось скачать патч. Обновите и повторите.',
 };
 
 export const MANAGED_LIFECYCLE_MESSAGES_AR = {
@@ -200,4 +280,17 @@ export const MANAGED_LIFECYCLE_MESSAGES_AR = {
     'أوقف المهمة قيد التشغيل أولاً، ثم حاول مجدداً.',
   'managed.lifecycle.storageUnavailable':
     'تخزين المتصفح غير متاح. تعذر حفظ العملية بأمان.',
+  'managed.gitChanges.title': 'تغييرات الجلسة',
+  'managed.gitChanges.download': 'تنزيل التصحيح',
+  'managed.gitChanges.preparing': 'جارٍ تحضير التصحيح…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `عدد الملفات المتغيرة: ${v?.count} · منذ ${v?.base}`,
+  'managed.gitChanges.empty': 'لا توجد تغييرات صافية',
+  'managed.gitChanges.tooLarge':
+    'النتيجة كبيرة جداً. قلّل التغييرات وحدّث الصفحة.',
+  'managed.gitChanges.binary': 'التصحيح غير متاح للتغييرات الثنائية.',
+  'managed.gitChanges.error':
+    'تعذر تحميل تغييرات الجلسة. حدّث الصفحة للمحاولة مرة أخرى.',
+  'managed.gitChanges.exportError':
+    'تعذر تنزيل التصحيح. حدّث الصفحة للمحاولة مرة أخرى.',
 };

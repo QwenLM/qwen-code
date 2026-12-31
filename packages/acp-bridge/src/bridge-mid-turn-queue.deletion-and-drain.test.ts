@@ -278,7 +278,11 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
         'retry-after-media-gone',
         { content: [reference] },
       ),
-    ).toEqual({ accepted: true, messageId: 'retry-after-media-gone' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'retry-after-media-gone',
+      duplicate: true,
+    });
 
     release();
     await promptPromise;
@@ -370,7 +374,11 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
         { clientId: session.clientId },
         'stable-deleted',
       ),
-    ).toEqual({ accepted: true, messageId: 'stable-deleted' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'stable-deleted',
+      duplicate: true,
+    });
     expect(
       bridge.getMidTurnMessages(session.sessionId, {
         clientId: session.clientId,
@@ -588,14 +596,13 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
           content: [{ type: 'text', text: 'm2' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
     // Spliced out, so the next batch's drain is empty.
     expect(
       await handle.agentConnection.extMethod('craft/drainMidTurnQueue', {
         sessionId: session.sessionId,
       }),
-    ).toEqual({ messages: [], items: [], hasQueuedPrompt: false });
+    ).toEqual({ messages: [], items: [] });
 
     release?.();
     await prompt;
@@ -666,7 +673,11 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
         'media-1',
         { content: [image, { type: 'text', text: 'ignored' }] },
       ),
-    ).toEqual({ accepted: true, messageId: 'media-1' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'media-1',
+      duplicate: true,
+    });
     // ...but a same-id retry with DIFFERENT media is rejected, so the
     // original attachments can never be silently swapped.
     expect(
@@ -694,7 +705,6 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
         },
         { messageId: 'media-2', displayText: '', content: [image] },
       ],
-      hasQueuedPrompt: false,
     });
 
     release?.();
@@ -791,7 +801,11 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
         undefined,
         'promoted-audio',
       ),
-    ).toEqual({ accepted: true, messageId: 'promoted-audio' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'promoted-audio',
+      duplicate: true,
+    });
 
     done.resolve();
     await prompt;

@@ -9,11 +9,7 @@ import { useCallback, useState } from 'react';
 import { Box, Text, useIsScreenReaderEnabled } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { DialogFrame } from './shared/DialogFrame.js';
-import {
-  themeManager,
-  DEFAULT_THEME,
-  AUTO_THEME_NAME,
-} from '../themes/theme-manager.js';
+import { themeManager, AUTO_THEME_NAME } from '../themes/theme-manager.js';
 import { RadioButtonSelect } from './shared/RadioButtonSelect.js';
 import { DiffRenderer } from './messages/DiffRenderer.js';
 import { colorizeCode } from '../utils/CodeColorizer.js';
@@ -22,6 +18,7 @@ import { SettingScope } from '../../config/settings.js';
 import { getScopeMessageForSetting } from '../../config/dialogScopeUtils.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { ScopeSelector } from './shared/ScopeSelector.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 import { t } from '../../i18n/index.js';
 
 interface ThemeDialogProps {
@@ -44,8 +41,11 @@ export function ThemeDialog({
   terminalWidth,
 }: ThemeDialogProps): React.JSX.Element {
   const screenReader = useIsScreenReaderEnabled();
-  const [selectedScope, setSelectedScope] = useState<SettingScope>(
-    SettingScope.User,
+  const [selectedScope, setSelectedScope] = useState<SettingScope>(() =>
+    settings.workspaceSettingsActive !== false &&
+    settings.workspace?.settings?.ui?.theme !== undefined
+      ? SettingScope.Workspace
+      : SettingScope.User,
   );
 
   // Track the currently highlighted theme name. An unset theme means
@@ -64,20 +64,29 @@ export function ThemeDialog({
     .filter((theme) => theme.type !== 'custom');
   const customThemeNames = Object.keys(customThemes);
   const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  const formatThemeTypeSuffix = (name: string, type: string): string => {
+    const label = capitalize(type);
+    const lowerName = name.toLowerCase();
+    const lowerType = label.toLowerCase();
+    if (lowerName === lowerType || lowerName.endsWith(` ${lowerType}`)) {
+      return '';
+    }
+    return label;
+  };
   // Generate theme items with "Auto" at the top
   const themeItems = [
     {
       label: t('Auto (detect terminal theme)'),
       value: AUTO_THEME_NAME,
       themeNameDisplay: t('Auto'),
-      themeTypeDisplay: t('Auto'),
+      themeTypeDisplay: '',
       key: AUTO_THEME_NAME,
     },
     ...builtInThemes.map((theme) => ({
       label: theme.name,
       value: theme.name,
       themeNameDisplay: theme.name,
-      themeTypeDisplay: capitalize(theme.type),
+      themeTypeDisplay: formatThemeTypeSuffix(theme.name, theme.type),
       key: theme.name,
     })),
     ...customThemeNames.map((name) => ({
@@ -179,7 +188,7 @@ export function ThemeDialog({
 
   const maxThemeItems = Math.max(
     1,
-    Math.min(12, availableTerminalHeight - (includePadding ? 2 : 0) - 3),
+    Math.min(18, availableTerminalHeight - (includePadding ? 2 : 0) - 3),
   );
   const showPreview = terminalWidth >= 80 && availableTerminalHeight >= 12;
   const availableTerminalHeightCodeBlock =
@@ -231,55 +240,42 @@ export function ThemeDialog({
               <Text bold color={theme.text.primary}>
                 {t('Preview')}
               </Text>
-              {/* Get the Theme object for the highlighted theme, fall back to default if not found */}
-              {(() => {
-                // For 'auto', show the currently resolved theme (set by onHighlight → applyTheme)
-                const previewTheme =
-                  highlightedThemeName === AUTO_THEME_NAME
-                    ? themeManager.getActiveTheme()
-                    : themeManager.getTheme(
-                        highlightedThemeName || DEFAULT_THEME.name,
-                      ) || DEFAULT_THEME;
-                return (
-                  <Box
-                    borderStyle="single"
-                    borderColor={theme.border.default}
-                    backgroundColor={
-                      screenReader ? undefined : theme.background.code
-                    }
-                    paddingTop={includePadding ? 1 : 0}
-                    paddingBottom={includePadding ? 1 : 0}
-                    paddingLeft={1}
-                    paddingRight={1}
-                    flexDirection="column"
-                  >
-                    {colorizeCode(
-                      `# function
+              <Box
+                borderStyle="round"
+                borderColor={theme.border.default}
+                backgroundColor={
+                  screenReader ? undefined : theme.background.code
+                }
+                paddingTop={includePadding ? 1 : 0}
+                paddingBottom={includePadding ? 1 : 0}
+                paddingLeft={1}
+                paddingRight={1}
+                flexDirection="column"
+              >
+                {colorizeCode(
+                  `# function
 def fibonacci(n):
     a, b = 0, 1
     for _ in range(n):
         a, b = b, a + b
     return a`,
-                      'python',
-                      codeBlockHeight,
-                      colorizeCodeWidth,
-                    )}
-                    <Box marginTop={1} />
-                    <DiffRenderer
-                      diffContent={`--- a/util.py
+                  'python',
+                  codeBlockHeight,
+                  colorizeCodeWidth,
+                )}
+                <Box marginTop={1} />
+                <DiffRenderer
+                  diffContent={`--- a/util.py
 +++ b/util.py
 @@ -1,2 +1,2 @@
 - print("Hello, " + name)
 + print(f"Hello, {name}!")
 `}
-                      availableTerminalHeight={diffHeight}
-                      contentWidth={colorizeCodeWidth}
-                      theme={previewTheme}
-                      settings={settings}
-                    />
-                  </Box>
-                );
-              })()}
+                  availableTerminalHeight={diffHeight}
+                  contentWidth={colorizeCodeWidth}
+                  settings={settings}
+                />
+              </Box>
             </Box>
           )}
         </Box>
@@ -291,12 +287,35 @@ def fibonacci(n):
           initialScope={selectedScope}
         />
       )}
-      <Box marginTop={1}>
-        <Text color={theme.text.secondary} wrap="truncate">
-          {mode === 'theme'
-            ? t('(Use Enter to select, Tab to configure scope)')
-            : t('(Use Enter to apply scope, Tab to go back)')}
-        </Text>
+      <Box marginTop={1} flexDirection="row">
+        <MouseTarget
+          onClick={() =>
+            setMode((prev) => (prev === 'theme' ? 'scope' : 'theme'))
+          }
+        >
+          {({ hovered }) => (
+            <Text
+              color={hovered ? theme.text.primary : theme.text.secondary}
+              underline={hovered}
+              wrap="truncate"
+            >
+              {mode === 'theme'
+                ? t('(Use Enter to select, Tab to configure scope)')
+                : t('(Use Enter to apply scope, Tab to go back)')}
+            </Text>
+          )}
+        </MouseTarget>
+        <Text color={theme.ui.comment}>{'  ·  '}</Text>
+        <MouseTarget onClick={() => onSelect(undefined, selectedScope)}>
+          {({ hovered }) => (
+            <Text
+              color={hovered ? theme.text.primary : theme.ui.comment}
+              underline={hovered}
+            >
+              Esc close
+            </Text>
+          )}
+        </MouseTarget>
       </Box>
     </DialogFrame>
   );

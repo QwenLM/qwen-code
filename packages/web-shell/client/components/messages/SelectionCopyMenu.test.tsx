@@ -22,6 +22,11 @@ function mount(
   enabled = true,
   content = 'reply',
   language: 'en' | 'zh-CN' = 'en',
+  quote?: {
+    messageId: string;
+    recordId?: string;
+    onQuote: ReturnType<typeof vi.fn>;
+  },
 ) {
   if (!container) container = document.createElement('div');
   if (!portal) portal = document.createElement('div');
@@ -36,6 +41,9 @@ function mount(
               className="reply-body"
               content={value}
               enabled={enabled}
+              messageId={quote?.messageId}
+              recordId={quote?.recordId}
+              onQuote={quote?.onQuote}
             >
               <p>
                 Before <strong>bold text</strong> after
@@ -462,5 +470,95 @@ describe('SelectionCopyMenu', () => {
     expect(button).toBeDefined();
     await act(async () => button.click());
     expect(write).toHaveBeenCalledWith('```python\nanswer = 42\n```');
+  });
+
+  it('quotes selected assistant text on desktop, clears selection, and includes surrounding context', async () => {
+    const onQuote = vi.fn();
+    mount(true, 'reply', 'en', {
+      messageId: 'assistant-42',
+      recordId: 'rec-9',
+      onQuote,
+    });
+    await choose('mouse');
+    const quoteButton = portal.querySelector<HTMLButtonElement>(
+      'button[data-selection-quote-action]',
+    )!;
+    expect(quoteButton).not.toBeNull();
+    expect(quoteButton.textContent).toBe('Quote');
+    expect(portal.querySelectorAll('button')).toHaveLength(3);
+
+    await act(async () => quoteButton.click());
+    expect(onQuote).toHaveBeenCalledWith({
+      messageId: 'assistant-42',
+      text: '**bold**',
+      matchText: 'bold',
+      matchLength: 4,
+      prefix: 'Before ',
+      suffix: ' text after',
+      recordId: 'rec-9',
+    });
+    expect(window.getSelection()?.rangeCount).toBe(0);
+    expect(portal.querySelector('[data-slot="popover-content"]')).toBeNull();
+  });
+
+  it('shows a single compact Quote button below the selection for touch and pen when quoting is enabled', async () => {
+    const onQuote = vi.fn();
+    mount(true, 'reply', 'zh-CN', { messageId: 'assistant-7', onQuote });
+    await choose('touch');
+    const popover = portal.querySelector('[data-slot="popover-content"]');
+    expect(popover).not.toBeNull();
+    expect(popover?.getAttribute('data-side')).toBe('bottom');
+    const buttons = [...portal.querySelectorAll('button')];
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]?.textContent).toBe('引用');
+
+    // Touch selection handle drag updates the quote instead of closing the menu.
+    act(() => {
+      const text = container.querySelector('strong')!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 9);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    const updatedButton = portal.querySelector<HTMLButtonElement>(
+      'button[data-selection-quote-action]',
+    )!;
+    expect(updatedButton).not.toBeNull();
+    await act(async () => updatedButton.click());
+    expect(onQuote).toHaveBeenCalledWith({
+      messageId: 'assistant-7',
+      text: '**bold text**',
+      matchText: 'bold text',
+      matchLength: 9,
+      prefix: 'Before ',
+      suffix: ' after',
+    });
+  });
+
+  it('supports touch long-press selection after pointercancel via selectionchange', async () => {
+    const onQuote = vi.fn();
+    mount(true, 'reply', 'en', { messageId: 'assistant-8', onQuote });
+    const strong = container.querySelector('strong')!;
+    const down = new MouseEvent('pointerdown', { bubbles: true, button: 0 });
+    Object.defineProperty(down, 'pointerType', { value: 'touch' });
+    const cancel = new MouseEvent('pointercancel', { bubbles: true });
+    Object.defineProperty(cancel, 'pointerType', { value: 'touch' });
+    await act(async () => {
+      strong.dispatchEvent(down);
+      strong.dispatchEvent(cancel);
+    });
+    await act(async () => {
+      const range = document.createRange();
+      range.setStart(strong.firstChild!, 0);
+      range.setEnd(strong.firstChild!, 4);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    expect(
+      portal.querySelector('button[data-selection-quote-action]'),
+    ).not.toBeNull();
   });
 });

@@ -21,6 +21,15 @@ const VARS: Record<string, string | number> = {
   passing: 5,
   failing: 2,
   pending: 1,
+  cachedSha: '1111111',
+  headSha: '2222222',
+  stops: 3,
+  files: 7,
+  current: 1,
+  total: 3,
+  title: 'Core schema',
+  delivery: 'org/repo#42',
+  upstream: 7,
 };
 const evalEntry = (
   e: string | ((v?: Record<string, string | number>) => string),
@@ -35,12 +44,17 @@ describe('pr-panel-messages i18n pack', () => {
       ['ZH_TW', realMessages.PR_PANEL_MESSAGES_ZH_TW],
       ['RU', realMessages.PR_PANEL_MESSAGES_RU],
       ['AR', realMessages.PR_PANEL_MESSAGES_AR],
+      ['JA', realMessages.PR_PANEL_MESSAGES_JA],
     ] as const) {
       expect(Object.keys(pack).sort()).toEqual(enKeys);
       for (const k of enKeys) {
         const val = evalEntry(pack[k]!);
         expect(val.trim().length).toBeGreaterThan(0);
         expect(val).not.toBe(evalEntry(realMessages.PR_PANEL_MESSAGES_EN[k]!));
+        if (k === 'prPanel.dependency.candidate') {
+          expect(val).toContain(String(VARS.delivery));
+          expect(val).toContain(`#${VARS.upstream}`);
+        }
         if (label === 'ZH_TW') {
           expect(val).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }

@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n';
 import { MachineText } from '../ui/machine-text';
 import {
   getShellToolSemanticDescription,
+  getWaitReason,
   isActiveToolStatus,
   isShellToolName,
   sanitizeControlChars,
@@ -29,7 +30,7 @@ export function liveCommands(tools: ACPToolCall[]) {
         !tool.args?.is_background &&
         !tool.args?.run_in_background,
     )
-    ? active
+    ? active.map((tool) => ({ tool, ...describeCommand(tool) }))
     : undefined;
 }
 
@@ -51,13 +52,17 @@ function describeCommand(tool: ACPToolCall) {
   }
   // Never echo arbitrary arguments, inline scripts, assignments or URL credentials.
   const head = command.slice(0, 256).replace(/^[ \t]+/, '');
-  const raw = command.length > 256 ? head.replace(/[^ \t;&|\r\n]+$/, '') : head;
-  const prefix = raw
-    .replace(/^cd[ \t]+[\w./-]+[ \t]*&&[ \t]*/, '')
-    .replace(/^(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+)+/, '')
+  const raw =
+    command.length > 256 && /[^ \t;&|\r\n]/.test(command.charAt(256))
+      ? head.replace(/[^ \t;&|\r\n]+$/, '')
+      : head;
+  const afterCd = raw.replace(/^cd[ \t]+[\w./-]+[ \t]*&&[ \t]*/, '');
+  const afterEnv = afterCd.replace(/^(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+)+/, '');
+  const prefix = afterEnv
     .replace(/^timeout[ \t]+\d+[smhd]?[ \t]+/, '')
     .replace(/^corepack[ \t]+(?=(?:pnpm|yarn)[ \t])/, '')
     .replace(/^npx[ \t]+(?=(?:vitest|tsc)(?:[ \t]|$))/, '');
+  const strippedWrapper = afterCd !== raw || prefix !== afterEnv;
   const [program, action, script] = prefix
     .split(/[;&|\r\n]/, 1)[0]
     .split(/[ \t]+/, 3);
@@ -73,7 +78,7 @@ function describeCommand(tool: ACPToolCall) {
   ) {
     const pair =
       command.length <= 256 &&
-      /^git[ \t]+[\w-]+(?:[ \t]+[\w./-]+)*[ \t]*&&[ \t]*git[ \t]+[\w-]+(?:[ \t]+[\w./-]+)*[ \t]*$/.test(
+      /^git[ \t]+(?:status|diff|log|show|fetch|pull|push|commit)(?:[ \t]+[\w./-]+)*[ \t]*&&[ \t]*git[ \t]+(?:status|diff|log|show|fetch|pull|push|commit)(?:[ \t]+[\w./-]+)*[ \t]*$/.test(
         prefix,
       );
     return { core: `git ${action}${pair ? ' +1' : ''}` };
@@ -89,7 +94,7 @@ function describeCommand(tool: ACPToolCall) {
   if (program === 'mvn' && action === 'test') return { core: 'mvn test' };
   if (
     /^(cd|timeout|corepack|npx)$/.test(program) ||
-    (prefix !== raw &&
+    (strippedWrapper &&
       !/^(tsc|vitest|node|python3|mvn|git|gh|npm|pnpm|yarn)$/.test(program))
   ) {
     return { core: 'Shell' };
@@ -101,23 +106,30 @@ function clock(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
+export function LiveCommandSummary({
+  commands,
+}: {
+  commands: NonNullable<ReturnType<typeof liveCommands>>;
+}) {
   const { t } = useI18n();
   const now = useSharedNow(
-    tools.some((tool) => Number.isFinite(tool.startTime)),
+    commands.some(({ tool }) => Number.isFinite(tool.startTime)),
   );
   return (
     <>
-      {tools.map((tool) => {
-        const { core, seconds } = describeCommand(tool);
-        const description = getShellToolSemanticDescription(tool);
+      {commands.map(({ tool, core, seconds }) => {
+        const description =
+          seconds === undefined
+            ? getShellToolSemanticDescription(tool)
+            : getWaitReason(tool);
         const formattedDescription = description
           ? sanitizeControlChars(truncateText(description, 120))
           : undefined;
         const inlineCommand = !formattedDescription && seconds === undefined;
         const showSecondaryRow =
-          seconds !== undefined ||
-          (formattedDescription !== undefined && core !== 'Shell');
+          seconds === undefined &&
+          formattedDescription !== undefined &&
+          core !== 'Shell';
         const start = tool.startTime;
         const elapsed =
           start && Number.isFinite(start)
@@ -128,15 +140,20 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
             className={styles.row}
             key={tool.callId}
             data-waiting={seconds !== undefined || undefined}
+            data-has-command={showSecondaryRow || undefined}
           >
             <span className={styles.label}>
-              {seconds === undefined ? (
-                <span className="sr-only">
-                  {t('runningCommands.live.running')}
-                </span>
-              ) : (
-                t('runningCommands.live.waiting')
-              )}
+              <span
+                className={
+                  seconds === undefined || formattedDescription
+                    ? 'sr-only'
+                    : undefined
+                }
+              >
+                {seconds === undefined
+                  ? t('runningCommands.live.running')
+                  : t('runningCommands.live.waiting')}
+              </span>
               {formattedDescription && (
                 <bdi className={styles.description}>{formattedDescription}</bdi>
               )}
@@ -159,11 +176,20 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
               </code>
             )}
             {elapsed !== undefined && seconds !== undefined && (
-              <span>
-                {t('runningCommands.live.remaining', {
-                  time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
-                })}
-              </span>
+              <>
+                <span className={styles.track} aria-hidden="true">
+                  <span
+                    style={{
+                      width: `${seconds ? Math.min(1, elapsed / seconds) * 100 : 100}%`,
+                    }}
+                  />
+                </span>
+                <span>
+                  {t('runningCommands.live.remaining', {
+                    time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
+                  })}
+                </span>
+              </>
             )}
           </span>
         );

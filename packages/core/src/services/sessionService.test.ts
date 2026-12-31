@@ -55,6 +55,7 @@ import {
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
 import { SessionOrganizationService } from './session-organization-service.js';
+import * as reportStorage from './session-report-storage.js';
 import { SessionTranscriptChangedError } from './session-writer-lease.js';
 import { CompressionStatus } from '../core/turn.js';
 import type { ChatRecord } from './chatRecordingService.js';
@@ -114,6 +115,15 @@ vi.mock('./session-archive-write-fence.js', () => ({
 vi.mock('./session-pr-service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./session-pr-service.js')>()),
   moveSessionPrSidecar: vi.fn().mockResolvedValue(undefined),
+  resolveSessionPrLockPath: (file: string) => Promise.resolve(file),
+  withSessionPrSidecarLocks: (
+    _a: string,
+    _b: string,
+    run: () => Promise<void>,
+  ) => run(),
+  withSessionPrSidecarLock: (_file: string, run: () => Promise<void>) => run(),
+  withSessionPrSidecarLockQueued: (_file: string, run: () => Promise<void>) =>
+    run(),
 }));
 // Same rationale: the goal move does real fs/promises I/O this mocked-fs
 // suite cannot host; its semantics are pinned in session-goal-sidecar.test.ts.
@@ -142,6 +152,12 @@ vi.mock('./session-archive-metadata.js', async (importOriginal) => ({
       set: fenced,
       keep: fenced,
       del: fenced,
+      delMany: async (
+        _sessionIds: readonly string[],
+        assertCanCommit?: () => void,
+      ): Promise<void> => {
+        assertCanCommit?.();
+      },
     };
   },
 }));
@@ -330,6 +346,7 @@ describe('SessionService', () => {
   let readdirPromiseSpy: MockInstance<typeof fs.promises.readdir>;
   let statSyncSpy: MockInstance<typeof fs.statSync>;
   let statPromiseSpy: MockInstance<typeof fs.promises.stat>;
+  let accessSpy: MockInstance<typeof fs.promises.access>;
   let unlinkSyncSpy: MockInstance<typeof fs.unlinkSync>;
   let existsSyncSpy: MockInstance<typeof fs.existsSync>;
   let lstatSyncSpy: MockInstance<typeof fs.lstatSync>;
@@ -370,14 +387,26 @@ describe('SessionService', () => {
           isFile: () => true,
         }) as fs.Stats,
     );
+    const chatsDirs = new Set([
+      sessionService.getChatsDirForArchiveState('active'),
+      sessionService.getChatsDirForArchiveState('archived'),
+    ]);
+    const access = fs.promises.access;
+    accessSpy = vi
+      .spyOn(fs.promises, 'access')
+      .mockImplementation(async (target, mode) => {
+        if (!chatsDirs.has(String(target))) return access(target, mode);
+      });
     statPromiseSpy = vi
       .spyOn(fs.promises, 'stat')
-      .mockImplementation(async () =>
-        Promise.resolve({
+      .mockImplementation(async (target) => {
+        const directory = chatsDirs.has(String(target));
+        return {
           mtimeMs: Date.now(),
-          isFile: () => true,
-        } as fs.Stats),
-      );
+          isFile: () => !directory,
+          isDirectory: () => directory,
+        } as fs.Stats;
+      });
     unlinkSyncSpy = vi
       .spyOn(fs, 'unlinkSync')
       .mockImplementation(() => undefined);
@@ -698,6 +727,7 @@ describe('SessionService', () => {
         readdirPromiseSpy,
         statSyncSpy,
         statPromiseSpy,
+        accessSpy,
         unlinkSyncSpy,
         rmSyncSpy,
         ...(mode ? [renameSyncSpy] : []),
@@ -1931,7 +1961,15 @@ describe('SessionService', () => {
     });
   });
 
+  const mockReportDraftLock = () => {
+    vi.spyOn(reportStorage, 'lockDraftForCleanup').mockResolvedValue({
+      assertHeld: vi.fn(),
+      release: vi.fn().mockResolvedValue(undefined),
+    });
+  };
+
   describe('removeSession', () => {
+    beforeEach(mockReportDraftLock);
     const lifecycleParent = { device: 7, inode: 9, inodeVerifiable: true };
     const dirStats = (ino = 9) =>
       ({ dev: 7, ino, isDirectory: () => true }) as fs.Stats;
@@ -2041,8 +2079,10 @@ describe('SessionService', () => {
       // One fence check per cleanup step: main's goal + artifact-summary +
       // branch sidecars (11) plus bookmarks (1), prompt-time (1), attribution
       // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
-      // hand-off (1) → 18.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(18);
+      // hand-off (1), plus video tasks (1), plus the pre-commit check (1),
+      // one re-check per active / archived worktree sidecar cleanup step (2),
+      // and after PR lock acquisition (1).
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(23);
       expect(rmSyncSpy).toHaveBeenCalledWith(inChats('.followup.json'), {
         force: true,
       });
@@ -2055,12 +2095,14 @@ describe('SessionService', () => {
     it('stops committed deletion cleanup after writer ownership is lost', async () => {
       vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
       const ownershipLost = new Error('writer ownership lost');
+      let checks = 0;
 
       await expect(
         removeA({
           assertCanMutate: vi.fn(),
           assertCleanupOwned: () => {
-            throw ownershipLost;
+            checks += 1;
+            if (checks > 1) throw ownershipLost;
           },
         }),
       ).rejects.toBe(ownershipLost);
@@ -3135,6 +3177,7 @@ describe('SessionService', () => {
   });
 
   describe('removeSessions', () => {
+    beforeEach(mockReportDraftLock);
     it('should remove multiple sessions and report each outcome', async () => {
       const removeOrganizationsSpy = vi
         .spyOn(SessionOrganizationService.prototype, 'removeSessions')
@@ -6348,6 +6391,27 @@ describe('SessionService', () => {
       (d) => ({ service, cwd, realTmpDir, realPath } = d),
     );
     const [sessionId] = realDiskIds;
+
+    it('removes only the deleted session’s video records and keeps generated files', async () => {
+      disk.write(sessionId, [msgLine(sessionId, 'u1', null, 'user', 0, 'hi')]);
+      vi.mocked(path.basename).mockImplementation(realPath.basename);
+      vi.mocked(path.relative).mockImplementation(realPath.relative);
+      const root = realPath.join(
+        service['storage'].getProjectDir(),
+        'video-tasks',
+      );
+      const jobs = realPath.join(root, sessionId);
+      const sibling = realPath.join(root, 'other-session');
+      const media = realPath.join(realTmpDir, 'generated-videos', 'clip.mp4');
+      for (const dir of [jobs, sibling, realPath.dirname(media)])
+        fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(realPath.join(jobs, 'record.json'), '{}');
+      fs.writeFileSync(media, 'user media');
+      expect(await service.removeSession(sessionId)).toBe(true);
+      expect(fs.existsSync(jobs)).toBe(false);
+      expect(fs.existsSync(sibling)).toBe(true);
+      expect(fs.readFileSync(media, 'utf8')).toBe('user media');
+    });
 
     it('unlinks dangling active and archived worktree sidecar symlinks when deleting a session', async () => {
       disk.write(sessionId, [msgLine(sessionId, 'u1', null, 'user', 0, 'hi')]);

@@ -12,6 +12,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getLanguageNameFromLocale } from './index.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
@@ -184,6 +185,53 @@ function parseOutputLanguageFromContent(content: string): string | null {
   return null;
 }
 
+export class WorkspaceLanguageConflict extends Error {}
+
+/** Preserve handwritten rules and roll back the generated file if settings fail. */
+export function persistWorkspaceOutputLanguage(
+  workspace: string,
+  value: unknown,
+  save: () => void,
+): void {
+  const dir = new Storage(workspace).getQwenDir();
+  const globalDir = Storage.getGlobalQwenDir();
+  const file = path.join(dir, LLM_OUTPUT_LANGUAGE_RULE_FILENAME);
+  if (
+    path.resolve(dir) === path.resolve(globalDir) ||
+    (fs.existsSync(dir) &&
+      fs.existsSync(globalDir) &&
+      fs.realpathSync(dir) === fs.realpathSync(globalDir)) ||
+    fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()
+  ) {
+    throw new Error('Expected a project-local .qwen directory');
+  }
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (stat && !stat.isFile())
+    throw new Error('Expected a regular language file');
+  const previous = stat && fs.readFileSync(file, 'utf8');
+  if (previous !== undefined) {
+    const language = parseOutputLanguageFromContent(previous);
+    if (!language || generateOutputLanguageFileContent(language) !== previous) {
+      throw new WorkspaceLanguageConflict(
+        'Cannot overwrite a custom .qwen/output-language.md. Move it aside before changing the workspace language.',
+      );
+    }
+  }
+  if (typeof value === 'string') {
+    fs.mkdirSync(dir, { recursive: true });
+    atomicWriteFileSync(file, generateOutputLanguageFileContent(value));
+  } else if (stat) {
+    fs.unlinkSync(file);
+  }
+  try {
+    save();
+  } catch (error) {
+    if (previous === undefined) fs.rmSync(file, { force: true });
+    else atomicWriteFileSync(file, previous);
+    throw error;
+  }
+}
+
 /**
  * Reads the current output-language file content.
  */
@@ -225,8 +273,7 @@ function isGeneratedFixedOutputLanguageFileContent(
  * Writes the output language rule file with the given language.
  *
  * @param targetPath - When provided, write to this path instead of the
- *   global default.  Callers should pass `config.getOutputLanguageFilePath()`
- *   so the file that the session actually reads is the one being updated.
+ *   global default. User settings must never target project files.
  */
 export function writeOutputLanguageFile(
   language: string,
@@ -255,9 +302,8 @@ export function updateOutputLanguageFile(
 }
 
 /**
- * Writes the output-language file to the correct (config-bound) path and,
- * when no path was known yet (first-time creation), registers the global
- * default on the config so subsequent reads are consistent.
+ * Writes the user preference globally. A session already bound to a project
+ * rule keeps that path and its higher-priority instructions.
  *
  * This encapsulates the get-path → write → register-fallback sequence
  * that was previously duplicated across acpAgent, languageCommand, and
@@ -270,9 +316,8 @@ export function writeOutputLanguageAndRegisterPath(
     setOutputLanguageFilePath(p: string): void;
   } | null,
 ): void {
-  const targetPath = config?.getOutputLanguageFilePath();
-  updateOutputLanguageFile(settingValue, targetPath);
-  if (!targetPath) {
+  updateOutputLanguageFile(settingValue);
+  if (!config?.getOutputLanguageFilePath()) {
     config?.setOutputLanguageFilePath(getOutputLanguageFilePath());
   }
 }

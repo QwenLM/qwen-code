@@ -49,10 +49,34 @@ approve.**
 
 ## Module-specific Instructions
 
-Before changing `packages/managed-agent-server/**`, read its
-[AGENTS.md](packages/managed-agent-server/AGENTS.md). It supplements
-these repository-wide rules with Java verification and service constraints;
-the common design, self-audit, and PR workflows still apply.
+- Before changing `packages/managed-agent-server/**`, read its
+  [AGENTS.md](packages/managed-agent-server/AGENTS.md). It supplements
+  these repository-wide rules with Java verification and service constraints;
+  the common design, self-audit, and PR workflows still apply.
+- Before changing `packages/web-shell/**`, read its
+  [AGENTS.md](packages/web-shell/AGENTS.md). It supplements these
+  repository-wide rules with Web Shell UX, accessibility, visual craft, and
+  UI implementation conventions.
+- Do not edit `packages/harness/**` directly: it is synced from the upstream
+  Harness repository, and CI blocks PRs that change it without updating
+  `harness-source.json`. For an urgent fix, a maintainer adds the
+  `harness-edit-approved` label and re-runs `Lint & Static`.
+- Keep the two `qwen --acp` children in step. `packages/serve` and
+  `packages/acp-bridge` drive both the 0.x child (`packages/cli`,
+  `packages/core`) and the new one (`packages/qwen`). When you change behavior
+  in any of these packages or in `packages/acp-protocol`, look for its
+  counterpart in `packages/qwen`: ACP methods, notifications, `_meta` keys,
+  permissions, settings, session data, and `serve` options.
+  - **Counterpart exists:** update it and its tests in the same PR. If you
+    cannot, for example because the fix belongs in the upstream Harness
+    repository, give the reason and link a follow-up under **Risk & Scope**.
+  - **No counterpart yet:** implement it or record the gap. List missing ACP
+    messages and optional handshake capabilities in
+    `packages/qwen/e2e/conformance-child.ts` and other gaps under
+    **Risk & Scope**. Make sure the daemon degrades cleanly when the child
+    lacks the feature.
+  - **Not affected** (0.x TUI only, or daemon-only logic that both children
+    share): no change needed.
 
 ## Common Commands
 
@@ -174,6 +198,29 @@ npm run preflight  # Full check: clean → install → format → lint → build
   `noUnusedLocals`, `verbatimModuleSyntax`
 - **Formatting**: Prettier — single quotes, semicolons, trailing commas,
   2-space indent, 80-char width
+- **License headers (newly created files only)**: Add the standard Qwen
+  Apache-2.0 header to newly created original JS/TS source and test files
+  (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`; excluding
+  `.d.ts`, `*.generated.*`, `__snapshots__/`, `fixtures/`, and `testdata/`):
+
+  ```ts
+  /**
+   * @license
+   * Copyright 2026 Qwen Team
+   * SPDX-License-Identifier: Apache-2.0
+   */
+  ```
+
+  Do not copy `Copyright ... Google LLC` onto newly created original files.
+  Leave existing modified files untouched (do not backfill or rewrite legacy
+  headers). Preserve original attribution on third-party ports
+  (`Portions Copyright`, `Adapted from`, `Derived from`, `Ported from`, or
+  `SPDX-FileCopyrightText`). Follow the local license and comment conventions of
+  Java, non-JS/TS, and independently licensed or synced subtrees
+  (`packages/sdk-java/`, `packages/managed-agent-server/`,
+  `packages/cua-driver/`, `packages/harness/`); in particular, do not use JS
+  Javadoc-style `/** @license ... */` headers in Java files.
+
 - **Linting**: No `any` types, consistent type imports, no relative imports
   between packages
 - **Core imports in cli**: production code in `packages/cli/src` imports core values from the module that defines them (`@qwen-code/qwen-code-core/utils/debugLogger.js`), not the package root, which evaluates all of core in every test that reaches the file. Type-only imports are exempt. Files that predate the rule are allowlisted in `eslint.legacy-core-barrel-imports.mjs`; drop an entry when you move its file off the root, never add one.
@@ -199,30 +246,13 @@ npm run preflight  # Full check: clean → install → format → lint → build
 
 ### Web Shell UI development
 
-- Prefer the shared primitives in
-  `packages/web-shell/client/components/ui` when developing Web Shell UI. Do
-  not duplicate an existing primitive or rewrite stable CSS Modules solely for
-  consistency.
-- If a required primitive is missing, run
-  `npx shadcn@latest add <component>` from `packages/web-shell`, then review the
-  generated diff. Do not let the CLI overwrite the existing global CSS,
-  semantic tokens, CSS scoping, or portal-root integration. Keep generated
-  components internal unless a public package API is explicitly required.
-- Web Shell supports React 18 and React 19. Generated shadcn components often
-  assume React 19 ref semantics, so wrappers that accept or receive refs —
-  including Radix `asChild`, `Slot`, `Presence`, and portal children — must use
-  `React.forwardRef` and pass the ref to the underlying DOM or Radix primitive.
-  Add a regression test for any ref-sensitive component path.
-- Use unprefixed Tailwind classes and shadcn semantic color tokens such as
-  `background`, `primary`, and `muted`. The package build scopes generated CSS
-  to the Web Shell root and portal root and prefixes global animations and CSS
-  property registrations; changes must preserve that isolation from host-page
-  styles.
-- Components with portals, such as dialogs, popovers, dropdown menus, and
-  tooltips, must use `useWebShellPortalRoot()` as the Radix portal container so
-  themes, scoped CSS, and z-index variables continue to apply. Preserve
-  existing `data-web-shell-*` attributes and public `--web-shell-*` CSS
-  variables. See `packages/web-shell/README.md` for the full conventions.
+Web Shell UI implementation conventions (shared primitives, React 18/19
+`forwardRef`, Tailwind scoping, `useWebShellPortalRoot()`, and public CSS/data
+hooks) and UX, accessibility, and visual craft guidelines live in
+[packages/web-shell/AGENTS.md](packages/web-shell/AGENTS.md). Read it before
+editing `packages/web-shell/**`; see
+[packages/web-shell/README.md](packages/web-shell/README.md) for host
+integration APIs and full styling conventions.
 
 ## Development Guidelines
 
@@ -321,6 +351,13 @@ things a reviewer of _this_ codebase must check — not general advice.
   [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
   A maintainer must confirm eligibility and vetting before approval, including
   for docs-only PRs. Generic protocol documentation can follow normal review.
+- **Check parallel implementation families outside the diff.** When changing a
+  guard, error mapping, protocol field, or lifecycle path in one member of a
+  family, check its twins even when untouched in the diff: ink ↔ OpenTUI;
+  0.x ACP child (`packages/cli`, `packages/core`) ↔ new child (`packages/qwen`),
+  including whether a gap is recorded; REST ↔ ACP HTTP ↔ ACP WebSocket ↔ SDK;
+  TypeScript ↔ Java record readers and writers; local ↔ hosted session store;
+  launch ↔ resume ↔ takeover; and each Hook event and Hook type.
 
 ## GitHub Operations
 
@@ -360,8 +397,19 @@ applicable.
   referencing file names or function names.
 - **Reviewer Test Plan** (template section): describe behaviors a reviewer
   should verify and what to expect, not scripted test commands. Use **How to
-  verify** for reproduction steps; Before/After for TUI evidence when
-  applicable.
+  verify** for reproduction steps; Before/After for Web Shell, TUI, and other
+  user-visible evidence when applicable.
+- **Visual evidence for Web Shell / TUI PRs**: when a PR changes user-visible
+  Web Shell or TUI UI/interactions, include real runtime screenshots (prefer
+  Before/After comparisons when changing existing behavior) in the PR
+  description's `Evidence (Before & After)` section. Do **not** commit PR
+  evidence screenshots into the PR branch (and do not push asset branches to the
+  upstream repository). For CLI/agent-authored PRs, host screenshots on an
+  `assets` branch (e.g., `assets/<topic>`) in your **public fork** and embed
+  their raw URLs (human authors may also upload directly in the GitHub PR
+  editor). Never substitute mockups or local file paths; if the environment
+  cannot capture real screenshots (e.g., headless CI), state that honestly and
+  provide alternative real output such as `tmux` captures or a short recording.
 - **Line wrapping**: do not hard-wrap the PR body at a fixed column width.
   GitHub renders single newlines as `<br>`, so a wrapped description displays
   as a narrow column. Write each paragraph or list item as one long line.

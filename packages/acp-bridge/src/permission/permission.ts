@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
+import { DAEMON_PERMISSION_CANCEL_REASON_META_KEY } from '../bridgeTypes.js';
+
 /**
  * `PermissionMediator` — interface contract for daemon permission flow.
  * `MultiClientPermissionMediator` in `permissionMediator.ts` owns the
@@ -50,8 +53,11 @@ export interface PermissionRequestRecord {
   readonly sessionId: string;
   /** Admitted prompt that produced this permission request, when known. */
   readonly promptId?: string;
+  /** Child's id for withdrawing this specific permission request. */
+  readonly childRequestId?: string;
   /** ACP tool call that owns this permission for a detached workflow. */
   readonly workflowApprovalToolCallId?: string;
+  readonly desktopProject?: true;
   /**
    * `originatorClientId` that triggered the underlying prompt.
    * `designated` policy votes are only accepted from this id;
@@ -65,6 +71,8 @@ export interface PermissionRequestRecord {
    * rejection regardless of policy.
    */
   readonly allowedOptionIds: ReadonlySet<string>;
+  /** Recheck the offered choice against live session state before recording it. */
+  readonly isVoteCurrent?: (vote: PermissionVote) => boolean;
   /**
    * Wallclock ms when the request was issued; the mediator decides
    * resolution timeouts relative to this.
@@ -92,6 +100,7 @@ export interface PermissionVote {
   /** True when the request originated on a loopback connection.
    * `local-only` requires this. */
   readonly fromLoopback: boolean;
+  readonly localDesktopRequest?: true;
   /** Opaque metadata forwarded from the voter's response body to
    * the resolution (e.g. AskUserQuestion answers). */
   readonly metadata?: Readonly<Record<string, unknown>>;
@@ -140,6 +149,22 @@ export type PermissionResolution =
       readonly kind: 'cancelled';
       readonly reason: 'timeout' | 'session_closed' | 'agent_cancelled';
     };
+
+/** The child uses `_meta` to distinguish a timeout from a deliberate cancel. */
+export function resolutionToAcpResponse(
+  resolution: PermissionResolution,
+): RequestPermissionResponse & Record<string, unknown> {
+  if (resolution.kind === 'option') {
+    return {
+      outcome: { outcome: 'selected', optionId: resolution.optionId },
+      ...(resolution.metadata ?? {}),
+    };
+  }
+  return {
+    outcome: { outcome: 'cancelled' },
+    _meta: { [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: resolution.reason },
+  };
+}
 
 /**
  * The contract `qwen serve`'s permission route layer talks to.
@@ -194,6 +219,17 @@ export interface PermissionMediator {
    */
   cancelForTurnCancel(sessionId: string): void;
 
+  cancelChildPermission?(sessionId: string, childRequestId: string): void;
+
   /** Withdraw the detached workflow's approval when its tool call ends. */
   cancelWorkflowApproval(sessionId: string, toolCallId: string): void;
+
+  /** Cancel pending Desktop project approvals originated by a detached/unavailable client. */
+  cancelDesktopProjectApprovalsForClient?(
+    sessionId: string,
+    clientId: string,
+  ): void;
+
+  /** Cancel pending Desktop project approvals for a session (e.g. switch to Plan mode). */
+  cancelDesktopProjectApprovalsForSession?(sessionId: string): void;
 }

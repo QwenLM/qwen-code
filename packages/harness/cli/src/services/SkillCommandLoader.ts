@@ -10,7 +10,6 @@ import {
   type Message,
   activateInlineSkill,
   executeForkedSkillDirect,
-  buildSkillTelemetryData,
   createUserMessage,
   pickQueryOverrides,
   isWorkflowSkill,
@@ -167,10 +166,9 @@ export class SkillCommandLoader implements ICommandLoader {
                 skillName: skillDef.name,
                 activationSource: 'slash_command' as const,
                 commit: outcome.result.commit,
-                telemetryData: {
-                  ...buildSkillTelemetryData(skillDef),
-                  ...outcome.result.dedupTelemetry,
-                },
+                scopedVariantReminder: outcome.result.scopedVariantReminder,
+                bodyDedupHit:
+                  outcome.result.dedupTelemetry?.['skill_body_dedup_hit'] === true,
               },
               ...pickQueryOverrides({
                 allowedTools: skillDef?.allowedTools,

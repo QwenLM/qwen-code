@@ -554,6 +554,23 @@
   overflow-wrap: anywhere;
 }
 
+.issueActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.issueActionError {
+  color: var(--destructive);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
 .issueNavAction {
   display: flex;
   align-items: center;
@@ -561,7 +578,6 @@
   width: fit-content;
   max-width: 100%;
   min-height: 26px;
-  margin-top: 4px;
   padding: 2px 9px;
   border: 1px solid var(--border);
   border-radius: 6px;

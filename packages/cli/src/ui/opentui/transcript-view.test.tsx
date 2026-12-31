@@ -850,7 +850,7 @@ describe('OpenTuiTranscriptView', () => {
         ]}
       />,
     );
-    expect(container.textContent).toContain('✕ Model not found (try /model)');
+    expect(container.textContent).toContain('× Model not found (try /model)');
   });
 
   it.each([
@@ -1289,6 +1289,9 @@ describe('OpenTuiTranscriptView', () => {
       <OpenTuiTranscriptView items={items} />,
     );
     const bare = container.querySelector('[data-direction="row"]');
+    expect(bare?.querySelector('markdown')?.getAttribute('fg')).toBe(
+      C.markdownFg,
+    );
     expect(bare?.querySelector('markdown')?.getAttribute('content')).toContain(
       'ANSWER_BODY',
     );
@@ -1319,7 +1322,9 @@ describe('OpenTuiTranscriptView', () => {
       />,
     );
     const glyphBoxes = rows.container.querySelectorAll('[data-width="2"]');
-    expect(glyphBoxes).toHaveLength(2);
+    // User row keeps its fixed-width `>` glyph column; assistant row omits
+    // decorative prefixes and aligns cleanly with the left edge.
+    expect(glyphBoxes).toHaveLength(1);
     for (const box of glyphBoxes) {
       const glyph = box.firstElementChild;
       expect(glyph?.textContent).toMatch(/^\S{1,2}$/u);

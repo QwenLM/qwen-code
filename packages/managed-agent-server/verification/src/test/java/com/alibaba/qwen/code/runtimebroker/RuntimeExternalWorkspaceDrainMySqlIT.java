@@ -7,9 +7,23 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class RuntimeExternalWorkspaceDrainMySqlIT {
     @Test
+    void deniedAcquisitionReleasesOnlyItsOwnSession() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            RuntimeExternalWorkspaceDrainTest.verifyDeniedAcquisitionRelease(database.source());
+        }
+    }
+
+    @Test
     void warmReattestsTheOriginalBlockedWorkspaceBeforeItsFirstLease() throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             RuntimeExternalWorkspaceDrainTest.verifyBlockedWorkspaceWarm(database.source());
+        }
+    }
+
+    @Test
+    void explicitRetryReattestsTheOriginalWorkspaceBeforeItsFirstLease() throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            RuntimeExternalWorkspaceDrainTest.verifyFirstLeaseRetry(database.source());
         }
     }
 

@@ -71,6 +71,7 @@ describe('java managed agent event projector', () => {
     'session.context.changed',
     'session.approval.changed',
     'session.updated',
+    'turn.recovery_blocked',
   ])('projects %s without creating or settling a chat message', (type) => {
     const context = projectJavaAgentEvent({
       sequence: 2,
@@ -104,6 +105,65 @@ describe('java managed agent event projector', () => {
       { role: 'assistant', content: 'hello world', isStreaming: true },
     ]);
   });
+  it('projects context compaction items and live events into one event type', () => {
+    const contextCompression = {
+      phase: 'done',
+      originalTokenCount: 200,
+      newTokenCount: 80,
+      originalTokenCountIsEstimated: false,
+      newTokenCountIsEstimated: true,
+    };
+    const item: JavaAgentItem = {
+      itemId: 'context_compaction_7',
+      sessionId: 's1',
+      turnId: '',
+      type: 'context_compaction',
+      role: 'system',
+      status: 'completed',
+      content: [],
+      attributes: {
+        compactionRevision: 42,
+        contextCompression,
+      },
+      firstSequence: 7,
+      lastSequence: 7,
+      createdAt: 5,
+      updatedAt: 5,
+    };
+    expect(projectJavaAgentItem(item)).toMatchObject([
+      {
+        id: 7,
+        type: 'context_compacted',
+        turnId: '',
+        assembledFromItem: true,
+        data: {
+          itemId: 'context_compaction_7',
+          compactionRevision: 42,
+          contextCompression,
+        },
+      },
+    ]);
+    expect(
+      projectJavaAgentEvent({
+        sequence: 7,
+        eventId: 'event-compaction',
+        sessionId: 's1',
+        type: 'context.compacted',
+        createdAt: 5,
+        terminal: false,
+        data: { compactionRevision: 42, contextCompression },
+      }),
+    ).toMatchObject({
+      id: 7,
+      type: 'context_compacted',
+      turnId: '',
+      data: { compactionRevision: 42, contextCompression },
+    });
+    expect(
+      managedEventsToMessages(projectJavaAgentItem(item), '[truncated]'),
+    ).toEqual([]);
+  });
+
   it('recovers the same tool from real Java publication, snapshot and event responses', () => {
     // Exported by ManagedArtifactApiIntegrationTest after publication/receipt and SQL projection.
     const live = javaFixture.events.flatMap((event) => {
@@ -301,6 +361,113 @@ describe('java managed agent event projector', () => {
         updatedAt: 1,
       })[0]?.type,
     ).toBe('tool_requested');
+  });
+
+  it('places a replayed wait at the latest item sequence and clears on pending', () => {
+    const item = (status: string, lastSequence: number) =>
+      projectJavaAgentItem({
+        itemId: 'i',
+        sessionId: 's',
+        turnId: 't',
+        type: 'tool_call',
+        role: 'assistant',
+        status: 'in_progress',
+        content: [],
+        attributes: { status, kind: 'tool_call_update' },
+        firstSequence: 5,
+        lastSequence,
+        createdAt: 1,
+        updatedAt: 1,
+      })[0]!;
+    expect(item('queued', 9)).toMatchObject({
+      id: 9,
+      type: 'workspace_wait',
+      data: { status: 'queued' },
+    });
+    expect(item('pending', 12)).toMatchObject({
+      id: 12,
+      type: 'workspace_wait_ended',
+      data: { status: 'pending' },
+    });
+  });
+
+  it('distinguishes a mount wait update from ordinary queueing and release', () => {
+    const tool = (kind: string, status: string) =>
+      projectJavaAgentEvent({
+        sequence: 1,
+        eventId: 'event-tool',
+        sessionId: 's',
+        turnId: 't',
+        itemId: 'item-tool',
+        createdAt: 10,
+        terminal: false,
+        type: 'item.tool_call.updated',
+        data: { kind, status },
+      });
+    const wait = tool('tool_call_update', 'queued')!;
+    expect(wait.type).toBe('workspace_wait');
+    expect(managedEventsToMessages([wait])).toEqual([]);
+    expect(tool('tool_call', 'queued')?.type).toBe('tool_requested');
+    expect(tool('tool_call', 'pending')?.type).toBe('tool_requested');
+    const released = tool('tool_call_update', 'pending')!;
+    expect(released.type).toBe('workspace_wait_ended');
+    expect(managedEventsToMessages([wait, released])).toEqual([]);
+  });
+
+  it.each(['queued', 'pending'])(
+    'settles a wait-only item without creating a tool row: %s',
+    (rawStatus) => {
+      for (const status of ['cancelled', 'failed', 'completed'] as const) {
+        const events = projectJavaAgentItem({
+          itemId: 'i',
+          sessionId: 's',
+          turnId: 't',
+          type: 'tool_call',
+          role: 'assistant',
+          status,
+          content: [],
+          attributes: { status: rawStatus, kind: 'tool_call_update' },
+          firstSequence: 1,
+          lastSequence: 4,
+          createdAt: 1,
+          updatedAt: 1,
+        });
+        expect(events).toEqual([
+          expect.objectContaining({ id: 4, type: 'workspace_wait_ended' }),
+        ]);
+        expect(managedEventsToMessages(events)).toEqual([]);
+      }
+    },
+  );
+
+  it('keeps a real settled tool visible and replays only active waits', () => {
+    const item = (status: string, attributes: Record<string, unknown>) =>
+      projectJavaAgentItem({
+        itemId: 'i',
+        sessionId: 's',
+        turnId: 't',
+        type: 'tool_call',
+        role: 'assistant',
+        status,
+        content: [],
+        attributes,
+        firstSequence: 1,
+        lastSequence: 4,
+        createdAt: 1,
+        updatedAt: 1,
+      })[0]!;
+    expect(
+      item('in_progress', { status: 'queued', kind: 'tool_call_update' }),
+    ).toMatchObject({ type: 'workspace_wait' });
+    expect(
+      item('in_progress', {
+        status: 'in_progress',
+        kind: 'tool_call_update',
+      }),
+    ).toMatchObject({ type: 'tool_started' });
+    expect(
+      item('completed', { status: 'completed', kind: 'tool_call_update' }),
+    ).toMatchObject({ type: 'tool_completed' });
   });
 
   it('replays a store-canonicalized pending tool as requested, not started', () => {

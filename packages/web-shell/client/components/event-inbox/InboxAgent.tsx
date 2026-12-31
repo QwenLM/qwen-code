@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import {
   createDaemonTranscriptState,
@@ -12,9 +19,12 @@ import {
   reduceDaemonTranscriptEvents,
   type DaemonClient,
   type DaemonInboxAgentState,
+  type DaemonInboxAgentStatus,
   type DaemonInboxAnalysis,
   type DaemonInboxAuditEntry,
   type DaemonInboxAuditStatus,
+  type DaemonInboxAutopilotStatus,
+  type DaemonInboxCase,
   type DaemonInboxEvent,
   type DaemonInboxProposedAction,
   type DaemonTranscriptBlock,
@@ -22,13 +32,40 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
+import { isEditableTarget } from '../../utils/dom';
+import { hasOpenOverlay, useOverlayLayer } from '../overlays/overlay-stack';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { InboxNumber } from './InboxNumber';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
+import { InboxAutopilotControl } from './InboxAutopilotControl';
+import type { InboxBriefing } from './inbox-briefing';
+import type { CaseWakeContext } from './inbox-case-wake';
+import type {
+  InboxAnalysisRequestGate,
+  InboxAskManualHandoff,
+} from './inbox-ask-context';
+import { analyzeInboxWithBusyRetry } from './inbox-ask-request';
+import { InboxScheduler, type Bucket } from './InboxScheduler';
+import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
-function isExecutableAction(action: DaemonInboxProposedAction): boolean {
+export function canInspectInboxSource(
+  event: DaemonInboxEvent,
+  workspaces?: readonly DaemonWorkspaceCapability[],
+): boolean {
+  return Boolean(
+    event.workspaceId &&
+      event.sessionId &&
+      !['.', '..'].includes(event.sessionId) &&
+      workspaces?.some(
+        (entry) => entry.trusted && entry.id === event.workspaceId,
+      ),
+  );
+}
+
+export function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
     action.executable &&
     (action.kind === 'archive_session' || action.kind === 'dispatch_playbook')
@@ -39,7 +76,7 @@ function isActionSettled(status?: DaemonInboxAuditStatus): boolean {
   return status === 'succeeded' || status === 'undone';
 }
 
-function resolveDefaultModelId(
+export function resolveDefaultModelId(
   state: Pick<DaemonInboxAgentState, 'models' | 'defaultModelId'>,
 ): string {
   if (
@@ -84,7 +121,7 @@ function auditStatusBadgeVariant(
   return 'outline';
 }
 
-function riskBadgeVariant(
+export function riskBadgeVariant(
   risk: DaemonInboxProposedAction['risk'],
 ): 'secondary' | 'outline' {
   return risk === 'low' ? 'secondary' : 'outline';
@@ -96,12 +133,19 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
     client: DaemonClient;
     data: DaemonInboxAgentState;
   }>();
+  const latestRef = useRef({ client, scope });
+  latestRef.current = { client, scope };
+  const refreshGenRef = useRef(0);
+  const invalidateRefresh = () => {
+    refreshGenRef.current += 1;
+  };
   useEffect(() => {
+    invalidateRefresh();
     const controller = new AbortController();
     void client
       .getInboxAgent?.(controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted && data.models.length)
+        if (!controller.signal.aborted && data)
           setState({ scope, client, data });
       })
       .catch(() => {
@@ -114,6 +158,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
   return {
     ...state.data,
     append(messages: DaemonInboxAgentState['messages']) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -127,6 +172,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       );
     },
     replace(messages: DaemonInboxAgentState['messages']) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -137,6 +183,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       );
     },
     mergeAudit(entries: readonly DaemonInboxAuditEntry[]) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -149,14 +196,83 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
           : prev,
       );
     },
+    applyUndo(entry: DaemonInboxAuditEntry) {
+      invalidateRefresh();
+      setState((prev) => {
+        if (!prev || prev.client !== client || prev.scope !== scope) {
+          return prev;
+        }
+        const previous = prev.data.audit?.find(
+          (item) => item.executionId === entry.executionId,
+        );
+        const audit = mergeAuditEntries(prev.data.audit ?? [], [entry]);
+        const autopilot = prev.data.autopilot;
+        const shouldDecrement =
+          entry.kind === 'archive_session' &&
+          entry.source === 'autopilot' &&
+          entry.status === 'undone' &&
+          previous?.status !== 'undone';
+        return {
+          ...prev,
+          data: {
+            ...prev.data,
+            audit,
+            ...(autopilot && shouldDecrement
+              ? {
+                  autopilot: {
+                    ...autopilot,
+                    autoArchivedCount: Math.max(
+                      0,
+                      autopilot.autoArchivedCount - 1,
+                    ),
+                  },
+                }
+              : {}),
+          },
+        };
+      });
+    },
+    async refresh(): Promise<void> {
+      const gen = ++refreshGenRef.current;
+      const requestClient = client;
+      const requestScope = scope;
+      const data = await client.getInboxAgent?.();
+      if (!data) return;
+      if (
+        gen !== refreshGenRef.current ||
+        latestRef.current.client !== requestClient ||
+        latestRef.current.scope !== requestScope
+      ) {
+        return;
+      }
+      setState((prev) =>
+        prev && prev.client === requestClient && prev.scope === requestScope
+          ? {
+              ...prev,
+              data: { ...data, messages: prev.data.messages },
+            }
+          : prev,
+      );
+    },
+    setAutopilot(autopilot: DaemonInboxAutopilotStatus) {
+      invalidateRefresh();
+      setState((prev) =>
+        prev && prev.client === client && prev.scope === scope
+          ? { ...prev, data: { ...prev.data, autopilot } }
+          : prev,
+      );
+    },
   };
 }
 
 type InboxAgentInitial = Omit<
   NonNullable<ReturnType<typeof useInboxAgent>>,
-  'mergeAudit'
+  'mergeAudit' | 'applyUndo' | 'refresh' | 'setAutopilot'
 > & {
   mergeAudit?: (entries: readonly DaemonInboxAuditEntry[]) => void;
+  applyUndo?: (entry: DaemonInboxAuditEntry) => void;
+  refresh?: () => Promise<void>;
+  setAutopilot?: (autopilot: DaemonInboxAutopilotStatus) => void;
 };
 
 const DEFAULT_VISIBLE_ACTIONS = 20;
@@ -169,16 +285,87 @@ export function InboxAgent({
   client,
   initial,
   workspaces,
+  currentCwd,
   narrow,
   onClose,
+  onEvents = onClose,
+  onExitInbox,
+  onOpenAsk,
+  decisions,
+  start,
+  attention,
+  wakeContext,
+  briefing,
+  onDismissBriefing,
+  onRetryDecisions,
+  onRefreshSessions,
+  onOpenSession,
+  resolveOpenSessionCwd,
+  onSelectedCaseChange,
+  onViewContextChange,
+  onStatusChange,
+  onSettingsDirtyChange,
+  onOpenModelSettings,
+  settingsResetToken,
+  manualTrigger = 0,
+  manualHandoff,
+  analysisSequence,
+  advanceAnalysisSequence,
+  analysisRequestGate,
+  allowNumberLink = false,
 }: {
+  onEvents?: () => void;
+  onExitInbox?: () => void;
+  onOpenAsk?: () => void;
+  start?: Bucket | 'settings';
+  decisions?: InboxDecisionSnapshot;
+  attention?: React.ReactNode;
+  wakeContext?: CaseWakeContext;
+  briefing?: InboxBriefing;
+  onDismissBriefing?: () => void;
+  onRetryDecisions?: () => void;
+  onRefreshSessions?: () => void;
+  onOpenSession?: (workspaceId: string, sessionId: string) => void;
+  resolveOpenSessionCwd?: (workspaceId: string) => string | undefined;
+  onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
+  onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
+  onSettingsDirtyChange?: (dirty: boolean) => void;
+  onOpenModelSettings?: () => void;
+  settingsResetToken?: number;
+  manualTrigger?: number;
+  manualHandoff?: InboxAskManualHandoff & { seq: number };
+  analysisSequence?: number;
+  advanceAnalysisSequence?: () => number;
+  analysisRequestGate?: InboxAnalysisRequestGate;
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
+  currentCwd?: string;
   narrow: boolean;
   onClose: () => void;
+  allowNumberLink?: boolean;
 }) {
   const { t } = useI18n();
+  const [schedulerOpen, setSchedulerOpen] = useState(
+    start === 'settings' || Boolean(decisions?.available),
+  );
+  const [caseDetailOpen, setCaseDetailOpen] = useState(false);
+  const closeCaseDetailRef = useRef<(() => void) | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const canLeaveSettings = () =>
+    !settingsDirty ||
+    window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'));
+  useEffect(() => {
+    onSettingsDirtyChange?.(settingsDirty);
+  }, [onSettingsDirtyChange, settingsDirty]);
+  useEffect(
+    () => () => onSettingsDirtyChange?.(false),
+    [onSettingsDirtyChange],
+  );
+  useEffect(() => {
+    if (manualTrigger > 0) setSchedulerOpen(false);
+  }, [manualTrigger]);
   const actionIdPrefix = useId();
   const [model, setModel] = useState(() => resolveDefaultModelId(initial));
   const userSelectedModel = useRef(false);
@@ -226,12 +413,131 @@ export function InboxAgent({
   const planGenRef = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
+  const appliedHandoffRef = useRef(0);
+  const resultSeqRef = useRef(-1);
+  const latestSequenceRef = useRef(analysisSequence ?? 0);
+  latestSequenceRef.current = analysisSequence ?? latestSequenceRef.current;
+
+  const selectedModel = initial.models.some((entry) => entry.id === model)
+    ? model
+    : '';
+  const resetModelResult = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    if (result && result === manualHandoff?.result) {
+      advanceAnalysisSequence?.();
+    }
+    planGenRef.current += 1;
+    resultSeqRef.current = -1;
+    setResult(undefined);
+    setSource(undefined);
+    setFailed(false);
+    setSelectedActionIds(new Set());
+    setActionOutcomes({});
+    setExecuteError(false);
+  }, [advanceAnalysisSequence, manualHandoff?.result, result]);
 
   useEffect(() => {
-    if (userSelectedModel.current || model) return;
-    const next = resolveDefaultModelId(initial);
-    if (next) setModel(next);
-  }, [initial, model]);
+    const stillValid = Boolean(
+      model && initial.models.some((entry) => entry.id === model),
+    );
+    if (stillValid) return;
+    if (model) {
+      userSelectedModel.current = false;
+      resetModelResult();
+      setModel(resolveDefaultModelId(initial));
+      return;
+    }
+    if (!userSelectedModel.current) {
+      const next = resolveDefaultModelId(initial);
+      if (next) setModel(next);
+    }
+  }, [initial, model, resetModelResult]);
+
+  useEffect(() => {
+    if (!manualHandoff || manualHandoff.seq <= appliedHandoffRef.current) {
+      return;
+    }
+    appliedHandoffRef.current = manualHandoff.seq;
+    const handoffSequence =
+      manualHandoff.analysisSequence ?? latestSequenceRef.current;
+    if (
+      analysisSequence !== undefined &&
+      handoffSequence !== latestSequenceRef.current
+    ) {
+      return;
+    }
+    if (result && resultSeqRef.current === handoffSequence) {
+      setSchedulerOpen(false);
+      return;
+    }
+    resultSeqRef.current = handoffSequence;
+    planGenRef.current += 1;
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    if (initial.models.some((entry) => entry.id === manualHandoff.model)) {
+      userSelectedModel.current = true;
+      setModel(manualHandoff.model);
+    }
+    setSource(undefined);
+    setFailed(false);
+    setResult(manualHandoff.result);
+    setSelectedActionIds(
+      defaultSelectedActionIds(manualHandoff.result.actions),
+    );
+    setActionOutcomes({});
+    setExecuteError(false);
+    setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+    setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+    setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+    const nextActions = manualHandoff.result.actions ?? [];
+    const nextEscalationCount = nextActions.filter(
+      (action) => action.kind === 'escalate_human',
+    ).length;
+    const nextDeferredCount = nextActions.filter(
+      (action) =>
+        !isExecutableAction(action) && action.kind !== 'escalate_human',
+    ).length;
+    const knownEventIds = new Set(
+      manualHandoff.result.events.map((event) => event.id),
+    );
+    const nextGroupEventCount = manualHandoff.result.groups.reduce(
+      (sum, group) =>
+        sum +
+        [...new Set(group.eventIds)].filter((id) => knownEventIds.has(id))
+          .length,
+      0,
+    );
+    setEscalationsExpanded(nextEscalationCount <= AUTO_COLLAPSE_THRESHOLD);
+    setDeferredExpanded(nextDeferredCount <= AUTO_COLLAPSE_THRESHOLD);
+    setGroupsExpanded(
+      nextActions.length === 0 ||
+        nextGroupEventCount <= AUTO_COLLAPSE_THRESHOLD,
+    );
+    setExpandedGroupKeys(new Set());
+    setSchedulerOpen(false);
+  }, [analysisSequence, initial.models, manualHandoff, result]);
+
+  useEffect(() => {
+    if (analysisSequence === undefined) return;
+    if (resultSeqRef.current === analysisSequence) return;
+    planGenRef.current += 1;
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    setResult(undefined);
+    setSource(undefined);
+    setFailed(false);
+    setSelectedActionIds(new Set());
+    setActionOutcomes({});
+    setExecuteError(false);
+    setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+    setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+    setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+    setExpandedGroupKeys(new Set());
+  }, [analysisSequence]);
 
   useEffect(() => {
     if (!source) backButton.current?.focus();
@@ -241,6 +547,7 @@ export function InboxAgent({
     const undoMap = undoingRefs.current;
     return () => {
       pending.current?.abort();
+      pending.current = null;
       executingRef.current?.abort();
       for (const controller of undoMap.values()) controller.abort();
       undoMap.clear();
@@ -297,18 +604,41 @@ export function InboxAgent({
     selectedExecutableIds.length === runnableExecutableIds.length;
 
   async function submit() {
-    if (!model || pending.current || executingRef.current) return;
+    if (!selectedModel || pending.current || executingRef.current) return;
     const controller = new AbortController();
+    const requestToken = analysisRequestGate?.begin(controller);
     pending.current = controller;
     setBusy(true);
     setFailed(false);
     const text = question.trim();
     try {
-      const reply = await client.analyzeInbox(
-        { modelServiceId: model, ...(text ? { question: text } : {}) },
+      const reply = await analyzeInboxWithBusyRetry(
+        client,
+        {
+          modelServiceId: selectedModel,
+          ...(text ? { question: text } : {}),
+        },
         controller.signal,
+        {
+          canRetry: () =>
+            pending.current === controller &&
+            (requestToken === undefined ||
+              analysisRequestGate?.isCurrent(requestToken) !== false),
+        },
       );
       if (controller.signal.aborted) return;
+      if (
+        requestToken !== undefined &&
+        !analysisRequestGate?.isCurrent(requestToken)
+      ) {
+        return;
+      }
+      const committedSequence = advanceAnalysisSequence?.();
+      if (committedSequence !== undefined) {
+        resultSeqRef.current = committedSequence;
+      } else if (analysisSequence !== undefined) {
+        resultSeqRef.current = latestSequenceRef.current;
+      }
       const turn = [
         { role: 'user' as const, text: text || t('eventInbox.agent.analyze') },
         { role: 'assistant' as const, text: reply.answer },
@@ -348,10 +678,19 @@ export function InboxAgent({
       );
       setExpandedGroupKeys(new Set());
     } catch {
-      if (!controller.signal.aborted) setFailed(true);
+      if (
+        !controller.signal.aborted &&
+        (requestToken === undefined ||
+          analysisRequestGate?.isCurrent(requestToken))
+      ) {
+        setFailed(true);
+      }
     } finally {
-      pending.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (requestToken !== undefined) analysisRequestGate?.end(requestToken);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -413,6 +752,7 @@ export function InboxAgent({
       if (!controller.signal.aborted) setExecuteError(true);
     } finally {
       executingRef.current = null;
+      decisions?.refresh();
       if (!controller.signal.aborted) setExecuting(false);
     }
   }
@@ -440,7 +780,8 @@ export function InboxAgent({
       if (controller.signal.aborted) return;
       const updated = response.entry;
       setLocalAudit((prev) => mergeAuditEntries(prev, [updated]));
-      initial.mergeAudit?.([updated]);
+      if (initial.applyUndo) initial.applyUndo(updated);
+      else initial.mergeAudit?.([updated]);
       setActionOutcomes((prev) => {
         const current = prev[updated.actionId];
         if (!current || current.executionId !== updated.executionId) {
@@ -458,6 +799,7 @@ export function InboxAgent({
       }
     } finally {
       undoingRefs.current.delete(executionId);
+      decisions?.refresh();
       if (!controller.signal.aborted) {
         setUndoingIds((prev) => {
           if (!prev.has(executionId)) return prev;
@@ -470,33 +812,77 @@ export function InboxAgent({
   }
 
   const events = new Map(result?.events.map((event) => [event.id, event]));
-  const trusted = new Set(
-    workspaces?.filter((w) => w.trusted).map((w) => w.id),
-  );
   const canInspect = (event: DaemonInboxEvent) =>
-    Boolean(
-      event.workspaceId &&
-        trusted.has(event.workspaceId) &&
-        event.sessionId &&
-        !['.', '..'].includes(event.sessionId),
-    );
+    canInspectInboxSource(event, workspaces);
   const inspecting = source && canInspect(source);
   useEffect(() => {
     if (source && !inspecting) setSource(undefined);
   }, [inspecting, source]);
   function back() {
+    if (schedulerOpen && closeCaseDetailRef.current) {
+      closeCaseDetailRef.current();
+      return;
+    }
     if (source && inspecting) {
       setSource(undefined);
       return;
     }
+    if (!canLeaveSettings()) return;
     setSource(undefined);
     onClose();
   }
+  const backRef = useRef(back);
+  backRef.current = back;
+  const canHandleAgentEscape = (event: KeyboardEvent) => {
+    const target = event.composedPath()[0] ?? event.target;
+    return (
+      !(target instanceof Element && target.closest('[data-sidebar-shell]')) &&
+      !isEditableTarget(target)
+    );
+  };
+  useOverlayLayer({
+    band: 'page',
+    canHandleEscape: canHandleAgentEscape,
+    onEscape: () => back(),
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.key !== 'Escape'
+      )
+        return;
+      if (
+        hasOpenOverlay('popup') ||
+        hasOpenOverlay('modal') ||
+        hasOpenOverlay('drawer')
+      )
+        return;
+      const target = event.composedPath()[0] ?? event.target;
+      if (target instanceof Element && target.closest('[data-sidebar-shell]'))
+        return;
+      if (isEditableTarget(target)) return;
+      event.preventDefault();
+      backRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+  const schedulerBack =
+    start === 'settings'
+      ? back
+      : onExitInbox &&
+        (() => {
+          if (canLeaveSettings()) onExitInbox();
+        });
   const hasActionPlan = proposedActions.length > 0;
   return (
     <section
       className="absolute inset-0 z-30 flex bg-background text-sm"
       aria-label={t('eventInbox.agent.title')}
+      data-testid="event-inbox-agent"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.stopPropagation();
@@ -508,19 +894,82 @@ export function InboxAgent({
       <div
         className={`${narrow && inspecting ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col gap-3 p-3`}
       >
-        <header className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t('common.back')}
-            ref={backButton}
-            onClick={back}
-          >
-            <ArrowLeftIcon size={16} />
-          </Button>
+        <header className="flex shrink-0 flex-wrap items-center gap-2">
+          {!schedulerOpen ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('common.back')}
+              ref={backButton}
+              onClick={back}
+            >
+              <ArrowLeftIcon size={16} />
+            </Button>
+          ) : schedulerBack && !caseDetailOpen ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('common.back')}
+              title={t('common.back')}
+              data-testid="event-inbox-back"
+              ref={backButton}
+              onClick={schedulerBack}
+            >
+              <ArrowLeftIcon size={16} />
+            </Button>
+          ) : null}
           <strong>{t('eventInbox.agent.title')}</strong>
+          {onOpenAsk && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="event-inbox-ask-ai-button"
+              onClick={onOpenAsk}
+            >
+              {t('eventInbox.ask.title')}
+            </Button>
+          )}
+          <InboxAutopilotControl
+            client={client}
+            initialStatus={initial.autopilot}
+            audit={audit}
+            onUpdated={initial.setAutopilot}
+          />
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">
+        <InboxScheduler
+          client={client}
+          models={initial.models}
+          workspaces={workspaces}
+          currentCwd={currentCwd}
+          onSettingsDirty={setSettingsDirty}
+          onRefreshModels={initial.refresh}
+          onOpenModelSettings={onOpenModelSettings}
+          settingsResetToken={settingsResetToken}
+          decisions={decisions}
+          start={start}
+          attention={attention}
+          wakeContext={wakeContext}
+          briefing={briefing}
+          onDismissBriefing={onDismissBriefing}
+          onRetryDecisions={onRetryDecisions}
+          onRefreshSessions={onRefreshSessions}
+          onOpenSession={onOpenSession}
+          resolveOpenSessionCwd={resolveOpenSessionCwd}
+          onSelectedCaseChange={onSelectedCaseChange}
+          onViewContextChange={onViewContextChange}
+          onStatusChange={onStatusChange}
+          open={schedulerOpen}
+          onOpen={setSchedulerOpen}
+          onEvents={onEvents}
+          onDetailOpenChange={setCaseDetailOpen}
+          closeDetailRef={closeCaseDetailRef}
+          events={result?.events}
+        />
+        <div
+          hidden={schedulerOpen}
+          className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]"
+        >
           <div
             ref={list}
             className="max-h-64 space-y-2 overflow-y-auto"
@@ -688,17 +1137,29 @@ export function InboxAgent({
                                     {outcome.detail}
                                   </p>
                                 )}
-                                {sourceEvent && canInspect(sourceEvent) && (
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="xs"
-                                    className="mt-1.5"
-                                    onClick={() => setSource(sourceEvent)}
-                                  >
-                                    {t('eventInbox.agent.inspectSource')}
-                                  </Button>
-                                )}
+                                {sourceEvent &&
+                                  (canInspect(sourceEvent) ||
+                                    sourceEvent.eventNumber !== undefined) && (
+                                    <div className="mt-1.5 space-y-1">
+                                      <InboxNumber
+                                        event={sourceEvent}
+                                        allowLink={
+                                          allowNumberLink &&
+                                          canInspect(sourceEvent)
+                                        }
+                                      />
+                                      {canInspect(sourceEvent) && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="xs"
+                                          onClick={() => setSource(sourceEvent)}
+                                        >
+                                          {t('eventInbox.agent.inspectSource')}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  )}
                               </div>
                             </div>
                           </div>
@@ -807,20 +1268,28 @@ export function InboxAgent({
                                 {action.reason}
                               </p>
                               {sourceEvent && (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
-                                  disabled={!canInspect(sourceEvent)}
-                                  onClick={() => setSource(sourceEvent)}
-                                >
-                                  <span className="min-w-0">
-                                    {sourceEvent.summary} ·{' '}
-                                    {new Date(
-                                      sourceEvent.occurredAt,
-                                    ).toLocaleString()}
-                                  </span>
-                                </Button>
+                                <div className="mt-2 space-y-1">
+                                  <InboxNumber
+                                    event={sourceEvent}
+                                    allowLink={
+                                      allowNumberLink && canInspect(sourceEvent)
+                                    }
+                                  />
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
+                                    disabled={!canInspect(sourceEvent)}
+                                    onClick={() => setSource(sourceEvent)}
+                                  >
+                                    <span className="min-w-0">
+                                      {sourceEvent.summary} ·{' '}
+                                      {new Date(
+                                        sourceEvent.occurredAt,
+                                      ).toLocaleString()}
+                                    </span>
+                                  </Button>
+                                </div>
                               )}
                             </div>
                           );
@@ -896,17 +1365,28 @@ export function InboxAgent({
                             <p className="mt-1 text-xs text-muted-foreground">
                               {action.reason}
                             </p>
-                            {sourceEvent && canInspect(sourceEvent) && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                className="mt-1.5"
-                                onClick={() => setSource(sourceEvent)}
-                              >
-                                {t('eventInbox.agent.inspectSource')}
-                              </Button>
-                            )}
+                            {sourceEvent &&
+                              (canInspect(sourceEvent) ||
+                                sourceEvent.eventNumber !== undefined) && (
+                                <div className="mt-1.5 space-y-1">
+                                  <InboxNumber
+                                    event={sourceEvent}
+                                    allowLink={
+                                      allowNumberLink && canInspect(sourceEvent)
+                                    }
+                                  />
+                                  {canInspect(sourceEvent) && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="xs"
+                                      onClick={() => setSource(sourceEvent)}
+                                    >
+                                      {t('eventInbox.agent.inspectSource')}
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
                           </div>
                         );
                       })}
@@ -974,6 +1454,14 @@ export function InboxAgent({
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium">{entry.title}</span>
+                          {entry.source === 'autopilot' && (
+                            <Badge
+                              variant="outline"
+                              data-testid={`inbox-audit-source-${entry.executionId}`}
+                            >
+                              {t('eventInbox.agent.autopilotBadge')}
+                            </Badge>
+                          )}
                           <Badge
                             variant={auditStatusBadgeVariant(entry.status)}
                             data-testid={`inbox-audit-status-${entry.executionId}`}
@@ -999,6 +1487,14 @@ export function InboxAgent({
                         <p className="mt-0.5 text-xs text-muted-foreground">
                           {t(`eventInbox.agent.kind.${entry.kind}`)} ·{' '}
                           {new Date(entry.executedAt).toLocaleString()}
+                          {entry.source === 'autopilot' && (
+                            <span
+                              data-testid={`inbox-audit-target-${entry.executionId}`}
+                            >
+                              {' · '}
+                              {entry.workspaceId}/{entry.sessionId}
+                            </span>
+                          )}
                         </p>
                         {entry.detail && (
                           <p
@@ -1054,20 +1550,27 @@ export function InboxAgent({
                               const event = events.get(id);
                               if (!event) return null;
                               return (
-                                <Button
-                                  key={id}
-                                  variant="outline"
-                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-2 text-start"
-                                  disabled={!canInspect(event)}
-                                  onClick={() => setSource(event)}
-                                >
-                                  <span className="min-w-0">
-                                    {event.summary} ·{' '}
-                                    {new Date(
-                                      event.occurredAt,
-                                    ).toLocaleString()}
-                                  </span>
-                                </Button>
+                                <div key={id} className="mt-2 space-y-1">
+                                  <InboxNumber
+                                    event={event}
+                                    allowLink={
+                                      allowNumberLink && canInspect(event)
+                                    }
+                                  />
+                                  <Button
+                                    variant="outline"
+                                    className="h-auto w-full justify-start whitespace-normal py-2 text-start"
+                                    disabled={!canInspect(event)}
+                                    onClick={() => setSource(event)}
+                                  >
+                                    <span className="min-w-0">
+                                      {event.summary} ·{' '}
+                                      {new Date(
+                                        event.occurredAt,
+                                      ).toLocaleString()}
+                                    </span>
+                                  </Button>
+                                </div>
                               );
                             })}
                             {!expanded &&
@@ -1141,65 +1644,66 @@ export function InboxAgent({
               );
             })()}
         </div>
-        <p className="text-xs text-muted-foreground">
+        <p hidden={schedulerOpen} className="text-xs text-muted-foreground">
           {hasActionPlan
             ? t('eventInbox.agent.noticeCopilot')
             : t('eventInbox.agent.notice')}
         </p>
-        {failed && (
+        {!schedulerOpen && failed && (
           <p role="alert" className="text-xs text-destructive">
             {t('eventInbox.agent.failed')}
           </p>
         )}
-        <select
-          className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
-          aria-label={t('eventInbox.agent.model')}
-          value={model}
-          disabled={busy || executing}
-          onChange={(event) => {
-            userSelectedModel.current = true;
-            planGenRef.current += 1;
-            setResult(undefined);
-            setSource(undefined);
-            setFailed(false);
-            setSelectedActionIds(new Set());
-            setActionOutcomes({});
-            setExecuteError(false);
-            setModel(event.target.value);
-          }}
-        >
-          <option value="" disabled>
-            {t('eventInbox.agent.model')}
-          </option>
-          {initial.models.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </select>
-        <form
-          className="flex gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          <Input
-            className="min-w-0"
-            placeholder={t('eventInbox.agent.question')}
-            aria-label={t('eventInbox.agent.question')}
-            disabled={busy || executing}
-            value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-          />
-          <Button type="submit" disabled={!model || busy || executing}>
-            {busy
-              ? t('common.loading')
-              : question.trim()
-                ? t('eventInbox.agent.ask')
-                : t('eventInbox.agent.analyze')}
-          </Button>
-        </form>
+        {!schedulerOpen && initial.models.length > 0 && (
+          <>
+            <select
+              className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
+              aria-label={t('eventInbox.agent.model')}
+              value={selectedModel}
+              disabled={busy || executing}
+              onChange={(event) => {
+                userSelectedModel.current = true;
+                resetModelResult();
+                setModel(event.target.value);
+              }}
+            >
+              <option value="" disabled>
+                {t('eventInbox.agent.model')}
+              </option>
+              {initial.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submit();
+              }}
+            >
+              <Input
+                className="min-w-0"
+                placeholder={t('eventInbox.agent.question')}
+                aria-label={t('eventInbox.agent.question')}
+                disabled={busy || executing}
+                value={question}
+                onChange={(event) => setQuestion(event.target.value)}
+              />
+              <Button
+                type="submit"
+                disabled={!selectedModel || busy || executing}
+              >
+                {busy
+                  ? t('common.loading')
+                  : question.trim()
+                    ? t('eventInbox.agent.ask')
+                    : t('eventInbox.agent.analyze')}
+              </Button>
+            </form>
+          </>
+        )}
       </div>
       {inspecting && (
         <SourcePreview
@@ -1207,20 +1711,23 @@ export function InboxAgent({
           client={client}
           source={source}
           onBack={back}
+          allowNumberLink={allowNumberLink}
         />
       )}
     </section>
   );
 }
 
-function SourcePreview({
+export function SourcePreview({
   client,
   source,
   onBack,
+  allowNumberLink = false,
 }: {
   client: DaemonClient;
   source: DaemonInboxEvent;
   onBack: () => void;
+  allowNumberLink?: boolean;
 }) {
   const { language, t } = useI18n();
   const theme = useTheme();
@@ -1256,8 +1763,11 @@ function SourcePreview({
     };
   }, [client, source]);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col border-s">
-      <header className="flex items-center gap-2 border-b p-3">
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col border-s"
+      data-vaul-no-drag
+    >
+      <header className="flex items-start gap-2 border-b p-3">
         <Button
           size="icon-sm"
           variant="ghost"
@@ -1268,7 +1778,12 @@ function SourcePreview({
         >
           <ArrowLeftIcon size={16} />
         </Button>
-        <strong className="truncate">{source.summary}</strong>
+        <div className="min-w-0 flex-1">
+          <strong className="block truncate">{source.summary}</strong>
+          <div className="mt-1">
+            <InboxNumber event={source} allowLink={allowNumberLink} />
+          </div>
+        </div>
       </header>
       {blocks?.length ? (
         <WebShellTranscript

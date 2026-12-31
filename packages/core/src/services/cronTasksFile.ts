@@ -8,7 +8,7 @@
  * Session-only tasks never touch this module.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Mutex } from 'async-mutex';
@@ -627,6 +627,14 @@ export async function readCronTasks(
     throw err;
   }
 
+  return parseCronTasks(raw, filePath);
+}
+
+/** Shared validation for scheduled execution and synchronous archive guards. */
+export function parseCronTasks(
+  raw: string,
+  filePath: string,
+): DurableCronTask[] {
   // A file that exists but doesn't parse is corruption, not an empty
   // schedule: returning [] here would let a reload reconcile every loaded
   // durable job away, and let the next read-modify-write replace the
@@ -761,6 +769,57 @@ async function acquireUpdateLock(
 
     await new Promise((resolve) => setTimeout(resolve, UPDATE_LOCK_RETRY_MS));
   }
+}
+
+// Hashed so the deletion log keeps no recipients once the task is gone.
+function autoRemovalKey(
+  sessionId: string,
+  taskId: string,
+  targets: ReadonlyArray<CronTaskDelivery['target']>,
+): string {
+  const keys = targets
+    .map(({ channelName, type, id }) => JSON.stringify([channelName, type, id]))
+    .sort();
+  const hash = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
+  return JSON.stringify(['auto-removed', sessionId, taskId, hash]);
+}
+
+/**
+ * Recorded when the scheduler itself removes a task (a one-shot that fired, or
+ * an expiry), which tells it apart from one a user deleted.
+ */
+export function cronTaskAutoRemovalId(task: DurableCronTask): string[] {
+  const targets = getCronTaskDeliveries(task).map(({ target }) => target);
+  return task.sessionId && targets.length > 0
+    ? [autoRemovalKey(task.sessionId, task.id, targets)]
+    : [];
+}
+
+/** Whether these are still the task's destinations, or were when it ended. */
+export async function isCronDeliveryCurrent(
+  projectRoot: string,
+  sessionId: string,
+  taskId: string,
+  targets: ReadonlyArray<CronTaskDelivery['target']>,
+): Promise<boolean> {
+  const requested = autoRemovalKey(sessionId, taskId, targets);
+  const task = (await readCronTasks(projectRoot)).find(
+    (t) => t.id === taskId && t.sessionId === sessionId,
+  );
+  if (task) return cronTaskAutoRemovalId(task).includes(requested);
+  const state = await readTaskDeletionGenerationsOrUnknown(
+    getCronFilePath(projectRoot),
+  );
+  const generation = (id: string) => state?.generations.get(id) ?? 0;
+  // A user's deletion can still land after the scheduler removed the task.
+  return (
+    generation(requested) >
+    Math.max(
+      generation(JSON.stringify([sessionId, taskId])),
+      generation(cronTaskLegacyDeletionId(taskId)),
+      generation(cronTaskSessionDeletionId(sessionId)),
+    )
+  );
 }
 
 export function cronTaskLegacyDeletionId(taskId: string): string {

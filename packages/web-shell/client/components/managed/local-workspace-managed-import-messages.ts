@@ -74,6 +74,75 @@ export const LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN: Record<
     'MCP and hook manifest changes apply to newly started Managed Runtime workers.',
   'managedImport.assets.close': 'Close',
 };
+export const LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_JA: Record<
+  string,
+  MessageEntry
+> = {
+  'managedImport.menu.import': 'Managed にインポート',
+  'managedImport.menu.open': 'Managed で開く',
+  'managedImport.menu.importing': 'Managed にインポート中…',
+  'managedImport.sidebar.openDialog':
+    'ローカルのワークスペースとアセットをインポート',
+  'managedImport.dialog.title':
+    'ローカルのワークスペースとアセットを Managed にインポート',
+  'managedImport.dialog.description':
+    '信頼できるローカルデーモンのワークスペースを Managed モードと共有するか、ホストのスキル、MCP サーバー、フックを分離された Managed ストレージに明示的に同期します。',
+  'managedImport.tab.workspaces': 'ワークスペース',
+  'managedImport.tab.assets': 'ローカルアセット',
+  'managedImport.workspaces.empty':
+    'インポートできる信頼済みのローカルワークスペースはありません。',
+  'managedImport.workspaces.selectAll': '未インポートのものをすべて選択',
+  'managedImport.workspaces.clearSelection': '選択をクリア',
+  'managedImport.workspaces.importSelected': (v) =>
+    `選択項目をインポート (${v?.['count'] ?? 0})`,
+  'managedImport.workspaces.importingSelected': 'インポート中…',
+  'managedImport.workspaces.status.imported': 'インポート済み',
+  'managedImport.workspaces.status.notImported': '未インポート',
+  'managedImport.workspaces.status.importing': 'インポート中…',
+  'managedImport.workspaces.status.failed': '失敗',
+  'managedImport.workspaces.action.open': '開く',
+  'managedImport.workspaces.action.import': 'インポート',
+  'managedImport.toast.imported': (v) =>
+    `インポートしました "${v?.['name'] ?? ''}" を Managed に。`,
+  'managedImport.toast.opened': (v) =>
+    `開きました "${v?.['name'] ?? ''}"(Managed 内)。`,
+  'managedImport.toast.failed': (v) =>
+    `インポートに失敗しました: "${v?.['name'] ?? ''}": ${v?.['error'] ?? ''}`,
+  'managedImport.toast.batchComplete': (v) =>
+    `マネージドのインポートが完了しました: ${v?.['imported'] ?? 0} 取り込み済み、 ${v?.['reused'] ?? 0} インポート済み、 ${v?.['failed'] ?? 0} 失敗。`,
+  'managedImport.assets.targetWorkspace': '対象の Managed ワークスペース',
+  'managedImport.assets.skillDestination': 'スキルの保存先',
+  'managedImport.assets.skillTarget.workerHome':
+    '分離されたワーカーホーム（すべてのマネージドセッション）',
+  'managedImport.assets.skillTarget.workspace':
+    '選択したローカルワークスペース (.qwen/skills)',
+  'managedImport.assets.refresh': '更新',
+  'managedImport.assets.loading': 'ローカルユーザーアセットをスキャン中…',
+  'managedImport.assets.unavailable':
+    'この Managed ゲートウェイではローカルアセットブリッジを利用できません。',
+  'managedImport.assets.isolationNote':
+    'ここではホストの ~/.qwen/ は読み取り専用です。スキルはシンボリックリンクなしでコピーされ、MCP とフックはホスト設定を変更せず、分離された Managed マニフェストに書き込まれます。',
+  'managedImport.assets.section.skills': 'ユーザースキル',
+  'managedImport.assets.section.mcp': 'MCP サーバー (実行可能)',
+  'managedImport.assets.section.hooks': 'フック (実行可能)',
+  'managedImport.assets.emptySection':
+    'ホストの ~/.qwen/ には見つかりませんでした。',
+  'managedImport.assets.status.synced': '同期済み',
+  'managedImport.assets.status.outdated': 'アップデートがあります',
+  'managedImport.assets.status.conflict': '競合',
+  'managedImport.assets.status.notSynced': '未同期',
+  'managedImport.assets.status.incompatible': '互換性なし',
+  'managedImport.assets.confirmExecutableLabel':
+    '選択された実行可能な MCP サーバーとフックを確認し、分離された Managed マニフェストへの同期を承認しました。',
+  'managedImport.assets.syncButton': (v) =>
+    `選択した項目を同期 (${v?.['count'] ?? 0})`,
+  'managedImport.assets.syncing': '同期中…',
+  'managedImport.assets.syncSuccess': (v) =>
+    `同期済み ${v?.['synced'] ?? 0} 件 (${v?.['unchanged'] ?? 0} 変更なし、 ${v?.['conflicts'] ?? 0} 件の競合)。`,
+  'managedImport.assets.restartNotice':
+    'MCP とフックのマニフェストの変更は、新しく起動された Managed Runtime ワーカーに適用されます。',
+  'managedImport.assets.close': '閉じる',
+};
 
 export const LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH: Record<
   string,

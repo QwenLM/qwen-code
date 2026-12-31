@@ -7,6 +7,137 @@
 // Japanese translations for Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '自動モードでワークスペース外のファイルを読み取るには手動承認が必要です。',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '自動モードでワークスペース外に書き込むには手動承認が必要です。',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '自動モードでワークスペース外でコマンドを実行するには手動承認が必要です。',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '自動モードでコミットを書き換えるには手動承認が必要です。',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '自動モードで以前に同じ操作がブロックされました。手動で確認してください。',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '自動モードでこの操作の連続拒否回数が上限に達しました{{detail}}。手動で確認してください。',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '自動モードでこのセッションの拒否回数が上限に達しました{{detail}}。手動で確認してください。',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '自動モードでこの操作を分類できませんでした{{detail}}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自動モードでこの操作を分類できませんでした{{detail}}。手動で確認してください。',
+  'Media upload failed. No video generation request was sent.':
+    'メディアのアップロードに失敗しました。動画生成リクエストは送信されていません。',
+  'Video submission timed out.': '動画の送信がタイムアウトしました。',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 応答が無効です。ベース URL と動画プロトコルを確認してください。',
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    '動画サービスの利用枠または残高が不足しています。利用枠と請求内容を確認してください。',
+  'Reopen this session to resume tracking.':
+    'セッションを開き直して追跡を再開してください。',
+  'Reopen this session to resume downloading.':
+    'セッションを開き直してダウンロードを再開してください。',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    '動画の状態応答が無効です。ベース URL と動画プロトコルを確認し、セッションを開き直してください。',
+  'Video task {{taskId}} completed.': '動画タスク {{taskId}} が完了しました。',
+  'Video task {{taskId}} partially completed.':
+    '動画タスク {{taskId}} が一部完了しました。',
+  'Video task {{taskId}} failed.': '動画タスク {{taskId}} が失敗しました。',
+  'Browse files with /artifacts.': '/artifacts でファイルを確認できます。',
+  'Video file': '動画ファイル',
+  'Last frame': '最終フレーム',
+  'No failed video download to retry.':
+    '再試行できる動画ダウンロードはありません。',
+  'Video download retry started.': '動画の再ダウンロードを開始しました。',
+  'Could not retry the video download.':
+    '動画を再ダウンロードできませんでした。',
+  'No background tasks.': 'バックグラウンドタスクはありません。',
+  'Background tasks ({{count}} total)':
+    'バックグラウンドタスク（計 {{count}} 件）',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'ヒント：空の入力欄で ↓ を押して下部のバックグラウンドタスクを選択し、Enter で詳細と進捗を表示します。',
+  videos: '動画',
+  'text to video': 'テキストから動画',
+  'frames to video': 'フレームから動画',
+  'reference to video': '参照素材から動画',
+  'video editing': '動画編集',
+  'video extension': '動画延長',
+  submitting: '送信中',
+  submission_unknown: '送信結果不明',
+  queued: '待機中',
+  running: '実行中',
+  downloading: 'ダウンロード中',
+  download_failed: 'ダウンロード失敗',
+  publishing: '公開中',
+  partial: '一部完了',
+  completed: '完了',
+  failed: '失敗',
+  unavailable: '利用不可',
+  paused: '一時停止中',
+  pending: '保留中',
+  saved: '保存済み',
+  registered: '登録済み',
+  '1 task done': '1 件のタスクが完了',
+  '{{count}} tasks done': '{{count}} 件のタスクが完了',
+  'Video generation failed or was canceled.':
+    '動画生成が失敗したかキャンセルされました。',
+  'Remote video task is no longer available.':
+    'リモートの動画タスクは利用できなくなりました。',
+  'Video saved. Last frame unavailable.':
+    '動画を保存しました。最終フレームは利用できません。',
+  'Last frame saved. Video unavailable.':
+    '最終フレームを保存しました。動画は利用できません。',
+  'Some generated files could not be downloaded.':
+    '一部の生成ファイルをダウンロードできませんでした。',
+  'Video task tracking paused. Reopen this session to retry.':
+    '動画タスクの追跡を一時停止しました。セッションを開き直して再試行してください。',
+  'Restore the original video route and credentials to resume.':
+    '再開するには元の動画サービス設定と認証情報を復元してください。',
+  'Restore video service authorization to resume.':
+    '再開するには動画サービスの認証を復元してください。',
+  'Status temporarily unavailable. Retrying.':
+    '一時的に状態を取得できません。再試行しています。',
+  'File saved. Reopen this session to retry artifact registration.':
+    'ファイルを保存しました。セッションを開き直して成果物の登録を再試行してください。',
+  'Saved output is missing or has changed.':
+    '保存したファイルが見つからないか変更されています。',
+  'File saved. Retrying artifact registration.':
+    'ファイルを保存しました。成果物の登録を再試行しています。',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    '送信は未確認です。プロバイダーのタスク ID がなく、バックグラウンド追跡は無効です。プロバイダーに確認するまで再送しないでください。',
+  Artifacts: '成果物',
+  'Browse files produced across workspace sessions':
+    'ワークスペースの各セッションで生成されたファイルを表示',
+  'Current session': '現在のセッション',
+  'Previous sessions': '過去のセッション',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ 選択 · Enter 開く · Space プレビュー · Esc 閉じる',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ 選択 · Enter 開く · Esc 戻る',
+  'Esc Back': 'Esc 戻る',
+  'Loading artifacts…': '成果物を読み込み中…',
+  'No matching artifacts': '一致する成果物がありません',
+  'No artifacts in this workspace': 'このワークスペースに成果物はありません',
+  'Some sessions could not be read.':
+    '一部のセッションを読み込めませんでした。',
+  'Artifacts are unavailable in this workspace.':
+    'このワークスペースでは成果物を利用できません。',
+  'File changed or unavailable. Check the original path and file type.':
+    'ファイルが変更されたか利用できません。元のパスとファイル形式を確認してください。',
+  'Opening files requires a local desktop.':
+    'ファイルを開くにはローカルのデスクトップ環境が必要です。',
+  'Could not open this file. Check the path and default application.':
+    'ファイルを開けません。パスと既定のアプリを確認してください。',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'PNG をプレビューできません。Esc、Enter の順に押すとローカルで開きます。',
+  'toolDisplayName.VideoGen': '動画生成',
+  Usage: '使用量',
+  Account: 'アカウント',
+  'Subscription plan': '契約プラン',
+  'Remaining credits': '残りのクレジット',
+  'Credits exhausted': 'クレジットを使い切りました',
+  'Estimated weekly reset': '週間リセット予定',
+  'Weekly reset': '週間リセット',
   user: 'ユーザー',
   assistant: 'アシスタント',
   thinking: '思考',
@@ -201,6 +332,8 @@ export default {
     '圧縮されたターンへは巻き戻せません。より最近のターンをお試しください。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'このターンまで会話を巻き戻せません。モデル履歴と対応しなくなっています（再試行後など）。より最近のターンをお試しください。',
+  '{{count}} file changed': '{{count}} 件のファイルを変更',
+  '{{count}} files changed': '{{count}} 件のファイルを変更',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     '{{files}} を安全に復元できません。ファイルが変更されたか、履歴が不完全です。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -237,8 +370,6 @@ export default {
     'ブラウザで Qwen Code のドキュメントを開く',
   'Configuration not available.': '設定が利用できません',
   'Connect an LLM provider': 'LLM プロバイダーに接続',
-  'Copy the last AI response to clipboard (/copy N for Nth-latest)':
-    '最新のAI応答をクリップボードにコピー（/copy N で新しい方からN番目）',
 
   // ============================================================================
   // Commands - Agents
@@ -801,13 +932,13 @@ export default {
     '一致するマネージド自動メモリエントリなし: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub プルリクエストをこのセッションにバインド',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '使用法: /pr [番号 | url | ~番号 | unbind <番号 | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '使用法: /pr [番号 | url | ~番号 | unbind <番号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.':
     'このセッションにバインドされた PR はありません。',
   'Bound PRs: {{list}}': 'バインド済み PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '無効な PR 参照です。使用法: /pr [番号 | url | ~番号 | unbind <番号 | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '無効な PR 参照です。使用法: /pr [番号 | url | ~番号 | unbind <番号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh で PR #{{number}} を解決できませんでした。完全な PR URL を指定してください。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1056,7 +1187,7 @@ export default {
   'Yes, and manually approve edits': 'はい、編集を手動承認',
   'No, keep planning (esc)': 'いいえ、計画を続ける (Esc)',
   'URLs to fetch:': '取得するURL:',
-  'MCP Server: {{server}}': 'MCP Server: {{server}}',
+  'MCP Server: {{server}}': 'MCP サーバー: {{server}}',
   'Tool: {{tool}}': 'ツール: {{tool}}',
   'Allow execution of MCP tool "{{tool}}" from server "{{server}}"?':
     'MCP server "{{server}}" からの MCP tool "{{tool}}" の実行を許可しますか?',
@@ -1084,6 +1215,9 @@ export default {
   'Background agent needs approval':
     'バックグラウンドエージェントが承認待ちです',
   'from nested agent': 'ネストされた agent から',
+  'Requested by {{agent}}': '{{agent}} からのリクエスト',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」が承認を待っています。入力を送信するか消去すると回答できます。',
   'Approve or deny the request above':
     '上のリクエストを承認または拒否してください',
   Running: '実行中',
@@ -1241,15 +1375,14 @@ export default {
   '(ctrl+g to view)': '(Ctrl+G で表示)',
   '{{count}} {{name}} file': '{{count}} {{name}} ファイル',
   '{{count}} {{name}} files': '{{count}} {{name}} ファイル',
-  '{{count}} MCP server': '{{count}} MCP server',
-  '{{count}} MCP servers': '{{count}} MCP servers',
+  '{{count}} MCP server': 'MCP サーバー {{count}} 台',
+  '{{count}} MCP servers': 'MCP サーバー {{count}} 台',
   '{{count}} Blocked': '{{count}} ブロック',
   '(ctrl+t to view)': '(Ctrl+T で表示)',
   '(ctrl+t to toggle)': '(Ctrl+T で切り替え)',
   'Press Ctrl+C again to exit.': 'Ctrl+C をもう一度押すと終了します',
   'Press Ctrl+D again to exit.': 'Ctrl+D をもう一度押すと終了します',
   'Press Esc again to clear.': 'Esc をもう一度押すとクリアします',
-  'Press ↑ to edit queued messages': '↑ を押してキュー内のメッセージを編集',
   // MCP Status
   '◌ MCP servers are starting up ({{count}} initializing)...':
     '◌ MCP servers を起動中({{count}} 初期化中)...',
@@ -1432,6 +1565,8 @@ export default {
   'Context Usage': 'コンテキスト使用量',
   '% used': '% 使用',
   '% context used': '% コンテキスト使用',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'クリップボードのテキストが上限の {{limit}} MiB を超えています。貼り付けるテキストの量を減らしてください。',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'コンテキストが制限を超えています！/compress または /clear を使用して減らしてください。',
   'No API response yet. Send a message to see actual usage.':
@@ -1553,8 +1688,10 @@ export default {
   'to expand details': '詳細を展開',
   'Switch to plan mode or exit plan mode':
     'プランモードに切り替えるか、プランモードを終了する',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '推論対応モデルの思考の強さを設定します（{{tiers}}）。プロバイダーごとにマッピング・制限されます。',
+  'Set the reasoning effort for the current model.':
+    '現在のモデルの推論強度を設定します。',
+  'The current model does not expose reasoning effort tiers.':
+    '現在のモデルでは推論強度を選択できません。',
   'Exited plan mode. Previous approval mode restored.':
     'プランモードを終了しました。以前の承認モードに戻りました。',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
@@ -1647,7 +1784,7 @@ export default {
   'Extension "{{name}}" updated successfully.':
     '拡張機能 "{{name}}" を更新しました。',
   'Name:': '名前:',
-  'MCP Servers:': 'MCP Servers:',
+  'MCP Servers:': 'MCP サーバー:',
   'Settings:': '設定:',
   'View Details': '詳細を表示',
   'Update failed:': '更新に失敗しました:',
@@ -1850,6 +1987,9 @@ export default {
     'このワークスペースで有効な拡張機能はありません。すべてのインストール済みバージョンを見るには --all を使用してください。',
   'Removes unreferenced versioned extensions.':
     '参照されていないバージョン付き拡張機能を削除します。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'ローカル拡張機能の Mod を確認し、Qwen Code で動作する部分を一覧表示します。',
+  'The directory of the extension.': '拡張機能のディレクトリ。',
   'Show what would be pruned without modifying disk or store state.':
     'ディスクやストアの状態を変更せずに削除対象を表示します。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1876,7 +2016,7 @@ export default {
   'Skills:': 'スキル:',
   'Agents:': 'エージェント:',
   'Workflows:': 'ワークフロー:',
-  'MCP servers:': 'MCP servers:',
+  'MCP servers:': 'MCP サーバー:',
   'Link extension failed to install.':
     'リンク拡張機能のインストールに失敗しました。',
   'Extension "{{name}}" linked successfully and enabled.':
@@ -2007,21 +2147,21 @@ export default {
     'スケジューラーゲートがこの dream のタイムスタンプを認識しませんでした。次の dream サイクルは通常より早く再実行される可能性があります。',
   // === History collapse/expand commands ===
   'Set history to collapse by default when resuming a session':
-    'Set history to collapse by default when resuming a session',
+    'セッション再開時に履歴をデフォルトで折りたたむ',
   'Set history to expand by default when resuming a session':
-    'Set history to expand by default when resuming a session',
+    'セッション再開時に履歴をデフォルトで展開する',
   'Expand the currently collapsed history transcript':
-    'Expand the currently collapsed history transcript',
+    '現在折りたたまれている履歴を展開する',
   'Control history display preferences and visibility':
-    'Control history display preferences and visibility',
+    '履歴の表示設定と表示／非表示を制御する',
   'History will be collapsed by default for future resumed sessions.':
-    'History will be collapsed by default for future resumed sessions.',
+    '今後再開するセッションでは、履歴はデフォルトで折りたたまれます。',
   'History will be expanded by default for future resumed sessions.':
-    'History will be expanded by default for future resumed sessions.',
+    '今後再開するセッションでは、履歴はデフォルトで展開されます。',
   'History is already expanded in this session.':
-    'History is already expanded in this session.',
+    'このセッションの履歴はすでに展開されています。',
   'Usage: /history collapse-on-resume|expand-on-resume|expand-now':
-    'Usage: /history collapse-on-resume|expand-on-resume|expand-now',
+    '使用方法: /history collapse-on-resume|expand-on-resume|expand-now',
   'History collapsed: {{n}} messages hidden. Use /history expand-now to show.':
     '履歴を折りたたみました：{{n}} 件のメッセージが非表示です。/history expand-now で表示します。',
 
@@ -2138,34 +2278,35 @@ export default {
   // ============================================================================
   // reload-plugins command
   // ============================================================================
-  '{{count}} extension': '{{count}} extension',
-  '{{count}} extensions': '{{count}} extensions',
-  '{{count}} command': '{{count}} command',
-  '{{count}} commands': '{{count}} commands',
-  '{{count}} skill': '{{count}} skill',
-  '{{count}} skills': '{{count}} skills',
-  '{{count}} agent': '{{count}} agent',
-  '{{count}} agents': '{{count}} agents',
-  '{{count}} workflow': '{{count}} workflow',
-  '{{count}} workflows': '{{count}} workflows',
-  '{{count}} hook': '{{count}} hook',
-  '{{count}} hooks': '{{count}} hooks',
-  '{{count}} extension MCP server': '{{count}} extension MCP server',
-  '{{count}} extension MCP servers': '{{count}} extension MCP servers',
-  '{{count}} extension LSP server': '{{count}} extension LSP server',
-  '{{count}} extension LSP servers': '{{count}} extension LSP servers',
-  'Reload extension changes from disk': 'Reload extension changes from disk',
-  'Reloaded extensions: {{summary}}': 'Reloaded extensions: {{summary}}',
-  'Reload failed: {{message}}': 'Reload failed: {{message}}',
-  'Reload failed.': 'Reload failed.',
+  '{{count}} extension': '拡張機能 {{count}} 個',
+  '{{count}} extensions': '拡張機能 {{count}} 個',
+  '{{count}} command': 'コマンド {{count}} 個',
+  '{{count}} commands': 'コマンド {{count}} 個',
+  '{{count}} skill': 'スキル {{count}} 個',
+  '{{count}} skills': 'スキル {{count}} 個',
+  '{{count}} agent': 'エージェント {{count}} 個',
+  '{{count}} agents': 'エージェント {{count}} 個',
+  '{{count}} workflow': 'ワークフロー {{count}} 個',
+  '{{count}} workflows': 'ワークフロー {{count}} 個',
+  '{{count}} hook': 'フック {{count}} 個',
+  '{{count}} hooks': 'フック {{count}} 個',
+  '{{count}} extension MCP server': '拡張機能 MCP サーバー {{count}} 台',
+  '{{count}} extension MCP servers': '拡張機能 MCP サーバー {{count}} 台',
+  '{{count}} extension LSP server': '拡張機能 LSP サーバー {{count}} 台',
+  '{{count}} extension LSP servers': '拡張機能 LSP サーバー {{count}} 台',
+  'Reload extension changes from disk':
+    'ディスク上の拡張機能の変更を再読み込みする',
+  'Reloaded extensions: {{summary}}': '再読み込みした拡張機能: {{summary}}',
+  'Reload failed: {{message}}': '再読み込みに失敗しました: {{message}}',
+  'Reload failed.': '再読み込みに失敗しました。',
   'Extensions changed on disk. Run /reload-plugins to apply updates.':
-    'Extensions changed on disk. Run /reload-plugins to apply updates.',
+    'ディスク上の拡張機能が変更されました。更新を適用するには /reload-plugins を実行してください。',
   'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.':
-    'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.',
+    '拡張機能の内容を更新できませんでした: {{message}}。更新を適用するには /reload-plugins を実行してください。',
   'Failed to refresh extension content. Run /reload-plugins to apply updates.':
-    'Failed to refresh extension content. Run /reload-plugins to apply updates.',
+    '拡張機能の内容を更新できませんでした。更新を適用するには /reload-plugins を実行してください。',
   'Extension reload did not complete. Run /reload-plugins to try again.':
-    'Extension reload did not complete. Run /reload-plugins to try again.',
+    '拡張機能の再読み込みが完了しませんでした。もう一度試すには /reload-plugins を実行してください。',
   'Session recording stopped after a write failure. New messages for the affected session will not be saved. Check disk space and permissions, then start a new session to resume recording. See the debug log for details.':
     '書き込みに失敗したため、セッションの記録を停止しました。影響を受けたセッションの新しいメッセージは保存されません。ディスク容量と権限を確認してから、新しいセッションを開始して記録を再開してください。詳細はデバッグログを確認してください。',
   'Session recording stopped after a write failure. New messages for the affected session will not be saved. Check disk space and permissions, then run `/clear` to start a new recorded session. See the debug log for details.':
@@ -2341,4 +2482,825 @@ export default {
     'Space または d で切り替え · Esc で戻る',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
+
+  // ==========================================================================
+  // Newly translated keys to match en.js coverage
+  // ==========================================================================
+  "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
+    '週間クレジットを使い切りました。{{reset}} 待機するか、/upgrade を実行してクレジットを追加できます。',
+  "You've used up your weekly credits.{{reset}} Please try again after the reset.":
+    '週間クレジットを使い切りました。{{reset}} リセット後に再度お試しください。',
+  "You've used up your credits.{{reset}} Please try again after the reset.":
+    'クレジットを使い切りました。{{reset}} リセット後に再度お試しください。',
+  ' Your credits are expected to reset in {{time}}.':
+    ' クレジットは {{time}} 後にリセットされる見込みです。',
+  '{{days}} and {{hours}}': '{{days}} {{hours}}',
+  '1 day': '1 日',
+  '{{count}} days': '{{count}} 日',
+  '1 hour': '1 時間',
+  '{{count}} hours': '{{count}} 時間',
+  Retry: '再試行',
+  'Connecting…': '接続中…',
+  'Loading models from provider…': 'プロバイダーからモデルを読み込み中…',
+  'Could not list models. Enter model IDs manually.':
+    'モデル一覧を取得できませんでした。モデル ID を手動で入力してください。',
+  'Recommended models · provider list unavailable, showing built-ins':
+    'おすすめモデル · プロバイダー一覧を取得できないため、内蔵モデルを表示しています',
+  'Cannot disable an extension-provided MCP server here.':
+    '拡張機能提供の MCP サーバーはここでは無効化できません。',
+  'Cleared authentication for "{{name}}".':
+    '"{{name}}" の認証情報をクリアしました。',
+  'MCP "{{name}}" disabled for all projects.':
+    'MCP "{{name}}" をすべてのプロジェクトで無効化しました。',
+  'Enable extension "{{name}}" to manage this MCP server.':
+    'この MCP サーバーを管理するには、拡張機能 "{{name}}" を有効化してください。',
+  'Extension-provided MCP servers cannot be favorited.':
+    '拡張機能提供の MCP サーバーはお気に入りに追加できません。',
+  'User level': 'ユーザーレベル',
+  'Project level': 'プロジェクトレベル',
+  'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
+    'ネイティブのクリップボードモジュールを読み込めなかったため、クリップボードからの画像貼り付けは利用できません。Qwen Code を再インストールするか、npm インストール方法を使用してください。',
+  'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
+    'クリップボードからの画像貼り付けは利用できません。対応するクリップボードツールに接続できませんでした。Linux では `wl-clipboard`（Wayland）または `xclip`（X11）をインストールするか、ヘッドレス実行時は DISPLAY/WAYLAND_DISPLAY を設定してください。',
+  ' · {{marketplace}} (Tab to clear)': ' · {{marketplace}}（Tab でクリア）',
+  '"{{name}}" {{state}}.': '"{{name}}" {{state}}。',
+  '(Tab / ←→ to switch)': '(Tab / ←→ で切り替え)',
+  '+ Add new marketplace': '+ 新しいマーケットプレイスを追加',
+  '+ Install a new extension': '+ 新しい拡張機能をインストール',
+  Actions: '操作',
+  'Add Marketplace': 'マーケットプレイスを追加',
+  'Add a marketplace in the Sources tab to discover extensions.':
+    '拡張機能を見つけるには、ソースタブでマーケットプレイスを追加してください。',
+  'Add new': '新規追加',
+  'Add to Favorites': 'お気に入りに追加',
+  'Added "{{name}}" to favorites.': '"{{name}}" をお気に入りに追加しました。',
+  'Added marketplace "{{name}}".':
+    'マーケットプレイス "{{name}}" を追加しました。',
+  'Adding...': '追加中...',
+  'Back to extension list': '拡張機能一覧に戻る',
+  'Browse extensions ({{count}})': '拡張機能を閲覧 ({{count}})',
+  'By: {{a}}': '作者: {{a}}',
+  'Change scope': 'スコープを変更',
+  'Change scope for "{{name}}":': '"{{name}}" のスコープを変更:',
+  'Changing scope...': 'スコープを変更中...',
+  'Uninstalling "{{name}}"...': '"{{name}}" をアンインストール中...',
+  'Update available for "{{name}}".': '"{{name}}" に更新があります。',
+  '"{{name}}" is already up to date.': '"{{name}}" はすでに最新です。',
+  'Checking "{{name}}" for updates...': '"{{name}}" の更新を確認中...',
+  '"{{name}}" does not support update checks.':
+    '"{{name}}" は更新確認に対応していません。',
+  '"{{name}}" cannot be update-checked (Claude marketplace plugins update by reinstalling).':
+    '"{{name}}" は更新確認できません（Claude マーケットプレイスのプラグインは再インストールで更新します）。',
+  'Failed to check "{{name}}" for updates.':
+    '"{{name}}" の更新確認に失敗しました。',
+  'Claude plugin marketplace': 'Claude プラグインマーケットプレイス',
+  Commands: 'コマンド',
+  'Components:': 'コンポーネント:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': '実行されていません: {{reason}}',
+  'Skipped:': 'スキップ:',
+  'hooks for {{events}}': '{{events}} のフック',
+  'Failures:': '失敗:',
+  '{{count}} in this session, last: {{failure}}':
+    'このセッションで {{count}} 件、直近: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '別の Mod が無効化または削除されました。残りを実行するには再起動してください',
+  'Could not load this marketplace.':
+    'このマーケットプレイスを読み込めませんでした。',
+  'Current: {{scope}}': '現在: {{scope}}',
+  Disabled: '無効',
+  Discover: '探索',
+  'Disabling "{{name}}"...': '"{{name}}" を無効化中...',
+  'Disabling MCP "{{name}}"...': 'MCP "{{name}}" を無効化中...',
+  'Discover extensions': '拡張機能を探索',
+  'Discovering extensions...': '拡張機能を探索中...',
+  'Enabling "{{name}}"...': '"{{name}}" を有効化中...',
+  'Enabling MCP "{{name}}"...': 'MCP "{{name}}" を有効化中...',
+  'Enter extension source:': '拡張機能のソースを入力:',
+  'Enter marketplace source (Claude format):':
+    'マーケットプレイスのソースを入力（Claude 形式）:',
+  'Examples:': '例:',
+  'Extension details': '拡張機能の詳細',
+  'Extension v{{version}}': '拡張機能 v{{version}}',
+  'Extensions are not available in this environment.':
+    'この環境では拡張機能を利用できません。',
+  'Failed to open {{url}}': '{{url}} を開けませんでした',
+  Favorites: 'お気に入り',
+  'Global (User Scope)': 'グローバル（ユーザースコープ）',
+  'Install Extension': '拡張機能をインストール',
+  'Install for the current workspace (project scope)':
+    '現在のワークスペースにインストール（プロジェクトスコープ）',
+  'Install for you (user scope)': '自分用にインストール（ユーザースコープ）',
+  'Install {{count}} extension(s) to which scope?':
+    '{{count}} 個の拡張機能をどのスコープにインストールしますか？',
+  Installed: 'インストール済み',
+  'Installed extension "{{name}}".':
+    '拡張機能 "{{name}}" をインストールしました。',
+  'Installed extensions ({{count}}):':
+    'インストール済みの拡張機能 ({{count}}):',
+  'Installed {{count}} extension(s).':
+    '{{count}} 個の拡張機能をインストールしました。',
+  '{{name}}: installed, but the scope rollback failed — it may be disabled at all scopes; re-enable it from the Installed tab.':
+    '{{name}}: インストールされましたが、スコープのロールバックに失敗しました。すべてのスコープで無効になっている可能性があります。「インストール済み」タブから再有効化してください。',
+  'Could not change scope, and the rollback also failed — "{{name}}" may be disabled at all scopes. Re-enable it from the Installed tab. ({{error}})':
+    'スコープを変更できず、ロールバックも失敗しました。"{{name}}" はすべてのスコープで無効になっている可能性があります。「インストール済み」タブから再有効化してください。({{error}})',
+  'Installed {{ok}}, failed {{fail}}: {{detail}}':
+    '成功 {{ok}} 個、失敗 {{fail}} 個: {{detail}}',
+  'Installing...': 'インストール中...',
+  'Last updated: {{date}}': '最終更新: {{date}}',
+  MCP: 'MCP',
+  'MCP "{{name}}" {{state}}.': 'MCP "{{name}}" {{state}}。',
+  'MCP servers': 'MCP サーバー',
+  'Mark for Update': '更新対象にする',
+  Marketplaces: 'マーケットプレイス',
+  'No extensions discovered.': '拡張機能は見つかりませんでした。',
+  'No extensions match your search.': '検索に一致する拡張機能はありません。',
+  'No extensions or marketplaces added yet.':
+    'まだ拡張機能もマーケットプレイスも追加されていません。',
+  'No homepage available.': '利用できるホームページはありません。',
+  'No installable extensions selected.':
+    'インストール可能な拡張機能が選択されていません。',
+  'No plugins or MCP servers installed.':
+    'インストール済みのプラグインや MCP サーバーはありません。',
+  None: 'なし',
+  'Note: Uninstall permanently removes this extension.':
+    '注意: アンインストールすると、この拡張機能は完全に削除されます。',
+  'Open homepage': 'ホームページを開く',
+  'Project (Workspace)': 'プロジェクト（ワークスペース）',
+  'Refreshed {{count}} extension(s).': '{{count}} 個の拡張機能を更新しました。',
+  'Remove from Favorites': 'お気に入りから削除',
+  'Remove marketplace': 'マーケットプレイスを削除',
+  'Remove marketplace "{{name}}"?':
+    'マーケットプレイス "{{name}}" を削除しますか？',
+  'Removed "{{name}}" from favorites.':
+    '"{{name}}" をお気に入りから削除しました。',
+  'Removed marketplace "{{name}}".':
+    'マーケットプレイス "{{name}}" を削除しました。',
+  'Scope:': 'スコープ:',
+  'Set "{{name}}" scope to {{scope}}.':
+    '"{{name}}" のスコープを {{scope}} に設定しました。',
+  Sources: 'ソース',
+  'Type to search · Space to toggle · Enter to view · Ctrl+R refresh · Esc to go back':
+    '入力して検索 · Space で切り替え · Enter で表示 · Ctrl+R で更新 · Esc で戻る',
+  Uninstall: 'アンインストール',
+  'Uninstalled "{{name}}".': '"{{name}}" をアンインストールしました。',
+  'Update Now': '今すぐ更新',
+  'Update marketplace': 'マーケットプレイスを更新',
+  'Update marketplace (last updated {{date}})':
+    'マーケットプレイスを更新（最終更新 {{date}}）',
+  'Could not update marketplace "{{name}}".':
+    'マーケットプレイス "{{name}}" を更新できませんでした。',
+  'Updated "{{name}}".': '"{{name}}" を更新しました。',
+  'Updated marketplace "{{name}}".':
+    'マーケットプレイス "{{name}}" を更新しました。',
+  'Use the Discover tab to find and install plugins.':
+    '探索タブでプラグインを見つけてインストールしてください。',
+  'Version: {{v}}': 'バージョン: {{v}}',
+  'Will install:': 'インストール予定:',
+  'Would open: {{url}}': '開く先: {{url}}',
+  'Y/Enter to confirm · N/Esc to cancel': 'Y/Enter で確認 · N/Esc でキャンセル',
+  'Press R to retry · Esc to go back': 'R で再試行 · Esc で戻る',
+  'Enter to select · R refresh · Esc to go back':
+    'Enter で選択 · R で更新 · Esc で戻る',
+  'from {{marketplace}}': '{{marketplace}} から',
+  installed: 'インストール済み',
+  '{{count}} Agents': 'エージェント {{count}}',
+  '{{count}} Workflows': 'ワークフロー {{count}}',
+  '{{count}} Commands': 'コマンド {{count}}',
+  '{{count}} MCP': 'MCP {{count}}',
+  '{{count}} Skills': 'スキル {{count}}',
+  '{{count}} available extensions': '利用可能な拡張機能 {{count}} 個',
+  '↑ more above': '↑ 上に続きあり',
+  '↑↓ navigate · Enter open · d remove marketplace · Esc close':
+    '↑↓ 移動 · Enter で開く · d でマーケットプレイス削除 · Esc で閉じる',
+  '↑↓ navigate · Enter select · Esc close':
+    '↑↓ 移動 · Enter で選択 · Esc で閉じる',
+  '↑↓ navigate · Enter select · d remove marketplace · Esc close':
+    '↑↓ 移動 · Enter で選択 · d でマーケットプレイス削除 · Esc で閉じる',
+  '↑↓ navigate · Space enable/disable · f favorite · Enter details · Esc close':
+    '↑↓ 移動 · Space で有効/無効 · f でお気に入り · Enter で詳細 · Esc で閉じる',
+  '↓ more below': '↓ 下に続きあり',
+  '⚠ Make sure you trust an extension before installing, updating, or using it. We cannot verify what MCP servers, files, or other software an extension includes, or that it works as intended. See the extension homepage for more information.':
+    '⚠ 拡張機能をインストール、更新、または使用する前に、信頼できることを確認してください。拡張機能に含まれる MCP サーバー、ファイル、その他のソフトウェアを検証することはできず、意図どおりに動作することも保証できません。詳細は拡張機能のホームページを確認してください。',
+  'toolDisplayName.Exec': 'コード実行',
+  'toolDisplayName.Edit': '編集',
+  'toolDisplayName.WriteFile': 'ファイル書き込み',
+  'toolDisplayName.ReadFile': 'ファイル読み取り',
+  'toolDisplayName.ZoomImage': '画像ズーム',
+  'toolDisplayName.Grep': 'Grep',
+  'toolDisplayName.Glob': 'Glob',
+  'toolDisplayName.Shell': 'コマンド実行',
+  'toolDisplayName.Shell Command': 'シェルコマンド',
+  'toolDisplayName.TodoList': 'ToDo リスト',
+  'toolDisplayName.Goal': '目標',
+  'toolDisplayName.UpdateGoal': '目標を更新',
+  'toolDisplayName.ProposeGoal': '目標を提案',
+  'toolDisplayName.SaveMemory': 'メモリを保存',
+  'toolDisplayName.ManageMemory': 'メモリを管理',
+  'toolDisplayName.SearchMemory': 'メモリを検索',
+  'toolDisplayName.Agent': 'エージェント',
+  'toolDisplayName.Advisor': 'アドバイザー',
+  'toolDisplayName.Artifact': 'アーティファクト',
+  'toolDisplayName.RecordArtifact': 'アーティファクトを記録',
+  'toolDisplayName.RecordSource': 'ソースを記録',
+  'toolDisplayName.ReportFindings': 'レビュー結果を報告',
+  'toolDisplayName.DisplayImage': '画像を表示',
+  'toolDisplayName.PruneToolResult': 'ツール結果を整理',
+  'toolDisplayName.Skill': 'スキル',
+  'toolDisplayName.EnterPlanMode': 'プランモードに入る',
+  'toolDisplayName.ExitPlanMode': 'プランモードを終了',
+  'toolDisplayName.WebFetch': 'Web 取得',
+  'toolDisplayName.WebSearch': 'Web 検索',
+  'toolDisplayName.ListFiles': 'ファイル一覧',
+  'toolDisplayName.Lsp': 'LSP',
+  'toolDisplayName.AskUserQuestion': 'ユーザーに質問',
+  'toolDisplayName.AskUserQuestionAsync': 'ユーザーに非同期質問',
+  'toolDisplayName.WaitForUserInput': 'ユーザー入力を待つ',
+  'toolDisplayName.CronCreate': '予約タスクを作成',
+  'toolDisplayName.CronList': '予約タスク一覧',
+  'toolDisplayName.CronDelete': '予約タスクを削除',
+  'toolDisplayName.AutofixPr': 'PR 自動修正',
+  'toolDisplayName.LoopWakeup': 'ループ起床',
+  'toolDisplayName.CreateSubSession': 'サブセッションを作成',
+  'toolDisplayName.ListSubSessions': 'サブセッション一覧',
+  'toolDisplayName.WaitSubSessions': 'サブセッションを待つ',
+  'toolDisplayName.ListAgents': 'エージェント一覧',
+  'toolDisplayName.GetContextRemaining': '残りのコンテキストを確認',
+  'toolDisplayName.TaskCreate': 'タスクを作成',
+  'toolDisplayName.TaskUpdate': 'タスクを更新',
+  'toolDisplayName.TaskList': 'タスク一覧',
+  'toolDisplayName.TaskStop': 'タスクを停止',
+  'toolDisplayName.TeamCreate': 'チームを作成',
+  'toolDisplayName.TeamDelete': 'チームを削除',
+  'toolDisplayName.TeamPlanApproval': 'チーム計画の承認',
+  'toolDisplayName.SendMessage': 'メッセージを送信',
+  'toolDisplayName.RequestShutdown': 'シャットダウンを要求',
+  'toolDisplayName.StructuredOutput': '構造化出力',
+  'toolDisplayName.Monitor': 'モニター',
+  'toolDisplayName.NotebookEdit': 'Notebook を編集',
+  'toolDisplayName.ToolSearch': 'ツール検索',
+  'toolDisplayName.ToolCall': 'ツール呼び出し',
+  'toolDisplayName.EnterWorktree': 'ワークツリーに入る',
+  'toolDisplayName.ExitWorktree': 'ワークツリーを終了',
+  'toolDisplayName.Workflow': 'ワークフロー',
+  'toolDisplayName.ReadMcpResource': 'MCP リソースを読み取り',
+  'toolDisplayName.McpEvents': 'MCP イベント',
+  'toolDisplayName.SubscribeMcpEvent': 'MCP イベントを購読',
+  'toolDisplayName.ImageGen': '画像生成',
+  'toolDisplayName.DownsampleImage': '画像をダウンサンプル',
+  'toolDisplayName.DownscaleVideo': '動画を縮小',
+  'toolDisplayName.DownsampleAudio': '音声をダウンサンプル',
+  'toolDisplayName.ExtractKeyframes': 'キーフレームを抽出',
+  'toolDisplayName.ExtractAudio': '音声を抽出',
+  'toolDisplayName.ClipVideo': '動画を切り出し',
+  'toolDisplayName.ClipImage': '画像を切り抜き',
+  'toolDisplayName.ClipAudio': '音声を切り出し',
+  'toolDisplayName.CaptionImage': '画像を説明',
+  'toolDisplayName.CaptionAudio': '音声を説明',
+  'toolDisplayName.OcrImage': '画像の文字認識',
+  'toolDisplayName.UnderstandVideoSegments': '動画区間を理解',
+  'toolDisplayName.ConvertImage': '画像を変換',
+  'toolDisplayName.TranscribeAudio': '音声を文字起こし',
+  'toolDisplayName.RecallMediaMemory': 'メディアメモリを呼び出す',
+  '[fixed-only: runs via media policies, not the model]':
+    '[固定専用: メディアポリシー経由で実行され、モデルからは呼び出されません]',
+  'show paths for current session files and logs':
+    '現在のセッションファイルとログのパスを表示',
+  'Move this session to a new working directory':
+    'このセッションを新しい作業ディレクトリに移動する',
+  'Wait for background agents to finish or stop them in /tasks before changing directories.':
+    'ディレクトリを変更する前に、バックグラウンドエージェントの完了を待つか、/tasks で停止してください。',
+  'Fast context compression without AI. Strips old tool outputs and thinking parts.':
+    'AI を使わない高速なコンテキスト圧縮。古いツール出力と考えの部分を取り除きます。',
+  'Copy to clipboard: reply, code (by lang), LaTeX, or Mermaid. N = Nth-latest message, index = block number':
+    'クリップボードにコピー: 返信、コード（言語別）、LaTeX、または Mermaid。N = 新しい方から N 番目のメッセージ、index = ブロック番号',
+  'Show working-tree change stats versus HEAD':
+    'HEAD に対する作業ツリーの変更統計を表示',
+  'Could not determine current working directory.':
+    '現在の作業ディレクトリを特定できませんでした。',
+  'Failed to compute git diff stats': 'git diff の統計を計算できませんでした',
+  'No diff available. Either this is not a git repository, HEAD is missing, or a merge/rebase/cherry-pick/revert is in progress.':
+    'diff を利用できません。Git リポジトリではない、HEAD がない、または merge/rebase/cherry-pick/revert の実行中です。',
+  'Clean working tree — no changes against HEAD.':
+    '作業ツリーはクリーンです — HEAD との差分はありません。',
+  '{{count}} file changed, +{{added}} / -{{removed}}':
+    '{{count}} 個のファイルが変更、+{{added}} / -{{removed}}',
+  '{{count}} files changed, +{{added}} / -{{removed}}':
+    '{{count}} 個のファイルが変更、+{{added}} / -{{removed}}',
+  '…and {{hidden}} more (showing first {{shown}})':
+    '…ほか {{hidden}} 個（先頭 {{shown}} 個を表示）',
+  '(binary)': '（バイナリ）',
+  '(binary, new)': '（バイナリ、新規）',
+  '(new)': '（新規）',
+  '(new, partial)': '（新規、部分）',
+  '(deleted)': '（削除済み）',
+  '(binary, deleted)': '（バイナリ、削除済み）',
+  'Create a reusable skill from a knowledge source (file, URL, conversation, or text).':
+    '知識ソース（ファイル、URL、会話、またはテキスト）から再利用可能なスキルを作成します。',
+  'The current model or provider does not support native video input for /learn. Switch to a video-capable model on an OpenAI-compatible provider and try again.':
+    '現在のモデルまたはプロバイダーは /learn のネイティブ動画入力に対応していません。OpenAI 互換プロバイダーの動画対応モデルに切り替えてから、もう一度お試しください。',
+  'YouTube page URLs cannot be sent as native video input. Download the video into your workspace and pass the local video file path to /learn.':
+    'YouTube のページ URL はネイティブ動画入力として送信できません。動画をワークスペースにダウンロードし、ローカル動画ファイルのパスを /learn に渡してください。',
+  'The local video could not be attached for /learn.':
+    '/learn 用のローカル動画を添付できませんでした。',
+  'Key:': 'キー:',
+  'Mute:': 'ミュート:',
+  'disabled (persistently disabled in settings)':
+    '無効（設定で永続的に無効化）',
+  'disabled (auto-muted after repeated failures)':
+    '無効（連続失敗後に自動ミュート）',
+  'Tool Mode': 'ツールモード',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'ツールを直接呼び出す、各 exec を新しい JavaScript サンドボックスで実行する、またはメインセッションの exec 呼び出し間で JavaScript バインディングを保持します。セーフモードとベアモードは直接ツールを使用します。',
+  Direct: '直接呼び出し',
+  'Code Mode': 'コードモード',
+  'Persistent REPL': '永続 REPL',
+  'Mods (Experimental)': 'Mods（実験的）',
+  'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
+    '信頼済みのローカルターミナル、ヘッドレス、ACP セッションで、有効な拡張機能の実験的 Mods を有効にします。再起動が必要です。',
+  'Show skill-specific usage statistics.': 'スキル別の使用統計を表示します。',
+  'The scope to install the extension in: "user" (global, default) or "project" (current workspace only).':
+    '拡張機能をインストールするスコープ: "user"（グローバル、デフォルト）または "project"（現在のワークスペースのみ）。',
+  'Extension "{{name}}" installed successfully and enabled for the current workspace.':
+    '拡張機能 "{{name}}" をインストールし、現在のワークスペースで有効化しました。',
+  'Marketplace "{{name}}" not found.':
+    'マーケットプレイス "{{name}}" が見つかりません。',
+  'No marketplace sources added yet.':
+    'まだマーケットプレイスソースは追加されていません。',
+  'No marketplaces added yet.': 'まだマーケットプレイスは追加されていません。',
+  'Adds a marketplace source (Claude format).':
+    'マーケットプレイスソースを追加します（Claude 形式）。',
+  'The marketplace source to add: owner/repo (GitHub), a git or https URL, or a local path.':
+    '追加するマーケットプレイスソース: owner/repo（GitHub）、git または https URL、あるいはローカルパス。',
+  'Removes a marketplace source.': 'マーケットプレイスソースを削除します。',
+  'The name of the marketplace to remove.':
+    '削除するマーケットプレイスの名前。',
+  'Lists configured marketplace sources.':
+    '設定済みのマーケットプレイスソースを一覧表示します。',
+  'Re-fetches a marketplace source and its plugin listing.':
+    'マーケットプレイスソースとそのプラグイン一覧を再取得します。',
+  'The name of the marketplace to update.':
+    '更新するマーケットプレイスの名前。',
+  'Manage marketplace sources for discovering extensions.':
+    '拡張機能を見つけるためのマーケットプレイスソースを管理します。',
+  'You need at least one command before continuing.':
+    '続行するには、少なくとも 1 つのコマンドが必要です。',
+  '--registry is only applicable for npm extensions.':
+    '--registry は npm 拡張機能にのみ適用されます。',
+  'Custom npm registry URL (only for npm extensions).':
+    'カスタム npm registry URL（npm 拡張機能のみ）。',
+  '--ref is not applicable for npm extensions. Use @version suffix instead (e.g. @scope/package@1.2.0).':
+    '--ref は npm 拡張機能には適用できません。代わりに @version 接尾辞を使用してください（例: @scope/package@1.2.0）。',
+  'Installs an extension from a git repository URL, local path, scoped npm package (@scope/name), or claude marketplace (marketplace-url:plugin-name).':
+    'git リポジトリ URL、ローカルパス、スコープ付き npm パッケージ（@scope/name）、または Claude マーケットプレイス（marketplace-url:plugin-name）から拡張機能をインストールします。',
+  Description: '説明',
+  'Delete Session': 'セッションを削除',
+  'List installed extensions': 'インストール済みの拡張機能を一覧表示',
+  'No hooks were loaded.': 'フックは読み込まれませんでした。',
+  'skipped (invalid args)': 'スキップ（無効な引数）',
+  'Safe mode is on, so no hooks run in this session.':
+    'セーフモードがオンのため、このセッションではフックは実行されません。',
+  'Bare mode is on, so no hooks run in this session.':
+    'ベアモードがオンのため、このセッションではフックは実行されません。',
+  'All hooks are disabled by the disableAllHooks setting.':
+    'disableAllHooks 設定により、すべてのフックが無効です。',
+  'Timeout:': 'タイムアウト:',
+  'Status message:': 'ステータスメッセージ:',
+  'Condition:': '条件:',
+  'Options:': 'オプション:',
+  'Skill:': 'スキル:',
+  'runs in background': 'バックグラウンドで実行',
+  'runs once': '1 回だけ実行',
+  sequential: '順次実行',
+  'the background agent could not be started.':
+    'バックグラウンドエージェントを起動できませんでした。',
+  'Import MCP servers from Claude configs':
+    'Claude 設定から MCP サーバーをインポート',
+  'View resources': 'リソースを表示',
+  resource: 'リソース',
+  resources: 'リソース',
+  'needs authentication': '認証が必要',
+  'No resources available for this server.':
+    'このサーバーで利用できるリソースはありません。',
+  'Resources for {{serverName}}': '{{serverName}} のリソース',
+  'No resource selected': 'リソースが選択されていません',
+  'Resource Detail': 'リソースの詳細',
+  'URI:': 'URI:',
+  'MIME Type:': 'MIME タイプ:',
+  'Size:': 'サイズ:',
+  '{{count}} bytes': '{{count}} バイト',
+  'Reference in chat': 'チャットで参照',
+  'MCP server': 'MCP サーバー',
+  'MCP resource server': 'MCP リソースサーバー',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, [model-id] to switch immediately).':
+    'このセッションのモデルを切り替えます（--fast は提案モデル、--voice は音声文字起こしモデル、[model-id] で即時切り替え）。',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'このセッションのモデルを切り替えます（--fast は提案モデル、--voice は音声文字起こしモデル、--vision はビジョンブリッジモデル、--project はプロジェクト設定に保存、--global はユーザー設定に保存、[model-id] で即時切り替え、または [model-id] [prompt] で別モデルに対するワンショット実行。インラインプロンプトは @file 展開なしで原文のまま送信されます）。',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'このセッションのモデルを切り替えます（--fast は提案モデル、--voice は音声文字起こしモデル、--vision はビジョンブリッジモデル、--compaction はチャット圧縮モデル、--image は画像生成モデル、--video は動画生成モデル、--project はプロジェクト設定に保存、--global はユーザー設定に保存、[model-id] で即時切り替え、または [model-id] [prompt] で別モデルに対するワンショット実行。インラインプロンプトは @file 展開なしで原文のまま送信されます）。',
+  "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
+    "このモードではインラインのワンショット上書きはサポートされていません。先に '/model {{model}}' を実行してから、プロンプトを送信してください。",
+  "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
+    "インラインのワンショット上書きではプロバイダーを切り替えられません。'{{model}}' は別のプロバイダーに属しています。先に '/model {{model}}' を実行してから、プロンプトを送信してください。",
+  "⚠ '{{model}}' is not a known image-capable model; the vision bridge may fail on images.":
+    "⚠ '{{model}}' は既知の画像対応モデルではありません。ビジョンブリッジが画像処理に失敗する可能性があります。",
+  'Toggle voice dictation input': '音声入力のオン/オフ',
+  'Set the model for voice transcription': '音声文字起こしモデルを設定',
+  'Set the image-capable model used to transcribe images for a text-only main model':
+    'テキスト専用のメインモデル向けに画像を文字起こしする画像対応モデルを設定',
+  'Set the model used to generate images': '画像生成に使うモデルを設定',
+  'Set the model used for chat compression (auto-compaction)':
+    'チャット圧縮（自動圧縮）に使うモデルを設定',
+  'Select Fast Model': '高速モデルを選択',
+  'Select Vision Model': 'ビジョンモデルを選択',
+  'Video API': '動画 API',
+  'Video Model': '動画モデル',
+  'Select Video Model': '動画モデルを選択',
+  'Selected video model is unavailable.':
+    '選択した動画モデルは利用できません。',
+  'Set the model used to generate videos': '動画生成に使うモデルを設定',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    '/model --video で一意の動画ルートを選択してください。modelProviders に videoOnly、videoProtocol、HTTPS の baseUrl、envKey を設定してください。',
+  'Select Image Model': '画像モデルを選択',
+  'Select Compaction Model': '圧縮モデルを選択',
+  'Select Voice Model': '音声モデルを選択',
+  'Vision Model': 'ビジョンモデル',
+  'Image Model': '画像モデル',
+  'Compaction Model': '圧縮モデル',
+  'Compaction model override cleared': '圧縮モデルの上書きを解除しました',
+  'Current compaction model: {{compactionModel}}\nUse "/model --compaction <model-id>" to set compaction model, or "/model --compaction clear" to clear the override.':
+    '現在の圧縮モデル: {{compactionModel}}\n圧縮モデルを設定するには "/model --compaction <model-id>"、上書きを解除するには "/model --compaction clear" を使用してください。',
+  'not set (falls back to the main model)':
+    '未設定（メインモデルにフォールバック）',
+  'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
+    'settings.modelProviders でモデルを設定し、必要な環境変数が設定されていることを確認してください。対話モードでは /auth でプロバイダーを設定または切り替えるか、モデルなしで /model --compaction を実行して設定済みモデルから選択してください。',
+  'Voice Model': '音声モデル',
+  'No voice detected. Please start speaking':
+    '音声が検出されませんでした。話し始めてください',
+  'Selected compaction model is unavailable.':
+    '選択した圧縮モデルは利用できません。',
+  'Selected voice model is unavailable.':
+    '選択した音声モデルは利用できません。',
+  'Selected image model is unavailable.':
+    '選択した画像モデルは利用できません。',
+  "Voice model '{{model}}' is configured more than once. Remove duplicate model ids before selecting it for voice transcription.":
+    "音声モデル '{{model}}' が複数回設定されています。音声文字起こしに選ぶ前に、重複したモデル ID を削除してください。",
+  'Voice dictation: {{status}} (mode: {{mode}}, {{modelText}}).':
+    '音声入力: {{status}}（モード: {{mode}}、{{modelText}}）。',
+  'model: {{voiceModel}}': 'モデル: {{voiceModel}}',
+  'no voice model selected': '音声モデルが選択されていません',
+  'Voice dictation disabled.': '音声入力は無効です。',
+  'Usage: /voice [hold|tap|off|status]':
+    '使用方法: /voice [hold|tap|off|status]',
+  'No voice model selected. Run /model --voice to choose one before enabling voice dictation.':
+    '音声モデルが選択されていません。音声入力を有効にする前に /model --voice で選択してください。',
+  'Voice dictation enabled (tap mode). Tap Space at an empty prompt to start, tap again or pause to stop and submit, using {{voiceModel}}.':
+    '音声入力を有効にしました（タップモード）。空の入力欄で Space をタップして開始し、もう一度タップするか話すのを止めると停止して送信します。使用モデル: {{voiceModel}}。',
+  'Voice dictation enabled (hold mode). Hold Space at an empty prompt to dictate with {{voiceModel}}.':
+    '音声入力を有効にしました（ホールドモード）。空の入力欄で Space を押し続けて {{voiceModel}} で音声入力します。',
+  'No models are configured.': 'モデルが設定されていません。',
+  'Configured models: {{models}}.': '設定済みモデル: {{models}}。',
+  'Configure a unique model id in settings.modelProviders or run /model --voice to select an available model.':
+    'settings.modelProviders で一意のモデル ID を設定するか、/model --voice を実行して利用可能なモデルを選択してください。',
+  "Voice model '{{modelName}}' is not configured.":
+    "音声モデル '{{modelName}}' は設定されていません。",
+  "Voice model '{{modelName}}' cannot be used for transcription.":
+    "音声モデル '{{modelName}}' は文字起こしに使用できません。",
+  "Voice model '{{modelName}}' cannot be used for transcription. Configure an OpenAI-compatible model with baseUrl in settings.modelProviders.":
+    "音声モデル '{{modelName}}' は文字起こしに使用できません。settings.modelProviders で baseUrl 付きの OpenAI 互換モデルを設定してください。",
+  'Configure an OpenAI-compatible model with baseUrl in settings.modelProviders.':
+    'settings.modelProviders で baseUrl 付きの OpenAI 互換モデルを設定してください。',
+  'Microphone access is denied. Enable it for your terminal in System Settings → Privacy & Security → Microphone, then restart voice dictation.':
+    'マイクへのアクセスが拒否されました。システム設定 → プライバシーとセキュリティ → マイクでターミナルを許可してから、音声入力を再開してください。',
+  'Voice dictation is not supported on {{platform}}.':
+    '{{platform}} では音声入力はサポートされていません。',
+  'Voice dictation needs microphone access, which is unavailable in this WSL session. Use WSLg/PulseAudio, or run Qwen Code on a host with a microphone.':
+    '音声入力にはマイクアクセスが必要ですが、この WSL セッションでは利用できません。WSLg/PulseAudio を使うか、マイクのあるホストで Qwen Code を実行してください。',
+  'Voice dictation needs microphone access. macOS will ask the first time you record — approve it, then start again. Your first recording may be empty while the dialog is open.':
+    '音声入力にはマイクアクセスが必要です。macOS は初回録音時に許可を求めます。許可してから再開してください。ダイアログ表示中の初回録音は空になることがあります。',
+  'Voice: recording': '音声: 録音中',
+  'Voice: transcribing': '音声: 文字起こし中',
+  'Voice: refining': '音声: 整形中',
+  'listening…': '聞き取り中…',
+  'transcribing…': '文字起こし中…',
+  'refining…': '整形中…',
+  'For teams · Paid · Up to 6,000 requests/5 hrs · All Alibaba Cloud Coding Plan Models':
+    'チーム向け · 有料 · 5 時間あたり最大 6,000 リクエスト · Alibaba Cloud Coding Plan の全モデル',
+  'For individual developers · Pay per model call · 5-hour/weekly quotas':
+    '個人開発者向け · モデル呼び出しごとの従量課金 · 5 時間/週間の上限',
+  Subscribe: '加入する',
+  'Paid subscription plans from Alibaba Cloud ModelStudio':
+    'Alibaba Cloud ModelStudio の有料サブスクリプションプラン',
+  'Select Subscription Plan': 'サブスクリプションプランを選択',
+  'Alibaba Cloud Token Plan': 'Alibaba Cloud Token Plan',
+  'Pay-as-you-go tokens · Configure ModelStudio standard API key':
+    '従量課金トークン · ModelStudio の標準 API キーを設定',
+  'For individuals · Pay-as-you-go tokens · Dedicated Token Plan endpoint':
+    '個人向け · 従量課金トークン · Token Plan 専用エンドポイント',
+  'For teams/companies · Credits deducted by token usage · Dedicated API key and base URL':
+    'チーム/企業向け · トークン使用量に応じてクレジットを差し引き · 専用 API キーと Base URL',
+  'Token Plan documentation': 'Token Plan のドキュメント',
+  'Qwen Subscription': 'Qwen サブスクリプション',
+  'Qwen Account with Subscription': 'サブスクリプション付き Qwen アカウント',
+  'Unlock Qwen Code + Agent with Plus/Pro Plan at chat.qwen.ai':
+    'chat.qwen.ai の Plus/Pro プランで Qwen Code + Agent を利用できます',
+  'Opening chat.qwen.ai in your browser… Sign in there to connect Qwen Code.':
+    'ブラウザで chat.qwen.ai を開いています… そこでサインインして Qwen Code を接続してください。',
+  "If the browser didn't open, visit:":
+    'ブラウザが開かなかった場合は、次にアクセスしてください:',
+  'Waiting for sign-in…': 'サインインを待っています…',
+  'c to copy link · Esc to cancel': 'c でリンクをコピー · Esc でキャンセル',
+  'Authentication timed out. Please try again or select a different authentication method.':
+    '認証がタイムアウトしました。もう一度試すか、別の認証方法を選択してください。',
+  'Signed in as {{email}}': '{{email}} としてサインイン中',
+  'Signed in successfully · {{email}}': 'サインインに成功しました · {{email}}',
+  'Current plan: Qwen {{plan}}. Qwen Code is ready.':
+    '現在のプラン: Qwen {{plan}}。Qwen Code を利用できます。',
+  'Model: {{model}}. Run /upgrade to upgrade your plan, /usage to view usage, /model to switch models, or /effort to change reasoning effort.':
+    'モデル: {{model}}。プランをアップグレードするには /upgrade、使用量を見るには /usage、モデルを切り替えるには /model、推論の強さを変更するには /effort を実行してください。',
+  'Common commands: /usage   /upgrade   /model   /effort   /status   /logout':
+    'よく使うコマンド: /usage   /upgrade   /model   /effort   /status   /logout',
+  'Signed in as {{email}} (Qwen {{plan}})':
+    '{{email}} としてサインイン中（Qwen {{plan}}）',
+  'Qwen {{plan}} is active · usage is included with your plan':
+    'Qwen {{plan}} が有効です · 使用量はプランに含まれています',
+  'Model: {{model}}': 'モデル: {{model}}',
+  'Qwen Code is included with Qwen Plus and Pro':
+    'Qwen Code は Qwen Plus と Pro に含まれています',
+  "You're signed in with a {{plan}} account, which doesn't include Qwen Code. Choose Plus or Pro in your browser; this terminal continues automatically after you subscribe.":
+    '{{plan}} アカウントでサインインしています。このアカウントには Qwen Code は含まれません。ブラウザで Plus または Pro を選択してください。加入後、このターミナルは自動的に続行します。',
+  'Waiting for your subscription to become active…':
+    'サブスクリプションが有効になるのを待っています…',
+  'Your Qwen session has expired. Run /auth to sign in again.':
+    'Qwen セッションの有効期限が切れました。/auth を実行してもう一度サインインしてください。',
+  'Your login credentials are no longer valid. Run /auth to sign in again.':
+    'ログイン資格情報は無効になりました。/auth を実行してもう一度サインインしてください。',
+  'Checking your subscription…': 'サブスクリプションを確認中…',
+  'Retry Connection': '接続を再試行',
+  'View Plans': 'プランを表示',
+  'Opens the Qwen Code plans page in your browser':
+    'ブラウザで Qwen Code のプランページを開きます',
+  'Switch Provider': 'プロバイダーを切り替え',
+  'Use another account': '別のアカウントを使用',
+  'Choose another model provider': '別のモデルプロバイダーを選択',
+  'Sign out': 'サインアウト',
+  'Enter to select, ↑↓ to navigate · Esc to close':
+    'Enter で選択、↑↓ で移動 · Esc で閉じる',
+  'Current voice model: {{voiceModel}}\nUse "/model --voice <model-id>" to set voice model.':
+    '現在の音声モデル: {{voiceModel}}\n音声モデルを設定するには "/model --voice <model-id>" を使用してください。',
+  'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
+    '現在のビジョンモデル: {{visionModel}}\nビジョンブリッジモデルを設定するには "/model --vision <model-id>" を使用してください。',
+  'Set the vision bridge timeout in seconds (use with --vision)':
+    'ビジョンブリッジのタイムアウトを秒で設定します（--vision と併用）',
+  '--timeout can only be used with --vision.':
+    '--timeout は --vision と一緒にのみ使用できます。',
+  'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.':
+    '無効な --timeout 値 "{{value}}" です。60、60s、90000ms のような正の整数秒を指定してください。',
+  'Vision bridge timeout: {{timeout}}':
+    'ビジョンブリッジのタイムアウト: {{timeout}}',
+  'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.':
+    'ビジョンブリッジのタイムアウト {{timeout}}{{scope}} を保存しました。より優先度の高い設定により、実効タイムアウトは {{effectiveTimeout}} です。',
+  'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.':
+    'ビジョンブリッジのタイムアウト: {{timeout}}\n変更するには "/model --vision --timeout <seconds>" を使用してください。',
+  '{{timeout}} (default)': '{{timeout}}（デフォルト）',
+  'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
+    '現在の画像モデル: {{imageModel}}\n画像生成モデルを設定するには "/model --image <model-id>" を使用してください。',
+  "Voice model '{{modelName}}' is ambiguous. Configure a unique model id before using /model --voice.":
+    "音声モデル '{{modelName}}' が一意ではありません。/model --voice を使う前に、一意のモデル ID を設定してください。",
+  "Image model '{{modelName}}' matches multiple configured endpoints. Run /model --image without an argument and choose the exact endpoint.":
+    "画像モデル '{{modelName}}' は複数の設定済みエンドポイントに一致します。引数なしで /model --image を実行し、正確なエンドポイントを選択してください。",
+  "Image model '{{modelName}}' must declare a valid HTTPS baseUrl and credential environment variable.":
+    "画像モデル '{{modelName}}' は、有効な HTTPS baseUrl と資格情報の環境変数を宣言する必要があります。",
+  "'{{model}}' must declare a valid HTTPS baseUrl and credential environment variable.":
+    "'{{model}}' は、有効な HTTPS baseUrl と資格情報の環境変数を宣言する必要があります。",
+  'Ctrl+Q to queue · ↑ to edit queued messages':
+    'Ctrl+Q でキューに入れる · ↑ でキュー内のメッセージを編集',
+  'Enter to steer · Ctrl+Q to queue':
+    'Enter で現在の作業に反映 · Ctrl+Q でキューに入れる',
+  '{{count}} queued': '{{count}} 件キュー済み',
+  'Queue message for the next turn': '次のターン用にメッセージをキューに入れる',
+  '{{count}} session': 'セッション {{count}}',
+  '{{count}} sessions': 'セッション {{count}}',
+  '{{count}} topic': 'トピック {{count}}',
+  '{{count}} topics': 'トピック {{count}}',
+  '{{count}} tokens': 'トークン {{count}}',
+  '{{count}} tool call': 'ツール呼び出し {{count}} 回',
+  '{{count}} tool calls': 'ツール呼び出し {{count}} 回',
+  '{{count}} event': 'イベント {{count}}',
+  '{{count}} events': 'イベント {{count}}',
+  '{{count}} dropped': '省略 {{count}} 行',
+  'pid {{pid}}': 'PID {{pid}}',
+  'exit {{exitCode}}': '終了コード {{exitCode}}',
+  'Sessions reviewing': 'レビュー中のセッション',
+  Progress: '進捗',
+  'Resume blocked': '再開がブロックされました',
+  'Working dir': '作業ディレクトリ',
+  'Output file': '出力ファイル',
+  'Topics touched ({{count}})': '扱ったトピック ({{count}})',
+  '{{count}} more': 'ほか {{count}}',
+  'to queue for the next turn': '次のターンのキューに入れる',
+  'You can get your Token Plan API key here':
+    'Token Plan の API キーはこちらで取得できます',
+  'API key is stored in settings.env. You can migrate it to a .env file for better security.':
+    'API キーは settings.env に保存されています。セキュリティ向上のため .env ファイルへ移行できます。',
+  'New model configurations are available for Alibaba Cloud Coding Plan. Update now?':
+    'Alibaba Cloud Coding Plan に新しいモデル設定があります。今すぐ更新しますか？',
+  'Coding Plan configuration updated successfully. New models are now available.':
+    'Coding Plan の設定を更新しました。新しいモデルを利用できます。',
+  'Coding Plan API key not found. Please re-authenticate with Coding Plan.':
+    'Coding Plan の API キーが見つかりません。Coding Plan で再認証してください。',
+  QwenCloud: 'QwenCloud',
+  'QwenCloud · Access Method': 'QwenCloud · 接続方法',
+  'Official recommended setup: Token Plan or Standard API Key':
+    '公式推奨の設定: Token Plan または標準 API キー',
+  'Pay-as-you-go · Connect with an existing platform API key':
+    '従量課金 · 既存のプラットフォーム API キーで接続',
+  'Subscription with a monthly Credit quota · Dedicated endpoint (Personal and Team editions)':
+    '月額クレジット枠のサブスクリプション · 専用エンドポイント（個人版とチーム版）',
+  'China — 千问AI平台': '中国 — 千问AI平台',
+  'International — QwenCloud': '海外 — QwenCloud',
+  Platform: 'プラットフォーム',
+  'Enter Token Plan API Key': 'Token Plan API キーを入力',
+  'Save the context window for the current model.':
+    '現在のモデルのコンテキストウィンドウを保存します。',
+  'Get or set any setting by dot-path key':
+    'ドットパスキーで任意の設定を取得または変更する',
+  'Invalid boolean value: "{{value}}". Use "true" or "false".':
+    '無効なブール値: "{{value}}"。"true" または "false" を使用してください。',
+  'Cannot toggle a number setting. Provide a value: key=<number>.':
+    '数値設定は切り替えできません。値を指定してください: key=<number>。',
+  'Invalid number value: "{{value}}".': '無効な数値: "{{value}}"。',
+  'Cannot toggle a string setting. Provide a value: key=<value>.':
+    '文字列設定は切り替えできません。値を指定してください: key=<value>。',
+  'Cannot toggle an enum setting. Provide one of: {{options}}.':
+    '列挙型設定は切り替えできません。次のいずれかから指定してください: {{options}}。',
+  'Invalid enum value: "{{value}}". Valid values: {{options}}.':
+    '無効な列挙値: "{{value}}"。有効な値: {{options}}。',
+  'Setting "{{type}}" type cannot be set via /config. Edit settings.json directly.':
+    '"{{type}}" 型の設定は /config では変更できません。settings.json を直接編集してください。',
+  'Unsupported setting type: "{{type}}".':
+    'サポートされていない設定型: "{{type}}"。',
+  'Available settings:': '利用可能な設定:',
+  'Unknown setting key: "{{key}}". Did you mean "{{suggestion}}"?':
+    '不明な設定キー: "{{key}}"。"{{suggestion}}" のつもりですか？',
+  'Unknown setting key: "{{key}}".': '不明な設定キー: "{{key}}"。',
+  'Failed to set "{{key}}": {{error}}':
+    '"{{key}}" の設定に失敗しました: {{error}}',
+  'Set {{key}} = {{value}}': '{{key}} = {{value}} に設定しました',
+  '(This setting requires a restart to take effect.)':
+    '（この設定を反映するには再起動が必要です。）',
+  '(Security-sensitive setting — verify you are not exposing credentials.)':
+    '（セキュリティ上重要な設定です。資格情報を露出していないか確認してください。）',
+  'Setting tools.approvalMode to "yolo" is blocked via /config for security reasons. Edit settings.json directly if you understand the risks.':
+    'セキュリティ上の理由により、/config で tools.approvalMode を "yolo" に設定することはできません。リスクを理解したうえで settings.json を直接編集してください。',
+  '(empty)': '（空）',
+  'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
+    '回答の書き方を決める出力スタイルを選択します（{{styles}}、またはカスタムスタイル名）。',
+  'It is saved but does not apply while this workspace is untrusted.':
+    '保存されましたが、このワークスペースが信頼されていない間は適用されません。',
+  'Set or control a session goal': 'セッション目標を設定または制御する',
+  'Show current process memory diagnostics':
+    '現在のプロセスのメモリ診断を表示する',
+  'Record a CPU profile for Chrome DevTools analysis':
+    'Chrome DevTools 分析用の CPU プロファイルを記録する',
+  'Roll back a standalone update to the previous version':
+    'スタンドアロン更新を前のバージョンにロールバックする',
+  'Rollback is not available in ACP mode.':
+    'ロールバックは ACP モードでは利用できません。',
+  'Rollback is only available for standalone installations.':
+    'ロールバックはスタンドアロンインストールでのみ利用できます。',
+  'Rollback successful. Restart your terminal to use the previous version.':
+    'ロールバックに成功しました。前のバージョンを使うにはターミナルを再起動してください。',
+  'Rollback failed:': 'ロールバックに失敗しました:',
+  'Rollback on Windows requires manual intervention. Rename qwen-code.old to qwen-code in your installation directory.':
+    'Windows でのロールバックには手動操作が必要です。インストールディレクトリの qwen-code.old を qwen-code に名前変更してください。',
+  'Configure the Advisor model': 'アドバイザーモデルを設定',
+  'Disable Advisor': 'アドバイザーを無効化',
+  'Select Advisor Model': 'アドバイザーモデルを選択',
+  'Advisor disabled': 'アドバイザーは無効です',
+  'Advisor set to {{model}}': 'アドバイザーを {{model}} に設定しました',
+  'Selected Advisor model is unavailable.':
+    '選択したアドバイザーモデルは利用できません。',
+  'Advisor configuration is unavailable.': 'アドバイザー設定は利用できません。',
+  'No compression needed.': '圧縮は不要です。',
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    'コンテキストトークン（プロンプト / 自動 / 上限）: {{prompt}} / {{auto}} / {{hard}}',
+  'Session duration: {{duration}}': 'セッション時間: {{duration}}',
+  'Prompts: {{count}}': 'プロンプト: {{count}}',
+  'API requests: {{count}}': 'API リクエスト: {{count}}',
+  'Tokens — prompt: {{prompt}}, output: {{output}}':
+    'トークン — 入力: {{prompt}}、出力: {{output}}',
+  'Tool calls: {{total}} ({{success}} ok, {{fail}} fail)':
+    'ツール呼び出し: {{total}}（成功 {{success}}、失敗 {{fail}}）',
+  'Files: +{{added}} / -{{removed}} lines':
+    'ファイル: +{{added}} / -{{removed}} 行',
+  prompt: '入力',
+  output: '出力',
+  cached: 'キャッシュ',
+  'Estimated cost: ${{cost}}': '推定費用: ${{cost}}',
+  'No model usage data yet.': 'まだモデル使用データはありません。',
+  'No tool usage data yet.': 'まだツール使用データはありません。',
+  'N/A': '該当なし',
+  days: '日',
+  'Tool calls': 'ツール呼び出し',
+  'Code changes': 'コード変更',
+  Name: '名前',
+  '↑ tabs · r to cycle dates · esc to close':
+    '↑ タブ · r で日付を切り替え · esc で閉じる',
+  Cost: '費用',
+  Session: 'セッション',
+  'Failed to load stats. Press r to retry.':
+    '統計の読み込みに失敗しました。r で再試行してください。',
+  '⚠️ History gap: earlier conversation was lost before this point (storage interruption) and could not be recovered.':
+    '⚠️ 履歴の欠落: この地点より前の会話は（ストレージ中断により）失われ、復元できませんでした。',
+  'Precondition check': '事前条件チェック',
+  'Precondition not met — this scheduled run was skipped.':
+    '事前条件を満たしていないため、今回の予約実行はスキップされました。',
+  'The precondition check was cancelled — this scheduled run was skipped.':
+    '事前条件チェックがキャンセルされたため、今回の予約実行はスキップされました。',
+  'The precondition check was interrupted — this scheduled run was skipped.':
+    '事前条件チェックが中断されたため、今回の予約実行はスキップされました。',
+  'The precondition check failed — this scheduled run was skipped.':
+    '事前条件チェックに失敗したため、今回の予約実行はスキップされました。',
+  'Running this scheduled task in a new session: {{link}}':
+    '新しいセッションでこの予約タスクを実行中: {{link}}',
+  'This scheduled run could not be started: {{error}}':
+    '今回の予約実行を開始できませんでした: {{error}}',
+  'Review messages held from other Qwen Code sessions (accept | deny), and manage trusted controllers (controllers | revoke)':
+    '他の Qwen Code セッションから保留されたメッセージを確認（accept | deny）し、信頼済みコントローラーを管理します（controllers | revoke）',
+  'Create a git commit with an AI-drafted message':
+    'AI が下書きしたメッセージで git コミットを作成する',
+  'Could not request an authorization link. Please try signing in again.':
+    '認可リンクを要求できませんでした。もう一度サインインしてください。',
+  'Could not complete authorization. Please try signing in again.':
+    '認可を完了できませんでした。もう一度サインインしてください。',
+  'Could not read or save Qwen credentials. Check local file permissions and disk space.':
+    'Qwen の資格情報を読み書きできませんでした。ローカルのファイル権限とディスク容量を確認してください。',
+  'Could not refresh your Qwen session. Please try again.':
+    'Qwen セッションを更新できませんでした。もう一度お試しください。',
+  'You are signed out locally, but the remote session could not be revoked.':
+    'ローカルではサインアウトしましたが、リモートセッションを取り消せませんでした。',
+  'Could not remove local Qwen credentials. Check local file permissions.':
+    'ローカルの Qwen 資格情報を削除できませんでした。ローカルのファイル権限を確認してください。',
+  'Authorization or access was denied.': '認可またはアクセスが拒否されました。',
+  'Too many requests. Please try again later.':
+    'リクエストが多すぎます。しばらくしてからもう一度お試しください。',
+  'The network request failed or timed out.':
+    'ネットワークリクエストが失敗したか、タイムアウトしました。',
+  'The service returned an invalid response.':
+    'サービスが無効な応答を返しました。',
+  'Model: {{model}} · Run /usage to see your plan usage':
+    'モデル: {{model}} · プラン使用量を見るには /usage を実行',
+  'Type your request, or /usage': 'リクエストを入力するか、/usage',
+  'Try:': '試す:',
+  'Open Qwen subscription plans': 'Qwen サブスクリプションプランを開く',
+  'Could not open your browser. Visit {{url}}':
+    'ブラウザを開けませんでした。{{url}} にアクセスしてください',
+  'Qwen subscription plans: {{url}}': 'Qwen サブスクリプションプラン: {{url}}',
+  'Sign out of your Qwen account': 'Qwen アカウントからサインアウトする',
+  'This connection does not require /logout. Use /auth to switch model providers.':
+    'この接続では /logout は不要です。モデルプロバイダーを切り替えるには /auth を使用してください。',
+  'This command is only available with Qwen Subscription login. Use /auth to sign in to Qwen Subscription.':
+    'このコマンドは Qwen サブスクリプションログインでのみ利用できます。Qwen サブスクリプションにサインインするには /auth を使用してください。',
+  'Wait for the current response to finish before signing out.':
+    'サインアウトする前に、現在の応答が終わるまで待ってください。',
+  'You are signed out, but the saved authentication selection could not be cleared.':
+    'サインアウトしましたが、保存済みの認証選択をクリアできませんでした。',
+  'Signed out of Qwen. Use /auth to sign in with another account.':
+    'Qwen からサインアウトしました。別のアカウントでサインインするには /auth を使用してください。',
+  'Tip: Run /usage to see your plan usage.':
+    'ヒント: プラン使用量を見るには /usage を実行してください。',
+  'Copied to clipboard': 'クリップボードにコピーしました',
+  'Copy failed': 'コピーに失敗しました',
+  '(API error: {{error}})': '（API エラー: {{error}}）',
+  'API error': 'API エラー',
+  '{{reason}} · retrying in {{seconds}}s · attempt {{attempt}}/{{max}}':
+    '{{reason}} · {{seconds}} 秒後に再試行 · {{attempt}}/{{max}} 回目',
+  '←/→ browse earlier answers': '←/→ で以前の回答を閲覧',
+  'c copy': 'c コピー',
+  'x clear history': 'x 履歴をクリア',
+  'Tip: Use /btw to ask a quick side question without interrupting the current work':
+    'ヒント: 現在の作業を中断せずに短い脇の質問をするには /btw を使います',
+  '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
+    '（モデルは直接答えず {{tool}} を呼び出そうとしました。言い換えるか、メインの会話で質問してください。）',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'メモリは参考用のコンテキストであり、強制ルールではありません。必ず適用するルールには /permissions を使用してください。',
+  'advisory context only; use /permissions for enforced rules':
+    '参考用コンテキストのみ。強制ルールには /permissions を使用',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR 依存関係を設定しました: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'PR 依存関係をクリアしました: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依存関係は GitHub の HTTPS pull request URL のみサポートされています。',
+  'A PR cannot depend on itself.': 'PR は自身に依存できません。',
+  'Cannot set a dependency on a review or verify PR.':
+    'レビューまたは検証 PR には依存関係を設定できません。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} に複数のバインディングが一致するため、依存先を選択できません。',
+  'Failed to update PR dependency: {{message}}':
+    'PR 依存関係の更新に失敗しました: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR の依存関係が競合しています。/pr で更新してから再試行してください。',
+  'Failed to update PR dependency.': 'PR 依存関係の更新に失敗しました。',
 };

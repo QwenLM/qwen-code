@@ -7,24 +7,26 @@
 import { type ColorsTheme, Theme } from './theme.js';
 import { darkSemanticColors } from './semantic-tokens.js';
 
+// Quiet-luxury dark palette: 95% pure neutral charcoal/white + <=2% cool
+// editorial Qwen indigo-violet accent for tiny focus cues, plus semantic status/diff.
 const qwenDarkColors: ColorsTheme = {
   type: 'dark',
-  Background: '#141414',
-  Foreground: '#e1e1e1',
-  LightBlue: '#59C2FF',
-  AccentBlue: '#39BAE6',
-  AccentPurple: '#D2A6FF',
-  AccentCyan: '#95E6CB',
-  AccentGreen: '#AAD94C',
-  AccentYellow: '#e5c07b',
-  AccentRed: '#F26D78',
-  AccentYellowDim: '#8B7530',
-  AccentRedDim: '#8B3A4A',
-  DiffAdded: '#AAD94C',
-  DiffRemoved: '#F26D78',
-  Comment: '#787880',
-  Gray: '#92929b',
-  GradientColors: ['#a594e8', '#c4b5fd'],
+  Background: '#121214',
+  Foreground: '#ECECEF',
+  LightBlue: '#82AAFF',
+  AccentBlue: '#8B7CF6',
+  AccentPurple: '#8B7CF6',
+  AccentCyan: '#67C5D2',
+  AccentGreen: '#5FA870',
+  AccentYellow: '#C9A24B',
+  AccentRed: '#CF6670',
+  AccentYellowDim: '#8A7238',
+  AccentRedDim: '#8A454C',
+  DiffAdded: '#182B1E',
+  DiffRemoved: '#2F191C',
+  Comment: '#71717A',
+  Gray: '#A0A0A6',
+  GradientColors: undefined,
 };
 
 export const QwenDark: Theme = new Theme(
@@ -39,10 +41,13 @@ export const QwenDark: Theme = new Theme(
       color: qwenDarkColors.Foreground,
     },
     'hljs-keyword': {
-      color: qwenDarkColors.AccentYellow,
+      color: '#B49DF8',
     },
     'hljs-literal': {
-      color: qwenDarkColors.AccentPurple,
+      color: '#E5B887',
+    },
+    'hljs-number': {
+      color: '#E5B887',
     },
     'hljs-symbol': {
       color: qwenDarkColors.AccentCyan,
@@ -54,7 +59,7 @@ export const QwenDark: Theme = new Theme(
       color: qwenDarkColors.AccentBlue,
     },
     'hljs-function .hljs-keyword': {
-      color: qwenDarkColors.AccentYellow,
+      color: '#B49DF8',
     },
     'hljs-subst': {
       color: qwenDarkColors.Foreground,
@@ -63,13 +68,16 @@ export const QwenDark: Theme = new Theme(
       color: qwenDarkColors.AccentGreen,
     },
     'hljs-title': {
-      color: qwenDarkColors.AccentYellow,
+      color: qwenDarkColors.LightBlue,
     },
     'hljs-type': {
-      color: qwenDarkColors.AccentBlue,
+      color: qwenDarkColors.AccentCyan,
+    },
+    'hljs-built_in': {
+      color: qwenDarkColors.AccentCyan,
     },
     'hljs-attribute': {
-      color: qwenDarkColors.AccentYellow,
+      color: '#E5B887',
     },
     'hljs-bullet': {
       color: qwenDarkColors.AccentYellow,
@@ -116,19 +124,33 @@ export const QwenDark: Theme = new Theme(
     text: {
       ...darkSemanticColors.text,
       secondary: qwenDarkColors.Gray,
+      link: qwenDarkColors.AccentBlue,
+      accent: qwenDarkColors.AccentPurple,
+      code: '#7CC4FA',
     },
     background: {
       ...darkSemanticColors.background,
       primary: qwenDarkColors.Background,
-      surface: '#242424',
-      code: '#1c1c1c',
+      surface: '#242428',
+      code: '#18181C',
+      diff: {
+        added: qwenDarkColors.DiffAdded,
+        removed: qwenDarkColors.DiffRemoved,
+      },
     },
-    border: { default: '#44444b', focused: '#77717f' },
+    border: { default: '#3A3A3F', focused: '#8B7CF6' },
     ui: {
       ...darkSemanticColors.ui,
       comment: qwenDarkColors.Comment,
-      symbol: qwenDarkColors.Gray,
-      gradient: qwenDarkColors.GradientColors,
+      symbol: qwenDarkColors.Comment,
+      gradient: ['#a594e8', '#c4b5fd'],
+    },
+    status: {
+      error: qwenDarkColors.AccentRed,
+      success: qwenDarkColors.AccentGreen,
+      warning: qwenDarkColors.AccentYellow,
+      errorDim: qwenDarkColors.AccentRedDim,
+      warningDim: qwenDarkColors.AccentYellowDim,
     },
   },
 );

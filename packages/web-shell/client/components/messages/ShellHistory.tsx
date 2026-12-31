@@ -156,6 +156,19 @@ export function projectShellHistory(
 
 type History = ReturnType<typeof projectShellHistory>;
 
+export const shellHistoryCompactContainerClass = styles.compactContainer;
+
+export function hasCompactShellHistory(
+  history: History | undefined,
+  expanded: boolean,
+): boolean {
+  if (!history || expanded) return false;
+  const { counts } = history;
+  const total =
+    counts.succeeded + counts.failed + counts.cancelled + counts.unknown;
+  return total >= 2 && counts.failed > 0;
+}
+
 export function ShellHistory({
   history,
   expanded,

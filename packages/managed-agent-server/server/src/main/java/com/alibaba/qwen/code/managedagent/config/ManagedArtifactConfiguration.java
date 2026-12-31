@@ -45,29 +45,37 @@ public class ManagedArtifactConfiguration {
     }
 
     /**
-     * The automation scanner's row pool (#15418): a scan tick submits one
-     * task per candidate row and joins them before returning, so the tick
-     * holds the scheduler's thread for the whole pass. That is why this is
-     * a second bean — scanning on its own `managedAutomationScheduler`
-     * would deadlock the tick on the pool's only thread, and a bigger
-     * scheduler pool would park a thread per pending join. Pool shutdown
-     * never interrupts row tasks, but does not wait for their completion or
-     * guarantee it before JVM exit. Claims are durable and later ticks
-     * re-drive a lost answer. A tick caught mid-join is still bounded by the
-     * application's shutdown phase.
+     * Scheduled scans return after submission. The separate delivery pool
+     * keeps blocking Harness calls off the scanner workers. Both pools shut
+     * down without interrupting running tasks. Shutdown does not wait for
+     * completion before JVM exit. Durable claims survive a lost answer.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskExecutor automationScannerExecutor(
             ManagedAgentProperties properties) {
+        return automationPool(properties, "automation-scan-");
+    }
+
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor automationDeliveryExecutor(
+            ManagedAgentProperties properties) {
+        return automationPool(properties, "automation-delivery-");
+    }
+
+    private ThreadPoolTaskExecutor automationPool(ManagedAgentProperties properties,
+            String prefix) {
         // With automation off the positive-count validation stays out, so a
         // dormant value must still boot: the JDK refuses a 0-size pool, and
-        // the pool goes unused while the scanner is off.
+        // a non-positive queue would silently change the queue policy.
         int threads = Math.max(1, properties.getAutomation()
                 .getScannerThreads());
+        int queueCapacity = Math.max(1, properties.getAutomation()
+                .getScannerQueueCapacity());
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(threads);
         executor.setMaxPoolSize(threads);
-        executor.setThreadNamePrefix("automation-scan-");
+        executor.setQueueCapacity(queueCapacity);
+        executor.setThreadNamePrefix(prefix);
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(0);
         return executor;
@@ -86,21 +94,44 @@ public class ManagedArtifactConfiguration {
     }
 
     /**
-     * The child result relay's own tick: the shared default taskScheduler
-     * also runs every sibling recovery, and this page's sequential
-     * harness calls would stall all of theirs behind one slow Session.
-     * Unconditional — the @Scheduled wiring binds by name at context
-     * refresh whether or not the broker lane is on.
+     * The child result relay's own tick, apart from the shared default
+     * taskScheduler that also runs every sibling recovery. Unconditional —
+     * the @Scheduled wiring binds by name at context refresh whether or not
+     * the broker lane is on.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler childRelayScheduler(ThreadPoolTaskSchedulerBuilder builder) {
         return singleThreadScheduler(builder, "child-relay-");
     }
 
+    /** The child result relay's work, one task per parent Session. */
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor childRelayExecutor() {
+        return relayExecutor("child-relay-work-");
+    }
+
+    /** The session message relay's work, one task per Session tree. */
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor messageRelayExecutor() {
+        return relayExecutor("message-relay-work-");
+    }
+
+    // One pool per relay, so neither stalls the other. Each task may load a
+    // Session, and one Harness process opens eight at once: four threads each
+    // keep this instance's two relays within that. Platform threads, because
+    // a virtual one would wait inside each call for a Harness to claim the
+    // Session instead of retrying on a later scan.
+    private static ThreadPoolTaskExecutor relayExecutor(String threadNamePrefix) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(4);
+        executor.setMaxPoolSize(4);
+        executor.setThreadNamePrefix(threadNamePrefix);
+        return executor;
+    }
+
     /**
-     * The session message relay's own tick (H4d-b): like the child result
-     * relay, its page runs sequential harness calls on two Sessions per
-     * message, which must stall neither that relay nor the recoveries.
+     * The session message relay's own tick (H4d-b), apart from the child
+     * result relay's and from the recoveries.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler messageRelayScheduler(ThreadPoolTaskSchedulerBuilder builder) {

@@ -92,7 +92,7 @@ class AgentLockContractTest extends RecoverySettlementFixture {
             case "rebind" -> proxy.bindRecoveredHarness(TENANT, sessionId, turnId, owner, null, "boot");
             case "recovery" -> proxy.recordRecoveryAdmission(TENANT, sessionId, turnId, owner,
                     "epoch-original", "epoch-original", "recovered", 2);
-            case "continuation" -> proxy.retractContinuationOutput(TENANT, sessionId, turnId, owner, "boot", "epoch-original");
+            case "continuation" -> proxy.retractContinuationOutput(TENANT, sessionId, turnId, owner, "boot", "epoch-original", 0);
             case "retract" -> proxy.retractHarnessTurnOutput(TENANT, sessionId, turnId, owner, "epoch-original", 1, 2);
             case "events" -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, owner, "epoch-original",
                     List.of(terminal("turn.completed", "COMPLETED")));

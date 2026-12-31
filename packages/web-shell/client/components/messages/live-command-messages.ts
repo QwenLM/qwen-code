@@ -14,12 +14,12 @@ export const LIVE_COMMAND_MESSAGES = {
   },
   'zh-CN': {
     'runningCommands.live.running': '正在执行',
-    'runningCommands.live.waiting': '等待中',
+    'runningCommands.live.waiting': '定时等待',
     'runningCommands.live.remaining': (v) => `剩余 ${v?.time}`,
   },
   'zh-TW': {
     'runningCommands.live.running': '正在執行',
-    'runningCommands.live.waiting': '等待中',
+    'runningCommands.live.waiting': '定時等待',
     'runningCommands.live.remaining': (v) => `剩餘 ${v?.time}`,
   },
   ru: {
@@ -31,5 +31,10 @@ export const LIVE_COMMAND_MESSAGES = {
     'runningCommands.live.running': 'قيد التنفيذ',
     'runningCommands.live.waiting': 'قيد الانتظار',
     'runningCommands.live.remaining': (v) => `المتبقي ${v?.time}`,
+  },
+  ja: {
+    'runningCommands.live.running': '実行中',
+    'runningCommands.live.waiting': '待機中',
+    'runningCommands.live.remaining': (v) => `${v?.time} 残り`,
   },
 } satisfies Record<WebShellLanguage, Messages>;

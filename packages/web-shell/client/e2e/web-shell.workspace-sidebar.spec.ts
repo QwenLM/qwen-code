@@ -306,7 +306,7 @@ test('drag sorts, temporarily collapses and restores mixed expansion and Show mo
     .toEqual([workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd]);
 });
 
-test('saved server workspace order loads when local storage is empty @smoke', async ({
+test('saved server workspace order loads when local storage is empty', async ({
   page,
 }, testInfo) => {
   const saved = [workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd];
@@ -321,7 +321,7 @@ test('saved server workspace order loads when local storage is empty @smoke', as
   ).toBeNull();
 });
 
-test('saved server workspace order overrides conflicting local storage @smoke', async ({
+test('saved server workspace order overrides conflicting local storage', async ({
   page,
 }, testInfo) => {
   const saved = [workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd];
@@ -345,7 +345,7 @@ test('saved server workspace order overrides conflicting local storage @smoke', 
   ).toBe(JSON.stringify(conflicting));
 });
 
-test('menu sorting saves on the server and a failed save restores the previous order @smoke', async ({
+test('menu sorting saves on the server and a failed save restores the previous order', async ({
   page,
 }, testInfo) => {
   await bootSidebar(page, testInfo);

@@ -16,7 +16,7 @@ qwen serve: bound to workspace "/your/cwd"
 qwen serve: trusted loopback mode; local callers have full API access without bearer authentication, including code execution as the daemon user. Use --require-auth with QWEN_SERVER_TOKEN on shared or untrusted hosts.
 ```
 
-Open `http://127.0.0.1:4170/` in a browser to get the Web Shell UI: chat, session list, and workspace inspection. This token-less loopback primary listener grants local callers full operator API authority, while preserving workspace trust, session ownership, client-id, permission, feature, validation, and resource checks. `createServeApp()` mounts the bundled Web Shell assets (`packages/cli/src/serve/web-shell-static.ts`) **before** `bearerAuth`, so the shell itself loads without a token; its own API calls carry the bearer when one is configured — start the daemon with `--open` (which puts the token in the URL fragment, never sent to the server) or append `#token=…` manually when auth is enabled. `--no-web` opts out and leaves the daemon API-only.
+Open `http://127.0.0.1:4170/` in a browser to get the Web Shell UI: chat, session list, and workspace inspection. This token-less loopback primary listener grants local callers full operator API authority, while preserving workspace trust, session ownership, client-id, permission, feature, validation, and resource checks. `createServeApp()` mounts the bundled Web Shell assets (`packages/serve/src/web-shell-static.ts`) **before** `bearerAuth`, so the shell itself loads without a token; its own API calls carry the bearer when one is configured — start the daemon with `--open` (which puts the token in the URL fragment, never sent to the server) or append `#token=…` manually when auth is enabled. `--no-web` opts out and leaves the daemon API-only.
 
 ## 2. Launch recipes
 
@@ -75,7 +75,7 @@ With the hardened loopback recipe (3), `/health` is registered after `bearerAuth
 
 ## 3. Full startup flags
 
-The CLI is defined in **`packages/cli/src/commands/serve.ts`**:
+The CLI is defined in **`packages/serve/src/support/commands/serve.ts`**:
 
 | Flag                                    | Type                           | Default                                      | Required when                                                                                                                                                                                            | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------------------------------- | ------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -239,23 +239,29 @@ For raw protocol inspection, subscribe to the SSE stream directly (`routes/sse-e
 qwen serve
    |
    v (process)
-packages/cli/index.ts              main()
+packages/cli/index.ts              runCliEntryPoint()
    |
    v
+packages/cli/src/cli.ts            runCliEntry()
+   |
+   v
+packages/serve/src/fast-path.ts    tryRunServeFastPath() -> parseServeFastPathArgs()
+   |  `- default: call runQwenServe() directly, skipping yargs
+   |
+   v (only if tryRunServeFastPath() returns false)
 llm.tsx                         main() - parseArguments()
    |
    v (yargs assembly)
-config/config.ts                   import { serveCommand } ...
-config/config.ts                   .command(serveCommand)
-config/config.ts                   await yargsInstance.parse()
+commands/register-top-level-commands.ts   registers serveCommand
+config/parse-arguments.ts          await yargsInstance.parse()
    |
    v (handler)
 commands/serve.ts                  handler(argv) - boot pre-checks
-commands/serve.ts                  const { runQwenServe } = await import('../serve/index.js')   # lazy load
+commands/serve.ts                  await import('../../run-qwen-serve.js')   # lazy load
 commands/serve.ts                  await runQwenServe({...})
    |
    v
-serve/run-qwen-serve.ts              runQwenServe(opts, deps)
+packages/serve/src/run-qwen-serve.ts   runQwenServe(opts, deps)
    |  |- resolve token (trim / env fallback / non-loopback ephemeral generation)
    |  |- hostname mismatch fallback
    |  |- auth preflight (reads the resolved token)
@@ -267,16 +273,16 @@ serve/run-qwen-serve.ts              runQwenServe(opts, deps)
    |  `- createHttpAcpBridge({...})
    |
    v
-serve/run-qwen-serve.ts              const app = createServeApp(opts, () => actualPort, {...})
+packages/serve/src/run-qwen-serve.ts   const app = createServeApp(opts, () => actualPort, {...})
    |
    v
-serve/server.ts                    createServeApp() - builds Express app (**does not listen**)
+packages/serve/src/server.ts   createServeApp() - builds Express app (**does not listen**)
    |  |- middleware chain (loopback Origin strip / access log + trace id / Host allowlist / remote same-origin strip / CORS / pre-auth health + shell / webhooks / bearerAuth / rate limit / JSON / telemetry / per-route mutation gate)
    |  |- route mounting (health / web-shell static / capabilities / workspace / session / SSE / ACP HTTP)
    |  `- return app
    |
    v
-serve/run-qwen-serve.ts              server = createServer(app) / https.createServer(..., app)
+packages/serve/src/run-qwen-serve.ts   server = createServer(app) / https.createServer(..., app)
    |  |- lifecycle.bindServer(server, { startupReady, drainHost })
    |  |- server.listen(port, hostname)
    |  |- server.maxConnections = cap
@@ -299,22 +305,22 @@ Key facts:
 
 The main assembly happens in `createServeApp()` in `server.ts`, which wires middleware and mounts focused route modules:
 
-| Routes                                                                                       | File                                                    | Mounting entry                                                                 |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `/health`                                                                                    | `packages/cli/src/serve/routes/health.ts`               | `healthRoutes.register()`                                                      |
-| `/daemon/status`                                                                             | `packages/cli/src/serve/routes/daemon-status.ts`        | `registerDaemonStatusRoutes()`                                                 |
-| `/capabilities`, workspace init/tool/MCP mutation routes, ACP HTTP bridge                    | `packages/cli/src/serve/server.ts`                      | Registered directly inside `createServeApp()`                                  |
-| Workspace status, env, preflight, MCP/tool/provider/skill summaries                          | `packages/cli/src/serve/routes/workspace-status.ts`     | `registerWorkspaceStatusRoutes()`, `registerWorkspaceDiagnosticStatusRoutes()` |
-| Workspace extensions and extension operations                                                | `packages/cli/src/serve/routes/workspace-extensions.ts` | `registerWorkspaceExtensionRoutes()`                                           |
-| `/workspace/memory` (GET/POST)                                                               | `packages/cli/src/serve/workspace-memory.ts`            | `mountWorkspaceMemoryRoutes()`                                                 |
-| All `/workspace/agents` CRUD routes                                                          | `packages/cli/src/serve/workspace-agents.ts`            | `mountWorkspaceAgentsRoutes()`                                                 |
-| `GET /file`, `/file/bytes`, `/list`, `/glob`, `/stat`                                        | `packages/cli/src/serve/routes/workspace-file-read.ts`  | `registerWorkspaceFileReadRoutes()`                                            |
-| `POST /file/write`, `/file/edit`                                                             | `packages/cli/src/serve/routes/workspace-file-write.ts` | `registerWorkspaceFileWriteRoutes()`                                           |
-| Workspace setup, trust, settings, permissions, and voice routes                              | `packages/cli/src/serve/routes/workspace-*.ts`          | `registerWorkspaceSetupGithubRoutes()`, `registerWorkspaceTrustRoutes()`, etc. |
-| Workspace auth provider and device-flow routes                                               | `packages/cli/src/serve/routes/workspace-auth.ts`       | `registerWorkspaceAuthRoutes()`                                                |
-| Session lifecycle, prompt, metadata, language, shell, recap, rewind, branch, and list routes | `packages/cli/src/serve/routes/session.ts`              | `registerSessionRoutes()`                                                      |
-| `GET /session/:id/events` SSE stream                                                         | `packages/cli/src/serve/routes/sse-events.ts`           | `registerSseEventsRoutes()`                                                    |
-| Permission response routes                                                                   | `packages/cli/src/serve/routes/permission.ts`           | `registerPermissionRoutes()`                                                   |
+| Routes                                                                                       | File                                                | Mounting entry                                                                 |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `/health`                                                                                    | `packages/serve/src/routes/health.ts`               | `healthRoutes.register()`                                                      |
+| `/daemon/status`                                                                             | `packages/serve/src/routes/daemon-status.ts`        | `registerDaemonStatusRoutes()`                                                 |
+| `/capabilities`, workspace init/tool/MCP mutation routes, ACP HTTP bridge                    | `packages/serve/src/server.ts`                      | Registered directly inside `createServeApp()`                                  |
+| Workspace status, env, preflight, MCP/tool/provider/skill summaries                          | `packages/serve/src/routes/workspace-status.ts`     | `registerWorkspaceStatusRoutes()`, `registerWorkspaceDiagnosticStatusRoutes()` |
+| Workspace extensions and extension operations                                                | `packages/serve/src/routes/workspace-extensions.ts` | `registerWorkspaceExtensionRoutes()`                                           |
+| `/workspace/memory` (GET/POST)                                                               | `packages/serve/src/workspace-memory.ts`            | `mountWorkspaceMemoryRoutes()`                                                 |
+| All `/workspace/agents` CRUD routes                                                          | `packages/serve/src/workspace-agents.ts`            | `mountWorkspaceAgentsRoutes()`                                                 |
+| `GET /file`, `/file/bytes`, `/list`, `/glob`, `/stat`                                        | `packages/serve/src/routes/workspace-file-read.ts`  | `registerWorkspaceFileReadRoutes()`                                            |
+| `POST /file/write`, `/file/edit`                                                             | `packages/serve/src/routes/workspace-file-write.ts` | `registerWorkspaceFileWriteRoutes()`                                           |
+| Workspace setup, trust, settings, permissions, and voice routes                              | `packages/serve/src/routes/workspace-*.ts`          | `registerWorkspaceSetupGithubRoutes()`, `registerWorkspaceTrustRoutes()`, etc. |
+| Workspace auth provider and device-flow routes                                               | `packages/serve/src/routes/workspace-auth.ts`       | `registerWorkspaceAuthRoutes()`                                                |
+| Session lifecycle, prompt, metadata, language, shell, recap, rewind, branch, and list routes | `packages/serve/src/routes/session.ts`              | `registerSessionRoutes()`                                                      |
+| `GET /session/:id/events` SSE stream                                                         | `packages/serve/src/routes/sse-events.ts`           | `registerSseEventsRoutes()`                                                    |
+| Permission response routes                                                                   | `packages/serve/src/routes/permission.ts`           | `registerPermissionRoutes()`                                                   |
 
 For the complete route and wire protocol reference, see [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md). For architecture, see [`01-architecture.md`](./01-architecture.md).
 
@@ -358,11 +364,11 @@ QWEN_SERVE_DEBUG=1 qwen serve
 
 ## References
 
-- CLI entry: `packages/cli/src/commands/serve.ts`
-- Bootstrap: `packages/cli/src/serve/run-qwen-serve.ts`
-- Express factory: `packages/cli/src/serve/server.ts`
-- Middleware: `packages/cli/src/serve/auth.ts`
+- CLI entry: `packages/serve/src/support/commands/serve.ts`
+- Bootstrap: `packages/serve/src/run-qwen-serve.ts`
+- Express factory: `packages/serve/src/server.ts`
+- Middleware: `packages/serve/src/auth.ts`
 - Bridge factory: `packages/acp-bridge/src/bridge.ts`
-- Web Shell static mount: `packages/cli/src/serve/web-shell-static.ts`
+- Web Shell static mount: `packages/serve/src/web-shell-static.ts`
 - User docs: [`../../users/qwen-serve.md`](../../users/qwen-serve.md)
 - Wire protocol: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md)

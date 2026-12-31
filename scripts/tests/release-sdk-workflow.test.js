@@ -61,7 +61,7 @@ describe('TypeScript SDK release workflow', () => {
     // the default GITHUB_TOKEN fails with "Failed to create release" after
     // npm publish already succeeded (issue #18493).
     const parsed = parse(workflow);
-    const step = parsed.jobs['release-sdk'].steps.find(
+    const step = parsed.jobs.publish.steps.find(
       (s) => s.name === 'Create GitHub Release and Tag',
     );
     expect(step.env.GITHUB_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
@@ -86,18 +86,18 @@ describe('TypeScript SDK release workflow', () => {
     const guards = [
       [
         '.github/workflows/finalize-release.yml',
-        'finalize',
+        'prepare',
         "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))) }}",
       ],
       [
         '.github/workflows/sync-release-to-oss.yml',
         'sync',
-        "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')) }}",
+        "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'bun-aot-preview-v')) }}",
       ],
       [
         '.github/workflows/dsw-swe-verified-release.yml',
         'release_gate',
-        "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.release.tag_name, 'sdk-typescript-')) }}",
+        "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || (!startsWith(github.event.release.tag_name, 'sdk-typescript-') && !startsWith(github.event.release.tag_name, 'desktop-'))) }}",
       ],
     ];
     for (const [path, job, expected] of guards) {
@@ -185,7 +185,7 @@ fs.rmSync(stage, { recursive: true, force: true });
         chmodSync(join(bin, 'npm'), 0o755);
 
         const parsed = parse(workflow);
-        const step = parsed.jobs['release-sdk'].steps.find(
+        const step = parsed.jobs.build.steps.find(
           (s) => s.id === 'cli_download',
         );
         const res = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run], {
@@ -336,7 +336,7 @@ if (args[0] === 'push') {
       const workflow = parse(
         readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
       );
-      const step = workflow.jobs['release-sdk'].steps.find(
+      const step = workflow.jobs.publish.steps.find(
         (s) => s.id === 'persist_source',
       );
       const result = spawnSync('bash', ['-c', step.run], {
@@ -370,7 +370,7 @@ if (args[0] === 'push') {
       const workflow = parse(
         readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
       );
-      const step = workflow.jobs['release-sdk'].steps.find(
+      const step = workflow.jobs.publish.steps.find(
         (s) => s.id === 'persist_source',
       );
       expect(step.run.startsWith('set -euo pipefail')).toBe(true);

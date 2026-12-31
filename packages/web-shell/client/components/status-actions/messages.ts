@@ -29,6 +29,28 @@ const en = {
   completedList: 'Completed subtasks:',
   failedList: 'Failed subtasks:',
 };
+const ja = {
+  title: 'セッションのステータスから',
+  dismiss: 'ステータスの提案を閉じる',
+  review: '未解決のレビューを表示',
+  checks: '失敗しているチェックを表示',
+  conflict: 'マージの競合を表示',
+  git: 'ローカルの競合を表示',
+  failed: '失敗したサブタスクを表示',
+  draft: '下書きを挿入: 結果を要約',
+  integration: '下書きを挿入: 統合を確認',
+  analyze: '下書きを挿入: 失敗したサブタスクを分析',
+  retry: '下書きを挿入: 失敗したサブタスクを再試行',
+  prompt: '完了したサブタスクを要約し、残っている問題を指摘してください。',
+  integrationPrompt:
+    '完了したこれらのサブタスクがどのように組み合わさるかを確認してください: コミットや変更が存在すると仮定せずに、実際の出力と現在のリポジトリの状態を検証し、競合、重複した作業、検証の漏れ、未解決の疑問点を特定して、まだ行う必要があることを報告してください。ファイルの変更や再試行の実行はまだ行わないでください。',
+  analyzePrompt:
+    '一部のサブタスクは失敗し、他のサブタスクは完了しました。読み取りのみ: コミットや変更が存在すると仮定せずに、失敗したサブタスクの実際の失敗内容と現在の状態を調査し、考えられる原因を説明し、どれが安全に再試行できるかを述べてください。まだファイルの変更や再試行は行わないでください。',
+  retryPrompt:
+    '各失敗の原因と現在の状態を確認したうえで、以下に示す失敗したサブタスクのみを再試行してください。以前の試行でコミットや変更が作成されたとは仮定せず、完了済みのサブタスクは再実行しないでください。',
+  completedList: '完了したサブタスク:',
+  failedList: '失敗したサブタスク:',
+};
 
 type StatusMessages = typeof en;
 
@@ -122,6 +144,8 @@ export const statusMessages = {
     completedList: 'المهام الفرعية المكتملة:',
     failedList: 'المهام الفرعية الفاشلة:',
   },
+
+  ja,
 } satisfies Record<WebShellLanguage, StatusMessages>;
 
 function appendTaskList(

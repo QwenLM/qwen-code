@@ -13,16 +13,21 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -31,6 +36,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -58,7 +64,10 @@ import java.util.concurrent.CompletionStage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 class ExternalWorkspaceOwnershipTest {
@@ -81,18 +90,21 @@ class ExternalWorkspaceOwnershipTest {
 
     @BeforeEach
     void setUp(org.junit.jupiter.api.TestInfo test) throws Exception {
-        setUp(test.getTags().contains("shared-external-workspace"));
+        setUp(test.getTags().contains("shared-external-workspace"), test.getTags().contains("personal-files"));
     }
 
-    private void setUp(boolean shared) throws Exception {
+    private void setUp(boolean shared, boolean personal) throws Exception {
         var source = source();
         jdbc = new ManagedSchemaJdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
         registrations = new ExternalStorageRegistrationStore(jdbc, manager);
         registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 7),
-                new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace", shared ? "workspace" : null)));
-        new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name", "actor", "materialize", null);
+                personal ? new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace",
+                        "session", "local-user", true)
+                        : new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace", shared ? "workspace" : null)));
+        new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name",
+                personal ? "local-user" : "actor", "materialize", null);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                 + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                 + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
@@ -145,7 +157,7 @@ class ExternalWorkspaceOwnershipTest {
             binding = bindings.compareAndSet(created, created.withAttestation(lease, handle, Instant.now(), Instant.now()));
         }
         binding = bindings.releaseOperation(binding.getBindingId(), binding.getOperationOwner(), binding.getOperationGeneration());
-        session = readyMember(runtimeSessionId);
+        session = readyMember(isolationKey == null ? "harness" : isolationKey, runtimeSessionId);
         context = new ContextBinding("tenant", "workspace", 1, "workspace", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
     }
 
@@ -299,7 +311,7 @@ class ExternalWorkspaceOwnershipTest {
 
     static SharedPackageRuntime preparePackageMembers(String extensionsMember, String mcpMember) throws Exception {
         var fixture = new ExternalWorkspaceOwnershipTest();
-        fixture.setUp(true);
+        fixture.setUp(true, false);
         var parent = fixture.preparePackageRuntime(extensionsMember);
         fixture.ownership.claim(fixture.context, fixture.session, fixture.binding, fixture.bindings);
         var catalogSession = fixture.readyMember(mcpMember);
@@ -867,6 +879,180 @@ class ExternalWorkspaceOwnershipTest {
         org.mockito.Mockito.verifyNoInteractions(manager);
         assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
         assertThat(jdbc.queryForMap("SELECT * FROM ma_runtime_session")).isEqualTo(member);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anotherBrokersClaimOrReattestationKeepsTheOriginalWorkerHeld(boolean shared) throws Exception {
+        if (shared) {
+            prepareBinding("workspace", null, "shared-member");
+        }
+        ownership.claim(context, session, binding, bindings);
+        String id = binding.getBindingId();
+        var claimed = bindings.claimOperation(id, "other-broker", Duration.ofMinutes(1));
+        requireHeld(binding);
+        var attested = reattest(claimed);
+        requireHeld(claimed);
+        bindings.releaseOperation(id, "other-broker", attested.getOperationGeneration());
+        requireHeld(attested);
+        // A Broker that died during recovery leaves its lapsed claim on the row.
+        bindings.claimOperation(id, "other-broker", Duration.ofMinutes(1));
+        jdbc.update("UPDATE ma_runtime_binding SET operation_lease_until = ?", java.sql.Timestamp.from(Instant.now().minusSeconds(1)));
+        requireHeld(bindings.findById(id));
+    }
+
+    @Test
+    void aReadFromBeforeADrainOrAnotherWorkerIsRefused() {
+        ownership.claim(context, session, binding, bindings);
+        var claimed = bindings.claimOperation(binding.getBindingId(), "drainer", Duration.ofMinutes(1));
+        var requested = bindings.compareAndSet(claimed, claimed.withDrainRequested(true, Instant.now()));
+        requireRefused(claimed);
+        var draining = bindings.compareAndSet(requested, requested.withState(
+                RuntimeBindingRecord.State.DRAINING, requested.getLease(), Instant.now()));
+        requireRefused(requested);
+        assertThat(ownership.isHeld(context, session, draining, bindings)).isTrue();
+        // A drain acts under its claim, so a replaced claim still fences it.
+        bindings.releaseOperation(draining.getBindingId(), "drainer", draining.getOperationGeneration());
+        var replaced = bindings.claimOperation(draining.getBindingId(), "next-drainer", Duration.ofMinutes(1));
+        requireRefused(draining);
+        jdbc.update("UPDATE ma_runtime_binding SET runtime_endpoint = 'http://127.0.0.1:19220'");
+        requireRefused(replaced);
+    }
+
+    @Test
+    void hookStatusReachesTheWorkerThatAnotherBrokerReattestsMeanwhile() throws Exception {
+        pinSession("agent_" + "a".repeat(32), "b".repeat(64), WorkspaceToolProfiles.SHELL);
+        prepareBinding("session", "harness", "extension-runtime", ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+        ownership.claim(context, session, binding, bindings);
+        var racing = spy(bindings);
+        doAnswer(read -> {
+            var snapshot = read.callRealMethod();
+            var attested = reattest(bindings.claimOperation(binding.getBindingId(), "other-broker", Duration.ofMinutes(1)));
+            bindings.releaseOperation(binding.getBindingId(), "other-broker", attested.getOperationGeneration());
+            return snapshot;
+        }).when(racing).findById(binding.getBindingId());
+        Map<String, Object> status = Map.of("kind", "hook-status", "operationId", "hook", "targetOperationId", "hook",
+                "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"));
+        var worker = mock(WorkspacePhysicalTransport.class);
+        when(worker.control(binding.getLease(), session.getSession(), status))
+                .thenReturn(CompletableFuture.completedFuture("settled"));
+        var transport = new WorkspaceRuntimeTransport(worker, ownership, racing, sessions, ignored -> context);
+        assertThat(transport.control(binding.getLease(), session.getSession(), status).toCompletableFuture().join())
+                .isEqualTo("settled");
+        assertThat(bindings.findById(binding.getBindingId()).getAttestationGeneration())
+                .isEqualTo(binding.getAttestationGeneration() + 1);
+    }
+
+    private RuntimeBindingRecord reattest(RuntimeBindingRecord claimed) {
+        return bindings.compareAndSet(claimed, claimed.withAttestation(claimed.getLease(), claimed.getResourceHandle(),
+                Instant.now(), Instant.now()));
+    }
+
+    private void requireHeld(RuntimeBindingRecord read) {
+        assertThat(ownership.isHeld(context, session, read, bindings)).isTrue();
+        ownership.assertHeld(context, session, read, bindings);
+        ownership.assertOriginalExternal(context, session, read, bindings);
+    }
+
+    private void requireRefused(RuntimeBindingRecord read) {
+        assertThatThrownBy(() -> ownership.isHeld(context, session, read, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified");
+                    assertThat(error.isRetryable()).isFalse();
+                });
+    }
+
+    @org.junit.jupiter.api.Tag("personal-files")
+    @Test
+    void shutdownDrainRequiresAnIdlePersonalHolderAndDoesNotClearIt() {
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user' WHERE session_id = 'harness'");
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        binding = bindings.claimOperation(binding.getBindingId(), "shutdown", Duration.ofMinutes(1));
+        var intent = binding.withDrainRequested(true, Instant.now())
+                .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now());
+        assertThat(bindings.beginIdleDrain(binding, intent)).isNull();
+        session = bindings.beginSessionRelease(sessions, executions, session);
+        session = bindings.completeSessionRelease(sessions, session);
+        assertThat(bindings.beginIdleDrain(binding, intent)).isNotNull();
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
+    }
+
+    @org.junit.jupiter.api.Tag("personal-files")
+    @Test
+    void personalDrainSkipsBusyWorkersButSurfacesFenceLossAfterAdmission() {
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user' WHERE session_id = 'harness'");
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        var provider = mock(RuntimeProvisioner.class);
+        when(provider.supportsDrainedStop(any(RuntimeBindingRecord.class))).thenReturn(true);
+        var fenced = new RuntimeBrokerException(503, "runtime_close_claim_pending", "Drain claim expired", true);
+        when(provider.stopDrained(any())).thenReturn(CompletableFuture.failedFuture(fenced));
+        var lease = binding.getLease();
+        try (var broker = new RuntimeBrokerService(mock(HarnessSessionResolver.class), provider, mock(RuntimeTransport.class),
+                bindings, sessions, executions, "shutdown", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            assertThat(broker.drainPersonalFiles("tenant", "workspace", lease.getLeaseId(), lease.getRuntimeInstanceId())
+                    .toCompletableFuture().join()).isFalse();
+            session = bindings.beginSessionRelease(sessions, executions, session);
+            session = bindings.completeSessionRelease(sessions, session);
+            assertThat(broker.drainPersonalFiles("tenant", "workspace", lease.getLeaseId(), "other")
+                    .toCompletableFuture().join()).isFalse();
+            assertThatThrownBy(() -> broker.drainPersonalFiles("tenant", "workspace", lease.getLeaseId(), lease.getRuntimeInstanceId())
+                    .toCompletableFuture().join()).hasRootCause(fenced);
+            assertThat(bindings.findById(binding.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.DRAINING);
+            assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
+        }
+    }
+
+    @org.junit.jupiter.api.Tag("personal-files")
+    @ParameterizedTest
+    @ValueSource(strings = {"other-binding", "stale-generation", "rewind"})
+    void shutdownSkipsUnverifiedHoldersWithoutChangingThem(String mismatch) {
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user' WHERE session_id = 'harness'");
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        session = bindings.beginSessionRelease(sessions, executions, session);
+        session = bindings.completeSessionRelease(sessions, session);
+        switch (mismatch) {
+            case "other-binding" -> jdbc.update("UPDATE ma_storage_owner SET binding_id = 'other'");
+            case "stale-generation" -> jdbc.update("UPDATE ma_storage_owner SET runtime_generation = runtime_generation + 1");
+            case "rewind" -> jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending = TRUE");
+            default -> throw new AssertionError(mismatch);
+        }
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        binding = bindings.claimOperation(binding.getBindingId(), "shutdown", Duration.ofMinutes(1));
+        var intent = binding.withDrainRequested(true, Instant.now())
+                .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now());
+        assertThat(bindings.beginIdleDrain(binding, intent)).isNull();
+        assertThat(bindings.findById(binding.getBindingId()).isDrainRequested()).isFalse();
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
+    }
+
+    @Test
+    void cancelledWaiterReleasesOnlyItsOwnNonmemberSession() throws Exception {
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
+                + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
+                + " VALUES ('tenant', 'waiter', 'qwen-code', 1, 1, 'workspace', 1, 'workspace', '.', ?, 1, ?, ?, ?, 'actor')",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF, "hosted-workspace-external-files/1");
+        prepareBinding("session", "waiter", "waiting-turn");
+        assertThatThrownBy(() -> ownership.claim(context, session, binding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_busy"));
+        session = bindings.beginSessionRelease(sessions, executions, session);
+        var restarted = new JdbcWorkspaceExecutionStore(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()));
+        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = ? WHERE runtime_session_id = 'waiting-turn'", owner.get("physical_id"));
+        assertThatThrownBy(() -> restarted.release(context, session, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+        assertThat(memberStorageKey(session)).isNotNull();
+        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL WHERE runtime_session_id = 'waiting-turn'");
+        restarted.release(context, session, binding, bindings);
+        assertThat(bindings.completeSessionRelease(sessions, session).getState()).isEqualTo(RuntimeSessionRecord.State.RELEASED);
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
     }
 
     @Test

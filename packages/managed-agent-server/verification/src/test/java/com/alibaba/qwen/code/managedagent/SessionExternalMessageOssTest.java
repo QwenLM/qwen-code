@@ -19,7 +19,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -111,8 +112,9 @@ class SessionExternalMessageOssTest {
         journal = new ExtensionRecordJournal(sessions, TENANT, WORKSPACE, SESSION).open();
     }
 
-    @Test
-    void oversizedDiagnosticMessagesPromoteToReferencedPrefetchOutsideTxAndRebuildCleanly() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void oversizedDiagnosticMessagesPromoteToReferencedPrefetchOutsideTxAndRebuildCleanly(boolean batch) {
         String largeArg = "x".repeat(90_000);
         var assistantParts = json.createArrayNode();
         assistantParts.addObject().putObject("functionCall")
@@ -127,7 +129,11 @@ class SessionExternalMessageOssTest {
         openConnsDuringOssRead.set(-1);
         assertNoTxOnOssRead = true;
         try {
-            journal.commit(assistantRequest);
+            if (batch) {
+                sessions.commitBatch(TENANT, SESSION, ExtensionRecordJournal.TOKEN, List.of(assistantRequest));
+            } else {
+                journal.commit(assistantRequest);
+            }
             journal.committed(assistantRequest);
         } finally {
             assertNoTxOnOssRead = false;

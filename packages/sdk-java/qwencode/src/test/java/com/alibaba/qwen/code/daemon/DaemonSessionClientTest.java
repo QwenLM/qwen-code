@@ -131,6 +131,8 @@ class DaemonSessionClientTest {
             assertEquals("client-1", clientId.get());
             assertTrue(createBody.get().contains("\"sessionScope\":\"thread\""));
             assertTrue(promptBody.get().contains("\"deadlineMs\":1234"));
+            assertEquals(Map.of("qwen.clientType", "sdk"),
+                    JsonSupport.parseObject(promptBody.get(), "prompt").get("_meta"));
         }
     }
 
@@ -148,6 +150,35 @@ class DaemonSessionClientTest {
             assertEquals(List.of("rest"), capabilities.getTransports());
             assertTrue(!capabilities.getRaw().getClass().getName()
                     .startsWith("com.alibaba.fastjson2"));
+        }
+    }
+
+    @Test
+    void normalizesBooleanMapCapabilitiesFeaturesAndRejectsInvalidValues() {
+        server.removeContext("/capabilities");
+        server.createContext("/capabilities", exchange -> sendJson(exchange, 200,
+                "{\"v\":1,\"mode\":\"http-bridge\",\"features\":{"
+                        + "\"session_events\":true,"
+                        + "\"standbyBind\":true,"
+                        + "\"bootstrapAndPromptV1\":false},"
+                        + "\"transports\":[\"rest\"]}"));
+
+        try (DaemonClient daemon = newClient()) {
+            DaemonCapabilities capabilities = daemon.capabilities();
+            assertEquals(List.of("session_events", "standbyBind"),
+                    capabilities.getFeatures());
+            assertTrue(capabilities.supports("standbyBind"));
+            assertTrue(!capabilities.supports("bootstrapAndPromptV1"));
+        }
+
+        server.removeContext("/capabilities");
+        server.createContext("/capabilities", exchange -> sendJson(exchange, 200,
+                "{\"v\":1,\"mode\":\"http-bridge\",\"features\":{"
+                        + "\"standbyBind\":\"true\"},"
+                        + "\"transports\":[\"rest\"]}"));
+
+        try (DaemonClient daemon = newClient()) {
+            assertThrows(DaemonProtocolException.class, daemon::capabilities);
         }
     }
 

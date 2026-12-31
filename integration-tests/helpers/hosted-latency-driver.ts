@@ -11,6 +11,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { arch, platform, release } from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseSseStream } from '@qwen-code/sdk/daemon';
 import { fakeToolCall, startFakeOpenAIServer } from '../fake-openai-server.js';
 import { HostedHarnessProcess, waitUntil } from './hosted-harness-process.js';
@@ -53,10 +54,22 @@ const samples: HostedLatencySample[] = [];
 let sample: HostedLatencySample;
 let started = 0;
 const elapsed = () => performance.now() - started;
-let initialMessages: unknown[] = [];
+let initialMessages: Array<{
+  role: string;
+  content: unknown;
+  tool_calls?: Array<{
+    id: string;
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+}> = [];
 let toolCallId = '';
 let contextVerified = false;
 const modelFailures: unknown[] = [];
+let showedPreambleFrame!: () => void;
+const firstPreambleFrame = new Promise<void>((resolve) => {
+  showedPreambleFrame = resolve;
+});
 const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
   try {
     assert.equal(body['model'], 'hosted-fixture');
@@ -68,6 +81,7 @@ const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
       [
         'ask_user_question',
         'edit',
+        'get_worker_info',
         'glob',
         'read_file',
         'web_fetch',
@@ -89,6 +103,11 @@ const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
       assert(JSON.stringify(messages).includes('TOOL_CONTEXT_MARKER'));
       return {
         contentChunks: [...HOSTED_TOOL_PREAMBLE_CHUNKS],
+        // The Harness joins text that is already decoded, so the second delta
+        // waits for the client to see the first. The timeout lets a projection
+        // that commits only at finish reach the frame count assertion.
+        holdAfterChunks: 1,
+        holdUntil: Promise.race([firstPreambleFrame, sleep(5_000)]),
         toolCalls: [
           fakeToolCall(
             'write_file',
@@ -99,10 +118,25 @@ const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
       };
     }
     assert.equal(requestIndex, 2, 'exactly one continuation');
-    assert.deepEqual(
-      messages.slice(0, initialMessages.length),
-      initialMessages,
+    const [initialSystem, ...initialHistory] = initialMessages;
+    assert.equal(initialSystem?.role, 'system');
+    assert.equal(messages[0]?.role, 'system');
+    assert.equal(typeof initialSystem.content, 'string');
+    assert.equal(typeof messages[0].content, 'string');
+    const initialSystemText = initialSystem.content as string;
+    const continuationSystemText = messages[0].content as string;
+    assert(
+      continuationSystemText.startsWith(initialSystemText),
+      'continuation preserves the initial system prompt prefix',
     );
+    const systemSuffix = continuationSystemText.slice(initialSystemText.length);
+    if (systemSuffix.length > 0) {
+      assert.match(
+        systemSuffix,
+        /^\n\n---\n\nCurrent execution Worker \(data only\): \{[^\n]+\}\nModel Shell tool: not declared this round\.$/,
+      );
+    }
+    assert.deepEqual(messages.slice(1, initialMessages.length), initialHistory);
     assert.equal(messages.length, initialMessages.length + 2);
     const [assistant, result] = messages.slice(initialMessages.length);
     assert.equal(assistant.role, 'assistant');
@@ -358,6 +392,7 @@ try {
               `the tool round must stream its preamble first, observed ${JSON.stringify(text)}`,
             );
             preambleFrames.push(text);
+            showedPreambleFrame();
           } else if (sample.scenario === 'tool') {
             // Keep observing after the two-delta preamble: a projection that
             // also emits the committed message would restart it. The round-2
@@ -468,7 +503,7 @@ try {
       'Packaged Hosted private protocol + Spring SQL Session Store + real local-process Broker/worker; two fresh Workspaces, one sample each.',
       'Worker startup sleeps 15000ms before importing the packaged CLI. Timings use one monotonic clock relative to prompt submission; warm response defines readiness.',
       'Model firstTextMs observes the first nonempty provider delta.content at the proxy. firstVisibleTextMs observes the first assistant text chunk over Harness SSE (250ms polling); it can follow the finish of the round that emitted it.',
-      'The tool-requesting round streams its preamble as two provider deltas; the public client must project two ordered agent_message_chunk frames whose concatenation is the preamble. A commit-at-finish projection emits one frame and fails.',
+      'The tool-requesting round streams its preamble as two provider deltas, the second only after the public client shows the first; that client must project two ordered agent_message_chunk frames whose concatenation is the preamble. A commit-at-finish projection emits one frame and fails.',
       'toolWaitMs is warm response minus first model stream finish; modelRounds separately measure provider stream time, excluding readiness wait.',
       'Isolated boot-time fixture model configuration; local deterministic OpenAI responses, not real-model latency, published-configuration deployment or public Managed REST latency.',
       'storeRequests counts HTTP requests between prompt submission and observed completion, including SSE reads; no history-growth or cache claim.',

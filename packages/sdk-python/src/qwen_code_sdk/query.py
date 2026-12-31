@@ -178,7 +178,7 @@ class Query:
 
     async def _initialize(self) -> None:
         try:
-            payload: dict[str, Any] = {"hooks": None}
+            payload: dict[str, Any] = {"hooks": None, "askPermissionsByDefault": True}
             if self._options.mcp_servers:
                 payload["mcpServers"] = self._options.mcp_servers
             if self._options.agents:
