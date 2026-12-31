@@ -1,0 +1,19 @@
+# Local team text chat
+
+[English](managed-team-text-chat.md) | [简体中文](managed-team-text-chat.zh-CN.md)
+
+## Scope
+
+Extend [team sessions](managed-team-sessions.md) with opt-in plain text for members who own a private session and retain OPERATOR access. No agent turns, workspace data, attachments, tools, commands or remote deployment. Other members and shared sessions remain read-only.
+
+## Configuration
+
+Run `QWEN_TEAM_CHAT_PORT=11434 QWEN_TEAM_CHAT_MODEL=local-model qwen serve --managed --team` with a trusted, separately operated, tool-free local service implementing `POST http://127.0.0.1:11434/v1/chat/completions`. Substitute its port and model. No key is accepted. Omit both settings to disable. The service receives conversation text: use a dedicated endpoint on a trusted machine, not a proxy that forwards data elsewhere. Cancellation cannot retract data already sent or guarantee the service stops computing.
+
+## Decisions
+
+The gateway signs context and commit requests as the authenticated member. Java checks exact scope, ownership, active private state and grant at both boundaries. Do not hold a transaction across inference. Save a successful pair atomically. The isolated Node client only sends bounded text and the fixed model to loopback, without invoking the Harness or inheriting provider credentials. The browser cannot set an endpoint or model. Cancel pending work on disconnect, sign-out and grant loss. Do not report successful cancellation after commit starts. Record outcomes, not prompts, in the existing audit buffer.
+
+## Acceptance
+
+Exercise opt-out, member and reader, sharing, cancellation, concurrent submissions, revocation, tool output refusal, history and restart. Inspect outbound fields with a local test endpoint and no external provider. Check both the Java persistence layer and the browser.

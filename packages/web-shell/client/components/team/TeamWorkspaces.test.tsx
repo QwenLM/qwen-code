@@ -181,6 +181,177 @@ it('ignores late admin session reads after switching workspaces and clears revok
   expect(screen.queryByText('Back to sessions')).toBeNull();
 });
 
+const privateSession = {
+  sessionId: 's1',
+  title: 'Notes',
+  mine: true,
+  shared: false,
+  canShare: true,
+  canChat: true,
+};
+
+async function openReader(
+  session: object = privateSession,
+  admin = false,
+  workspace = first,
+) {
+  reply({ data: [workspace] });
+  reply({ data: [session] });
+  reply({ items: [], canChat: true });
+  const view = render(panel(admin));
+  fireEvent.click(
+    await screen.findByRole('button', { name: /View sessions:/ }),
+  );
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('No text messages');
+  return view;
+}
+
+it.each([
+  [true, first, {}],
+  [false, second, {}],
+  [false, first, { shared: true }],
+  [false, first, { mine: false, shared: true }],
+  [false, first, { canShare: false }],
+  [false, first, { canChat: undefined }],
+  [false, first, { canChat: false }],
+  [false, first, { canChat: 'true' }],
+])(
+  'keeps the reader read-only without every query grant (%#)',
+  async (admin, workspace, overrides) => {
+    await openReader({ ...privateSession, ...overrides }, admin, workspace);
+    expect(screen.getByText(/Read only/)).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByText(/^(Send|Cancel)$/)).toBeNull();
+  },
+);
+
+function sendMessage(text = 'Hello') {
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: text } });
+  fireEvent.click(screen.getByText('Send'));
+}
+
+it('limits plain text by UTF-16 units and reads the transcript only after saved:true', async () => {
+  await openReader();
+  expect(screen.getByText(/Text only.*local model/)).toBeTruthy();
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  expect(input.maxLength).toBe(4000);
+  const text = '😀'.repeat(2000);
+  sendMessage('  ');
+  sendMessage(text + 'a');
+  expect(request).toHaveBeenCalledTimes(3);
+  reply({ saved: false, message: 'sensitive' });
+  sendMessage(text);
+  await screen.findByRole('alert');
+  expect(screen.queryByText(/sensitive/)).toBeNull();
+  expect(input.value).toBe(text);
+  expect(request).toHaveBeenCalledTimes(4);
+  reply({ saved: true });
+  reply({
+    items: [
+      {
+        itemId: '1',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Saved answer' }],
+      },
+    ],
+  });
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByText('Saved answer');
+  expect(input.value).toBe('');
+  const [path, init] = request.mock.calls[4]!;
+  expect(path).toBe('/team/workspaces/sessions/chat');
+  expect(init?.method).toBe('POST');
+  expect(JSON.parse(String(init?.body))).toEqual({
+    workspaceId: 'a',
+    sessionId: 's1',
+    requestId: expect.stringMatching(/^[\da-f-]{36}$/),
+    text,
+  });
+  expect(request.mock.calls[5]?.[0]).toBe('/team/workspaces/sessions/read');
+});
+
+it.each([200, 409])(
+  'cancels by the original request ID and handles status %i',
+  async (status) => {
+    await openReader();
+    const chat = deferred<Response>();
+    request.mockReturnValueOnce(chat.promise);
+    sendMessage();
+    const init = request.mock.calls[3]![1]!;
+    request.mockResolvedValueOnce(
+      Response.json({ cancelled: true, message: 'sensitive' }, { status }),
+    );
+    fireEvent.click(screen.getByText('Cancel'));
+    expect(init.signal?.aborted).toBe(false);
+    await waitFor(() => expect(init.signal?.aborted).toBe(true));
+    expect(request).toHaveBeenLastCalledWith(
+      '/team/workspaces/sessions/cancel',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          workspaceId: 'a',
+          sessionId: 's1',
+          requestId: JSON.parse(String(init.body)).requestId,
+        }),
+      }),
+    );
+    await act(async () => chat.resolve(Response.json({ saved: true })));
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(screen.queryByText(/sensitive/)).toBeNull();
+    if (status === 409) {
+      expect(screen.getByRole('alert').textContent).toMatch(
+        /Not cancelled.*Refresh/,
+      );
+      reply({ items: [] });
+      fireEvent.click(screen.getByText('Refresh session'));
+      await screen.findByText('No text messages');
+      expect(request.mock.calls[5]?.[0]).toBe('/team/workspaces/sessions/read');
+    } else {
+      expect(screen.getByText('Cancelled.')).toBeTruthy();
+    }
+  },
+);
+
+it.each([401, 403, 404])(
+  'handles chat status %i without exposing details',
+  async (status) => {
+    await openReader();
+    request.mockResolvedValueOnce(new Response('sensitive', { status }));
+    if (status !== 401) reply({ data: [first] });
+    sendMessage();
+    if (status === 401)
+      await waitFor(() => expect(unauthorized).toHaveBeenCalledOnce());
+    else {
+      await screen.findByRole('alert');
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(screen.queryByText(/Notes/)).toBeNull();
+    }
+    expect(screen.queryByText(/sensitive/)).toBeNull();
+  },
+);
+
+it('aborts on back and unmount, ignoring late replies and clearing drafts', async () => {
+  const view = await openReader();
+  const chat = deferred<Response>();
+  request.mockReturnValueOnce(chat.promise);
+  sendMessage();
+  reply({ data: [privateSession] });
+  fireEvent.click(screen.getByText('Back to sessions'));
+  expect(request.mock.calls[3]?.[1]?.signal?.aborted).toBe(true);
+  reply({ items: [] });
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('No text messages');
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
+  await act(async () => chat.resolve(new Response(null, { status: 401 })));
+  expect(unauthorized).not.toHaveBeenCalled();
+  request.mockReturnValueOnce(deferred<Response>().promise);
+  sendMessage();
+  view.unmount();
+  expect(request.mock.calls[6]?.[1]?.signal?.aborted).toBe(true);
+});
+
 it('drops stale capabilities and pagination before reloading after a denied read', async () => {
   reply({ data: [first], hasMore: true, nextCursor: 'stale' });
   render(panel(false));

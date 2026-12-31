@@ -37,12 +37,13 @@ const shared = {
 function reply(body: object) {
   request.mockResolvedValueOnce(Response.json(body));
 }
-function open() {
+function open(allowChat?: boolean, language: 'en' | 'zh-CN' = 'en') {
   render(
-    <I18nProvider language="en">
+    <I18nProvider language={language}>
       <TeamSessions
         workspaceId="a"
         displayName="Alpha"
+        allowChat={allowChat}
         token="test"
         onUnauthorized={unauthorized}
         onRevoked={revoked}
@@ -185,6 +186,20 @@ it('confirms workspace scope in both directions and trusts only the returned sta
       }),
     }),
   );
+});
+
+it('renders localized text chat controls only when private session chat is allowed', async () => {
+  reply({ data: [{ ...mine, canChat: true }] });
+  open(true, 'zh-CN');
+  reply({ items: [] });
+  fireEvent.click(await screen.findByText('阅读'));
+  await screen.findByText('暂无文本消息');
+  expect(screen.queryByText(/只读/)).toBeNull();
+  expect(
+    screen.getByText('仅文本，本机模型，无法读取文件或执行工具'),
+  ).toBeTruthy();
+  expect(screen.getByLabelText('消息')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '发送' })).toBeTruthy();
 });
 
 it.each([401, 403, 404])(

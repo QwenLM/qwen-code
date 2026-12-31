@@ -87,7 +87,9 @@ public class SignatureAuthFilter extends OncePerRequestFilter
                 && !ManagedLocalWorkspaceMembersController.SET.equals(path)
                 && !ManagedLocalWorkspaceSessionsController.QUERY.equals(path)
                 && !ManagedLocalWorkspaceSessionsController.READ.equals(path)
-                && !ManagedLocalWorkspaceSessionsController.SHARE.equals(path);
+                && !ManagedLocalWorkspaceSessionsController.SHARE.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.CHAT_CONTEXT.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.CHAT_COMMIT.equals(path);
     }
 
     @Override

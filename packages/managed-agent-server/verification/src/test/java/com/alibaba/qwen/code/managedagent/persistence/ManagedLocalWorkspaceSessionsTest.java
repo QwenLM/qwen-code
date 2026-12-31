@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -36,6 +37,7 @@ class ManagedLocalWorkspaceSessionsTest {
     private static final TenantContext ADMIN = new TenantContext("tenant", "admin");
     private static final TenantContext CREATOR = new TenantContext("tenant", "author");
     private static final TenantContext READER = new TenantContext("tenant", "reader");
+    private static final Map<String, Object> CHAT = Map.of("workspaceId", "w", "sessionId", "a");
     private static final Map<String, Object> QUERY = Map.of("workspaceId", "w", "limit", 1);
     private static final Map<String, Object> READ = Map.of("workspaceId", "w", "sessionId", "a", "limit", 10);
     private static final Map<String, Object> SHARE = Map.of("workspaceId", "w", "sessionId", "a", "shared", true);
@@ -44,6 +46,7 @@ class ManagedLocalWorkspaceSessionsTest {
     private JdbcTemplate jdbc;
     private ManagedLocalWorkspaceSessions sessions;
     private ManagedLocalWorkspaceSessionsController controller;
+    private ManagedAgentStore store;
     private ManagedLocalWorkspaceMembers members;
 
     protected DataSource dataSource() {
@@ -58,7 +61,10 @@ class ManagedLocalWorkspaceSessionsTest {
         var source = dataSource();
         jdbc = new ManagedSchemaJdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
-        sessions = new ManagedLocalWorkspaceSessions(jdbc, manager);
+        var mapper = new ObjectMapper();
+        store = new ManagedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {},
+                new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules());
+        sessions = new ManagedLocalWorkspaceSessions(jdbc, manager, store, mapper);
         members = new ManagedLocalWorkspaceMembers(jdbc, manager);
         when(security.getMode()).thenReturn(BrokerSecurity.Mode.SIGNED);
         controller = new ManagedLocalWorkspaceSessionsController(sessions, service, security, "tenant", "true");
@@ -83,6 +89,137 @@ class ManagedLocalWorkspaceSessionsTest {
                 session, session, workspace, JdbcManagedWorkspaceRegistry.descriptorRef("c", "p"), ownerOnly ? 1 : 0);
     }
 
+    private String chatVersion() {
+        return (String) controller.chatContext(CREATOR, CHAT).get("version");
+    }
+
+    private Map<String, Object> commit(String version, String input, String reply) {
+        return Map.of("workspaceId", "w", "sessionId", "a", "version", version, "input", input, "reply", reply);
+    }
+
+    String startChat() {
+        createStream();
+        return chatVersion();
+    }
+
+    int tryCommit(String version) {
+        try {
+            controller.chatCommit(CREATOR, commit(version, "q", "a"));
+            return 200;
+        } catch (ManagedAgentException error) {
+            return error.getStatus();
+        }
+    }
+
+    private void createStream() {
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, covered_sequence,"
+                + " gmt_modified) VALUES ('tenant', 'a', 'SESSION', '', 0, 0)");
+    }
+
+    @Test
+    void projectsRestrictedPairsWithoutTurnsAndSupportsExplicitTranscriptSharing() {
+        createStream();
+        String version = chatVersion();
+        assertThat(controller.chatContext(CREATOR, CHAT)).isEqualTo(Map.of("version", version, "messages", List.of()));
+        var body = commit(version, "你好", "answer\n🙂");
+        assertThat(controller.chatCommit(CREATOR, body)).isEqualTo(Map.of("saved", true));
+        rejects(409, () -> controller.chatCommit(CREATOR, body));
+        assertThat(chatVersion()).isNotEqualTo(version);
+        assertThat(controller.chatContext(CREATOR, CHAT).get("messages")).isEqualTo(List.of(
+                Map.of("role", "user", "content", "你好"), Map.of("role", "assistant", "content", "answer\n🙂")));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_message", Integer.class)).isEqualTo(2);
+        verifyNoInteractions(service);
+        hidden(() -> controller.read(READER, READ));
+        controller.share(CREATOR, SHARE);
+        var page = transcriptApi().read(READER, READ);
+        var items = (List<?>) page.get("items");
+        assertThat(items.size()).isEqualTo(2);
+        WebShellItem user = (WebShellItem) items.getFirst();
+        WebShellItem assistant = (WebShellItem) items.getLast();
+        assertThat(user.role()).isEqualTo("user");
+        assertThat(assistant.role()).isEqualTo("assistant");
+        assertThat(assistant.status()).isEqualTo("completed");
+        assertThat(assistant.content().getFirst().text()).isEqualTo("answer\n🙂");
+        assertThat(user.content().getFirst().text()).isEqualTo("你好");
+    }
+
+    @Test
+    void limitsHistoryToTenRecentPairsAndDoesNotMixOtherSources() {
+        createStream();
+        for (int i = 0; i < 11; i++) {
+            controller.chatCommit(CREATOR, commit(chatVersion(), "q" + i, "a" + i));
+        }
+        var recent = (List<?>) controller.chatContext(CREATOR, CHAT).get("messages");
+        assertThat(recent.size()).isEqualTo(20);
+        assertThat(recent.getFirst()).isEqualTo(Map.of("role", "user", "content", "q1"));
+        assertThat(recent.getLast()).isEqualTo(Map.of("role", "assistant", "content", "a10"));
+        jdbc.update("UPDATE ma_public_event SET source_key = 'other' WHERE sequence_id = 32");
+        jdbc.update("UPDATE ma_public_event SET event_type = 'item.reasoning.delta' WHERE sequence_id = 29");
+        jdbc.update("UPDATE ma_public_event SET data_json = ? WHERE sequence_id = 31",
+                "{\"input\":[{\"type\":\"resource\",\"text\":\"/workspace/file\"}]}");
+        var messages = (List<?>) controller.chatContext(CREATOR, CHAT).get("messages");
+        assertThat(messages.size()).isLessThanOrEqualTo(20);
+        assertThat(messages.getFirst()).isEqualTo(Map.of("role", "assistant", "content", "a0"));
+        assertThat(messages.getLast()).isEqualTo(Map.of("role", "user", "content", "q9"));
+        assertThat(messages.toString()).doesNotContain("/workspace/file", "a9", "a10", "q0");
+    }
+
+    @Test
+    void rechecksPrivateCreatorGrantAndRejectsStaleShareAndGrantVersions() {
+        createStream();
+        var body = commit(chatVersion(), "q", "a");
+        hidden(() -> controller.chatContext(ADMIN, CHAT));
+        hidden(() -> controller.chatCommit(ADMIN, body));
+        controller.share(CREATOR, SHARE);
+        hidden(() -> controller.chatContext(CREATOR, CHAT));
+        hidden(() -> controller.chatCommit(CREATOR, body));
+        controller.share(CREATOR, Map.of("workspaceId", "w", "sessionId", "a", "shared", false));
+        rejects(409, () -> controller.chatCommit(CREATOR, body));
+        var current = commit(chatVersion(), "q", "a");
+        members.set(ADMIN, "w", "author", "READER");
+        forbidden(() -> controller.chatContext(CREATOR, CHAT));
+        forbidden(() -> controller.chatCommit(CREATOR, current));
+        members.set(ADMIN, "w", "author", "NONE");
+        hidden(() -> controller.chatCommit(CREATOR, current));
+        members.set(ADMIN, "w", "author", "OPERATOR");
+        rejects(409, () -> controller.chatCommit(CREATOR, current));
+        jdbc.update("UPDATE ma_session SET status = 'DELETING'");
+        hidden(() -> controller.chatContext(CREATOR, CHAT));
+        hidden(() -> controller.chatCommit(CREATOR, current));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event", Integer.class)).isZero();
+    }
+
+    @Test
+    void rollsBackBothMessagesAndTheJournalOnProjectionFailure() {
+        String version = startChat();
+        jdbc.execute("ALTER TABLE ma_message ADD CONSTRAINT ck_test_no_reply CHECK (item_role <> 'assistant')");
+        try {
+            assertThatThrownBy(() -> controller.chatCommit(CREATOR, commit(version, "q", "a")))
+                    .isInstanceOf(DataAccessException.class);
+            assertThat(chatVersion()).isEqualTo(version);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event", Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_message", Integer.class)).isZero();
+        } finally {
+            jdbc.execute("ALTER TABLE ma_message DROP CONSTRAINT ck_test_no_reply");
+        }
+    }
+
+    @Test
+    void enforcesClosedBodiesAndUtf16Limits() {
+        createStream();
+        String input = "🙂".repeat(2000);
+        String reply = "🙂".repeat(8000);
+        String version = chatVersion();
+        rejects(400, () -> controller.chatContext(CREATOR, READ));
+        rejects(400, () -> controller.chatCommit(CREATOR, CHAT));
+        rejects(400, () -> controller.chatCommit(CREATOR, commit(version, input + "x", reply)));
+        rejects(400, () -> controller.chatCommit(CREATOR, commit(version, input, reply + "x")));
+        rejects(400, () -> controller.chatCommit(CREATOR, commit(version, " ", reply)));
+        rejects(400, () -> controller.chatCommit(CREATOR, commit(version, input, "\ud800")));
+        assertThat(controller.chatCommit(CREATOR, commit(version, input, reply))).containsEntry("saved", true);
+    }
+
     @Test
     void scopesBeforePagingAndChecksTheExactBindingBeforeTranscriptAccess() {
         insert("b", "other", false);
@@ -99,15 +236,17 @@ class ManagedLocalWorkspaceSessionsTest {
         verifyNoInteractions(service);
     }
 
-    @Test
-    void pagesRealTranscriptAsReaderUntilRevoked() {
+    private ManagedLocalWorkspaceSessionsController transcriptApi() {
         var registry = new JdbcManagedWorkspaceRegistry(jdbc);
         var rules = new SdkHarnessRules();
-        var store = new ManagedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(), ignored -> {},
-                registry, new ManagedAgentProperties(), rules);
         var agent = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class),
                 mock(HarnessConnector.class), registry, rules);
-        var api = new ManagedLocalWorkspaceSessionsController(sessions, agent, security, "tenant", "true");
+        return new ManagedLocalWorkspaceSessionsController(sessions, agent, security, "tenant", "true");
+    }
+
+    @Test
+    void pagesRealTranscriptAsReaderUntilRevoked() {
+        var api = transcriptApi();
         api.share(CREATOR, SHARE);
         jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, last_sequence,"
                 + " covered_sequence, gmt_modified) VALUES ('tenant', 'a', 'SESSION', '', 2, 2, 0)");
@@ -165,6 +304,8 @@ class ManagedLocalWorkspaceSessionsTest {
             assertThat(controller.query(CREATOR, QUERY)).isEqualTo(Map.of("data", List.of(), "hasMore", false));
             hidden(() -> controller.read(CREATOR, READ));
             hidden(() -> controller.share(CREATOR, SHARE));
+            hidden(() -> controller.chatContext(CREATOR, CHAT));
+            hidden(() -> controller.chatCommit(CREATOR, commit("0".repeat(64), "q", "a")));
             jdbc.update("DELETE FROM ma_session");
             insert("a", "w", true);
         }

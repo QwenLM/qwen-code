@@ -32,6 +32,7 @@ export function mountTeamWorkspaces(
   users: TeamUsers,
   resolve: (token: string) => TeamUser | undefined,
   config: TeamWorkspaceConfig,
+  revokeChat?: (actorId: string, workspaceId: string) => void,
 ) {
   const prefix = '/api/agent/web-shell/v1';
   function route(
@@ -105,7 +106,24 @@ export function mountTeamWorkspaces(
         res.status(response.status).json({ error: 'workspace_request_failed' });
         return;
       }
-      res.status(response.status).json(await response.json());
+      if (revokeChat && schema === assignment) {
+        const { role, actorId, workspaceId } = assignment.parse(input.data);
+        if (role !== 'OPERATOR') revokeChat(actorId, workspaceId);
+      }
+      const result = await response.json();
+      if (
+        revokeChat &&
+        endpoint === '/workspaces/sessions/query' &&
+        user.role === 'MEMBER' &&
+        Array.isArray(result?.data)
+      ) {
+        for (const item of result.data)
+          item.canChat =
+            item.mine === true &&
+            item.canShare === true &&
+            item.shared === false;
+      }
+      res.status(response.status).json(result);
     });
   }
   route('/workspaces/query', `${prefix}/workspaces/query`, page);

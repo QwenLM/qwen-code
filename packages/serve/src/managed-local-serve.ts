@@ -569,6 +569,12 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
+  const teamModel = options.team
+    ? (await import('./managed-team-text-model.js')).createTeamTextModel(
+        process.env['QWEN_TEAM_CHAT_PORT'],
+        process.env['QWEN_TEAM_CHAT_MODEL'],
+      )
+    : undefined;
   const profile = resolveManagedLocalSecurityProfile(
     process.env,
     validated.hostname,
@@ -1861,6 +1867,7 @@ export async function runManagedLocalServe(
         createTeamUsers(directory, state),
         frontDoorToken,
         managedLocalWeb,
+        teamModel,
       );
     }
     frontDoor = !legacy

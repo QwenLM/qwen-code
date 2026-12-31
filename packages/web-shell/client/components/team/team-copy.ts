@@ -49,6 +49,12 @@ export interface TeamCopy {
     stopSharing: string;
     share: string;
     loadMore: string;
+    chatHint: string;
+    messageLabel: string;
+    cancelled: string;
+    cancelConflict: string;
+    refreshSession: string;
+    send: string;
     confirmShare: (title: string, workspace: string) => string;
     confirmStop: (title: string, workspace: string) => string;
   };
@@ -168,6 +174,13 @@ const EN: TeamCopy = {
     stopSharing: 'Stop sharing',
     share: 'Share with workspace',
     loadMore: 'Load more sessions',
+    chatHint: 'Text only. The local model cannot read files or run tools.',
+    messageLabel: 'Message',
+    cancelled: 'Cancelled.',
+    cancelConflict:
+      'Not cancelled. Refresh the session to see the latest messages.',
+    refreshSession: 'Refresh session',
+    send: 'Send',
     confirmShare: (title, workspace) =>
       `Share “${title}”? All authorized members of workspace ${workspace} can read the entire conversation, including future messages.`,
     confirmStop: (title, workspace) =>
@@ -293,6 +306,12 @@ const ZH_CN: TeamCopy = {
     stopSharing: '撤回共享',
     share: '共享到工作区',
     loadMore: '加载更多会话',
+    chatHint: '仅文本，本机模型，无法读取文件或执行工具',
+    messageLabel: '消息',
+    cancelled: '已取消。',
+    cancelConflict: '未取消，请刷新会话查看最新消息。',
+    refreshSession: '刷新会话',
+    send: '发送',
     confirmShare: (title, workspace) =>
       `共享“${title}”？工作区 ${workspace} 的所有授权成员都能阅读整个会话，包括后续消息。`,
     confirmStop: (title, workspace) =>
@@ -414,6 +433,12 @@ const ZH_TW: TeamCopy = {
     stopSharing: '停止共用',
     share: '與工作區共用',
     loadMore: '載入更多工作階段',
+    chatHint: '僅文字，本機模型，無法讀取檔案或執行工具。',
+    messageLabel: '訊息',
+    cancelled: '已取消。',
+    cancelConflict: '未取消，請重新整理工作階段以檢視最新訊息。',
+    refreshSession: '重新整理工作階段',
+    send: '傳送',
     confirmShare: (title, workspace) =>
       `要共用「${title}」嗎？工作區 ${workspace} 的所有獲授權成員都能閱讀整段對話，包括後續訊息。`,
     confirmStop: (title, workspace) =>
@@ -535,6 +560,14 @@ const JA: TeamCopy = {
     stopSharing: '共有を停止',
     share: 'ワークスペースで共有',
     loadMore: 'セッションをさらに読み込む',
+    chatHint:
+      'テキストのみ。ローカルモデルはファイルの読み取りやツールの実行を行えません。',
+    messageLabel: 'メッセージ',
+    cancelled: 'キャンセルしました。',
+    cancelConflict:
+      'キャンセルできませんでした。最新のメッセージを見るにはセッションを更新してください。',
+    refreshSession: 'セッションを更新',
+    send: '送信',
     confirmShare: (title, workspace) =>
       `「${title}」を共有しますか？ワークスペース ${workspace} へのアクセス権を持つすべてのメンバーが、今後のメッセージを含む会話全体を閲覧できるようになります。`,
     confirmStop: (title, workspace) =>
@@ -664,6 +697,14 @@ const RU: TeamCopy = {
     stopSharing: 'Закрыть доступ',
     share: 'Открыть доступ рабочей области',
     loadMore: 'Загрузить ещё сессии',
+    chatHint:
+      'Только текст. Локальная модель не может читать файлы или запускать инструменты.',
+    messageLabel: 'Сообщение',
+    cancelled: 'Отменено.',
+    cancelConflict:
+      'Не отменено. Обновите сессию, чтобы увидеть последние сообщения.',
+    refreshSession: 'Обновить сессию',
+    send: 'Отправить',
     confirmShare: (title, workspace) =>
       `Открыть доступ к сессии «${title}»? Все участники с доступом к рабочей области ${workspace} смогут читать всю переписку, включая будущие сообщения.`,
     confirmStop: (title, workspace) =>
@@ -791,6 +832,12 @@ const AR: TeamCopy = {
     stopSharing: 'إيقاف المشاركة',
     share: 'المشاركة مع مساحة العمل',
     loadMore: 'تحميل المزيد من الجلسات',
+    chatHint: 'نص فقط. لا يمكن للنموذج المحلي قراءة الملفات أو تشغيل الأدوات.',
+    messageLabel: 'الرسالة',
+    cancelled: 'تم الإلغاء.',
+    cancelConflict: 'لم يتم الإلغاء. حدّث الجلسة لعرض أحدث الرسائل.',
+    refreshSession: 'تحديث الجلسة',
+    send: 'إرسال',
     confirmShare: (title, workspace) =>
       `هل تريد مشاركة «${title}»؟ سيتمكن جميع الأعضاء المخوّلين في مساحة العمل ${workspace} من قراءة المحادثة بالكامل، بما في ذلك الرسائل المستقبلية.`,
     confirmStop: (title, workspace) =>

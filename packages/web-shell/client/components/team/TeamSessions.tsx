@@ -9,12 +9,16 @@ import { useI18n } from '../../i18n';
 import type { JavaAgentItem } from '../managed/java-managed-agent-client';
 import { projectJavaAgentItem } from '../managed/java-managed-agent-event-projector';
 import { Button } from '../ui/button';
+import { Textarea } from '../ui/textarea';
 import { getTeamCopy } from './team-copy';
 import styles from './TeamSessions.module.css';
+
+const maxLength = 4000;
 
 interface Props {
   workspaceId: string;
   displayName: string;
+  allowChat?: boolean;
   token: string;
   onUnauthorized: () => void;
   onRevoked: () => void;
@@ -26,6 +30,7 @@ interface Session {
   mine: boolean;
   shared: boolean;
   canShare: boolean;
+  canChat?: boolean;
 }
 
 interface Page {
@@ -54,6 +59,7 @@ function message(item: JavaAgentItem) {
 export function TeamSessions({
   workspaceId,
   displayName,
+  allowChat,
   token,
   onUnauthorized,
   onRevoked,
@@ -66,6 +72,15 @@ export function TeamSessions({
   const [older, setOlder] = useState<string>();
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState<string>();
+  const [notice, setNotice] = useState<'cancelled' | 'conflict'>();
+  const canChat =
+    allowChat === true &&
+    selected?.mine === true &&
+    selected.shared === false &&
+    selected.canShare === true &&
+    selected.canChat === true;
   const heading = useRef<HTMLHeadingElement>(null);
   const request = useRef<AbortController | null>(null);
   const callbacks = useRef({ onUnauthorized, onRevoked });
@@ -75,16 +90,23 @@ export function TeamSessions({
 
   const run = useCallback(
     async <T,>(
-      action: 'query' | 'read' | 'share',
+      action: 'query' | 'read' | 'share' | 'chat' | 'cancel',
       body: object,
       apply: (result: T) => void,
     ) => {
-      request.current?.abort();
+      const previous = request.current;
       const controller = new AbortController();
+      if (action === 'cancel') {
+        controller.signal.addEventListener('abort', () => previous?.abort(), {
+          once: true,
+        });
+      } else previous?.abort();
       request.current = controller;
       const { signal } = controller;
       setBusy(true);
       setFailed(false);
+      setNotice(undefined);
+      if (action !== 'chat') setSending(undefined);
       try {
         const response = await fetch(`/team/workspaces/sessions/${action}`, {
           method: 'POST',
@@ -98,18 +120,27 @@ export function TeamSessions({
           },
           body: JSON.stringify({ workspaceId, ...body }),
         });
+        if (request.current !== controller) return;
         signal.throwIfAborted();
+        if (
+          action === 'cancel' &&
+          (response.status === 409 || response.status === 404)
+        )
+          return setNotice('conflict');
         if (response.status === 401) return callbacks.current.onUnauthorized();
         if (response.status === 403 || response.status === 404)
           return callbacks.current.onRevoked();
         if (!response.ok) throw new Error();
         const result = await response.json();
-        signal.throwIfAborted();
-        apply(result);
+        if (request.current === controller && !signal.aborted) apply(result);
       } catch {
-        if (!signal.aborted) setFailed(true);
+        if (request.current === controller && !signal.aborted) setFailed(true);
       } finally {
-        if (!signal.aborted) setBusy(false);
+        if (action === 'cancel') previous?.abort();
+        if (request.current === controller && !signal.aborted) {
+          setBusy(false);
+          setSending(undefined);
+        }
       }
     },
     [token, workspaceId],
@@ -118,6 +149,7 @@ export function TeamSessions({
   const load = useCallback(
     (next?: string) => {
       if (!next) {
+        setText('');
         setSelected(undefined);
         setMessages([]);
         setSessions([]);
@@ -162,6 +194,40 @@ export function TeamSessions({
         const page = items.map(message).filter((m) => m.text);
         setMessages((previous) => (next ? [...page, ...previous] : page));
         setOlder(hasMore ? nextCursor : undefined);
+      },
+    );
+  }
+
+  const canSend =
+    canChat &&
+    !busy &&
+    notice !== 'conflict' &&
+    !!text.trim() &&
+    text.length <= maxLength;
+
+  function send(session: Session) {
+    if (!canSend) return;
+    const requestId = crypto.randomUUID();
+    setSending(requestId);
+    void run<{ saved: boolean }>(
+      'chat',
+      { sessionId: session.sessionId, requestId, text },
+      ({ saved }) => {
+        if (saved !== true) throw new Error();
+        setText('');
+        read(session);
+      },
+    );
+  }
+
+  function cancel(session: Session) {
+    if (!sending) return;
+    void run<{ cancelled: boolean }>(
+      'cancel',
+      { sessionId: session.sessionId, requestId: sending },
+      ({ cancelled }) => {
+        if (cancelled !== true) throw new Error();
+        setNotice('cancelled');
       },
     );
   }
@@ -215,9 +281,10 @@ export function TeamSessions({
       {selected ? (
         <>
           <h4 className="font-semibold">
-            {title(selected)} · {copy.readOnly}
+            {title(selected)}
+            {!canChat && ` · ${copy.readOnly}`}
           </h4>
-          {older && (
+          {older && notice !== 'conflict' && (
             <Button
               type="button"
               variant="outline"
@@ -234,6 +301,52 @@ export function TeamSessions({
               <p className={styles.text}>{m.text}</p>
             </article>
           ))}
+          {canChat && (
+            <div className={styles.composer}>
+              <label>
+                {copy.chatHint}
+                <Textarea
+                  aria-label={copy.messageLabel}
+                  value={text}
+                  maxLength={maxLength}
+                  readOnly={busy}
+                  onChange={(event) => setText(event.target.value)}
+                />
+              </label>
+              {notice === 'cancelled' && <p role="status">{copy.cancelled}</p>}
+              {notice === 'conflict' && (
+                <p role="alert" className="text-destructive">
+                  {copy.cancelConflict}
+                </p>
+              )}
+              <div className={styles.row}>
+                <span className="tabular-nums text-muted-foreground">
+                  {text.length} / {maxLength}
+                </span>
+                {notice === 'conflict' ? (
+                  <Button type="button" onClick={() => read(selected)}>
+                    {copy.refreshSession}
+                  </Button>
+                ) : sending ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => cancel(selected)}
+                  >
+                    {members.cancel}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    disabled={!canSend}
+                    onClick={() => send(selected)}
+                  >
+                    {copy.send}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </>
       ) : (
         <>
