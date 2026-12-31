@@ -777,8 +777,13 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     expect(
       [...document.querySelectorAll('button')].find(
         (button) => button.textContent === 'Permission rules',
-      )?.disabled,
-    ).toBe(true);
+      ),
+    ).toBeUndefined();
+    expect(captured.editorProps?.approvalMenuAction).toMatchObject({
+      label: 'Permission rules',
+      badge: 1,
+      disabled: true,
+    });
     expect(
       document
         .querySelector('[data-testid="mock-chat-editor"]')
