@@ -25806,14 +25806,14 @@ export function App({
 
   const sideTaskHotkeyAvailable =
     sideTasksAvailable &&
-    connected &&
-    !sessionWriteBlocked &&
-    !connection.catchingUp &&
     rightPanelHeaderItemVisible &&
     rightPanelItems.includes('sideTask') &&
     !interactionBlocked &&
     !approvalOverlayActive &&
-    !overloadPaused &&
+    !(overloadPaused && !managedMode) &&
+    // A floating right panel or the mobile sidebar drawer is modal.
+    !floatingArtifactPanelVisible &&
+    !mobileDrawerOpen &&
     // The catalog only starts loading once the panel opens.
     !(artifactPanelOpen && sideTasksLoading);
 
@@ -28451,6 +28451,7 @@ export function App({
       : undefined,
     items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
+    sideTaskShortcutAvailable: sideTaskHotkeyAvailable,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,

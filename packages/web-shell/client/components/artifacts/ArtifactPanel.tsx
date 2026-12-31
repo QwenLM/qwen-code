@@ -617,6 +617,7 @@ interface ArtifactPanelProps {
   onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
+  sideTaskShortcutAvailable?: boolean;
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
@@ -892,6 +893,7 @@ export function ArtifactPanel({
   onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
+  sideTaskShortcutAvailable = false,
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
@@ -1033,9 +1035,12 @@ export function ArtifactPanel({
       : hasGitChangesItem
         ? t('changeOverview.description')
         : t('turnOutputs.reviewLatest');
-  const sideTaskShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform)
-    ? '⌥⌘N'
-    : 'Ctrl+Alt+N';
+  const isApplePlatform = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  const sideTaskShortcut = isApplePlatform ? '⌥⌘N' : 'Ctrl+Alt+N';
+  const sideTaskShortcutAria = isApplePlatform ? 'Alt+Meta+N' : 'Control+Alt+N';
+  const sideTaskShortcutProps = sideTaskShortcutAvailable
+    ? { shortcut: sideTaskShortcut, shortcutAria: sideTaskShortcutAria }
+    : { shortcut: undefined, shortcutAria: undefined };
   const showSideTaskMenuItems =
     items.includes('sideTask') &&
     sideTaskAvailable &&
@@ -1221,7 +1226,7 @@ export function ArtifactPanel({
               />
             ),
             label: t('sideTask.create'),
-            shortcut: sideTaskShortcut,
+            ...sideTaskShortcutProps,
             disabled: sideTasksLoading || overloadPaused,
             onSelect: onCreateSideTask,
           },
@@ -1309,7 +1314,7 @@ export function ArtifactPanel({
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
                 title: t('sideTask.title'),
                 hint: t('sideTask.description'),
-                shortcut: sideTaskShortcut,
+                ...sideTaskShortcutProps,
                 disabled: sideTasksLoading || overloadPaused,
                 busy: sideTasksLoading,
                 onSelect: onCreateSideTask,
@@ -1357,6 +1362,7 @@ export function ArtifactPanel({
                     >
                       <div className="sticky -top-1 z-10 bg-popover py-1 border-b">
                         <DropdownMenuItem
+                          aria-keyshortcuts={sideTaskShortcutProps.shortcutAria}
                           disabled={sideTasksLoading || overloadPaused}
                           onSelect={onCreateSideTask}
                         >
@@ -1368,12 +1374,14 @@ export function ArtifactPanel({
                           <span className={styles.sideTaskListTitle}>
                             {t('sideTask.new')}
                           </span>
-                          <DropdownMenuShortcut
-                            aria-hidden="true"
-                            className="tracking-normal"
-                          >
-                            {sideTaskShortcut}
-                          </DropdownMenuShortcut>
+                          {sideTaskShortcutProps.shortcut && (
+                            <DropdownMenuShortcut
+                              aria-hidden="true"
+                              className="tracking-normal"
+                            >
+                              {sideTaskShortcutProps.shortcut}
+                            </DropdownMenuShortcut>
+                          )}
                         </DropdownMenuItem>
                       </div>
                       {sideTasks.map((sideTask) => {

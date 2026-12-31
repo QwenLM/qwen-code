@@ -3812,6 +3812,7 @@ describe('ArtifactPanel add menu', () => {
             reviewChanges={[]}
             selectedReviewPath={null}
             sideTaskAvailable
+            sideTaskShortcutAvailable
             sideTasks={[
               {
                 sessionId: 'side-1',

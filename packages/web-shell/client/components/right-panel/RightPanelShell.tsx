@@ -56,6 +56,7 @@ export interface RightPanelMenuItem {
   icon?: ReactNode;
   label: string;
   shortcut?: string;
+  shortcutAria?: string;
   disabled?: boolean;
   onSelect?: () => void;
 }
@@ -73,6 +74,7 @@ export interface RightPanelEmptyAction {
   title?: string;
   hint?: string;
   shortcut?: string;
+  shortcutAria?: string;
   disabled?: boolean;
   busy?: boolean;
   testId?: string;
@@ -323,6 +325,7 @@ export function RightPanelShell({
                   ) : (
                     <DropdownMenuItem
                       key={entry.key}
+                      aria-keyshortcuts={entry.shortcutAria}
                       disabled={entry.disabled}
                       onSelect={entry.onSelect}
                     >
@@ -419,6 +422,7 @@ export function RightPanelShell({
                     key={action.key}
                     type="button"
                     className={styles.emptyAction}
+                    aria-keyshortcuts={action.shortcutAria}
                     disabled={action.disabled}
                     aria-busy={action.busy}
                     data-testid={action.testId}

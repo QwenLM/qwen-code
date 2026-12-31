@@ -44,6 +44,21 @@ for (const width of [1440, 390]) {
       .locator('[data-web-shell-composer] .cm-content')
       .first();
     const editor = page.getByTestId('side-task-draft').locator('.cm-content');
+    if (width === 390) {
+      await page
+        .getByRole('button', { name: 'Toggle menu', exact: true })
+        .tap();
+      const sidebarDrawer = page.getByRole('dialog', {
+        name: 'Workspace sidebar',
+      });
+      await expect(sidebarDrawer).toBeVisible();
+      await page.keyboard.press('Control+Alt+n');
+      await expect(editor).not.toBeVisible();
+      await sidebarDrawer
+        .getByRole('button', { name: 'Collapse', exact: true })
+        .tap();
+      await expect(sidebarDrawer).toBeHidden();
+    }
     await parent.press('Control+Alt+n');
     await expect(editor).toBeFocused();
     if (width === 1440) {
@@ -78,7 +93,16 @@ for (const width of [1440, 390]) {
     else await trigger.press('Enter');
     const menu = page.getByRole('menu');
     const create = menu.getByRole('menuitem', { name: 'New', exact: true });
-    await expect(create).toContainText(/Ctrl\+Alt\+N|⌥⌘N/);
+    if (width === 1440) {
+      await expect(create).toContainText(/Ctrl\+Alt\+N|⌥⌘N/);
+      await expect(create).toHaveAttribute(
+        'aria-keyshortcuts',
+        /Control\+Alt\+N|Alt\+Meta\+N/,
+      );
+    } else {
+      await expect(create).not.toContainText(/Ctrl\+Alt\+N|⌥⌘N/);
+      expect(await create.getAttribute('aria-keyshortcuts')).toBeNull();
+    }
     expect(
       await menu.evaluate((el) => {
         el.scrollTop = el.scrollHeight;

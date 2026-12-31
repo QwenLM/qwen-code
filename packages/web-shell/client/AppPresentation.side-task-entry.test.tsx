@@ -21,7 +21,11 @@ beforeEach(() => {
   mockConnection.capabilities.features = ['session_side_task'];
 });
 
-function press(init: KeyboardEventInit = {}, target: EventTarget = window) {
+function press(
+  init: KeyboardEventInit = {},
+  target: EventTarget = window,
+  getModifierState?: (key: string) => boolean,
+) {
   const event = new KeyboardEvent('keydown', {
     bubbles: true,
     cancelable: true,
@@ -30,17 +34,21 @@ function press(init: KeyboardEventInit = {}, target: EventTarget = window) {
     altKey: true,
     ...init,
   });
+  if (getModifierState) {
+    Object.defineProperty(event, 'getModifierState', {
+      value: getModifierState,
+    });
+  }
   act(() => {
     target.dispatchEvent(event);
   });
   return event.defaultPrevented;
 }
 
-it.each(['paused', 'unsupported', 'hidden', 'no session', 'offline'])(
+it.each(['paused', 'unsupported', 'hidden', 'no session'])(
   'leaves the chord alone when %s',
   async (reason) => {
     if (reason === 'paused') overloadPauseStub.paused = true;
-    if (reason === 'offline') mockConnection.status = 'disconnected';
     if (reason === 'unsupported') mockConnection.capabilities.features = [];
     if (reason === 'no session') mockConnection.sessionId = undefined;
     renderApp(reason === 'hidden' ? { rightPanel: { items: ['files'] } } : {});
@@ -54,6 +62,27 @@ it.each(['paused', 'unsupported', 'hidden', 'no session', 'offline'])(
   },
 );
 
+it('leaves the chord alone when the header hides the right panel entry', async () => {
+  renderApp({ header: { items: ['title'] } });
+  await flush();
+  expect(press()).toBe(false);
+});
+
+it.each([
+  ['offline', () => (mockConnection.status = 'disconnected')],
+  ['loading the transcript', () => (mockConnection.loadingTranscript = true)],
+  ['catching up', () => (mockConnection.catchingUp = true)],
+])('opens a draft like the pointer entry when %s', async (_state, arrange) => {
+  arrange();
+  renderApp();
+  await flush();
+  expect(press()).toBe(true);
+  await flush();
+  expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
+    expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
+  );
+});
+
 it('respects editing, modal and composition ownership before opening with Meta+Alt+N', async () => {
   const { container } = renderApp();
   await flush();
@@ -64,10 +93,10 @@ it('respects editing, modal and composition ownership before opening with Meta+A
     { shiftKey: true },
     { altKey: false },
     { metaKey: true },
-    { modifierAltGraph: true },
   ]) {
     expect(press(init)).toBe(false);
   }
+  expect(press({}, window, (key) => key === 'AltGraph')).toBe(false);
   const input = document.createElement('textarea');
   container.append(input);
   expect(press({}, input)).toBe(false);
@@ -81,6 +110,21 @@ it('respects editing, modal and composition ownership before opening with Meta+A
   expect(press()).toBe(false);
   dialog.remove();
   expect(press({ ctrlKey: false, metaKey: true })).toBe(true);
+  await flush();
+  expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
+    expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
+  );
+});
+
+it('opens from the main chat editor', async () => {
+  const { container } = renderApp();
+  await flush();
+  const chatPane = container.querySelector('[data-web-shell-chat-pane]');
+  expect(chatPane).not.toBeNull();
+  const editor = document.createElement('textarea');
+  editor.setAttribute('data-web-shell-composer-editor', '');
+  chatPane!.append(editor);
+  expect(press({}, editor)).toBe(true);
   await flush();
   expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
     expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
