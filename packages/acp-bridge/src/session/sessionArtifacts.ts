@@ -2196,9 +2196,14 @@ export class SessionArtifactStore {
     artifact: Pick<ToolArtifactLike, 'storage' | 'workspacePath'>,
   ): void {
     if (!this.allowsArtifact(artifact)) {
+      const field =
+        typeof artifact.workspacePath === 'string' &&
+        artifact.workspacePath.trim()
+          ? 'workspacePath'
+          : 'storage';
       throw new SessionArtifactValidationError(
         'Workspace artifacts are unavailable in private sessions',
-        artifact.workspacePath?.trim() ? 'workspacePath' : 'storage',
+        field,
       );
     }
   }

@@ -300,6 +300,21 @@ it('filters private workspace markers and attributes denials accurately', async 
         { strict: true },
       ),
     ).rejects.toMatchObject({ field: 'workspacePath' });
+    await expect(
+      store.upsertMany(
+        [
+          {
+            title: 'Malformed workspace artifact',
+            storage: 'workspace',
+            workspacePath: 123 as unknown as string,
+          },
+        ],
+        { strict: true },
+      ),
+    ).rejects.toMatchObject({
+      message: 'Workspace artifacts are unavailable in private sessions',
+      field: 'storage',
+    });
   } finally {
     lstat.mockRestore();
     await fs.rm(root, { recursive: true, force: true });
