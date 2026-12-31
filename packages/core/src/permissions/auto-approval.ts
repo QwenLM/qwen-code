@@ -46,6 +46,13 @@ export class AutoApprovalReviews {
 
   constructor(private readonly notify: () => void) {}
 
+  isCurrent(
+    request: ToolCallRequestInfo,
+    review: AutoApprovalReview | undefined,
+  ) {
+    return this.reviews.get(request) === review;
+  }
+
   cancel(request: ToolCallRequestInfo) {
     this.reviews.get(request)?.cancel();
   }
@@ -65,6 +72,11 @@ export class AutoApprovalReviews {
     const autoApproval = this.reviews.get(call.request)?.snapshot;
     return autoApproval ? { ...call, autoApproval } : call;
   };
+}
+
+// Pinned selectors append a NUL-delimited endpoint. Only publish the SDK-sized label.
+function modelLabel(model: string) {
+  return model.split('\0', 1)[0].slice(0, 256);
 }
 
 export class AutoApprovalReview {
@@ -124,7 +136,12 @@ export class AutoApprovalReview {
     }
     this.stages = [
       ...this.stages,
-      { stage, model, startedAt: Date.now(), status: 'running' },
+      {
+        stage,
+        model: modelLabel(model),
+        startedAt: Date.now(),
+        status: 'running',
+      },
     ];
     if (signal.aborted) this.cancel();
     else this.emit('classifier', 'reviewing');
@@ -133,7 +150,7 @@ export class AutoApprovalReview {
   response = (model: string, usage?: GenerateContentResponseUsageMetadata) => {
     const current = this.stages.at(-1);
     if (this.closed || current?.status !== 'running') return;
-    const next = { ...current, model };
+    const next = { ...current, model: modelLabel(model) };
     for (const [key, count] of [
       ['inputTokens', usage?.promptTokenCount],
       ['outputTokens', usage?.candidatesTokenCount],

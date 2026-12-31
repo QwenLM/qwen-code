@@ -149,6 +149,92 @@ it('retains shell fast-path AUTO approval snapshots', () => {
 
 describe('tool lifecycle naming follow-ups (#16442)', () => {
   describe('subagentId isolation and colliding call ids', () => {
+    const autoApproval = {
+      id: '2f000000-0000-4000-8000-000000000003',
+      source: 'classifier',
+      result: 'blocked',
+      stages: [],
+    };
+
+    function sharedCallEvents(...updates: Array<Record<string, unknown>>) {
+      return updates.flatMap((data, i) =>
+        normalizeDaemonEvent({
+          v: 1,
+          id: i + 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: i === 0 ? 'tool_call' : 'tool_call_update',
+              toolCallId: 'shared',
+              ...data,
+            },
+          },
+        }),
+      );
+    }
+
+    it.each([true, false])(
+      'isolates approval-only frames with a shared call id (retainSubagentBlocks=%s)',
+      (retainSubagentBlocks) => {
+        const events = sharedCallEvents(
+          { status: 'in_progress', _meta: { toolName: 'read_file' } },
+          {
+            _meta: {
+              subagentId: 'child',
+              toolName: 'write_file',
+              autoApproval,
+            },
+          },
+          { subagentId: 'other', _meta: { autoApproval } },
+        );
+        const state = reduceDaemonTranscriptEvents(
+          createDaemonTranscriptState({ now: 1, retainSubagentBlocks }),
+          events,
+          { now: 2 },
+        );
+        expect(state.blocks).toHaveLength(1);
+        expect(state.blocks[0]).toMatchObject({ toolName: 'read_file' });
+        expect(state.blocks[0]).not.toHaveProperty('autoApproval');
+        expect(state.pendingAutoApprovalByCallId).toEqual(
+          retainSubagentBlocks
+            ? {
+                [JSON.stringify(['child', 'shared'])]: autoApproval,
+                [JSON.stringify(['other', 'shared'])]: autoApproval,
+              }
+            : {},
+        );
+      },
+    );
+
+    it('keeps the owner learned from an approval even when the child tool is already named', () => {
+      const parentToolCallId = 'parent';
+      const approved = { ...autoApproval, result: 'approved' };
+      const events = sharedCallEvents(
+        {
+          status: 'in_progress',
+          _meta: { parentToolCallId, toolName: 'read_file' },
+        },
+        {
+          _meta: {
+            parentToolCallId,
+            subagentId: 'child',
+            autoApproval: approved,
+          },
+        },
+        { _meta: { subagentId: 'other', autoApproval } },
+      );
+      const state = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        events,
+      );
+      expect(state.blocks).toMatchObject([
+        { subagentId: 'child', toolName: 'read_file', autoApproval: approved },
+      ]);
+      expect(
+        state.pendingAutoApprovalByCallId[JSON.stringify(['other', 'shared'])],
+      ).toEqual(autoApproval);
+    });
+
     it('prevents a subagent lifecycle frame from renaming a main-session block with the same call id', () => {
       const created = reduceDaemonTranscriptEvents(
         createDaemonTranscriptState({ now: 1 }),

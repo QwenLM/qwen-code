@@ -5,9 +5,23 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { AutoApprovalReviews } from './auto-approval.js';
+import { AutoApprovalReview, AutoApprovalReviews } from './auto-approval.js';
 
 describe('AutoApprovalReviews', () => {
+  it('publishes a bounded model label even if the pinned endpoint never responds', () => {
+    const review = new AutoApprovalReview(vi.fn());
+    const signal = new AbortController().signal;
+    review.begin('fast', 'openai:fast\0https://example.com/v1', signal);
+    expect(review.snapshot?.stages[0].model).toBe('openai:fast');
+    review.end('unavailable');
+    expect(review.snapshot?.stages[0].model).toBe('openai:fast');
+    review.begin('main', 'm'.repeat(300), signal);
+    expect(review.snapshot?.stages[1].model).toHaveLength(256);
+    review.response('r'.repeat(300) + '\0https://example.com/v1');
+    review.end('completed');
+    expect(review.snapshot?.stages[1].model).toBe('r'.repeat(256));
+  });
+
   it('notifies and projects the latest snapshot onto the matching call', () => {
     const notify = vi.fn();
     const reviews = new AutoApprovalReviews(notify);

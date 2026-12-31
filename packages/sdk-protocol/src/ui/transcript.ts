@@ -1327,11 +1327,11 @@ function upsertToolBlock(
     const bytesBefore = estimateBlockBytes(named);
     const writable = getWritableBlockById(state, namedId);
     if (writable?.kind === 'tool') {
+      if (event.subagentId && !writable.subagentId) {
+        writable.subagentId = event.subagentId;
+      }
       if (nextToolName !== undefined) {
         writable.toolName = nextToolName;
-        if (event.subagentId && !writable.subagentId) {
-          writable.subagentId = event.subagentId;
-        }
         if (writable.rawInput !== undefined) {
           writable.preview = createDaemonToolPreview(writable.rawInput, {
             title: writable.title === 'Tool' ? undefined : writable.title,

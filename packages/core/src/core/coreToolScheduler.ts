@@ -9530,13 +9530,15 @@ export class CoreToolScheduler {
 
         // Preserve this contract for future invocation implementations.
         // Named-workspace confirmations are excluded by hideAlwaysAllow above.
-        const forceAutoReviewForAllow =
+        const autoAllow =
           finalPermission === 'allow' &&
           getToolApprovalMode(
             this.config,
             pendingTool.request.name,
             flowResult,
-          ) === ApprovalMode.AUTO &&
+          ) === ApprovalMode.AUTO;
+        const forceAutoReviewForAllow =
+          autoAllow &&
           (await shouldRequireAutoModeReviewForAllow(
             pendingTool.invocation,
             pmCtx,
@@ -9552,19 +9554,20 @@ export class CoreToolScheduler {
           continue;
         }
 
-        if (finalPermission === 'allow' && forceAutoReviewForAllow) {
+        if (forceAutoReviewForAllow) {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
           const { actionFingerprint, denialState, decision, review } =
             await this.evaluateCallInAutoMode(pendingTool, flowResult, signal);
-          if (isStalePlanRead(this.config, flowResult)) {
-            review?.cancel();
-            continue;
-          }
           pendingReview = review;
+          // Concurrent sibling approvals can replace the review without replacing the waiting call.
+          const isCurrentReview = () =>
+            this.toolCalls.includes(pendingTool) &&
+            this.autoReviews.isCurrent(pendingTool.request, review) &&
+            !isStalePlanRead(this.config, flowResult);
           if (!isActive()) return;
-          if (!this.toolCalls.includes(pendingTool)) continue;
+          if (!isCurrentReview()) continue;
           if (
             this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
           ) {
@@ -9602,11 +9605,7 @@ export class CoreToolScheduler {
               ),
           );
           if (!isActive()) return;
-          if (
-            !this.toolCalls.includes(pendingTool) ||
-            isStalePlanRead(this.config, flowResult)
-          )
-            continue;
+          if (!isCurrentReview()) continue;
           if (
             this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
           ) {
@@ -9711,7 +9710,7 @@ export class CoreToolScheduler {
         }
 
         if (finalPermission === 'allow') {
-          if (this.config.getApprovalMode() === ApprovalMode.AUTO)
+          if (autoAllow)
             this.autoReviews.allow(pendingTool.request, pmExplicitAllow);
           this.setToolCallOutcome(
             pendingTool.request.callId,
