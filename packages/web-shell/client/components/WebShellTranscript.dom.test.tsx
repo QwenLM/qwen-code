@@ -780,6 +780,67 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.querySelector('pre')?.textContent).toBe('review');
   });
 
+  it('keeps a native Skill identifier with an unrelated Query preview row', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-native-query-row',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'skill',
+            title: 'Skill',
+            status: 'completed',
+            rawInput: { skill: 'review', args: 'PRIVATE_ARGUMENT' },
+            preview: {
+              kind: 'key_value',
+              rows: [
+                { label: 'Query', value: 'PRIVATE_QUERY' },
+                { label: 'name', value: 'run_shell_command' },
+              ],
+            },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(
+      /PRIVATE_ARGUMENT|PRIVATE_QUERY|PRIVATE_SKILL_BODY/,
+    );
+    expect(container.querySelector('pre')?.textContent).toBe('review');
+  });
+
+  it('hides an unproven native Skill identifier when query input and a Query preview row are present', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-native-query-input',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'skill',
+            title: 'Skill',
+            status: 'completed',
+            rawInput: { query: 'PRIVATE_QUERY', skill: 'private' },
+            preview: {
+              kind: 'key_value',
+              rows: [{ label: 'Query', value: 'PRIVATE_QUERY' }],
+            },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(
+      /PRIVATE_QUERY|PRIVATE_SKILL_BODY|private/,
+    );
+    expect(container.textContent).toContain('Skill');
+  });
+
   it('restores a native Skill identifier with an unrelated generic preview', () => {
     const { container } = render(
       <WebShellTranscript
