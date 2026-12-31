@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ACPToolCall } from '../../adapters/types';
 import { useShellDetails } from '../../shellDetailsContext';
 import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
@@ -124,40 +124,82 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
     task && task.isBackgrounded !== false && task.status === 'running'
       ? task
       : undefined;
-  const runningId = running?.id;
+  const targetKey = `${sessionId ?? ''}:${running?.id ?? ''}`;
+  const lastTargetRef = useRef(targetKey);
+  const epochRef = useRef(0);
+  if (lastTargetRef.current !== targetKey) {
+    lastTargetRef.current = targetKey;
+    epochRef.current += 1;
+  }
   const [sample, setSample] = useState<{
     sessionId: string;
     id: string;
     at: number;
+    epoch: number;
   }>();
+  const requestRef = useRef(0);
+  const mountedRef = useRef(false);
+  const [visible, setVisible] = useState(() => !document.hidden);
 
   useEffect(() => {
-    if (!runningId || !sessionId || !getTaskRuntime || document.hidden) return;
-    let disposed = false;
-    void getTaskRuntime(runningId, { tailBytes: 1 })
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', update);
+    update();
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+
+  useEffect(() => {
+    setSample(undefined);
+  }, [targetKey]);
+
+  useEffect(() => {
+    if (!running || !sessionId || !getTaskRuntime || !visible) return;
+    const taskId = running.id;
+    const epoch = epochRef.current;
+    const requestedAt = Date.now();
+    const requestId = ++requestRef.current;
+    const isCurrent = () =>
+      mountedRef.current &&
+      !document.hidden &&
+      epochRef.current === epoch &&
+      lastTargetRef.current === targetKey;
+    void getTaskRuntime(taskId, { tailBytes: 1 })
       .then((result) => {
-        if (disposed) return;
+        if (!isCurrent()) return;
         const { runtime } = result;
-        setSample(
-          result.sessionId === sessionId &&
-            result.taskId === runningId &&
-            runtime?.outputBytes &&
-            runtime.outputAgeMs !== undefined
-            ? {
-                sessionId,
-                id: runningId,
-                at: Date.now() - runtime.outputAgeMs,
-              }
-            : undefined,
+        if (
+          result.sessionId !== sessionId ||
+          result.taskId !== taskId ||
+          !runtime?.outputBytes ||
+          runtime.outputAgeMs === undefined
+        ) {
+          if (requestId === requestRef.current) setSample(undefined);
+          return;
+        }
+        const at = requestedAt - runtime.outputAgeMs;
+        setSample((previous) =>
+          previous &&
+          previous.epoch === epoch &&
+          previous.sessionId === sessionId &&
+          previous.id === taskId &&
+          previous.at >= at
+            ? previous
+            : { sessionId, id: taskId, at, epoch },
         );
       })
       .catch(() => {
-        if (!disposed) setSample(undefined);
+        if (isCurrent() && requestId === requestRef.current) {
+          setSample(undefined);
+        }
       });
-    return () => {
-      disposed = true;
-    };
-  }, [getTaskRuntime, runningId, sessionId]);
+  }, [getTaskRuntime, running, sessionId, targetKey, visible]);
 
   // Session polling pauses while the tasks panel owns refreshes.
   if (
@@ -182,6 +224,7 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
       {t(`tasks.${task.status}`)}
       {running &&
         sample &&
+        sample.epoch === epochRef.current &&
         sample.id === task.id &&
         sample.sessionId === sessionId &&
         ` · ${t('runningCommands.live.outputAge', { time: formatLiveElapsed(now - sample.at) })}`}
@@ -278,7 +321,7 @@ export function LiveCommandSummary({
                 {commands.length === 1 &&
                   description !== undefined &&
                   truncatedDescription === description && (
-                    <WaitActivity reason={formattedDescription} now={now} />
+                    <WaitActivity reason={description} now={now} />
                   )}
               </>
             )}

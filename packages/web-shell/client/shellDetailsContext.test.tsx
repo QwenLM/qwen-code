@@ -285,7 +285,7 @@ describe('shellDetailsContext', () => {
     }
   });
 
-  it('treats legacy tasks without isBackgrounded as background shells', () => {
+  it('does not count legacy tasks without isBackgrounded as confirmed background shells', () => {
     const legacy = makeShellTask('bg_1a2b3c4d');
     delete legacy.isBackgrounded;
     let latest: ShellDetailsContextValue | undefined;
@@ -313,7 +313,7 @@ describe('shellDetailsContext', () => {
       );
     });
 
-    expect(latest?.runningShells).toEqual([legacy]);
+    expect(latest?.runningShells).toEqual([]);
   });
 
   it('sets canOpen=false when live tasks exist without an opener callback', () => {

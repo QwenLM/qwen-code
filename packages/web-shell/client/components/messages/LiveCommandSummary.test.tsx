@@ -171,20 +171,65 @@ it('drops stale running snapshots and does not bind hidden task ids', async () =
   expect(button.textContent).toContain('npm run build');
 });
 
-it('keeps an in-flight runtime sample across task snapshot refreshes', async () => {
-  const pending = Promise.withResolvers<typeof runtime>();
-  getTaskRuntime.mockReset().mockReturnValueOnce(pending.promise);
+it('re-samples on task snapshot updates and keeps the newest sample', async () => {
+  const first = Promise.withResolvers<typeof runtime>();
+  const second = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime
+    .mockReset()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
   await renderWait([build]);
-  expect(getTaskRuntime).toHaveBeenCalledTimes(1);
   await renderWait([{ ...build }]);
+  expect(getTaskRuntime).toHaveBeenCalledTimes(2);
   await act(async () => {
-    pending.resolve(runtime);
+    second.resolve({
+      ...runtime,
+      runtime: { ...runtime.runtime, outputAgeMs: 1000 },
+    });
     await Promise.resolve();
   });
   expect(container.querySelector('button')?.textContent).toContain(
-    'Last output 3s ago',
+    'Last output 1s ago',
   );
-  expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    first.resolve(runtime);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 1s ago',
+  );
+});
+
+it('samples after a hidden tab becomes visible', async () => {
+  let hidden = true;
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    get: () => hidden,
+  });
+  try {
+    getTaskRuntime.mockReset().mockResolvedValue(runtime);
+    await renderWait([build]);
+    expect(getTaskRuntime).not.toHaveBeenCalled();
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('button')?.textContent).toContain(
+      'Last output 3s ago',
+    );
+  } finally {
+    if (descriptor) Object.defineProperty(document, 'hidden', descriptor);
+  }
+});
+
+it('binds an explicit task id wrapped in control characters', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  const button = await renderWait(tasks, `Wait for \u2066${BUILD_ID}\u2069`);
+  expect(button.textContent).toContain('npm run build · Running');
+  expect(button.textContent).not.toContain('Session background');
 });
 
 it('keeps the task binding when only control characters were escaped', async () => {
@@ -195,15 +240,60 @@ it('keeps the task binding when only control characters were escaped', async () 
   expect(button.textContent).not.toContain('Session background');
 });
 
-it('treats legacy tasks without isBackgrounded as background shells', async () => {
+it('allows explicit legacy tasks without isBackgrounded but not implicit ones', async () => {
   getTaskRuntime.mockReset().mockResolvedValue(runtime);
   const legacy = { ...build };
   delete legacy.isBackgrounded;
   let button = await renderWait([legacy], `Wait for ${BUILD_ID}`);
   expect(button.textContent).toContain('npm run build · Running');
   button = await renderWait([legacy], 'Wait for build');
-  expect(button.textContent).toContain(
-    'Session background · npm run build · Running',
+  expect(button.textContent).not.toContain('npm run build');
+  expect(button.textContent).not.toContain('Session background');
+});
+
+it('clears prior samples and ignores old replies when switching back', async () => {
+  const pendingAgain = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime
+    .mockReset()
+    .mockResolvedValueOnce(runtime)
+    .mockResolvedValueOnce({ ...runtime, taskId: OTHER_ID })
+    .mockReturnValueOnce(pendingAgain.promise);
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  await renderWait(tasks, `Wait for ${BUILD_ID}`);
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 3s ago',
+  );
+  await renderWait(tasks, `Wait for ${OTHER_ID}`);
+  await renderWait(tasks, `Wait for ${BUILD_ID}`);
+  expect(container.querySelector('button')?.textContent).toContain(
+    'npm run build · Running',
+  );
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+  await act(async () => {
+    pendingAgain.resolve(runtime);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 3s ago',
+  );
+});
+
+it('anchors a slow runtime response to its request time', async () => {
+  const pending = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime.mockReset().mockReturnValueOnce(pending.promise);
+  await renderWait([build]);
+  act(() => vi.advanceTimersByTime(9000));
+  await act(async () => {
+    pending.resolve({
+      ...runtime,
+      runtime: { ...runtime.runtime, outputAgeMs: 0 },
+    });
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 9s ago',
   );
 });
 
