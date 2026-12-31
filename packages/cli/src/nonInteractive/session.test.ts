@@ -314,6 +314,7 @@ describe('runNonInteractiveStreamJson', () => {
   });
 
   afterEach(() => {
+    process.exitCode = undefined;
     vi.restoreAllMocks();
   });
 
@@ -1690,9 +1691,13 @@ describe('runNonInteractiveStreamJson', () => {
     expect(turnControllers[1]?.signal.aborted).toBe(false);
   });
 
-  it.each(['SIGTERM', 'SIGHUP'] as const)(
-    'ends an idle session on %s while its input stays open',
-    async (signal) => {
+  it.each([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+  ] as const)(
+    'ends an idle session on %s with exit code %i while input stays open',
+    async (signal, expectedExitCode) => {
       const baseline = process.listenerCount(signal);
       let endInput!: () => void;
       const inputEnded = new Promise<void>((r) => {
@@ -1711,6 +1716,7 @@ describe('runNonInteractiveStreamJson', () => {
       await run;
       expect(mockInputReader.close).toHaveBeenCalled();
       expect(mockBackgroundShellRegistry.abortAll).toHaveBeenCalled();
+      expect(process.exitCode).toBe(expectedExitCode);
       expect(process.listenerCount(signal)).toBe(baseline);
     },
   );

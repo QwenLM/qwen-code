@@ -95,7 +95,7 @@ class Session {
   private dispatcher: ControlDispatcher | null = null;
   private controlService: ControlService | null = null;
   private controlSystemEnabled: boolean | null = null;
-  private shutdownHandler: (() => void) | null = null;
+  private shutdownHandler: ((signal: NodeJS.Signals) => void) | null = null;
   private initialPrompt: CLIUserMessage | null = null;
   private processingPromise: Promise<void> | null = null;
   private isShuttingDown: boolean = false;
@@ -914,9 +914,13 @@ class Session {
   }
 
   private setupSignalHandlers(): void {
-    this.shutdownHandler = () => {
+    this.shutdownHandler = (signal: NodeJS.Signals) => {
       debugLogger.info('[Session] Shutdown signal received');
       limitStdoutFlush();
+      if (!this.isShuttingDown) {
+        process.exitCode =
+          signal === 'SIGHUP' ? 129 : signal === 'SIGTERM' ? 143 : 130;
+      }
       this.isShuttingDown = true;
       this.abortSession();
       // `run()` checks for shutdown only after a message arrives. Close the

@@ -62,40 +62,60 @@ describe('runNonInteractive SIGHUP shutdown', () => {
     }
   });
 
-  it('aborts the in-flight turn when a SIGHUP arrives', async () => {
-    const { mockConfig, mockSettings, mockLlmClient } = fixture;
-    setupMetricsMock();
-    const baseline = process.listenerCount('SIGHUP');
-    let turnSignal: AbortSignal | undefined;
-    mockLlmClient.sendMessageStream.mockImplementation(
-      (_parts: unknown, signal: AbortSignal) => {
-        turnSignal = signal;
-        return (async function* () {
-          // The model stream stays open until the run is aborted.
-          await new Promise<void>((resolve) => {
-            signal.addEventListener('abort', () => resolve(), { once: true });
-          });
-          yield {
-            type: LlmEventType.Finished,
-            value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
-          };
-        })();
-      },
-    );
+  it.each([
+    ['SIGHUP', 129],
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const)(
+    'aborts the in-flight turn and exits with code %i when %s arrives',
+    async (signal, expectedExitCode) => {
+      const { mockConfig, mockSettings, mockLlmClient } = fixture;
+      setupMetricsMock();
+      const baseline = process.listenerCount(signal);
+      let turnSignal: AbortSignal | undefined;
+      mockLlmClient.sendMessageStream.mockImplementation(
+        (_parts: unknown, abortSignal: AbortSignal) => {
+          turnSignal = abortSignal;
+          return (async function* () {
+            // The model stream stays open until the run is aborted.
+            await new Promise<void>((resolve) => {
+              abortSignal.addEventListener('abort', () => resolve(), {
+                once: true,
+              });
+            });
+            yield {
+              type: LlmEventType.Finished,
+              value: {
+                reason: undefined,
+                usageMetadata: { totalTokenCount: 0 },
+              },
+            };
+          })();
+        },
+      );
 
-    const run = runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'hello',
-      'sighup-effect',
-    ).catch(() => undefined);
-    await vi.waitFor(() => {
-      expect(turnSignal).toBeDefined();
-    });
-    process.emit('SIGHUP', 'SIGHUP');
-    await run;
+      const settled = runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'hello',
+        `signal-effect-${signal}`,
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(() => {
+        expect(turnSignal).toBeDefined();
+      });
+      process.emit(signal, signal);
+      const error = await settled;
 
-    expect(turnSignal?.aborted).toBe(true);
-    expect(process.listenerCount('SIGHUP')).toBe(baseline);
-  });
+      expect(turnSignal?.aborted).toBe(true);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(
+        `process.exit(${expectedExitCode}) called`,
+      );
+      expect(process.exit).toHaveBeenCalledWith(expectedExitCode);
+      expect(process.listenerCount(signal)).toBe(baseline);
+    },
+  );
 });
