@@ -138,9 +138,6 @@ public interface SessionPolicyStore {
     public default WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String digest, String mode, long expectedRevision,
             boolean supported, boolean agentDefinitionSupported, Boolean planMode, boolean planModeSupported) {
-        if (planMode != null) {
-            throw new UnsupportedOperationException("Plan mode is unavailable");
-        }
         return changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
                 supported, agentDefinitionSupported, planMode, planModeSupported, false, null, false, false, false);
     }

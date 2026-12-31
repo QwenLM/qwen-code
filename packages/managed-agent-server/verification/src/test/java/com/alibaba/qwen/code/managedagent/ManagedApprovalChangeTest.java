@@ -70,6 +70,7 @@ class ManagedApprovalChangeTest {
     @Autowired private JdbcManagedWorkspaceRegistry registry;
     @Autowired private PlatformTransactionManager manager;
     @Autowired private JdbcManagedAgentDefinitionStore definitions;
+    @Autowired private ManagedAgentStore transactionalStore;
     private String tenant;
     private String session;
     private ManagedAgentStore store;
@@ -114,6 +115,30 @@ class ManagedApprovalChangeTest {
         when(harness.supportsSessionSkills()).thenReturn(false);
         assertThat(service.queryWebShellSessionOptions(tenant, "actor", "qwen-code").skillsSupported())
                 .isFalse();
+    }
+
+    @Test
+    void legacyApprovalEntriesRollBackRejectedReceiptsWithoutAnOuterTransaction() {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertCode(() -> transactionalStore.changeSessionApproval(tenant, "actor", session,
+                    "legacy", "digest", "default", 0, false, true), "unsupported_feature");
+            assertCode(() -> transactionalStore.changeSessionApproval(tenant, "actor", session,
+                    "live", "digest", "default", 0, false, true, null, false, true), "unsupported_feature");
+            assertCode(() -> transactionalStore.changeSessionApproval(tenant, "actor", session,
+                    "rules", "digest", "default", 0, false, true, null, false, true, null, false, false),
+                    "unsupported_feature");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id=? AND operation='SET_APPROVAL'",
+                    Integer.class, tenant)).isZero();
+        }
+    }
+
+    @Test
+    void legacyPlanEntryForwardsBothPlanValues() {
+        for (boolean plan : List.of(true, false)) {
+            var changed = transaction().execute(status -> store.changeSessionApproval(tenant, "actor", session,
+                    "plan-" + plan, "digest", "default", plan ? 0 : 1, true, true, plan, true));
+            assertThat(changed.planMode()).isEqualTo(plan);
+        }
     }
 
     @Test
