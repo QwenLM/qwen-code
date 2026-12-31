@@ -829,7 +829,9 @@
 }
 
 .statePill[data-tone='done'] {
-  color: var(--swarm-accent-live);
+  /* Mixed toward the foreground: the raw accent measures 4.15:1 on the darker
+     workflow-run row surface, and 10px text on it must clear AA 4.5:1. */
+  color: color-mix(in srgb, var(--swarm-accent-live) 72%, var(--foreground));
   background: color-mix(in srgb, var(--swarm-accent-live) 12%, transparent);
 }
 
@@ -846,7 +848,8 @@
 }
 
 .statePill[data-tone='error'] {
-  color: var(--swarm-accent-err);
+  /* Same treatment: the raw accent measures 3.38:1 on the workflow-run row. */
+  color: color-mix(in srgb, var(--swarm-accent-err) 72%, var(--foreground));
   background: color-mix(in srgb, var(--swarm-accent-err) 14%, transparent);
 }
 

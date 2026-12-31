@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -19,6 +25,17 @@ describe('SwarmPanel typed evidence badges', () => {
   it('mixes the fail accent toward the foreground so 10px text clears AA', () => {
     expect(rule(".evidencePill[data-evidence='fail']")).toMatch(
       /color:\s*color-mix\(in srgb, var\(--swarm-accent-err\) 75%, var\(--foreground\)\)/,
+    );
+  });
+});
+
+describe('SwarmPanel state pills', () => {
+  it('mixes the done and error accents toward the foreground for AA', () => {
+    expect(rule(".statePill[data-tone='done']")).toMatch(
+      /color:\s*color-mix\(in srgb, var\(--swarm-accent-live\) 72%, var\(--foreground\)\)/,
+    );
+    expect(rule(".statePill[data-tone='error']")).toMatch(
+      /color:\s*color-mix\(in srgb, var\(--swarm-accent-err\) 72%, var\(--foreground\)\)/,
     );
   });
 });
