@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n';
 import { MachineText } from '../ui/machine-text';
 import {
   getShellToolSemanticDescription,
+  getWaitReason,
   isActiveToolStatus,
   isShellToolName,
   sanitizeControlChars,
@@ -29,7 +30,7 @@ export function liveCommands(tools: ACPToolCall[]) {
         !tool.args?.is_background &&
         !tool.args?.run_in_background,
     )
-    ? active
+    ? active.map((tool) => ({ tool, ...describeCommand(tool) }))
     : undefined;
 }
 
@@ -105,23 +106,30 @@ function clock(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
+export function LiveCommandSummary({
+  commands,
+}: {
+  commands: NonNullable<ReturnType<typeof liveCommands>>;
+}) {
   const { t } = useI18n();
   const now = useSharedNow(
-    tools.some((tool) => Number.isFinite(tool.startTime)),
+    commands.some(({ tool }) => Number.isFinite(tool.startTime)),
   );
   return (
     <>
-      {tools.map((tool) => {
-        const { core, seconds } = describeCommand(tool);
-        const description = getShellToolSemanticDescription(tool);
+      {commands.map(({ tool, core, seconds }) => {
+        const description =
+          seconds === undefined
+            ? getShellToolSemanticDescription(tool)
+            : getWaitReason(tool);
         const formattedDescription = description
           ? sanitizeControlChars(truncateText(description, 120))
           : undefined;
         const inlineCommand = !formattedDescription && seconds === undefined;
         const showSecondaryRow =
-          seconds !== undefined ||
-          (formattedDescription !== undefined && core !== 'Shell');
+          seconds === undefined &&
+          formattedDescription !== undefined &&
+          core !== 'Shell';
         const start = tool.startTime;
         const elapsed =
           start && Number.isFinite(start)
@@ -135,13 +143,17 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
             data-has-command={showSecondaryRow || undefined}
           >
             <span className={styles.label}>
-              {seconds === undefined ? (
-                <span className="sr-only">
-                  {t('runningCommands.live.running')}
-                </span>
-              ) : (
-                t('runningCommands.live.waiting')
-              )}
+              <span
+                className={
+                  seconds === undefined || formattedDescription
+                    ? 'sr-only'
+                    : undefined
+                }
+              >
+                {seconds === undefined
+                  ? t('runningCommands.live.running')
+                  : t('runningCommands.live.waiting')}
+              </span>
               {formattedDescription && (
                 <bdi className={styles.description}>{formattedDescription}</bdi>
               )}
@@ -164,11 +176,20 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
               </code>
             )}
             {elapsed !== undefined && seconds !== undefined && (
-              <span>
-                {t('runningCommands.live.remaining', {
-                  time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
-                })}
-              </span>
+              <>
+                <span className={styles.track} aria-hidden="true">
+                  <span
+                    style={{
+                      width: `${seconds ? Math.min(1, elapsed / seconds) * 100 : 100}%`,
+                    }}
+                  />
+                </span>
+                <span>
+                  {t('runningCommands.live.remaining', {
+                    time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
+                  })}
+                </span>
+              </>
             )}
           </span>
         );

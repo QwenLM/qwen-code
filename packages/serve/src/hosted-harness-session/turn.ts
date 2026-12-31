@@ -14,12 +14,12 @@ import type { ManagedInvocationObservation } from '@qwen-code/qwen-code-core/man
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import type { ManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import {
   assertManagedSessionDurableRef,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { forceFlushTraces } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
@@ -97,11 +97,12 @@ import {
   hostedLiveApprovalPoll,
   readHostedActionOptions,
 } from '../hosted-tool-approval.js';
-import {
-  parseHostedShellEnvironment,
-  readHostedTurnShellEnvironment,
-} from '../hosted-shell-environment.js';
 import { oweHostedTurnCleanup } from '../hosted-turn-cleanup.js';
+import {
+  parseHostedTurnSettings,
+  readHostedHostInstructions,
+  readHostedTurnSettings,
+} from '../hosted-turn-settings.js';
 import {
   finishHostedTurnTiming,
   HOSTED_TURN_RECEIVED_HEADER,
@@ -219,11 +220,10 @@ function settledTurnOutcome(abort: AbortController): {
 }
 
 /** What the prompt route just committed, so its Turn need not read it back. */
-interface AdmittedHostedPrompt {
+interface AdmittedHostedPrompt extends ManagedTurnSettings {
   readonly input?: ReturnType<typeof parseHostedInput>;
   readonly modelSelection?: HostedModelSelection;
   readonly approvalSelection?: HostedApprovalSelection;
-  readonly shellEnvironment?: ManagedShellEnvironment;
   readonly eventDelivery?: 'ingest';
 }
 
@@ -254,13 +254,13 @@ function isExternalShellNonAskingMode(
   );
 }
 
-/** The pinned environment of a Turn that was not just admitted here. */
-export async function hostedTurnShellEnvironment(
+/** The pinned settings of a Turn that was not just admitted here. */
+export async function hostedTurnSettings(
   session: HostedSession,
   promptId: string,
-): Promise<ManagedShellEnvironment | undefined> {
-  return await readHostedTurnShellEnvironment(session.managed, promptId, () =>
-    Promise.resolve(session.stores?.shellEnvironment(promptId)),
+): Promise<ManagedTurnSettings> {
+  return await readHostedTurnSettings(session.managed, promptId, () =>
+    Promise.resolve(session.stores?.turnSettings(promptId)),
   );
 }
 
@@ -649,6 +649,23 @@ export async function executeHostedTurn(
   const ephemeralDeltasEnabled =
     (admitted === undefined || admitted.eventDelivery === 'ingest') &&
     session.stores?.supportsEphemeralTextDeltas?.() === true;
+  const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
+  const deltaBuffer = () =>
+    ephemeralDeltasEnabled
+      ? ensureHostedPromptDeltaBuffer(session, promptId)
+      : undefined;
+  const onWorkspaceWait = (call: { callId: string; name: string }) =>
+    deltaBuffer()?.workspaceWait(
+      call,
+      () => authority.committedSequence,
+      wakeIngest,
+    );
+  const onWorkspaceWaitResolved = (call: { callId: string; name: string }) =>
+    deltaBuffer()?.workspaceWaitResolved(
+      call,
+      () => authority.committedSequence,
+      wakeIngest,
+    );
   if (resumeModel) {
     await harness.adoptPreparedContinuation(promptId, true);
     await new HostedTextDeltaStream(session.managed, promptId).retractOriginal(
@@ -770,11 +787,19 @@ export async function executeHostedTurn(
             promptId,
             questionRecoveryBroker,
           );
+          const call = {
+            callId: options.functionCallId,
+            name: options.toolName,
+          };
           const acquired = await acquireHostedQuestionRuntime(
             questionRecoveryBroker,
             plan.runtime,
             abort.signal,
-            options.expiresAt,
+            {
+              expiresAt: options.expiresAt,
+              onWait: () => onWorkspaceWait(call),
+              clearPersistedWait: () => onWorkspaceWaitResolved(call),
+            },
           );
           if (acquired)
             await waitForHostedQuestion({
@@ -1050,14 +1075,11 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
-        const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
         const deltas = new HostedTextDeltaStream(
           session.managed,
           promptId,
           wakeIngest,
-          ephemeralDeltasEnabled
-            ? ensureHostedPromptDeltaBuffer(session, promptId)
-            : undefined,
+          deltaBuffer(),
           wakeIngest,
         );
         const commit = async (
@@ -1086,6 +1108,12 @@ export async function executeHostedTurn(
           return message.uuid;
         };
         const workspaceContext = { read: () => session.workspaceContext };
+        const turnSettings =
+          admitted ?? (await hostedTurnSettings(session, promptId));
+        const hostInstructions = await readHostedHostInstructions(
+          session,
+          turnSettings.hostInstructionsRef,
+        );
         // #13803: a workflow Turn owns no tool turn — its work is the
         // runner's own dispatch, and the Session's broker-backed tool
         // surface belongs to model turns.
@@ -1107,6 +1135,8 @@ export async function executeHostedTurn(
                 session.shell,
                 await hostedApprovalForTurn(session, promptId, admitted),
                 {
+                  onWorkspaceWait,
+                  onWorkspaceWaitResolved,
                   recoveryBroker: questionRecoveryBroker,
                   memory: session.memory,
                   memoryOnly: !session.toolProfile,
@@ -1160,9 +1190,8 @@ export async function executeHostedTurn(
                           promptId,
                         )
                     )?.planMode === true,
-                  shellEnvironment: admitted
-                    ? admitted.shellEnvironment
-                    : await hostedTurnShellEnvironment(session, promptId),
+                  shellEnvironment: turnSettings.shellEnvironment,
+                  hostInstructionsRef: turnSettings.hostInstructionsRef,
                 },
               )
             : undefined;
@@ -1251,6 +1280,7 @@ export async function executeHostedTurn(
                   modelConfig: session.modelConfig,
                   userInstructions: session.userInstructions,
                   workspaceInstructions: session.workspaceContext,
+                  hostInstructions,
                 })
               : await runHostedHarnessTextTurn({
                   sessionId,
@@ -1352,6 +1382,7 @@ export async function executeHostedTurn(
                     session.managed.resources,
                   ),
                   userInstructions: session.userInstructions,
+                  hostInstructions,
                   skills: session.skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
@@ -1685,13 +1716,11 @@ export function registerHostedPromptRoute({
     } catch {
       return error(res, 400, 'invalid_hosted_model_selection');
     }
-    let shellEnvironment: ManagedShellEnvironment | undefined;
+    let turnSettings: ManagedTurnSettings;
     try {
-      shellEnvironment = parseHostedShellEnvironment(
-        body?.['shellEnvironment'],
-      );
+      turnSettings = parseHostedTurnSettings(body ?? {});
     } catch {
-      return error(res, 400, 'invalid_hosted_shell_environment');
+      return error(res, 400, 'invalid_hosted_turn_settings');
     }
     const workflowLaunch =
       Array.isArray(prompt) && prompt.length === 1
@@ -1806,8 +1835,8 @@ export function registerHostedPromptRoute({
             approvalSelection,
           ) ||
           !isDeepStrictEqual(
-            await readHostedTurnShellEnvironment(session.managed, promptId),
-            shellEnvironment,
+            await readHostedTurnSettings(session.managed, promptId),
+            turnSettings,
           )
         )
           return error(res, 409, 'hosted_prompt_conflict');
@@ -2001,10 +2030,8 @@ export function registerHostedPromptRoute({
                   approvalSelection,
                 ) ||
                 !isDeepStrictEqual(
-                  parseHostedShellEnvironment(
-                    acceptedAdmission?.['shellEnvironment'],
-                  ),
-                  shellEnvironment,
+                  parseHostedTurnSettings(acceptedAdmission),
+                  turnSettings,
                 )
               ) {
                 if (!res.headersSent) error(res, 409, 'hosted_prompt_conflict');
@@ -2175,7 +2202,7 @@ export function registerHostedPromptRoute({
               digest,
               ...(modelSelection ? { modelSelection } : {}),
               ...(approvalSelection ? { approvalSelection } : {}),
-              ...(shellEnvironment ? { shellEnvironment } : {}),
+              ...turnSettings,
             }),
           ),
         );
@@ -2238,7 +2265,7 @@ export function registerHostedPromptRoute({
                 input: promptInput,
                 modelSelection,
                 approvalSelection,
-                shellEnvironment,
+                ...turnSettings,
                 ...(eventDelivery ? { eventDelivery: 'ingest' as const } : {}),
               },
             ),

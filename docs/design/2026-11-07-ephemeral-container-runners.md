@@ -178,10 +178,9 @@ them. A slot that repeats the same failure for `stallAlertSeconds` (default
 1800, thirty minutes) logs a `STALL ALERT` naming the slot, the duration, the
 count and the error; the clock resets on any successful cycle or changed error
 and each stall episode alerts once. The threshold is wall-clock because failed cycles
-use jittered backoff when there is no usable quota deadline. After a shared
-deadline each slot adds independent jitter to avoid a burst of registrations.
-While waiting, the slot checks for a stall once per second and stops early on
-shutdown. Recognized JIT permission errors report only a known diagnostic. This is the operator signal for a
+retry with jittered exponential backoff (10 s to 60 s, or 30 s to 300 s under
+HTTP 403/429), so a retry count no longer maps to a fixed delay. The backoff
+sleep is sliced and ends early on shutdown. This is the operator signal for a
 slot that is consuming no jobs; alert on it rather than on service state. The
 earlier retry-count key `stallAlertRetries` is no longer read; a config that
 still carries it falls back to the default.

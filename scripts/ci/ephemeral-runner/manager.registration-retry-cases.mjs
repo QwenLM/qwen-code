@@ -53,7 +53,7 @@ async function retryOnce(t, status, headers, reason, random = 0) {
   return { attempts, alerts, logs: logs.join(' ') };
 }
 
-test('alerts once inside a quota wait even if the next registration succeeds', async (t) => {
+test('resumes a registration after Retry-After without a false stall alert', async (t) => {
   const { attempts, alerts } = await retryOnce(
     t,
     429,
@@ -61,7 +61,7 @@ test('alerts once inside a quota wait even if the next registration succeeds', a
     'Too Many Requests',
   );
   assert.deepEqual(attempts, [0, 60000]);
-  assert.deepEqual(alerts, [10000]);
+  assert.deepEqual(alerts, []);
 });
 
 test('spreads retries after a shared quota reset', async (t) => {
@@ -72,7 +72,7 @@ test('spreads retries after a shared quota reset', async (t) => {
     'Forbidden',
     0.5,
   );
-  assert.deepEqual(attempts, [0, 94500]);
+  assert.deepEqual(attempts, [0, 92500]);
 });
 
 test('caps the spread after a long Retry-After', async (t) => {
@@ -83,7 +83,7 @@ test('caps the spread after a long Retry-After', async (t) => {
     'Too Many Requests',
     0.5,
   );
-  assert.deepEqual(attempts, [0, 415000]);
+  assert.deepEqual(attempts, [0, 402500]);
 });
 
 test('recognizes a permission refusal without logging arbitrary response text', async (t) => {
@@ -105,5 +105,16 @@ test('does not diagnose an unknown 403 as a permission error', async (t) => {
     'Forbidden by proxy',
   );
   assert.deepEqual(attempts, [0, 5000]);
+  assert.doesNotMatch(logs, /registration permission denied/);
+});
+
+test('does not diagnose a recognized message during a quota cooldown', async (t) => {
+  const { attempts, logs } = await retryOnce(
+    t,
+    403,
+    'Retry-After: 60',
+    'Resource not accessible by integration',
+  );
+  assert.deepEqual(attempts, [0, 60000]);
   assert.doesNotMatch(logs, /registration permission denied/);
 });
