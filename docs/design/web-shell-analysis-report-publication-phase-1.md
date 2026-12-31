@@ -55,7 +55,7 @@ Serve checks report text, scope labels, table headers and cells, and chart alt t
 
 For matching, decode HTML entities and common log escapes until the text stabilizes. Reject text that still needs decoding after eight passes. Block detected assignments, including multi-word passwords. Allow abbreviated usage counts with a warning.
 
-After an unquoted colon, a recognized English policy statement may pass with a warning only if it covers the entire remaining field. A password manager recommendation can pass. An instruction supplying a specific value or followed by an unexplained line must fail. When the wording is ambiguous, keep publication blocked. For ordinary prose, write a full sentence such as “Passwords must rotate every 90 days.” These checks are heuristic. Reviewers must check the content before confirming.
+After an unquoted colon, recognized English policy statements may pass with a warning. Check each labeled statement separately and require every continuation line to be a recognized instruction. Two policy notes on separate lines can pass. An instruction supplying a specific value or followed by an unexplained line must fail. When the wording is ambiguous, keep publication blocked. For ordinary prose, write a full sentence such as “Passwords must rotate every 90 days.” These checks are heuristic. Reviewers must check the content before confirming.
 
 Keep PNG structure and dimension validation for drafts. At publication, allow image data and known non-text PNG chunks only. Reject text, EXIF, embedded ICC profiles and unknown chunks as invalid images, even for benign metadata. Stripping chunks would change the reviewed image. Reviewers must inspect the visible chart because the text scan does not read pixels.
 

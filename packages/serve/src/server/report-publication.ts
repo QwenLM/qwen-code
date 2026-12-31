@@ -70,7 +70,7 @@ const assignment = new RegExp(
   'gi',
 );
 const encodedCharacter =
-  /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|(?:\\x|%)[\da-fA-F]{2}/g;
+  /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|(?:\\x|%)[\da-fA-F]{2}|\\[0-3][0-7]{2}/g;
 // Match the entire instruction. A verb alone can introduce a literal password.
 const policyInstructions = [
   /^(?:rotate|change|reset|update)(?: it)? (?:regularly|daily|weekly|monthly|quarterly|annually|every \d+ (?:days?|weeks?|months?))(?: in the (?:admin console|settings)| per policy)?$/,
@@ -78,6 +78,7 @@ const policyInstructions = [
   /^expires (?:after \d+ (?:minutes?|hours?|days?)|with the (?:browser|session))$/,
   /^(?:see|refer to) the (?:settings page|admin console|documentation|(?:user|onboarding|security) guide)$/,
   /^(?:never|do not) reuse(?: it)?(?: across (?:sites|accounts|services))?$/,
+  /^use a different (?:one|password) (?:per|for each) (?:site|account|service)$/,
   /^(?:never|do not) share(?: it)?(?: with (?:anyone|others))?$/,
   /^(?:must |should )?use (?:a|your|the) (?:password )?manager$/,
   /^(?:requires?|must be|should be|minimum|maximum|recommended length is)(?: at (?:least|most))? (?:\d+|[a-z]+) (?:characters|digits)$/,
@@ -105,17 +106,32 @@ function matchingText(value: string): string {
   for (let pass = 0; pass <= 8; pass++) {
     const decoded = decodeHTML(value)
       .replace(encodedCharacter, (encoded) => {
-        const code = Number.parseInt(encoded.replace(/^[^\da-f]+/i, ''), 16);
+        const radix = /^\\[0-3]/.test(encoded) ? 8 : 16;
+        const code = Number.parseInt(encoded.replace(/^[^\da-f]+/i, ''), radix);
         return code <= 0x10ffff ? String.fromCodePoint(code) : encoded;
       })
       .normalize('NFKC')
       .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+      .replace(/<([a-z][\w:-]*)\s*><\/\1\s*>/gi, '')
       .replace(/<\/[a-z][\w:-]*\s*>/gi, '')
-      .replace(/\\+(['"])/g, '$1');
+      .replace(/\\+(['":=])/g, '$1');
     if (decoded === value) return value;
     value = decoded;
   }
   throw new ReportValidationError('invalid-field', 'nested text encoding');
+}
+
+function isPolicyLine(line: string, name: string) {
+  const sentence = line
+    .trim()
+    .toLowerCase()
+    .replace(/^please[ \t]+/, '')
+    .replace(/[.!?]$/, '')
+    .replace(/[ \t]+/g, ' ');
+  return (
+    policyInstructions.some((pattern) => pattern.test(sentence)) ||
+    (/^secret$/i.test(name) && /^sauce(?: recipe)?$/.test(sentence))
+  );
 }
 
 function inspectText(input: string): boolean {
@@ -123,20 +139,19 @@ function inspectText(input: string): boolean {
   if (scanForSecrets(value).length || credentialValue.test(value)) {
     throw new Error('report-credential');
   }
-  for (const match of value.matchAll(assignment)) {
+  const assignments = [...value.matchAll(assignment)];
+  for (const [index, match] of assignments.entries()) {
     const [prefix, name, separator] = match;
-    const rest = value.slice(match.index + prefix.length);
+    const next = assignments[index + 1];
+    const rest = value.slice(match.index + prefix.length, next?.index);
     if (separator.trim() === ':') {
       if (tokenMetric.test(name) && metricValue.test(rest)) continue;
-      const sentence = rest
-        .trim()
-        .toLowerCase()
-        .replace(/^please[ \t]+/, '')
-        .replace(/[.!?]$/, '')
-        .replace(/[ \t]+/g, ' ');
       if (
-        policyInstructions.some((pattern) => pattern.test(sentence)) ||
-        (/^secret$/i.test(name) && /^sauce(?: recipe)?$/.test(sentence))
+        (!next || /\n[ \t]*$/.test(rest)) &&
+        rest
+          .trim()
+          .split(/\r?\n/)
+          .every((line) => isPolicyLine(line, name))
       )
         continue;
     }
