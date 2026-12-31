@@ -8,7 +8,7 @@
 
 ## Observation
 
-On 64-bit GNU Linux (arm64/x86-64), reopen `.` for independent offsets each pass. Use `openat2` beneath the descriptor without symlinks or mount crossings, `getdents64` through EOF (skip only dot and dot-dot), and `statx` for device, inode, mount ID, link count, birth and change times. Require stable parent, child and marker stamps and recheck name bindings. Include hidden roots, reject duplicate names or identities and more than 1024 roots. Enumerate each child for the fixed marker and temporary leftovers, without auditing workspace contents recursively. Require a single-link regular marker and exact 1–4096 UTF-8 bytes through EOF; never normalize JSON.
+On 64-bit GNU Linux (arm64/x86-64), reopen `.` for independent offsets each pass. Use `openat2` beneath the descriptor without symlinks or mount crossings, `getdents64` through EOF (skip only dot and dot-dot), and `statx` for device, inode, mount ID, link count, birth and change times. Call `getdents64` through the raw syscall so the crate links on glibc 2.28; enumeration work grows with direct entries and the future adapter owns the overall deadline. Require stable parent, child and marker stamps and recheck name bindings. Include hidden roots, reject duplicate names or identities and more than 1024 roots. Enumerate each child for the fixed marker and temporary leftovers, without auditing workspace contents recursively. Require a single-link regular marker and exact 1–4096 UTF-8 bytes through EOF; never normalize JSON.
 
 ## Acceptance and handoff
 
