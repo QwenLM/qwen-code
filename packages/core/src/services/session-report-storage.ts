@@ -88,7 +88,10 @@ export async function removeReportDraftTemps(
 
 async function acquireDraftLock(file: string, waitForRelease: boolean) {
   const parent = reportDirectory(file);
-  if (!parent) throw new Error('Missing report directory');
+  if (!parent)
+    throw Object.assign(new Error('Missing report directory'), {
+      code: 'ENOENT',
+    });
   let compromised = false;
   const lockPath = `${file}.lock`;
   const release = await lockfile.lock(file, {
@@ -155,17 +158,20 @@ function withReleaseDirCleanup<
   };
 }
 
-export async function lockDraft(file: string) {
+async function lockDraftDirectory(file: string, waitForRelease: boolean) {
   const dir = path.dirname(file);
   let createdDir = false;
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       if (!reportDirectory(file)) {
-        await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-        createdDir = true;
+        const created = await fs.promises.mkdir(dir, {
+          recursive: true,
+          mode: 0o700,
+        });
+        createdDir ||= created !== undefined;
       }
-      const lock = await acquireDraftLock(file, false);
+      const lock = await acquireDraftLock(file, waitForRelease);
       return createdDir ? withReleaseDirCleanup(file, lock) : lock;
     } catch (error) {
       lastError = error;
@@ -179,21 +185,10 @@ export async function lockDraft(file: string) {
   throw lastError;
 }
 
-export async function lockDraftForCleanup(file: string) {
-  // A first save uses this directory to take the same lock.
-  let createdDir = false;
-  try {
-    if (!reportDirectory(file)) {
-      createdDir =
-        (await fs.promises.mkdir(path.dirname(file), {
-          recursive: true,
-          mode: 0o700,
-        })) !== undefined;
-    }
-    const lock = await acquireDraftLock(file, true);
-    return createdDir ? withReleaseDirCleanup(file, lock) : lock;
-  } catch (error) {
-    if (createdDir) removeEmptyDraftDir(file);
-    throw error;
-  }
+export function lockDraft(file: string) {
+  return lockDraftDirectory(file, false);
+}
+
+export function lockDraftForCleanup(file: string) {
+  return lockDraftDirectory(file, true);
 }

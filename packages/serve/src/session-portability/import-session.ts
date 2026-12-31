@@ -261,7 +261,7 @@ function importTranscriptPath(service: SessionService, sessionId: string) {
   );
 }
 
-function assertDestinationReportStateAbsent(
+export function assertDestinationReportStateAbsent(
   service: SessionService,
   sessionId: string,
 ) {
@@ -272,7 +272,7 @@ function assertDestinationReportStateAbsent(
   check(
     !hasReportDraftState(file),
     'session_artifact_snapshot',
-    'The destination already has report draft state.',
+    'The destination has saved report state for this ID. Resolve that state or import with a new session ID.',
     409,
   );
 }

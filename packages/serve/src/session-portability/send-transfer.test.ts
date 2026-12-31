@@ -132,7 +132,8 @@ async function setup(
     | 'replace-link'
     | 'remove-link'
     | 'failed-receipt'
-    | 'partial-receipt',
+    | 'partial-receipt'
+    | 'report-after-check',
 ) {
   const source = await workspace(
     root,
@@ -201,6 +202,15 @@ async function setup(
         const storage = target.sessionRuntimeBaseDir;
         await rename(storage, storage + '-original');
         await mkdir(storage);
+      }
+      if (disconnect === 'report-after-check') {
+        const service = createWorkspaceRuntimeSessionService(target);
+        const draft = reportDraftPath(
+          path.dirname(service.getChatsDirForArchiveState('active')),
+          sessionId,
+        );
+        await mkdir(path.dirname(draft), { recursive: true });
+        await writeFile(draft, JSON.stringify({ revision: 2, document: null }));
       }
     }
     next();
@@ -387,6 +397,35 @@ describe('session transfer sender', () => {
     await expect(send()).rejects.toMatchObject({ code: 'transfer_rejected' });
     expect(traffic).toEqual({ checks: 1, uploads: 0 });
     expect(await readFile(targetHistory, 'utf8')).toBe(existing);
+    await checkSource();
+  });
+
+  it('reports report-state conflicts before uploading and preserves the state', async () => {
+    const { send, targetHistory, traffic, checkSource } = await setup(false);
+    const draft = reportDraftPath(
+      path.dirname(path.dirname(targetHistory)),
+      sessionId,
+    );
+    const saved = JSON.stringify({ revision: 2, document: null });
+    await mkdir(path.dirname(draft), { recursive: true });
+    await writeFile(draft, saved);
+    await expect(send()).rejects.toMatchObject({
+      code: 'session_artifact_snapshot',
+    });
+    expect(traffic).toEqual({ checks: 1, uploads: 0 });
+    expect(await readFile(draft, 'utf8')).toBe(saved);
+    await checkSource();
+  });
+
+  it('reports the destination conflict if report state appears after preflight', async () => {
+    const { send, traffic, checkSource } = await setup(
+      false,
+      'report-after-check',
+    );
+    await expect(send()).rejects.toMatchObject({
+      code: 'session_artifact_snapshot',
+    });
+    expect(traffic).toEqual({ checks: 1, uploads: 1 });
     await checkSource();
   });
 

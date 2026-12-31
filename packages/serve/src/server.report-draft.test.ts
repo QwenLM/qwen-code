@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import {
   mkdtemp,
   link,
@@ -19,6 +20,7 @@ import os from 'node:os';
 import { crc32, deflateSync } from 'node:zlib';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { lockDraft } from '@qwen-code/qwen-code-core/services/session-report-storage.js';
 import {
   REPORT_LIMITS,
   renderReportHtml,
@@ -35,6 +37,7 @@ import {
   WS_DIFFERENT,
 } from './__tests__/server-test-fixture.js';
 import { SessionNotFoundError } from './acp-session-bridge.js';
+import * as telemetry from './server/telemetry.js';
 import {
   createWorkspaceRegistry,
   createWorkspaceGenerationGuard,
@@ -334,7 +337,8 @@ it('allows reads in an untrusted primary workspace while closing writes', async 
     .expect(200, { revision: 0, document: null });
   expect(get.headers['cache-control']).toBe('no-store');
   const write = await api.put(url).set(headers).send(save);
-  expect(write.status).toBe(503);
+  expect(write.status).toBe(403);
+  expect(write.body.code).toBe('untrusted_workspace');
 });
 
 it('sets Cache-Control: no-store on report responses', async () => {
@@ -370,21 +374,34 @@ it('does not leave an empty draft directory after a rejected write', async () =>
 });
 
 it('rejects writes if the owner runtime changes after resolution', async () => {
-  const { api, file, primary, registry, primaryRuntime } = setup();
+  const { api, file, primary, registry, primaryRuntime, write } = setup();
+  await api.put(url).set(headers).send(save).expect(200);
+  const previous = await readFile(file, 'utf8');
+  let transferred = false;
+  write.mockImplementation(() => {
+    transferred ||= fs
+      .readdirSync(path.dirname(file))
+      .some((name) => name.endsWith('.tmp'));
+  });
   const real = registry.resolveLiveSessionOwner.bind(registry);
   const spy = vi
     .spyOn(registry, 'resolveLiveSessionOwner')
-    .mockImplementationOnce((sessionId) => real(sessionId))
-    .mockImplementationOnce(() => ({ kind: 'found', runtime: primaryRuntime }));
+    .mockImplementation((sessionId) =>
+      transferred
+        ? { kind: 'found', runtime: primaryRuntime }
+        : real(sessionId),
+    );
   try {
-    await api.put(url).set(headers).send(save).expect(503);
+    await api
+      .put(url)
+      .set(headers)
+      .send({ ...save, expectedRevision: 1 })
+      .expect(503);
   } finally {
     spy.mockRestore();
   }
-  await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
-  await expect(stat(path.dirname(file))).rejects.toMatchObject({
-    code: 'ENOENT',
-  });
+  expect(transferred).toBe(true);
+  expect(await readFile(file, 'utf8')).toBe(previous);
   await expect(stat(path.join(primary, 'report-drafts'))).rejects.toMatchObject(
     { code: 'ENOENT' },
   );
@@ -394,20 +411,115 @@ it('keeps the saved revision and removes temp files when runtime closes during c
   const { api, file, guard, write } = setup();
   await api.put(url).set(headers).send(save).expect(200);
   const previous = await readFile(file, 'utf8');
-  let calls = 0;
+  let staged = false;
   write.mockImplementation(() => {
-    calls += 1;
-    if (calls === 4) guard.close();
+    staged = fs
+      .readdirSync(path.dirname(file))
+      .some((name) => name.endsWith('.tmp'));
+    if (staged) {
+      guard.close();
+      guard.assertOpen();
+    }
   });
   await api
     .put(url)
     .set(headers)
     .send({ ...save, expectedRevision: 1 })
     .expect(503);
+  expect(staged).toBe(true);
   expect(await readFile(file, 'utf8')).toBe(previous);
   expect(
     (await readdir(path.dirname(file))).filter((name) => name.endsWith('.tmp')),
   ).toEqual([]);
+});
+
+it('keeps the previous draft if the report lock is lost at rename', async () => {
+  const { api, file, write } = setup();
+  await api.put(url).set(headers).send(save).expect(200);
+  const previous = await readFile(file, 'utf8');
+  write.mockImplementation(() => {
+    if (
+      fs.readdirSync(path.dirname(file)).some((name) => name.endsWith('.tmp'))
+    )
+      fs.rmdirSync(`${file}.lock`);
+  });
+  await api
+    .put(url)
+    .set(headers)
+    .send({ ...save, expectedRevision: 1 })
+    .expect(500);
+  expect(await readFile(file, 'utf8')).toBe(previous);
+  expect(
+    (await readdir(path.dirname(file))).filter((name) => name.endsWith('.tmp')),
+  ).toEqual([]);
+});
+
+it('reports a held writer lock as a retryable conflict', async () => {
+  const { api, file } = setup();
+  const lock = await lockDraft(file);
+  try {
+    const busy = await api.put(url).set(headers).send(save).expect(409);
+    expect(busy.body.code).toBe('report_busy');
+  } finally {
+    await lock.release();
+  }
+  await api.put(url).set(headers).send(save).expect(200);
+});
+
+it('attributes report requests to their owning workspace', async () => {
+  const { api } = setup();
+  const attributed = vi.spyOn(telemetry, 'setDaemonTelemetryWorkspace');
+  try {
+    await api.get(url).set(headers).expect(200);
+    await api.put(url).set(headers).send(save).expect(200);
+    await api
+      .post(url + '/preview')
+      .set(headers)
+      .send({ expectedRevision: 1 })
+      .expect(200);
+    await api
+      .delete(url)
+      .set(headers)
+      .send({ expectedRevision: 1 })
+      .expect(200);
+    expect(attributed.mock.calls.map(([, cwd]) => cwd)).toEqual(
+      Array(4).fill(WS_DIFFERENT),
+    );
+  } finally {
+    attributed.mockRestore();
+  }
+});
+
+it('advances an exhausted revision without accepting the old token', async () => {
+  const { api, file } = setup();
+  const revision = Number.MAX_SAFE_INTEGER;
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(
+    file,
+    JSON.stringify({ revision, document: { ...document, revision } }),
+  );
+  await api
+    .get(url)
+    .set(headers)
+    .expect(200, { revision, document: { ...document, revision } });
+  const cleared = await api
+    .delete(url)
+    .set(headers)
+    .send({ expectedRevision: revision })
+    .expect(200);
+  expect(Number.isSafeInteger(cleared.body.revision)).toBe(true);
+  expect(cleared.body).toMatchObject({ document: null });
+  expect(cleared.body.revision).not.toBe(revision);
+  await api
+    .put(url)
+    .set(headers)
+    .send({ ...save, expectedRevision: revision })
+    .expect(409);
+  await api
+    .put(url)
+    .set(headers)
+    .send({ ...save, expectedRevision: cleared.body.revision })
+    .expect(200);
 });
 
 it('keeps the saved revision when the runtime closes before commit', async () => {

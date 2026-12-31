@@ -94,6 +94,33 @@ describe('deleteDaemonSessions attachment cleanup after transcript removal', () 
     expect(fs.existsSync(transcript)).toBe(false);
   });
 
+  it('retains attachments when deletion fails before removing the transcript', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440192';
+    const transcript = writeSessionFile(sessionId);
+    const service = new SessionService(workspaceDir);
+    vi.spyOn(service, 'removeSession').mockRejectedValue(
+      new Error('cannot remove draft'),
+    );
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service,
+      bridge: {
+        closeSession: vi.fn().mockResolvedValue(undefined),
+        deleteSessionAttachments,
+      },
+      coordinator: new SessionArchiveCoordinator(),
+    });
+
+    expect(result.removed).toEqual([]);
+    expect(result.errors).toEqual([
+      { sessionId, error: expect.stringContaining('cannot remove draft') },
+    ]);
+    expect(fs.existsSync(transcript)).toBe(true);
+    expect(deleteSessionAttachments).not.toHaveBeenCalled();
+  });
+
   it('deletes attachments when orphan cleanup fails after transcript removal', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440191';
     const transcript = writeSessionFile(sessionId);

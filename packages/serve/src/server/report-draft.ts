@@ -64,9 +64,22 @@ export async function checkReportMove(
 ) {
   const from = draftPath(source, id);
   const to = draftPath(target, id);
-  if (from === to) return;
-  if (hasReportDraftState(to)) throw new SessionMoveError(id, 'target_exists');
-  return movableDraftRevision(source, id);
+  if (from === to) return {};
+  const revision = await movableDraftRevision(source, id);
+  if (!hasReportDraftState(to)) return { revision };
+  // A previous attempt may have staged this exact empty revision before
+  // publishing the transcript. Leave all other destination state intact.
+  if (
+    revision !== undefined &&
+    !hasReportDraftTemps(to) &&
+    (await target.getSessionLocation(id)) === undefined &&
+    (await target.findSessionIdIgnoringCase(id)) === undefined
+  ) {
+    const draft = await readDraft(to).catch(() => undefined);
+    if (draft?.document === null && draft.revision === revision)
+      return { revision, alreadyStaged: true };
+  }
+  throw new SessionMoveError(id, 'target_exists');
 }
 
 export async function withReportMove(
@@ -92,7 +105,7 @@ export async function withReportMove(
   const staged: Array<{
     entry: (typeof entries)[number];
     sourceStat: fs.Stats;
-    targetStat: fs.Stats;
+    targetStat?: fs.Stats;
   }> = [];
   const assertHeld = () => {
     for (const lock of locks) lock.assertHeld();
@@ -116,24 +129,37 @@ export async function withReportMove(
       locks.push(await lockDraft(file));
     }
     for (const entry of entries) {
-      const revision = await checkReportMove(source, target, entry.id);
+      const { revision, alreadyStaged } = await checkReportMove(
+        source,
+        target,
+        entry.id,
+      );
       if (!revision) continue;
       assertReady();
       const sourceStat = fs.lstatSync(entry.from);
-      const fd = fs.openSync(entry.to, 'wx', 0o600);
+      if (alreadyStaged) {
+        staged.push({ entry, sourceStat });
+        continue;
+      }
+      const temp = `${entry.to}.move`;
+      fs.rmSync(temp, { force: true });
+      const fd = fs.openSync(temp, 'wx', 0o600);
       let tracked = false;
       try {
-        staged.push({
-          entry,
-          sourceStat,
-          targetStat: fs.fstatSync(fd),
-        });
+        let targetStat: fs.Stats;
+        try {
+          targetStat = fs.fstatSync(fd);
+          fs.writeFileSync(fd, JSON.stringify({ revision, document: null }));
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        assertReady();
+        fs.renameSync(temp, entry.to);
+        staged.push({ entry, sourceStat, targetStat });
         tracked = true;
-        fs.writeFileSync(fd, JSON.stringify({ revision, document: null }));
-        fs.fsyncSync(fd);
       } finally {
-        fs.closeSync(fd);
-        if (!tracked) fs.unlinkSync(entry.to);
+        if (!tracked) fs.rmSync(temp, { force: true });
       }
     }
     assertReady();
@@ -158,7 +184,11 @@ export async function withReportMove(
         const file = moved ? from : to;
         const expected = moved ? sourceStat : targetStat;
         const actual = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (actual?.dev === expected.dev && actual.ino === expected.ino)
+        if (
+          expected &&
+          actual?.dev === expected.dev &&
+          actual.ino === expected.ino
+        )
           fs.unlinkSync(file);
       }
     } finally {
@@ -314,10 +344,11 @@ async function readDraft(file: string): Promise<Draft> {
   }
 }
 
-function nextRevision(revision: number): number {
-  const next = revision + 1;
-  if (!Number.isSafeInteger(next)) throw new Error('Report revision exhausted');
-  return next;
+function nextRevision(revision?: number): number {
+  if (revision !== undefined && revision < Number.MAX_SAFE_INTEGER)
+    return revision + 1;
+  // Start a new opaque numeric sequence when no further increment is possible.
+  return 2 ** 51 + Number(randomBytes(8).readBigUInt64BE() >> 13n);
 }
 
 export async function sessionReport(
@@ -332,7 +363,15 @@ export async function sessionReport(
   assertCurrent();
   let lock: Awaited<ReturnType<typeof lockDraft>> | undefined;
   if (method === 'PUT' || method === 'DELETE') {
-    lock = await lockDraft(file);
+    try {
+      lock = await lockDraft(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ELOCKED') throw error;
+      return {
+        status: 409,
+        body: { code: 'report_busy', error: 'The report is busy. Try again.' },
+      };
+    }
   }
   try {
     assertCurrent();
@@ -378,6 +417,7 @@ export async function sessionReport(
         // Always replace the inode. A corrupt draft may be a hard link.
         await renameWithRetry(temp, file, 3, 50, (from, to) => {
           assertCurrent();
+          isLiveOwner();
           lock?.assertHeld();
           return fs.promises.rename(from, to);
         });
@@ -394,13 +434,10 @@ export async function sessionReport(
     } catch (err) {
       if (!discard || !(err instanceof DraftReadError) || !err.discardable)
         throw err;
-      // If the counter is gone, start at a fresh opaque safe integer with
-      // room to advance. Resetting to zero lets old clients overwrite drafts.
-      const revision =
-        err.revision !== undefined && err.revision < Number.MAX_SAFE_INTEGER - 1
-          ? nextRevision(err.revision)
-          : 2 ** 51 + Number(randomBytes(8).readBigUInt64BE() >> 13n);
-      return await writeDraft({ revision, document: null });
+      return await writeDraft({
+        revision: nextRevision(err.revision),
+        document: null,
+      });
     }
     assertCurrent();
     if (discard) {

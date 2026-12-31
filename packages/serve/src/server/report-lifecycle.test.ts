@@ -10,6 +10,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { lockDraft } from '@qwen-code/qwen-code-core/services/session-report-storage.js';
 import { sessionTelemetrySidecarPath } from '@qwen-code/qwen-code-core/services/session-telemetry-sidecar.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
@@ -291,6 +292,9 @@ it('continues cleanup after post-commit draft removal fails', async () => {
   const telemetry = sessionTelemetrySidecarPath(chats, id);
   fs.writeFileSync(goal, '{}');
   fs.writeFileSync(telemetry, '{}');
+  const removeOrganization = vi
+    .spyOn(SessionOrganizationService.prototype, 'removeSession')
+    .mockResolvedValue();
   const draftLock = `${file(source)}.lock`;
   let removed = false;
   const assertCleanupOwned = () => {
@@ -305,6 +309,7 @@ it('continues cleanup after post-commit draft removal fails', async () => {
   expect(fs.existsSync(transcript)).toBe(false);
   expect(fs.existsSync(goal)).toBe(false);
   expect(fs.existsSync(telemetry)).toBe(false);
+  expect(removeOrganization).toHaveBeenCalledWith(id, expect.anything());
 });
 
 it('does not leave empty draft directories after a session with no draft moves', async () => {
@@ -384,6 +389,24 @@ it('moves a deletion revision without resetting CAS', async () => {
       () => {},
     ),
   ).toMatchObject({ status: 409, body: { revision: 2 } });
+});
+
+it('retries a move with the matching deletion revision staged at the target', async () => {
+  fs.mkdirSync(path.dirname(file(target)), { recursive: true });
+  fs.writeFileSync(file(target), JSON.stringify(empty));
+  await move();
+  expect(await target.getSessionLocation(id)).toBe('active');
+  expect(fs.existsSync(file(source))).toBe(false);
+  expect(JSON.parse(fs.readFileSync(file(target), 'utf8'))).toEqual(empty);
+});
+
+it('replaces a partial move staging file without exposing it as a draft', async () => {
+  fs.mkdirSync(path.dirname(file(target)), { recursive: true });
+  const staging = `${file(target)}.move`;
+  fs.writeFileSync(staging, '{');
+  await move();
+  expect(fs.existsSync(staging)).toBe(false);
+  expect(JSON.parse(fs.readFileSync(file(target), 'utf8'))).toEqual(empty);
 });
 
 it('rejects a queued source write after the transcript moves', async () => {

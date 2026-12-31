@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   lockDraft,
   lockDraftForCleanup,
@@ -93,6 +93,31 @@ it('keeps a preexisting draft directory when a cleanup lock is released', async 
   await lock.release();
   expect(fs.existsSync(dir)).toBe(true);
 });
+
+it.each([lockDraft, lockDraftForCleanup])(
+  'retries %p when the report directory disappears during acquisition',
+  async (lock) => {
+    const file = reportDraftPath(root, uuid);
+    const dir = path.dirname(file);
+    fs.mkdirSync(dir);
+    const lstat = fs.lstatSync;
+    let checks = 0;
+    const spy = vi
+      .spyOn(fs, 'lstatSync')
+      .mockImplementation((target, options) => {
+        if (target === dir && ++checks === 2) fs.rmdirSync(dir);
+        return lstat(target, options);
+      });
+    try {
+      const acquired = await lock(file);
+      expect(() => acquired.assertHeld()).not.toThrow();
+      await acquired.release();
+      expect(checks).toBeGreaterThan(2);
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);
 
 it('cleans only atomic temp files belonging to the draft', async () => {
   const file = reportDraftPath(root, uuid);

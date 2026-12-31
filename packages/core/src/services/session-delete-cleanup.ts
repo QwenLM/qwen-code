@@ -66,6 +66,14 @@ import {
 export const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const ARCHIVE_GENERATION_SUFFIX = '.jsonl.archive-generation';
 
+export class ReportDraftCleanupError extends Error {
+  constructor(sessionId: string, cause: unknown) {
+    const detail = cause instanceof Error ? `: ${cause.message}` : '';
+    super(`Could not remove report draft for ${sessionId}${detail}`, { cause });
+    this.name = 'ReportDraftCleanupError';
+  }
+}
+
 type SidecarOp = [
   (dir: string, sessionId: string) => string,
   (file: string) => void,
@@ -339,7 +347,7 @@ export async function cleanupRemovedSessionFiles(
       : fs.rmSync(p, { recursive: true, force: true });
   let committed = false;
   const deferredPrunes: Array<() => Promise<number>> = [];
-  let deferredDraftError: Error | undefined;
+  let deferredDraftError: ReportDraftCleanupError | undefined;
   try {
     if (batch && !deletion) assertOwned?.();
     const snapshotIndex = batch ? await batch.getSnapshotIndex() : undefined;
@@ -385,10 +393,7 @@ export async function cleanupRemovedSessionFiles(
               draftLock?.assertHeld();
             });
           } catch (error) {
-            deferredDraftError =
-              error instanceof Error
-                ? error
-                : new Error('Could not remove report draft');
+            deferredDraftError = new ReportDraftCleanupError(sessionId, error);
             warn(`Could not remove report draft for ${sessionId}`);
           }
         }

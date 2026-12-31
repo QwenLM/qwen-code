@@ -27,7 +27,11 @@ import {
 } from '../../workspace-route-runtime.js';
 import { createWorkspaceRuntimeSessionService } from '../../workspace-runtime-storage.js';
 
-class ReportWriteDenied extends Error {}
+class ReportWriteDenied extends Error {
+  constructor(readonly code: 'untrusted_workspace' | 'report_write_denied') {
+    super('Report writes are not allowed');
+  }
+}
 
 export function registerReportDraftRoutes(
   app: Application,
@@ -120,12 +124,13 @@ export function registerReportDraftRoutes(
             if (!isCurrent()) throw new WorkspaceGenerationClosedError();
             runtime.generationGuard?.assertOpen();
             if (method === 'PUT' || method === 'DELETE') {
-              if (!runtime.trusted) throw new WorkspaceGenerationClosedError();
+              if (!runtime.trusted)
+                throw new ReportWriteDenied('untrusted_workspace');
               try {
                 runtime.routeFileSystemFactory.assertCanWrite();
               } catch (err) {
                 if (err instanceof WorkspaceGenerationClosedError) throw err;
-                throw new ReportWriteDenied();
+                throw new ReportWriteDenied('report_write_denied');
               }
             }
           };
@@ -161,8 +166,8 @@ export function registerReportDraftRoutes(
           return sendWorkspaceRuntimeUnavailable(res);
         if (err instanceof ReportWriteDenied) {
           res.status(403).json({
-            code: 'report_write_denied',
-            error: 'Report writes are not allowed',
+            code: err.code,
+            error: err.message,
           });
           return;
         }
