@@ -91,7 +91,7 @@ import { useSessionPrRowActions } from './SessionPrActionControls';
 import { SessionPrStackHint } from './SessionPrStackHint';
 import {
   deriveSessionPrStackRetargetContext,
-  useOptionalWorkspaceCatalogSessions,
+  useStackCatalogSessions,
   useStackSyncFollowUpHandler,
   type SessionPrStackRetargetContext,
   type StackSyncFollowUpHandler,
@@ -680,7 +680,7 @@ export function SessionDetailsContent({
   const resolvedSendSyncFollowUp = session.isArchived
     ? undefined
     : (onSendSyncFollowUp ?? contextSendSyncFollowUp);
-  const cachedCatalogSessions = useOptionalWorkspaceCatalogSessions(
+  const cachedCatalogSessions = useStackCatalogSessions(
     session.workspaceCwd,
     !readOnly && stackSessions === undefined && (session.prs?.length ?? 0) > 0,
   );

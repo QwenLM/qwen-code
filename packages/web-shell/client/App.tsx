@@ -449,7 +449,11 @@ import {
   PrConsoleOpenerContext,
   type PrConsoleOpenRequest,
 } from './components/SessionPrBadge';
-import { StackSyncFollowUpContext } from './components/sidebar/session-pr-stack-context';
+import {
+  StackCatalogSessionsContext,
+  StackSyncFollowUpContext,
+} from './components/sidebar/session-pr-stack-context';
+import { createStackCatalogSessionsSource } from './session-catalog/use-stack-catalog-sessions';
 import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
@@ -4407,6 +4411,10 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const stackCatalogSessionsSource = useMemo(
+    () => createStackCatalogSessionsSource(workspace.client),
+    [workspace.client],
+  );
   const personalWorkerBridge = useAppPersonalWorkerBridge({
     managedAgentProvider,
     managedProviderKey,
@@ -29371,6 +29379,9 @@ export function App({
           <StackSyncFollowUpContext.Provider
             value={projectFeaturesAvailable ? sendStackSyncFollowUp : undefined}
           >
+          <StackCatalogSessionsContext.Provider
+            value={stackCatalogSessionsSource}
+          >
         <div
           ref={appRootRef}
           className={appClassName}
@@ -33064,6 +33075,7 @@ export function App({
           </PromptLinkFeature>
           </GeneratedUiRuntimeProvider>
         </div>
+          </StackCatalogSessionsContext.Provider>
           </StackSyncFollowUpContext.Provider>
           </PrConsoleOpenerContext.Provider>
         <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />

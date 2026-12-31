@@ -15,13 +15,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
-import {
-  getSessionCatalogStore,
-  type SessionCatalogQuery,
-} from '../../session-catalog/session-catalog-store';
-import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
-import { isDelivery } from './session-stack';
+import { isDelivery, prRepoKey } from './session-stack';
 import {
   buildStackSyncFollowUpPrompt,
   deriveStackLifecycle,
@@ -43,6 +37,47 @@ export function useStackSyncFollowUpHandler():
   | StackSyncFollowUpHandler
   | undefined {
   return useContext(StackSyncFollowUpContext);
+}
+
+export interface StackCatalogSessionsSource {
+  subscribe: (listener: () => void) => () => void;
+  getRevision: () => number;
+  peek: (workspaceCwd: string | undefined) => readonly DaemonSessionSummary[];
+}
+
+export const StackCatalogSessionsContext = createContext<
+  StackCatalogSessionsSource | undefined
+>(undefined);
+
+export const EMPTY_STACK_CATALOG_SESSIONS: readonly DaemonSessionSummary[] = [];
+
+/**
+ * Passively reads cached catalog sessions for stack derivation while mounted.
+ * Supplied by the interactive entry through `StackCatalogSessionsContext` so
+ * managed-host bundles never import the daemon-backed catalog store.
+ */
+export function useStackCatalogSessions(
+  workspaceCwd: string | undefined,
+  enabled: boolean,
+): readonly DaemonSessionSummary[] {
+  const source = useContext(StackCatalogSessionsContext);
+  const active = Boolean(source && enabled && workspaceCwd);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      active && source ? source.subscribe(listener) : () => undefined,
+    [active, source],
+  );
+  const getSnapshot = useCallback(
+    () => (active && source ? source.getRevision() : 0),
+    [active, source],
+  );
+  const revision = useSyncExternalStore(subscribe, getSnapshot, () => 0);
+  return useMemo(() => {
+    if (!active || !source) return EMPTY_STACK_CATALOG_SESSIONS;
+    return source.peek(workspaceCwd);
+    // `revision` refreshes the cached session list when catalog pages change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, source, workspaceCwd, revision]);
 }
 
 const COMMON_TRUNK_BRANCHES = new Set([
@@ -110,21 +145,6 @@ export interface SessionPrStackRetargetContext {
   downstreamOpenPrs: readonly DownstreamStackedPrRef[];
 }
 
-function repoSlugFromPrUrl(url: string): string | undefined {
-  try {
-    const parsed = new URL(url);
-    const parts = parsed.pathname.split('/').filter(Boolean);
-    if (parts.length < 4 || parts[2] !== 'pull') return undefined;
-    const host =
-      parsed.host.toLowerCase() === 'www.github.com'
-        ? 'github.com'
-        : parsed.host.toLowerCase();
-    return `${host}/${parts[0]!.toLowerCase()}/${parts[1]!.toLowerCase()}`;
-  } catch {
-    return undefined;
-  }
-}
-
 function sessionLabelOf(session: DaemonSessionSummary): string {
   return session.displayName?.trim() || session.sessionId.slice(0, 8);
 }
@@ -155,7 +175,7 @@ export function deriveSessionPrStackRetargetContext(
   session: DaemonSessionSummary,
   displayedPr: DaemonSessionPrInfo,
 ): SessionPrStackRetargetContext {
-  const prRepo = repoSlugFromPrUrl(displayedPr.url);
+  const prRepo = prRepoKey(displayedPr);
   const baseRefName = displayedPr.baseRefName?.trim() || undefined;
   const headRefName = displayedPr.headRefName?.trim() || undefined;
   const isTerminal =
@@ -175,7 +195,7 @@ export function deriveSessionPrStackRetargetContext(
           continue;
         }
         if (candidatePr.baseRefName?.trim() !== headRefName) continue;
-        if (prRepo && repoSlugFromPrUrl(candidatePr.url) !== prRepo) continue;
+        if (prRepo && prRepoKey(candidatePr) !== prRepo) continue;
         if (seenDownstream.has(candidatePr.url)) continue;
         seenDownstream.add(candidatePr.url);
         downstreamOpenPrs.push({
@@ -221,15 +241,16 @@ export function deriveSessionPrStackRetargetContext(
     : undefined;
 
   // Match an open or merged upstream PR in the same workspace by branch name
-  // when lifecycle did not surface a state (e.g. clean open upstream PR).
-  if (!upstreamPr && baseRefName) {
+  // only when lifecycle did not cover this displayed PR, so the lifecycle
+  // verdict for an explicit dependency edge is never contradicted.
+  if (!lifecycleAppliesToThisPr && !upstreamPr && baseRefName) {
     for (const candidate of patchedSessions) {
       if (candidate.sessionId === session.sessionId) continue;
       if (candidate.workspaceCwd !== session.workspaceCwd) continue;
       for (const candidatePr of candidate.prs ?? []) {
         if (!isDelivery(candidatePr)) continue;
         if (candidatePr.headRefName?.trim() !== baseRefName) continue;
-        if (prRepo && repoSlugFromPrUrl(candidatePr.url) !== prRepo) continue;
+        if (prRepo && prRepoKey(candidatePr) !== prRepo) continue;
         if (candidatePr.state === 'closed') continue;
         upstreamSession = candidate as StackSession;
         upstreamPr = candidatePr as StackPrInfo;
@@ -345,52 +366,4 @@ export function buildManualRetargetSyncPrompt(
     '4. Run the affected checks/tests for these changes. If rebase conflicts appear, stop and report them before continuing.',
     retargetStep,
   ].join('\n');
-}
-
-const EMPTY_CATALOG_SESSIONS: readonly DaemonSessionSummary[] = [];
-
-/**
- * Passively reads the cached active session catalog page for `workspaceCwd`
- * without triggering new network requests or extra polling timers.
- */
-export function useOptionalWorkspaceCatalogSessions(
-  workspaceCwd: string | undefined,
-  enabled: boolean,
-): readonly DaemonSessionSummary[] {
-  const workspace = useOptionalWorkspaceRuntime();
-  const client = workspace?.client;
-  const query = useMemo<SessionCatalogQuery | undefined>(
-    () =>
-      client && workspaceCwd && enabled
-        ? {
-            routeKind: 'qualified',
-            workspaceCwd,
-            options: {
-              pageSize: SESSION_LIST_PAGE_SIZE,
-              archiveState: 'active',
-            },
-          }
-        : undefined,
-    [client, enabled, workspaceCwd],
-  );
-  const store = useMemo(
-    () => (client ? getSessionCatalogStore(client) : undefined),
-    [client],
-  );
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      if (!store || !query) return () => undefined;
-      return store.subscribe(query, listener, { autoLoad: false });
-    },
-    [query, store],
-  );
-  const getSnapshot = useCallback(
-    () =>
-      store && query
-        ? (store.getSnapshot(query).page?.sessions ?? EMPTY_CATALOG_SESSIONS)
-        : EMPTY_CATALOG_SESSIONS,
-    [query, store],
-  );
-  const getServerSnapshot = useCallback(() => EMPTY_CATALOG_SESSIONS, []);
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
