@@ -1087,6 +1087,17 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(transcript).toContain('welcome.taskSuggestions');
   });
 
+  it('keeps live tool labels out of the transcript bundle', () => {
+    const js = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    expect(js).not.toMatch(
+      /["'`](?:toolGroup\.live\.|runningCommands\.live\.|toolSummary\.browser\.\w+\.pending)/,
+    );
+    expect(readPackageJavascript()).toContain('toolGroup.live.waiting');
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();

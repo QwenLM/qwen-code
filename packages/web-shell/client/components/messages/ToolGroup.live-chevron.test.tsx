@@ -97,21 +97,15 @@ describe('live command group chevron', () => {
     expect(running.querySelector(`.${styles.chatChevronRightLive}`)).toBeNull();
   });
 
-  it('drops the live hint while a streaming thought replaces the live rows', () => {
+  it('keeps the live hint ahead of a streaming thought', () => {
     const thinking = renderGroup(
       shellTool({ status: 'in_progress', startTime: Date.now() }),
       [{ id: 't1', content: 'Pondering', isStreaming: true }],
     );
-    expect(thinking.textContent).toContain('Thinking');
-    expect(thinking.querySelector('time')).toBeNull();
-    const thinkingChevron = thinking.querySelector(
-      '[class*="chatChevronRight"]',
-    );
-    expect(thinkingChevron?.classList.contains(styles.chatChevronRight)).toBe(
-      true,
-    );
+    expect(thinking.textContent).toContain('Build project');
+    expect(thinking.querySelector('time')).not.toBeNull();
     expect(
-      thinkingChevron?.classList.contains(styles.chatChevronRightLive),
-    ).toBe(false);
+      thinking.querySelector(`.${styles.chatChevronRightLive}`),
+    ).not.toBeNull();
   });
 });

@@ -2409,7 +2409,7 @@ describe('tool row rendering', () => {
     );
   });
 
-  it('does not show elapsed time in a non-shell running summary', () => {
+  it('times the only running tool alongside completed siblings', () => {
     const container = renderToolGroup([
       makeTool({
         toolName: 'ReadFile',
@@ -2420,7 +2420,7 @@ describe('tool row rendering', () => {
       makeTool({ callId: 'done', status: 'completed' }),
     ]);
 
-    expect(container.querySelector('button')?.textContent).not.toMatch(
+    expect(container.querySelector('button time')?.textContent).toMatch(
       /\d+[sm]/,
     );
   });
