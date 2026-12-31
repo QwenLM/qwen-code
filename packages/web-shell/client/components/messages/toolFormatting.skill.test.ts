@@ -30,6 +30,8 @@ it.each([
   'AIza',
   'rk_live_',
   'sk_test_',
+  'key_live_',
+  'pk_test_',
   'sk-proj-',
   'eyJ',
 ])('screens %s credentials in both fields before clipping', (prefix) => {
@@ -56,6 +58,7 @@ it.each([
   'Calls the API with Basic YWRtaW46c2VjcmV0',
   'Basic dXNlcjpwYXNz',
   'Basic abcd1234',
+  'Basic andaandaandaandaandaanda',
   'Basic ' + 'a'.repeat(20),
   'Ｂａｓｉｃ ｄＸＮｌｃｊｐｗＹＸＮｚ',
   'NTLM TlRMTVNTUAAB',
@@ -89,13 +92,26 @@ it.each([
   'Login admin pass: hunter2',
   'p4ssw0rd: hunter2',
   'PIN 4821 unlocks the card',
+  'PIN 4821 (do not share)',
+  'PIN 4821 works with the app',
+  'PIN 2026 unlocks the card',
   'SSN 123-45-6789 on file',
   'TOTP 481920 for login',
   '2FA 481920',
   'Auth code 481920',
+  'auth-code 481920',
   'one-time code 481920',
+  'one-time-code 481920',
   'MFA 481920',
   'Authenticator code 481920',
+  'authenticator-code 481920',
+  'VerificationCode 481920',
+  'verification-code 481920',
+  'security_code 481920',
+  'access-code 481920',
+  'confirmation_code 481920',
+  'AccessCode 481920',
+  'key_live_9f8e7d6c5b4a3210_fedcba0987654321',
   'your code is 481920',
   'seed: abandon ability able',
   'recovery seed: abandon ability able',
@@ -129,23 +145,41 @@ it.each([
   'pass: 42, fail: 0',
   'Pin 2026 roadmap items',
   'OTP is a standard abbreviation',
+  'MFA policy 2024 rollout',
+  'TOTP enrollment 2024 guide',
+  'OTP 2024 release notes',
+  '2FA is required on login',
   'Ｒｅｖｉｅｗ changes',
   `Read the user's notes; review changes.`,
 ])('keeps ordinary punctuation: %s', (rawOutput) => {
   expect(getToolResultSummary({ ...call, rawOutput })).toBe(rawOutput);
 });
 
-it.each(["'private query'", '’private query’'])(
-  'omits quoted queries when replay has no input (%s)',
-  (quote) => {
-    expect(
-      getToolResultSummary({
-        ...call,
-        rawOutput: `No skills matched ${quote}`,
-      }),
-    ).toBe('');
-  },
-);
+it.each([
+  "'private query'",
+  '’private query’',
+  "('private query')",
+  '["private query"]',
+])('omits quoted queries when replay has no input (%s)', (quote) => {
+  expect(
+    getToolResultSummary({
+      ...call,
+      rawOutput: `No skills matched ${quote}`,
+    }),
+  ).toBe('');
+});
+
+it.each([
+  'Authorization: Basic YWJjZGVm',
+  'password: hunter2',
+  'Your OTP is 123456',
+  'SSN 123-45-6789 on file',
+  'Recovery codes 1234 5678 9012 3456',
+  'seed phrase: abandon ability able',
+  'PIN 4821 unlocks the card',
+])('screens credential-shaped Skill identifiers: %s', (value) => {
+  expect(getToolDescription({ ...call, args: { skill: value } })).toBe('');
+});
 
 it.each(['"', '“', '‘'])(
   'omits a quoted query beyond the preview window (%s)',
@@ -280,6 +314,7 @@ it('matches safe MCP command names and core identifiers', () => {
     'Summarize Document',
     'git/commit',
     'Summarize+Document',
+    'Ｒｅｖｉｅｗ',
     'a'.repeat(128),
   ])
     expect(name(value)).toBe(value);

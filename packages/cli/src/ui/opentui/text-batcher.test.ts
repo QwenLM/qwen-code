@@ -116,4 +116,28 @@ describe('batchTextEvents', () => {
     }
     expect(out).toEqual([text('first'), text(' rest')]);
   });
+
+  it('paces burst text across frames in smooth mode and flushes before non-text events', async () => {
+    const burst =
+      'The adaptive stream pacer spreads bursty SSE chunks smoothly across 60fps animation frames.';
+    async function* src() {
+      yield text(burst);
+      await sleep(80);
+      yield segmentEnd();
+    }
+    const out: OpenTuiStreamEvent[] = [];
+    for await (const ev of batchTextEvents(src(), 60, {
+      leading: true,
+      smooth: true,
+    })) {
+      out.push(ev);
+    }
+    const textEvents = out.filter(
+      (ev): ev is Extract<OpenTuiStreamEvent, { type: 'text' }> =>
+        ev.type === 'text',
+    );
+    expect(textEvents.length).toBeGreaterThan(1);
+    expect(textEvents.map((ev) => ev.delta).join('')).toBe(burst);
+    expect(out.at(-1)).toEqual(segmentEnd());
+  });
 });

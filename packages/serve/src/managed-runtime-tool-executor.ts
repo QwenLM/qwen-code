@@ -2332,8 +2332,8 @@ export class ManagedToolExecutor {
     const sink = prepared.sink;
     const publisher = prepared.publisher ?? this.capturePublisher!;
     const unitName = `qwen-bg-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
-    const [{ managedShellLaunch }, resolvedEnv] = await Promise.all([
-      import('./managed-shell-launch.js'),
+    const [{ getShellConfiguration }, resolvedEnv] = await Promise.all([
+      import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
       backgroundEnv(
         tools.sessionId,
         reference.promptId,
@@ -2361,6 +2361,7 @@ export class ManagedToolExecutor {
         },
       });
     }
+    const shellConfig = getShellConfiguration();
     let process: ManagedChildRunProcess | undefined;
     let bufferedBytes = 0;
     let paused = false;
@@ -2381,7 +2382,10 @@ export class ManagedToolExecutor {
     try {
       process = await this.backgroundSupervisor.start({
         unitName,
-        ...managedShellLaunch(command, directory, resolvedEnv, tools.directory),
+        executable: shellConfig.executable,
+        args: [...shellConfig.argsPrefix, command],
+        env: resolvedEnv,
+        cwd: directory,
         onOutput: (stream, chunk) => {
           bufferedBytes += chunk.byteLength;
           // flushStdio resumes the paused pipes when the launcher exits;
@@ -2756,12 +2760,7 @@ export class ManagedToolExecutor {
           // the durable capture below never goes through a line.
         },
         () => undefined,
-        {
-          unitName,
-          cwd: directory,
-          sessionRoot: tools.directory,
-          onChunk: acceptChunk,
-        },
+        { unitName, cwd: directory, onChunk: acceptChunk },
       );
       executionDurationMs = Math.max(
         0,

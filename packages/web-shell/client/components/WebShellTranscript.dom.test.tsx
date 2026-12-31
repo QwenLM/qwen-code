@@ -744,6 +744,104 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.querySelector('pre')?.textContent).toBe('review');
   });
 
+  it.each([
+    { label: 'no preview', preview: undefined },
+    {
+      label: 'unrelated generic preview',
+      preview: { kind: 'generic' as const, summary: 'Deferred tool call' },
+    },
+    {
+      label: 'unrelated key_value preview',
+      preview: {
+        kind: 'key_value' as const,
+        rows: [{ label: 'name', value: 'run_shell_command' }],
+      },
+    },
+  ])(
+    'restores a deferred Skill identifier from rawInput with $label',
+    ({ preview }) => {
+      const { container } = render(
+        <WebShellTranscript
+          renderMode="document"
+          documentExpanded
+          blocks={[
+            block({
+              id: 'skill-raw-fallback',
+              kind: 'tool',
+              toolCallId: 'call',
+              toolName: 'tool_call',
+              title: 'Tool',
+              status: 'completed',
+              rawInput: {
+                name: 'skill',
+                arguments: { skill: 'review', args: 'PRIVATE_ARGUMENT' },
+              },
+              ...(preview ? { preview } : {}),
+              resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+            }),
+          ]}
+        />,
+      );
+      expect(container.innerHTML).not.toMatch(
+        /PRIVATE_ARGUMENT|PRIVATE_SKILL_BODY/,
+      );
+      expect(container.querySelector('pre')?.textContent).toBe('review');
+    },
+  );
+
+  it('restores a deferred Skill identifier from top-level rawInput skill', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-top-level',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            rawInput: { skill: 'review' },
+            preview: {
+              kind: 'key_value',
+              rows: [{ label: 'name', value: 'skill' }],
+            },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_BODY/);
+    expect(container.querySelector('pre')?.textContent).toBe('review');
+  });
+
+  it('restores a deferred Skill identifier from a labelled rawInput name', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-labelled-name',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            rawInput: {
+              name: 'Skills review',
+              arguments: { skill: 'review' },
+            },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_BODY/);
+    expect(container.querySelector('pre')?.textContent).toBe('review');
+  });
+
   it('keeps deferred Skill instructions cleared when a later nameless block merges', () => {
     const { container } = render(
       <WebShellTranscript

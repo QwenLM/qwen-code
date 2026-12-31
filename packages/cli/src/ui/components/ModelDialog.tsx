@@ -39,6 +39,7 @@ import { SettingScope } from '../../config/settings.js';
 import { useModelSearch } from '../hooks/use-model-search.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import { themeManager } from '../themes/theme-manager.js';
 import { DescriptiveRadioButtonSelect } from './shared/DescriptiveRadioButtonSelect.js';
 import { DialogFrame } from './shared/DialogFrame.js';
@@ -1471,7 +1472,7 @@ export function ModelDialog({
                         : theme.ui.comment
                   }
                   backgroundColor={
-                    hovered ? theme.background.surface : undefined
+                    hovered ? getInteractiveSurfaceBg() : undefined
                   }
                   wrap="truncate"
                 >

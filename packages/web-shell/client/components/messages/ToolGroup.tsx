@@ -71,6 +71,7 @@ import { ThinkingDoneIcon, ThinkingTranslateButton } from './AssistantMessage';
 import {
   formatDurationMs,
   formatElapsed,
+  formatFinishedElapsed,
   localizeToolDisplayName,
   StatusIcon,
   truncateText,
@@ -764,7 +765,7 @@ function GenericToolDetails({
           )}
         </section>
       )}
-      {canExpand && (
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' && canExpand && (
         <button
           type="button"
           className={styles.payloadMore}
@@ -1576,6 +1577,7 @@ function areToolLinePropsEqual(
     a.subagentSessionReady === b.subagentSessionReady &&
     a.startTime === b.startTime &&
     a.endTime === b.endTime &&
+    a.durationMs === b.durationMs &&
     a.subContent === b.subContent &&
     a.rawOutput === b.rawOutput &&
     a.toolResult === b.toolResult &&
@@ -1605,7 +1607,10 @@ function areSubToolsEqual(
       a.toolName !== b.toolName ||
       a.status !== b.status ||
       a.subagentSessionReady !== b.subagentSessionReady ||
+      a.startTime !== b.startTime ||
       a.endTime !== b.endTime ||
+      a.durationMs !== b.durationMs ||
+      a.subToolTimestamp !== b.subToolTimestamp ||
       a.rawOutput !== b.rawOutput ||
       a.content !== b.content ||
       a.toolResult !== b.toolResult ||
@@ -2007,10 +2012,13 @@ export const ToolLine = memo(function ToolLine({
     isShellToolName(tool.toolName) ||
     isWebFetchToolName(tool.toolName)
       ? ''
-      : formatElapsed(tool.startTime, isRunningTool ? now : tool.endTime);
+      : isRunningTool
+        ? formatElapsed(tool.startTime, now)
+        : formatFinishedElapsed(tool);
 
   const name = tool.toolName.toLowerCase();
   const opensMonitorDetails =
+    import.meta.env.MODE !== 'transcript' &&
     name === 'monitor' &&
     monitorDetailsAvailable &&
     !monitorDetailsUnavailable &&
@@ -2057,7 +2065,9 @@ export const ToolLine = memo(function ToolLine({
     !isTodo && !mcpSummary && isDescriptionExpandable(description);
   const expandable =
     !isForcedExpanded && !locksPendingEditApproval && !inlineOnly;
-  const interactive = opensMonitorDetails || expandable;
+  const interactive =
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    (opensMonitorDetails || expandable);
   const toggleExpanded = () => {
     userToggledRef.current = true;
     setExpanded((value) => !value);
@@ -2106,15 +2116,18 @@ export const ToolLine = memo(function ToolLine({
       className={`${styles.line} ${skill ? styles.skillLine : ''}`}
       data-transcript-tool-call-id={tool.callId}
     >
-      {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
-        <TrajectoryLink
-          target={{
-            callId: tool.toolCallId?.trim() || tool.callId,
-            records: tool.sourceRecordIds ?? sourceRecordIds,
-          }}
-          className={styles.trajectoryLink}
-        />
-      )}
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        !hideHeader &&
+        summaryOnly &&
+        transcriptRenderMode === 'interactive' && (
+          <TrajectoryLink
+            target={{
+              callId: tool.toolCallId?.trim() || tool.callId,
+              records: tool.sourceRecordIds ?? sourceRecordIds,
+            }}
+            className={styles.trajectoryLink}
+          />
+        )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
           <ToolHeaderExtra
@@ -2560,6 +2573,9 @@ const ThoughtLine = memo(function ThoughtLine({
   );
 });
 
+// HTML exports always use document mode; let esbuild prune interactive actions.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 export const ToolGroup = memo(function ToolGroup({
   tools,
   sourceRecordIds,
@@ -2650,12 +2666,12 @@ export const ToolGroup = memo(function ToolGroup({
   const opensSubagentDetails = Boolean(
     !compactSummary && singleSubagent && subagentDetails,
   );
-  const opensMonitorDetails = Boolean(
+  const opensMonitorDetails =
+    import.meta.env.MODE !== 'transcript' &&
     !compactSummary &&
-      singleMonitor &&
-      monitorDetailsAvailable &&
-      !monitorDetailsUnavailable,
-  );
+    !!singleMonitor &&
+    monitorDetailsAvailable &&
+    !monitorDetailsUnavailable;
   const opensToolDetails = opensSubagentDetails || opensMonitorDetails;
   const unavailableReason =
     !compactSummary && singleSubagent
@@ -2785,15 +2801,18 @@ export const ToolGroup = memo(function ToolGroup({
       <div
         className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
-        {singleTool && !compactToolLines && !documentMode && (
-          <TrajectoryLink
-            target={{
-              callId: singleTool.toolCallId?.trim() || singleTool.callId,
-              records: singleTool.sourceRecordIds ?? sourceRecordIds,
-            }}
-            className={styles.trajectoryLink}
-          />
-        )}
+        {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          singleTool &&
+          !compactToolLines &&
+          !documentMode && (
+            <TrajectoryLink
+              target={{
+                callId: singleTool.toolCallId?.trim() || singleTool.callId,
+                records: singleTool.sourceRecordIds ?? sourceRecordIds,
+              }}
+              className={styles.trajectoryLink}
+            />
+          )}
         <button
           ref={setRevealTarget}
           type="button"
@@ -2802,7 +2821,12 @@ export const ToolGroup = memo(function ToolGroup({
           tabIndex={documentMode ? -1 : undefined}
           className={`${styles.chatSummary} ${singleSkill ? styles.skillLine : ''}`}
           onClick={() => {
-            if (documentMode || unavailableReason) return;
+            if (
+              typeof __QWEN_HTML_EXPORT__ !== 'undefined' ||
+              documentMode ||
+              unavailableReason
+            )
+              return;
             if (opensSubagentDetails && singleSubagent && subagentDetails) {
               subagentDetails.onOpen(singleSubagent);
               return;

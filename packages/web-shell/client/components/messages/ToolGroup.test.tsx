@@ -118,6 +118,31 @@ it('matches video receipts when two turns share a provider call ID', () => {
   expect(html).not.toContain('a-only');
 });
 
+it('shows measured time on a failed Shell without timestamps', () => {
+  const card = renderToolLine(makeTool({ status: 'failed', durationMs: 5000 }));
+  expect(card.textContent).toContain('Failed');
+  expect(card.textContent).toContain('5s');
+});
+
+it.each([
+  [0, ''],
+  [2000, ''],
+  [2499, ''],
+  [2500, '3s'],
+  [5000, '5s'],
+] as const)(
+  'prefers the Shell measurement (%i ms) over the five-second span',
+  (durationMs, expected) => {
+    const card = renderToolLine(
+      makeTool({ startTime: 1000, endTime: 6000, durationMs }),
+      { forceExpanded: true },
+    );
+    const shell = card.querySelector('[data-shell-command-card]');
+    expect(shell).not.toBeNull();
+    expect(shell!.textContent?.match(/\d+s/)?.[0] ?? '').toBe(expected);
+  },
+);
+
 describe('ReadFile output availability', () => {
   it.each(['failed', 'completed'] as const)(
     'labels missing %s read details',
