@@ -9,7 +9,8 @@
 
 .headerHost {
   min-width: 0;
-  flex-shrink: 3;
+  /* Yield space before the Busy/status suffix; keep suffix shrink > 0 as ellipsis fallback. */
+  flex-shrink: 100;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -25,17 +26,10 @@
 .headerStatusText,
 .headerStatusTextNonBusy {
   min-width: 0;
+  flex-shrink: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.headerStatusText {
-  flex-shrink: 0;
-}
-
-.headerStatusTextNonBusy {
-  flex-shrink: 1;
 }
 
 @container (max-width: 40rem) {
@@ -45,6 +39,8 @@
   }
 
   .headerBadgeBusy {
+    /* Compact rows share .location with the phase pill; resist proportional squeeze. */
+    flex-shrink: 0.15;
     font-size: var(--web-shell-text-2xs);
   }
 
