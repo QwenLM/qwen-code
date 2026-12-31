@@ -1021,6 +1021,7 @@ export function createDaemonSessionActions({
       );
       pendingSessionLoadRef.current = undefined;
     }
+    pendingSessionLoadIdRef.current += 1;
     store.reset();
     setRestoreSessionId(undefined);
     setRestoreSessionContext(undefined);

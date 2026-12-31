@@ -8,7 +8,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DaemonClient } from '@qwen-code/sdk/daemon';
+import { DaemonClient, DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
 import { RetainedHistory } from './RetainedHistory';
 
@@ -103,16 +103,13 @@ it('reads only scoped pages, preserves newer rows on failure and retries the sam
 it('can page past invisible events and rejects a repeated cursor without appending rows', async () => {
   fetch
     .mockResolvedValueOnce(page('', 'prev'))
-    .mockResolvedValueOnce(page('duplicate', 'prev'))
-    .mockResolvedValueOnce(page('original'));
+    .mockResolvedValueOnce(page('duplicate', 'prev'));
   await show();
   expect(container.textContent).toContain('Load earlier');
   await act(async () => container.querySelector('button')!.click());
-  expect(container.textContent).toContain('Retry');
-  await act(async () => container.querySelector('button')!.click());
-  expect(container.textContent).toContain('original');
   expect(container.textContent).not.toContain('duplicate');
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(container.textContent).not.toContain('Retry');
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it('isolates same-ID workspace switches, session changes and replacement by live history', async () => {
@@ -140,18 +137,42 @@ it('isolates same-ID workspace switches, session changes and replacement by live
   expect(container.textContent).toBe('live');
 });
 
-it('rejects wrong identities and partial results; an empty terminal page stops loading', async () => {
-  fetch
-    .mockResolvedValueOnce(page('wrong', undefined, 'foreign'))
-    .mockResolvedValueOnce(
-      Response.json({ sessionId: 's', partial: true, events: [] }),
-    )
-    .mockResolvedValueOnce(page(''));
+it('rejects wrong identities and partial results as terminal errors', async () => {
+  fetch.mockResolvedValueOnce(page('wrong', undefined, 'foreign'));
   await show();
+  expect(container.textContent).toContain('Failed to load conversation');
+  expect(container.textContent).not.toContain('Retry');
   expect(container.textContent).not.toContain('wrong');
-  for (let i = 0; i < 2; i++) {
-    expect(container.textContent).toContain('Retry');
-    await act(async () => container.querySelector('button')!.click());
-  }
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('rejects partial pages without retrying them forever', async () => {
+  fetch.mockResolvedValueOnce(
+    Response.json({ sessionId: 's', partial: true, events: [] }),
+  );
+  await show();
+  expect(container.textContent).toContain('Failed to load conversation');
+  expect(container.textContent).not.toContain('Retry');
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('does not retry terminal HTTP transcript errors', async () => {
+  fetch.mockRejectedValueOnce(
+    new DaemonHttpError(
+      400,
+      { code: 'invalid_transcript_cursor', error: 'cursor expired' },
+      'transcript',
+    ),
+  );
+  await show();
+  expect(container.textContent).toContain('Failed to load conversation');
+  expect(container.textContent).not.toContain('Retry');
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('stops an empty terminal page without offering earlier history', async () => {
+  fetch.mockResolvedValueOnce(page(''));
+  await show();
   expect(container.textContent).toContain('No output in history');
+  expect(container.querySelector('button')).toBeNull();
 });

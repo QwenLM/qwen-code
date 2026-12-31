@@ -195,6 +195,23 @@ it.each(['unknown', 'checkout', 'missing'])(
   },
 );
 
+it('consumes the automatic attempt when the snapshot lookup fails', async () => {
+  const s = fixture();
+  s.client.listWorkspaceSessionsPage.mockRejectedValueOnce(
+    new Error('offline'),
+  );
+  await act(async () => {
+    s.send();
+  });
+  expect(s.failed).toHaveBeenCalledOnce();
+  expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledOnce();
+  await act(async () => {
+    s.send();
+  });
+  expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledOnce();
+  expect(s.actions.restoreWorktreeSession).not.toHaveBeenCalled();
+});
+
 it('hands off exactly one scoped client on repeated activation', async () => {
   const { result, actions, restored, connection } = fixture();
   expect(actions.restoreWorktreeSession).not.toHaveBeenCalled();

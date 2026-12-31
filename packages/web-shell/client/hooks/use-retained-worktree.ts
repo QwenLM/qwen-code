@@ -11,6 +11,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  WorktreeSnapshotUnavailableError,
   canSendAfterRestore,
   matchesRestoredCheckout,
   resumeEditorSubmit,
@@ -117,8 +118,12 @@ export function useRetainedWorktree(
   const restore = async (args?: Args) => {
     if (!canRestore || !active() || pending.current.has(key)) return;
     if (args && attempted.current === target) return;
+    if (args) attempted.current = target;
     const generation = owner.current;
     const sameVisit = () => owner.current === generation && isCurrent();
+    const cancelBeforeRestore = () => {
+      if (attempted.current === target) attempted.current = undefined;
+    };
     pending.current.add(key);
     setBusy(new Set(pending.current));
     const { sessionId, workspaceCwd } = target;
@@ -132,7 +137,14 @@ export function useRetainedWorktree(
           const page = await client.listWorkspaceSessionsPage(workspaceCwd, {
             cursor,
           });
-          if (!active() || !sameVisit() || !args[4]?.isCurrentDraft?.()) return;
+          if (!active() || !sameVisit()) {
+            cancelBeforeRestore();
+            return;
+          }
+          if (!args[4]?.isCurrentDraft?.()) {
+            cancelBeforeRestore();
+            return;
+          }
           snapshot = page.sessions.find(
             (s) => s.sessionId === sessionId && s.workspaceCwd === workspaceCwd,
           );
@@ -141,9 +153,8 @@ export function useRetainedWorktree(
           if (!cursor || seen.has(cursor)) break;
           seen.add(cursor);
         } while (cursor);
-        attempted.current = target;
         if (!snapshot || snapshot.isArchived || !canSendAfterRestore(snapshot))
-          throw new Error('Worktree snapshot unavailable');
+          throw new WorktreeSnapshotUnavailableError();
       }
       const restoredSession = await actions.restoreWorktreeSession(sessionId, {
         workspaceCwd,
