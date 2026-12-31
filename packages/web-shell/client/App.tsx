@@ -122,7 +122,6 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type RefObject,
-  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -649,7 +648,6 @@ import {
 import {
   artifactDisplayName,
   createProviderArtifactDownloader,
-  getArtifactPanelTabStops,
   resolvePendingArtifactJumpOpen,
   runArtifactLibrarySessionJump,
   type PendingArtifactJumpOpenRequest,
@@ -849,6 +847,7 @@ import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
+import { useArtifactPanelSurfaceFocus } from './hooks/useArtifactPanelSurfaceFocus';
 import { useSideTaskAlerts } from './hooks/useSideTaskAlerts';
 import { useSideTaskArchiveCatalog } from './hooks/useSideTaskArchiveCatalog';
 import { useEnvironmentSubSessions } from './hooks/useSubSessionTasks';
@@ -11715,62 +11714,13 @@ export function App({
       }
     };
   }, [dockedFullscreenActive, portalRoot]);
-  const handleArtifactPanelSurfaceKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (!artifactPanelFullscreen && !useFloatingArtifactPanel) return;
-      if (
-        event.defaultPrevented ||
-        event.key !== 'Tab' ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey
-      ) {
-        return;
-      }
-      if (!event.nativeEvent.composedPath().includes(event.currentTarget))
-        return;
-      const candidates = getArtifactPanelTabStops(event.currentTarget);
-      const first = candidates[0];
-      const last = candidates[candidates.length - 1];
-      let focused = getShadowAwareActiveElement(event.currentTarget);
-      while (focused?.shadowRoot?.activeElement) {
-        focused = focused.shadowRoot.activeElement;
-      }
-      if (!first || !last) {
-        if (focused === event.currentTarget) event.preventDefault();
-        return;
-      }
-      // Radix's drawer loop only sees light DOM, so own Tab before it can
-      // wrap from the filter past the file tree's shadow-root rows.
-      if (useFloatingArtifactPanel) {
-        const index = candidates.indexOf(focused as HTMLElement);
-        const next =
-          index < 0
-            ? event.shiftKey
-              ? last
-              : first
-            : candidates[
-                (index + (event.shiftKey ? -1 : 1) + candidates.length) %
-                  candidates.length
-              ];
-        event.preventDefault();
-        event.stopPropagation();
-        next?.focus();
-        return;
-      }
-      if (!event.shiftKey && focused === last) {
-        event.preventDefault();
-        first.focus();
-      } else if (
-        event.shiftKey &&
-        (focused === first || focused === event.currentTarget)
-      ) {
-        event.preventDefault();
-        last.focus();
-      }
-    },
-    [artifactPanelFullscreen, useFloatingArtifactPanel],
-  );
+  const handleArtifactPanelSurfaceKeyDown = useArtifactPanelSurfaceFocus({
+    artifactPanelOpen,
+    artifactPanelFullscreen,
+    useFloatingArtifactPanel,
+    portalRoot,
+    surfaceRef: artifactPanelFullscreenSurfaceRef,
+  });
   const floatingArtifactLayerActive =
     !managedMode && floatingArtifactPanelVisible;
   const artifactFullscreenLayerActive =
@@ -28369,8 +28319,6 @@ export function App({
       !connection.runtimeStopped &&
       !pendingSessionContext &&
       !sidebarSwitchingSessionId &&
-      !activePanel &&
-      mainView === 'chat' &&
       !onToast
         ? connection.sessionId
         : undefined,
@@ -28380,6 +28328,12 @@ export function App({
     open: openSideTask,
     setToasts,
   });
+  const appToastList = floatingArtifactLayerActive ? [] : toasts;
+  const hasAppSideTaskToast = appToastList.some((toast) => toast.onOpen);
+  const dockedPanelOpen = artifactPanelOpen && !useFloatingArtifactPanel;
+  const placeAppToasts =
+    artifactPanelFullscreen || dockedPanelOpen || hasAppSideTaskToast;
+  const offsetAppToasts = dockedPanelOpen && !artifactPanelFullscreen;
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -29274,9 +29228,23 @@ export function App({
           {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={capacityRecoveryDraft.onClose} onCancel={capacityRecoveryDraft.onCancel} />}
           {!onToast && (
             <ToastHost
-              toasts={floatingArtifactLayerActive ? toasts.filter((toast) => !toast.onOpen) : toasts}
+              toasts={appToastList}
               onDismiss={dismissToast}
               elevated={artifactPanelFullscreen}
+              className={
+                artifactPanelFullscreen
+                  ? styles.sideTaskToastBelowPanelHeader
+                  : placeAppToasts
+                    ? styles.sideTaskToastBelowAppHeader
+                    : undefined
+              }
+              style={
+                offsetAppToasts
+                  ? ({
+                      '--side-task-toast-inline-end': `${artifactPanelWidth + 16}px`,
+                    } as CSSProperties)
+                  : undefined
+              }
             />
           )}
           {workspaceContextActive && showResumeDialog && (
@@ -32824,10 +32792,6 @@ export function App({
                   <DrawerTitle className="sr-only">
                     {t('common.rightPanel')}
                   </DrawerTitle>
-                  <ToastHost
-                    toasts={toasts.filter((toast) => toast.onOpen)}
-                    onDismiss={dismissToast}
-                  />
                   <div
                     className="flex min-h-0 flex-1"
                     onKeyDown={handleArtifactPanelSurfaceKeyDown}
@@ -32841,6 +32805,11 @@ export function App({
                         variant="drawer"
                       />
                     </WebShellCustomizationProvider>
+                    <ToastHost
+                      toasts={toasts}
+                      onDismiss={dismissToast}
+                      className={styles.sideTaskToastBelowPanelHeader}
+                    />
                   </div>
                 </DrawerContent>
               </Drawer>

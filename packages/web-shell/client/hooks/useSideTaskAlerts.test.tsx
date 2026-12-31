@@ -32,7 +32,15 @@ afterEach(() => {
   store.markWorkspaceLiveStateUnavailable('/w');
   open.mockClear();
 });
-function Harness({ parent, focused }: { parent?: string; focused?: string }) {
+function Harness({
+  parent,
+  focused,
+  items = tasks,
+}: {
+  parent?: string;
+  focused?: string;
+  items?: typeof tasks;
+}) {
   const [toasts, setToasts] = useState<WebShellToast[]>([]);
   const t = useTranslator('en');
   useSideTaskAlerts({
@@ -40,7 +48,7 @@ function Harness({ parent, focused }: { parent?: string; focused?: string }) {
     client,
     cwd: '/w',
     parent,
-    tasks,
+    tasks: items,
     tabs:
       focused && parent
         ? [
@@ -66,10 +74,10 @@ function Harness({ parent, focused }: { parent?: string; focused?: string }) {
     />
   );
 }
-function view(parent?: string, focused?: string) {
+function view(parent?: string, focused?: string, items?: typeof tasks) {
   return (
     <I18nProvider language="en">
-      <Harness parent={parent} focused={focused} />
+      <Harness parent={parent} focused={focused} items={items} />
     </I18nProvider>
   );
 }
@@ -174,4 +182,31 @@ it('ignores stale requests, foreign rows, background work and ambiguous stops', 
   publish({ hasRunningBackgroundTasks: true });
   publish({});
   expect(alerts()).toHaveLength(0);
+});
+it('truncates titles without splitting a surrogate pair', () => {
+  const title = task.title;
+  task.title = `${'a'.repeat(79)}🚀tail`;
+  try {
+    mountReact(view('a'));
+    publish(running);
+    publish(error);
+    const text = alerts()[0]?.textContent ?? '';
+    expect(text).toContain(`${'a'.repeat(79)}🚀...`);
+    expect(text).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
+  } finally {
+    task.title = title;
+  }
+});
+it('updates task metadata after a catalog refresh', () => {
+  const root = mountReact(view('a'));
+  publish(running);
+  publish(approval);
+  const updated = [{ ...task, title: 'Renamed' }, tasks[1]];
+  rerenderReact(root, view('a', undefined, updated));
+  expect(alerts()[0]?.textContent).toContain('Renamed');
+  expect(alerts()[0]?.textContent).not.toContain('Build');
+  act(() => alerts()[0]!.querySelector('button')!.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith(updated[0]);
 });

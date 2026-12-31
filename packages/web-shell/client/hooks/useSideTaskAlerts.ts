@@ -22,13 +22,19 @@ import type {
 } from '../components/artifacts/ArtifactPanel';
 import { sideTaskStatusLabels } from '../components/artifacts/use-side-task-status';
 import { resolveSidebarSessionStatus } from '../components/sidebar/SessionStatusIcon';
+import { truncateText } from '../components/messages/toolFormatting';
 import {
   TOAST_AUTO_DISMISS_MS,
   MAX_TOASTS,
   type WebShellToast,
 } from '../components/ToastHost';
 
-function transition(last: DaemonSessionLiveState, row: DaemonSessionLiveState) {
+type SideTaskAlertKind = 'approval' | 'question' | 'error' | 'unread';
+
+function transition(
+  last: DaemonSessionLiveState,
+  row: DaemonSessionLiveState,
+): SideTaskAlertKind | undefined {
   const kind = resolveSidebarSessionStatus(row, false);
   if (kind === 'approval' || kind === 'question') {
     return kind !== resolveSidebarSessionStatus(last, false) ? kind : undefined;
@@ -44,6 +50,14 @@ function transition(last: DaemonSessionLiveState, row: DaemonSessionLiveState) {
   if (!kind && row.activeWorkState === 'idle' && row.hasTurnError === false)
     return 'unread';
   return;
+}
+
+function sideTaskAlertMessage(
+  t: ReturnType<typeof useTranslator>,
+  kind: SideTaskAlertKind,
+  title: string,
+) {
+  return `${t('sideTask.title')} · ${t(sideTaskStatusLabels[kind])} · ${truncateText(title, 80)}`;
 }
 
 export function useSideTaskAlerts({
@@ -71,12 +85,17 @@ export function useSideTaskAlerts({
   const focused =
     selected?.kind === 'side_task' ? selected.sessionId : undefined;
   const previous = useRef(new Map<string, DaemonSessionLiveState>());
+  const alertKinds = useRef(new Map<string, SideTaskAlertKind>());
   const since = useRef(0);
+  const latestTasks = useRef(tasks);
+  latestTasks.current = tasks;
   useLayoutEffect(() => {
     since.current = performance.now();
     const rows = previous.current;
+    const kinds = alertKinds.current;
     return () => {
       rows.clear();
+      kinds.clear();
       setToasts((items) =>
         items.some((item) => item.id.startsWith('side-task:'))
           ? items.filter((item) => !item.id.startsWith('side-task:'))
@@ -99,6 +118,7 @@ export function useSideTaskAlerts({
     );
     function clear(id: string) {
       rows.delete(id);
+      alertKinds.current.delete(id);
       setToasts((items) =>
         items.some((item) => item.id === `side-task:${id}`)
           ? items.filter((item) => item.id !== `side-task:${id}`)
@@ -106,6 +126,21 @@ export function useSideTaskAlerts({
       );
     }
     for (const id of rows.keys()) if (!eligible.has(id)) clear(id);
+    setToasts((items) => {
+      let changed = false;
+      const updated = items.map((item) => {
+        if (!item.id.startsWith('side-task:')) return item;
+        const id = item.id.slice('side-task:'.length);
+        const task = eligible.get(id);
+        const kind = alertKinds.current.get(id);
+        if (!task || !kind) return item;
+        const message = sideTaskAlertMessage(t, kind, task.title);
+        if (message === item.message) return item;
+        changed = true;
+        return { ...item, message };
+      });
+      return changed ? updated : items;
+    });
     if (!eligible.size) return;
     // A request already in flight may still describe the focused task.
     const subscribedAt = performance.now();
@@ -136,12 +171,18 @@ export function useSideTaskAlerts({
         rows.set(id, row);
         const kind = last && transition(last, row);
         if (!kind) continue;
+        alertKinds.current.set(id, kind);
         const toast: WebShellToast = {
           id: `side-task:${id}`,
           tone: kind === 'error' ? 'error' : 'info',
-          message: `${t('sideTask.title')} · ${t(sideTaskStatusLabels[kind])} · ${task.title.slice(0, 80)}`,
+          message: sideTaskAlertMessage(t, kind, task.title),
           dismissAt: Date.now() + TOAST_AUTO_DISMISS_MS,
-          onOpen: () => open(task),
+          onOpen: () => {
+            const current = latestTasks.current.find(
+              (item) => item.sessionId === id,
+            );
+            if (current) open(current);
+          },
         };
         setToasts((items) => [...items, toast].slice(-MAX_TOASTS));
       }

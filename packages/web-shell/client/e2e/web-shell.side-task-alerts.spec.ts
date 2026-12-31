@@ -104,19 +104,92 @@ for (const width of [1440, 390]) {
     await toast.getByRole('button', { name: 'Dismiss notification' }).click();
     await expect(toast).toHaveCount(0);
     await expect(child).not.toBeVisible();
+    await observe(false);
+    await observe(true);
+    await expect(action).toBeVisible();
+    await expect(toast).toContainText('Waiting for approval');
     if (width === 390) {
-      await page.setViewportSize({ width: 1440, height: 850 });
+      await page.getByRole('button', { name: 'More actions' }).click();
+      await page.getByRole('menuitem', { name: 'Toggle right panel' }).click();
+    } else {
       await page
         .getByRole('button', { name: 'Toggle right panel' })
         .first()
         .click();
-      await page.setViewportSize({ width, height: 850 });
-      await expect(
-        page.getByRole('dialog', { name: 'Right panel' }),
-      ).toBeVisible();
     }
-    await observe(false);
-    await observe(true);
+    const panel =
+      width === 390
+        ? page.getByRole('dialog', { name: 'Right panel' })
+        : page.locator('aside[aria-label="Right panel"]');
+    await expect(panel).toBeVisible();
+    if (width === 390) {
+      await expect
+        .poll(() =>
+          panel.evaluate((dialog) => {
+            const first = dialog.querySelector<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            return Boolean(
+              first && !first.closest('[data-web-shell-toast-host]'),
+            );
+          }),
+        )
+        .toBe(true);
+    }
+    await expect
+      .poll(async () => {
+        const toastBox = await toast.boundingBox();
+        const panelBox = await panel.boundingBox();
+        if (!toastBox || !panelBox) return false;
+        if (width === 1440) {
+          return toastBox.x + toastBox.width <= panelBox.x;
+        }
+        const headerBottom = await panel
+          .getByRole('button', { name: 'Toggle right panel' })
+          .evaluate(
+            (button) =>
+              button.parentElement?.parentElement?.getBoundingClientRect()
+                .bottom ?? 0,
+          );
+        return toastBox.y >= headerBottom;
+      })
+      .toBe(true);
+    await capture('panel-alert');
+    if (width === 1440) {
+      await panel.getByRole('button', { name: 'Fullscreen' }).click();
+      const fullscreen = page.getByRole('dialog', { name: 'Right panel' });
+      await expect(fullscreen).toBeVisible();
+      let reachedAction = false;
+      for (let index = 0; index < 80; index += 1) {
+        reachedAction = await page.evaluate(() =>
+          Boolean(
+            document.activeElement?.closest(
+              '[data-web-shell-toast-host] button:not([aria-label])',
+            ),
+          ),
+        );
+        if (reachedAction) break;
+        await page.keyboard.press('Tab');
+      }
+      expect(reachedAction).toBe(true);
+      await page.keyboard.press('Tab');
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            Boolean(
+              document.activeElement?.closest(
+                '[role="dialog"][aria-label="Right panel"], [data-web-shell-toast-host]',
+              ),
+            ),
+          ),
+        )
+        .toBe(true);
+      await fullscreen.getByRole('button', { name: 'Exit fullscreen' }).click();
+      await expect(panel).toBeVisible();
+    }
+    await panel.getByRole('button', { name: 'Toggle right panel' }).click();
+    await expect(panel).toBeHidden();
+    await expect(action).toBeVisible();
     if (width === 1440) await action.press('Enter');
     else await action.click();
     await completeReplay(page, daemon, sessionId, events.length);

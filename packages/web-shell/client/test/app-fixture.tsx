@@ -1182,6 +1182,7 @@ const {
         | undefined,
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
+      latestToastHostToasts: [] as Array<{ message: string }>,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
       latestTaskChipsTasks: null as
         | readonly DaemonSessionTaskWithWorkflowStatus[]
@@ -3434,8 +3435,12 @@ vi.doMock('../components/ToastHost', async () => {
       testState.toastRequestScopes.push({ message: args[1], scope: args[2] });
       return (actual.requestToast as (...a: unknown[]) => void)(...args);
     },
-    ToastHost: (props: { elevated?: boolean }) => {
+    ToastHost: (props: {
+      elevated?: boolean;
+      toasts?: Array<{ message: string }>;
+    }) => {
       testState.latestToastHostElevated = props.elevated ?? false;
+      testState.latestToastHostToasts = props.toasts ?? [];
       return React.createElement('div');
     },
   };
@@ -5008,6 +5013,7 @@ beforeEach(() => {
   testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
+  testState.latestToastHostToasts = [];
   testState.toastRequestScopes = [];
   testState.latestTaskChipsTasks = null;
   testState.latestTaskChipsIncludeAgents = null;

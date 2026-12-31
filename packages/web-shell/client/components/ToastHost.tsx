@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { useWebShellPortalRoot } from '../portalRoot';
@@ -107,18 +113,23 @@ interface ToastHostProps {
   onDismiss: (id: string) => void;
   /** Paint above dialog-backdrop-tier surfaces (fullscreen artifact panel). */
   elevated?: boolean;
+  className?: string;
+  style?: CSSProperties;
 }
 
 export function ToastHost({
   toasts,
   onDismiss,
   elevated = false,
+  className,
+  style,
 }: ToastHostProps) {
   const portalRoot = useWebShellPortalRoot();
   if (toasts.length === 0) return null;
   const host = (
     <div
-      className={`${styles.host} ${elevated ? styles.hostElevated : ''}`}
+      className={`${styles.host} ${elevated ? styles.hostElevated : ''} ${className ?? ''}`.trim()}
+      style={style}
       role="status"
       aria-live="polite"
       data-web-shell-toast-host
