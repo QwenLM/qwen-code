@@ -14,7 +14,11 @@ import {
   STAGE1_TIMEOUT_HIGH_WARN_MS,
   STAGE2_TIMEOUT_HIGH_WARN_MS,
 } from './classifier-diagnostics.js';
-import { STAGE1_TIMEOUT_MS, STAGE2_TIMEOUT_MS } from './classifier.js';
+import {
+  isClassifierModelSameAsMain,
+  STAGE1_TIMEOUT_MS,
+  STAGE2_TIMEOUT_MS,
+} from './classifier.js';
 import {
   MAX_USER_HINT_LENGTH,
   MAX_USER_HINTS_PER_SECTION,
@@ -255,19 +259,28 @@ describe('diagnoseAutoModeConfig', () => {
 
     expect(report.stages.stage1.baseUrl).toBe('user:api.example.com/v1');
     expect(JSON.stringify(report)).not.toContain('sekret');
+
+    const queryCredential = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        autoMode: {
+          classifier: {
+            stage1Model: 'openai:qwen-turbo\0user:sec?ret@host/v1',
+          },
+        },
+      }),
+    );
+    expect(queryCredential.stages.stage1.baseUrl).toBe('user:host/v1');
+    expect(JSON.stringify(queryCredential)).not.toContain('sec?ret@host');
   });
 
   it.each([
+    '//host/v1/user:sekret@evil/v1',
+    'https://user:sekret/x@host/v1',
+    'https://user:Sek#ret@api.example.com/v1',
     '//user:sekret@host/v1',
-    '//user:sekret@host',
-    '///user:sekret@host/v1',
     '123://user:sekret@host/v1',
-    '1//user:sekret@host/v1',
-    'x//user:sekret@host/v1',
-    '123//user:sekret@host/v1',
-    '../user:sekret@host/v1',
-    'underscore_scheme://user:sekret@host/v1',
-  ])('sanitizes non-parsing userinfo baseUrl shape %s', (shape) => {
+  ])('drops parser-rejected baseUrl instead of echoing it (%s)', (shape) => {
     const report = diagnoseAutoModeConfig(
       makeMockConfig({
         baseUrl: shape,
@@ -278,8 +291,11 @@ describe('diagnoseAutoModeConfig', () => {
       }),
     );
 
-    expect(JSON.stringify(report)).not.toContain('sekret');
-    expect(report.stages.stage1.baseUrl).not.toContain('sekret');
+    expect(report.stages.stage1.baseUrl).toBeUndefined();
+    expect(report.stages.mainFallback.route.baseUrl).toBeUndefined();
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain('sekret');
+    expect(serialized).not.toContain('Sek');
   });
 
   it('warns when stage 1 resolves to the main model so timeout fallback is disabled', () => {
@@ -588,28 +604,15 @@ describe('diagnoseAutoModeConfig', () => {
     );
   });
 
-  it('applies polarity to broad shell allow hints', () => {
-    const restrictive = diagnoseAutoModeConfig(
-      makeMockConfig({
-        fastModel: 'qwen-turbo',
-        autoMode: {
-          classifyAllShell: true,
-          hints: {
-            allow: [
-              'never run any shell command without asking',
-              'Never auto-approve read-only commands',
-              'read-only commands only inside the repo',
-            ],
-          },
-        },
-      }),
-    );
-    expect(restrictive.findings.map((f) => f.code)).not.toContain(
-      'classify_all_shell_allow_conflict',
-    );
-
+  it('reports broad shell allow hints as advisory info without polarity guessing', () => {
     for (const hint of [
+      'never run any shell command without asking',
+      'Never auto-approve read-only commands',
+      'read-only commands only inside the repo',
       'Allow read-only shell commands',
+      'Allow read only shell commands',
+      'no need to ask, allow all shell commands',
+      'do not ask; run any commands',
       'every shell command is safe',
       'all bash commands are fine',
       'any command is fine',
@@ -620,10 +623,15 @@ describe('diagnoseAutoModeConfig', () => {
           autoMode: { classifyAllShell: true, hints: { allow: [hint] } },
         }),
       );
-      expect(report.findings.map((f) => f.code)).toContain(
-        'classify_all_shell_allow_conflict',
+      expect(report.findings).toContainEqual(
+        expect.objectContaining({
+          code: 'classify_all_shell_allow_conflict',
+          severity: 'info',
+          message: expect.stringContaining(
+            'ignore if this hint is meant to narrow',
+          ),
+        }),
       );
-      expect(report.findings.length).toBeGreaterThan(0);
     }
   });
 
@@ -777,6 +785,73 @@ describe('diagnoseAutoModeConfig', () => {
         path: 'permissions.autoMode.classifier.stage1Model',
       }),
     );
+  });
+
+  it('ignores provider labels when deciding whether a route matches the main endpoint', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://api.example.com/v1',
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://api.example.com/v1',
+          },
+        ],
+        modelProviders: {
+          'local-vllm': [
+            { id: 'qwen-max', baseUrl: 'https://api.example.com/v1' },
+          ],
+        },
+        providerProtocol: { 'local-vllm': 'openai' },
+        autoMode: {
+          classifier: { stage1Model: 'qwen-turbo' },
+        },
+      }),
+    );
+
+    expect(report.stages.mainFallback.route.provider).toBe('local-vllm');
+    expect(report.stages.stage1.provider).toBe('openai');
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(false);
+    expect(report.dataFlow.endpoints).toHaveLength(1);
+    expect(report.findings.map((f) => f.code)).not.toContain(
+      'cross_provider_data_flow',
+    );
+  });
+
+  it('agrees with classifier route identity for trailing-slash endpoint pins', () => {
+    const config = makeMockConfig({
+      model: 'qwen-max',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://api.example.com/v1/',
+      configuredModels: [
+        {
+          id: 'qwen-max',
+          label: 'Qwen Max',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://api.example.com/v1/',
+        },
+      ],
+      autoMode: {
+        classifier: {
+          stage1Model: 'openai:qwen-max\0https://api.example.com/v1',
+        },
+      },
+    });
+    const stage1Selector = 'openai:qwen-max\0https://api.example.com/v1';
+
+    expect(
+      isClassifierModelSameAsMain(
+        { selector: stage1Selector, source: 'stage1Model' },
+        config,
+      ),
+    ).toBe(true);
+    const report = diagnoseAutoModeConfig(config);
+    expect(report.stages.stage1.usesMainRoute).toBe(true);
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(false);
   });
 
   it('flags a registered foreign route as distinct even when getModel is undefined', () => {

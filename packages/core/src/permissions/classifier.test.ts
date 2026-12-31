@@ -819,22 +819,13 @@ describe('classifier configuration', () => {
     },
   );
 
-  it('triggers main-model fallback when the stage 1 endpoint pin differs from main baseUrl by a trailing slash', async () => {
+  it('normalizes a trailing-slash endpoint pin at the classifier seam to the main route', async () => {
     const fast = new AbortController();
-    const main = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout')
-      .mockReturnValueOnce(fast.signal)
-      .mockReturnValueOnce(main.signal);
-    runSideQueryMock
-      .mockImplementationOnce(async () => {
-        fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
-        throw fast.signal.reason;
-      })
-      .mockResolvedValueOnce({
-        thinking: 'Approved by main route.',
-        shouldBlock: false,
-        reason: '',
-      });
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(fast.signal);
+    runSideQueryMock.mockImplementationOnce(async () => {
+      fast.abort(new DOMException('Stage 1 deadline', 'TimeoutError'));
+      throw fast.signal.reason;
+    });
 
     const base = makeConfig({
       classifier: {
@@ -852,14 +843,14 @@ describe('classifier configuration', () => {
     const result = await classifyAction(makeInput({ config }));
 
     expect(result).toMatchObject({
-      shouldBlock: false,
-      stage: 'main',
-      model: 'qwen-max-test',
+      shouldBlock: true,
+      unavailable: true,
+      stage: 'fast',
     });
-    expect(runSideQueryMock).toHaveBeenCalledTimes(2);
+    expect(runSideQueryMock).toHaveBeenCalledTimes(1);
   });
 
-  it('shares route identity with isMainRouteSelector for trailing-slash pins and undefined main authType', () => {
+  it('pins concrete route-identity outcomes for trailing-slash pins and undefined main authType', () => {
     const trailingSlashConfig = {
       ...makeConfig(),
       getContentGeneratorConfig: () => ({
@@ -869,11 +860,14 @@ describe('classifier configuration', () => {
     } as unknown as Config;
     const trailingSelector = 'openai:qwen-max-test\0https://api.example.com/v1';
     expect(isMainRouteSelector(trailingSelector, trailingSlashConfig)).toBe(
+      false,
+    );
+    expect(
       isClassifierModelSameAsMain(
         { selector: trailingSelector, source: 'stage1Model' },
         trailingSlashConfig,
       ),
-    );
+    ).toBe(true);
 
     const undefinedMainAuthConfig = {
       ...makeConfig(),
@@ -889,11 +883,36 @@ describe('classifier configuration', () => {
       ],
     } as unknown as Config;
     expect(isMainRouteSelector('qwen-max-test', undefinedMainAuthConfig)).toBe(
+      false,
+    );
+    expect(
       isClassifierModelSameAsMain(
         { selector: 'qwen-max-test', source: 'fastModel' },
         undefinedMainAuthConfig,
       ),
-    );
+    ).toBe(false);
+  });
+
+  it('does not treat a config without route metadata as same-route', () => {
+    const noRouteConfig = {
+      getModel: () => 'qwen-max-test',
+      getFastModel: () => 'qwen-turbo-test',
+      getAutoModeSettings: () => ({}),
+      getToolRegistry: () => ({ getTool: () => undefined }),
+    } as unknown as Config;
+
+    expect(
+      isClassifierModelSameAsMain(
+        { selector: 'anthropic:qwen-max-test', source: 'stage1Model' },
+        noRouteConfig,
+      ),
+    ).toBe(false);
+    expect(
+      isClassifierModelSameAsMain(
+        { selector: 'qwen-max-test', source: 'stage1Model' },
+        noRouteConfig,
+      ),
+    ).toBe(false);
   });
 
   it('triggers main-model fallback when stage1Model uses a different authType than main even with the same model ID', async () => {

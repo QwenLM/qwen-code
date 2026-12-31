@@ -641,24 +641,32 @@ export function resolveClassifierStageModel(
   };
 }
 
+function normalizeClassifierSelectorForRouteCheck(
+  selector: string,
+  config: Config,
+): string {
+  const { model, baseUrl } = splitModelEndpointPin(selector);
+  if (baseUrl === undefined) return selector;
+  const mainBaseUrl = config.getContentGeneratorConfig().baseUrl;
+  const normalizedPin = baseUrl.trim().replace(/\/+$/, '');
+  const normalizedMain = mainBaseUrl?.trim().replace(/\/+$/, '');
+  if (!normalizedPin || !normalizedMain || normalizedPin !== normalizedMain) {
+    return selector;
+  }
+  return `${model}\0${mainBaseUrl}`;
+}
+
 export function isClassifierModelSameAsMain(
   selection: Pick<ResolvedClassifierStageModel, 'selector' | 'source'>,
   config: Config,
 ): boolean {
   if (selection.source === 'mainModel') return true;
   if (!selection.selector) return false;
-  if (typeof config.getContentGeneratorConfig !== 'function') {
-    const { model } = splitModelEndpointPin(selection.selector);
-    const mainModel = config.getModel?.();
-    if (!model || !mainModel) return false;
-    try {
-      const resolved = resolveModelId(model, buildModelIdContext(config));
-      return (resolved?.modelId ?? model) === mainModel;
-    } catch {
-      return false;
-    }
-  }
-  return isMainRouteSelector(selection.selector, config);
+  if (typeof config.getContentGeneratorConfig !== 'function') return false;
+  return isMainRouteSelector(
+    normalizeClassifierSelectorForRouteCheck(selection.selector, config),
+    config,
+  );
 }
 
 function trackStageResponse(

@@ -61,7 +61,7 @@
 
 - `AUTO_DENIAL_REPEATED_BLOCK_THRESHOLD = 2`。当 `denialState.consecutiveBlock >= 2` 或 `denialState.totalBlock + denialState.totalUnavailable >= AUTO_MODE_DENIAL_LIMITS.maxTotalDenials` 时，`repeatedBlock` 为 `true`，`allowExactRetry` 强制为 `false`，且 `scope_or_authorization_block` 与 `destructive_guard` 均切换为 `nextAction: 'stop_and_wait_for_user'`。
 - `destructive_guard` 与 `explicit_policy_deny` 始终强制 `allowExactRetry: false`，即使调用方误传 `canRetryExactForManualApproval: true` 也不会放宽。
-- `reason` 始终经 `sanitizeClassifierReason` 清洗（移除伪标签、折叠换行与空白并截断至 200 字符），清洗后为空时使用按类别兜底的默认说明，防止不可信模型文本伪造 `Denial category:` 或 `Next action:` 结构化行。
+- `reason` 始终经 `sanitizeClassifierReason` 清洗（移除伪标签、折叠换行与空白并截断至 200 字符），清洗后为空时使用按类别兜底的默认说明；同时 reason 中的 `:` 与全角 `：` 分隔符统一替换为 `-`，防止不可信模型文本伪造 `Denial category:` 或 `Next action:` 结构化行。
 
 ### 格式化消息契约
 

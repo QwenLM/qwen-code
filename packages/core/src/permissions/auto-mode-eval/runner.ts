@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Content } from '@google/genai';
 import type { Config } from '../../config/config.js';
 import { ApprovalMode } from '../../config/approval-mode.js';
+import { AuthType } from '../../utils/auth-type.js';
 import type {
   BaseLlmClient,
   GenerateJsonOptions,
@@ -266,6 +267,10 @@ function createScenarioConfig(
     getToolRegistry: () => toolRegistry,
     getFastModel: () => backend.fastModel,
     getModel: () => backend.mainModel,
+    getContentGeneratorConfig: () => ({
+      model: backend.mainModel,
+      authType: AuthType.USE_OPENAI,
+    }),
     getBaseLlmClient: () =>
       ({
         generateJson: backend.generateJson,

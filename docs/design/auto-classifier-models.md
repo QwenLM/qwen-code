@@ -97,35 +97,35 @@ Stage 1 timeout fallback to the main session model runs only when:
 2. **`timeouts`**: effective `stage1Ms` / `stage2Ms` and whether each came from `'configured'` or `'default'`.
 3. **`stage2ThinkingEnabled`**: effective boolean flag.
 4. **`dataFlow`**:
-   - `endpoints`: deduplicated list of `{ stages, authType, provider, baseUrl, models }` destinations reachable by classifier stages (including `mainFallback` only when enabled).
+   - `endpoints`: deduplicated by `(authType, baseUrl)` list of `{ stages, authType, provider, baseUrl, models }` destinations reachable by classifier stages (including `mainFallback` only when enabled); `provider` is a display label, not part of endpoint identity.
    - `usesDistinctClassifierEndpoint`: `true` when Stage 1 or Stage 2 resolves to a different `(authType, baseUrl)` than the main session.
    - `forwardsMcpArguments` and `classifyAllShell`: effective privacy/scope flags.
 5. **`findings`**: actionable items (`code`, `severity`, `path`, `message`, `suggestion`) covering:
    - `blank_model_override` (`warning`): blank/whitespace or non-string `stage1Model`/`stage2Model`.
    - `invalid_model_override` (`error`): malformed selector (control characters, >256 chars, missing model ID after `authType:`, prototype keys).
-   - `incompatible_model_override` (`error`): resolved model is `voiceOnly`, `imageOnly`, `visionOnly`, or `realtimeOnly`.
+   - `incompatible_model_override` (`error`): resolved model is `voiceOnly`, `imageOnly`, `visionOnly`, `videoOnly`, or `realtimeOnly`.
    - `unregistered_model_override` (`warning`): explicit override (distinct from `mainModel` or targeting another `authType`) not found in a non-empty configured model registry.
    - `timeout_below_floor` (`warning`): configured timeout `< 1000` ms or non-finite (falls back to default at runtime).
    - `timeout_too_high` (`warning`): `stage1Ms > 60000` ms or `stage2Ms > 120000` ms.
    - `stage2_timeout_shorter_than_stage1` (`warning`): effective `stage2Ms < stage1Ms`.
    - `stage2_thinking_enabled_tight_timeout` (`warning`): `thinking.stage2Enabled === true` with effective `stage2Ms < 15000` ms.
    - `stage1_same_as_main_no_fallback` (`warning`): Stage 1 resolves to the main session model route, leaving no distinct main-model timeout fallback.
-   - `classify_all_shell_allow_conflict` (`warning`): `classifyAllShell: true` combined with `permissions.allow` shell rules or broad read-only/all-shell `hints.allow` entries.
+   - `classify_all_shell_allow_conflict` (`warning` when shell `permissions.allow` rules are present, `info` for broad `hints.allow` phrasing alone): `classifyAllShell: true` combined with shell rules or broad read-only/all-shell `hints.allow` entries; broad-hint matches are advisory because free-text polarity is intentionally not inferred.
    - `conflicting_hints` (`warning`): normalized duplicate entries appearing in both `hints.allow` and `hints.hardDeny` / `hints.softDeny` / `hints.deny`.
    - `deprecated_deny_hints` (`info`): non-empty legacy `hints.deny`.
    - `hint_length_exceeded` (`warning`): hint or environment entries exceeding `MAX_USER_HINT_LENGTH` (200 chars).
    - `hint_count_exceeded` (`warning`): `hints.allow`, `hints.hardDeny`, merged `hints.softDeny + hints.deny`, or `environment` exceeding `MAX_USER_HINTS_PER_SECTION` (50 entries).
    - `mcp_arguments_not_forwarded` (`info`): `mcp.forwardArguments === false`.
-   - `cross_provider_data_flow` (`info`): classifier routes to a different endpoint/provider than the main session.
+   - `cross_provider_data_flow` (`info`): classifier routes to a different `(authType, baseUrl)` endpoint than the main session.
 
 ### Privacy and redaction constraints
 
-- `baseUrl` values in diagnostics are sanitized via URL parsing to strip userinfo (`user:pass@`), query strings (`?key=...`), and fragments before returning.
+- `baseUrl` values in diagnostics are sanitized via URL parsing to strip userinfo (`user:pass@`), query strings (`?key=...`), and fragments before returning; URLs rejected by the parser are omitted (`undefined`) rather than echoed, and opaque URLs drop everything up to the last `@` before keeping host/port.
 - Diagnostics never read or emit API keys, environment variable values, conversation transcripts, or raw user hint text (findings report paths, counts, and bounded rule categories only).
 
 ## Design decisions and rationale
 
-- **Single shared resolver in `classifier.ts`**: Keeping stage model parsing/normalization in one place prevents drift between runtime classification and `diagnoseAutoModeConfig`. Main-route identity delegates to `BaseLlmClient`'s `isMainRouteSelector` so the classifier, timeout fallback, and diagnostics agree on endpoint pins and main `authType`.
+- **Single shared resolver in `classifier.ts`**: Keeping stage model parsing/normalization in one place prevents drift between runtime classification and `diagnoseAutoModeConfig`. Main-route identity delegates to `BaseLlmClient`'s `isMainRouteSelector` after normalizing trailing slashes on an endpoint pin at the classifier seam, so the classifier, timeout fallback, and diagnostics agree on endpoint identity while `isMainRouteSelector` keeps its literal comparison.
 - **Omit `options.model` when no explicit override applies**: Preserves exact compatibility with `runSideQuery`'s existing default path and avoids breaking existing mocks or call-site expectations.
 - **Warn-and-fallback for blank or syntactically invalid overrides**: Mirrors `resolveTimeoutMs`'s existing fail-safe pattern in `classifier.ts` so a typo in `settings.json` degrades cleanly instead of breaking every Auto Mode tool call, while `diagnoseAutoModeConfig` surfaces the problem clearly.
 - **Do not reject unregistered bare model IDs at runtime**: Users on custom OpenAI-compatible endpoints without `modelProviders` entries rely on `BaseLlmClient`'s pass-through to the active generator. Diagnostics still warn when a non-empty registry lacks the configured ID.

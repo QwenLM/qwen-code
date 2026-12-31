@@ -97,35 +97,35 @@ Stage 1 超时触发主会话模型复核的条件为同时满足：
 2. **`timeouts`**：生效的 `stage1Ms` / `stage2Ms` 及各自来源（`'configured'` 或 `'default'`）。
 3. **`stage2ThinkingEnabled`**：生效布尔开关。
 4. **`dataFlow`**：
-   - `endpoints`：按目标聚合去重后的 `{ stages, authType, provider, baseUrl, models }` 列表（仅当 `mainFallback.enabled` 时计入主模型回退阶段）。
+   - `endpoints`：按 `(authType, baseUrl)` 聚合去重后的 `{ stages, authType, provider, baseUrl, models }` 列表（仅当 `mainFallback.enabled` 时计入主模型回退阶段）；`provider` 仅作展示标签，不参与端点身份判定。
    - `usesDistinctClassifierEndpoint`：当 Stage 1 或 Stage 2 路由到与主会话不同的 `(authType, baseUrl)` 时为 `true`。
    - `forwardsMcpArguments` 与 `classifyAllShell`：生效的数据暴露与审查范围标记。
 5. **`findings`**：可操作诊断条目（`code`、`severity`、`path`、`message`、`suggestion`），覆盖：
    - `blank_model_override`（`warning`）：`stage1Model`/`stage2Model` 为空白字符串或非字符串。
    - `invalid_model_override`（`error`）：选择器格式非法（控制字符、超过 256 字符、`authType:` 后缺少模型 ID、原型键名）。
-   - `incompatible_model_override`（`error`）：解析出的模型标记为 `voiceOnly`、`imageOnly`、`visionOnly` 或 `realtimeOnly`。
+   - `incompatible_model_override`（`error`）：解析出的模型标记为 `voiceOnly`、`imageOnly`、`visionOnly`、`videoOnly` 或 `realtimeOnly`。
    - `unregistered_model_override`（`warning`）：显式覆盖的模型（不同于主模型或指定其他 `authType`）在非空已配置模型注册表中未找到。
    - `timeout_below_floor`（`warning`）：配置超时 `< 1000` ms 或非有限数字（运行时回退默认）。
    - `timeout_too_high`（`warning`）：`stage1Ms > 60000` ms 或 `stage2Ms > 120000` ms。
    - `stage2_timeout_shorter_than_stage1`（`warning`）：生效 `stage2Ms < stage1Ms`。
    - `stage2_thinking_enabled_tight_timeout`（`warning`）：开启 `thinking.stage2Enabled` 且生效 `stage2Ms < 15000` ms。
    - `stage1_same_as_main_no_fallback`（`warning`）：Stage 1 解析路由与主会话模型相同，超时时无备用主模型复核。
-   - `classify_all_shell_allow_conflict`（`warning`）：`classifyAllShell: true` 与 `permissions.allow` 中的 shell 规则或宽泛放行只读/全部 shell 命令的 `hints.allow` 同时存在。
+   - `classify_all_shell_allow_conflict`（存在 shell `permissions.allow` 规则时为 `warning`，仅宽泛 `hints.allow` 措辞时为 `info`）：`classifyAllShell: true` 与 shell 规则或宽泛放行只读/全部 shell 命令的 `hints.allow` 提示同时出现；宽泛提示只作建议，因为这里刻意不推断自由文本的否定极性。
    - `conflicting_hints`（`warning`）：规范化后同时出现在 `hints.allow` 与 `hints.hardDeny` / `hints.softDeny` / `hints.deny` 中的重复条目。
    - `deprecated_deny_hints`（`info`）：使用了已废弃的 `hints.deny`。
    - `hint_length_exceeded`（`warning`）：存在超过 `MAX_USER_HINT_LENGTH`（200 字符）的 hint 或 environment 条目。
    - `hint_count_exceeded`（`warning`）：`hints.allow`、`hints.hardDeny`、合并后的 `hints.softDeny + hints.deny` 或 `environment` 超过 `MAX_USER_HINTS_PER_SECTION`（50 条）。
    - `mcp_arguments_not_forwarded`（`info`）：`mcp.forwardArguments === false`。
-   - `cross_provider_data_flow`（`info`）：分类器路由到与主会话不同的 provider/端点。
+   - `cross_provider_data_flow`（`info`）：分类器路由到与主会话不同的 `(authType, baseUrl)` 端点。
 
 ### 隐私与脱敏约束
 
-- 诊断摘要中的 `baseUrl` 经 URL 解析脱敏，移除 userinfo（`user:pass@`）、查询参数（`?key=...`）和 fragment。
+- 诊断摘要中的 `baseUrl` 经 URL 解析脱敏，移除 userinfo（`user:pass@`）、查询参数（`?key=...`）和 fragment；URL 解析器拒绝的输入直接省略（`undefined`）而不会回显；opaque URL 保留 host/port 前会丢弃最后一个 `@` 及之前的内容。
 - 诊断绝不读取或输出 API Key、环境变量值、会话对话内容或原始用户 hint 正文（仅报告配置路径、计数与受控类别）。
 
 ## 设计决策与理由
 
-- **在 `classifier.ts` 中维护唯一共享解析器**：运行时分类与 `diagnoseAutoModeConfig` 复用同一解析实现，避免行为与诊断漂移。主路由判定直接委托 `BaseLlmClient` 的 `isMainRouteSelector`，使分类器、超时回退与诊断在端点 pin 和主 `authType` 上保持一致。
+- **在 `classifier.ts` 中维护唯一共享解析器**：运行时分类与 `diagnoseAutoModeConfig` 复用同一解析实现，避免行为与诊断漂移。主路由判定在分类器边界归一化端点 pin 的尾斜杠后再委托 `BaseLlmClient` 的 `isMainRouteSelector`，使分类器、超时回退与诊断在端点身份上保持一致，同时保持 `isMainRouteSelector` 的字面比较语义不变。
 - **未配置显式覆盖时省略 `options.model`**：与 `runSideQuery` 既有默认路径保持 100% 兼容，不破坏既有调用契约与测试。
 - **空白或语法非法覆盖采取告警并安全回退**：延续 `classifier.ts` 中 `resolveTimeoutMs` 的容错模式，避免单条拼写错误瘫痪全部 Auto 模式审批，同时由 `diagnoseAutoModeConfig` 明确暴露问题。
 - **运行时不拒绝未注册的裸模型 ID**：使用自定义 OpenAI 兼容端点且未配 `modelProviders` 的用户依赖 `BaseLlmClient` 透传到当前 generator；当注册表非空时由诊断给出 `unregistered_model_override` 告警。

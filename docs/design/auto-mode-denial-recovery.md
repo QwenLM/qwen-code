@@ -61,7 +61,7 @@ Key invariants:
 
 - `AUTO_DENIAL_REPEATED_BLOCK_THRESHOLD = 2`. When `denialState.consecutiveBlock >= 2` or `denialState.totalBlock + denialState.totalUnavailable >= AUTO_MODE_DENIAL_LIMITS.maxTotalDenials`, `repeatedBlock` is `true`, `allowExactRetry` is forced to `false`, and `nextAction` transitions to `stop_and_wait_for_user` for both `scope_or_authorization_block` and `destructive_guard`.
 - `destructive_guard` and `explicit_policy_deny` always enforce `allowExactRetry: false`, even if a caller passes `canRetryExactForManualApproval: true`.
-- `reason` is always sanitized through `sanitizeClassifierReason` (stripping pseudo-tags, collapsing newlines/whitespace, and capping length at 200 characters) with a non-empty category default when blank, so untrusted model text cannot forge structured `Denial category:` or `Next action:` lines.
+- `reason` is always sanitized through `sanitizeClassifierReason` (stripping pseudo-tags, collapsing newlines/whitespace, and capping length at 200 characters) with a non-empty category default when blank, and all `:` / `：` separators in the reason are replaced with `-`, so untrusted model text cannot forge structured `Denial category:` or `Next action:` lines.
 
 ### Formatted message contract
 

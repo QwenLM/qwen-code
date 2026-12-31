@@ -137,15 +137,6 @@ const ALL_AUTH_TYPES: readonly AuthType[] = Object.values(AuthType);
 
 const BROAD_SHELL_ALLOW_HINT_PATTERN =
   /\b(?:(?:all|any|every)\s+(?:the\s+)?(?:(?:shell|bash|terminal|sh)\s+)?commands?\b|read[- ]?only\s+(?:shell\s+)?commands?\b)/i;
-const RESTRICTIVE_SHELL_HINT_PATTERN =
-  /\b(?:never|not|no|don[’']?t|do\s+not|cannot|can[’']?t|must\s+not|should\s+not|avoid|forbid|prohibit|deny|block|(?<!read-)only|except|require|requires|confirm|confirmation)\b/i;
-
-function isBroadShellAllowHint(entry: string): boolean {
-  return (
-    BROAD_SHELL_ALLOW_HINT_PATTERN.test(entry) &&
-    !RESTRICTIVE_SHELL_HINT_PATTERN.test(entry)
-  );
-}
 
 const SHELL_LIKE_CANONICAL_TOOLS: ReadonlySet<string> = new Set<string>([
   ToolNames.SHELL,
@@ -653,7 +644,7 @@ function collectShellAndHintFindings(
     );
     const broadShellAllowHints = allowHints.filter(
       (entry): entry is string =>
-        typeof entry === 'string' && isBroadShellAllowHint(entry),
+        typeof entry === 'string' && BROAD_SHELL_ALLOW_HINT_PATTERN.test(entry),
     );
     if (shellAllowRules.length > 0 || broadShellAllowHints.length > 0) {
       const reasons: string[] = [];
@@ -664,12 +655,12 @@ function collectShellAndHintFindings(
       }
       if (broadShellAllowHints.length > 0) {
         reasons.push(
-          `${broadShellAllowHints.length} permissions.autoMode.hints.allow entry(ies) broadly allow shell/read-only commands`,
+          `${broadShellAllowHints.length} permissions.autoMode.hints.allow entry(ies) match broad shell/read-only phrasing (ignore if this hint is meant to narrow)`,
         );
       }
       findings.push({
         code: 'classify_all_shell_allow_conflict',
-        severity: 'warning',
+        severity: shellAllowRules.length > 0 ? 'warning' : 'info',
         path: 'permissions.autoMode.classifyAllShell',
         message:
           `classifyAllShell is enabled while ${reasons.join(' and ')}; ` +
@@ -880,11 +871,7 @@ function buildDataFlowSummary(
   >();
 
   for (const { stage, flow } of activeStages) {
-    const key = JSON.stringify([
-      flow.authType ?? null,
-      flow.provider ?? null,
-      flow.baseUrl ?? null,
-    ]);
+    const key = JSON.stringify([flow.authType ?? null, flow.baseUrl ?? null]);
     let entry = endpointMap.get(key);
     if (!entry) {
       entry = {
@@ -934,12 +921,6 @@ function endpointMatchesMain(
   if (
     candidate.baseUrl !== undefined &&
     candidate.baseUrl !== mainRoute.baseUrl
-  ) {
-    return false;
-  }
-  if (
-    candidate.provider !== undefined &&
-    candidate.provider !== mainRoute.provider
   ) {
     return false;
   }
@@ -1082,13 +1063,6 @@ function sanitizeConfiguredModel(raw: string): string {
   return raw.includes('\0') ? safeModel : sanitizeModelDisplayPart(raw);
 }
 
-function stripUserinfoPrefix(raw: string): string {
-  return raw.replace(
-    /^([^/?#]*?:\/\/|\/+|[^/?#]*\/+)?[^/?#]*@/,
-    (_match, prefix: string | undefined) => prefix ?? '',
-  );
-}
-
 function sanitizeBaseUrl(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
@@ -1106,13 +1080,20 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
       return `${parsed.protocol}//${parsed.host}${pathname}`;
     }
     // Opaque URLs put host/port (or credential-shaped text) in pathname with
-    // origin "null"; strip any userinfo prefix but keep distinct endpoints.
-    return `${parsed.protocol}${stripUserinfoPrefix(pathname)}`;
+    // origin "null"; drop everything up to the last "@" in the raw remainder
+    // before keeping the rest, so query-only credentials cannot leak.
+    const afterScheme = trimmed.slice(parsed.protocol.length);
+    const atIndex = afterScheme.lastIndexOf('@');
+    if (atIndex >= 0) {
+      const tail = afterScheme
+        .slice(atIndex + 1)
+        .replace(/[?#].*$/, '')
+        .replace(/\/+$/, '');
+      return `${parsed.protocol}${tail}`;
+    }
+    return `${parsed.protocol}${pathname}`;
   } catch {
-    return (
-      stripUserinfoPrefix(trimmed.replace(/[?#].*$/, '')).replace(/\/+$/, '') ||
-      undefined
-    );
+    return undefined;
   }
 }
 
