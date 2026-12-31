@@ -18,7 +18,9 @@
 
 需要区分已确认移除和普通 404 时，代理会在查询中设置 `includeRemoved`，包括 Gateway 仍保留旧记录时的移除重试。普通查询仍隐藏已移除的工作区。导入和恢复事件刷新选择器并保留草稿。Worker 按解析后的 Git 状态路径检查差异，每次重命名只计一次，普通文件替换父目录时将原先受跟踪的子文件视为已删除。
 
-Worker 的 `diff` 与 Serve 的 `readWorkspaceGit` 都会拒绝链接计数 `nlink !== 1` 的已跟踪普通文件。Serve 在读取后重新检查目标文件，若文件发生变化或不再符合读取条件，则丢弃预览。numstat 行数统计仍可能计入被隐藏路径。旧版 Worker 协议在统计变更和检查文件时保留已跟踪文件名的原始字节，确保能区分不同的非 UTF-8 文件名。版本 1 继续严格检查 UTF-8 编码。Serve 的 `readWorkspaceGit` 在预检后所有 git 命令均通过私有临时 git-dir 覆盖层执行，其 `config` 与 `config.worktree` 来自单次禁止跟随读取的副本并对覆盖层副本做键扫描，`info/attributes` 追加 `* -filter`，且覆盖层命令将 `GIT_COMMON_DIR` 指向覆盖层；链接工作区保留 `commondir` 与 `reftable` 链接，因此普通仓库与链接工作区在预检后替换实时 `.git/config` 都无法加载 filter 驱动。
+Worker 的 `diff` 与 Serve 的 `readWorkspaceGit` 都会拒绝链接计数 `nlink !== 1` 的已跟踪普通文件。Serve 在读取后重新检查目标文件，若文件发生变化或不再符合读取条件，则丢弃预览。numstat 行数统计仍可能计入被隐藏路径。两种 Worker 协议都能区分 Git 返回的非 UTF-8 已跟踪文件名。版本 1 将无法按 UTF-8 解码的非 ASCII 字节序列按字节写成小写十六进制的 `~xHH`，文件名中恰好匹配转义格式的波浪号写成 `~x7e`。客户端将返回的路径原样传给 `diffFile`。在 POSIX 系统上，预览这类字节路径需要 `xargs -0` 将原始参数传给 Git。Worker 仍要求分支名、日志与补丁正文使用 UTF-8。
+
+Serve 拒绝读取符号链接形式的 `config` 或 `info/attributes`，也拒绝读取超过 256 KiB 的 `info/attributes`。Serve 的 `readWorkspaceGit` 在预检后所有 git 命令均通过私有临时 git-dir 覆盖层执行，其 `config` 与 `config.worktree` 来自单次禁止跟随读取的副本并对覆盖层副本做键扫描，`info/attributes` 追加 `* -filter`，且覆盖层命令将 `GIT_COMMON_DIR` 指向覆盖层；链接工作区保留 `commondir` 与 `reftable` 链接，因此普通仓库与链接工作区在预检后替换实时 `.git/config` 都无法加载 filter 驱动。
 
 共享的 Java EXTERNAL Git 路径使用 Worker Git 协议版本 1；Serve 管理的工作区菜单端点则通过一个按「缺少 `protocolVersion`」分派的独立 legacy Worker 处理器保留原有请求形状，使通用托管 Git 读取与工作区菜单同时可用。
 

@@ -731,12 +731,14 @@ describe('Personal worker workspace navigation', () => {
     });
 
     it('drops the removed row even if reloading the managed list fails', async () => {
-      await render({ sessionId: undefined }, catalog);
+      const onWorkspaceRemoved = vi.fn();
+      await render({ sessionId: undefined, onWorkspaceRemoved }, catalog);
       expect(group(workspaceId)).not.toBeNull();
       list.mockRejectedValueOnce(new Error('refresh failed'));
       await act(async () =>
         notifyManagedWorkspaceRemoval(provider.storageKey, workspaceId),
       );
+      expect(onWorkspaceRemoved.mock.calls).toEqual([[workspaceId]]);
       expect(container.textContent).toContain('refresh failed');
       expect(group(workspaceId)).toBeNull();
     });

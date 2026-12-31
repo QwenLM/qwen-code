@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { constants, createWriteStream } from 'node:fs';
 import {
@@ -155,6 +156,31 @@ const diff = [
 const others = ['ls-files', '-z', '--others', '--exclude-standard'];
 type Git = (...args: string[]) => Promise<string>;
 
+// Git -z paths are byte strings. Escape non-UTF-8 runs for the JSON path
+// field, including the leading tilde of any literal escape in a filename.
+function gitPaths(bytes: Buffer): string {
+  return bytes
+    .toString('latin1')
+    .replace(/~(?=x(?:7e|[89a-f][\da-f]))|[\x80-\xff]+/g, (run) => {
+      if (run === '~') return '~x7e';
+      const raw = Buffer.from(run, 'latin1');
+      if (isUtf8(raw)) return raw.toString();
+      return raw.toString('hex').replace(/../g, '~x$&');
+    });
+}
+
+function pathBytes(path: string): Buffer {
+  if (!path.includes('~x')) return Buffer.from(path);
+  return Buffer.from(
+    Buffer.from(path)
+      .toString('latin1')
+      .replace(/~x(7e|[89a-f][\da-f])/g, (_, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      ),
+    'latin1',
+  );
+}
+
 export function execGit(
   argv: string[],
   options: {
@@ -164,21 +190,30 @@ export function execGit(
     maxBytes: number;
     signal?: AbortSignal;
     stdin?: string;
+    rawPathspecs?: Buffer;
     allowOne?: boolean;
   },
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const { signal, stdin } = options;
+    const { signal, rawPathspecs } = options;
+    const stdin = rawPathspecs ?? options.stdin;
     if (options.timeout <= 0 || signal?.aborted)
       throw new ReadError('workspace_git_unavailable', 'timeout');
-    const detached = !!signal && process.platform !== 'win32';
-    const child = spawn('git', argv, {
-      cwd: options.cwd,
-      env: options.env,
-      windowsHide: true,
-      detached,
-      stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
-    });
+    const detached =
+      (!!signal || !!rawPathspecs) && process.platform !== 'win32';
+    // Node converts argv to UTF-8. For byte paths, pass the exact literal
+    // pathspecs through a NUL-delimited pipe, without a shell or globs.
+    const child = spawn(
+      rawPathspecs ? 'xargs' : 'git',
+      rawPathspecs ? ['-0', '-x', 'git', ...argv] : argv,
+      {
+        cwd: options.cwd,
+        env: options.env,
+        windowsHide: true,
+        detached,
+        stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
+      },
+    );
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
@@ -266,6 +301,20 @@ function reader(
       ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
       ...(gitDir ? { GIT_COMMON_DIR: gitDir } : {}),
     };
+    const separator = args.indexOf('--');
+    const escaped =
+      separator >= 0 &&
+      args.slice(separator + 1).some((arg) => arg.includes('~x'));
+    let rawPathspecs: Buffer | undefined;
+    if (escaped) {
+      const specs = args.splice(separator + 1).map(pathBytes);
+      if (specs.every(isUtf8))
+        args.push(...specs.map((spec) => spec.toString()));
+      else
+        rawPathspecs = Buffer.concat(
+          specs.flatMap((spec) => [spec, Buffer.from([0])]),
+        );
+    }
     const output = await execGit(
       [
         `--git-dir=${gitDir ?? '.git'}`,
@@ -286,15 +335,40 @@ function reader(
         'color.ui=false',
         ...args,
       ],
-      { cwd: root, timeout, env, signal, maxBytes: MAX_STDOUT_BYTES },
+      {
+        cwd: root,
+        timeout,
+        env,
+        signal,
+        rawPathspecs,
+        maxBytes: MAX_STDOUT_BYTES,
+      },
     );
-    return fatal
-      ? new TextDecoder('utf-8', { fatal: true }).decode(output)
-      : output.toString('utf8');
+    const decoder = new TextDecoder('utf-8', { fatal, ignoreBOM: true });
+    if (args[0] === 'ls-files' && args.includes('--cached'))
+      return output.toString('latin1');
+    if (args[0] === 'status') {
+      const start = output.indexOf(0) + 1;
+      return (
+        decoder.decode(output.subarray(0, start)) +
+        output.toString('latin1', start)
+      );
+    }
+    if (args[0] === 'ls-files' || (args[0] === 'diff' && args.includes('-z')))
+      return gitPaths(output);
+    if (escaped) {
+      const hunk = output.indexOf('\n@@ ');
+      if (hunk < 0) return gitPaths(output);
+      return (
+        gitPaths(output.subarray(0, hunk)) +
+        decoder.decode(output.subarray(hunk))
+      );
+    }
+    return decoder.decode(output);
   };
 }
 
-async function stat(path: string) {
+async function stat(path: string | Buffer) {
   return lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
     return undefined;
@@ -305,22 +379,31 @@ function validQueryPath(path: string): boolean {
   if (path === '.' || /^[a-z]:/i.test(path)) return false;
   try {
     workspaceFilePath(path);
+    if (path.includes('~x')) {
+      const bytes = pathBytes(path);
+      if (process.platform === 'win32' && !isUtf8(bytes)) return false;
+      return gitPaths(bytes) === path;
+    }
     return true;
   } catch {
     return false;
   }
 }
 
-async function diffFileIdentity(root: string, path: string) {
+export async function diffFileIdentity(root: string, path: string) {
   if (!validQueryPath(path)) return undefined;
-  let current = root;
+  const file = (relative: string) =>
+    relative.includes('~x')
+      ? Buffer.concat([Buffer.from(root + '/'), pathBytes(relative)])
+      : join(root, relative);
+  let current = '';
   for (const segment of path.split('/')) {
-    current = join(current, segment);
-    const info = await stat(current);
+    current = current ? current + '/' + segment : segment;
+    const info = await stat(file(current));
     // A deleted HEAD path can now be a directory or have a file as its parent.
     if (!info) return 'missing';
     if (info.isFile()) return info.nlink === 1n ? signature(info) : undefined;
-    if (!info.isDirectory() || (await stat(join(current, '.git'))))
+    if (!info.isDirectory() || (await stat(file(current + '/.git'))))
       return undefined;
   }
   return 'directory';
@@ -382,7 +465,9 @@ function records(output: string) {
 }
 
 async function untracked(root: string, path: string, keep = false) {
-  const file = join(root, path);
+  const bytes = pathBytes(path);
+  if (!isUtf8(bytes)) return null;
+  const file = join(root, bytes.toString());
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     if (!(await diffFileIdentity(root, path))) return null;

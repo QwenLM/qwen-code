@@ -48,21 +48,25 @@ it('routes numeric protocolVersion requests to the v1 handler', async () => {
   });
 });
 
-it('routes legacy three-key requests to the legacy handler', async () => {
-  const reply = await agent.handleRequest({
-    requestId: 'legacy',
-    kind: 'WORKSPACE_GIT',
-    method: 'POST',
-    path: '/workspace-git',
-    headers: {},
-    body: JSON.stringify({
-      path: root,
-      markerId: 'marker',
-      operation: 'rename',
-    }),
-  });
-  expect(reply.status).toBe(400);
-  expect(JSON.parse(reply.body!)).toEqual({
-    error: 'Workspace Git unavailable.',
-  });
-});
+it.each([{}, { protocolVersion: '1' }])(
+  'routes requests without a numeric version to the legacy handler (%j)',
+  async (version) => {
+    const reply = await agent.handleRequest({
+      requestId: 'legacy',
+      kind: 'WORKSPACE_GIT',
+      method: 'POST',
+      path: '/workspace-git',
+      headers: {},
+      body: JSON.stringify({
+        ...version,
+        path: root,
+        markerId: 'marker',
+        operation: 'rename',
+      }),
+    });
+    expect(reply.status).toBe(400);
+    expect(JSON.parse(reply.body!)).toEqual({
+      error: 'Workspace Git unavailable.',
+    });
+  },
+);
