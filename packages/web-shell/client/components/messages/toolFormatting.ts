@@ -844,16 +844,19 @@ const SKILL_SENSITIVE =
 
 function hasSensitiveOtp(text: string): boolean {
   const policyBefore =
-    /\b(?:policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)(?:\s+notes?)?(?:\s+for)?\s*$/i;
+    /\b(?:policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)(?:\s+notes?)?(?:\s+for)?(?:\s*(?:19|20)\d{2})?(?:\s*(?:,|and|&|[-/–—])\s*(?:19|20)\d{2})*\s*(?:,|and|&|[-/–—])?\s*$/i;
   const policyAfter =
-    /^\s*(?:annual\s+reports?|policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)\b/i;
+    /^\s*(?:(?:,|and|&|[-/–—])\s*(?:19|20)\d{2}\b|(?:annual\s+reports?|policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)\b)/i;
   for (const keyword of text.matchAll(/\b(?:totp|otp|2fa|mfa)\b/giu)) {
     const start = (keyword.index ?? 0) + keyword[0].length;
-    const window = text.slice(start, start + 25).split(/[.\n]/, 1)[0];
+    const window = text.slice(start, start + 96).split(/[.\n]/, 1)[0];
     for (const digit of window.matchAll(/\b(\d{3,})\b/g)) {
+      if ((digit.index ?? 0) > 25) break;
       if (!/^(?:19|20)\d{2}$/.test(digit[1])) return true;
       const before = text.slice(keyword.index ?? 0, start + (digit.index ?? 0));
-      const after = window.slice((digit.index ?? 0) + digit[0].length);
+      const after = text
+        .slice(start + (digit.index ?? 0) + digit[0].length)
+        .split(/[.\n]/, 1)[0];
       if (
         !/[:=]/.test(before) &&
         !/\b(?:code|is|pin|pass|password|token|secret)\b/i.test(before) &&
