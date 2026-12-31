@@ -93,10 +93,10 @@ describe('failingFilesOf', () => {
       ' FAIL  src/foo+bar.test.ts > case',
     ].join('\n');
     expect(failingFilesOf(out)).toEqual([
-      'src/中文.test.ts',
-      'src/[id].test.ts',
       'src/(group).test.ts',
+      'src/[id].test.ts',
       'src/foo+bar.test.ts',
+      'src/中文.test.ts',
     ]);
   });
 
