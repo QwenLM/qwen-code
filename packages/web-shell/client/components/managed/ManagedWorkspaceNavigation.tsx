@@ -269,6 +269,7 @@ export function ManagedWorkspaceNavigation({
           setWorkspaces((current) =>
             current.filter((item) => item.workspaceId !== removedId),
           );
+          callbacks.current.onWorkspaceRemoved?.(removedId);
           if (removedId === workspaceId && !sessionId) onClearWorkspace?.();
         }
         setExternalRevision((current) => current + 1);

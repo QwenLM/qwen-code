@@ -885,7 +885,7 @@ export function mountManagedLocalWorkerManagement(
             java,
             tenantId,
             actorId,
-            { workspaceId },
+            { workspaceId, includeRemoved: true },
             signal,
           );
           if (

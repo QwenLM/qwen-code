@@ -58,7 +58,17 @@ function visible(state = 'active') {
         headers: { 'X-Qwen-Workspace-Management': '1' },
       }),
     )
-    .mockResolvedValueOnce(Response.json({ workspaceId, state }));
+    .mockImplementationOnce(async (_url, init) => {
+      const body: unknown = JSON.parse(String(init?.body ?? '{}'));
+      const includeRemoved =
+        !!body && typeof body === 'object' && 'includeRemoved' in body
+          ? (body as { includeRemoved?: unknown }).includeRemoved === true
+          : false;
+      if (state === 'removed' && !includeRemoved) {
+        return new Response(null, { status: 404 });
+      }
+      return Response.json({ workspaceId, state });
+    });
 }
 function expectStateQueryIncludesRemoved() {
   const body: unknown = JSON.parse(
@@ -435,6 +445,10 @@ it('retries a transient removal failure without refreshing the binding revision'
     200,
     { ok: true },
   );
+  expect(JSON.parse(String(upstream.mock.calls[1]?.[1]?.body))).toMatchObject({
+    workspaceId,
+    includeRemoved: true,
+  });
   expect(
     JSON.parse(String(upstream.mock.calls[2]?.[1]?.body)),
   ).not.toHaveProperty('displayName');
