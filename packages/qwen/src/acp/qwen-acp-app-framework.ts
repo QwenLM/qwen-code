@@ -9,6 +9,7 @@ import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
 import { getSettingsResolveOptions } from '@qwen-code/cli/daemon-host';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
 import { parseCustomProviderSettings } from '@qwen-code/core';
+import { resolveEnvVarsInObject } from '@qwen-code/resource';
 import { createModelLookup } from '../legacy-settings-keys.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
@@ -76,28 +77,43 @@ export class QwenAcpAppFramework extends AcpAppFramework {
           | Record<string, unknown>
           | undefined,
         readModelLookup: (cwd) => {
-          const { merged } = this.settingsService.resolve({
-            ...getSettingsResolveOptions(cwd),
-            headless: true,
-            loadEnvironment: false,
-          });
-          const { providers } = parseCustomProviderSettings(merged.providers);
+          const { merged, user, project, local, isTrusted } =
+            this.settingsService.resolve({
+              ...getSettingsResolveOptions(cwd),
+              headless: true,
+              loadEnvironment: false,
+            });
+          // The registry expands user variables and reads project providers
+          // straight from their files.
+          const providerSettings = [
+            resolveEnvVarsInObject(user.originalSettings.providers ?? {}),
+            isTrusted
+              ? {
+                  ...project.originalSettings.providers,
+                  ...local.originalSettings.providers,
+                }
+              : {},
+          ];
           const providersForLookup = { ...merged.providers };
-          const availableModelKeys = new Set<string>();
-          for (const { providerId, models } of providers) {
-            // Built-in models can be available without being listed in settings.
-            const modelIds = [...models.keys()];
-            providersForLookup[providerId] = {
-              ...providersForLookup[providerId]!,
-              models: modelIds.map((model) => ({ model })),
-            };
-            for (const modelId of modelIds) {
-              availableModelKeys.add(`${providerId}/${modelId}`);
+          const registeredModelIds = new Map<string, string[]>();
+          for (const layer of providerSettings) {
+            const { providers } = parseCustomProviderSettings(layer);
+            for (const { providerId, models } of providers) {
+              const modelIds = [...models.keys()];
+              providersForLookup[providerId] = {
+                ...layer[providerId]!,
+                models: modelIds.map((model) => ({ model })),
+              };
+              registeredModelIds.set(providerId, modelIds);
             }
           }
           return {
             ...createModelLookup({ ...merged, providers: providersForLookup }),
-            availableModelKeys,
+            availableModelKeys: new Set(
+              [...registeredModelIds].flatMap(([providerId, modelIds]) =>
+                modelIds.map((modelId) => `${providerId}/${modelId}`),
+              ),
+            ),
           };
         },
       },

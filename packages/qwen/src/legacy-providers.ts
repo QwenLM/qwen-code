@@ -417,6 +417,10 @@ export function findRoutingProvider(
   return match && { id: match[0], modelId };
 }
 
+function normalizeRecordedEndpoint(value: unknown): string {
+  return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+}
+
 /**
  * The kernel's id for a recorded 0.x model. 0.x tries the recorded endpoint,
  * the entry without an explicit endpoint, then the first match of that type.
@@ -430,21 +434,32 @@ export function findRecordedModel(
     readonly inferredProtocol?: string;
   },
 ): string | undefined {
+  // A reply contains the full 0.x model id, which can itself contain a slash.
   const modelId = normalizeLegacyModelId(recorded.modelId);
+  const protocol = normalizeProtocol(
+    recorded.authType || recorded.inferredProtocol,
+  );
+  const selector = recorded.authType
+    ? `${recorded.authType}:${modelId}`
+    : modelId;
+  const endpointModelId = protocol ? modelId : selector;
+  const protocolProviders = Object.entries(providers).filter(
+    (entry): entry is [string, SettingsRoot] =>
+      isRecord(entry[1]) &&
+      (!protocol ||
+        (normalizeProtocol(entry[1]['protocol']) ?? 'openai') === protocol),
+  );
+  const candidates = protocolProviders.filter(([, provider]) =>
+    providerHasModel(provider, endpointModelId),
+  );
+  const endpoint = normalizeRecordedEndpoint(recorded.baseUrl);
+  const exact = endpoint
+    ? candidates.find(
+        ([, provider]) =>
+          normalizeRecordedEndpoint(provider['baseUrl']) === endpoint,
+      )
+    : undefined;
   if (!recorded.authType) {
-    // A reply contains the full 0.x model id, which can itself contain a slash.
-    const protocol = normalizeProtocol(recorded.inferredProtocol);
-    const candidates = Object.entries(providers).filter(
-      (entry): entry is [string, SettingsRoot] =>
-        isRecord(entry[1]) &&
-        providerHasModel(entry[1], modelId) &&
-        (!protocol ||
-          (normalizeProtocol(entry[1]['protocol']) ?? 'openai') === protocol),
-    );
-    const endpoint = recorded.baseUrl?.trim();
-    const exact = endpoint
-      ? candidates.find(([, provider]) => provider['baseUrl'] === endpoint)
-      : undefined;
     const match =
       exact ?? (candidates.length === 1 ? candidates[0] : undefined);
     if (!match && protocol && candidates.length > 1) {
@@ -466,38 +481,28 @@ export function findRecordedModel(
     return match && `${match[0]}/${modelId}`;
   }
 
-  const selector = `${recorded.authType}:${modelId}`;
-  const protocol = normalizeProtocol(recorded.authType);
   const modelAt = (endpoint: string) => {
     const matching = routes.filter(
       ({ id, authType, baseUrl }) =>
-        id === modelId && authType === protocol && baseUrl === endpoint,
+        id === modelId &&
+        authType === protocol &&
+        normalizeRecordedEndpoint(baseUrl) === endpoint,
     );
     return (matching.find((route) => route.matchesLegacyApiKey) ?? matching[0])
       ?.key;
   };
-  if (recorded.baseUrl) {
-    const registered = modelAt(recorded.baseUrl);
+  if (endpoint) {
+    const registered = modelAt(endpoint);
     if (registered) return registered;
-    const exact = findRoutingProvider(
-      providers,
-      `${selector}\0${recorded.baseUrl}`,
-    );
-    if (exact) return `${exact.id}/${exact.modelId}`;
+    if (exact) return `${exact[0]}/${endpointModelId}`;
   }
   const implicit = modelAt('');
   if (implicit) return implicit;
 
-  const matchingProviders = protocol
-    ? Object.fromEntries(
-        Object.entries(providers).filter(
-          ([, provider]) =>
-            isRecord(provider) &&
-            (normalizeProtocol(provider['protocol']) ?? 'openai') === protocol,
-        ),
-      )
-    : providers;
-  const fallback = findRoutingProvider(matchingProviders, selector);
+  const fallback = findRoutingProvider(
+    protocol ? Object.fromEntries(protocolProviders) : providers,
+    selector,
+  );
   return fallback && `${fallback.id}/${fallback.modelId}`;
 }
 
