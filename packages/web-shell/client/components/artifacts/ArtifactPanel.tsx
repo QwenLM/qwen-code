@@ -2147,7 +2147,7 @@ export function ArtifactPanel({
           tabs={tabs}
           onSelect={onSelectTab}
           onClose={(id) => onCloseTab(id, true)}
-          fallbackFocus={addButtonRef.current}
+          fallbackFocusRef={addButtonRef}
         />
       )}
     </TableComposerProvider>

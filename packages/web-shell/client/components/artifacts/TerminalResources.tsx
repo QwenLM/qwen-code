@@ -3,7 +3,13 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type RefObject,
+} from 'react';
 import { SquareTerminalIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -110,19 +116,20 @@ export function TerminalManagerHost({
   tabs,
   onSelect,
   onClose,
-  fallbackFocus,
+  fallbackFocusRef,
 }: {
   manager: ReturnType<typeof useTerminalManager>;
   scope: TerminalScope;
   tabs: readonly ArtifactPanelTab[];
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
-  fallbackFocus: HTMLElement | null;
+  fallbackFocusRef: RefObject<HTMLElement | null>;
 }) {
   const restoreFocus = () => {
     const returnTarget = manager.returnFocus.current;
-    const fallback = fallbackFocus?.isConnected
-      ? fallbackFocus
+    const fallbackTarget = fallbackFocusRef.current;
+    const fallback = fallbackTarget?.isConnected
+      ? fallbackTarget
       : manager.emptyActionFocus.current?.isConnected
         ? manager.emptyActionFocus.current
         : null;

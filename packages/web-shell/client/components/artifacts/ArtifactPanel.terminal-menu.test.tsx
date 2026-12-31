@@ -140,6 +140,54 @@ it('offers the terminal manager from an empty panel and restores focus', async (
   expect(document.activeElement).toBe(manage);
 });
 
+it('restores focus to Add panel when tabs appear while the manager is open', async () => {
+  renderMenu(false, true);
+  const manage = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent?.includes('Manage terminals'),
+  )!;
+  act(() => manage.click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ArtifactPanel
+          artifacts={[]}
+          tabs={[
+            {
+              id: 'term',
+              kind: 'terminal',
+              title: 'Shell',
+              workspaceCwd: '/workspace',
+            },
+          ]}
+          terminalScope={{ cwd: '/workspace' }}
+          workspaceCwd="/workspace"
+          activeTabId="term"
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          onCreateTerminal={vi.fn()}
+          onRenameTerminal={vi.fn()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onOpenFilePreview={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => {
+    dialog.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(
+    container.querySelector('button[aria-label="Add panel"]'),
+  );
+});
+
 it('returns focus to a connected capacity alert trigger', async () => {
   renderMenu(false);
   const trigger = Array.from(container.querySelectorAll('button')).find(
