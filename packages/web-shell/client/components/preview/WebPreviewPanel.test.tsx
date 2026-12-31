@@ -655,19 +655,27 @@ describe('WebPreviewPanel', () => {
     });
     expect(input.value).toBe('localhost:5000');
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => {
-      input.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
+    const draftEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
     });
+    await act(async () => {
+      input.dispatchEvent(draftEscape);
+    });
+    expect(draftEscape.defaultPrevented).toBe(true);
     expect(input.value).toBe('http://localhost:4000/');
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
 
-    await act(async () => {
-      document.body.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
+    const bodyEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
     });
+    await act(async () => {
+      document.body.dispatchEvent(bodyEscape);
+    });
+    expect(bodyEscape.defaultPrevented).toBe(true);
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
     expect(contentWindow.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -685,11 +693,15 @@ describe('WebPreviewPanel', () => {
     expect(onInsertContext).not.toHaveBeenCalled();
     await act(async () => findButton('Inspect')!.click());
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => {
-      input.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
+    const emptyEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
     });
+    await act(async () => {
+      input.dispatchEvent(emptyEscape);
+    });
+    expect(emptyEscape.defaultPrevented).toBe(true);
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
   });
 
