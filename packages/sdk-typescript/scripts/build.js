@@ -34,8 +34,11 @@ const DAEMON_BROWSER_BUNDLE_WARNING_BYTES = 216 * 1024;
 // it's larger than the default barrel — but still budgeted so a future PR can't
 // silently bloat what browser consumers (agent-web) pull in. Bumped from 48 KiB
 // to 56 KiB after organic growth (~47.8 KiB / 48.9 kB baseline) plus P2-c-web
-// `AcpWsTransport` subprotocol auth & Client-MCP hooks (~48.8 KiB / 50.0 kB).
-const MAX_TRANSPORTS_BROWSER_BUNDLE_BYTES = 56 * 1024;
+// `AcpWsTransport` subprotocol auth & Client-MCP hooks (~48.8 KiB / 50.0 kB),
+// and from 56 KiB to 60 KiB after the SSE live-stream budget options
+// (subscriberId/replayAvailable/budgetExempt) joined the SSE read-idle
+// watchdog options on the subscribe surface (~59.0 KiB / 60.4 kB).
+const MAX_TRANSPORTS_BROWSER_BUNDLE_BYTES = 60 * 1024;
 // Measured with `npm run build && wc -c dist/daemon/transcript.js`.
 // Baseline for the initial projection implementation is ~66 KiB.
 const MAX_TRANSCRIPT_BROWSER_BUNDLE_BYTES = 192 * 1024;

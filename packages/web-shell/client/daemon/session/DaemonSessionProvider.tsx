@@ -1103,6 +1103,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     sessionAdapter,
     sessionId,
     clientId,
+    subscriberId,
     sessionSourceType,
     createSessionRequest,
     maxQueued = 1024,
@@ -2395,10 +2396,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         };
         try {
           // ── SSE Reconnection Strategy ────────────────────────────────
-          //
           // Two reconnection paths depending on whether `session` survived
           // the previous iteration's error handler:
-          //
           // PATH A — Incremental (session preserved, retriable errors):
           //   `session` is non-null → skip this entire `if (!session)` block
           //   → go straight to `activeSession.events()` which sends
@@ -4433,6 +4432,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             signal: eventStreamController.signal,
             maxQueued,
             onEpoch: () => requestInitialConfigRead(),
+            subscriberId,
             onEventStreamReady: touchActivity,
             onActivity: touchActivity,
             ...(sseConnectReason ? { sseConnectReason } : {}),
@@ -5954,6 +5954,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     sessionContextResolutionError,
     modelServiceId,
     sessionScope,
+    subscriberId,
     maxQueued,
     maxBlocks,
     maxRetainedBytes,
