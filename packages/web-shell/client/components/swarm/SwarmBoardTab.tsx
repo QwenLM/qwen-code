@@ -9,7 +9,11 @@ import { PaperclipIcon, SearchIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { Textarea } from '../ui/textarea';
-import { getResolvedFailSeqSet, getSwarmMemberColor } from './swarm-helpers';
+import {
+  getResolvedFailSeqSet,
+  getSwarmMemberColor,
+  summarizeOneLine,
+} from './swarm-helpers';
 import type {
   SwarmBoardMessage,
   SwarmBoardMessageType,
@@ -392,6 +396,10 @@ export function SwarmBoardTab({
               typedType === 'fail' && resolvedFailSeqs.has(post.seq);
             const scopeText = post.scope?.trim() || undefined;
             const basisText = post.basis?.trim() || undefined;
+            // `basis` is unbounded on the wire, so it shares the body's gate:
+            // a long basis alone must still offer the collapse control.
+            const collapsible =
+              long || (basisText?.length ?? 0) > LONG_POST_CHAR_LIMIT;
             const attachmentPath = post.attachmentPath?.trim() || undefined;
             const resolvesFailSeqs = post.resolvesFailSeqs?.length
               ? [...new Set(post.resolvesFailSeqs)]
@@ -509,7 +517,7 @@ export function SwarmBoardTab({
                     )}
                   </p>
 
-                  {long && (
+                  {collapsible && (
                     <button
                       type="button"
                       className={styles.inlineActionLink}
@@ -536,7 +544,9 @@ export function SwarmBoardTab({
                           <span className={styles.postBasisLabel}>
                             {t('swarm.board.basisLabel')}:
                           </span>
-                          {basisText}
+                          {collapsible && !expanded
+                            ? summarizeOneLine(basisText, LONG_POST_CHAR_LIMIT)
+                            : basisText}
                         </p>
                       )}
                       {(resolvesFailSeqs.length > 0 || attachmentPath) && (

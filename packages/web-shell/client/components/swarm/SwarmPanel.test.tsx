@@ -1224,6 +1224,32 @@ describe('SwarmPanel Wave 1–3 UI (Budget, Open FAILs, Dream, Evidence Board, M
     expect(screen.queryByTestId('swarm-board-post-3')).toBeNull();
   });
 
+  it('bounds a long post basis with the same collapse gate as the body', async () => {
+    const longBasis = [
+      'vitest cursor.test.ts:42 expected 3 items',
+      'TRACE_LINE '.repeat(60),
+    ].join('\n');
+    renderPanel({
+      getSwarm: vi.fn().mockResolvedValue(
+        makeSnapshot({
+          posts: [mkPost(1, 'api', 'Short body', { basis: longBasis })],
+        }),
+      ),
+      navigation: { tab: 'board' },
+    });
+    await screen.findByTestId('swarm-board-post-1');
+
+    // The body is short, so the basis alone must offer the collapse control.
+    const basis = screen.getByTestId('swarm-post-1-basis');
+    expect(basis.textContent).toContain('vitest cursor.test.ts:42');
+    expect(basis.textContent).not.toContain('TRACE_LINE');
+
+    fireEvent.click(screen.getByText('Show more'));
+    expect(screen.getByTestId('swarm-post-1-basis').textContent).toContain(
+      'TRACE_LINE',
+    );
+  });
+
   it('renders Members reasoningEffort, forkedFrom, resetCount, and per-member token badges', async () => {
     const members = makeMembers().map((m) =>
       m.name === 'api'
@@ -1253,7 +1279,7 @@ describe('SwarmPanel Wave 1–3 UI (Budget, Open FAILs, Dream, Evidence Board, M
 
     expect(
       (await screen.findByTestId('swarm-member-api-effort')).textContent,
-    ).toBe('effort: high');
+    ).toBe('effort: High');
     expect(screen.getByTestId('swarm-member-api-forked').textContent).toBe(
       'forked from @coordinator',
     );
@@ -1269,7 +1295,7 @@ describe('SwarmPanel Wave 1–3 UI (Budget, Open FAILs, Dream, Evidence Board, M
 
     // Zero resets / zero tokens / absent forkedFrom are cleanly omitted
     expect(screen.getByTestId('swarm-member-qa-effort').textContent).toBe(
-      'effort: medium',
+      'effort: Medium',
     );
     expect(screen.queryByTestId('swarm-member-qa-forked')).toBeNull();
     expect(screen.queryByTestId('swarm-member-qa-resets')).toBeNull();

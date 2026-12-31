@@ -170,7 +170,9 @@ export function SwarmMembersTab({
                 data-tone="accent"
                 data-testid={`swarm-member-${member.name}-effort`}
               >
-                {t('swarm.members.effort', { effort: member.reasoningEffort })}
+                {t('swarm.members.effort', {
+                  effort: t(`reasoning.effort.${member.reasoningEffort}`),
+                })}
               </span>
             )}
             <span className={styles.workspaceTag}>

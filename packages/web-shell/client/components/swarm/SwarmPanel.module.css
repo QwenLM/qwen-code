@@ -1637,7 +1637,10 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--swarm-accent-err);
+
+  /* Mixed toward the foreground: the raw accent measures 4.4:1 on this card's
+     own error tint, and 11.5px bold text on it must clear AA 4.5:1. */
+  color: color-mix(in srgb, var(--swarm-accent-err) 75%, var(--foreground));
   font-size: var(
     --web-shell-text-xs,
     calc(11.5px * var(--web-shell-font-scale, 1))

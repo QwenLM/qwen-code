@@ -40,6 +40,14 @@ describe('SwarmPanel state pills', () => {
   });
 });
 
+describe('SwarmPanel open FAILs heading', () => {
+  it('mixes the error accent toward the foreground so bold text clears AA', () => {
+    expect(rule('.openFailsHeader')).toMatch(
+      /color:\s*color-mix\(in srgb, var\(--swarm-accent-err\) 75%, var\(--foreground\)\)/,
+    );
+  });
+});
+
 describe('SwarmPanel attachment chip', () => {
   it('ellipsizes the filename instead of hard-clipping it', () => {
     const text = rule('.attachmentChipText');
