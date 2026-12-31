@@ -542,7 +542,7 @@
 
 .navIcon svg,
 .iconButton svg,
-.collapseButton svg {
+.collapseButton:where(:not(.railMoreButton)) svg {
   display: block;
   fill: none;
   stroke: currentColor;
@@ -783,8 +783,18 @@
   gap: 2px;
 }
 
+.sidebar:not(.mobileOpen):not([data-action-sheet]) {
+  --sidebar-workspace-margin: 6px;
+}
+
+@media (pointer: fine) {
+  .collapsedSessionPopover {
+    --sidebar-workspace-margin: 6px;
+  }
+}
+
 .workspaceSessionBody {
-  margin-bottom: 12px;
+  margin-bottom: var(--sidebar-workspace-margin, 12px);
 }
 
 .workspaceDropBefore {
@@ -1119,6 +1129,14 @@ button.livePendingSession:hover {
   transform: translateY(-50%);
 }
 
+@media not (pointer: coarse) {
+  .sidebar:not(.mobileOpen) .inlineWorkspaceActions {
+    position: static;
+    margin-inline-end: 6px;
+    transform: none;
+  }
+}
+
 .workspaceHeaderAction {
   appearance: none;
   width: 22px;
@@ -1220,20 +1238,22 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 6px;
   padding-block: 4px;
-  padding-inline: 20px 8px;
+  padding-inline: 30px 8px;
   border-radius: 8px;
-  color: var(--muted-foreground);
+  color: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
   font-size: var(--web-shell-text-sm, 13px);
-  font-weight: 600;
   line-height: 1.53847;
   text-align: start;
   cursor: pointer;
 }
 
+/* Centers the 8px dot in the 14px an icon takes, so every group title starts
+   at the same place. */
 .sessionGroupDot {
   width: 8px;
   height: 8px;
   flex: 0 0 8px;
+  margin-inline: 3px;
   border-radius: 999px;
 }
 
@@ -1266,6 +1286,32 @@ button.livePendingSession:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Keep the count and disclosure beside the title when the status wraps. */
+.sessionGroupSummary {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+}
+
+.sessionGroupSummary .sessionGroupTitle {
+  flex: 1 1 8ch;
+}
+
+.sessionGroupWaiting {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  overflow-wrap: anywhere;
+  color: var(--session-continuation-color, var(--muted-foreground));
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-variant-numeric: tabular-nums;
 }
 
 .sessionGroupCount {
@@ -1329,6 +1375,11 @@ button.livePendingSession:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* A grouped session's text starts under its group's title. */
+.sessionGroupHeaderRow + .sessionGroupList {
+  padding-inline-start: 20px;
 }
 
 .workingFoldHeader {
@@ -1424,6 +1475,36 @@ button.livePendingSession:hover {
   border-radius: 8px;
   color: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
   cursor: pointer;
+}
+
+.sidebar:not(.mobileOpen):not([data-action-sheet])
+  .sessionRow[role='button']:hover:not(
+    .currentSession,
+    :focus-visible,
+    [data-pressing='true'],
+    .selectionRow
+  ) {
+  background: color-mix(
+    in srgb,
+    var(--sidebar-accent) 50%,
+    var(--sidebar-background)
+  );
+}
+
+@media (pointer: fine) {
+  .collapsedSessionPopover
+    .sessionRow[role='button']:hover:not(
+      .currentSession,
+      :focus-visible,
+      [data-pressing='true'],
+      .selectionRow
+    ) {
+    background: color-mix(
+      in srgb,
+      var(--sidebar-accent) 50%,
+      var(--sidebar-row-surface)
+    );
+  }
 }
 
 .sessionRow[role='status'] {
@@ -1780,6 +1861,7 @@ button.livePendingSession:hover {
 
 .collapsedSessionPopover {
   --session-reorder-bg: var(--popover);
+  --sidebar-row-surface: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
@@ -2037,6 +2119,34 @@ button.livePendingSession:hover {
 
 .sessionDetailsPrAttention {
   padding-inline-start: 24px;
+}
+
+[data-web-shell-sidebar-pr-preview] .sessionDetailsPrGroup {
+  border-block-end: 1px solid var(--border);
+  padding-block-end: 6px;
+}
+
+/* Only the watch trigger is a Radix PopoverTrigger, which always emits
+   aria-expanded (including when closed). That button already renders the
+   Watch status, so hide the sibling summary while the trigger exists. */
+.sessionDetailsPrRow:has([data-autofix-pr-state][aria-expanded])
+  [data-web-shell-pr-watch-summary] {
+  display: none;
+}
+
+[data-web-shell-sidebar-pr-preview] .sessionDetailsPrAttention {
+  flex-flow: row wrap;
+  column-gap: 12px;
+}
+
+[data-web-shell-sidebar-pr-preview]
+  .sessionDetailsPrAttention
+  > :is(
+    [data-pr-meta],
+    [data-pr-tone='danger'],
+    [data-pr-signal='latest_comment']
+  ) {
+  flex-basis: 100%;
 }
 
 .sessionDetailsTerminalPrSection {
@@ -2420,6 +2530,46 @@ button.livePendingSession:hover {
   color: var(--session-question-color);
 }
 
+:where(.sidebar:not(.mobileOpen):not([data-action-sheet])) .sessionAttention {
+  color: color-mix(
+    in srgb,
+    var(--session-approval-color) 70%,
+    var(--sidebar-foreground)
+  );
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 10%, transparent);
+}
+
+:where(.sidebar:not(.mobileOpen):not([data-action-sheet]))
+  .sessionAttentionUserInput {
+  color: color-mix(
+    in srgb,
+    var(--session-question-color) 70%,
+    var(--sidebar-foreground)
+  );
+}
+
+@media (pointer: fine) {
+  :where(.collapsedSessionPopover) .sessionAttention {
+    color: color-mix(
+      in srgb,
+      var(--session-approval-color) 70%,
+      var(--sidebar-foreground)
+    );
+    background: color-mix(in srgb, currentColor 4%, transparent);
+    box-shadow: inset 0 0 0 1px
+      color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  :where(.collapsedSessionPopover) .sessionAttentionUserInput {
+    color: color-mix(
+      in srgb,
+      var(--session-question-color) 70%,
+      var(--sidebar-foreground)
+    );
+  }
+}
+
 .sessionContinuation {
   min-height: 18px;
   display: inline-flex;
@@ -2506,7 +2656,7 @@ button.livePendingSession:hover {
   color: color-mix(
     in srgb,
     var(--session-approval-color) 72%,
-    var(--muted-foreground)
+    var(--sidebar-foreground)
   );
 }
 
@@ -2514,7 +2664,7 @@ button.livePendingSession:hover {
   color: color-mix(
     in srgb,
     var(--session-question-color) 72%,
-    var(--muted-foreground)
+    var(--sidebar-foreground)
   );
 }
 
@@ -4761,16 +4911,6 @@ button.livePendingSession:hover {
   justify-content: center;
 }
 
-.unifiedFooterRow [data-web-shell-settings-shortcut] {
-  width: 34px;
-  height: 34px;
-}
-
-.unifiedFooterRow [data-web-shell-settings-shortcut][aria-current='page'] {
-  background: var(--sidebar-accent);
-  color: var(--sidebar-accent-foreground);
-}
-
 .unifiedFooterWaterline {
   padding: 6px 10px 0;
   display: flex;
@@ -4822,8 +4962,7 @@ button.livePendingSession:hover {
   .railBrandButton,
   .railMoreButton,
   .railOverflowPill,
-  .unifiedPrimaryTrigger,
-  .unifiedFooterRow [data-web-shell-settings-shortcut] {
+  .unifiedPrimaryTrigger {
     min-width: var(--sidebar-touch-target);
     min-height: var(--sidebar-touch-target);
   }

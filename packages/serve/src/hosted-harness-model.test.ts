@@ -1004,7 +1004,7 @@ describe('Hosted Harness model boundary', () => {
     },
   );
 
-  it.each(['same', 'origin-drift', 'target-drift'])(
+  it.each(['same', 'same-with-effort', 'origin-drift', 'target-drift'])(
     'rebuilds a fallback from its pinned origin in an isolated runtime frame (%s)',
     async (scenario) => {
       const model = config([]);
@@ -1014,8 +1014,20 @@ describe('Hosted Harness model boundary', () => {
         baseUrl: 'https://same.test/v1',
         contextWindowSize: 100_000,
         samplingParams: { temperature: 0.2 },
+        ...(scenario === 'same-with-effort' && {
+          reasoning: { effort: 'high' as const },
+        }),
       };
-      const fallback = { ...base, model: 'fallback-model' };
+      const fallback = {
+        ...base,
+        model: 'fallback-model',
+        // The parent's own fallback request keeps this model's effort.
+        ...(scenario === 'same-with-effort' && {
+          reasoning: { effort: 'low' as const },
+        }),
+      };
+      state.config['setReasoningEffort'] = vi.fn();
+      state.config['getReasoningEffort'] = () => 'high';
       const endpointDigest = createHash('sha256')
         .update(base.baseUrl)
         .digest('hex');
@@ -1083,10 +1095,14 @@ describe('Hosted Harness model boundary', () => {
       );
       const result = runHostedHarnessTextTurn({
         ...input,
-        modelSelection: { modelId: fallback.model, revision: 1 },
+        modelSelection: {
+          modelId: fallback.model,
+          revision: 1,
+          ...(scenario === 'same-with-effort' && { reasoningEffort: 'high' }),
+        },
         publicChildModelRoute: route,
       });
-      if (scenario === 'same') {
+      if (scenario.startsWith('same')) {
         await expect(result).resolves.toMatchObject({
           text: 'done',
           model: fallback.model,
@@ -2050,6 +2066,26 @@ describe('Hosted Harness model boundary', () => {
     await expect(runHostedHarnessTextTurn(input)).resolves.toMatchObject({
       text: 'answer',
     });
+  });
+
+  it('describes the selected Worker independently of model Shell access', async () => {
+    const hooks = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      toolTurn: {
+        declarations: async () => [{ name: 'read_file' }],
+        workerInstructions: async () => 'Worker: linux arm64, bash',
+        execute: vi.fn(),
+        consumeResults: vi.fn(),
+      },
+      workspaceContext: { read: () => 'project rules' },
+    });
+    expect(hooks.setUserMemory).toHaveBeenLastCalledWith(
+      'Worker: linux arm64, bash\nModel Shell tool: not declared this round.\n\nproject rules',
+    );
   });
 
   it('injects the Workspace context fetched before the turn', async () => {

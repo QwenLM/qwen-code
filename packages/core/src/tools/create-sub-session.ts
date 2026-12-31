@@ -66,6 +66,7 @@ export { MAX_SUB_SESSION_PROMPT_CHARS } from './sub-session-constants.js';
 export interface CreateSubSessionParams {
   prompt: string;
   completion?: 'sent' | 'first-turn';
+  notifyOnCompletion?: boolean;
   isolation?: 'worktree';
   baseSessionId?: string;
   baseRef?: string;
@@ -99,6 +100,10 @@ function recoveryGuidance(taskId?: string): string {
     : 'First use list_sub_sessions in this session to match the request, then check the matching taskId with wait_sub_sessions ({"taskIds":["<matching-taskId>"],"timeoutMs":0}).';
   return `${check} A missing or unavailable result does not prove the prompt was not sent. Do not resend while uncertain. Using sessionId sends a new follow-up, not a status query.`;
 }
+
+/** Added to the result of a `sent` call that asked for a notice. */
+const COMPLETION_NOTICE =
+  ' You will be told when it ends, with its result. Do not wait or poll for it.';
 
 /** Sentinel for "the caller's turn was cancelled while the spawn was in
  * flight". A symbol, so it can never collide with a spawner result. */
@@ -490,6 +495,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
               return spawner({
                 prompt,
                 completion,
+                ...(this.params.notifyOnCompletion
+                  ? { notifyOnCompletion: true }
+                  : {}),
                 ...(this.params.isolation
                   ? { isolation: this.params.isolation }
                   : {}),
@@ -592,7 +600,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
               ? 'accepted the prompt into its queue. '
               : 'created and the prompt was dispatched. ') +
             'It runs independently — this call did not wait for a ' +
-            `result.${parentWarning}${taskLine}`,
+            `result.${this.params.notifyOnCompletion ? COMPLETION_NOTICE : ''}${parentWarning}${taskLine}`,
           returnDisplay: `${sessionLink} ${followUp ? 'queued' : 'started'}`,
         };
       }
@@ -668,8 +676,11 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         '- `sent`: returns without waiting for the result. A follow-up ' +
         'returns once queued. When the sub-session runs in another workspace, or ' +
         'when you follow one up, you are told when it finishes, with its ' +
-        'result. That result comes back on its own, so do not ask the ' +
-        'sub-session to report back (for example with send_message).\n\n' +
+        'result. For a new sub-session in the current workspace, set ' +
+        '`notifyOnCompletion: true` to be told as well. That result comes ' +
+        'back on its own: when nothing else is left to do, end your turn ' +
+        'instead of waiting or polling, and do not ask the sub-session to ' +
+        'report back (for example with send_message).\n\n' +
         '## Recovery\n' +
         'After a wait timeout or unknown dispatch, check before resending. ' +
         'With a taskId, first use wait_sub_sessions (taskIds: [taskId], timeoutMs: 0); ' +
@@ -732,6 +743,14 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
               "'first-turn' (default) waits for this prompt's turn and " +
               "returns its result. 'sent' submits the prompt and returns " +
               'without waiting for the result.',
+          },
+          notifyOnCompletion: {
+            type: 'boolean',
+            description:
+              "With completion 'sent', start a turn here when the " +
+              'sub-session completes, fails or is cancelled, and pass its ' +
+              'result. Only needed for a new sub-session in the current ' +
+              'workspace; other `sent` calls always do this.',
           },
           model: {
             type: 'string',
@@ -833,6 +852,9 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
     ) {
       return 'Parameter "completion" must be "sent" or "first-turn".';
     }
+    if (params.notifyOnCompletion && params.completion !== 'sent') {
+      return 'Parameter "notifyOnCompletion" requires completion: "sent". A first-turn call returns the result itself.';
+    }
     // Mirror the daemon's boundary check so the model gets the rejection
     // here, with the limit, instead of as an opaque spawn failure.
     if (params.model !== undefined && !isValidCronTaskRoutingId(params.model)) {
@@ -933,6 +955,7 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
     return {
       prompt: params.prompt,
       completion: params.completion ?? 'first-turn',
+      ...(params.notifyOnCompletion ? { notifyOnCompletion: true } : {}),
       ...(params.model ? { model: params.model } : {}),
       ...(params.reasoningEffort
         ? { reasoningEffort: params.reasoningEffort }

@@ -1597,6 +1597,10 @@ export function createJavaManagedAgentProvider(
                 ...(page.capabilities?.githubPrCiPreview === 1
                   ? { githubPrCiPreview: true }
                   : {}),
+                ...(page.capabilities?.githubPrCiPreview === 1 &&
+                page.capabilities?.githubPrPreviewCache === 1
+                  ? { githubPrPreviewCache: true }
+                  : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
               };
@@ -1957,9 +1961,13 @@ export function createJavaManagedAgentProvider(
       }
     },
     async getSession(sessionId, request) {
-      return toSessionSummary(
-        await client.getSession(sessionId, request.signal),
-      );
+      const session = await client.getSession(sessionId, request.signal);
+      const summary = toSessionSummary(session);
+      const workerEnvironment = session.environment?.workerEnvironment;
+      if (workerEnvironment) {
+        summary.workerEnvironment = workerEnvironment;
+      }
+      return summary;
     },
     async getTranscript(sessionId, request) {
       const transcript = await client.getTranscript(
@@ -2256,21 +2264,22 @@ function reasoningEffort(
 function modelSelection(value: unknown): ManagedModelSelection | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Record<string, unknown>;
+  const effort = data['reasoningEffort'];
   if (
     !Number.isSafeInteger(data['revision']) ||
     Number(data['revision']) < 0 ||
     (data['modelId'] !== undefined && !modelId(data['modelId'])) ||
     (Number(data['revision']) > 0 && data['modelId'] === undefined) ||
-    (data['reasoningEffort'] !== undefined &&
-      (!reasoningEffort(data['reasoningEffort']) ||
+    (effort !== undefined &&
+      ((effort !== 'none' && !reasoningEffort(effort)) ||
         data['modelId'] === undefined))
   )
     return undefined;
   return {
     revision: Number(data['revision']),
     ...(modelId(data['modelId']) ? { modelId: data['modelId'] } : {}),
-    ...(reasoningEffort(data['reasoningEffort'])
-      ? { reasoningEffort: data['reasoningEffort'] }
+    ...(effort === 'none' || reasoningEffort(effort)
+      ? { reasoningEffort: effort }
       : {}),
   };
 }

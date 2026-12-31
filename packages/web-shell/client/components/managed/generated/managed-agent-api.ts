@@ -4835,10 +4835,10 @@ export interface components {
             /** Format: int64 */
             revision: number;
             /**
-             * @description Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults.
+             * @description Optional selected reasoning effort for later Turns. Omitted when using model/provider defaults. "none" means that thinking is turned off; only an embedding host can select it.
              * @enum {string}
              */
-            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+            reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellOperation: components["schemas"]["WebShellCwdOperation"] | components["schemas"]["WebShellCommandOperation"] | components["schemas"]["WebShellContextCompressionOperation"];
         WebShellOperationRequest: {
@@ -4891,6 +4891,13 @@ export interface components {
             remainingMs: number;
             /** Format: int64 */
             observedAt: number;
+            /** @description Present when summaryCacheMode was negotiated. True when served from the in-process preview summary cache; false on cold or refreshed live reads. */
+            fromCache?: boolean;
+            /**
+             * Format: int64
+             * @description Present only when fromCache is true. Wall-clock Unix timestamp in milliseconds when the validated summary entry was admitted to the cache.
+             */
+            cachedAt?: number;
             hasMore: boolean;
             rows: components["schemas"]["WebShellPrPreviewRow"][];
         };
@@ -4940,6 +4947,11 @@ export interface components {
             workspaceId: string;
             cwdRelative: string;
             clientId: string;
+            /**
+             * @description Only when capabilities.githubPrPreviewCache is 1. Omit for legacy live preview reads.
+             * @enum {string}
+             */
+            summaryCacheMode?: "prefer" | "refresh";
         };
         WebShellPrPreviewRow: {
             number: number;
@@ -6401,6 +6413,11 @@ export interface components {
                  * @enum {integer}
                  */
                 githubPrCiPreview?: 1;
+                /**
+                 * @description Explicitly negotiated in-process summary cache for GitHub PR quick preview. Omitted when disabled or unapproved.
+                 * @enum {integer}
+                 */
+                githubPrPreviewCache?: 1;
                 /** @description Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply. */
                 workspaceArtifactLibrary?: boolean;
             };

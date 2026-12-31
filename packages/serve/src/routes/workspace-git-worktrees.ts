@@ -67,6 +67,7 @@ import {
   detectWorktreeArtifactMarkers,
   type WorktreeArtifactMarkers,
 } from './workspace-git-worktrees-artifacts.js';
+import { registerWorkspaceGitWorktreeArtifactReleaseRoutes } from './workspace-git-worktrees-artifact-release.js';
 
 /**
  * The reason written on the locks that shield other stale registrations for
@@ -488,6 +489,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
   },
 ): void {
   registerWorktreePreview(app, deps.workspaceRegistry, countLiveSessionsIn);
+  const strictMutation = deps.mutate({ strict: true });
   app.get('/workspaces/:workspace/git/worktrees', async (req, res) => {
     const route = 'GET /workspaces/:workspace/git/worktrees';
     const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
@@ -635,9 +637,20 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
     isReadableCheckout,
   });
 
+  registerWorkspaceGitWorktreeArtifactReleaseRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutationMiddleware: strictMutation,
+    countLiveSessionsIn,
+    withRepositoryTurn: <T>(
+      runtime: WorkspaceRuntime,
+      work: () => Promise<T>,
+    ) => repositoryKey(runtime).then((key) => takePruneTurn(key, work)),
+  });
+
   app.post(
     '/workspaces/:workspace/git/worktrees/remove',
-    deps.mutate({ strict: true }),
+    strictMutation,
     async (req, res) => {
       const route = 'POST /workspaces/:workspace/git/worktrees/remove';
       const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
@@ -661,24 +674,25 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       };
       const body = safeBody(req);
       const force = body['force'] === true;
-      let entry: GitWorktreeEntry | null | undefined;
+      let entry: GitWorktreeEntry;
       try {
-        entry = await findWorktree(runtime, body['path']);
+        const foundEntry = await findWorktree(runtime, body['path']);
+        if (foundEntry === undefined) {
+          sendError(res, 400, 'invalid_path', 'path is required');
+          return;
+        }
+        if (foundEntry === null) {
+          sendError(
+            res,
+            404,
+            'worktree_not_found',
+            'No worktree of this repository has that path',
+          );
+          return;
+        }
+        entry = foundEntry;
       } catch (err) {
         await failWithGitError(err);
-        return;
-      }
-      if (entry === undefined) {
-        sendError(res, 400, 'invalid_path', 'path is required');
-        return;
-      }
-      if (entry === null) {
-        sendError(
-          res,
-          404,
-          'worktree_not_found',
-          'No worktree of this repository has that path',
-        );
         return;
       }
       // A shield lock this route left behind is not a user's lock, and git
@@ -690,33 +704,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       // Inside the repository's turn: a release that ran outside one would
       // take a shield another removal is relying on right now, and widen its
       // prune to the bystander that shield is protecting.
-      //
-      // Keyed lazily: the key costs a listing of its own, and the two paths
-      // that serialise are the rare ones. Its failure is a git failure like
-      // any other on this route, so it goes out redacted rather than as
-      // whatever the framework makes of an unhandled rejection.
-      let repoTurnKeyOnce: Promise<string> | undefined;
-      const repoTurnKey = (): Promise<string> =>
-        (repoTurnKeyOnce ??= repositoryKey(runtime));
-      let prunable = entry.prunable;
-      if (isOwnGuardLock(entry)) {
-        try {
-          await takePruneTurn(await repoTurnKey(), async () => {
-            await unlockGitWorktree(
-              runtime.workspaceCwd,
-              entry.path,
-              runtime.env.effectiveEnv,
-            ).catch(() => {});
-            const refreshed = await findWorktree(runtime, entry.path).catch(
-              () => null,
-            );
-            if (refreshed) prunable = refreshed.prunable;
-          });
-        } catch (err) {
-          await failWithGitError(err);
-          return;
-        }
-      }
+      const requestedIdentity = entry;
       // `bare` is redundancy, not a second way in: git prints the bare
       // entry first, which is what makes it main. Cheap to keep on a
       // destructive path, so no test pins it on its own.
@@ -763,7 +751,123 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         (
           await listGitWorktrees(runtime.workspaceCwd, runtime.env.effectiveEnv)
         ).some((left) => left.path === entry.path);
-      try {
+      const revalidateQueuedTarget = async (): Promise<boolean> => {
+        runtime.generationGuard?.assertOpen();
+        let refreshed = await findWorktree(runtime, requestedIdentity.path);
+        runtime.generationGuard?.assertOpen();
+        if (refreshed === undefined) {
+          sendError(res, 400, 'invalid_path', 'path is required');
+          return false;
+        }
+        if (refreshed === null) {
+          sendError(
+            res,
+            404,
+            'worktree_not_found',
+            'No worktree of this repository has that path',
+          );
+          return false;
+        }
+        if (isOwnGuardLock(refreshed)) {
+          await unlockGitWorktree(
+            runtime.workspaceCwd,
+            refreshed.path,
+            runtime.env.effectiveEnv,
+          ).catch(() => {});
+          runtime.generationGuard?.assertOpen();
+          refreshed = await findWorktree(runtime, requestedIdentity.path);
+          runtime.generationGuard?.assertOpen();
+          if (refreshed === null || refreshed === undefined) {
+            sendError(
+              res,
+              409,
+              'worktree_changed',
+              'The worktree registration changed while removal was queued',
+            );
+            return false;
+          }
+        }
+        if (refreshed.isMain || refreshed.bare) {
+          sendError(
+            res,
+            409,
+            'worktree_is_main',
+            'The main worktree cannot be removed',
+          );
+          return false;
+        }
+        if (
+          refreshed.head !== requestedIdentity.head ||
+          refreshed.branch !== requestedIdentity.branch ||
+          refreshed.detached !== requestedIdentity.detached ||
+          refreshed.bare !== requestedIdentity.bare ||
+          refreshed.isMain !== requestedIdentity.isMain
+        ) {
+          sendError(
+            res,
+            409,
+            'worktree_changed',
+            'The worktree registration changed while removal was queued',
+          );
+          return false;
+        }
+        entry = refreshed;
+        if (!(await checkRemoval())) return false;
+        const realEntryPath = await realpathOnDiskOrSelfAsync(
+          requestedIdentity.path,
+        );
+        runtime.generationGuard?.assertOpen();
+        let blockingWorkspace:
+          | ReturnType<WorkspaceRegistry['listAllEntries']>[number]
+          | undefined;
+        for (const registered of deps.workspaceRegistry.listAllEntries()) {
+          const registeredPath = await realpathOnDiskOrSelfAsync(
+            registered.workspaceCwd,
+          );
+          const relative = path.relative(realEntryPath, registeredPath);
+          if (relative === '' || staysInside(relative)) {
+            blockingWorkspace = registered;
+            break;
+          }
+        }
+        runtime.generationGuard?.assertOpen();
+        if (blockingWorkspace) {
+          sendError(
+            res,
+            409,
+            'worktree_is_workspace',
+            'A registered workspace lives here and cannot be removed from this tab',
+            { workspaceCwd: blockingWorkspace.workspaceCwd },
+          );
+          return false;
+        }
+        const queuedSessions = await countLiveSessionsIn(
+          deps.workspaceRegistry,
+          requestedIdentity.path,
+        );
+        runtime.generationGuard?.assertOpen();
+        const queuedInUse =
+          queuedSessions.sessions > 0 || queuedSessions.unknown > 0;
+        if (queuedInUse) {
+          sendError(
+            res,
+            409,
+            'worktree_in_use',
+            queuedSessions.sessions > 0
+              ? 'Sessions are still running in this worktree'
+              : 'Could not tell whether a running session is in this worktree',
+            {
+              sessions: queuedSessions.sessions,
+              ...(queuedSessions.unknown > 0
+                ? { sessionsUnknown: queuedSessions.unknown }
+                : {}),
+            },
+          );
+          return false;
+        }
+        return true;
+      };
+      const checkRemoval = async (): Promise<boolean> => {
         // A live session is a hard protection, not a refusal the second click
         // overrides: taking the checkout out from under a running session
         // strands it, so this gate answers at every force level. It reads
@@ -787,7 +891,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         };
         if (force && inUse) {
           sendError(res, 409, 'worktree_in_use', inUseMessage, inUseExtra);
-          return;
+          return false;
         }
         // Everything the second click would discard is gathered before any of
         // it is reported. Whichever refusal wins, the user answers it once
@@ -909,7 +1013,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           };
           if (inUse) {
             await refuse('worktree_in_use', inUseMessage, inUseExtra);
-            return;
+            return false;
           }
           // git refuses a locked worktree and says so by naming the override
           // ("use 'remove -f -f' to override or unlock first"). Refusing here
@@ -940,35 +1044,35 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
                   }
                 : {}),
             });
-            return;
+            return false;
           }
           if (unmergedHead) {
             await refuse(
               'worktree_unmerged_commits',
               'No branch keeps the commits this worktree points at',
             );
-            return;
+            return false;
           }
           if (changes > 0) {
             await refuse(
               'worktree_dirty',
               'The worktree has uncommitted changes',
             );
-            return;
+            return false;
           }
           if (operation) {
             await refuse(
               'worktree_operation_in_progress',
               'A git operation is unfinished in this worktree',
             );
-            return;
+            return false;
           }
           if (statusUnknown) {
             await refuse(
               'worktree_status_unknown',
               'The working tree state could not be read',
             );
-            return;
+            return false;
           }
           if (nestedRepository || nestedUnknown) {
             // Nothing above refused, so without this the only warning about
@@ -981,79 +1085,81 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
                 ? 'A nested repository would be deleted with this worktree'
                 : 'Whether a nested repository would be deleted with this worktree could not be checked',
             );
-            return;
+            return false;
           }
         }
-        // Every probe above is a git process, and the workspace can be
-        // replaced while they run. Asking again here, right before git
-        // deletes anything, is what keeps a removal from happening in a
-        // repository the request no longer owns; asking only before the
-        // answer would report it after the fact.
-        runtime.generationGuard?.assertOpen();
-        try {
-          await removeGitWorktree(
-            runtime.workspaceCwd,
-            entry.path,
-            { force },
-            runtime.env.effectiveEnv,
-          );
-        } catch (removeError) {
-          // A rejection does not mean nothing happened: git deletes the
-          // checkout and drops the registration as two steps, either can
-          // fail, and a failed deletion does not stop the drop — so the
-          // registration this route removes may already be gone. Ask the
-          // listing rather than assume, or a retry of a request that
-          // succeeded would answer 404.
-          if (await stillRegistered()) {
-            // git refuses, at every force level, to remove a registration
-            // it has marked prunable — a directory that outlived its gitfile,
-            // or a path that is no longer a directory at all; `git worktree
-            // prune` is the only command that clears those. It is
-            // repository-wide — it
-            // drops every registration git has already marked stale — which
-            // is why it is the fallback and never the first move. It deletes
-            // no files.
-            if (prunable === undefined) {
-              // git refused and the registration still stands, so nothing
-              // happened. Several of its refusals clear under
-              // `--force --force` — a worktree holding initialised
-              // submodules is git's own example, and `git status` calls such
-              // a worktree clean, so nothing earlier could have caught it.
-              // Reported as an unclassified failure the tab can only show,
-              // this is a dead end for a removal the daemon can perform.
-              //
-              // Only for a checkout git can still reach: where
-              // `isReadableCheckout` already says it cannot, no force level
-              // clears it and a second click would spend itself on the same
-              // refusal. That test is about the gitfile's shape, so the one
-              // it does not screen out is a gitfile belonging to another
-              // repository, which is offered a force that fails.
-              if (!force && (await isReadableCheckout(entry))) {
-                // git's usual reason for refusing a checkout it can reach is
-                // a submodule — and the gathering above now asks git's own
-                // trigger for that, so reaching here means it answered no and
-                // re-asking would only spend another subprocess on a `false`.
-                // What is left is a refusal the daemon did not predict, which
-                // it can only quote.
-                sendError(
-                  res,
-                  409,
-                  'worktree_remove_refused',
-                  'git refused to remove this worktree',
-                  {
-                    detail: (
-                      await gitErrorText(removeError, runtime.workspaceCwd)
-                    ).message,
-                  },
-                );
-                return;
+        return true;
+      };
+      try {
+        const key = await repositoryKey(runtime);
+        const removed = await takePruneTurn(key, async () => {
+          if (!(await revalidateQueuedTarget())) return false;
+          try {
+            runtime.generationGuard?.assertOpen();
+            await removeGitWorktree(
+              runtime.workspaceCwd,
+              entry.path,
+              { force },
+              runtime.env.effectiveEnv,
+            );
+            return true;
+          } catch (removeError) {
+            if (sendGenerationClosedError(res, removeError)) return false;
+            // A rejection does not mean nothing happened: git deletes the
+            // checkout and drops the registration as two steps, either can
+            // fail, and a failed deletion does not stop the drop — so the
+            // registration this route removes may already be gone. Ask the
+            // listing rather than assume, or a retry of a request that
+            // succeeded would answer 404.
+            if (await stillRegistered()) {
+              // git refuses, at every force level, to remove a registration
+              // it has marked prunable — a directory that outlived its gitfile,
+              // or a path that is no longer a directory at all; `git worktree
+              // prune` is the only command that clears those. It is
+              // repository-wide — it
+              // drops every registration git has already marked stale — which
+              // is why it is the fallback and never the first move. It deletes
+              // no files.
+              if (entry.prunable === undefined) {
+                // git refused and the registration still stands, so nothing
+                // happened. Several of its refusals clear under
+                // `--force --force` — a worktree holding initialised
+                // submodules is git's own example, and `git status` calls such
+                // a worktree clean, so nothing earlier could have caught it.
+                // Reported as an unclassified failure the tab can only show,
+                // this is a dead end for a removal the daemon can perform.
+                //
+                // Only for a checkout git can still reach: where
+                // `isReadableCheckout` already says it cannot, no force level
+                // clears it and a second click would spend itself on the same
+                // refusal. That test is about the gitfile's shape, so the one
+                // it does not screen out is a gitfile belonging to another
+                // repository, which is offered a force that fails.
+                if (!force && (await isReadableCheckout(entry))) {
+                  // git's usual reason for refusing a checkout it can reach is
+                  // a submodule — and the gathering above now asks git's own
+                  // trigger for that, so reaching here means it answered no and
+                  // re-asking would only spend another subprocess on a `false`.
+                  // What is left is a refusal the daemon did not predict, which
+                  // it can only quote.
+                  sendError(
+                    res,
+                    409,
+                    'worktree_remove_refused',
+                    'git refused to remove this worktree',
+                    {
+                      detail: (
+                        await gitErrorText(removeError, runtime.workspaceCwd)
+                      ).message,
+                    },
+                  );
+                  return false;
+                }
+                throw removeError;
               }
-              throw removeError;
-            }
-            // One removal at a time per repository: the shield and the
-            // dry run that proves it only hold if nothing else is
-            // locking, pruning or unlocking underneath them.
-            await takePruneTurn(await repoTurnKey(), async () => {
+              // One removal at a time per repository: the shield and the
+              // dry run that proves it only hold if nothing else is
+              // locking, pruning or unlocking underneath them.
               // `git worktree prune` has no per-path form: it drops every
               // registration git has marked stale, and with each one the admin
               // directory holding that worktree's HEAD and reflog — the last
@@ -1140,16 +1246,18 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
                   });
                 }
               }
-            });
-            // git never marks a locked worktree prunable, so prune clears
-            // what the listing showed — but the listing is a snapshot, and a
-            // lock taken since then would make prune skip this one silently.
-            // Confirm the registration actually went rather than inferring it
-            // from prune having run: reporting a removal that did not happen
-            // is the failure this route inherited and is not about to repeat.
-            if (await stillRegistered()) throw removeError;
+              // git never marks a locked worktree prunable, so prune clears
+              // what the listing showed — but the listing is a snapshot, and a
+              // lock taken since then would make prune skip this one silently.
+              // Confirm the registration actually went rather than inferring it
+              // from prune having run: reporting a removal that did not happen
+              // is the failure this route inherited and is not about to repeat.
+              if (await stillRegistered()) throw removeError;
+            }
+            return true;
           }
-        }
+        });
+        if (!removed) return;
         // Removal is not all-or-nothing. git deletes the checkout first and
         // drops the registration second, and it drops it even when the
         // deletion failed — a read-only subtree, a file another process holds

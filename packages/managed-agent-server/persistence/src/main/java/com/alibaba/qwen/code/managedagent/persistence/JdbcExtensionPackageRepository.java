@@ -26,6 +26,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -38,6 +39,7 @@ import java.util.TreeMap;
 
 @Repository
 public class JdbcExtensionPackageRepository implements ExtensionPackageRepository {
+    static final int MAX_PERMISSION_DECLARATIONS_BYTES = 16_777_215;
     private static final TypeReference<Map<String, String>> SETTINGS = new TypeReference<>() { };
     private static final TypeReference<List<String>> KEYS = new TypeReference<>() { };
     private final JdbcTemplate jdbc;
@@ -58,6 +60,14 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
     }
     public Operation preparePublish(String tenant, String actor, String workspace, String extensionId,
             String id, String digest, String operationId, String requestDigest, String encodedManifest, SourceOrigin source, StandaloneSkill skill, boolean sessionDefault, String permissionDeclarationsJson, Access access) {
+        if (permissionDeclarationsJson != null
+                && permissionDeclarationsJson.getBytes(StandardCharsets.UTF_8).length
+                        > MAX_PERMISSION_DECLARATIONS_BYTES) {
+            throw new ManagedAgentException(
+                    400,
+                    "extension_permission_declarations_too_large",
+                    "Extension permission declarations exceed the maximum size.");
+        }
         return transaction.execute(status -> {
             lockWorkspace(tenant, actor, workspace, access);
             Operation existing = existingOperation(tenant, actor, workspace, operationId, requestDigest, access);

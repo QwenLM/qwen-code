@@ -462,6 +462,7 @@ export interface SendMessageOptions {
   type: SendMessageType;
   /** The caller already checked this UserQuery or dispatched it internally. */
   skipUserPromptSubmit?: true;
+  skillInvocation?: import('../services/user-input-record-payloads.js').SkillInvocation;
   /** User-submitted text captured before prompt expansion. */
   submittedPrompt?: string;
   /**
@@ -1031,6 +1032,7 @@ export class LlmClient {
       for (const event of restoreRuntime.uiTelemetryEvents) {
         uiTelemetryService.addReplayedEvent(event, sessionId);
       }
+      await this.config.restoreSessionImages?.(restoreRuntime.apiHistory);
       this.seedRecentCompletedToolNamesFromHistory(restoreRuntime.apiHistory);
       await this.startChat(
         restoreRuntime.apiHistory,
@@ -1061,6 +1063,7 @@ export class LlmClient {
         resumedSessionData.conversation,
       );
       const resumedHistory = restored.apiHistory;
+      await this.config.restoreSessionImages?.(resumedHistory);
       this.seedRecentCompletedToolNamesFromHistory(resumedHistory);
       await this.startChat(
         resumedHistory,
@@ -5115,6 +5118,17 @@ export class LlmClient {
           }
         } else if (!hasUserTurnRecord) {
           const recorder = this.config.getChatRecordingService();
+          if (
+            messageType === SendMessageType.UserQuery &&
+            options?.skillInvocation
+          ) {
+            userPromptRecordPayload = {
+              ...userPromptRecordPayload,
+              hookContext: userPromptRecordPayload?.hookContext ?? '',
+              displayText: options.skillInvocation.displayText,
+              skillActivation: options.skillInvocation.skillActivation,
+            };
+          }
           recorder?.recordUserMessage(
             request,
             goalPermit,

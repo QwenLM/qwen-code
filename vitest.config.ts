@@ -7,6 +7,7 @@ export default defineConfig({
       'packages/core',
       'packages/vscode-ide-companion',
       'packages/sdk-typescript',
+      'packages/web-templates',
       'packages/node-repl',
       'packages/qwen-live',
       'packages/channels/base',
