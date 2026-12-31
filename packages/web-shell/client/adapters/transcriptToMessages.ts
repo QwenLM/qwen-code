@@ -2252,21 +2252,21 @@ function skillPreviewArgs(block: DaemonToolTranscriptBlock) {
     const deferredName = preview.rows.find(
       (row) => row.label === 'name',
     )?.value;
-    if (!isSkillLabel(deferredName)) return undefined;
-    const inner = getRecord(input?.['arguments']);
-    const deferredSkill = inner?.['skill'];
-    return typeof deferredSkill === 'string'
-      ? { skill: deferredSkill }
-      : undefined;
+    if (!isSkillLabel(deferredName) && !isSkillLabel(input?.['name'])) {
+      return undefined;
+    }
+  } else if (
+    preview &&
+    !(preview.kind === 'generic' && isSkillLabel(preview.summary)) &&
+    !isSkillLabel(input?.['name'])
+  ) {
+    return undefined;
   }
-  if (preview?.kind === 'generic' && isSkillLabel(preview.summary)) {
-    const inner = getRecord(input?.['arguments']);
-    const deferredSkill = inner?.['skill'] ?? input?.['skill'];
-    return typeof deferredSkill === 'string'
-      ? { skill: deferredSkill }
-      : undefined;
-  }
-  return undefined;
+  const inner = getRecord(input?.['arguments']);
+  const deferredSkill = inner?.['skill'] ?? input?.['skill'];
+  return typeof deferredSkill === 'string'
+    ? { skill: deferredSkill }
+    : undefined;
 }
 
 function getToolArgs(
