@@ -57,12 +57,15 @@ export function useManagedWorkspaceOrder({
   clientId,
   scope,
   serverSupported,
+  revision,
   onError,
 }: {
   workspaceBinding: ManagedAgentProvider['workspaceBinding'];
   clientId: string;
   scope: string;
   serverSupported: boolean | undefined;
+  /** Bumped by the host to retry a failed read. */
+  revision: number;
   onError?: (error: unknown) => void;
 }): ManagedWorkspaceOrderHandle {
   const serverEnabled =
@@ -109,7 +112,8 @@ export function useManagedWorkspaceOrder({
       finish(readManagedWorkspaceOrder(source.scope), true);
     }
     return () => controller.abort();
-  }, [source, serverEnabled]);
+    // A new revision retries a read that failed earlier.
+  }, [source, serverEnabled, revision]);
 
   const current = state?.source === source ? state : undefined;
   const ready = current !== undefined;

@@ -232,6 +232,7 @@ export function ManagedWorkspaceNavigation({
     scope: provider.storageKey,
     serverSupported:
       workspacePage && supported && workspacePage.workspaceOrder === true,
+    revision,
     onError: hostReorder ? undefined : () => setOrderError(true),
   });
   const orderReadFailed = managedOrder.ready && !managedOrder.canReorder;

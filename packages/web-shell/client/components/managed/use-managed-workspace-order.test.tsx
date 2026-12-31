@@ -39,6 +39,7 @@ describe('useManagedWorkspaceOrder', () => {
       scope?: string;
       serverSupported?: boolean;
       withBinding?: boolean;
+      revision?: number;
     } = {},
   ) {
     const workspaceBinding =
@@ -48,17 +49,21 @@ describe('useManagedWorkspaceOrder', () => {
             getOrder,
             setOrder,
           } as unknown as ManagedAgentProvider['workspaceBinding']);
-    function Harness() {
+    function Harness({ revision }: { revision: number }) {
       current = useManagedWorkspaceOrder({
         workspaceBinding,
         clientId: 'client-1',
         scope: options.scope ?? 'managed:default',
         serverSupported: options.serverSupported ?? true,
+        revision,
         onError,
       });
       return null;
     }
-    act(() => root.render(<Harness />));
+    const rerender = (revision: number) =>
+      act(() => root.render(<Harness revision={revision} />));
+    rerender(options.revision ?? 0);
+    return { rerender };
   }
 
   beforeEach(() => {
@@ -153,6 +158,20 @@ describe('useManagedWorkspaceOrder', () => {
       expect(await current.saveOrder(['ws-a'])).toBe(false);
     });
     expect(setOrder).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed read when the host bumps the revision', async () => {
+    getOrder.mockRejectedValueOnce(new Error('offline'));
+    const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+    expect(current.canReorder).toBe(false);
+
+    getOrder.mockResolvedValueOnce(['ws-b', 'ws-a']);
+    rerender(1);
+    await flushReact();
+    expect(getOrder).toHaveBeenCalledTimes(2);
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+    expect(current.canReorder).toBe(true);
   });
 
   it('falls back to localStorage when the server does not advertise workspaceOrder', async () => {

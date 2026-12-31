@@ -75,10 +75,14 @@ export function useMixedWorkspaceOrder({
       const changed = ids.some((id, i) => id !== previous[i]);
       const nextSlots = next.map(source);
       const movedSlot = nextSlots.some((tag, i) => tag !== source(before[i]!));
-      // Without a loaded provider scope the layout has no place to live.
-      if (movedSlot && (!managed || !managed.ready)) return;
+      // A layout needs a loaded provider scope, but source order saves anyway.
+      const canStoreLayout = movedSlot && managed?.ready === true;
       pending.current = owner;
-      setLayout({ owner, slots: movedSlot ? nextSlots : slots, saving: true });
+      setLayout({
+        owner,
+        slots: canStoreLayout ? nextSlots : slots,
+        saving: true,
+      });
       let success = false;
       try {
         if (changed) {
@@ -91,7 +95,7 @@ export function useMixedWorkspaceOrder({
           if (!saved) return;
         }
         success = true;
-        if (key && movedSlot) {
+        if (key && canStoreLayout) {
           try {
             window.localStorage.setItem(key, JSON.stringify(nextSlots));
           } catch {
@@ -105,7 +109,7 @@ export function useMixedWorkspaceOrder({
         if (active.current === owner)
           setLayout({
             owner,
-            slots: success && movedSlot ? nextSlots : slots,
+            slots: success && canStoreLayout ? nextSlots : slots,
             saving: false,
           });
       }
