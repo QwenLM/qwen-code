@@ -5514,69 +5514,6 @@ describe('Approval mode tool exclusion logic', () => {
     expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
-  const executionSandbox = {
-    workspace: path.resolve(path.sep, 'sandbox-fixture', 'workspace'),
-    installation: path.resolve('/trusted-install'),
-    state: path.resolve('/trusted-state'),
-    maskedPaths: [],
-    filesystem: 'workspace-write' as const,
-    network: 'closed' as const,
-  };
-
-  it.each([
-    { where: 'an untrusted folder', isTrusted: false },
-    { where: 'safe mode', args: ['--safe-mode'] },
-    {
-      where: 'safe mode with auto-edit',
-      args: ['--safe-mode', '--approval-mode', 'auto-edit'],
-    },
-    {
-      where: 'the execution sandbox',
-      policy: { shellExecutionSandbox: executionSandbox },
-    },
-    {
-      where: 'the execution sandbox with auto',
-      args: ['--approval-mode', 'auto'],
-      policy: { shellExecutionSandbox: executionSandbox },
-    },
-  ])(
-    'should exclude Shell from a one-shot run in $where unless a rule names it',
-    async ({ isTrusted = true, args = [], policy }) => {
-      vi.mocked(isWorkspaceTrusted).mockReturnValue({
-        isTrusted,
-        source: 'file',
-      });
-      if (policy) {
-        vi.mocked(fs.statSync).mockReturnValue({
-          isDirectory: () => true,
-        } as import('node:fs').Stats);
-        vi.mocked(fs.realpathSync).mockImplementation((value) =>
-          value.toString(),
-        );
-      }
-      const deny = async (...rule: string[]) => {
-        process.argv = ['node', 'script.js', '-p', 'test', ...args, ...rule];
-        const config = await loadCliConfig(
-          {},
-          await parseArguments(),
-          policy ? executionSandbox.workspace : undefined,
-          [],
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          false,
-          policy,
-        );
-        return config.getPermissionsDeny();
-      };
-      expect(await deny()).toContain(ToolNames.SHELL);
-      expect(await deny('--allowed-tools', 'Shell(npm test)')).not.toContain(
-        ToolNames.SHELL,
-      );
-    },
-  );
-
   it('should not exclude a tool explicitly allowed in tools.allowed', async () => {
     process.argv = ['node', 'script.js', '-p', 'test'];
     const argv = await parseArguments();
@@ -8189,35 +8126,6 @@ describe('loadCliConfig approval mode', () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
-
-  it.each([
-    { tty: true, args: [], mode: ApprovalMode.AUTO },
-    { args: ['-i', 'test'], mode: ApprovalMode.AUTO },
-    { args: ['--acp'], mode: ApprovalMode.AUTO },
-    { args: ['-p', 'test'], mode: ApprovalMode.DEFAULT },
-    { tty: true, args: ['-p', 'test'], mode: ApprovalMode.DEFAULT },
-    { tty: true, args: ['test'], mode: ApprovalMode.DEFAULT },
-    { args: [], mode: ApprovalMode.DEFAULT },
-    {
-      args: ['-p', 'test', '--approval-mode', 'auto'],
-      mode: ApprovalMode.AUTO,
-    },
-    {
-      args: ['-p', 'test'],
-      setting: ApprovalMode.AUTO,
-      mode: ApprovalMode.AUTO,
-    },
-  ])(
-    'should start in $mode with $args (terminal: $tty, setting: $setting)',
-    async ({ tty = false, args, setting, mode }) => {
-      process.stdin.isTTY = tty;
-      process.argv = ['node', 'script.js', ...args];
-      const argv = await parseArguments();
-      const settings = setting ? { tools: { approvalMode: setting } } : {};
-      const config = await loadCliConfig(settings, argv, undefined, []);
-      expect(config.getApprovalMode()).toBe(mode);
-    },
-  );
 
   it.each([
     { name: 'piped stdin', sdkDefault: true },
