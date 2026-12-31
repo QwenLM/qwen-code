@@ -156,6 +156,35 @@ describe('InboxScheduler settings save feedback', () => {
     expect(button('Settings').disabled).toBe(false);
   });
 
+  it('hides a 403 save-denied notice after leaving settings or discarding the draft', async () => {
+    const { client, updateInboxAgentSettings } = makeClient([]);
+    updateInboxAgentSettings.mockRejectedValueOnce({ status: 403 });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderScheduler(client);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'edited' },
+    });
+    fireEvent.click(button('Save settings'));
+    const denied =
+      'Save denied. Your draft is intact. Check connection credentials and workspace permissions.';
+    await screen.findByText(denied);
+    fireEvent.click(screen.getByRole('button', { name: /Needs my decision/ }));
+    expect(screen.queryByText(denied)).toBeNull();
+    fireEvent.click(button('Settings'));
+    expect(screen.queryByText(denied)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'edited-again' },
+    });
+    expect(screen.queryByText(denied)).toBeNull();
+    updateInboxAgentSettings.mockRejectedValueOnce({ status: 403 });
+    fireEvent.click(button('Save settings'));
+    await screen.findByText(denied);
+    fireEvent.click(button('Discard changes'));
+    expect(screen.queryByText(denied)).toBeNull();
+  });
+
   it('does not suggest saving a draft when Pause fails', async () => {
     const { client, getInboxAgentSettings, updateInboxAgentSettings } =
       makeClient([]);

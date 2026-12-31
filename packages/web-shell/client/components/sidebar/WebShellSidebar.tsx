@@ -2648,7 +2648,8 @@ export function WebShellSidebar({
       setSearchOpen(false);
     }
     setActivityOpen((value) => !value);
-    if (!homePreviewOpen && collapsed) onCollapsedChange(false);
+    if (!activityOpen && !homePreviewOpen && collapsed)
+      onCollapsedChange(false);
   }, [
     activityEnabled,
     activityOpen,
