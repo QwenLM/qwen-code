@@ -79,6 +79,16 @@ export function validateSafeRepoRelativePath(
       `Invalid diff path "${rawPath}": Git pathspec magic is not allowed.`,
     );
   }
+  if (trimmed.endsWith('/') || trimmed.endsWith('\\')) {
+    throw new Error(
+      `Invalid diff path "${rawPath}": directory paths ending with a slash are not allowed; specify individual file paths.`,
+    );
+  }
+  if (/[*?[]/.test(trimmed)) {
+    throw new Error(
+      `Invalid diff path "${rawPath}": wildcard/glob characters are not allowed; specify literal file paths.`,
+    );
+  }
   if (
     path.isAbsolute(trimmed) ||
     trimmed.startsWith('/') ||
@@ -105,7 +115,8 @@ export function validateSafeRepoRelativePath(
     normalized === '.' ||
     normalized === '..' ||
     normalized.startsWith('../') ||
-    normalized.startsWith('/')
+    normalized.startsWith('/') ||
+    normalized.endsWith('/')
   ) {
     throw new Error(
       `Invalid diff path "${rawPath}": must resolve to a relative path inside the repository.`,
@@ -294,6 +305,7 @@ export async function inspectWorkerDiff(
   const pathArgs = validatedPaths.length > 0 ? ['--', ...validatedPaths] : [];
 
   const statResult = await runWorktreeStatusNoExec(opts.workspaceCwd, [
+    '--literal-pathspecs',
     'diff',
     '--no-ext-diff',
     '--no-textconv',
@@ -314,6 +326,7 @@ export async function inspectWorkerDiff(
   }
 
   const diffResult = await runWorktreeStatusNoExec(opts.workspaceCwd, [
+    '--literal-pathspecs',
     'diff',
     '--no-ext-diff',
     '--no-textconv',
@@ -366,6 +379,7 @@ export async function applyWorkerPatch(
     let stdout: string;
     try {
       ({ stdout } = await runWorktreeStatusNoExec(opts.callerWorktreePath, [
+        '--literal-pathspecs',
         'ls-tree',
         '-z',
         fullRef,
@@ -377,13 +391,26 @@ export async function applyWorkerPatch(
         `Path "${filePath}" does not exist on branch "${targetBranch}".`,
       );
     }
-    const entry = stdout.split('\0').find((line) => line.length > 0);
-    if (!entry) {
+    const entries = stdout.split('\0').filter((line) => line.length > 0);
+    if (entries.length === 0) {
       throw new Error(
         `Path "${filePath}" does not exist on branch "${targetBranch}".`,
       );
     }
-    const header = entry.split('\t')[0] ?? '';
+    if (entries.length !== 1) {
+      throw new Error(
+        `Path "${filePath}" on branch "${targetBranch}" matched ${entries.length} entries; only single regular files are allowed.`,
+      );
+    }
+    const entry = entries[0]!;
+    const tabIdx = entry.indexOf('\t');
+    const header = tabIdx >= 0 ? entry.slice(0, tabIdx) : '';
+    const entryPath = tabIdx >= 0 ? entry.slice(tabIdx + 1) : '';
+    if (entryPath !== filePath) {
+      throw new Error(
+        `Path "${filePath}" on branch "${targetBranch}" did not match an exact file path (got "${entryPath}").`,
+      );
+    }
     const [mode, objType] = header.split(' ');
     if (objType !== 'blob' || (mode !== '100644' && mode !== '100755')) {
       throw new Error(
@@ -393,6 +420,7 @@ export async function applyWorkerPatch(
   }
 
   const statusResult = await runWorktreeStatusNoExec(opts.callerWorktreePath, [
+    '--literal-pathspecs',
     'status',
     '--porcelain=v1',
     '-z',
@@ -409,6 +437,7 @@ export async function applyWorkerPatch(
   }
 
   await runWorktreeStatusNoExec(opts.callerWorktreePath, [
+    '--literal-pathspecs',
     '-c',
     'core.hooksPath=/dev/null',
     '-c',

@@ -72,6 +72,33 @@ describe('managed fleet plural forms', () => {
   });
 });
 
+describe('delegation counts', () => {
+  it('counts delegations in every language', () => {
+    expect(
+      Object.fromEntries(
+        WEB_SHELL_LANGUAGES.map((language) => [
+          language,
+          [1, 2, 5].map((count) =>
+            getTranslator(language)(
+              'sessionsOverview.fleet.tasks.delegations',
+              {
+                count,
+              },
+            ),
+          ),
+        ]),
+      ),
+    ).toEqual({
+      en: ['1 Delegation', '2 Delegations', '5 Delegations'],
+      'zh-CN': ['1 个委派', '2 个委派', '5 个委派'],
+      'zh-TW': ['1 個委派', '2 個委派', '5 個委派'],
+      ja: ['1 件の委任', '2 件の委任', '5 件の委任'],
+      ru: ['1 Делегирование', '2 Делегирования', '5 Делегирований'],
+      ar: ['تفويض واحد', 'تفويضان', '5 تفويضات'],
+    });
+  });
+});
+
 describe('managed task kind labels', () => {
   it('names a delegation to another Workspace in every language', () => {
     expect(

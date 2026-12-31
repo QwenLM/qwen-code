@@ -75,11 +75,19 @@ describe('HTTP Managed Session store Turn settings', () => {
 
   it.each([
     [
-      'both settings through the shared query',
+      'every setting through the shared query',
       both,
       SHARED,
-      { shellEnvironment: environment, hostInstructionsRef: REF },
-      { shellEnvironment: environment, hostInstructionsRef: REF },
+      {
+        shellEnvironment: environment,
+        hostInstructionsRef: REF,
+        disabledSkills: ['data-tools:export'],
+      },
+      {
+        shellEnvironment: environment,
+        hostInstructionsRef: REF,
+        disabledSkills: ['data-tools:export'],
+      },
     ],
     [
       'instructions of a server without Shell variables',
@@ -127,6 +135,20 @@ describe('HTTP Managed Session store Turn settings', () => {
     [both, { shellEnvironment: { PATH: '/tmp' } }, 'refused name'],
     [{ shellEnvironment: true }, { PATH: '/tmp' }, 'refused name'],
     [both, null, 'turn settings'],
+    ...[
+      'loop',
+      null,
+      [7],
+      ['two words'],
+      [''],
+      ['é'.repeat(65)],
+      Array(129).fill('loop'),
+      Array(65).fill('x'.repeat(127)),
+    ].map((disabledSkills): [Offer, unknown, string] => [
+      both,
+      { disabledSkills },
+      'Invalid disabled Skills',
+    ]),
     ...[
       { kind: 'managed-user-instructions' },
       { byteLength: 0 },

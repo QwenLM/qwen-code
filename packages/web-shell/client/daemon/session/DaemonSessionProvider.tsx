@@ -65,6 +65,7 @@ import {
   type DaemonUnrecognizedDiagnostic,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import { createReplayToolTiming } from './replay-tool-timing.js';
 import { parseSwarmUpdatedEvent } from './actions-swarm.js';
 import {
   prefetchHistoryPage,
@@ -1929,6 +1930,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       const replayOpts = {
         ...eventOptionsRef.current,
         suppressOwnUserEcho: false,
+        replayToolTiming: createReplayToolTiming(),
       };
       const uiEvents: DaemonUiEvent[] = [];
       const encounteredRecordIds = new Set<string>();
@@ -3488,6 +3490,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             const replayOpts = {
               ...eventOptionsRef.current,
               suppressOwnUserEcho: false,
+              replayToolTiming: createReplayToolTiming(),
             };
             const sourceEvents =
               repairingEpisode && repairSuffix && markerStillVisible
@@ -6569,6 +6572,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         const replayOpts = {
           ...eventOptionsRef.current,
           suppressOwnUserEcho: false,
+          replayToolTiming: createReplayToolTiming(),
         };
         const nextBeforeRecordId = page.events
           .map(getPersistedReplayRecordId)
@@ -7307,7 +7311,11 @@ function isPromptLifecycleTurnEvent(event: DaemonEvent): boolean {
 function normalizeAndFilterEvent(
   event: DaemonEvent,
   clientId: string | undefined,
-  opts: { suppressOwnUserEcho: boolean; includeRawEvent: boolean },
+  opts: {
+    suppressOwnUserEcho: boolean;
+    includeRawEvent: boolean;
+    replayToolTiming?: ReturnType<typeof createReplayToolTiming>;
+  },
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
   behavior: { updateConnection?: boolean; suppressLog?: boolean } = {},
 ): DaemonUiEvent[] {
@@ -7322,6 +7330,7 @@ function normalizeAndFilterEvent(
     suppressOwnUserEcho: opts.suppressOwnUserEcho,
     includeRawEvent: opts.includeRawEvent,
   });
+  opts.replayToolTiming?.(event, normalized);
   const goalStatusEvent = normalizeGoalStatusEvent(event);
   if (isPromptLifecycleTurnEvent(event)) {
     const cancellation = normalized.filter(

@@ -200,13 +200,9 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
             };
           },
         });
-        const trigger = host
-          ? container.querySelector<HTMLButtonElement>(
-              '[data-web-shell-environment-toggle]',
-            )!
-          : [...container.querySelectorAll('button')].find(
-              (b) => b.textContent === 'Environment',
-            )!;
+        const trigger = container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-environment-toggle]',
+        )!;
         const close = () =>
           container
             .querySelector<HTMLButtonElement>(
@@ -258,10 +254,10 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     expect(summary.workerEnvironment).toEqual(workerEnvironment);
     const tasks = { list: vi.fn(), get: vi.fn(), listEvents: vi.fn() };
     await renderSession(summary, false, { ...makeProvider(summary), tasks });
-    const toggle = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Environment',
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-environment-toggle]',
     );
-    expect(toggle).toBeDefined();
+    expect(toggle).not.toBeNull();
     await act(async () => toggle!.click());
     const panel = document.querySelector('[data-managed-task-panel]');
     for (const text of [

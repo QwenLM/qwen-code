@@ -69,6 +69,14 @@ class SubmitHarnessTurnTest {
     }
 
     @Test
+    void carriesTheDisabledSkillsAndOmitsThemWithoutAList() {
+        assertEquals(false, turn().build().toJson().containsKey("disabledSkills"));
+        assertEquals(false, turn().disabledSkills(null).build().toJson().containsKey("disabledSkills"));
+        assertEquals(List.of("export"),
+                turn().disabledSkills(List.of("export")).build().toJson().get("disabledSkills"));
+    }
+
+    @Test
     void requestsEventIngestOnlyWhenAsked() {
         assertEquals(false, turn().build().toJson().containsKey("eventDelivery"));
         assertEquals(Map.of("mode", "ingest", "turnId", "turn-1"),

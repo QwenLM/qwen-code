@@ -100,11 +100,15 @@ export function renderDiffBody(fileDiff: string): DiffLine[] {
   if (displayable.length === 0) {
     return [[{ text: 'No changes detected.', color: C.dim }]];
   }
-  const maxLineNumber = Math.max(
-    0,
-    ...displayable.map((l) => l.oldLine ?? 0),
-    ...displayable.map((l) => l.newLine ?? 0),
-  );
+  let maxLineNumber = 0;
+  for (const line of displayable) {
+    if (line.oldLine !== undefined && line.oldLine > maxLineNumber) {
+      maxLineNumber = line.oldLine;
+    }
+    if (line.newLine !== undefined && line.newLine > maxLineNumber) {
+      maxLineNumber = line.newLine;
+    }
+  }
   const gutterWidth = Math.max(1, String(maxLineNumber).length);
   return displayable.map((l) => {
     const lineNumber = l.type === 'del' ? l.oldLine : l.newLine;

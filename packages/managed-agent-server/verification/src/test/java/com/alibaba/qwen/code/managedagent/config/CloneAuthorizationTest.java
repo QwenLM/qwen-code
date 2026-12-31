@@ -131,6 +131,7 @@ class CloneAuthorizationTest {
             update.accept(proof(1));
             return () -> {
                 closes[0]++;
+                events.add(Thread.holdsLock(holder[0]) ? "locked" : "unlocked");
                 holder[0].close();
             };
         };
@@ -140,7 +141,36 @@ class CloneAuthorizationTest {
         authorization.close();
         authorization.close();
         assertThat(closes).containsExactly(1, 1);
+        assertThat(events).containsExactly("unlocked");
         assertThat(live(authorization)).isFalse();
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void closeDuringRegistrationReleasesLateHandlesOutsideMonitor() {
+        var authorization = new CloneAuthorization(settings, launcher.verifiedInventory());
+        assertThat(authorization.start((inventory, revoke) -> () -> {
+            events.add(Thread.holdsLock(authorization) ? "locked" : "released");
+            authorization.close();
+        }, (binding, update, revoke) -> {
+            update.accept(proof(1));
+            authorization.close();
+            update.accept(proof(2));
+            return () -> events.add(Thread.holdsLock(authorization) ? "locked" : "unsubscribed");
+        })).isFalse();
+        authorization.close();
+        assertThat(live(authorization)).isFalse();
+        assertThat(events).containsExactly("unsubscribed", "released");
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void lossWhileAcquiringSkipsSubscriptionAndReleasesLateOwnership() {
+        assertThat(connect(settings, launcher, (inventory, revoke) -> {
+            revoke.run();
+            return () -> events.add("release");
+        }, manager)).isNull();
+        assertThat(events).containsExactly("release");
     }
 
     @Test
@@ -278,6 +308,38 @@ class CloneAuthorizationTest {
         options.put("cgroup-root", "/nonexistent-d48-cg");
         options.put("git-clone-max-bytes", "1024");
         broker.setProviderOptions(options);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void localFailuresNotifyCoordinatorOnceBeforeHandleRelease() {
+        var coordinated = new CloneAuthorization.CoordinatedManager() {
+            @Override
+            public AutoCloseable subscribe(Binding binding, Consumer<Proof> update, Runnable revoke) {
+                return manager.subscribe(binding, update, revoke);
+            }
+
+            @Override
+            public void lost() {
+                events.add("lost");
+                disconnect.run();
+            }
+        };
+        for (boolean capacity : List.of(true, false)) {
+            events.clear();
+            try (var authorization = connect(settings, launcher, fence, coordinated)) {
+                if (capacity) {
+                    assertThat(authorization.hardLimit(ROOT, 1025)).isFalse();
+                } else {
+                    renew.accept(new Proof(PIN, 2, System.nanoTime(), TimeUnit.SECONDS.toNanos(31)));
+                }
+                assertThat(events).containsExactly("acquire", "subscribe", "lost");
+                renew.accept(proof(2));
+                assertThat(live(authorization)).isFalse();
+                assertThat(events).containsExactly("acquire", "subscribe", "lost");
+            }
+            assertThat(events).containsExactly("acquire", "subscribe", "lost", "unsubscribe", "release");
+        }
     }
 
     @Test
