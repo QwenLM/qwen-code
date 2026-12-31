@@ -58,6 +58,8 @@ Scripts and SDK programs that rely on the classifier today must name what they n
 
 ## What the repository brings along
 
+The Docker and Podman whole-CLI sandboxes use the existing project approval rules. The sandbox child gets its own system settings and workspace path.
+
 - **Approval mode.** `tools.approvalMode` in the repository's `.qwen/settings.json` counts, whatever its value, and overrides the user's own setting. Only the administrator's system settings and the command line override it. This stays as it is today.
 - **MCP servers.** Servers defined in the repository, in `.mcp.json` or in `.qwen/settings.json`, start without prior approval in one-shot runs and with stream-JSON input. Today they stay off until someone approved them, and the run does not say so: the script only lacks tools it expects, and nobody can approve them while it runs. A server that the user rejected stays off, also when its entry changed since. Interactive sessions and ACP keep asking.
 - **Hooks.** Hooks in the repository's `.qwen/settings.json` run in the same two cases, under the same conditions. Today they are held back with a notice, unless the user trusted the folder explicitly. Holding them back while the repository's servers start would protect nothing. Hooks that the user rejected stay off, also when they changed since. Interactive sessions and ACP keep asking, and keep running the hooks at once in an explicitly trusted folder.
@@ -282,7 +284,7 @@ Each item is one pull request.
 9. In one-shot runs in Auto, allow file edits, send outside reads and writes to the classifier, judge every call on its own, and ask the `PermissionRequest` hook.
 10. Show Monitor, also in YOLO, and wait for it.
 11. Start stream-JSON input in Ask Permissions.
-12. Start the repository's MCP servers and run its hooks in unattended runs.
+12. Start the repository's MCP servers and run its hooks in unattended runs outside the Docker and Podman whole-CLI sandboxes.
 
 What must come first:
 

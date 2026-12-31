@@ -14,7 +14,10 @@ import {
   getProjectHooksForApproval,
 } from './hook-approvals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
-import { isUnattendedSession } from '../utils/interactive-mode.js';
+import {
+  isUnattendedSession,
+  shouldAutoStartProjectPrograms,
+} from '../utils/interactive-mode.js';
 import { t } from '../i18n/index.js';
 
 // Resolved at throw time, not at import: the catalog is initialized after this
@@ -125,7 +128,7 @@ export async function reloadHooksFromSettings(
   const approvalStoreState = !bareOrSafe
     ? getProjectHooksApprovalState(
         approval,
-        isUnattendedSession(config),
+        shouldAutoStartProjectPrograms(isUnattendedSession(config)),
         config.getTargetDir?.(),
       )
     : undefined;

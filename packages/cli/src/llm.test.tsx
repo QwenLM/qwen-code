@@ -2490,6 +2490,7 @@ describe('llm.tsx main function', () => {
       const configStub = {
         isInteractive: () => false,
         isProjectHooksPendingApproval: () => rejected,
+        isProjectHooksRejected: () => rejected,
         isTrustedFolder: () => trusted,
         getMcpGating: () => ({ pending: rejected ? ['db', 'web'] : [] }),
         getQuestion: () => 'hello',

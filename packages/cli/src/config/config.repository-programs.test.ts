@@ -135,6 +135,28 @@ describe('MCP servers and hooks of the repository', () => {
     return { root: main, hooks, resolved: hooks, env };
   };
 
+  it('requires project approvals for a one-shot run in a container sandbox', async () => {
+    vi.stubEnv('SANDBOX', 'qwen-code-sandbox-test');
+    const server = { command: 'fixture', scope: 'workspace' as const };
+    const approval = block('fixture');
+    const loadContainerConfig = () =>
+      load(
+        ['-p', 'hello'],
+        { mcpServers: { project: server } },
+        { projectHooks: approval.hooks, projectHooksApproval: approval },
+      );
+
+    const pending = await loadContainerConfig();
+    expect(pending.isMcpServerPendingApproval('project')).toBe(true);
+    expect(pending.getProjectHooks()).toBeUndefined();
+
+    await loadMcpApprovals().setState(cwd, 'project', server, 'approved');
+    await loadHookApprovals().setState(approval, 'approved');
+    const approved = await loadContainerConfig();
+    expect(approved.isMcpServerPendingApproval('project')).toBe(false);
+    expect(approved.getProjectHooks()).toEqual(approval.hooks);
+  });
+
   it('withholds hooks rejected in the target worktree', async () => {
     const approval = block('fixture');
     await loadHookApprovals().setState({ ...approval, root: cwd }, 'rejected');

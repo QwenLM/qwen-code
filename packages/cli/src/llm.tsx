@@ -139,7 +139,11 @@ import {
   superviseInProcess,
 } from './utils/processUtils.js';
 import { getInstallationInfo } from './utils/installationInfo.js';
-import { isInteractiveInvocation } from './utils/interactive-mode.js';
+import {
+  isInteractiveInvocation,
+  isUnattendedSession,
+  shouldAutoStartProjectPrograms,
+} from './utils/interactive-mode.js';
 import { selectNpmBunHandoff } from './utils/npm-runtime.js';
 import { createLocalWorkflowAncestorTrustProvider } from './config/trustedFolders.js';
 
@@ -1835,9 +1839,15 @@ export async function main() {
       const yoloWarning = getHeadlessYoloSafetyWarning(config);
       if (yoloWarning) writeStderrLine(yoloWarning);
       if (config.isProjectHooksPendingApproval()) {
-        writeStderrLine(getProjectHooksHeadlessWarning());
+        writeStderrLine(
+          getProjectHooksHeadlessWarning(config.isProjectHooksRejected()),
+        );
       }
-      const rejectedMcpServers = config.getMcpGating?.().pending ?? [];
+      const rejectedMcpServers = shouldAutoStartProjectPrograms(
+        isUnattendedSession(config),
+      )
+        ? (config.getMcpGating?.().pending ?? [])
+        : [];
       if (rejectedMcpServers.length > 0) {
         writeStderrLine(
           `Project MCP servers were not started: ${rejectedMcpServers.join(', ')}. They, or earlier versions of them, were rejected for this folder. Run "qwen mcp approve <name>" to allow one.`,

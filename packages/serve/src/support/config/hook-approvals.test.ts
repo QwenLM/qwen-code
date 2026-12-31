@@ -676,7 +676,10 @@ describe('hook-approvals (hash-bound approval store)', () => {
   });
 
   it('names the file that keeps the rejection of a withheld block', () => {
-    expect(getProjectHooksHeadlessWarning()).toContain(HOOK_APPROVALS_FILENAME);
+    expect(getProjectHooksHeadlessWarning(true)).toContain(
+      HOOK_APPROVALS_FILENAME,
+    );
+    expect(getProjectHooksHeadlessWarning(false)).toContain('need approval');
   });
 
   it('raw-workspace fallback hashes identically to the trusted path', () => {

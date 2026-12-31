@@ -17,10 +17,7 @@ export function isInteractiveInvocation(
   );
 }
 
-/**
- * A one-shot run or stream-JSON input. Nobody can review the MCP servers and
- * hooks of the repository there, so they start unless the user rejected them.
- */
+/** An ordinary CLI session with nobody available to review approvals. */
 export function isUnattendedSession(config: {
   isInteractive?(): boolean;
   getExperimentalZedIntegration?(): boolean;
@@ -29,4 +26,10 @@ export function isUnattendedSession(config: {
     config.isInteractive?.() === false &&
     config.getExperimentalZedIntegration?.() !== true
   );
+}
+
+export function shouldAutoStartProjectPrograms(unattended: boolean): boolean {
+  // A container child uses its own system settings and workspace path.
+  const sandbox = process.env['SANDBOX'];
+  return unattended && (!sandbox || sandbox === 'sandbox-exec');
 }

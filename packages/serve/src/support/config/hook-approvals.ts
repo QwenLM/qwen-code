@@ -33,7 +33,10 @@ import {
   getCachedStringWidth,
   sanitizeTerminalLine,
 } from '../utils/terminal-text.js';
-import { isUnattendedSession } from '../utils/interactive-mode.js';
+import {
+  isUnattendedSession,
+  shouldAutoStartProjectPrograms,
+} from '../utils/interactive-mode.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 
 export const HOOK_APPROVALS_FILENAME = 'hookApprovals.json';
@@ -614,17 +617,17 @@ export function loadHookApprovals(): LoadedHookApprovals {
  * workspace declares nothing runnable. A repository can ship arbitrary
  * commands in its `.qwen/settings.json` hooks, so — like a project MCP
  * server — they run only after the user has approved this exact
- * configuration. In an unattended session nobody can, so there they count as
- * approved unless they were rejected in the settings source or target folder.
+ * configuration. Automatic startup keeps hooks off if either the settings
+ * source or the target folder has a rejection.
  */
 export function getProjectHooksApprovalState(
   approval: ProjectHooksApproval | undefined,
-  unattended = false,
+  autoStart = false,
   targetRoot?: string,
 ): HookApprovalState | undefined {
   if (!approval) return undefined;
   const approvals = loadHookApprovals();
-  if (!unattended) return approvals.getState(approval);
+  if (!autoStart) return approvals.getState(approval);
   const rejected =
     approvals.isRejected(approval.root) ||
     (targetRoot !== undefined &&
@@ -650,7 +653,7 @@ export function applyProjectHooksApproval(
 ): HookApprovalState | undefined {
   const state = getProjectHooksApprovalState(
     approval,
-    isUnattendedSession(config),
+    shouldAutoStartProjectPrograms(isUnattendedSession(config)),
     config.getTargetDir?.(),
   );
   config.setProjectHooksApproval?.(approval, state);
@@ -669,6 +672,8 @@ export function applyProjectHooksApproval(
 }
 
 /** The stderr line a headless run prints for withheld project hooks. */
-export function getProjectHooksHeadlessWarning(): string {
-  return `Project hooks in .qwen/settings.json were not loaded: they, or an earlier version of them, were rejected for this folder (decisions are kept in ${getHookApprovalsPath()}).`;
+export function getProjectHooksHeadlessWarning(rejected: boolean): string {
+  return rejected
+    ? `Project hooks in .qwen/settings.json were not loaded: they, or an earlier version of them, were rejected for this folder (decisions are kept in ${getHookApprovalsPath()}).`
+    : 'Project hooks in .qwen/settings.json need approval for this folder. Run qwen interactively here to review them.';
 }

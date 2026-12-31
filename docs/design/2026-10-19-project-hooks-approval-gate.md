@@ -50,7 +50,7 @@ In a gated session the reload recomputes the gate from the freshly read workspac
 
 ### Headless runs
 
-> One-shot runs and stream-JSON input no longer follow this section: they run project hooks that nobody rejected. See [One-shot headless runs](2026-12-23-one-shot-headless-runs.md#what-the-repository-brings-along).
+> Outside the Docker and Podman whole-CLI sandboxes, one-shot runs and stream-JSON input run project hooks that nobody rejected. See [One-shot headless runs](2026-12-23-one-shot-headless-runs.md#what-the-repository-brings-along).
 
 A non-interactive session cannot prompt. Unapproved project hooks stay unloaded and `qwen -p` prints one stderr line saying so: for a pending block it points at an interactive run, for a rejected one it names the approvals file instead.
 

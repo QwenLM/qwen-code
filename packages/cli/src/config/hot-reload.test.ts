@@ -195,6 +195,7 @@ describe('registerMcpHotReload', () => {
 
   afterEach(() => {
     delete process.env['QWEN_CODE_MCP_APPROVALS_PATH'];
+    vi.unstubAllEnvs();
     resetMcpApprovalsForTesting();
     fs.rmSync(cwd, { recursive: true, force: true });
   });
@@ -680,6 +681,24 @@ describe('registerMcpHotReload', () => {
     await listener([]);
 
     expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['old', 'main']);
+  });
+
+  it('keeps a newly added project MCP server pending in a container sandbox', async () => {
+    vi.stubEnv('SANDBOX', 'qwen-code-sandbox-test');
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: {},
+      gating: {},
+      unattended: true,
+    });
+    Object.assign(settings, {
+      workspace: { path: path.join(cwd, '.qwen', 'settings.json') },
+    });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { ws: { command: 'fixture', scope: 'workspace' } };
+    await listener([]);
+
+    expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['ws']);
   });
 
   it('YOLO: does not compute pending or emit McpPendingApprovalChanged for gated servers', async () => {

@@ -8,7 +8,7 @@ The Trusted Folders feature is **disabled by default**. While it is disabled, ev
 
 > [!warning]
 >
-> Unattended runs, such as `qwen -p`, ask nothing: they start the MCP servers and run the hooks that a project brings along, unless you rejected them. Enable this feature before you run `qwen -p` in repositories that you do not trust. See [What the repository can start](../features/headless.md#what-the-repository-can-start).
+> Outside the Docker and Podman whole-CLI sandboxes, unattended runs such as `qwen -p` start the project's MCP servers and hooks unless you rejected them. Enable folder trust before you run `qwen -p` in repositories that you do not trust. See [What the repository can start](../features/headless.md#what-the-repository-can-start).
 
 Disabled folder trust does not authorize project skill/subagent frontmatter
 hooks, project skill automatic tool grants, or workspace `.lsp.json` servers.

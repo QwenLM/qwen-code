@@ -58,8 +58,9 @@ Then enter:
   connect it. To approve it from a shell, run
   `qwen mcp approve <name>` in that project and start a new interactive session,
   or use `qwen mcp reject <name>` to deny it.
-- Unattended runs (`qwen -p`, a piped prompt and stream-JSON input) have nobody
-  to ask, so they start such a server without approval. Only a server that you
+- Outside the Docker and Podman whole-CLI sandboxes, unattended runs
+  (`qwen -p`, a piped prompt and stream-JSON input) start such a server
+  without approval. Only a server that you
   rejected for the folder stays off, also when its entry changed since. Folder
   trust is the boundary for these runs and is **off by default**; see
   [What the repository can start](./headless.md#what-the-repository-can-start).

@@ -143,32 +143,41 @@ describe('MCP servers and hooks of the repository in an unattended run', () => {
 
   const ONE_SHOT = ['-p', 'Ping.', '--approval-mode', 'default'];
 
-  it('starts them without prior approval and decides their calls as usual', async () => {
-    const { started } = await run(ONE_SHOT);
-    expect(started).toEqual(PROGRAMS);
-    expect(toolResults).toContain('was not run: it needs the user');
-  });
+  it.skipIf(IS_CONTAINER_SANDBOX)(
+    'starts them without prior approval and decides their calls as usual',
+    async () => {
+      const { started } = await run(ONE_SHOT);
+      expect(started).toEqual(PROGRAMS);
+      expect(toolResults).toContain('was not run: it needs the user');
+    },
+  );
 
-  it('runs a tool of such a server that a rule allows', async () => {
-    await run([...ONE_SHOT, '--allowed-tools', 'mcp__mcp-json__ping']);
-    expect(toolResults).toContain('PONG');
-  });
+  it.skipIf(IS_CONTAINER_SANDBOX)(
+    'runs a tool of such a server that a rule allows',
+    async () => {
+      await run([...ONE_SHOT, '--allowed-tools', 'mcp__mcp-json__ping']);
+      expect(toolResults).toContain('PONG');
+    },
+  );
 
-  it('starts them with stream-JSON input', async () => {
-    const { started } = await run(
-      ['--input-format', 'stream-json', '--output-format', 'stream-json'],
-      {
-        stdin: `${JSON.stringify({
-          type: 'user',
-          message: { role: 'user', content: 'Ping.' },
-          parent_tool_use_id: null,
-        })}\n`,
-      },
-    );
-    expect(started).toEqual(PROGRAMS);
-  });
+  it.skipIf(IS_CONTAINER_SANDBOX)(
+    'starts them with stream-JSON input',
+    async () => {
+      const { started } = await run(
+        ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+        {
+          stdin: `${JSON.stringify({
+            type: 'user',
+            message: { role: 'user', content: 'Ping.' },
+            parent_tool_use_id: null,
+          })}\n`,
+        },
+      );
+      expect(started).toEqual(PROGRAMS);
+    },
+  );
 
-  it.each(['default', 'yolo'])(
+  it.skipIf(IS_CONTAINER_SANDBOX).each(['default', 'yolo'])(
     'keeps those off that were rejected in an earlier version (%s)',
     async (mode) => {
       const record = { hash: 'of-an-earlier-version', status: 'rejected' };
@@ -186,6 +195,17 @@ describe('MCP servers and hooks of the repository in an unattended run', () => {
       expect(started).toEqual([]);
       expect(output).toContain('were not started: mcp-json, settings.');
       expect(output).toContain('Project hooks in .qwen/settings.json were not');
+    },
+  );
+
+  it.runIf(IS_CONTAINER_SANDBOX)(
+    'keeps unapproved repository programs pending in a container',
+    async () => {
+      const { started, output } = await run(ONE_SHOT);
+      expect(started).toEqual([]);
+      expect(output).toContain(
+        'Project hooks in .qwen/settings.json need approval',
+      );
     },
   );
 

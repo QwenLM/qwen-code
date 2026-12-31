@@ -398,7 +398,7 @@ Headless / CI runs combined with `--yolo` (or `--approval-mode=yolo`) auto-appro
 
 ### What the repository can start
 
-A `qwen -p` run, a piped prompt and stream-JSON input have nobody to ask, so in every approval mode they start what the repository brings along:
+Outside the Docker and Podman whole-CLI sandboxes, a `qwen -p` run, a piped prompt and stream-JSON input start what the repository brings along in every approval mode:
 
 - MCP servers from `.mcp.json` and `.qwen/settings.json`. Calls to their tools are decided like all others, so in Ask Permissions they need a rule such as `mcp__<server>` or the server's `trust` setting.
 - Hooks from `.qwen/settings.json`. A hook can also approve calls.
@@ -408,6 +408,8 @@ Together with `tools.approvalMode`, which the repository's settings can also set
 - **Enable [folder trust](../configuration/trusted-folders.md)**, which is off by default. In a folder that you have not trusted, the repository's settings and hooks are ignored and no MCP server starts.
 - Pass `--safe-mode` to ignore the repository's configuration, and your own hooks and MCP servers too, for one run.
 - Reject single items: `qwen mcp reject <name>` for a server, or the approval prompt of an interactive session for a server or the hooks. Whatever you rejected stays off in later runs, also after it changed, and the run names it on stderr. The decision counts for that folder only, not for another clone of the repository.
+
+Docker and Podman whole-CLI sandboxes use the existing project approval rules. When folder trust is enabled inside the sandbox, unattended project hooks also require trust in the target folder.
 
 ### Run-level budgets
 

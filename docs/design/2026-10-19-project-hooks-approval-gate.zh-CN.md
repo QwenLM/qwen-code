@@ -50,7 +50,7 @@ exec 形式 hook 的审批行展示配置中写明的参数列表，并保留变
 
 ### 无头运行
 
-> 单次运行和 stream-JSON 输入不再遵循本节：它们会运行没有被拒绝过的项目 hooks。见[单次无交互运行](2026-12-23-one-shot-headless-runs.zh-CN.md#仓库自带的内容)。
+> 在 Docker 和 Podman 整进程沙箱之外，单次运行和 stream-JSON 输入会运行没有被拒绝过的项目 hooks。见[单次无交互运行](2026-12-23-one-shot-headless-runs.zh-CN.md#仓库自带的内容)。
 
 非交互会话无法提示。未审批的项目 hooks 保持不加载，`qwen -p` 在 stderr 上打印一行说明：待定的块提示交互式运行一次，已拒绝的块则给出审批文件的位置。
 

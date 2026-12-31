@@ -6,7 +6,10 @@
 
 import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
-import { isInteractiveInvocation } from '../utils/interactive-mode.js';
+import {
+  isInteractiveInvocation,
+  shouldAutoStartProjectPrograms,
+} from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import type { SessionAutomaticMemoryPolicy } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
@@ -2185,11 +2188,10 @@ export async function loadCliConfig(
   // repository's `.qwen/settings.json` must not run commands unreviewed. Only
   // a YOLO asked for on the command line skips it — a workspace can set
   // `tools.approvalMode` itself — and only while the session stays in YOLO.
-  // An unattended session cannot ask: folder trust is the boundary there, and
-  // only what the user rejected stays off, whatever the mode.
   const unattended = !interactive && !isAcpMode;
+  const autoStartProjectPrograms = shouldAutoStartProjectPrograms(unattended);
   const commandLineYolo =
-    !unattended &&
+    !autoStartProjectPrograms &&
     approvalMode === ApprovalMode.YOLO &&
     (argv.approvalMode !== undefined || argv.yolo === true);
   // Core loads no hooks at all under a shell execution sandbox.
@@ -2206,7 +2208,7 @@ export async function loadCliConfig(
       ? hooksConfig
         ? getProjectHooksApprovalState(
             hooksConfig.projectHooksApproval,
-            unattended,
+            autoStartProjectPrograms,
             workingDir,
           )
         : summarizeProjectHooks(settings.hooks ?? {}).length > 0
@@ -2362,7 +2364,7 @@ export async function loadCliConfig(
   const pendingMcpServers =
     bareMode || safeMode
       ? undefined
-      : unattended
+      : autoStartProjectPrograms
         ? getRejectedGatedMcpServers(mcpServers, [
             cwd,
             hooksConfig?.projectRoot,

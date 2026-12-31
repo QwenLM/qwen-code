@@ -12343,8 +12343,8 @@ export class Config {
     // these hooks, not the folder's other executable settings — so the trust
     // gate must not swallow it. Without a cleared gate, explicit trust is
     // required in EVERY mode: a disabled folder-trust feature never
-    // authorizes repo hooks by itself. For unattended CLI runs the approval
-    // check allows undecided hooks, subject to the folder trust check above.
+    // authorizes repo hooks by itself. When the CLI allows automatic startup,
+    // undecided hooks still pass the folder trust check above.
     if (
       !this.isProjectHooksApprovalCleared() &&
       !this.isExplicitlyTrustedFolder()

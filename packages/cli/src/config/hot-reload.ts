@@ -18,7 +18,10 @@ import {
   getRejectedGatedMcpServers,
 } from './mcpApprovals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
-import { isUnattendedSession } from '../utils/interactive-mode.js';
+import {
+  isUnattendedSession,
+  shouldAutoStartProjectPrograms,
+} from '../utils/interactive-mode.js';
 import {
   getProjectHooksForApproval,
   getProjectHooksApprovalState,
@@ -93,8 +96,7 @@ export function mcpGatingEqual(a: McpGating, b: McpGating): boolean {
  *   allow-list, the boot bound applies in full. Without the flag (`bootAllowed`
  *   undefined), settings fully drive admission.
  *
- * The pending list is always recomputed per #4615 so a hot-reload never
- * connects an unapproved gated server, or a rejected one when `unattended`.
+ * Recompute the pending list using the same approval rules as startup.
  */
 export function recomputeMcpGating(
   settings: LoadedSettings,
@@ -102,7 +104,7 @@ export function recomputeMcpGating(
   cwd: string,
   bootAllowed: readonly string[] | undefined,
   isYolo: boolean,
-  unattended = false,
+  autoStart = false,
   mainCheckoutRoot?: string,
 ): McpGating {
   // Preserve `[]` (deny-all); only an absent key yields `undefined` (allow-all).
@@ -117,7 +119,7 @@ export function recomputeMcpGating(
   return {
     allowed,
     excluded: excluded && excluded.length > 0 ? excluded : undefined,
-    pending: unattended
+    pending: autoStart
       ? getRejectedGatedMcpServers(assembled, [
           cwd,
           getProjectHooksRoot(settings),
@@ -197,7 +199,7 @@ export function registerMcpHotReload(
             cwd,
             bootAllowed,
             isYolo,
-            unattended,
+            shouldAutoStartProjectPrograms(unattended),
             mainCheckoutRoot,
           );
 
@@ -343,7 +345,7 @@ export async function applyHooksReload(
       subject,
       getProjectHooksApprovalState(
         subject,
-        isUnattendedSession(config),
+        shouldAutoStartProjectPrograms(isUnattendedSession(config)),
         config.getTargetDir?.(),
       ),
     );
