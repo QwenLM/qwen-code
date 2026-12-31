@@ -12942,13 +12942,13 @@ export function App({
   ]);
   const handleSplitPanesChange = useCallback(
     (sessionIds: string[]) => {
-      const notify = onSplitSessionIdsChangeRef.current;
-      if (externalSplitControlled && !notify) return false;
       const nextIds = new Set(sessionIds);
       closeUsageTabs(
         splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
         true,
       );
+      const notify = onSplitSessionIdsChangeRef.current;
+      if (externalSplitControlled && !notify) return false;
       if (!externalSplitControlled) {
         setSplitSessionIds(sessionIds);
       }
