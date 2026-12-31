@@ -16,13 +16,19 @@ import {
   retainedWorktreeHint,
   useRetainedWorktree,
 } from './hooks/use-retained-worktree.js';
+import type { UseComposerCoreOptions } from './hooks/useComposerCore.js';
 import { useI18n } from './i18n';
 import type { WebShellLanguage } from './i18n-language.js';
 import styles from './App.module.css';
 
+type RetainedSubmit = UseComposerCoreOptions['onSubmit'];
 type RetainedWorktreeControl = NonNullable<
-  ReturnType<typeof useRetainedWorktree>
+  ReturnType<typeof useAppRetainedWorktree>
 >;
+
+export function useRetainedSubmitRef() {
+  return useRef<RetainedSubmit | undefined>(undefined);
+}
 
 export function useAppRetainedWorktree(
   sessionOpenInvocationRef: MutableRefObject<number>,
@@ -30,6 +36,8 @@ export function useAppRetainedWorktree(
   navigationRef: MutableRefObject<{ historyRevision?: number } | undefined>,
   onFailure: (error: unknown) => void,
   summary: DaemonSessionSummary | undefined,
+  submitRef: MutableRefObject<RetainedSubmit | undefined>,
+  sessionWriteBlocked: boolean,
 ) {
   const connection = useConnection();
   const sessionActions = useActions();
@@ -37,7 +45,7 @@ export function useAppRetainedWorktree(
   const clientRef = useRef(workspace.client);
   clientRef.current = workspace.client;
   const retainedInvocation = sessionOpenInvocationRef.current;
-  return useRetainedWorktree(
+  const control = useRetainedWorktree(
     connection,
     sessionActions,
     () =>
@@ -46,7 +54,18 @@ export function useAppRetainedWorktree(
       workspace.client === clientRef.current,
     onFailure,
     summary,
+    workspace.client,
+    (...args) => submitRef.current?.(...args) ?? false,
+    sessionWriteBlocked,
   );
+  if (!control) return undefined;
+  return {
+    ...control,
+    submitBlocked:
+      !control.canRestore ||
+      control.busy ||
+      Boolean(connection.loadingTranscript),
+  };
 }
 
 export function RetainedWorktreeTranscript({
