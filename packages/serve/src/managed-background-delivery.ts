@@ -38,6 +38,8 @@ import type { ShellPublisherDescriptor } from './managed-shell-publisher.js';
 // entry; the worker drops an entry only after a consumer acknowledges it.
 
 const PARTIAL_FLUSH_MS = 250;
+/** The longest a command that never pauses keeps a partial segment back. */
+const PARTIAL_FLUSH_MAX_MS = 5_000;
 /** Per-run outbox budget, sized above the largest single flush batch. */
 const RUN_OUTBOX_BYTES = 8 * 1024 * 1024;
 const PUSH_RETRY_BASE_MS = 1000;
@@ -701,6 +703,7 @@ export class WorkerBackgroundCaptureSink implements ManagedShellCaptureSink {
     stdout: undefined as ReturnType<typeof setTimeout> | undefined,
     stderr: undefined as ReturnType<typeof setTimeout> | undefined,
   };
+  private readonly partialSince = { stdout: 0, stderr: 0 };
   private monitorPolicy: WorkerMonitorPolicy | undefined;
 
   constructor(
@@ -780,7 +783,10 @@ export class WorkerBackgroundCaptureSink implements ManagedShellCaptureSink {
   }
 
   private armPartialFlush(stream: 'stdout' | 'stderr'): void {
-    if (this.flushTimers[stream]) clearTimeout(this.flushTimers[stream]);
+    const now = performance.now();
+    if (!this.flushTimers[stream]) this.partialSince[stream] = now;
+    else if (now - this.partialSince[stream] >= PARTIAL_FLUSH_MAX_MS) return;
+    clearTimeout(this.flushTimers[stream]);
     this.flushTimers[stream] = setTimeout(() => {
       this.flushTimers[stream] = undefined;
       void this.capture.flushPartial(stream);

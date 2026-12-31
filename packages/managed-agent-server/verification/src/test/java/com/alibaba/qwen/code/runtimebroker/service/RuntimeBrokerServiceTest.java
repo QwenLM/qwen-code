@@ -7129,19 +7129,24 @@ class RuntimeBrokerServiceTest {
             assertEquals(0, fixture.provisioner.confirmCalls.get());
             // Non-durable provision does not record attestation freshness until confirm succeeds.
             assertFalse(fixture.service.isWarm("harness"));
+            assertFalse(fixture.service.isBindingWarm(ready));
+            assertFalse(fixture.service.isBindingWarm(null));
 
-            join(fixture.service.warm("harness"));
+            RuntimeBindingRecord confirmed = join(fixture.service.warm("harness"));
             assertEquals(1, fixture.provisioner.confirmCalls.get());
             assertTrue(fixture.service.isWarm("harness"));
+            assertTrue(fixture.service.isBindingWarm(confirmed));
 
             clock.advance(Duration.ofSeconds(29));
             assertTrue(fixture.service.isWarm("harness"));
+            assertTrue(fixture.service.isBindingWarm(confirmed));
             join(fixture.service.warm("harness"));
             join(fixture.service.acquire("harness", "runtime", "bootstrap"));
             assertEquals(1, fixture.provisioner.confirmCalls.get());
 
             clock.advance(Duration.ofSeconds(1));
             assertFalse(fixture.service.isWarm("harness"));
+            assertFalse(fixture.service.isBindingWarm(confirmed));
             fixture.provisioner.confirmResult = CompletableFuture.failedFuture(
                     new RuntimeBrokerException(503, "runtime_provision_failed", "Temporary outage", true));
             assertEquals("runtime_provision_failed", failure(fixture.service.warm("harness")).getCode());
@@ -7219,21 +7224,27 @@ class RuntimeBrokerServiceTest {
             RuntimeBindingRecord ready = join(service.warm("harness"));
             assertEquals(0, confirms.get());
             assertTrue(service.isWarm("harness"));
+            assertTrue(service.isBindingWarm(ready));
 
             join(service.warm("harness"));
             assertEquals(0, confirms.get());
 
             clock.advance(Duration.ofSeconds(31));
             assertFalse(service.isWarm("harness"));
-            join(service.warm("harness"));
+            assertFalse(service.isBindingWarm(ready));
+            RuntimeBindingRecord reconfirmed = join(service.warm("harness"));
             assertEquals(1, confirms.get());
             assertTrue(service.isWarm("harness"));
+            assertTrue(service.isBindingWarm(reconfirmed));
 
             RuntimeBindingRecord claimed = bindingRepo.claimOperation(
                     ready.getBindingId(), "drain-test", Duration.ofMinutes(1));
             assertNotNull(claimed);
-            assertNotNull(bindingRepo.compareAndSet(claimed, claimed.withDrainRequested(true, clock.instant())));
+            RuntimeBindingRecord drained = bindingRepo.compareAndSet(
+                    claimed, claimed.withDrainRequested(true, clock.instant()));
+            assertNotNull(drained);
             assertFalse(service.isWarm("harness"));
+            assertFalse(service.isBindingWarm(drained));
         }
     }
 
