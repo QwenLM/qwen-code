@@ -32,6 +32,23 @@ export function matchesManagedDefaults(
     t('settings.label.serve.newSessionEffort'),
     t('settings.description.serve.newSessionModel'),
     t('settings.description.serve.newSessionEffort'),
+    t('settings.models.scope'),
+    t('settings.scope.user'),
+    t('settings.scope.workspace'),
+    t('settings.action.save'),
+    t('settings.modelPreferences.inherit'),
+    t('settings.modelPreferences.providerDefault'),
+    t('settings.modelPreferences.retry'),
+    t('settings.modelPreferences.saveFailed'),
+    t('settings.models.saved'),
+    t('settings.source.inherited', { scope: t('settings.scope.user') }),
+    t('model.none'),
+    t('managed.modelDefault'),
+    t('managed.model.loading'),
+    t('managed.model.reload'),
+    t('managed.model.optionsError'),
+    t('managed.workspaceLoadFailed'),
+    t('settings.option.serve.newSessionModel.unavailable'),
     'serve.newSessionModel',
     'serve.newSessionEffort',
   ].some((label) => label.toLowerCase().includes(query.trim().toLowerCase()));
@@ -57,6 +74,22 @@ export function ManagedModelPreferences({
         api={provider.modelPreferences}
       />
     </div>
+  );
+}
+
+function isStaleModelPreferencesError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('status' in error)) return false;
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  if (status !== 400 && status !== 403 && status !== 404 && status !== 409) {
+    return false;
+  }
+  return (
+    code === 'unsupported_model' ||
+    code === 'unsupported_reasoning_effort' ||
+    code === 'unsupported_feature' ||
+    code === 'invalid_reasoning_effort' ||
+    code === 'workspace_not_found' ||
+    code === 'workspace_forbidden'
   );
 }
 
@@ -279,8 +312,15 @@ function Preferences({
       autoDraftStaleKeyRef.current = undefined;
       setDraft(undefined);
       setStatus('saved');
-    } catch {
-      setStatus('error');
+    } catch (error) {
+      if (isStaleModelPreferencesError(error)) {
+        snapshotScopeRef.current = undefined;
+        setSnapshot(undefined);
+        setDraft(undefined);
+        setStatus('failed');
+      } else {
+        setStatus('error');
+      }
     } finally {
       setSavingDraft?.(false);
     }

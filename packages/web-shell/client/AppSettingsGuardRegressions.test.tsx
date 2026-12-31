@@ -470,7 +470,7 @@ describe('App settings leave-guard regressions', () => {
       }),
     );
     const tab = (sessionId: string, kind = 'context_usage') => ({
-      id: `${kind}:${sessionId}`,
+      id: `${kind.replace('_', '-')}:${sessionId}`,
       kind,
       title: `Usage ${sessionId}`,
       sessionId,
@@ -481,7 +481,7 @@ describe('App settings leave-guard regressions', () => {
       JSON.stringify({
         '/tmp/project\0session-1': {
           open: true,
-          activeTabId: 'context_usage:pane-session',
+          activeTabId: 'context-usage:pane-session',
           tabs: [tab('pane-session'), tab('orphan-session', 'token_usage')],
         },
       }),
@@ -509,7 +509,7 @@ describe('App settings leave-guard regressions', () => {
       expect(
         document.body.querySelector('button[title="Usage orphan-session"]'),
       ).toBeNull();
-      expect(persistedPaneIds()).toEqual(['context_usage:pane-session']);
+      expect(persistedPaneIds()).toEqual(['context-usage:pane-session']);
     } finally {
       window.history.replaceState(null, '', '/');
     }

@@ -97,7 +97,9 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     expect(openPanel).toHaveBeenCalledWith('settings', { category: 'Model' });
     result.current.handleOpenModelSettings();
     expect(guardNavigation).not.toHaveBeenCalled();
-    expect(openPanel).toHaveBeenCalledWith('settings', { category: 'Model' });
+    expect(openPanel).toHaveBeenLastCalledWith('settings', {
+      category: 'Model',
+    });
     openPanel.mockClear();
     result.current.handleOpenDaemonStatus();
     expect(guardNavigation).toHaveBeenCalledOnce();

@@ -11847,6 +11847,11 @@ export function App({
   const splitSessionIdsRef = useRef<string[]>(splitSessionIds);
   const splitClassificationGenerationRef = useRef(0);
   const withdrawSplitGuardRef = useRef<(() => void) | null>(null);
+  const rearmSplitGuardRef = useRef<(() => void) | null>(null);
+  const pendingNavigationSplitRearmRef = useRef<{
+    generation: number | null;
+    rearm: () => void;
+  } | null>(null);
   const artifactLibraryJumpGenRef = useRef(0);
   const artifactLibraryJumpDispatchingRef = useRef<string | undefined>(
     undefined,
@@ -12637,7 +12642,12 @@ export function App({
     navigationSettledRef.current = false;
     const nextPanel = targetPanel?.mount === 'inline' ? targetPanel.id : null;
     navigationExpectedPageRef.current = nextPage;
-    splitClassificationGenerationRef.current += 1;
+    const hasDeferredControlledSplit =
+      withdrawSplitGuardRef.current !== null ||
+      pendingNavigationSplitRearmRef.current !== null;
+    if (!hasDeferredControlledSplit) {
+      splitClassificationGenerationRef.current += 1;
+    }
     const apply = () => {
       if (navigationRef.current?.revision !== revision) return;
       const pendingCustomPanel = pendingCustomPanelRef.current;
@@ -12661,10 +12671,44 @@ export function App({
     // Back followed by Forward can return to Settings before the user answers.
     // A revision check inside apply is too late: confirmation discards first.
     withdrawRouteGuardRef.current?.();
-    withdrawSplitGuardRef.current?.();
-    withdrawRouteGuardRef.current = runPanelChange(nextPanel, apply, () => {
-      navigationRef.current?.openPage('settings', lastSettingsRouteRef.current);
-    });
+    if (withdrawSplitGuardRef.current) {
+      const pendingSplitGeneration =
+        pendingSplitOpenRef.current?.generation ?? null;
+      const rearm = rearmSplitGuardRef.current;
+      withdrawSplitGuardRef.current();
+      withdrawSplitGuardRef.current = null;
+      rearmSplitGuardRef.current = null;
+      pendingNavigationSplitRearmRef.current = rearm
+        ? { generation: pendingSplitGeneration, rearm }
+        : null;
+    }
+    const resolvePendingSplitRearm = () => {
+      const pendingRearm = pendingNavigationSplitRearmRef.current;
+      pendingNavigationSplitRearmRef.current = null;
+      if (!pendingRearm) return;
+      if (
+        pendingRearm.generation !== null &&
+        (pendingSplitOpenRef.current?.generation !== pendingRearm.generation ||
+          splitClassificationGenerationRef.current !== pendingRearm.generation)
+      ) {
+        return;
+      }
+      pendingRearm.rearm();
+    };
+    withdrawRouteGuardRef.current = runPanelChange(
+      nextPanel,
+      () => {
+        apply();
+        resolvePendingSplitRearm();
+      },
+      () => {
+        navigationRef.current?.openPage(
+          'settings',
+          lastSettingsRouteRef.current,
+        );
+        resolvePendingSplitRearm();
+      },
+    );
   }, [
     blockRouteLeave,
     runPanelChange,
@@ -12798,6 +12842,7 @@ export function App({
     if (pendingSplitOpenRef.current?.generation === generation) {
       pendingSplitOpenRef.current = null;
       withdrawSplitGuardRef.current = null;
+      rearmSplitGuardRef.current = null;
     }
     setPendingSplitPaneIds((current) =>
       current?.generation === generation ? null : current,
@@ -12980,15 +13025,41 @@ export function App({
       new Set(requested.filter(Boolean)),
     ).slice(0, MAX_SPLIT_PANES);
     if (areSessionIdsEqual(normalizedRequested, controlledIds)) {
-      openSplitView(normalizedRequested);
+      const signature = externalSplitSignature;
+      let ran = false;
+      const withdraw = guardLeave(() => {
+        ran = true;
+        if (externalSplitSignatureRef.current !== signature) return;
+        openSplitViewInternal(normalizedRequested);
+      });
+      if (!ran && withdrawSplitGuardRef.current === null) {
+        withdrawSplitGuardRef.current = withdraw;
+        const rearm = () => {
+          if (
+            externalSplitSignatureRef.current !== signature ||
+            withdrawSplitGuardRef.current !== null
+          ) {
+            return;
+          }
+          const nextWithdraw = guardLeave(() => {
+            if (externalSplitSignatureRef.current !== signature) return;
+            openSplitViewInternal(normalizedRequested);
+          });
+          withdrawSplitGuardRef.current = nextWithdraw;
+          rearmSplitGuardRef.current = rearm;
+        };
+        rearmSplitGuardRef.current = rearm;
+      }
       return;
     }
     guardLeave(() => onChange(requested));
   }, [
     externalSplitControlled,
     externalSplitSessionIds,
+    externalSplitSignature,
     guardLeave,
     openSplitView,
+    openSplitViewInternal,
     splitSeedIds,
     splitSessionIds,
     projectFeaturesAvailable,
@@ -12996,6 +13067,9 @@ export function App({
   ]);
   useEffect(() => {
     withdrawSplitGuardRef.current?.();
+    withdrawSplitGuardRef.current = null;
+    rearmSplitGuardRef.current = null;
+    pendingNavigationSplitRearmRef.current = null;
     if (!externalSplitControlled) return;
     if (suppressSplitRevertGuardRef.current !== undefined) {
       if (externalSplitSignature === suppressSplitRevertGuardRef.current) {
@@ -13069,59 +13143,66 @@ export function App({
         const splitRequestIsCurrent = () =>
           splitClassificationGenerationRef.current === generation &&
           externalSplitSignatureRef.current === signature;
-        const withdraw = runPanelChange(
-          null,
-          () => {
-            if (!splitRequestIsCurrent()) {
-              settlePendingSplitOpen(generation);
-              setSplitViewSettled(true);
-              return;
-            }
+        const applyControlledSplit = () => {
+          if (!splitRequestIsCurrent()) {
             settlePendingSplitOpen(generation);
             setSplitViewSettled(true);
-            setSplitSessionIds((previous) =>
-              areSessionIdsEqual(previous, kept) ? previous : kept,
-            );
-            if (!areSessionIdsEqual(requested, kept)) {
-              onSplitSessionIdsChangeRef.current?.(kept);
-            }
-            setActivePanel((previous) => (previous === null ? previous : null));
-            setMainView((previous) =>
-              previous === 'split' ? previous : 'split',
-            );
-          },
-          () => {
-            if (!splitRequestIsCurrent()) {
-              settlePendingSplitOpen(generation);
-              setSplitViewSettled(true);
-              return;
-            }
-            const currentPreviousPaneIds = splitSessionIdsRef.current;
+            return;
+          }
+          settlePendingSplitOpen(generation);
+          setSplitViewSettled(true);
+          setSplitSessionIds((previous) =>
+            areSessionIdsEqual(previous, kept) ? previous : kept,
+          );
+          if (!areSessionIdsEqual(requested, kept)) {
+            onSplitSessionIdsChangeRef.current?.(kept);
+          }
+          setActivePanel((previous) => (previous === null ? previous : null));
+          setMainView((previous) =>
+            previous === 'split' ? previous : 'split',
+          );
+        };
+        const cancelControlledSplit = () => {
+          if (!splitRequestIsCurrent()) {
             settlePendingSplitOpen(generation);
             setSplitViewSettled(true);
-            if (
-              areSessionIdsEqual(requested, currentPreviousPaneIds) ||
-              !onSplitSessionIdsChangeRef.current
-            ) {
-              return;
-            }
-            suppressSplitRevertGuardRef.current = Array.from(
-              new Set(currentPreviousPaneIds.filter(Boolean)),
-            )
-              .slice(0, MAX_SPLIT_PANES)
-              .join('\0');
-            onSplitSessionIdsChangeRef.current(currentPreviousPaneIds);
-          },
-        );
-        // A synchronous commit already settled. Only a queued request needs
-        // withdrawal if navigation or a new host pane list supersedes it.
-        if (pendingSplitOpenRef.current?.generation === generation) {
-          withdrawSplitGuardRef.current = () => {
-            withdraw();
-            settlePendingSplitOpen(generation);
-            setSplitViewSettled(true);
-          };
-        }
+            return;
+          }
+          const currentPreviousPaneIds = splitSessionIdsRef.current;
+          settlePendingSplitOpen(generation);
+          setSplitViewSettled(true);
+          if (
+            areSessionIdsEqual(requested, currentPreviousPaneIds) ||
+            !onSplitSessionIdsChangeRef.current
+          ) {
+            return;
+          }
+          suppressSplitRevertGuardRef.current = Array.from(
+            new Set(currentPreviousPaneIds.filter(Boolean)),
+          )
+            .slice(0, MAX_SPLIT_PANES)
+            .join('\0');
+          onSplitSessionIdsChangeRef.current(currentPreviousPaneIds);
+        };
+        const queueControlledSplit = () => {
+          if (
+            splitClassificationGenerationRef.current !== generation ||
+            externalSplitSignatureRef.current !== signature ||
+            pendingSplitOpenRef.current?.generation !== generation
+          ) {
+            return;
+          }
+          const withdraw = runPanelChange(
+            null,
+            applyControlledSplit,
+            cancelControlledSplit,
+          );
+          if (pendingSplitOpenRef.current?.generation === generation) {
+            withdrawSplitGuardRef.current = withdraw;
+            rearmSplitGuardRef.current = queueControlledSplit;
+          }
+        };
+        queueControlledSplit();
       } else {
         settlePendingSplitOpen(generation);
         setSplitViewSettled(true);

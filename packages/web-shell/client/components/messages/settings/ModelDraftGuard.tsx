@@ -120,9 +120,7 @@ export function useModelDraftLeaveGuard(
     if (index < 0) return;
     const [removed] = entries.splice(index, 1);
     removed.onDispose?.();
-    if (entries.length === 0) {
-      discardDeferredRef.current = false;
-      setDiscardDeferred(false);
+    if (entries.length === 0 && !discardDeferredRef.current) {
       setDialogOpen(false);
     }
   }, []);

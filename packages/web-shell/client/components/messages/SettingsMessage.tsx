@@ -294,6 +294,7 @@ export function SettingsMessage({
   const pendingCategoryGuardRef = useRef<{
     action: () => void;
     target: string;
+    scopeToRestore?: Scope;
   } | null>(null);
   const categoryButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [fieldErrors, setFieldErrors] = useState<SettingsFieldErrors>({});
@@ -469,10 +470,13 @@ export function SettingsMessage({
     }
     const resolved = resolveScope(nextInitialScope);
     if (resolved !== scopeRef.current) {
-      scopeBeforeNavigationRef.current =
-        initialCategory && initialCategory !== appliedInitialCategoryRef.current
-          ? scopeRef.current
-          : undefined;
+      if (!pendingCategoryGuardRef.current) {
+        scopeBeforeNavigationRef.current =
+          initialCategory &&
+          initialCategory !== appliedInitialCategoryRef.current
+            ? scopeRef.current
+            : undefined;
+      }
       setScope(resolved);
     }
     // Repair the URL when the clamp overrides the requested scope so a
@@ -483,6 +487,7 @@ export function SettingsMessage({
   }, [initialCategory, initialScope, onNavigationChange, resolveScope]);
 
   useEffect(() => {
+    let carriedScope: Scope | undefined;
     const pendingCategoryGuard = pendingCategoryGuardRef.current;
     if (
       pendingCategoryGuard &&
@@ -493,11 +498,12 @@ export function SettingsMessage({
       if (promptedInitialCategoryRef.current === pendingCategoryGuard.target) {
         promptedInitialCategoryRef.current = undefined;
       }
-      scopeBeforeNavigationRef.current = undefined;
+      carriedScope = pendingCategoryGuard.scopeToRestore;
     }
     if (!initialCategory) {
       appliedInitialCategoryRef.current = undefined;
       promptedInitialCategoryRef.current = undefined;
+      scopeBeforeNavigationRef.current = undefined;
     }
     if (categories.length === 0) return;
     if (showInitialLoading && activeCategory) return;
@@ -526,12 +532,14 @@ export function SettingsMessage({
         setActiveCategory(initialCategory);
       };
       const cancelPrompt = () => {
-        if (pendingCategoryGuardRef.current?.action === apply) {
+        const guard = pendingCategoryGuardRef.current;
+        const previousScope =
+          guard?.action === apply ? guard.scopeToRestore : undefined;
+        if (guard?.action === apply) {
           pendingCategoryGuardRef.current = null;
         }
         if (initialCategoryRef.current !== initialCategory) return;
         promptedInitialCategoryRef.current = undefined;
-        const previousScope = scopeBeforeNavigationRef.current;
         scopeBeforeNavigationRef.current = undefined;
         onNavigationChange?.({
           category: activeCategory,
@@ -548,7 +556,11 @@ export function SettingsMessage({
         pendingCategoryGuardRef.current = {
           action: apply,
           target: initialCategory,
+          scopeToRestore:
+            carriedScope ??
+            (changesScope ? scopeBeforeNavigationRef.current : undefined),
         };
+        scopeBeforeNavigationRef.current = undefined;
         guardNavigation(apply, cancelPrompt);
       } else {
         apply();
@@ -976,6 +988,7 @@ export function SettingsMessage({
 
   const handledFocusNonceRef = useRef<number | undefined>(undefined);
   const promptedFocusNonceRef = useRef<number | undefined>(undefined);
+  const pendingFocusNonceRef = useRef<number | undefined>(undefined);
   const pendingFocusActionRef = useRef<(() => void) | null>(null);
   // A palette jump queues a focus action in addition to the category change.
   // The host can replace the route while keeping the same focus nonce.
@@ -984,6 +997,10 @@ export function SettingsMessage({
     if (pending) {
       withdrawNavigation(pending);
       pendingFocusActionRef.current = null;
+      if (promptedFocusNonceRef.current === pendingFocusNonceRef.current) {
+        promptedFocusNonceRef.current = undefined;
+      }
+      pendingFocusNonceRef.current = undefined;
     }
   }, [focusRequest?.nonce, initialCategory, initialScope, withdrawNavigation]);
   const [focusApplyToken, setFocusApplyToken] = useState(0);
@@ -1008,6 +1025,8 @@ export function SettingsMessage({
     }
     const apply = () => {
       promptedFocusNonceRef.current = undefined;
+      pendingFocusActionRef.current = null;
+      pendingFocusNonceRef.current = undefined;
       scopeBeforeNavigationRef.current = undefined;
       setSearchQuery('');
       setModifiedOnly(false);
@@ -1046,6 +1065,8 @@ export function SettingsMessage({
       const cancelFocus =
         !categoryGuardPending && previousScope
           ? () => {
+              pendingFocusActionRef.current = null;
+              pendingFocusNonceRef.current = undefined;
               scopeBeforeNavigationRef.current = undefined;
               setScope(previousScope);
               onNavigationChange?.({
@@ -1055,6 +1076,7 @@ export function SettingsMessage({
             }
           : undefined;
       pendingFocusActionRef.current = apply;
+      pendingFocusNonceRef.current = focusRequest.nonce;
       guardNavigation(apply, cancelFocus);
       return;
     }

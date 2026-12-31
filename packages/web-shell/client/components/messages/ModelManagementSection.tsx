@@ -609,12 +609,12 @@ export function useSettingsModelDefaults({
   }, [activeStorageKey, canLoadBridge, discardAll]);
 
   const extraDiscard = extraDraft?.discard;
-  const hasDirtyDrafts =
-    controller.totalDirty > 0 || Boolean(extraDraft?.dirty);
+  const extraDirty = Boolean(extraDraft?.dirty);
+  const hasDirtyDrafts = controller.totalDirty > 0 || extraDirty;
   const discardAllDrafts = useCallback(() => {
     discardAll();
-    extraDiscard?.();
-  }, [discardAll, extraDiscard]);
+    if (extraDirty) extraDiscard?.();
+  }, [discardAll, extraDiscard, extraDirty]);
   const leaveGuard = useModelDraftLeaveGuard(
     hasDirtyDrafts,
     discardAllDrafts,

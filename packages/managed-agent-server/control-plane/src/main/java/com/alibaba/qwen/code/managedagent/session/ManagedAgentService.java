@@ -553,7 +553,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                 modelSelection ? catalog : List.of());
     }
 
-    public List<WebShellModelOption> modelPreferenceOptions(String tenantId, String actorId, String workspaceId) {
+    public record ModelPreferenceOptions(List<WebShellModelOption> models, boolean reasoningEffortSupported) {
+        public ModelPreferenceOptions {
+            models = models == null ? List.of() : List.copyOf(models);
+        }
+    }
+
+    public ModelPreferenceOptions modelPreferenceOptions(String tenantId, String actorId, String workspaceId) {
         if (workspaceId != null) {
             var workspace = workspaces.findReadable(tenantId, actorId, workspaceId);
             if (workspace == null) {
@@ -565,10 +571,11 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         var options = queryWebShellSessionOptions(tenantId, actorId, "qwen-code");
         if (!options.modelSelectionSupported()) {
-            return List.of();
+            return new ModelPreferenceOptions(List.of(), options.reasoningEffortSupported());
         }
-        return options.reasoningEffortSupported() ? options.models() : options.models().stream()
+        List<WebShellModelOption> models = options.reasoningEffortSupported() ? options.models() : options.models().stream()
                 .map(model -> new WebShellModelOption(model.modelId(), model.label(), null, model.contextWindowSize())).toList();
+        return new ModelPreferenceOptions(models, options.reasoningEffortSupported());
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,

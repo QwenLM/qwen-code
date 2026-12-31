@@ -133,7 +133,9 @@ export function useManagedCreationModel(
   const snapshot =
     current?.status === 'ready'
       ? current.value
-      : failed && known
+      : workspaceId &&
+          known &&
+          (failed || current?.status === 'loading' || !current)
         ? {
             models: known.models,
             ...(known.user ? { user: known.user } : {}),

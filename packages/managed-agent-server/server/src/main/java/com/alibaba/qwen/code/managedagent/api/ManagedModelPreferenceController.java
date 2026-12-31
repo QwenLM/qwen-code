@@ -47,7 +47,8 @@ public class ManagedModelPreferenceController {
         }
         String workspace = body.has("workspaceId")
                 ? new WorkspaceSelection(body.get("workspaceId").textValue(), ".").workspaceId() : null;
-        var models = service.modelPreferenceOptions(tenantId, actor, workspace);
+        var options = service.modelPreferenceOptions(tenantId, actor, workspace);
+        var models = options.models();
         if (selection != null) {
             String model = selection.path("modelId").textValue();
             String effort = selection.path("reasoningEffort").textValue();
@@ -60,7 +61,7 @@ public class ManagedModelPreferenceController {
                 if (!SessionModelConfig.isValidReasoningEffort(effort)) {
                     throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
                 }
-                if (!service.queryWebShellSessionOptions(tenantId, actor, "qwen-code").reasoningEffortSupported()) {
+                if (!options.reasoningEffortSupported()) {
                     throw new ManagedAgentException(409, "unsupported_feature",
                             "Reasoning effort selection is unavailable.");
                 }

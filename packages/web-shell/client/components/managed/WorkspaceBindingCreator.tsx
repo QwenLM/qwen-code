@@ -105,6 +105,7 @@ import {
 } from './managed-pending-storage';
 import {
   isManagedInitialApprovalMode,
+  isManagedReasoningEffort,
   isUnsupportedModelPreferencesError,
 } from './managed-agent-provider';
 import { managedRequestId } from './managed-session-storage';
@@ -256,10 +257,7 @@ function readPending(
         (typeof item['modelId'] !== 'string' || !item['modelId'].trim())) ||
       (item['reasoningEffort'] !== undefined &&
         (!item['modelId'] ||
-          typeof item['reasoningEffort'] !== 'string' ||
-          !['low', 'medium', 'high', 'xhigh', 'max'].includes(
-            item['reasoningEffort'],
-          ))) ||
+          !isManagedReasoningEffort(item['reasoningEffort']))) ||
       typeof item['workspaceId'] !== 'string' ||
       typeof item['cwdRelative'] !== 'string' ||
       typeof item['clientId'] !== 'string' ||
@@ -1372,7 +1370,7 @@ export function WorkspaceBindingCreator({
 
   useEffect(() => {
     if (
-      !supportsApprovalModeSelection ||
+      !loadSessionOptions ||
       agentId === binding.agentId ||
       !binding.getSessionOptions
     )
@@ -1414,13 +1412,7 @@ export function WorkspaceBindingCreator({
       }
     })();
     return () => abort.abort();
-  }, [
-    binding,
-    clientId,
-    agentId,
-    supportsApprovalModeSelection,
-    optionsRevision,
-  ]);
+  }, [binding, clientId, agentId, loadSessionOptions, optionsRevision]);
 
   const currentOptions =
     sessionOptions?.agentId === agentId ? sessionOptions : undefined;
@@ -2465,9 +2457,18 @@ export function WorkspaceBindingCreator({
       )}
       {loading && <p role="status">{t('managed.loading')}</p>}
       {pendingModelOptionsPending && !optionsLoading && !optionsError && (
-        <p role="alert" className="text-sm text-destructive">
-          {t('settings.option.serve.newSessionModel.unavailable')}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <p role="alert" className="text-destructive">
+            {t('settings.option.serve.newSessionModel.unavailable')}
+          </p>
+          <Button
+            variant="outline"
+            disabled={!interactive || optionsLoading}
+            onClick={() => setOptionsRevision((value) => value + 1)}
+          >
+            {t('managed.model.reload')}
+          </Button>
+        </div>
       )}
       {loadSessionOptions &&
         (!pending ||
@@ -2641,6 +2642,7 @@ export function WorkspaceBindingCreator({
               onClick={() => {
                 const initial = pending.input;
                 void updatePending(undefined);
+                setError(undefined);
                 acceptedCommit.current = undefined;
                 if (initial.length) {
                   editor.current?.setText(managedInputText(initial));

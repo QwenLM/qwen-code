@@ -310,6 +310,20 @@ export type ManagedReasoningEffort =
   | 'xhigh'
   | 'max';
 
+const MANAGED_REASONING_EFFORTS = new Set<string>([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+export function isManagedReasoningEffort(
+  value: unknown,
+): value is ManagedReasoningEffort {
+  return typeof value === 'string' && MANAGED_REASONING_EFFORTS.has(value);
+}
+
 /** What can be selected for a model: a tier, or `none` to turn thinking off. */
 export type ManagedReasoningSelection = ManagedReasoningEffort | 'none';
 
