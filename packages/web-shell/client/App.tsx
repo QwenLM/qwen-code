@@ -28325,18 +28325,26 @@ export function App({
     open: openSideTask,
     setToasts,
   });
-  const panelFlowToasts =
-    toasts.length > 0 &&
-    (floatingArtifactLayerActive ||
-      (!managedMode &&
-        artifactPanelOpen &&
-        !useFloatingArtifactPanel &&
-        artifactPanelFullscreen));
-  const appToastList = panelFlowToasts ? [] : toasts;
-  const panelBannerExtra = panelFlowToasts ? (
+  const panelToastFlowActive =
+    floatingArtifactLayerActive ||
+    (!managedMode &&
+      artifactPanelOpen &&
+      !useFloatingArtifactPanel &&
+      artifactPanelFullscreen);
+  const panelFlowToasts = floatingArtifactLayerActive
+    ? toasts
+    : panelToastFlowActive
+      ? toasts.filter((toast) => toast.onOpen)
+      : [];
+  const appToastList = floatingArtifactLayerActive
+    ? []
+    : panelToastFlowActive
+      ? toasts.filter((toast) => !toast.onOpen)
+      : toasts;
+  const panelBannerExtra = panelToastFlowActive ? (
     <ToastHost
       key="panel-toasts"
-      toasts={toasts}
+      toasts={panelFlowToasts}
       onDismiss={dismissToast}
       className={styles.sideTaskToastInFlow}
     />

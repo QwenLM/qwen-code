@@ -16,6 +16,7 @@ import {
   testState,
 } from './test/app-fixture';
 import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
+import { TOAST_REQUEST_EVENT } from './components/ToastHost';
 
 function setupSideTaskCatalog() {
   mockConnection.capabilities.features = [
@@ -210,11 +211,64 @@ describe('App side task alerts', () => {
         hostElement!.compareDocumentPosition(emptyActions!) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
+      act(() => {
+        store.markWorkspaceLiveStateUnavailable('/tmp/project');
+      });
+      await flush();
+      const retainedHost = testState.toastHosts.find((host) =>
+        host.className?.includes('sideTaskToastInFlow'),
+      );
+      expect(retainedHost).toBeDefined();
+      expect(retainedHost?.toasts).toEqual([]);
     } finally {
       act(() => {
         store.markWorkspaceLiveStateUnavailable('/tmp/project');
       });
     }
+  });
+
+  it('keeps generic toasts inside the floating drawer banner flow', async () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    const { container } = renderApp();
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    await flush();
+    expect(
+      document.querySelector('aside[aria-label="Right panel"]'),
+    ).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(TOAST_REQUEST_EVENT, {
+          detail: { tone: 'error', message: 'Drawer generic toast' },
+        }),
+      );
+    });
+    await flush();
+    const toastHost = testState.toastHosts.find((host) =>
+      host.toasts.some((toast) => toast.message === 'Drawer generic toast'),
+    );
+    expect(toastHost?.className).toContain('sideTaskToastInFlow');
+    expect(
+      document.querySelector(
+        'aside[aria-label="Right panel"] [data-testid="toast-host"][data-toast-class*="sideTaskToastInFlow"]',
+      ),
+    ).not.toBeNull();
+    expect(testState.latestToastHostToasts).toEqual([]);
   });
 
   it('renders docked fullscreen alerts in the panel banner flow', async () => {

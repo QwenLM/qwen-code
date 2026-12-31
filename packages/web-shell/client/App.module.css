@@ -232,8 +232,8 @@
   width: min(
     420px,
     calc(
-      100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) -
-        24px
+      100% - var(--side-task-toast-inline-end, 12px) -
+        env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 12px
     )
   );
 }

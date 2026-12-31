@@ -168,6 +168,28 @@ for (const width of [1440, 390]) {
       })
       .toBe(true);
     await capture('panel-alert');
+    const dismissPanelToast = async () => {
+      const dismiss = toast.getByRole('button', {
+        name: 'Dismiss notification',
+      });
+      await dismiss.focus();
+      await dismiss.click();
+      await expect(toast).toHaveCount(0);
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const active = document.activeElement;
+            const dialog = document.querySelector(
+              '[role="dialog"][aria-label="Right panel"], [data-slot="drawer-content"][data-state="open"]',
+            );
+            return Boolean(
+              active && active !== document.body && dialog?.contains(active),
+            );
+          }),
+        )
+        .toBe(true);
+    };
+    if (width === 390) await dismissPanelToast();
     if (width === 1440) {
       await panel.getByRole('button', { name: 'Fullscreen' }).click();
       const fullscreen = page.getByRole('dialog', { name: 'Right panel' });
@@ -226,6 +248,7 @@ for (const width of [1440, 390]) {
           }),
         )
         .toBe(true);
+      await dismissPanelToast();
       await fullscreen.getByRole('button', { name: 'Exit fullscreen' }).click();
       await expect(panel).toBeVisible();
     }

@@ -161,6 +161,114 @@ describe('ToastHost elevation', () => {
   });
 });
 
+describe('ToastHost focus recovery', () => {
+  function mountPanelToast(kind: 'fullscreen' | 'drawer') {
+    const surface = document.createElement('div');
+    if (kind === 'fullscreen') {
+      surface.setAttribute('role', 'dialog');
+      surface.tabIndex = -1;
+    }
+    const panel = document.createElement('aside');
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected', 'true');
+    tab.textContent = 'Active tab';
+    panel.appendChild(tab);
+    const container = document.createElement('div');
+    panel.appendChild(container);
+    surface.appendChild(panel);
+    document.body.appendChild(surface);
+    const root = createRoot(container);
+    mounted.push({ root, containers: [surface] });
+    const toast: WebShellToast = {
+      id: 'toast-1',
+      tone: 'info',
+      message: 'Saved',
+      dismissAt: Date.now() + 5000,
+    };
+    const render = (toasts: readonly WebShellToast[]) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <ToastHost toasts={toasts} onDismiss={() => {}} />
+          </I18nProvider>,
+        );
+      });
+    render([toast]);
+    const close = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-toast] button',
+    );
+    if (!close) throw new Error('missing toast close button');
+    return { surface, tab, close, render };
+  }
+
+  it('returns focus to a docked fullscreen surface when the focused toast closes', () => {
+    const { surface, close, render } = mountPanelToast('fullscreen');
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    render([]);
+    expect(document.activeElement).toBe(surface);
+  });
+
+  it('returns focus to the panel tab when a drawer toast closes', () => {
+    const { tab, close, render } = mountPanelToast('drawer');
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    render([]);
+    expect(document.activeElement).toBe(tab);
+  });
+
+  it('does not steal focus after focus has left the toast', async () => {
+    const { close, render } = mountPanelToast('drawer');
+    close.focus();
+    await act(async () => {
+      close.blur();
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(document.body);
+    render([]);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('restores focus when a focused toast host unmounts inside a panel', async () => {
+    const surface = document.createElement('div');
+    surface.setAttribute('role', 'dialog');
+    surface.tabIndex = -1;
+    const panel = document.createElement('aside');
+    const container = document.createElement('div');
+    panel.appendChild(container);
+    surface.appendChild(panel);
+    document.body.appendChild(surface);
+    const root = createRoot(container);
+    const toast: WebShellToast = {
+      id: 'toast-1',
+      tone: 'info',
+      message: 'Saved',
+      dismissAt: Date.now() + 5000,
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ToastHost toasts={[toast]} onDismiss={() => {}} />
+        </I18nProvider>,
+      );
+    });
+    const close = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-toast] button',
+    );
+    if (!close) throw new Error('missing toast close button');
+    close.focus();
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(surface);
+    surface.remove();
+  });
+});
+
 describe('WindowToastHost', () => {
   function renderWindowHost(): HTMLElement {
     const container = document.createElement('div');
