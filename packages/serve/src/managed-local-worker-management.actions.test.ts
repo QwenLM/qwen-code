@@ -176,6 +176,24 @@ it('blocks foreign bindings, missing grants and archived Git', async () => {
   expect(upstream).toHaveBeenCalledTimes(5);
 });
 
+it('keeps the original storage receipt key when backfilling a later revision', async () => {
+  upstream
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ workspaceId, state: 'active' }));
+  await request(app)
+    .post('/v1/personal-workers/workspaces')
+    .set('Authorization', 'Bearer test')
+    .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
+    .expect(200, workspace);
+  expect(JSON.parse(String(upstream.mock.calls[2]?.[1]?.body))).toMatchObject({
+    idempotencyKey: `pw-reg-${workspaceId}:storage`,
+    identity: { registrationRevision: 7 },
+  });
+});
+
 it('finishes interrupted removal on explicit rebind without reusing the old ID', async () => {
   const id = 'pw_48d13e299c41507e';
   const next = {
@@ -196,6 +214,7 @@ it('finishes interrupted removal on explicit rebind without reusing the old ID',
     .set('Authorization', 'Bearer test')
     .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
     .expect(200, next);
+  expectStateQueryIncludesRemoved();
   expect(upstream.mock.calls[2]).toMatchObject([
     `${gateway}${path}/manage`,
     {
@@ -445,10 +464,7 @@ it('retries a transient removal failure without refreshing the binding revision'
     200,
     { ok: true },
   );
-  expect(JSON.parse(String(upstream.mock.calls[1]?.[1]?.body))).toMatchObject({
-    workspaceId,
-    includeRemoved: true,
-  });
+  expectStateQueryIncludesRemoved();
   expect(
     JSON.parse(String(upstream.mock.calls[2]?.[1]?.body)),
   ).not.toHaveProperty('displayName');

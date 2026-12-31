@@ -647,7 +647,7 @@ it('backfills Java registration when only the Gateway record exists', async () =
       privateOwnerActorId: options.actorId,
       ownerSelfRecovery: true,
     },
-    idempotencyKey: `pw-reg-${workspace.workspaceId}:storage`,
+    idempotencyKey: 'pw-storage-020c3bd371c657963475731ba6e79d37',
   });
   const materializeCall = upstream.mock.calls[3];
   expect(materializeCall?.[0]).toBe(
@@ -664,27 +664,36 @@ it('backfills Java registration when only the Gateway record exists', async () =
   );
 });
 
-it.each([
-  [409, 200],
-  [200, 409],
-  [409, 409],
-])(
-  'accepts replay conflicts during backfill and still requires Java confirmation',
-  async (storageStatus, materializeStatus) => {
+it.each(['alias_conflict', 'idempotency_conflict'])(
+  'stops backfill before materialization on a storage %s',
+  async (code) => {
     upstream
       .mockResolvedValueOnce(Response.json(workspace))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(
-        Response.json({ error: 'not_found' }, { status: 404 }),
+        Response.json({ error: { code } }, { status: 409 }),
       )
-      .mockResolvedValueOnce(Response.json({}, { status: storageStatus }))
-      .mockResolvedValueOnce(Response.json({}, { status: materializeStatus }))
+      .mockResolvedValueOnce(Response.json({}))
       .mockResolvedValueOnce(
         Response.json({ workspaceId: workspace.workspaceId }),
       );
-    await createWorkspace().expect(200, workspace);
-    expect(upstream).toHaveBeenCalledTimes(5);
+    await createWorkspace().expect(409);
+    expect(upstream).toHaveBeenCalledTimes(3);
   },
 );
+
+it('accepts a materialization replay conflict only after Java confirms visibility', async () => {
+  upstream
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId }),
+    );
+  await createWorkspace().expect(200, workspace);
+  expect(upstream).toHaveBeenCalledTimes(5);
+});
 
 it('fails closed when Java remains absent, fails, or returns an unexpected workspace', async () => {
   for (const replies of [

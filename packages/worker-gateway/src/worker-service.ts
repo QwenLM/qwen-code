@@ -1458,34 +1458,20 @@ export class WorkerService {
     ).slice(0, 32)}`;
     let resolvedDisplayName = cleanName;
     if (this.#javaClient) {
-      try {
-        await this.#javaClient.registerExternalStorage({
-          tenantId: params.tenantId,
-          providerId: this.#providerId,
-          physicalKey,
-          registrationRevision,
-          tenantWorkspaceId: workspaceId,
-          aliasPath: virtualMountRoot,
-          mountRoot: virtualMountRoot,
-          isolationClass,
-          privateOwnerActorId: params.actorId,
-          ownerSelfRecovery: true,
-          idempotencyKey: storageIdempotencyKey,
-          requestId: newRequestId(),
-        });
-      } catch (error) {
-        if (
-          registrationRevision !== 1 ||
-          !(error instanceof GatewayError) ||
-          error.status !== 409 ||
-          error.code !== 'alias_conflict'
-        ) {
-          throw error;
-        }
-        // Storage registration commits atomically, so alias_conflict means it
-        // already exists (possibly under a lost legacy client key). Materialize
-        // re-validates and adopts matching storage/workspace state in Java.
-      }
+      await this.#javaClient.registerExternalStorage({
+        tenantId: params.tenantId,
+        providerId: this.#providerId,
+        physicalKey,
+        registrationRevision,
+        tenantWorkspaceId: workspaceId,
+        aliasPath: virtualMountRoot,
+        mountRoot: virtualMountRoot,
+        isolationClass,
+        privateOwnerActorId: params.actorId,
+        ownerSelfRecovery: true,
+        idempotencyKey: storageIdempotencyKey,
+        requestId: newRequestId(),
+      });
 
       const materialized = await this.#javaClient.materializeExternalWorkspace({
         tenantId: params.tenantId,

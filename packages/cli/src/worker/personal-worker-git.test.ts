@@ -159,6 +159,41 @@ describe('personal worker workspace Git', () => {
         .status,
     ).toBe(409);
   });
+  it('shows both sides when a regular file replaces a tracked directory', async () => {
+    const folder = join(root, 'folder');
+    await mkdir(folder);
+    await writeFile(join(folder, 'old.txt'), 'old\n');
+    git('add', 'folder');
+    git('commit', '-qm', 'directory');
+    await rm(folder, { recursive: true });
+    await writeFile(folder, 'new\n');
+
+    const result = await read('diff');
+    expect(result.status).toBe(200);
+    const { changed, diff } = JSON.parse(result.body!);
+    expect(changed).toBe(2);
+    expect(diff).toContain('--- a/folder/old.txt');
+    expect(diff).toContain('-old');
+    expect(diff).toContain('+++ b/folder\n');
+    expect(diff).toContain('+new');
+  });
+
+  it('does not treat a rename source as a second status record', async () => {
+    await writeFile(join(root, 'srcname'), 'one\n');
+    await writeFile(join(root, 'name'), 'two\n');
+    await link(join(root, 'name'), join(root, 'copy'));
+    git('add', '.');
+    git('commit', '-qm', 'files');
+    git('mv', 'srcname', 'dest');
+
+    const result = await read('diff');
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body!)).toMatchObject({
+      changed: 1,
+      diff: expect.stringContaining('rename from srcname'),
+    });
+  });
+
   it('requires exact canonical root, marker, and a closed read operation', async () => {
     for (const extra of [
       { markerId: null },

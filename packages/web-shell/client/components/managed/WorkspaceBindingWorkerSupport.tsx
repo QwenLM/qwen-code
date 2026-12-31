@@ -35,7 +35,10 @@ import {
 } from './compute-nodes/personal-worker-workspace-meta';
 import type { WorkerGatewayNode } from './compute-nodes/worker-gateway-client';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
-import { subscribeManagedWorkspaceRemoval } from './local-workspace-managed-import-state';
+import {
+  subscribeManagedWorkspaceRefresh,
+  subscribeManagedWorkspaceRemoval,
+} from './local-workspace-managed-import-state';
 import type { ManagedAgentWorkspace } from './managed-agent-provider';
 
 export interface WorkspaceBindingWorkerSupportOptions {
@@ -98,6 +101,13 @@ export function useWorkspaceBindingWorkerSupport({
 
   const onRefreshRevisionRef = useRef(onRefreshRevision);
   onRefreshRevisionRef.current = onRefreshRevision;
+  useEffect(
+    () =>
+      subscribeManagedWorkspaceRefresh(providerStorageKey, () => {
+        onRefreshRevisionRef.current();
+      }),
+    [providerStorageKey],
+  );
   useEffect(
     () =>
       subscribeManagedWorkspaceRemoval(providerStorageKey, (removedId) => {
