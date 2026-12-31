@@ -2274,6 +2274,9 @@ describe('livePromptEvents', () => {
     );
     expect(restoreSteering).toHaveBeenCalledOnce();
     expect(restoreSteering.mock.calls[0][0][0]).toBe(entry);
+    // The abort path restores without a settle marker: it must not spend
+    // the CLI-side restore cap's budget.
+    expect(restoreSteering.mock.calls[0][1]).toBeUndefined();
     expect(sendMessageStream).toHaveBeenCalledOnce();
     expect(events.filter((event) => event.type === 'user')).toEqual([]);
   });
@@ -2336,6 +2339,13 @@ describe('livePromptEvents', () => {
       ).rejects.toThrow('not delivered');
       expect(restoreSteering).toHaveBeenCalledOnce();
       expect(restoreSteering.mock.calls[0][0][0]).toBe(entry);
+      // A stream-iteration failure settles through core's carrier (counted,
+      // settle-driven); a synchronous call failure never reaches a settle,
+      // so the round's finally safety net restores it uncounted — the same
+      // user-visible outcome the exempt abort path produces.
+      expect(restoreSteering.mock.calls[0][1]).toBe(
+        failure === 'call' ? false : true,
+      );
       expect(entry.promptHook).toEqual({ additionalContext: 'steer context' });
       expect(request).toHaveBeenCalledOnce();
       expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
@@ -2662,7 +2672,10 @@ describe('livePromptEvents', () => {
         toolResponse,
         ...(mixed ? valid.content : []),
       ]);
-      expect(restoreSteering.mock.calls).toEqual(mixed ? [[[valid]]] : []);
+      // Core's carrier settle marks the restore settle-driven.
+      expect(restoreSteering.mock.calls).toEqual(
+        mixed ? [[[valid], true]] : [],
+      );
       const canonical = expectMentionCanonicalSource(events);
       expect(events).toContainEqual({
         type: 'tool-result',
@@ -2945,7 +2958,12 @@ describe('livePromptEvents', () => {
 
   it('restores the steer and records nothing when the continuation send throws (R6-7)', async () => {
     let calls = 0;
-    const sendMessageStream = vi.fn(function* (): Generator<{
+    // Core's sendMessageStream is an async generator whose outer finally
+    // always settles an attached carrier — model that shape: the bare
+    // restore() takes the carrier's settle-driven default.
+    const sendMessageStream = vi.fn(async function* (
+      ...args: unknown[]
+    ): AsyncGenerator<{
       type: string;
       value?: unknown;
     }> {
@@ -2957,7 +2975,11 @@ describe('livePromptEvents', () => {
         };
         return;
       }
-      throw new Error('429 rate limited');
+      try {
+        yield await Promise.reject(new Error('429 rate limited'));
+      } finally {
+        (args[3] as SendMessageOptions).steerInput?.restore();
+      }
     });
     const recordMidTurnUserMessage = vi.fn();
     const config = createFakeConfig(sendMessageStream, undefined, undefined, {
@@ -2975,12 +2997,14 @@ describe('livePromptEvents', () => {
     ).rejects.toThrow('429 rate limited');
 
     // The steer reached the send but the send died before delivering it: no
-    // mid-turn recording for content the model never saw, and the drained
-    // text goes back raw so the retried turn re-expands it.
+    // mid-turn recording, and the text goes back raw for the retried turn.
+    // The death still reaches core's settle, so the restore counts toward
+    // the cap — the counted path the cap exists for must stay assertable.
     expect(sendMessageStream).toHaveBeenCalledTimes(2);
     expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
     expect(restoreSteering).toHaveBeenCalledWith(
       steering('also check the tests'),
+      true,
     );
   });
 
@@ -5775,8 +5799,12 @@ describe('livePromptEvents on the shared agent loop', () => {
       expect(requestsOf(send)[1].options.steerInput).toEqual([
         { text: 'steer me' },
       ]);
+      // An explicit core-style settle counts (settle-driven); a round that
+      // merely stops or is cancelled leaves the carrier unsettled, and the
+      // round's finally safety net restores it uncounted.
       expect(restoreSteering).toHaveBeenCalledExactlyOnceWith(
         steering('steer me'),
+        outcome === 'restores before stopping' ? true : false,
       );
       expect(onAcceptedSteering).not.toHaveBeenCalled();
       expect(recordMidTurnUserMessage).not.toHaveBeenCalled();

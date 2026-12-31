@@ -4408,28 +4408,37 @@ export class LlmClient {
     const currentPushCount = () =>
       this.getChat().getUserContentPushCount?.() ?? 0;
 
-    // Settle a carrier exactly once. With `pushCountBefore`, acceptance
-    // compares the user-content push counter against that snapshot — for
-    // the attached carrier the snapshot published by `GeminiChat`
-    // immediately before this send's own push, for the recursive
-    // continuations below the snapshot taken immediately before their
-    // send. Without it (`undefined`), the send provably never pushed its
-    // user content — blocked by a UserPromptSubmit hook, or any exit
-    // before the push site — so restore unconditionally instead of
-    // comparing the push counter: the counter is global, and a concurrent
-    // submission admitted in the meantime pushes its own content into the
-    // same counter, which would read as "accepted" for content THIS send
-    // never pushed.
+    // Settle a carrier exactly once. Delivery outranks the push
+    // accounting: when `delivered`, the model consumed the request and the
+    // carrier is accepted regardless of the counter. Otherwise
+    // `pushCountBefore` decides: acceptance compares the user-content push
+    // counter against that snapshot — for the attached carrier the snapshot
+    // published by `GeminiChat` immediately before this send's own push,
+    // for the recursive continuations below the snapshot taken immediately
+    // before their send. Without it (`undefined`), the send provably never
+    // pushed its user content — blocked by a UserPromptSubmit hook, or any
+    // exit before the push site — so an undelivered carrier restores
+    // unconditionally instead of comparing the push counter: the counter is
+    // global, and a concurrent submission admitted in the meantime pushes
+    // its own content into the same counter, which would read as
+    // "accepted" for content THIS send never pushed.
     const settleSteerInput = (
       steerInput: SteerInput | undefined,
       pushCountBefore?: number,
+      delivered = false,
     ) => {
       if (!steerInput || this.settledSteerInputs.has(steerInput)) return;
       this.settledSteerInputs.add(steerInput);
       try {
+        // `delivered`: the model consumed the request — the steer parts rode
+        // it and were seen. Delivery outranks the push accounting: a send
+        // whose history push broke (rolled back, snapshot never published)
+        // still delivered the message, and restoring it would redeliver a
+        // message the model already answered (the mid-turn queue loop).
         if (
-          pushCountBefore !== undefined &&
-          currentPushCount() > pushCountBefore
+          delivered ||
+          (pushCountBefore !== undefined &&
+            currentPushCount() > pushCountBefore)
         ) {
           steerInput.accept();
         } else {
@@ -5996,14 +6005,22 @@ export class LlmClient {
                 );
             }
           }
-          if (!steerInputSettled) {
-            // Settle the attached steer input as soon as the first stream
-            // event arrives — the user-content push has landed by now.
-            // Settling here (before model-response events are committed to
-            // UI history) ensures the queued user message renders above the
-            // model's reply.  The outer finally re-runs settleSteerInput
-            // as a no-op thanks to the settledSteerInputs guard.
-            settleSteerInput(attachedSteerInput, attachedPushSnapshot());
+          if (!steerInputSettled && acceptsModelInput) {
+            // Settle the attached steer input once the model consumes the
+            // request (the first model-input event): the steer parts rode
+            // the request and were delivered, so accept on delivery. The
+            // push-counter snapshot alone would restore a message the model
+            // already saw whenever the push accounting broke (rolled back,
+            // snapshot never published) — the mid-turn queue loop. A
+            // non-model-input first event (Retry) leaves the carrier
+            // unsettled: the retried attempt settles it on its first model
+            // input, or the outer finally settles an exited-before-streaming
+            // send by the push snapshot.  Settling here (before
+            // model-response events are committed to UI history) ensures
+            // the queued user message renders above the model's reply.  The
+            // outer finally re-runs settleSteerInput as a no-op thanks to
+            // the settledSteerInputs guard.
+            settleSteerInput(attachedSteerInput, attachedPushSnapshot(), true);
             steerInputSettled = true;
           }
           if (event.type === LlmEventType.ToolCallRequest) {
