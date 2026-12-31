@@ -291,10 +291,19 @@ export function prBodyDependencyCandidate(
   if (body.length > MAX_BODY_LENGTH || exceedsMarkdownLimits(body))
     return undefined;
   const { children } = markdown.parse(body);
+  // Reference definitions are document-wide, including those inside quotes
+  // and lists. Resolve the first definition in source order without treating
+  // those nested paragraphs as dependency declarations.
   const definitions = new Map<string, boolean>();
-  for (const node of children) {
+  const pending = [...children].reverse();
+  while (pending.length) {
+    const node = pending.pop()!;
     if (node.type === 'definition' && !definitions.has(node.identifier))
       definitions.set(node.identifier, prLink.test(node.url));
+    else if ('children' in node) {
+      for (let i = node.children.length - 1; i >= 0; i -= 1)
+        pending.push(node.children[i]);
+    }
   }
   const blocks = children.flatMap((block): typeof children =>
     block.type === 'list'
