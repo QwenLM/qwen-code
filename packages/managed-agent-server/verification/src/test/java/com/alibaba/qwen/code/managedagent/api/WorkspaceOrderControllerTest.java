@@ -138,6 +138,31 @@ class WorkspaceOrderControllerTest {
                 .andExpect(jsonPath("$.error.code").value("invalid_request"));
     }
 
+    @Test
+    void reportsConcurrentConflictWithoutPretendingSuccess() throws Exception {
+        var store = mock(ManagedWorkspaceOrderStore.class);
+        org.mockito.Mockito.when(store.set(
+                        org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any()))
+                .thenThrow(new com.alibaba.qwen.code.managedagent.exception.ManagedAgentException(
+                        409, "workspace_order_conflict", "retry"));
+        var conflictMvc = MockMvcBuilders
+                .standaloneSetup(new WorkspaceOrderController(store))
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver())
+                .setControllerAdvice(new ApiExceptionHandler())
+                .addFilters(new RequestIdFilter(), new TenantContextFilter(new ObjectMapper()))
+                .build();
+
+        conflictMvc.perform(post("/api/agent/web-shell/v1/workspaces/order/set")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .principal(actor(TENANT, "actor-1"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceIds\":[]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("workspace_order_conflict"));
+    }
+
     private static AuthenticatedTenantActor actor(String tenantId, String actorId) {
         return new AuthenticatedTenantActor() {
             @Override

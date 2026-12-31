@@ -75,8 +75,8 @@ export function useMixedWorkspaceOrder({
       const changed = ids.some((id, i) => id !== previous[i]);
       const nextSlots = next.map(source);
       const movedSlot = nextSlots.some((tag, i) => tag !== source(before[i]!));
-      // Without a provider scope the layout has no place to live.
-      if (movedSlot && !managed) return;
+      // Without a loaded provider scope the layout has no place to live.
+      if (movedSlot && (!managed || !managed.ready)) return;
       pending.current = owner;
       setLayout({ owner, slots: movedSlot ? nextSlots : slots, saving: true });
       let success = false;

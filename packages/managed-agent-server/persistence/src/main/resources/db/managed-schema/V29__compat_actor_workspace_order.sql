@@ -1,4 +1,4 @@
--- Managed Agent schema V28 (backward-compatible): per-actor presentation order of Managed Workspaces.
+-- Managed Agent schema V29 (backward-compatible): per-actor presentation order of Managed Workspaces.
 
 CREATE TABLE ma_actor_workspace_order (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
