@@ -350,6 +350,18 @@ const WORKSPACE_SKILLS_CONFIG_RUNTIME_FEATURE =
 const RECORD_UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function notePendingPromptState(queued: Set<string>, event: DaemonEvent) {
+  if (!isPendingPromptEvent(event)) return;
+  const data = isRecord(event.data) ? event.data : undefined;
+  const promptId =
+    typeof data?.['promptId'] === 'string'
+      ? data['promptId']
+      : eventPromptId(event);
+  if (!promptId) return;
+  if (event.type === 'pending_prompt_added') queued.add(promptId);
+  else if (event.type === 'pending_prompt_started') queued.delete(promptId);
+}
+
 function assistantDoneFromTurnEvent(
   event: DaemonEvent,
   reason: string,
@@ -1520,6 +1532,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const activePromptsRef = useRef<Map<string, ActivePrompt>>(new Map());
   const settledPromptsRef = useRef<Map<string, SettledPrompt>>(new Map());
   const locallyBoundPromptIdsRef = useRef<LocallyBoundPromptIds>(new Map());
+  const queuedOnlyPromptIdsRef = useRef(new Set<string>());
   // Session whose locally bound prompts may have lost their terminal event
   // across an epoch reset. The fresh load decides whether they are still live.
   const epochResetSessionIdRef = useRef<string | undefined>(undefined);
@@ -3803,6 +3816,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               });
             }
             for (const replayEvent of replayEvents) {
+              notePendingPromptState(
+                queuedOnlyPromptIdsRef.current,
+                replayEvent,
+              );
               settleActivePromptFromTurnEvent(
                 activePromptsRef.current,
                 settledPromptsRef.current,
@@ -3827,13 +3844,25 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession.sessionId,
                 replayEvent,
               );
+              const queuedReplay = replaySettlement
+                ? queuedOnlyPromptIdsRef.current.has(replaySettlement.promptId)
+                : false;
+              if (queuedReplay && replaySettlement) {
+                queuedOnlyPromptIdsRef.current.delete(
+                  replaySettlement.promptId,
+                );
+              }
               if (
                 replaySettlement &&
                 locallyBoundPromptIdsRef.current
                   .get(replaySettlement.sessionId)
                   ?.has(replaySettlement.promptId)
               ) {
-                publishPromptSettlement({ ...replaySettlement, replay: true });
+                publishPromptSettlement({
+                  ...replaySettlement,
+                  replay: true,
+                  ...(queuedReplay ? { queued: true } : {}),
+                });
               }
             }
             if (sessionRef.current === activeSession) {
@@ -4609,6 +4638,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 if (sessionRef.current !== activeSession) break;
               }
               if (isPendingPromptEvent(event)) {
+                notePendingPromptState(queuedOnlyPromptIdsRef.current, event);
                 if (
                   event.type === 'pending_prompt_completed' &&
                   isRecord(event.data) &&
@@ -4876,32 +4906,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   setPromptStatus,
                   passiveAssistantDoneTimerRef,
                 );
-              const remainingLocalPrompt = activePromptsRef.current.get(
-                activeSession.sessionId,
-              );
               const terminalPromptId = eventPromptId(event);
-              const terminalHasBlocks =
-                terminalPromptId !== undefined &&
-                store
-                  .getSnapshot()
-                  .blocks.some((block) => block.promptId === terminalPromptId);
-              const admissionPending =
-                remainingLocalPrompt !== undefined &&
-                remainingLocalPrompt.promptId === undefined;
-              const localPromptMatchesTerminal =
-                terminalPromptId !== undefined &&
-                remainingLocalPrompt?.promptId === terminalPromptId;
               const queuedOnlyTerminal =
                 (event.type === 'turn_complete' ||
                   event.type === 'turn_error') &&
-                !backgroundTerminal &&
-                !ignoreStaleTerminal &&
-                !activePromptSettled &&
-                !admissionPending &&
-                !localPromptMatchesTerminal &&
                 terminalPromptId !== undefined &&
-                (remainingLocalPrompt?.promptId !== undefined ||
-                  !terminalHasBlocks);
+                queuedOnlyPromptIdsRef.current.has(terminalPromptId);
               let restoredPromptSettled = false;
               if (
                 !activePromptSettled &&
@@ -5109,6 +5119,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     ...(queuedOnlyTerminal ? { queued: true } : {}),
                     ...(replayingEvents ? { replay: true } : {}),
                   });
+                }
+                if (queuedOnlyTerminal && terminalPromptId !== undefined) {
+                  queuedOnlyPromptIdsRef.current.delete(terminalPromptId);
                 }
               }
               if (repairTargetsTerminal && pendingRepair) {
