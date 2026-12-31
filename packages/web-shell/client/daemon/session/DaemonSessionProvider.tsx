@@ -135,6 +135,7 @@ import {
   isSessionArchivedHttpError,
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
+import * as retainedState from './retained-worktree-state.js';
 import {
   parseTranscriptTooLargeError,
   retainTranscriptTooLarge,
@@ -2376,6 +2377,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         skipMetadataRefresh = false;
         let metadataApplied = false;
         let loadingRequestedSession = false;
+        const retained = retainedState.createRetainedWorktreeTracker(
+          pendingSessionLoadIdRef,
+          sessionRef,
+          setConnection,
+        );
         let generatedUiRestoreTarget:
           | { scopeId: string; sessionId: string }
           | undefined;
@@ -2461,6 +2467,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 ...current,
                 status: 'connecting',
                 worktreeRestoreCode: undefined,
+                retainedWorktree: undefined,
                 error: undefined,
                 errorStatus: resolveConnectionErrorStatus(
                   undefined,
@@ -2866,6 +2873,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const standaloneAdapter = standalone
                 ? sessionAdapterRef.current
                 : undefined;
+              retained.track(effectSessionContext, targetSessionId);
               if (workspaceAdapter && effectWorkspaceCwd) {
                 nextSession = await workspaceAdapter.load(
                   client,
@@ -2909,6 +2917,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   requestClientId,
                 );
               }
+              retained.clear();
               if (
                 standaloneAdapter ||
                 (workspaceAdapter && effectWorkspaceCwd)
@@ -5476,6 +5485,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               pendingLoad.sessionContext,
               activeSessionContextRef.current,
             );
+          const retainedOutcome = retained.resolve(
+            error,
+            pendingLoadContextMatches,
+            pendingLoad?.sessionId,
+          );
+          if (retainedOutcome === 'stale') return;
           const restoreRetryDelayMs = getRestoreInProgressRetryDelayMs(error);
           const pendingLoadMatches =
             pendingLoadContextMatches &&
@@ -5564,7 +5579,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (pendingLoad.timeout !== undefined) {
               clearTimeout(pendingLoad.timeout);
             }
-            pendingLoad.reject(error);
+            pendingLoad.reject(retained.formatRejection(error));
+          }
+          if (retainedOutcome === 'park') {
+            retained.park(
+              runnerSession,
+              preservingTranscriptDuringLoad,
+              capabilities,
+              message,
+              errorStatus,
+            );
+            return;
           }
           if (
             capacityRejected ||
