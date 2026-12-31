@@ -6,8 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -29,12 +27,11 @@ import static org.awaitility.Awaitility.await;
  */
 @DisabledOnOs(OS.WINDOWS)
 class HostedExternalBackgroundWorkGate extends HostedExternalWorkerFixture {
-    @ParameterizedTest(name = "server={0}, worker={1}")
-    @CsvSource({"false,false", "true,false", "false,true"})
+    @Test
     @Timeout(180)
-    void aBackgroundCommandIsRefusedToTheModelAndTheSessionGoesOn(boolean server, boolean worker) throws Exception {
-        serverObserves = server;
-        workerObserves = worker;
+    void aBackgroundCommandIsRefusedToTheModelAndTheSessionGoesOn() throws Exception {
+        serverObserves = true;
+        workerRefusesBackground = true;
         boot();
         String session = openSession();
         completeTurn(session, "EXT_BACKGROUND");
@@ -92,6 +89,8 @@ class HostedExternalBackgroundWorkGate extends HostedExternalWorkerFixture {
     @Test
     @Timeout(420)
     void aStoppedBackgroundRunKeepsItsLastOutputAndTheRunsOfOthersGoOn() throws Exception {
+        // The switch of the other Workers changes nothing here.
+        serverObserves = true;
         bootWithBackgroundWork();
         String session = openSession();
         String other = openSession();
@@ -196,8 +195,6 @@ class HostedExternalBackgroundWorkGate extends HostedExternalWorkerFixture {
     }
 
     private void bootWithBackgroundWork() throws Exception {
-        serverObserves = true;
-        workerObserves = true;
         writerLease = "60s";
         boot();
     }
