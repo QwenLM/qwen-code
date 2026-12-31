@@ -72,7 +72,7 @@ const EMPTY = {
   output: 'No matches found for pattern "rule" in the workspace directory.',
 };
 
-function batchSequence() {
+function batchSequence(text = '') {
   const guard = new StalledToolGuard();
   let serial = 0;
   return (
@@ -86,9 +86,12 @@ function batchSequence() {
     return guard.observe(
       {
         role: 'model',
-        parts: round.map(({ id, name, args }) => ({
-          functionCall: { id, name, args },
-        })),
+        parts: [
+          ...(text ? [{ text }] : []),
+          ...round.map(({ id, name, args }) => ({
+            functionCall: { id, name, args },
+          })),
+        ],
       },
       {
         role: 'user',
@@ -323,6 +326,50 @@ it('only counts growing limits for the same complete search', () => {
   const actions = Array.from({ length: 11 }, (_, i) => grep(20 + i));
   expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
   expect(grep(31, match + ' changed')).toBeUndefined();
+});
+
+it('counts repeated complete hits even when the assistant narrates each search', () => {
+  const send = sequence();
+  let turn = 0;
+  const grep = (args = FOUND.args, output = FOUND.output, truncated = false) =>
+    send(FOUND.name, args, output, truncated, `Checking again (${++turn}).`);
+  for (let i = 0; i < 11; i++)
+    expect(grep(EMPTY.args, EMPTY.output)).toBeUndefined();
+  for (let i = 0; i < 11; i++)
+    expect(grep(FOUND.args, FOUND.output, true)).toBeUndefined();
+  for (const args of [
+    { ...FOUND.args, path: '/' },
+    FOUND.args,
+    { ...FOUND.args, pattern: 'rul' },
+  ]) {
+    for (let i = 0; i < 6; i++) expect(grep(args)).toBeUndefined();
+  }
+  for (let i = 0; i < 6; i++)
+    expect(grep(FOUND.args, FOUND.output + ' changed')).toBeUndefined();
+  for (let i = 0; i < 6; i++) expect(grep()).toBeUndefined();
+  expect(grep()).toBe('warn');
+  expect(grep()).toBeUndefined();
+  expect(grep()).toBe('compact');
+  expect(grep()).toBeUndefined();
+  expect(grep()).toBe('stop');
+});
+
+it('requires a whole narrated search batch to return complete hits', () => {
+  const send = batchSequence('Checking usage.');
+  const read = {
+    name: 'read_file',
+    args: { file_path: '/src/a' },
+    output: 'rule',
+  };
+  for (const mixed of [
+    [FOUND, read],
+    [read, FOUND],
+    [FOUND, EMPTY],
+  ]) {
+    for (let i = 0; i < 11; i++) expect(send(mixed)).toBeUndefined();
+  }
+  const actions = Array.from({ length: 11 }, () => send([FOUND, FOUND]));
+  expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
 });
 
 it('counts a complete search whose matches quote the renderer notices', () => {
