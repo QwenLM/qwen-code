@@ -148,6 +148,13 @@ it('allows closing a pending draft whose child connection became unavailable', a
     metadata: undefined,
   };
   draft.childUnavailable = true;
+  mockWorkspace.client.archiveSessionsData.mockResolvedValueOnce({
+    archived: ['gone'],
+    alreadyArchived: [],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [],
+  });
   act(() => panel().onCloseTab(id));
   await flush();
   expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
@@ -178,6 +185,13 @@ it('recovers an unavailable child handoff as an editable draft with attachments'
     files: [{ name: 'notes.txt', media_type: 'text/plain', text: 'notes' }],
     metadata: { inputAnnotations: [] },
   };
+  mockWorkspace.client.archiveSessionsData.mockResolvedValueOnce({
+    archived: [],
+    alreadyArchived: ['gone'],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [],
+  });
   let recovered = false;
   act(() => {
     recovered = panel().onRecoverSideTaskDraft!(id, pending);
@@ -201,6 +215,40 @@ it('recovers an unavailable child handoff as an editable draft with attachments'
   expect(restored.draft?.recovered).toEqual(pending);
   expect(restored.draft?.pending).toBeUndefined();
   expect(panel().tabs.some((tab) => tab.id === id)).toBe(true);
+});
+
+it('keeps the catalog entry when per-session archiving fails', async () => {
+  const { draft, id } = await openDraft();
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'still active',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  draft.childUnavailable = true;
+  mockWorkspace.client.archiveSessionsData.mockResolvedValueOnce({
+    archived: [],
+    alreadyArchived: [],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [{ sessionId: 'gone', error: 'busy' }],
+  });
+  act(() => panel().onCloseTab(id));
+  await flush();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
+    ['gone'],
+    { requireIdle: true },
+  );
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    true,
+  );
 });
 
 it('refuses recovery when the same parent already has a sessionless draft', async () => {

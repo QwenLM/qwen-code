@@ -18,7 +18,9 @@ import {
 } from '../components/artifacts/side-task-draft-recovery';
 import type { SideTaskPendingPayload } from '../components/artifacts/side-task-first-submit';
 
-export function useSideTaskDraftRecovery(
+export function useSideTaskDraftRecovery<
+  T extends { items: Array<{ sessionId: string }> },
+>(
   activeTabsRef: RefObject<ArtifactPanelTab[]>,
   savedStateRef: RefObject<{
     values(): Iterable<{ tabs: ArtifactPanelTab[] }>;
@@ -26,9 +28,20 @@ export function useSideTaskDraftRecovery(
   setTabs: Dispatch<SetStateAction<ArtifactPanelTab[]>>,
   workspace: Parameters<typeof archiveAbandonedSideTaskChild>[0],
   workspaceCwd: string | undefined,
-  onArchived?: (sessionId: string) => void,
+  optimisticIdsRef: RefObject<Set<string>>,
+  setCatalog: Dispatch<SetStateAction<T>>,
 ) {
-  return useCallback(
+  const forgetArchivedSideTaskChild = useCallback(
+    (sessionId: string) => {
+      optimisticIdsRef.current.delete(sessionId);
+      setCatalog((catalog) => ({
+        ...catalog,
+        items: catalog.items.filter((item) => item.sessionId !== sessionId),
+      }));
+    },
+    [optimisticIdsRef, setCatalog],
+  );
+  const recoverSideTaskDraft = useCallback(
     (tabId: string, pending: SideTaskPendingPayload) => {
       const savedTabs = Array.from(
         savedStateRef.current.values(),
@@ -44,7 +57,7 @@ export function useSideTaskDraftRecovery(
           ? (target.workspaceCwd ?? workspaceCwd)
           : workspaceCwd,
         pending.sessionId,
-        onArchived,
+        forgetArchivedSideTaskChild,
       );
       setTabs((tabs) => recoverSideTaskDraftTabs(tabs, tabId, pending));
       return true;
@@ -55,7 +68,8 @@ export function useSideTaskDraftRecovery(
       setTabs,
       workspace,
       workspaceCwd,
-      onArchived,
+      forgetArchivedSideTaskChild,
     ],
   );
+  return { recoverSideTaskDraft, forgetArchivedSideTaskChild };
 }

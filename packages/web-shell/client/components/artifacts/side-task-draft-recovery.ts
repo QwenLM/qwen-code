@@ -126,7 +126,18 @@ export function archiveAbandonedSideTaskChild(
     void Promise.resolve(
       archive.call(runtime, [sessionId], { requireIdle: true }),
     ).then(
-      () => onArchived?.(sessionId),
+      (result) => {
+        const value = result as
+          | { archived?: unknown; alreadyArchived?: unknown }
+          | undefined;
+        const archived = [
+          ...(Array.isArray(value?.archived) ? value.archived : []),
+          ...(Array.isArray(value?.alreadyArchived)
+            ? value.alreadyArchived
+            : []),
+        ];
+        if (archived.includes(sessionId)) onArchived?.(sessionId);
+      },
       () => undefined,
     );
   } catch {

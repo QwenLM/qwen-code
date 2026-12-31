@@ -6453,21 +6453,16 @@ export function App({
       t,
     ],
   );
-  const forgetArchivedSideTaskChild = useCallback((sessionId: string) => {
-    optimisticSideTaskIdsRef.current.delete(sessionId);
-    setSideTaskCatalog((catalog) => ({
-      ...catalog,
-      items: catalog.items.filter((item) => item.sessionId !== sessionId),
-    }));
-  }, []);
-  const recoverSideTaskDraft = useSideTaskDraftRecovery(
-    artifactPanelTabsRef,
-    artifactPanelStateBySessionRef,
-    setArtifactPanelTabs,
-    workspace,
-    connection.workspaceCwd,
-    forgetArchivedSideTaskChild,
-  );
+  const { recoverSideTaskDraft, forgetArchivedSideTaskChild } =
+    useSideTaskDraftRecovery(
+      artifactPanelTabsRef,
+      artifactPanelStateBySessionRef,
+      setArtifactPanelTabs,
+      workspace,
+      connection.workspaceCwd,
+      optimisticSideTaskIdsRef,
+      setSideTaskCatalog,
+    );
   const createEmptySideTask = useCallback(() => {
     const created = createSideTask({ draft: true });
     if (created || (overloadPausedRef.current && !managedModeRef.current)) {
