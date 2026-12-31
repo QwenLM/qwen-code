@@ -13,8 +13,7 @@ import {
 import type { ShellResultDisplay } from '../utils/shell-result.js';
 import { StalledToolGuard } from './stalled-tool-guard.js';
 
-function shellSequence(narrate = true) {
-  const guard = new StalledToolGuard();
+function shellSequence(narrate = true, guard = new StalledToolGuard()) {
   let serial = 0;
   return async (
     command: string,
@@ -80,14 +79,18 @@ const success = {
 it.each([true, false])(
   'bounds identical reads with changing process IDs (narration: %s)',
   async (narrate) => {
-    const run = shellSequence(narrate);
+    const guard = new StalledToolGuard();
+    const run = shellSequence(narrate, guard);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
     const actions = [];
     try {
       for (let round = 1; round <= 20; round++) {
         const action = await run('cat fixture.txt', success);
         if (action) actions.push([round, action]);
-        if (action === 'compact') clock.mockReturnValue(60_000);
+        if (action === 'compact') {
+          clock.mockReturnValue(60_000);
+          guard.resumeAfterCompaction();
+        }
         if (action === 'stop') break;
       }
       expect(actions).toEqual([
@@ -102,7 +105,8 @@ it.each([true, false])(
 );
 
 it('breaks a read streak on new evidence, partial results or paced polling', async () => {
-  const run = shellSequence();
+  const guard = new StalledToolGuard();
+  const run = shellSequence(true, guard);
   const command = 'cat fixture.txt | head -1';
   const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
   try {
@@ -116,10 +120,15 @@ it('breaks a read streak on new evidence, partial results or paced polling', asy
       }
       expect(await run(command, { ...success, ...change })).toBeUndefined();
     }
-    for (let i = 0; i < 12; i++) {
-      clock.mockReturnValue(i * 10_000);
+    for (let i = 0; i < 8; i++) await run(command, success);
+    expect(await run(command, success)).toBe('compact');
+    clock.mockReturnValue(60_000);
+    guard.resumeAfterCompaction();
+    clock.mockReturnValue(70_000);
+    for (let i = 0; i < 6; i++) {
       expect(await run(command, success)).toBeUndefined();
     }
+    expect(await run(command, success)).toBe('warn');
   } finally {
     clock.mockRestore();
   }

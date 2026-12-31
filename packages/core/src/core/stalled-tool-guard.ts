@@ -181,7 +181,7 @@ export class StalledToolGuard {
   private transcript?: string;
   private lastShellFailure?: ShellFailure;
   private previousShellFailure?: ShellFailure;
-  private lastShellRead?: { key: string; at?: number };
+  private lastShellRead?: { key: string; at: number };
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -195,6 +195,11 @@ export class StalledToolGuard {
   reset(): void {
     this.sleep = undefined;
     this.resetProgress();
+  }
+
+  resumeAfterCompaction(): void {
+    // Discount the summary latency, but still allow a paced poll after it.
+    if (this.lastShellRead) this.lastShellRead.at = Date.now();
   }
 
   private resetProgress(): void {
@@ -310,8 +315,7 @@ export class StalledToolGuard {
       if (shell?.shellReadKey && shell.truncated === false) {
         const last = this.lastShellRead;
         const repeated =
-          last?.key === shell.shellReadKey &&
-          (last.at === undefined || now - last.at < POLL_INTERVAL_MS);
+          last?.key === shell.shellReadKey && now - last.at < POLL_INTERVAL_MS;
         if (!repeated) this.reset();
         this.lastShellRead = { key: shell.shellReadKey, at: now };
         return repeated ? this.escalate('shellRead', pending) : undefined;
@@ -509,7 +513,6 @@ export class StalledToolGuard {
       // last check keeps recovery latency from clearing the escalation.
       this.lastStatusAt = undefined;
       this.lastSearchAt = undefined;
-      if (this.lastShellRead) this.lastShellRead.at = undefined;
       return {
         action: 'compact',
         reason,
