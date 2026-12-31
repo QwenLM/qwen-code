@@ -488,7 +488,7 @@ A host that publishes a fixed set of extensions can set `QWEN_CODE_IMMUTABLE_EXT
 2. Publish the complete extension tree, including versioned artifacts, activation data and store state, as one read-only snapshot. Keep workspace paths consistent with the published bindings.
 3. Start readers with the variable set. To upgrade, prepare a new snapshot separately and restart readers on that generation.
 
-An empty deployment needs no store files. A populated deployment must already have consistent state. Readers reject unfinished transactions and state that needs reconciliation. Store mutations such as installation and activation changes require the writable publisher.
+An empty deployment needs no store files. A populated deployment must already have consistent state. Readers reject unfinished transactions and state that needs reconciliation. Installation and changes to store-backed activation require the writable publisher. In a trusted workspace with a writable `.qwen/extensions.json`, readers can enable or disable existing declarations. Clearing a declaration also clears store overrides, so it requires a writable store. A batch combining declarations and store changes is rejected before any declaration is edited.
 
 Readers resolve declared versions without adopting slots or clearing workspace bindings. Preferences and the source registry remain subject to their own filesystem permissions. Changes to those files still require writable locations.
 

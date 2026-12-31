@@ -695,8 +695,8 @@ export class ExtensionManager {
     return this.trackMutation(operation);
   }
 
-  // Preferences and the source registry have separate files. They still
-  // invalidate caches but do not change the store generation.
+  // Preferences, source registration and declaration-only toggles have
+  // independent files. Track invalidation even without a store write.
   private trackMutation(operation: string): () => void {
     bumpExtensionMutationEpoch();
     const id = ++this.nextMutationId;
@@ -871,7 +871,7 @@ export class ExtensionManager {
     ) {
       throw new Error(`Extension with name ${name} does not exist.`);
     }
-    const endMutation = this.beginMutation(
+    const endMutation = this.trackMutation(
       enabled ? 'enableExtension' : 'disableExtension',
     );
     try {
@@ -1389,7 +1389,7 @@ export class ExtensionManager {
       workspacePath,
       this.storeSnapshot,
     );
-    const endMutation = this.beginMutation('setExtensionWorkspaceActivation');
+    const endMutation = this.trackMutation('setExtensionWorkspaceActivation');
     try {
       const snapshot =
         (await this.toggleWorkspaceManifestExtension(
@@ -1418,7 +1418,7 @@ export class ExtensionManager {
     onCommitted?: ExtensionCommitCallback,
     clearOptions?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreMutationResult> {
-    const endMutation = this.beginMutation('setExtensionWorkspaceActivations');
+    const endMutation = this.trackMutation('setExtensionWorkspaceActivations');
     try {
       let { snapshot, updated, storeIdentities } =
         await workspaceManifest.applyWorkspaceManifestBatchActivation({

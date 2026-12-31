@@ -1281,6 +1281,11 @@ export async function applyWorkspaceManifestBatchActivation(params: {
   for (const identity of storeIdentities) {
     params.validateStoreName(identity.name);
   }
+  // A mixed batch must fail before the first declaration is changed.
+  // Inherit also clears store overrides after removing the declaration.
+  if (storeIdentities.length > 0 || params.activation === 'inherit') {
+    params.extensionStore.assertWritable();
+  }
   let snapshot = await params.extensionStore.readSnapshot();
   for (const declaredName of declaredNames) {
     const next =
