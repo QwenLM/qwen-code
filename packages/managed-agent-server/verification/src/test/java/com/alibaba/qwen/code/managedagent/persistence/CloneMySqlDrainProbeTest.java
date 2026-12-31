@@ -25,6 +25,7 @@ class CloneMySqlDrainProbeTest {
     private static final String SERVER = "fd54fd3a-590e-499a-9ac1-74526a0fc234";
     private static final long OBSERVER = 10L;
     private static final long SENTINEL = 11L;
+    private static final String GRANTED = "GRANT SELECT, PROCESS, XA_RECOVER_ADMIN ON *.* TO `obs`@`%`";
     private static final String QUIET = "HOLD account=ALL_LOCKED observed: sessions=false transactions=false locks=false xa=false";
     private final Connection connection = mock(Connection.class);
     private final Connection sentinelConnection = mock(Connection.class);
@@ -36,13 +37,18 @@ class CloneMySqlDrainProbeTest {
     private final ResultSet firstIdentity = mock(ResultSet.class);
     private final ResultSet secondIdentity = mock(ResultSet.class);
     private final ResultSet visible = mock(ResultSet.class);
-    private final ResultSet grants = mock(ResultSet.class);
+    private final ResultSet firstGrants = mock(ResultSet.class);
+    private final ResultSet secondGrants = mock(ResultSet.class);
     private final ResultSet firstAccount = mock(ResultSet.class);
     private final ResultSet secondAccount = mock(ResultSet.class);
-    private final ResultSet sessions = mock(ResultSet.class);
-    private final ResultSet transactions = mock(ResultSet.class);
-    private final ResultSet locks = mock(ResultSet.class);
-    private final ResultSet xa = mock(ResultSet.class);
+    private final ResultSet firstSessions = mock(ResultSet.class);
+    private final ResultSet firstTransactions = mock(ResultSet.class);
+    private final ResultSet firstLocks = mock(ResultSet.class);
+    private final ResultSet firstXa = mock(ResultSet.class);
+    private final ResultSet secondSessions = mock(ResultSet.class);
+    private final ResultSet secondTransactions = mock(ResultSet.class);
+    private final ResultSet secondLocks = mock(ResultSet.class);
+    private final ResultSet secondXa = mock(ResultSet.class);
 
     @BeforeEach
     void stableInstance() throws SQLException {
@@ -52,15 +58,16 @@ class CloneMySqlDrainProbeTest {
         when(sentinelId.getLong(1)).thenReturn(SENTINEL);
         when(connection.createStatement()).thenReturn(query);
         when(query.executeQuery(contains("approved_digest IS NULL"))).thenReturn(firstIdentity, secondIdentity);
-        identity(firstIdentity, SERVER, OBSERVER, 0L);
-        identity(secondIdentity, SERVER, OBSERVER, 0L);
+        identity(firstIdentity, SERVER, "dedicated", OBSERVER, 0L, 1000L);
+        identity(secondIdentity, SERVER, "dedicated", OBSERVER, 0L, 1000L);
         when(query.executeQuery(contains("PROCESSLIST_ID=" + SENTINEL))).thenReturn(visible);
         when(visible.next()).thenReturn(true, false);
         when(visible.getLong(1)).thenReturn(1L);
         when(query.execute(anyString())).thenReturn(true);
-        when(query.getResultSet()).thenReturn(grants, sessions, transactions, locks, xa);
-        when(grants.next()).thenReturn(true, false);
-        when(grants.getString(1)).thenReturn("GRANT SELECT, PROCESS, XA_RECOVER_ADMIN ON *.* TO `obs`@`%`");
+        when(query.getResultSet()).thenReturn(firstGrants, firstSessions, firstTransactions, firstLocks, firstXa,
+                secondSessions, secondTransactions, secondLocks, secondXa, secondGrants);
+        grants(firstGrants, GRANTED);
+        grants(secondGrants, GRANTED);
         when(connection.prepareStatement(contains("account_locked = 'Y'"))).thenReturn(firstLogin, secondLogin);
         account(firstLogin, firstAccount, 2L, 2L);
         account(secondLogin, secondAccount, 2L, 2L);
@@ -69,8 +76,8 @@ class CloneMySqlDrainProbeTest {
     @Test
     void emptyScansNeverAuthorize() throws SQLException {
         assertEquals(QUIET, observe());
-        verify(query).execute(contains("PROCESSLIST_ID<>" + OBSERVER + " AND PROCESSLIST_ID<>" + SENTINEL
-                + " AND PROCESSLIST_USER IS NOT NULL AND PROCESSLIST_USER NOT IN ('event_scheduler', 'system user')"));
+        verify(query, times(2)).execute(contains("NAME='thread/sql/one_connection' AND PROCESSLIST_ID<>" + OBSERVER
+                + " AND PROCESSLIST_ID<>" + SENTINEL));
         verify(connection, times(2)).prepareStatement(contains("account_locked = 'Y'"));
         verify(connection).getWarnings();
     }
@@ -80,9 +87,12 @@ class CloneMySqlDrainProbeTest {
     void lockedLoginDoesNotMaskIndependentActivity(String field) throws SQLException {
         ResultSet active = mock(ResultSet.class);
         when(active.next()).thenReturn(true);
-        when(query.getResultSet()).thenReturn(grants, field.equals("sessions") ? active : sessions,
-                field.equals("transactions") ? active : transactions,
-                field.equals("locks") ? active : locks, field.equals("xa") ? active : xa);
+        when(query.getResultSet()).thenReturn(firstGrants, field.equals("sessions") ? active : firstSessions,
+                field.equals("transactions") ? active : firstTransactions,
+                field.equals("locks") ? active : firstLocks, field.equals("xa") ? active : firstXa,
+                field.equals("sessions") ? active : secondSessions,
+                field.equals("transactions") ? active : secondTransactions,
+                field.equals("locks") ? active : secondLocks, field.equals("xa") ? active : secondXa, secondGrants);
         assertEquals(QUIET.replace(field + "=false", field + "=true"), observe());
     }
 
@@ -93,8 +103,33 @@ class CloneMySqlDrainProbeTest {
     }
 
     @Test
+    void reusedSentinelConnectionIsUnknown() throws SQLException {
+        when(sentinelId.getLong(1)).thenReturn(OBSERVER);
+        when(query.executeQuery(contains("PROCESSLIST_ID=" + OBSERVER))).thenReturn(visible);
+        assertThrows(SQLException.class, this::observe);
+    }
+
+    @Test
     void missingRecoveryPrivilegeIsNotAnEmptyScan() throws SQLException {
-        when(grants.getString(1)).thenReturn("GRANT SELECT, PROCESS ON *.* TO `obs`@`%`");
+        grants(firstGrants, "GRANT SELECT, PROCESS ON *.* TO `obs`@`%`");
+        assertThrows(SQLException.class, this::observe);
+    }
+
+    @Test
+    void recoveryRevokedMidSampleInvalidatesSample() throws SQLException {
+        grants(secondGrants, "GRANT SELECT, PROCESS ON *.* TO `obs`@`%`");
+        assertThrows(SQLException.class, this::observe);
+    }
+
+    @Test
+    void allPrivilegesTextIsNotRecoveryProof() throws SQLException {
+        grants(firstGrants, "GRANT ALL PRIVILEGES ON *.* TO `obs`@`%`");
+        assertThrows(SQLException.class, this::observe);
+    }
+
+    @Test
+    void granteeNamedLikePrivilegeIsNotRecoveryProof() throws SQLException {
+        grants(firstGrants, "GRANT USAGE ON *.* TO `XA_RECOVER_ADMIN`@`%`");
         assertThrows(SQLException.class, this::observe);
     }
 
@@ -105,20 +140,38 @@ class CloneMySqlDrainProbeTest {
     }
 
     @Test
+    void activityBetweenSamplesInvalidatesSample() throws SQLException {
+        when(secondSessions.next()).thenReturn(true);
+        assertThrows(SQLException.class, this::observe);
+    }
+
+    @Test
     void gateAdvancedMidSampleInvalidatesSample() throws SQLException {
-        when(secondIdentity.getLong(4)).thenReturn(1L);
+        identity(secondIdentity, SERVER, "dedicated", OBSERVER, 1L, 1000L);
+        assertThrows(SQLException.class, this::observe);
+    }
+
+    @Test
+    void gateModifiedMidSampleInvalidatesSample() throws SQLException {
+        identity(secondIdentity, SERVER, "dedicated", OBSERVER, 0L, 1001L);
+        assertThrows(SQLException.class, this::observe);
+    }
+
+    @Test
+    void databaseChangedMidSampleInvalidatesSample() throws SQLException {
+        identity(secondIdentity, SERVER, "other", OBSERVER, 0L, 1000L);
         assertThrows(SQLException.class, this::observe);
     }
 
     @Test
     void changedConnectionInvalidatesSample() throws SQLException {
-        when(secondIdentity.getLong(3)).thenReturn(OBSERVER + 1);
+        identity(secondIdentity, SERVER, "dedicated", OBSERVER + 1, 0L, 1000L);
         assertThrows(SQLException.class, this::observe);
     }
 
     @Test
     void wrongServerInvalidatesSample() throws SQLException {
-        when(firstIdentity.getString(1)).thenReturn("fd54fd3a-590e-499a-9ac1-74526a0fc235");
+        identity(firstIdentity, "fd54fd3a-590e-499a-9ac1-74526a0fc235", "dedicated", OBSERVER, 0L, 1000L);
         assertThrows(SQLException.class, this::observe);
     }
 
@@ -130,7 +183,7 @@ class CloneMySqlDrainProbeTest {
 
     @Test
     void warningInvalidatesSample() throws SQLException {
-        when(locks.getWarnings()).thenReturn(new SQLWarning());
+        when(firstXa.getWarnings()).thenReturn(new SQLWarning());
         assertThrows(SQLException.class, this::observe);
     }
 
@@ -143,20 +196,24 @@ class CloneMySqlDrainProbeTest {
 
     @Test
     void missingLoginIsNotLocked() throws SQLException {
-        when(firstAccount.getLong(1)).thenReturn(0L);
-        when(firstAccount.getLong(2)).thenReturn(0L);
-        when(secondAccount.getLong(1)).thenReturn(0L);
-        when(secondAccount.getLong(2)).thenReturn(0L);
+        account(firstLogin, firstAccount, 0L, 0L);
+        account(secondLogin, secondAccount, 0L, 0L);
         assertEquals(QUIET.replace("ALL_LOCKED", "MISSING"), observe());
     }
 
-    private void identity(ResultSet rows, String server, long connection, long generation) throws SQLException {
+    private void identity(ResultSet rows, String server, String database, long connection, long generation,
+            long modified) throws SQLException {
         when(rows.next()).thenReturn(true, false);
         when(rows.getString(1)).thenReturn(server);
-        when(rows.getString(2)).thenReturn("dedicated");
+        when(rows.getString(2)).thenReturn(database);
         when(rows.getLong(3)).thenReturn(connection);
         when(rows.getLong(4)).thenReturn(generation);
-        when(rows.getLong(5)).thenReturn(1000L);
+        when(rows.getLong(5)).thenReturn(modified);
+    }
+
+    private void grants(ResultSet rows, String grant) throws SQLException {
+        when(rows.next()).thenReturn(true, false);
+        when(rows.getString(1)).thenReturn(grant);
     }
 
     private void account(PreparedStatement login, ResultSet rows, long total, long locked) throws SQLException {

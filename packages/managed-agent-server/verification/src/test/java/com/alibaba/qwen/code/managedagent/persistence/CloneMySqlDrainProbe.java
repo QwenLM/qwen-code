@@ -9,11 +9,15 @@ import java.sql.Statement;
 import java.util.UUID;
 
 public final class CloneMySqlDrainProbe {
+    private static final String CLIENT_THREAD = "thread/sql/one_connection";
+
     private CloneMySqlDrainProbe() {}
 
     record Identity(long connection, long generation, long modified) {}
 
     record Signals(boolean sessions, boolean transactions, boolean locks, boolean xa) {}
+
+    record Sample(Identity identity, String account, Signals signals) {}
 
     public static void main(String[] args) {
         String report;
@@ -50,15 +54,21 @@ public final class CloneMySqlDrainProbe {
             throws SQLException {
         try (Statement query = connection.createStatement()) {
             long sentinelId = sentinelId(sentinel);
-            Identity identity = identity(query, server, database);
             require(visible(connection, sentinelId) && xaAdmin(query));
-            String account = account(connection, oldUser);
-            Signals signals = signals(query, identity.connection(), sentinelId);
-            require(account.equals(account(connection, oldUser))
-                    && identity.equals(identity(query, server, database)) && connection.getWarnings() == null);
-            return "HOLD account=" + account + " observed: sessions=" + signals.sessions() + " transactions="
+            Sample sample = sample(query, connection, server, database, oldUser, sentinelId);
+            require(sentinelId != sample.identity().connection()
+                    && sample.equals(sample(query, connection, server, database, oldUser, sentinelId))
+                    && xaAdmin(query) && connection.getWarnings() == null);
+            Signals signals = sample.signals();
+            return "HOLD account=" + sample.account() + " observed: sessions=" + signals.sessions() + " transactions="
                     + signals.transactions() + " locks=" + signals.locks() + " xa=" + signals.xa();
         }
+    }
+
+    private static Sample sample(Statement query, Connection connection, String server, String database,
+            String oldUser, long sentinel) throws SQLException {
+        Identity identity = identity(query, server, database);
+        return new Sample(identity, account(connection, oldUser), signals(query, identity.connection(), sentinel));
     }
 
     private static long sentinelId(Connection sentinel) throws SQLException {
@@ -90,12 +100,25 @@ public final class CloneMySqlDrainProbe {
             while (rows.next()) {
                 String grant = rows.getString(1);
                 require(grant != null);
-                granted |= grant.contains("ALL PRIVILEGES ON *.*")
-                        || (grant.contains("XA_RECOVER_ADMIN") && grant.contains(" ON *.* "));
+                granted |= global(grant, "XA_RECOVER_ADMIN");
             }
             checkWarnings(query, rows);
             return granted;
         }
+    }
+
+    private static boolean global(String grant, String privilege) {
+        int object = grant.startsWith("GRANT ") ? grant.indexOf(" ON *.* ") : -1;
+        int to = object < 0 ? -1 : grant.indexOf(" TO ", object);
+        if (object < 0 || to < 0) {
+            return false;
+        }
+        for (String listed : grant.substring("GRANT ".length(), object).split(",")) {
+            if (listed.trim().equals(privilege)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String account(Connection connection, String oldUser) throws SQLException {
@@ -118,10 +141,9 @@ public final class CloneMySqlDrainProbe {
 
     private static Signals signals(Statement query, long connection, long sentinel) throws SQLException {
         return new Signals(
-                present(query, "SELECT 1 FROM performance_schema.threads WHERE TYPE='FOREGROUND' AND PROCESSLIST_ID<>"
-                        + connection + " AND PROCESSLIST_ID<>" + sentinel
-                        + " AND PROCESSLIST_USER IS NOT NULL"
-                        + " AND PROCESSLIST_USER NOT IN ('event_scheduler', 'system user') LIMIT 1"),
+                present(query, "SELECT 1 FROM performance_schema.threads WHERE TYPE='FOREGROUND' AND NAME='"
+                        + CLIENT_THREAD + "' AND PROCESSLIST_ID<>" + connection + " AND PROCESSLIST_ID<>" + sentinel
+                        + " LIMIT 1"),
                 present(query, "SELECT 1 FROM information_schema.innodb_trx LIMIT 1"),
                 present(query, "SELECT 1 FROM performance_schema.data_locks LIMIT 1"),
                 present(query, "XA RECOVER"));
@@ -142,9 +164,11 @@ public final class CloneMySqlDrainProbe {
             require(rows.next() && UUID.fromString(server).toString().equals(server) && server.equals(rows.getString(1))
                     && database.equals(rows.getString(2)));
             long connection = rows.getLong(3);
+            require(!rows.wasNull() && connection > 0);
             long generation = rows.getLong(4);
+            require(!rows.wasNull() && generation >= 0);
             long modified = rows.getLong(5);
-            require(connection > 0 && !rows.wasNull() && generation >= 0 && modified > 0 && !rows.next());
+            require(!rows.wasNull() && modified > 0 && !rows.next());
             checkWarnings(query, rows);
             return new Identity(connection, generation, modified);
         }
