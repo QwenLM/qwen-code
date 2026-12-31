@@ -258,7 +258,9 @@ export function detectTerminalImageProtocol(
   if (
     env['KITTY_WINDOW_ID'] ||
     term.includes('kitty') ||
-    termProgram.includes('ghostty')
+    termProgram.includes('ghostty') ||
+    termProgram === 'witty' ||
+    term === 'xterm-witty'
   ) {
     return 'kitty';
   }

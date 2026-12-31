@@ -230,6 +230,25 @@ describe('mermaid image renderer', () => {
     ).toBeNull();
   });
 
+  it('detects kitty protocol support for Witty unless inside tmux or SSH', () => {
+    expect(detectTerminalImageProtocol({ TERM_PROGRAM: 'witty' })).toBe(
+      'kitty',
+    );
+    expect(detectTerminalImageProtocol({ TERM: 'xterm-witty' })).toBe('kitty');
+    expect(
+      detectTerminalImageProtocol({
+        TERM_PROGRAM: 'witty',
+        TMUX: '/tmp/tmux',
+      }),
+    ).toBeNull();
+    expect(
+      detectTerminalImageProtocol({
+        TERM: 'xterm-witty',
+        SSH_TTY: '/dev/pts/1',
+      }),
+    ).toBeNull();
+  });
+
   it('encodes PNG data for terminal image protocols', () => {
     expect(readPngSize(PNG_1X1)).toEqual({ width: 1, height: 1 });
     expect(encodeITerm2InlineImage(PNG_1X1, 40, 10)).toContain(

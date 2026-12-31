@@ -43,6 +43,8 @@ describe('terminalSupportsSynchronizedOutput', () => {
     [{ TERM_PROGRAM: 'WezTerm', TMUX: '/tmp/tmux' }, false],
     [{ TERM_PROGRAM: 'WezTerm', SSH_TTY: '/dev/pts/1' }, false],
     [{ TERM_PROGRAM: 'WezTerm', SSH_CLIENT: '127.0.0.1 1 2' }, false],
+    [{ TERM_PROGRAM: 'witty', TMUX: '/tmp/tmux' }, false],
+    [{ TERM: 'xterm-witty', SSH_TTY: '/dev/pts/1' }, false],
     [{ TERM_PROGRAM: 'WezTerm', QWEN_CODE_SYNCHRONIZED_OUTPUT: '0' }, false],
     [
       {
