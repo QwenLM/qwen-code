@@ -11,11 +11,13 @@ import type { RadioSelectItem } from '../shared/RadioButtonSelect.js';
 import { RadioButtonSelect } from '../shared/RadioButtonSelect.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
 import type { PendingMcpServer } from '../../hooks/useMcpApproval.js';
+import { t } from '../../../i18n/index.js';
 
 export enum McpApprovalChoice {
   APPROVE = 'approve',
   APPROVE_ALL = 'approve_all',
   REJECT = 'reject',
+  SKIP_FOR_SESSION = 'skip_for_session',
 }
 
 interface MCPServerApprovalDialogProps {
@@ -44,12 +46,15 @@ export const MCPServerApprovalDialog: React.FC<
   remaining,
   onSelect,
 }) => {
-  // Esc declines this server (treated as reject), matching the folder-trust
-  // dialog's escape-to-deny convention.
+  const canSkipForSession = Boolean(rejectionSaveError);
   useKeypress(
     (key) => {
       if (key.name === 'escape') {
-        onSelect(McpApprovalChoice.REJECT);
+        onSelect(
+          canSkipForSession
+            ? McpApprovalChoice.SKIP_FOR_SESSION
+            : McpApprovalChoice.REJECT,
+        );
       }
     },
     { isActive: true },
@@ -67,11 +72,18 @@ export const MCPServerApprovalDialog: React.FC<
       key: 'approve_all',
     },
     {
-      label: 'Reject (esc)',
+      label: canSkipForSession ? t('Retry rejection') : 'Reject (esc)',
       value: McpApprovalChoice.REJECT,
       key: 'reject',
     },
   ];
+  if (canSkipForSession) {
+    options.push({
+      label: t('Keep this server off for this session (esc)'),
+      value: McpApprovalChoice.SKIP_FOR_SESSION,
+      key: 'skip_for_session',
+    });
+  }
 
   return (
     <Box flexDirection="column">
