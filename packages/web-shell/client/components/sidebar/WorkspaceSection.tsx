@@ -58,7 +58,10 @@ import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
 import { orderSessionFamilies } from './session-family-time';
 import { useSidebarOrderFreeze } from './use-sidebar-order-freeze';
 import { SessionGroupSection } from './SessionGroupSection';
-import { scheduledTaskGroupHeader } from './ScheduledTaskGroupHeader';
+import {
+  groupedScheduledTaskWaiting,
+  scheduledTaskGroupHeader,
+} from './ScheduledTaskGroupHeader';
 import { WorkingSessionsFold } from './WorkingSessionsFold';
 import { partitionWorkingSessions } from './working-fold';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
@@ -1095,10 +1098,17 @@ export function WorkspaceSection({
     {
       runsAsRoots = false,
       taskLabel,
-    }: { runsAsRoots?: boolean; taskLabel?: string } = {},
+      continuationByRun,
+    }: {
+      runsAsRoots?: boolean;
+      taskLabel?: string;
+      continuationByRun?: ReadonlyMap<string, number>;
+    } = {},
   ) =>
     buildSessionTreeSection(
-      runsAsRoots ? withScheduledTaskRoots(sessionTree) : sessionTree,
+      runsAsRoots
+        ? withScheduledTaskRoots(sessionTree, continuationByRun)
+        : sessionTree,
       treeSessions,
       (row, tree) => renderSessionWithSnippet(row.session, tree, taskLabel),
     );
@@ -1333,38 +1343,44 @@ export function WorkspaceSection({
         })
       : null;
 
+  const buildOrganizedGroup = (
+    key: string,
+    sessions: readonly DaemonSessionSummary[],
+  ) => {
+    const { hint, continuationByRun } = groupedScheduledTaskWaiting(
+      sessions,
+      t,
+    );
+    const tree = buildSessionTreeRows(sessions, {
+      runsAsRoots: true,
+      continuationByRun,
+    });
+    const preview = resolveGroupTreePreview(key, tree.rows);
+    return {
+      sessions,
+      tree,
+      hint,
+      preview,
+      groupLimited:
+        limitSessions && !searchActive && !preview.editingBeyondBound,
+    };
+  };
+
   const groupedColorEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
-      ? groupedSessions.colorSections.map(({ id, color, sessions }) => {
-          const tree = buildSessionTreeRows(sessions, { runsAsRoots: true });
-          const preview = resolveGroupTreePreview(id, tree.rows);
-          return {
-            id,
-            color,
-            sessions,
-            tree,
-            preview,
-            groupLimited:
-              limitSessions && !searchActive && !preview.editingBeyondBound,
-          };
-        })
+      ? groupedSessions.colorSections.map(({ id, color, sessions }) => ({
+          id,
+          color,
+          ...buildOrganizedGroup(id, sessions),
+        }))
       : null;
 
   const groupedSectionEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
-      ? groupedSessions.sections.map(({ group, sessions }) => {
-          const tree = buildSessionTreeRows(sessions, { runsAsRoots: true });
-          const key = `group:${group.id}`;
-          const preview = resolveGroupTreePreview(key, tree.rows);
-          return {
-            group,
-            sessions,
-            tree,
-            preview,
-            groupLimited:
-              limitSessions && !searchActive && !preview.editingBeyondBound,
-          };
-        })
+      ? groupedSessions.sections.map(({ group, sessions }) => ({
+          group,
+          ...buildOrganizedGroup(`group:${group.id}`, sessions),
+        }))
       : null;
 
   const groupedScheduledEntries =
@@ -1841,7 +1857,7 @@ export function WorkspaceSection({
       ) : groupedSessions && groupedSectionEntries ? (
         <>
           {(groupedColorEntries ?? []).map(
-            ({ id, color, sessions, tree, preview, groupLimited }) => (
+            ({ id, color, sessions, tree, hint, preview, groupLimited }) => (
               <SessionGroupSection
                 id={id}
                 key={`${id}:${sourceType ?? ''}`}
@@ -1854,6 +1870,7 @@ export function WorkspaceSection({
                 onVisibleCountChange={(next) => setGroupVisibleCount(id, next)}
                 color={color}
                 expanded={isGroupExpanded(id, sessions)}
+                hint={hint}
                 onToggle={() => {
                   setCollapsedGroupIds((current) => {
                     const next = new Set(current);
@@ -1866,7 +1883,7 @@ export function WorkspaceSection({
             ),
           )}
           {groupedSectionEntries.map(
-            ({ group, sessions, tree, preview, groupLimited }) => {
+            ({ group, sessions, tree, hint, preview, groupLimited }) => {
               const groupKey = `group:${group.id}`;
               return (
                 <SessionGroupSection
@@ -1883,6 +1900,7 @@ export function WorkspaceSection({
                   }
                   color={group.color}
                   expanded={isGroupExpanded(group.id, sessions)}
+                  hint={hint}
                   onToggle={() => {
                     setCollapsedGroupIds((current) => {
                       const next = new Set(current);

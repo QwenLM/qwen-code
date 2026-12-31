@@ -68,6 +68,7 @@ export function isScheduledTaskSession(session: DaemonSessionSummary): boolean {
 
 export function withScheduledTaskRoots(
   tree: SessionTreeControllers,
+  continuationByRun?: ReadonlyMap<string, number>,
 ): SessionTreeControllers {
   return {
     ...tree,
@@ -89,7 +90,20 @@ export function withScheduledTaskRoots(
         .buildRows(groupSessions, { revealEditingParent: true })
         .map((row) => {
           const run = runs.get(row.session.sessionId);
-          return run ? { ...row, session: run } : row;
+          const result = run ? { ...row, session: run } : row;
+          const count = continuationByRun?.get(row.session.sessionId);
+          if (
+            count &&
+            row.childStatus !== 'approval' &&
+            row.childStatus !== 'input'
+          ) {
+            return {
+              ...result,
+              childStatus: 'continuation' as const,
+              childStatusCount: count,
+            };
+          }
+          return result;
         });
     },
   };

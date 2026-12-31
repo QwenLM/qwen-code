@@ -313,7 +313,10 @@ import {
   type BulkDeleteCandidate,
 } from './bulk-delete/BulkDeleteReview';
 import { SessionGroupSection } from './SessionGroupSection';
-import { scheduledTaskGroupHeader } from './ScheduledTaskGroupHeader';
+import {
+  groupedScheduledTaskWaiting,
+  scheduledTaskGroupHeader,
+} from './ScheduledTaskGroupHeader';
 import { SessionList } from './SessionList';
 import {
   SelectableSessionRow,
@@ -7939,12 +7942,18 @@ export function WebShellSidebar({
   );
 
   const buildSessionTreeRows = useCallback(
-    (treeSessions: readonly DaemonSessionSummary[], runsAsRoots = false) =>
+    (
+      treeSessions: readonly DaemonSessionSummary[],
+      runsAsRoots = false,
+      continuationByRun?: ReadonlyMap<string, number>,
+    ) =>
       buildSessionTreeSection<{
         renameFormDisabled?: boolean;
         taskLabel?: string;
       }>(
-        runsAsRoots ? withScheduledTaskRoots(sessionTree) : sessionTree,
+        runsAsRoots
+          ? withScheduledTaskRoots(sessionTree, continuationByRun)
+          : sessionTree,
         treeSessions,
         (row, tree, extra) => renderSessionRow(row.session, { tree, ...extra }),
       ),
@@ -8042,9 +8051,17 @@ export function WebShellSidebar({
     const resolveSectionPreview = (
       section: Pick<SessionSection, 'id' | 'sessions' | 'hideHeader'>,
       visible: DaemonSessionSummary[],
-      runsAsRoots = false,
+      kind: SessionSection['kind'] = 'recent',
     ) => {
-      const tree = buildSessionTreeRows(section.sessions, runsAsRoots);
+      const waiting =
+        kind === 'color' || kind === 'group'
+          ? groupedScheduledTaskWaiting(section.sessions, t)
+          : undefined;
+      const tree = buildSessionTreeRows(
+        section.sessions,
+        kind !== 'recent',
+        waiting?.continuationByRun,
+      );
       const expanded =
         section.hideHeader ||
         isSessionSectionExpanded(collapsedSessionSectionIds, section.id) ||
@@ -8066,6 +8083,7 @@ export function WebShellSidebar({
       return {
         tree,
         expanded,
+        waitingHint: waiting?.hint,
         limitSection: !preview.editingBeyondBound,
         visibleCount: preview.visibleCount,
       };
@@ -8109,8 +8127,8 @@ export function WebShellSidebar({
     const nodes = sessionSections.map((section) => {
       const group = section.group;
       const isScheduledTask = section.kind === 'scheduled-task';
-      const { tree, expanded, limitSection, visibleCount } =
-        resolveSectionPreview(section, visible, section.kind !== 'recent');
+      const { tree, expanded, waitingHint, limitSection, visibleCount } =
+        resolveSectionPreview(section, visible, section.kind);
       return (
         <SessionGroupSection
           key={section.id}
@@ -8132,7 +8150,9 @@ export function WebShellSidebar({
             }))
           }
           color={section.color}
-          {...(isScheduledTask && scheduledTaskGroupHeader(section.sessions))}
+          {...(isScheduledTask
+            ? scheduledTaskGroupHeader(section.sessions)
+            : { hint: waitingHint })}
           hideHeader={section.hideHeader}
           limitSessions={limitSection}
           visibleCount={visibleCount}

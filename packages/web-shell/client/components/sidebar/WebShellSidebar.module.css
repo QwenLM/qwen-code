@@ -1738,6 +1738,12 @@ button.livePendingSession:hover {
   color: var(--session-question-color);
 }
 
+.sessionTreeToggle[data-child-status='continuation'] {
+  color: var(--session-continuation-color, var(--muted-foreground));
+  border-color: color-mix(in srgb, currentColor 40%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
 .sessionTreeToggle[data-child-status='error'] {
   border-color: color-mix(
     in srgb,

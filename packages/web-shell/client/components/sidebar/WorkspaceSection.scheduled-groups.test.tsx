@@ -151,9 +151,18 @@ describe('WorkspaceSection scheduled tasks', () => {
     expect(runRow.nextElementSibling?.getAttribute('data-depth')).toBe('1');
   });
 
-  it('keeps a sub-session with its run in a named group', async () => {
+  it('shows the approval from a scheduled child in a collapsed named group', async () => {
     const groups = [{ id: 'g', name: 'Reviews', color: 'blue' as const }];
-    await render([runChild, { ...run, groupId: 'g' }, own], '', '', groups);
+    await render(
+      [
+        { ...runChild, isWaitingForPermission: true },
+        { ...run, groupId: 'g' },
+        own,
+      ],
+      '',
+      '',
+      groups,
+    );
     const members = (label: string) =>
       Array.from(
         container.querySelectorAll<HTMLElement>(
@@ -170,6 +179,13 @@ describe('WorkspaceSection scheduled tasks', () => {
         .click(),
     );
     expect(members('Reviews')).toEqual(['run', 'run-child']);
+
+    const groupHeader = container.querySelector<HTMLButtonElement>(
+      'section[aria-label="Reviews"] button[aria-expanded]',
+    )!;
+    act(() => groupHeader.click());
+    expect(members('Reviews')).toEqual([]);
+    expect(groupHeader.textContent).toBe('Reviews1 Approval· 1');
   });
 
   it('temporarily shows the run and its child during rename', async () => {

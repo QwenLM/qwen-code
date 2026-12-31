@@ -312,7 +312,7 @@ describe('WebShellSidebar session source switch', () => {
     expect(titles()).toEqual(['Own session']);
   });
 
-  it('nests a sub-session under a scheduled run placed in a color', async () => {
+  it('shows when a sub-session of a grouped run needs to continue', async () => {
     const session = {
       workspaceCwd: '/tmp/project',
       sourceType: 'default',
@@ -331,6 +331,7 @@ describe('WebShellSidebar session source switch', () => {
         sessionId: 'scheduled-child',
         displayName: 'Review follow-up',
         parentSessionId: 'scheduled-run',
+        needsContinuation: true,
       },
       { ...session, sessionId: 'own', displayName: 'Own session' },
     ];
@@ -352,17 +353,25 @@ describe('WebShellSidebar session source switch', () => {
     expect(titles('Ungrouped')).toEqual(['Own session']);
     expect(titles('Blue')).toEqual(['Hourly review · 08-31 09:30']);
 
-    await act(async () =>
-      click(
-        section('Blue').querySelector<HTMLButtonElement>(
-          '[data-web-shell-session-tree-count]',
-        )!,
-      ),
+    const runToggle = section('Blue').querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-tree-count]',
+    )!;
+    expect(runToggle.getAttribute('aria-label')).toBe(
+      '1 sub-session · Continue execution needed',
     );
+    expect(runToggle.textContent).toContain('Continue');
+    await act(async () => click(runToggle));
     expect(titles('Blue')).toEqual([
       'Hourly review · 08-31 09:30',
       'Review follow-up',
     ]);
+
+    const groupHeader = section('Blue').querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    await act(async () => click(groupHeader));
+    expect(titles('Blue')).toEqual([]);
+    expect(groupHeader.textContent).toBe('Blue1 Continue· 1');
   });
 
   it.each([
