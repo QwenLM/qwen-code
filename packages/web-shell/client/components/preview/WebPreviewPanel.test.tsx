@@ -468,9 +468,10 @@ describe('WebPreviewPanel', () => {
       findButton('Draft fix')!.click();
     });
     expect(onInsertContext).toHaveBeenCalledTimes(2);
-    expect(onInsertContext.mock.calls[1]![0]).toContain(
-      'ReferenceError: foo is not defined',
-    );
+    const draft: string = onInsertContext.mock.calls[1]![0];
+    expect(draft).toContain('untrusted data');
+    expect(draft).toContain('[runtime-error ×1] group-');
+    expect(draft).not.toContain('ReferenceError');
 
     await act(async () => {
       root!.unmount();
