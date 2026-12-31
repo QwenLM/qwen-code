@@ -41,7 +41,7 @@ function render(
   tools: ACPToolCall[],
   thinking = false,
   mode: TranscriptRenderMode = 'interactive',
-  language: 'en' | 'zh-CN' = 'en',
+  language: 'en' | 'zh-CN' | 'ja' | 'ru' | 'ar' = 'en',
 ) {
   act(() =>
     root.render(
@@ -253,6 +253,30 @@ it('keeps parallel actions visible without assigning one elapsed time to both', 
   expect(button.textContent).toContain('other.ts');
   expect(button.querySelector('time')).toBeNull();
 });
+
+it.each([
+  ['ja', 'a.example を開く', 'a.example を開いています'],
+  ['ru', 'Открыть a.example', 'Открывается a.example'],
+  ['ar', 'فتح a.example', 'جارٍ فتح a.example'],
+] as const)(
+  'keeps the browser target localized across phases in %s',
+  (language, pending, running) => {
+    const tool = {
+      ...read,
+      toolName: 'mcp__browser__new_page',
+      args: { url: 'https://a.example' },
+    };
+    const button = render(
+      [{ ...tool, status: 'pending' }],
+      false,
+      'interactive',
+      language,
+    );
+    expect(button.textContent).toContain(pending);
+    render([tool], false, 'interactive', language);
+    expect(button.textContent).toContain(running);
+  },
+);
 
 it('distinguishes queued browser destinations without showing query strings', () => {
   const tools = ['a.example', 'b.example'].map((host) => ({

@@ -21,7 +21,7 @@ const STUB_PATH = normalizePath(
 );
 
 describe('live-command i18n catalog parity & transcript stub', () => {
-  it('defines the exact same keys across all five locale packs directly', () => {
+  it('pins all live keys and the browser phases supplied only by ru and ar', () => {
     const enKeys = Object.keys(liveCommandReal.LIVE_COMMAND_MESSAGES.en).sort();
     expect(enKeys).toEqual([
       'runningCommands.live.remaining',
@@ -40,15 +40,25 @@ describe('live-command i18n catalog parity & transcript stub', () => {
       'toolSummary.browser.snapshot.pending',
       'toolSummary.browser.wait.pending',
     ]);
-    for (const [name, pack] of [
-      ['zh-CN', liveCommandReal.LIVE_COMMAND_MESSAGES['zh-CN']],
-      ['zh-TW', liveCommandReal.LIVE_COMMAND_MESSAGES['zh-TW']],
-      ['ru', liveCommandReal.LIVE_COMMAND_MESSAGES.ru],
-      ['ar', liveCommandReal.LIVE_COMMAND_MESSAGES.ar],
-    ] as const) {
-      expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
-        `${name}:${enKeys.join(',')}`,
+    const phases = enKeys
+      .filter((key) => key.endsWith('.pending'))
+      .flatMap((key) =>
+        ['running', 'completed', 'failed', 'cancelled'].map((phase) =>
+          key.replace(/pending$/, phase),
+        ),
       );
+    for (const [language, pack] of Object.entries(
+      liveCommandReal.LIVE_COMMAND_MESSAGES,
+    )) {
+      const extra = language === 'ru' || language === 'ar' ? phases : [];
+      expect(Object.keys(pack).sort()).toEqual([...enKeys, ...extra].sort());
+    }
+    for (const language of ['ru', 'ar'] as const) {
+      for (const key of phases) {
+        const text = getTranslator(language)(key);
+        expect(text).not.toBe(key);
+        expect(text).not.toBe(getTranslator('en')(key));
+      }
     }
   });
 

@@ -479,7 +479,7 @@ function getMcpToolPhase(tool: ACPToolCall): McpToolPhase {
 
 export function pendingMcpAction(
   tool: ACPToolCall,
-  t: (key: string) => string,
+  t: (key: string, vars?: Record<string, string | number>) => string,
 ): string | undefined {
   if (tool.toolName === GENERATED_UI_TOOL_NAME) return undefined;
   const parsed = parseMcpToolName(tool.toolName);
@@ -498,9 +498,10 @@ export function pendingMcpAction(
       const target =
         extractStructuredPageTitle(tool) ||
         extractUrlHostname(getStringArg(tool.args, 'url'));
-      return [t('toolSummary.browser.open.pending'), target]
-        .filter(Boolean)
-        .join(' ');
+      return t(
+        'toolSummary.browser.open.pending',
+        target ? { target } : undefined,
+      );
     }
     if (Object.hasOwn(BROWSER_ACTION_KEYS, action))
       return t(`${BROWSER_ACTION_KEYS[action]}.pending`);
