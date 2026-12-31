@@ -8,6 +8,8 @@
 
 mod linux;
 #[cfg(test)]
+mod projection;
+#[cfg(test)]
 mod tests;
 
 use linux::{DIRECTORY, NONBLOCK, PATH, entries, open, stamp};
