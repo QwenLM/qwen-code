@@ -1090,6 +1090,12 @@ function writeDistPackageJson(
         path.join('packages', 'harness', 'cli'),
         '@crosscopy/clipboard',
       );
+    distPackageJson.optionalDependencies['keytar'] =
+      resolveHarnessOptionalDependencyVersion(
+        rootDir,
+        path.join('packages', 'harness', 'core'),
+        'keytar',
+      );
   }
 
   fs.writeFileSync(

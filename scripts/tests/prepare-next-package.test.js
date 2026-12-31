@@ -81,6 +81,7 @@ function createPreparedFixture({
     'packages/harness/core/package.json',
     JSON.stringify({
       dependencies: { '@silvia-odwyer/photon-node': '0.3.4' },
+      optionalDependencies: { keytar: '7.9.0' },
     }),
   );
   writeFile(
@@ -261,6 +262,7 @@ describe('preparePackage for dual-engine @qwen-code/qwen-code next prereleases',
       '0.3.4',
     );
     expect(manifest.optionalDependencies['@crosscopy/clipboard']).toBe('0.3.6');
+    expect(manifest.optionalDependencies['keytar']).toBe('7.9.0');
   });
 
   it('keeps @qwen-code/native-* and audio-capture pinned to root 0.x version when npmDistribution is true', () => {
@@ -295,6 +297,7 @@ describe('preparePackage for dual-engine @qwen-code/qwen-code next prereleases',
       '0.3.4',
     );
     expect(manifest.optionalDependencies['@crosscopy/clipboard']).toBe('0.3.6');
+    expect(manifest.optionalDependencies['keytar']).toBe('7.9.0');
   });
 
   it.each(['not-a-semver', 'v1.0.0-beta.1'])(
@@ -351,6 +354,7 @@ describe('preparePackage for dual-engine @qwen-code/qwen-code next prereleases',
     expect(
       manifest.optionalDependencies['@crosscopy/clipboard'],
     ).toBeUndefined();
+    expect(manifest.optionalDependencies['keytar']).toBeUndefined();
   });
 
   it('copies 1.x runtime assets and makes qwen-next.js executable in copyBundleAssets', () => {
