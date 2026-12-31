@@ -70,6 +70,58 @@ function click(element: Element) {
   });
 }
 
+function mountRerenderableRail() {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  function Wrapper() {
+    const [tick, setTick] = useState(0);
+    return (
+      <>
+        <button
+          type="button"
+          data-testid="rerender-rail"
+          onClick={() => setTick((value) => value + 1)}
+        >
+          {tick}
+        </button>
+        <SidebarRail
+          entries={makeEntries(2)}
+          settingsActive={false}
+          home={{
+            active: true,
+            expanded: true,
+            previewAvailable: false,
+            triggerRef: null,
+            onClick: () => {},
+            onPointerEnter: () => {},
+          }}
+          overloadInRail={false}
+          diskInRail={false}
+          hasBaseMoreContent
+          moreOpen={false}
+          onMoreOpenChange={() => {}}
+          settingsVisible
+          onSettingsClick={() => {}}
+        />
+      </>
+    );
+  }
+  act(() => {
+    root!.render(
+      <I18nProvider language="en">
+        <Wrapper />
+      </I18nProvider>,
+    );
+  });
+  return () =>
+    act(() => {
+      host!
+        .querySelector<HTMLButtonElement>('[data-testid="rerender-rail"]')!
+        .click();
+    });
+}
+
 function stubRailHeight(value: number) {
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
     configurable: true,
@@ -277,8 +329,16 @@ describe('SidebarRail', () => {
     root = createRoot(host);
     function StatefulShadowPanel() {
       const [hasContent, setHasContent] = useState(true);
+      const [tick, setTick] = useState(0);
       return (
         <>
+          <button
+            type="button"
+            data-testid="rerender-shadow-content"
+            onClick={() => setTick((value) => value + 1)}
+          >
+            {tick}
+          </button>
           <button
             type="button"
             data-testid="hide-shadow-content"
@@ -321,6 +381,13 @@ describe('SidebarRail', () => {
     act(() => {
       host!
         .querySelector<HTMLButtonElement>(
+          '[data-testid="rerender-shadow-content"]',
+        )!
+        .click();
+    });
+    act(() => {
+      host!
+        .querySelector<HTMLButtonElement>(
           '[data-testid="hide-shadow-content"]',
         )!
         .click();
@@ -328,6 +395,34 @@ describe('SidebarRail', () => {
     expect(document.activeElement).toBe(
       host!.querySelector('[data-web-shell-settings-shortcut]'),
     );
+  });
+
+  it('does not restore focus after a pointerdown outside More', () => {
+    const rerender = mountRerenderableRail();
+    const trigger = host!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    document.body.dispatchEvent(
+      new Event('pointerdown', { bubbles: true, composed: true }),
+    );
+    trigger.blur();
+    rerender();
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
+  it('does not restore focus after the window loses focus', () => {
+    const rerender = mountRerenderableRail();
+    const trigger = host!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    window.dispatchEvent(new Event('blur'));
+    trigger.blur();
+    rerender();
+    expect(document.activeElement).not.toBe(trigger);
   });
 
   it('keeps focus on a focusable open shadow host across rerenders', () => {
