@@ -244,7 +244,13 @@ describe('SessionDetailsContent background status and time-basis split', () => {
       makeSession({
         hasActivePrompt: true,
         hasRunningBackgroundTasks: true,
-        retryStatus: { attempt: 1, maxRetries: 5, statusCode: 429 },
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 5,
+          statusCode: 429,
+          delayMs: 1_000,
+          retryAt: Date.now() + 1_000,
+        },
       }),
       { variant: 'popover' },
     );

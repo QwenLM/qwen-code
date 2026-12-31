@@ -989,6 +989,7 @@ export function SessionDetailsContent({
         {/* An override replaces the line but must keep naming hidden
             background work: the row hides that dot in these states. */}
         <span
+          className="!whitespace-normal wrap-anywhere"
           data-web-shell-session-details-concurrent-bg={
             concurrentBackground && !waiting ? '' : undefined
           }
@@ -1096,7 +1097,7 @@ export function SessionDetailsContent({
           data-web-shell-session-last-chat-time=""
         >
           <Clock3Icon aria-hidden="true" />
-          <span>
+          <span className="!whitespace-normal wrap-anywhere">
             {t('bgStatus.details.lastChat', { time: lastChatTimeText })}
             {showMainChatIdle ? ` · ${t('bgStatus.details.mainChatIdle')}` : ''}
           </span>
