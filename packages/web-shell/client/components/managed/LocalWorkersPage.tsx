@@ -7,6 +7,12 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon, ServerIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import { Button } from '../ui/button';
+import { useComputeNodesMessages } from './compute-nodes/compute-nodes-messages';
+import { WorkerResourceSummary } from './compute-nodes/PersonalWorkerResources';
+import {
+  createWorkerGatewayClient,
+  type WorkerGatewayNode,
+} from './compute-nodes/worker-gateway-client';
 import {
   formatManagedBytes,
   useManagedLocalOps,
@@ -20,45 +26,75 @@ export const LocalWorkersContext = createContext<
 const labels = {
   en: [
     'Worker management',
-    'Live PIDs shown',
+    'Live processes shown',
     'Runtime records',
     'Started',
-    'Other records',
+    'History',
+    'Local Worker diagnostics',
+    'No paired devices',
+    'previous boot',
+    'My Workers',
+    'Pending starts',
   ],
   'zh-CN': [
     'Worker 管理',
-    '已显示的存活 PID',
+    '运行中进程',
     '运行记录',
     '启动时间',
-    '其他记录',
+    '历史记录',
+    '本机 Worker 诊断',
+    '暂无已配对的设备',
+    '上次启动',
+    '我的 Worker',
+    '待启动',
   ],
   'zh-TW': [
     'Worker 管理',
-    '顯示中的存活 PID',
+    '執行中程序',
     '執行記錄',
     '啟動時間',
-    '其他記錄',
+    '歷史記錄',
+    '本機 Worker 診斷',
+    '尚無已配對的裝置',
+    '上次啟動',
+    '我的 Worker',
+    '待啟動',
   ],
   ja: [
     'ワーカー管理',
-    '表示中の稼働 PID',
+    '表示中の稼働プロセス',
     '実行記録',
     '起動時刻',
-    'その他の記録',
+    '履歴',
+    'ローカルワーカーの診断',
+    'ペアリング済みの端末はありません',
+    '前回の起動',
+    'マイワーカー',
+    '起動待ち',
   ],
   ru: [
     'Управление воркерами',
-    'Активные PID в списке',
+    'Активные процессы в списке',
     'Записи',
     'Запуск',
-    'Другие записи',
+    'История',
+    'Диагностика локальных воркеров',
+    'Нет сопряжённых устройств',
+    'Предыдущая загрузка',
+    'Мои воркеры',
+    'Ожидают запуска',
   ],
   ar: [
     'إدارة العمال',
-    'معرّفات العمليات النشطة المعروضة',
+    'العمليات النشطة المعروضة',
     'السجلات',
     'وقت البدء',
-    'سجلات أخرى',
+    'السجل',
+    'تشخيص العمال المحليين',
+    'لا توجد أجهزة مقترنة',
+    'التشغيل السابق',
+    'العمال لدي',
+    'بانتظار التشغيل',
   ],
 } as const;
 
@@ -135,7 +171,50 @@ function Workers({
   close: () => void;
 }) {
   const { t, language } = useI18n();
-  const [title, processes, records, started, other] = workerLabels(language);
+  const [
+    title,
+    processes,
+    records,
+    started,
+    history,
+    local,
+    empty,
+    previous,
+    mine,
+    pending,
+  ] = workerLabels(language);
+  const copy = useComputeNodesMessages();
+  const [nodes, setNodes] = useState<
+    readonly WorkerGatewayNode[] | 'loading' | 'error'
+  >('loading');
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setNodes('loading');
+    void createWorkerGatewayClient({ request: requester })
+      .listNodes({ signal })
+      .then(
+        (result) => {
+          if (!signal.aborted)
+            setNodes(result.supported ? result.nodes : 'error');
+        },
+        () => {
+          if (!signal.aborted) setNodes('error');
+        },
+      );
+    return () => controller.abort();
+  }, [requester, revision]);
+  const inactiveStates: Record<string, string> =
+    language === 'zh-CN'
+      ? {
+          INTENT: '等待启动',
+          LAUNCHING: '启动中',
+          READY: '进程已不在运行',
+          RETIRING: '正在退出',
+          RETIRED: '已结束',
+        }
+      : {};
   const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => {
     sectionRef.current?.focus({ preventScroll: true });
@@ -147,10 +226,14 @@ function Workers({
   const workers = status?.workers;
   const items = Array.isArray(workers?.items) ? workers.items : [];
   const live = new Map<number, typeof items>();
-  const inactive: typeof items = [];
+  const inactive: Record<string, typeof items> = {
+    [pending]: [],
+    [history]: [],
+  };
   for (const item of items) {
     if (!item.alive) {
-      inactive.push(item);
+      const starting = item.state === 'INTENT' || item.state === 'LAUNCHING';
+      inactive[starting ? pending : history].push(item);
       continue;
     }
     const group = live.get(item.pid);
@@ -178,7 +261,14 @@ function Workers({
           <Button
             variant="outline"
             size="sm"
-            onClick={loading ? undefined : refresh}
+            onClick={
+              loading
+                ? undefined
+                : () => {
+                    setRevision((value) => value + 1);
+                    refresh();
+                  }
+            }
             aria-disabled={loading}
           >
             <RefreshCwIcon />
@@ -189,116 +279,190 @@ function Workers({
             )}
           </Button>
         </header>
-        {error ||
-        hidden ||
-        workers?.error ||
-        (status && !Array.isArray(workers?.items)) ? (
-          <p role="alert">{t('managedLocalOps.loadFailed')}</p>
-        ) : !workers ? (
-          <p role="status">{t('managedLocalOps.refreshing')}</p>
-        ) : (
-          <>
-            <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/30 p-4">
-              {[
-                [processes, live.size],
-                [records, workers.total],
-                [
-                  t('managedLocalOps.workers.rss'),
-                  workers.totalRssBytes === undefined
-                    ? '—'
-                    : workers.rssSampled === undefined
-                      ? formatManagedBytes(workers.totalRssBytes)
-                      : t('managedLocalOps.workers.rssValue', {
-                          rss: formatManagedBytes(workers.totalRssBytes),
-                          sampled: workers.rssSampled,
-                        }),
-                ],
-              ].map(([label, value]) => (
-                <div key={label}>
-                  <dt className="text-xs text-muted-foreground">{label}</dt>
-                  <dd className="mt-1 text-lg font-semibold">{value}</dd>
-                </div>
-              ))}
-            </dl>
-            <div className="space-y-1 text-muted-foreground">
-              <p>
-                {t('managedLocalOps.workers.summaryCounts', {
-                  alive: workers.alive,
-                  total: workers.total,
-                  ready: workers.ready,
-                  stale: workers.stale,
-                  retired: workers.retired,
-                })}
-              </p>
-              {workers.truncated && (
-                <p>{t('managedLocalOps.workers.truncated')}</p>
-              )}
-              {workers.itemsTruncated && (
-                <p>{t('managedLocalOps.workers.itemsTruncated')}</p>
-              )}
-            </div>
-            {!items.length && (
-              <p role="status">{t('managedLocalOps.workers.none')}</p>
-            )}
-            {[...live].map(([pid, group]) => {
-              const head = group.find((i) => i.sameBoot !== false) ?? group[0];
-              return (
-                <article key={pid} className="rounded-lg border border-border">
-                  <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border p-3">
-                    <h2 className="font-semibold">PID {pid}</h2>
-                    <span>
-                      {records} · {group.length}
-                    </span>
-                    <span className="ms-auto">
-                      {formatManagedBytes(head.rssBytes)}
-                    </span>
-                    {head.startedAt && (
-                      <div className="w-full text-xs text-muted-foreground">
-                        {started} ·{' '}
-                        {new Date(head.startedAt).toLocaleString(language)}
-                      </div>
-                    )}
-                  </header>
-                  <ul className="divide-y divide-border px-3">
-                    {group.map((item, index) => (
-                      <li
-                        key={`${item.id}-${index}`}
-                        className="flex flex-wrap justify-between gap-2 py-2"
-                      >
-                        <bdi className="font-mono">{item.id}</bdi>
-                        <span>
-                          {item.sameBoot === false ? 'previous boot · ' : ''}
-                          {item.state} · v{item.version}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </article>
-              );
-            })}
-            {!!inactive.length && (
-              <details>
-                <summary className="cursor-pointer font-medium">
-                  {other} · {inactive.length}
-                </summary>
-                <ul className="divide-y divide-border">
-                  {inactive.map((item, index) => (
-                    <li
-                      key={`${item.id}-${index}`}
-                      className="flex flex-wrap justify-between gap-2 py-2"
-                    >
-                      <bdi>{item.id}</bdi>
-                      <span>
-                        {item.pid > 0 ? `PID ${item.pid} · ` : ''}
-                        {item.state} · v{item.version}
+        <div className="space-y-2">
+          <h2 className="font-semibold">{mine}</h2>
+          {nodes === 'loading' ? (
+            <p role="status">{copy.loading}</p>
+          ) : nodes === 'error' ? (
+            <p role="alert">{copy.loadFailed}</p>
+          ) : !nodes.length ? (
+            <p role="status">{empty}</p>
+          ) : (
+            <ul className="divide-y divide-border rounded-lg border border-border px-4">
+              {nodes.map((node) => {
+                const online = node.online || node.onlineState === 'ONLINE';
+                const revoked = node.status === 'REVOKED';
+                const platform =
+                  node.platform === 'darwin'
+                    ? 'macOS'
+                    : node.platform === 'win32'
+                      ? 'Windows'
+                      : node.platform === 'linux'
+                        ? 'Linux'
+                        : node.platform;
+                return (
+                  <li key={node.nodeId} className="space-y-1 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <bdi className="font-medium">{node.displayName}</bdi>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          aria-hidden="true"
+                          className={`size-2 rounded-full ${online && !revoked ? 'bg-emerald-500' : 'bg-muted-foreground'}`}
+                        />
+                        {revoked
+                          ? copy.statusRevoked
+                          : node.draining
+                            ? copy.statusDraining
+                            : online
+                              ? copy.statusOnline
+                              : copy.statusOffline}
                       </span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-          </>
-        )}
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-x-3 text-xs text-muted-foreground [&>span]:w-auto">
+                      {platform && <bdi>{platform}</bdi>}
+                      {!revoked && (
+                        <WorkerResourceSummary node={node} showRoot />
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+        <details className="space-y-4 border-t border-border pt-4">
+          <summary className="cursor-pointer font-semibold">{local}</summary>
+          {error ||
+          hidden ||
+          workers?.error ||
+          (status && !Array.isArray(workers?.items)) ? (
+            <p role="alert">{t('managedLocalOps.loadFailed')}</p>
+          ) : !workers ? (
+            <p role="status">{t('managedLocalOps.refreshing')}</p>
+          ) : (
+            <>
+              <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/30 p-4">
+                {[
+                  [processes, live.size],
+                  [records, workers.total],
+                  [
+                    t('managedLocalOps.workers.rss'),
+                    workers.totalRssBytes === undefined
+                      ? '—'
+                      : workers.rssSampled === undefined
+                        ? formatManagedBytes(workers.totalRssBytes)
+                        : t('managedLocalOps.workers.rssValue', {
+                            rss: formatManagedBytes(workers.totalRssBytes),
+                            sampled: workers.rssSampled,
+                          }),
+                  ],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <dt className="text-xs text-muted-foreground">{label}</dt>
+                    <dd className="mt-1 text-lg font-semibold">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="space-y-1 text-muted-foreground">
+                <p>
+                  {t('managedLocalOps.workers.summaryCounts', {
+                    alive: workers.alive,
+                    total: workers.total,
+                    ready: workers.ready,
+                    stale: workers.stale,
+                    retired: workers.retired,
+                  })}
+                </p>
+                {workers.truncated && (
+                  <p>{t('managedLocalOps.workers.truncated')}</p>
+                )}
+                {workers.itemsTruncated && (
+                  <p>{t('managedLocalOps.workers.itemsTruncated')}</p>
+                )}
+              </div>
+              {!items.length && (
+                <p role="status">{t('managedLocalOps.workers.none')}</p>
+              )}
+              {[...live].map(([pid, group]) => {
+                const head =
+                  group.find((i) => i.sameBoot !== false) ?? group[0];
+                return (
+                  <article
+                    key={pid}
+                    className="rounded-lg border border-border"
+                  >
+                    <details>
+                      <summary className="cursor-pointer p-3">
+                        <span className="font-semibold me-4">PID {pid}</span>
+                        <span>
+                          {records} · {group.length}
+                        </span>
+                        <span className="ms-4">
+                          {formatManagedBytes(head.rssBytes)}
+                        </span>
+                        {head.startedAt && (
+                          <span className="block text-xs text-muted-foreground">
+                            {started} ·{' '}
+                            {new Date(head.startedAt).toLocaleString(language)}
+                          </span>
+                        )}
+                      </summary>
+                      <ul className="divide-y divide-border px-3">
+                        {group.map((item, index) => (
+                          <li
+                            key={`${item.id}-${index}`}
+                            className="flex flex-wrap justify-between gap-2 py-2"
+                          >
+                            <span className="text-muted-foreground">
+                              ID: <bdi className="font-mono">{item.id}</bdi>
+                            </span>
+                            <span>
+                              {item.sameBoot === false ? `${previous} · ` : ''}
+                              {item.state} · v{item.version}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  </article>
+                );
+              })}
+              {Object.entries(inactive).map(
+                ([label, group]) =>
+                  !!group.length && (
+                    <details key={label}>
+                      <summary className="cursor-pointer font-medium">
+                        {label} · {group.length}
+                      </summary>
+                      <ul className="divide-y divide-border">
+                        {group.map((item, index) => (
+                          <li
+                            key={`${item.id}-${index}`}
+                            className="flex flex-wrap justify-between gap-2 py-2"
+                          >
+                            <details className="w-full">
+                              <summary className="cursor-pointer">
+                                {Object.hasOwn(inactiveStates, item.state)
+                                  ? inactiveStates[item.state]
+                                  : item.state}
+                                {item.startedAt &&
+                                  ` · ${started} ${new Date(item.startedAt).toLocaleString(language)}`}
+                              </summary>
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                ID: <bdi>{item.id}</bdi> ·{' '}
+                                {item.pid > 0 ? `PID ${item.pid} · ` : ''}v
+                                {item.version}
+                              </p>
+                            </details>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ),
+              )}
+            </>
+          )}
+        </details>
       </div>
     </section>
   );
