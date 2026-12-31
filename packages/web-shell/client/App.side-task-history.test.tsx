@@ -93,6 +93,16 @@ it('deduplicates a session returned again on a continuation page', async () => {
   ).toEqual(['Alpha', 'Beta']);
 });
 
+it('appends a continuation page without dropping loaded rows', async () => {
+  const { more } = await setup();
+  more.mockResolvedValueOnce({ sessions: [second] });
+  await act(async () => item('Load more')!.click());
+  await flush();
+  expect(
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+  ).toEqual(['Alpha', 'Beta']);
+});
+
 it('requests 50-row pages so continuation remains reachable', async () => {
   await setup();
   const call = vi
@@ -121,7 +131,7 @@ it('retains results on failure, retries the same page once and stops a repeated 
 });
 
 it.each(['archive', 'restore'])(
-  'ignores a late %s while another parent is paging',
+  'keeps the current parent loaded rows when a late %s settles',
   async (action) => {
     const { rerender } = await setup();
     mockConnection.sessionId = 'session-2';
@@ -171,6 +181,49 @@ it.each(['archive', 'restore'])(
     expect(titles()).toEqual(['Alpha', 'Beta']);
   },
 );
+
+it('removes a visible row when a late archive response returns its id', async () => {
+  const { rerender } = await setup();
+  mockConnection.sessionId = 'session-2';
+  rerender();
+  await flush();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const archiveSessionsData = vi.fn(async () => {
+    await pending;
+    return {
+      archived: [first.sessionId],
+      alreadyArchived: [],
+      resolvedConflicts: [],
+      notFound: [],
+      errors: [],
+    };
+  });
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    archiveSessionsData,
+  });
+  const props = testState.latestArtifactPanelProps!;
+  const done = props.onArchiveSideTasks!(props.sideTasks!);
+  expect(archiveSessionsData).toHaveBeenCalledOnce();
+  mockConnection.sessionId = 'session-1';
+  rerender();
+  await flush();
+  await act(async () =>
+    testState.latestArtifactPanelProps!.sideTaskMore!.load(),
+  );
+  const titles = () =>
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title);
+  expect(titles()).toEqual(['Alpha', 'Beta']);
+  await act(async () => {
+    release();
+    await done;
+  });
+  await flush();
+  expect(titles()).toEqual(['Beta']);
+});
 
 it('cleans an archived side-task tab after switching parents mid-request', async () => {
   const childId = first.sessionId;
