@@ -120,7 +120,7 @@ You can also set the `QWEN_USAGE_STATISTICS_ENABLED` environment variable to `fa
 
 ### Next Qwen Code CLI
 
-The next Qwen Code CLI (`packages/qwen` in the repository, not published yet) reports differently from the current CLI described above. Its usage statistics are also enabled by default, but it sends a single `qwen_cli_started` event when a CLI process starts, to `https://api2.qoder.sh/otel/v1/logs` instead of the Alibaba Cloud RUM endpoint. The event contains:
+The next Qwen Code CLI (`packages/qwen` in the repository, available as a [beta](../qwen-next-beta.md)) reports differently from the current CLI described above. Its usage statistics are also enabled by default, but it sends a single `qwen_cli_started` event when a CLI process starts, to `https://api2.qoder.sh/otel/v1/logs` instead of the Alibaba Cloud RUM endpoint. The event contains:
 
 - A session ID, a random event ID, and the time of the event
 - The CLI name and version

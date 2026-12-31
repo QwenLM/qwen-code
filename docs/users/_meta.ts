@@ -6,6 +6,7 @@ export default {
   overview: 'Overview',
   quickstart: 'QuickStart',
   'common-workflow': 'Command Workflows',
+  'qwen-next-beta': 'Beta of the new CLI',
   'Outside of the terminal': {
     type: 'separator',
     title: 'Outside of the terminal', // Title is optional
