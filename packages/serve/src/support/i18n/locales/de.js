@@ -3239,7 +3239,7 @@ export default {
     'Übersprungene Umbenennungsfehler: {{count}}',
   'Skipped rename errors:': 'Übersprungene Umbenennungsfehler:',
   '{{verb}}: {{count}}': '{{verb}}: {{count}}',
-  'Would archive': 'Würde archiviert',
+  'Would archive': 'Würde archivieren',
   Archived: 'Archiviert',
   'Failed to read auto-skill curator status: {{message}}':
     'Status des Auto-Skill-Kurators konnte nicht gelesen werden: {{message}}',
