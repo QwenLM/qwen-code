@@ -23,6 +23,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
@@ -974,10 +975,7 @@ class ExternalWorkspaceOwnershipTest {
         assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
     }
 
-    @org.junit.jupiter.api.Tag("personal-files")
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void shutdownRetiresOnlyTheReleasedWaiterWithCommittedProof(boolean otherHolder) throws Exception {
+    private RuntimeBindingRecord prepareWaiterDrain(boolean otherHolder) throws Exception {
         jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user'");
         if (otherHolder) {
             ownership.claim(context, session, binding, bindings);
@@ -985,12 +983,36 @@ class ExternalWorkspaceOwnershipTest {
             prepareWaiter();
             jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user' WHERE session_id = 'waiter'");
         }
-        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
         session = bindings.beginSessionRelease(sessions, executions, session);
         session = bindings.completeSessionRelease(sessions, session);
         binding = bindings.claimOperation(binding.getBindingId(), "shutdown", Duration.ofMinutes(1));
-        var intent = binding.withDrainRequested(true, Instant.now())
+        return binding.withDrainRequested(true, Instant.now())
                 .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now());
+    }
+
+    @org.junit.jupiter.api.Tag("personal-files")
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shutdownRejectsReleasedWaiterWithSettledTool(boolean otherHolder) throws Exception {
+        var intent = prepareWaiterDrain(otherHolder);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        var runtime = session.getRuntimeSessionId();
+        var tool = executions.findOrCreate(ToolExecutionRecord.prepared(
+                "execution", "key", binding.getBindingId(), binding.getGeneration(), session.getSession().getHarnessSessionId(),
+                runtime, "turn", "call", "digest", Map.of("sessionId", runtime, "promptId", "turn", "callId", "call", "argsDigest", "digest")));
+        var settled = executions.settlePrepared(tool, Map.of("executionStatus", "success", "responseParts", List.of()), Instant.now());
+        assertThat(settled.getState()).isEqualTo(ToolExecutionRecord.State.SETTLED);
+
+        assertThat(bindings.beginIdleDrain(binding, intent)).isNull();
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
+    }
+
+    @org.junit.jupiter.api.Tag("personal-files")
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shutdownRetiresOnlyTheReleasedWaiterWithCommittedProof(boolean otherHolder) throws Exception {
+        var intent = prepareWaiterDrain(otherHolder);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
         jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = ? WHERE binding_id = ?", owner.get("physical_id"), binding.getBindingId());
         assertThat(bindings.beginIdleDrain(binding, intent)).isNull();
         jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL WHERE binding_id = ?", binding.getBindingId());
