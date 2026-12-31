@@ -33,7 +33,10 @@ import { Button } from '../ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { WorkflowRunComparison } from './WorkflowRunComparison';
 import { WorkflowRunPreview } from './WorkflowRunPreview';
-import { WorkflowScriptEditor } from './WorkflowScriptEditor';
+import {
+  WorkflowScriptEditor,
+  type WorkflowScriptDraft,
+} from './WorkflowScriptEditor';
 import { WorkflowStartAlert } from './WorkflowStartAlert';
 import { WorkflowTemplates } from './WorkflowTemplates';
 import styles from './WorkflowRunsPage.module.css';
@@ -86,6 +89,9 @@ export function WorkflowRunsPage({
   const [detailState, setDetailState] =
     useState<SavedWorkflowDetailState | null>(null);
   const [showSource, setShowSource] = useState(false);
+  const [scriptDrafts, setScriptDrafts] = useState<
+    Record<string, WorkflowScriptDraft>
+  >({});
   const activeSessionIdRef = useRef(connection.sessionId);
   const reloadGenerationRef = useRef(0);
   const detailGenerationRef = useRef(0);
@@ -472,6 +478,18 @@ export function WorkflowRunsPage({
                                 recentRunsByName.get(workflow.name) ?? []
                               }
                               showSource={showSource}
+                              draft={
+                                scriptDrafts[
+                                  `${workflow.source}:${workflow.name}`
+                                ]
+                              }
+                              onDraftChange={(draft) =>
+                                setScriptDrafts((current) => ({
+                                  ...current,
+                                  [`${workflow.source}:${workflow.name}`]:
+                                    draft,
+                                }))
+                              }
                               onToggleSource={() =>
                                 setShowSource((visible) => !visible)
                               }
@@ -545,6 +563,8 @@ function SavedWorkflowDetail({
   state,
   recentRuns,
   showSource,
+  draft,
+  onDraftChange,
   onToggleSource,
   onRetry,
   onViewHistory,
@@ -554,6 +574,8 @@ function SavedWorkflowDetail({
   state: SavedWorkflowDetailState | null;
   recentRuns: readonly DaemonSessionTaskWithWorkflowStatus[];
   showSource: boolean;
+  draft?: WorkflowScriptDraft;
+  onDraftChange?: (draft: WorkflowScriptDraft) => void;
   onToggleSource: () => void;
   onRetry: () => void;
   onViewHistory: () => void;
@@ -688,6 +710,8 @@ function SavedWorkflowDetail({
           sessionId={detail.sessionId}
           original={detail}
           initialScript={detail.script}
+          draft={draft}
+          onDraftChange={onDraftChange}
         />
         {showSource && (
           <div className={styles.detailSource} data-workflow-source>

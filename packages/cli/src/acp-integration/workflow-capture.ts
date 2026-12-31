@@ -31,17 +31,19 @@ export async function saveWorkflowCopy(
   if (
     typeof script !== 'string' ||
     !config.isTrustedFolder() ||
-    (await list(config)).some((saved) => saved.name === name) ||
-    !canUseControls() ||
-    !config.isTrustedFolder()
+    !canUseControls()
   )
     return { changed: false };
+  if ((await list(config)).some((saved) => saved.name === name))
+    return { changed: false, exists: true };
   const result = await saveWorkflowScript(config, {
     name,
     scope: 'project',
     script,
   });
-  return { changed: result.status === 'saved' };
+  return result.status === 'exists'
+    ? { changed: false, exists: true }
+    : { changed: result.status === 'saved' };
 }
 
 export async function captureWorkflowWithLock(

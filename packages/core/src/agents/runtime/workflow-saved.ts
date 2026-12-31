@@ -842,7 +842,14 @@ export async function saveWorkflowScript(
       noFollow: true,
     });
   } else {
-    await fs.writeFile(filePath, script, { encoding: 'utf8', flag: 'wx' });
+    try {
+      await fs.writeFile(filePath, script, { encoding: 'utf8', flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        return { status: 'exists', name, scope, path: filePath };
+      }
+      throw error;
+    }
   }
   return { status: 'saved', name, scope, path: filePath };
 }

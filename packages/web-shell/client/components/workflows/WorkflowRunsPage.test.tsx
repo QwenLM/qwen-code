@@ -55,6 +55,7 @@ const {
         sessionId: 'session-1',
         availableCommands: [],
         availableSkills: [],
+        workflowToolFeatures: { saveCopy: true },
         savedWorkflows: [] as Array<{
           name: string;
           source: 'project' | 'user' | 'extension';
@@ -86,6 +87,8 @@ afterEach(() => {
   }
   mounted.length = 0;
   connectionMock.sessionId = 'session-1';
+  connectionMock.supportedCommands.sessionId = 'session-1';
+  connectionMock.supportedCommands.workflowToolFeatures.saveCopy = true;
   connectionMock.supportedCommands.savedWorkflows = [];
   getTasksMock.mockReset();
   getWorkflowTasksMock.mockReset();
@@ -175,6 +178,19 @@ async function renderPage(snapshot: DaemonSessionWorkflowTasksStatus) {
   refreshCommandsMock.mockResolvedValue(undefined);
   runSavedWorkflowMock.mockResolvedValue({ started: true });
   return mountPage();
+}
+
+async function fill(
+  element: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(element),
+      'value',
+    )!.set!.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 }
 
 async function selectTab(container: HTMLElement, label: string) {
@@ -533,6 +549,12 @@ describe('WorkflowRunsPage', () => {
     await act(async () => edit!.click());
     const draft = detail!.querySelector('textarea')!;
     expect(draft.value).toBe(script);
+    await fill(draft, 'return 42');
+    await fill(detail!.querySelector('input')!, 'copy');
+    const save = Array.from(detail!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Save a copy',
+    );
+    expect(save?.disabled).toBe(false);
     await selectTab(container, 'History');
     await selectTab(container, 'Saved');
     expect(container.querySelector('[data-workflow-detail] textarea')).toBe(
@@ -542,6 +564,46 @@ describe('WorkflowRunsPage', () => {
     await act(async () => toggle!.click());
     expect(container.querySelector('[data-workflow-detail]')).toBeNull();
     expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => toggle!.click());
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )?.value,
+    ).toBe('return 42');
+  });
+
+  it('hides the copy editor when the session cannot save copies', async () => {
+    connectionMock.supportedCommands.workflowToolFeatures.saveCopy = false;
+    connectionMock.supportedCommands.savedWorkflows = [
+      { name: 'deep-review', source: 'project' },
+    ];
+    readSavedWorkflowMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      name: 'deep-review',
+      source: 'project',
+      scriptPath: '/repo/.qwen/workflows/deep-review.js',
+      script: 'return 1',
+      meta: null,
+    });
+    const container = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: [],
+    });
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Show details for deep-review"]',
+        )!
+        .click(),
+    );
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent === 'Edit a copy',
+      ),
+    ).toBe(false);
   });
 
   it('reports a definition that the daemon can no longer read', async () => {

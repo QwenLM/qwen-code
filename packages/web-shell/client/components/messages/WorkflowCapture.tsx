@@ -181,9 +181,13 @@ export function WorkflowCapture({
             </label>
           </>
         )}
-        {(saved || preview) && (
+        {saved && (
           <div role="status" className="break-all text-sm">
-            {saved && success}{' '}
+            {success} <bdi dir="ltr">.qwen/workflows/{name}.js</bdi>
+          </div>
+        )}
+        {preview && !saved && (
+          <div className="break-all text-sm">
             <bdi dir="ltr">.qwen/workflows/{name || '…'}.js</bdi>
           </div>
         )}

@@ -1066,7 +1066,7 @@ export interface DaemonSessionActions {
     name: string,
     script: string,
     expectedSessionId: string,
-  ): Promise<boolean>;
+  ): Promise<{ changed: boolean; exists?: true }>;
   captureWorkflow(
     sessionId: string,
     runId: string,

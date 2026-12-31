@@ -7,21 +7,23 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
 import { WorkflowScriptEditor } from './WorkflowScriptEditor';
 
 const actions = vi.hoisted(() => ({
   readSavedWorkflow: vi.fn(),
   saveWorkflowCopy: vi.fn(),
 }));
+const connection = {
+  sessionId: 's',
+  supportedCommands: {
+    sessionId: 's',
+    workflowToolFeatures: { saveCopy: true },
+  } as { sessionId: string; workflowToolFeatures: { saveCopy: boolean } },
+};
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => actions,
-  useConnection: () => ({
-    sessionId: 's',
-    supportedCommands: {
-      sessionId: 's',
-      workflowToolFeatures: { saveCopy: true },
-    },
-  }),
+  useConnection: () => connection,
 }));
 const original = {
   v: 1,
@@ -37,6 +39,7 @@ let root: ReturnType<typeof createRoot>;
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  connection.supportedCommands.workflowToolFeatures.saveCopy = true;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -80,14 +83,14 @@ it.each([
   async (current) => {
     await render();
     await fill('textarea', 'return 2');
-    expect(host.querySelector('pre')?.textContent).toBe(
-      '- return 1\n+ return 2',
-    );
+    const diff = host.querySelector('[aria-label="diff.fileDiff"]');
+    expect(diff?.textContent).toContain('return 1');
+    expect(diff?.textContent).toContain('return 2');
     actions.readSavedWorkflow.mockResolvedValueOnce(current);
     await act(async () => submit().click());
     expect(actions.saveWorkflowCopy).not.toHaveBeenCalled();
     expect(host.querySelector('[role=alert]')).not.toBeNull();
-    actions.saveWorkflowCopy.mockResolvedValueOnce(true);
+    actions.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
     await act(async () => submit().click());
     expect(actions.saveWorkflowCopy).toHaveBeenCalledWith(
       'copy',
@@ -103,7 +106,7 @@ it.each([true, false])(
   async (template) => {
     await render(template);
     actions.readSavedWorkflow.mockResolvedValue(original);
-    actions.saveWorkflowCopy.mockResolvedValueOnce(false);
+    actions.saveWorkflowCopy.mockResolvedValueOnce({ changed: false });
     await act(async () => submit().click());
     expect(actions.readSavedWorkflow).toHaveBeenCalledTimes(template ? 0 : 1);
     expect(actions.saveWorkflowCopy).toHaveBeenCalledWith(
@@ -115,3 +118,65 @@ it.each([true, false])(
     expect(host.querySelector('[role=alert]')).not.toBeNull();
   },
 );
+
+it('shows the name-taken hint when save-copy reports a collision', async () => {
+  await render();
+  actions.readSavedWorkflow.mockResolvedValue(original);
+  actions.saveWorkflowCopy.mockResolvedValueOnce({
+    changed: false,
+    exists: true,
+  });
+  await act(async () => submit().click());
+  expect(host.textContent).toContain('Name taken. Choose another.');
+  expect(host.querySelector('[role=alert]')).toBeNull();
+  expect(submit().disabled).toBe(true);
+});
+
+it('associates the name hint and pins code direction', async () => {
+  await render();
+  const input = host.querySelector('input')!;
+  const hint = document.getElementById(input.getAttribute('aria-describedby')!);
+  expect(hint?.textContent).toContain('Start with a lowercase letter');
+  expect(input.getAttribute('aria-invalid')).toBe('false');
+  await fill('input', original.name);
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+  expect(hint?.textContent).toContain('Name taken. Choose another.');
+  expect(host.querySelector('textarea')!.getAttribute('dir')).toBe('ltr');
+  expect(input.getAttribute('dir')).toBe('ltr');
+});
+
+it('localizes the editor in Traditional Chinese', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <I18nProvider language="zh-TW">
+        <WorkflowScriptEditor
+          sessionId="s"
+          initialScript={original.script}
+          original={original}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(host.textContent).toContain('編輯副本');
+});
+
+it('hides the edit entry when the session cannot save copies', async () => {
+  connection.supportedCommands.workflowToolFeatures.saveCopy = false;
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <WorkflowScriptEditor
+        sessionId="s"
+        initialScript={original.script}
+        original={original}
+      />,
+    ),
+  );
+  expect(host.querySelector('button')).toBeNull();
+  expect(host.textContent).toBe('');
+});

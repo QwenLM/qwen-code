@@ -34,6 +34,13 @@ const {
 }));
 const retryVideoDownload = vi.fn();
 let retryHistorical: boolean | undefined = true;
+const connectionState = {
+  status: 'connected',
+  sessionId: 'session-1',
+  commandsSessionId: 'session-1',
+  workflowsEnabled: true,
+  captureRun: true,
+};
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => ({
     retryVideoDownload,
@@ -43,12 +50,15 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     controlWorkflowTask: controlWorkflowTaskMock,
   }),
   useConnection: () => ({
-    status: 'connected',
-    sessionId: 'session-1',
+    status: connectionState.status,
+    sessionId: connectionState.sessionId,
     supportedCommands: {
-      sessionId: 'session-1',
-      workflowsEnabled: true,
-      workflowToolFeatures: { retryHistorical, captureRun: true },
+      sessionId: connectionState.commandsSessionId,
+      workflowsEnabled: connectionState.workflowsEnabled,
+      workflowToolFeatures: {
+        retryHistorical,
+        captureRun: connectionState.captureRun,
+      },
     },
   }),
 }));
@@ -73,6 +83,13 @@ afterEach(() => {
   cancelTaskMock.mockReset();
   controlWorkflowTaskMock.mockReset();
   retryHistorical = true;
+  Object.assign(connectionState, {
+    status: 'connected',
+    sessionId: 'session-1',
+    commandsSessionId: 'session-1',
+    workflowsEnabled: true,
+    captureRun: true,
+  });
   vi.useRealTimers();
 });
 
@@ -922,6 +939,28 @@ describe('TasksStatusMessage workflow details', () => {
       workflowName: undefined,
       captureAvailable: true,
       ...patch,
+    });
+    const container = renderPanel([task], { embedded: true });
+    expect(container.textContent).not.toContain('Save as workflow');
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent?.includes('Save as workflow')).toBe(visible);
+  });
+
+  it.each([
+    [{}, true],
+    [{ status: 'disconnected' }, false],
+    [{ sessionId: 'other' }, false],
+    [{ commandsSessionId: 'other' }, false],
+    [{ workflowsEnabled: false }, false],
+    [{ captureRun: false }, false],
+  ] as const)('gates capture on the connection state %j', (patch, visible) => {
+    Object.assign(connectionState, patch);
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: 'session-1',
+      workflowName: undefined,
+      captureAvailable: true,
     });
     const container = renderPanel([task], { embedded: true });
     expect(container.textContent).not.toContain('Save as workflow');

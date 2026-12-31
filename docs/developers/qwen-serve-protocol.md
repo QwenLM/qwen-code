@@ -3627,16 +3627,30 @@ What `taskId` names depends on the action:
 | ----------------------------------- | ------------------------------------------------------------------ | ---------------------- |
 | `pause`, `resume`, `retry`, `rerun` | the run id                                                         | `retry` and `rerun` do |
 | `delete-history`                    | the run id                                                         | no                     |
+| `preview-run`, `save-run`           | the run id                                                         | no                     |
 | `run-saved`                         | the saved workflow's name, `<extension>:<name>` for an extension's | yes                    |
+| `run-saved-with-budget`             | the saved workflow's name                                          | yes                    |
+| `save-copy`                         | the name of the project copy to create                             | no                     |
 | `run-script`                        | a start key the caller chooses                                     | yes                    |
 
-`args`, `sourceRef` and `script` are read by `run-saved` and `run-script`
-only. `args` is bound to the script's `args` global and may be any JSON value;
+`args`, `sourceRef` and `script` are read by `run-saved`, `run-saved-with-budget`
+and `run-script` (and `save-copy` reads `script` as the new copy's source).
+`args` is bound to the script's `args` global and may be any JSON value;
 `sourceRef` is the caller's own `{id, revision}`, recorded on the run, its
 journal and its snapshot; `script` is the source `run-script` runs and is
-required by it. A retry or rerun replays the original run's own `args` and
-`sourceRef` — that is what makes it the same run — so those fields are ignored
-alongside the control actions.
+required by it. `budget` is accepted only on `run-saved-with-budget`: a plain
+`run-saved` carrying it is refused with `workflow_invalid_params`, and a
+budgeted action without a valid budget is refused the same way. `preview-run`
+returns `{"changed": false, "preview": {"script": "...", "digest": "..."}}` for a
+completed, unnamed run owned by the session; `save-run` takes `capture` with
+that digest and the new name, and answers `{"changed": false, "exists": true}`
+when the name is taken (as does `save-copy`, which also takes
+`{"changed": false, "exists": true}` from its colliding write). Both save
+actions write a new project workflow only, never overwrite, and require a
+trusted folder; `preview-run`, `save-run` and `save-copy` require a
+session-bound client id (`client_id_required` otherwise). A retry or rerun
+replays the original run's own `args` and `sourceRef` — that is what makes it
+the same run — so those fields are ignored alongside the control actions.
 
 A started run is session-owned: it runs in the background without an approval
 prompt, and its completion reaches the session's completion channel. It is a
@@ -3697,8 +3711,13 @@ not be written.
 | `workflow_not_recorded`        | `503` | a `retry` whose record that the run is running again could not be written, so it did not start                                                                | make the same call again; the run is untouched                 |
 
 `workflowToolFeatures` in `GET /session/:id/supported-commands` advertises
-`runSavedArgs` and `runScript`; a daemon without them accepts neither the start
-input nor the `run-script` action. It also carries `nameOnly`, true when the
+`runSavedArgs`, `runSavedBudget`, `saveCopy`, `captureRun`, `retryHistorical`
+and `runScript`; a daemon without them accepts neither the
+corresponding start input nor the associated actions. `saveCopy` is withheld
+(and `save-copy` refused) in an untrusted workspace; `captureRun` is false for
+execution-sandbox and SSH hosts, and `captureAvailable` on a task appears only
+for completed, unnamed runs with a script owned by the session. It also carries
+`nameOnly`, true when the
 session's model may run named workflows only (`tools.workflowNameOnly`): the
 model's own `script` and `scriptPath` calls are refused, while every action
 above, `run-script` included, still starts runs. `retryHistorical` is true when

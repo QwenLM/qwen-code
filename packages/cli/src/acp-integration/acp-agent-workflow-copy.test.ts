@@ -43,17 +43,33 @@ it('creates one project copy without trusting client paths, scope or overwrite',
     mockListSavedWorkflows.mockResolvedValueOnce([
       { name: 'user-copy', source: 'user' },
     ]);
-    await expect(save('user-copy')).resolves.toEqual({ changed: false });
+    await expect(save('user-copy')).resolves.toEqual({
+      changed: false,
+      exists: true,
+    });
     await expect(save('../outside')).resolves.toEqual({ changed: false });
     await expect(save('blank', '  ')).resolves.toEqual({ changed: false });
     await expect(readdir(target)).resolves.not.toContain('.qwen');
     const results = await Promise.allSettled([save('copy'), save('copy')]);
+    expect(results.map((result) => result.status)).toEqual([
+      'fulfilled',
+      'fulfilled',
+    ]);
+    const values = results.map((result) =>
+      result.status === 'fulfilled' ? result.value : undefined,
+    );
+    expect(values.filter((value) => value?.['changed'] === true)).toHaveLength(
+      1,
+    );
     expect(
-      results.filter(
-        (result) => result.status === 'fulfilled' && result.value['changed'],
+      values.filter(
+        (value) => value?.['changed'] === false && value['exists'] === true,
       ),
     ).toHaveLength(1);
-    await expect(save('copy', 'return 2')).resolves.toEqual({ changed: false });
+    await expect(save('copy', 'return 2')).resolves.toEqual({
+      changed: false,
+      exists: true,
+    });
     expect(
       await readFile(join(target, '.qwen/workflows/copy.js'), 'utf8'),
     ).toBe('return 1');
@@ -85,7 +101,10 @@ it('creates one project copy without trusting client paths, scope or overwrite',
       exists: true,
     });
     await expect(capture('captured')).resolves.toEqual({ changed: true });
-    await expect(save('captured')).resolves.toEqual({ changed: false });
+    await expect(save('captured')).resolves.toEqual({
+      changed: false,
+      exists: true,
+    });
     for (const [name, source] of [
       ['copy', 'return 1'],
       ['captured', run.script],

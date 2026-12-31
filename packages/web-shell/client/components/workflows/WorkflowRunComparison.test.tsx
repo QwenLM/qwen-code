@@ -138,6 +138,14 @@ it('shows signed differences and only explicit failures, not prompts or cancella
   ]);
   expect(host.textContent).toContain('Lint · Nested');
   expect(host.textContent).not.toMatch(/Skipped|private/);
+  const numericCells = Array.from(
+    host.querySelectorAll('tbody tr')[1].querySelectorAll('td'),
+  );
+  expect(numericCells.map((cell) => cell.getAttribute('dir'))).toEqual([
+    'ltr',
+    'ltr',
+    'ltr',
+  ]);
 });
 it('updates selected IDs in place and forgets a removed pair even if it returns', () => {
   render(a, b);
@@ -161,6 +169,23 @@ it('does not turn absent counters or synthetic checkpoint zeros into measurement
   choose('B', 'b');
   for (const i of [1, 2, 4])
     expect(rows()[i].slice(2)).toEqual(['Unknown', 'Unknown']);
+  const interrupted =
+    'interrupted: the process running this workflow exited before it finished';
+  render(a, {
+    ...b,
+    tokensSpent: 0,
+    endTime: b.startTime + 150,
+    runtimeMs: 150,
+    agentsDispatched: 2,
+    agentsCompleted: 1,
+    error: interrupted,
+  });
+  expect(rows().slice(1)).toEqual([
+    ['Duration (ms)', '200', '150', '-50'],
+    ['Output tokens', '0', 'Unknown', 'Unknown'],
+    ['Agents dispatched', '3', '2', '-1'],
+    ['Agents finished', '2', '1', '-1'],
+  ]);
   render(a, {
     ...b,
     tokensSpent: 0,
@@ -168,10 +193,12 @@ it('does not turn absent counters or synthetic checkpoint zeros into measurement
     runtimeMs: 0,
     agentsDispatched: 0,
     agentsCompleted: 0,
-    error:
-      'interrupted: the process running this workflow exited before it finished',
+    error: interrupted,
   });
-  for (const row of rows().slice(1)) {
-    expect(row.slice(2)).toEqual(['Unknown', 'Unknown']);
-  }
+  expect(rows().slice(1)).toEqual([
+    ['Duration (ms)', '200', '0', '-200'],
+    ['Output tokens', '0', 'Unknown', 'Unknown'],
+    ['Agents dispatched', '3', 'Unknown', 'Unknown'],
+    ['Agents finished', '2', 'Unknown', 'Unknown'],
+  ]);
 });

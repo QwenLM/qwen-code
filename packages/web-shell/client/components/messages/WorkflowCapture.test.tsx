@@ -1,0 +1,86 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { WorkflowCapture } from './WorkflowCapture';
+
+const { captureWorkflow, refreshCommands } = vi.hoisted(() => ({
+  captureWorkflow: vi.fn(),
+  refreshCommands: vi.fn(),
+}));
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useActions: () => ({ captureWorkflow, refreshCommands }),
+}));
+
+const host = document.createElement('div');
+let root: ReturnType<typeof createRoot>;
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.clearAllMocks();
+});
+
+async function render() {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkflowCapture sessionId="s" runId="wf_abc" busy={false} />
+      </I18nProvider>,
+    ),
+  );
+  const trigger = Array.from(host.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Save as workflow',
+  )!;
+  await act(async () => trigger.click());
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+function pathNode() {
+  return Array.from(document.querySelectorAll('[role=alertdialog] bdi')).find(
+    (node) => node.textContent?.includes('.qwen/workflows/'),
+  );
+}
+
+it('only announces the saved confirmation as a status', async () => {
+  captureWorkflow.mockResolvedValueOnce({
+    changed: false,
+    preview: { script: 'return 1', digest: 'd' },
+  });
+  await render();
+  const dialog = document.querySelector('[role=alertdialog]')!;
+  expect(dialog).not.toBeNull();
+  expect(pathNode()?.closest('[role=status]')).toBeNull();
+  const input = dialog.querySelector('input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(input),
+      'value',
+    )!.set!.call(input, 'my-report');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(pathNode()?.textContent).toContain('.qwen/workflows/my-report.js');
+  expect(pathNode()?.closest('[role=status]')).toBeNull();
+
+  captureWorkflow.mockResolvedValueOnce({ changed: true });
+  const save = Array.from(dialog.querySelectorAll('button')).find(
+    (button) => button.textContent?.trim().toLowerCase() === 'save',
+  )!;
+  await act(async () => save.click());
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(dialog.querySelector('[role=status]')?.textContent).toContain(
+    'Saved .qwen/workflows/my-report.js',
+  );
+});

@@ -110,6 +110,22 @@ it('previews locally and reports the outcome of explicit copies only', async () 
   expect(actions.saveWorkflowCopy).not.toHaveBeenCalled();
 });
 
+it('clears copy feedback after the shared flash window', async () => {
+  vi.useFakeTimers();
+  try {
+    await render('s');
+    await click('Templates');
+    await click('Copy');
+    expect(status()).toBe('Copied!');
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(status()).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('focuses the requested draft and saves only an explicit new project copy', async () => {
   await render('s', true);
   await click('Templates');
@@ -125,7 +141,7 @@ it('focuses the requested draft and saves only an explicit new project copy', as
   expect(button('Save a copy')!.disabled).toBe(true);
   await fill('input', 'fresh');
   expect(actions.saveWorkflowCopy).not.toHaveBeenCalled();
-  actions.saveWorkflowCopy.mockResolvedValueOnce(true);
+  actions.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
   await click('Save a copy');
   expect(actions.saveWorkflowCopy).toHaveBeenCalledExactlyOnceWith(
     'fresh',
@@ -168,13 +184,13 @@ it('resets on template, session and capability changes, ignoring late saves', as
   expect(draft()?.value).toBe(workflowTemplates.review);
   expect(document.querySelector('input')?.value).toBe('');
   await fill('input', 'pending');
-  const save = Promise.withResolvers<boolean>();
+  const save = Promise.withResolvers<{ changed: boolean }>();
   actions.saveWorkflowCopy.mockReturnValueOnce(save.promise);
   await click('Save a copy');
   await render('next', true);
   expect(draft()).toBeNull();
   await click('Edit a copy');
-  await act(async () => save.resolve(true));
+  await act(async () => save.resolve({ changed: true }));
   expect(document.querySelector('input')?.value).toBe('');
   expect(status()).toBeUndefined();
   await render('next', false);

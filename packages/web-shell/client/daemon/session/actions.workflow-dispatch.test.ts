@@ -40,13 +40,18 @@ it('only sends script copies to the advertising session', async () => {
     connection: current,
   });
   const save = (id: string) => actions.saveWorkflowCopy('copy', 'return 2', id);
-  expect(await save('a')).toBe(false);
+  await expect(save('a')).resolves.toEqual({ changed: false });
   current.supportedCommands!.workflowToolFeatures!.saveCopy = true;
   replaceConnection(current);
-  expect(await save('b')).toBe(false);
+  await expect(save('b')).resolves.toEqual({ changed: false });
   expect(session.controlWorkflowTask).not.toHaveBeenCalled();
+  session.controlWorkflowTask.mockResolvedValueOnce({
+    changed: false,
+    exists: true,
+  });
+  await expect(save('a')).resolves.toEqual({ changed: false, exists: true });
   session.controlWorkflowTask.mockResolvedValue({ changed: true });
-  expect(await save('a')).toBe(true);
+  await expect(save('a')).resolves.toEqual({ changed: true });
   expect(session.supportedCommands).toHaveBeenCalledOnce();
   expect(session.controlWorkflowTask).toHaveBeenCalledWith(
     'copy',
@@ -74,7 +79,7 @@ it('drops both save responses after switching sessions', async () => {
   });
   const next = createMockSession('b');
   sessionRef.current = next as unknown as typeof sessionRef.current;
-  await expect(copy).resolves.toBe(false);
+  await expect(copy).resolves.toEqual({ changed: false });
   await expect(capture).resolves.toEqual({ changed: false });
   expect(session.controlWorkflowTask).toHaveBeenCalledTimes(2);
   expect(next.supportedCommands).not.toHaveBeenCalled();

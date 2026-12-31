@@ -142,8 +142,10 @@ export interface SessionTaskCancelResult {
 export type SessionWorkflowTaskActionParams = {
   sessionId: string;
   /**
-   * The id of the run. For `run-saved` it is the name of the workflow, and for
-   * `run-script` a key by which the child refuses to start it twice at a time.
+   * The id of the run. For `run-saved` and `run-saved-with-budget` it is the
+   * name of the workflow, for `save-copy` the name of the project copy to
+   * create, and for `run-script` a key by which the child refuses to start it
+   * twice at a time.
    */
   taskId: string;
   action:
@@ -161,7 +163,9 @@ export type SessionWorkflowTaskActionParams = {
 } & ServeWorkflowActionInput;
 
 export interface SessionWorkflowTaskActionResult {
+  /** The run's script and digest, returned by `preview-run`. */
   preview?: { script: string; digest: string };
+  /** True when the requested copy name already exists (`save-copy`/`save-run`). */
   exists?: true;
   /** False when the run is unknown or not in a state for the action. */
   changed: boolean;
@@ -435,13 +439,20 @@ export interface ServeWorkflowCallTrace {
 }
 
 /**
- * Start input for the `run-saved` and `run-script` workflow actions: what to
- * run beyond the definition itself. The control actions (`pause`, `resume`,
- * `retry`, `rerun`, `delete-history`) ignore it — a retry or rerun replays the
- * original run's own `args` and `sourceRef`, which is what makes it the same
- * run rather than a new one.
+ * Input for the workflow actions. `run-saved`, `run-saved-with-budget` and
+ * `run-script` read the start fields below (`args`, `sourceRef`, `budget`,
+ * `script`); `preview-run` takes none, `save-run` reads `capture` and
+ * `save-copy` reads `script`. The control actions (`pause`, `resume`, `retry`,
+ * `rerun`, `delete-history`) ignore it — a retry or rerun replays the original
+ * run's own `args` and `sourceRef`, which is what makes it the same run rather
+ * than a new one.
  */
 export interface ServeWorkflowActionInput {
+  /**
+   * For `save-run`: the new workflow name and the digest `preview-run`
+   * returned for the run's script. A mismatched or missing digest answers
+   * `{ changed: false }` without creating a file.
+   */
   capture?: { name: string; digest: string };
   budget?: {
     maxAgents?: number;
@@ -461,6 +472,7 @@ export interface ServeWorkflowActionInput {
 }
 
 export interface ServeSessionWorkflowTaskStatus {
+  /** Present when `preview-run`/`save-run` can save this run's script. */
   captureAvailable?: true;
   sourceRef?: { id: string; revision: string };
   workflowCalls?: ServeWorkflowCallTrace[];

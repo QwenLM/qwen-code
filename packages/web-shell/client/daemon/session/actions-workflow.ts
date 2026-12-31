@@ -56,14 +56,16 @@ export function createWorkflowSaveActions(
         commands?.sessionId !== expectedSessionId ||
         commands.workflowToolFeatures?.saveCopy !== true
       )
-        return false;
+        return { changed: false };
       const result = await withActionTimeout(
         session.controlWorkflowTask(name, 'save-copy', { script }),
         'Save workflow copy timed out',
       );
-      if (sessionRef.current !== session) return false;
+      if (sessionRef.current !== session) return { changed: false };
       if (result.changed) void refresh().catch(() => {});
-      return result.changed;
+      return result.exists
+        ? { changed: false, exists: true }
+        : { changed: result.changed };
     },
   };
 }

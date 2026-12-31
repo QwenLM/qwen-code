@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
 import { WorkflowScriptEditor } from './WorkflowScriptEditor';
+import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { Button } from '../ui/button';
@@ -166,24 +167,34 @@ function TemplateSource({
 
 function CopyTemplate({ source }: { source: string }) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<'pending' | 'copied' | 'failed'>();
+  const [copied, flashCopied] = useCopiedFlash();
+  const [failed, setFailed] = useState(false);
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    if (!failed) return;
+    const timer = window.setTimeout(() => setFailed(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [failed]);
   return (
     <>
       <span role="status">
-        {status === 'failed' && t('copy.failedFallback')}
-        {status === 'copied' && t('code.copied')}
+        {failed && t('copy.failedFallback')}
+        {copied && t('code.copied')}
       </span>
       <Button
         type="button"
         size="sm"
-        disabled={status === 'pending'}
+        disabled={pending}
         onClick={async () => {
-          setStatus('pending');
+          setPending(true);
+          setFailed(false);
           try {
             await writeClipboardText(source);
-            setStatus('copied');
+            flashCopied();
           } catch {
-            setStatus('failed');
+            setFailed(true);
+          } finally {
+            setPending(false);
           }
         }}
       >
