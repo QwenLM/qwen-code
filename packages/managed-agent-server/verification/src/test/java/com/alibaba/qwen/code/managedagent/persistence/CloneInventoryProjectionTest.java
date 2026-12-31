@@ -1,0 +1,171 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader.Identity;
+import com.alibaba.qwen.code.managedagent.persistence.CloneColdDrain.Observation;
+import com.alibaba.qwen.code.managedagent.persistence.CloneInventoryProjection.Domain;
+import com.alibaba.qwen.code.managedagent.persistence.ClonePhysicalInventory.Registration;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitClone.Reservation;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageMarkers.Marker;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+
+import static com.alibaba.qwen.code.managedagent.persistence.CloneInventoryProjection.Diagnostic.HOLD_MATCH;
+import static com.alibaba.qwen.code.managedagent.persistence.CloneInventoryProjection.Diagnostic.HOLD_REJECT;
+import static com.alibaba.qwen.code.managedagent.persistence.CloneInventoryProjection.compare;
+import static com.alibaba.qwen.code.managedagent.persistence.CloneInventoryProjection.decode;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class CloneInventoryProjectionTest {
+    private static final String MACHINE = "b".repeat(32);
+    private static final String HOST = "a".repeat(64);
+    private static final String OPERATION = "11111111-1111-4111-8111-111111111111";
+    private static final Identity PARENT = new Identity("/lab/" + ManagedSchemaKeys.key("tenant"), HOST,
+            "18446744073709551615", "1", "1970-01-01T00:00:01.123456789Z");
+    private static final Domain PIN = new Domain(MACHINE, HOST, 7, PARENT);
+    private static final List<String> NAMES = List.of(reservation(PARENT).receiptKey());
+
+    private static Reservation reservation(Identity parent) {
+        return new Reservation("tenant", "actor", "demo", "https://github.com/a/b", OPERATION,
+                LocalStorageOwners.physicalKey(parent));
+    }
+
+    private static byte[] vector() throws Exception {
+        try (var stream = CloneInventoryProjectionTest.class.getResourceAsStream("/inventory-v1.hex")) {
+            return HexFormat.of().parseHex(new String(stream.readAllBytes(), StandardCharsets.US_ASCII)
+                    .replaceAll("\\s", ""));
+        }
+    }
+
+    @Test
+    void preservesUnsignedBitsNanosAndNonCanonicalMarker() throws Exception {
+        var scans = decode(vector(), PIN, NAMES);
+        assertThat(scans).hasSize(2);
+        assertThat(scans.getFirst()).isEqualTo(scans.getLast()).isNotSameAs(scans.getLast());
+        var root = scans.getFirst().roots().getFirst();
+        assertThat(root.before().identity()).isEqualTo(new Identity(PARENT.root() + "/" + NAMES.getFirst(), HOST,
+                PARENT.device(), "9223372036854775808", PARENT.birthTime()));
+        assertThat(root.marker().changeTime()).isEqualTo(Instant.ofEpochSecond(2, 999999999));
+        assertThat(root.marker().json()).isEqualTo("\"é\"\n");
+    }
+
+    @Test
+    void rejectsIncompleteOrDivergentRounds() throws Exception {
+        byte[] frame = vector();
+        for (int length : new int[] {0, 429, 849, 851, 9 * 1024 * 1024 + 1}) {
+            assertThatThrownBy(() -> decode(Arrays.copyOf(frame, length), PIN, NAMES))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (int offset : new int[] {3, 7, 10, 428}) {
+            byte[] changed = frame.clone();
+            changed[offset] ^= 1;
+            assertThatThrownBy(() -> decode(changed, PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+        }
+        var padded = ByteBuffer.allocate(852).putInt(0x43495631).putInt(844);
+        padded.put(frame, 8, 421).put((byte) 0).put(frame, 429, 421).put((byte) 0);
+        assertThatThrownBy(() -> decode(padded.array(), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> decode(frame, PIN, List.of("../outside"))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> decode(frame, PIN, List.of())).isInstanceOf(IllegalArgumentException.class);
+        var alias = new Identity(PARENT.root(), HOST, PARENT.device(), PARENT.inode(),
+                "1970-01-01T00:00:01.123456789+00:00");
+        assertThat(Instant.parse(alias.birthTime())).isEqualTo(Instant.parse(PARENT.birthTime()));
+        assertThatThrownBy(() -> decode(frame, new Domain(MACHINE, HOST, 7, alias), NAMES))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void checksBothIdenticalRoundsBeforeDiscardingMetadata() throws Exception {
+        for (int offset : new int[] {8, 34, 150, 214, 354, 370, 378, 382, 384, 400, 425}) {
+            byte[] frame = vector();
+            frame[offset] ^= (byte) 0xff;
+            frame[offset + 421] = frame[offset];
+            assertThatThrownBy(() -> decode(frame, PIN, NAMES)).as("offset %s", offset)
+                    .isInstanceOfAny(IllegalArgumentException.class, java.nio.charset.CharacterCodingException.class);
+        }
+        for (long nanos : new long[] {-1, 1_000_000_000, 1L << 32}) {
+            var frame = ByteBuffer.wrap(vector());
+            frame.putLong(400, nanos).putLong(821, nanos);
+            assertThatThrownBy(() -> decode(frame.array(), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    private static Identity identity(Path path) throws Exception {
+        var stat = Files.readAttributes(path, "unix:dev,ino,creationTime");
+        return new Identity(path.toString(), HOST, Long.toUnsignedString((Long) stat.get("dev")),
+                Long.toUnsignedString((Long) stat.get("ino")), ((FileTime) stat.get("creationTime")).toInstant().toString());
+    }
+
+    private static void stamp(ByteBuffer out, Identity id, int kind, int size) {
+        Instant birth = Instant.parse(id.birthTime());
+        out.putLong(Long.parseUnsignedLong(id.device())).putLong(Long.parseUnsignedLong(id.inode())).putLong(7)
+                .putInt(1).putShort((short) kind).putLong(size).putLong(birth.getEpochSecond()).putLong(birth.getNano())
+                .putLong(2).putLong(0);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void rereadsOnlyThePinnedTenantAndRegisteredChild(@TempDir Path base) throws Exception {
+        Path parent = Files.createDirectory(base.resolve(ManagedSchemaKeys.key("tenant")));
+        Identity pin = identity(parent);
+        Domain domain = new Domain(MACHINE, HOST, 7, pin);
+        var empty = ByteBuffer.allocate(292).putInt(0x43495631).putInt(284);
+        for (int i = 0; i < 2; i++) {
+            empty.putShort((short) 0);
+            stamp(empty, pin, 0040000, 4096);
+            stamp(empty, pin, 0040000, 4096);
+        }
+        assertThat(compare(empty.array(), base, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_MATCH);
+        for (var other : List.of(new Domain("c".repeat(32), HOST, 7, pin), new Domain(MACHINE, "d".repeat(64), 7, pin),
+                new Domain(MACHINE, HOST, 8, pin), new Domain(MACHINE, HOST, 7, null))) {
+            assertThat(compare(empty.array(), base, domain, other, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
+        }
+        assertThat(compare(empty.array(), parent, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
+        assertThat(compare(empty.array(), base, domain, domain, "other", "actor", List.of())).isEqualTo(HOLD_REJECT);
+        var reservation = reservation(pin);
+        String name = reservation.receiptKey();
+        Path child = Files.createDirectory(parent.resolve(name));
+        assertThat(compare(empty.array(), base, domain, domain, "tenant", "actor", List.of())).isEqualTo(HOLD_REJECT);
+        Identity id = identity(child);
+        var owner = new Marker(2, "tenant", "created-" + name, id.root(), HOST, id.device(), id.inode(), id.birthTime(),
+                "22222222-2222-4222-8222-222222222222");
+        var job = new Observation("succeeded", 1, name, reservation.parentId(), LocalStorageOwners.physicalKey(id));
+        String mountRegistrationId = "22222222-2222-4222-8222-222222222222";
+        var rows = List.of(new Registration(reservation, job, "LOCAL", "REGISTERED", "READY", 1, OPERATION,
+                mountRegistrationId, owner, "workspace-" + name, "ACTIVE", "actor", "OWNER"));
+        byte[] bytes = new ObjectMapper().writeValueAsBytes(owner);
+        Path file = Files.write(child.resolve(WorkspaceStorageMarkers.FILE_NAME), bytes);
+        int length = 2 * (416 + bytes.length);
+        var frame = ByteBuffer.allocate(length + 8).putInt(0x43495631).putInt(length);
+        for (int i = 0; i < 2; i++) {
+            frame.putShort((short) 1);
+            stamp(frame, pin, 0040000, 4096);
+            stamp(frame, pin, 0040000, 4096);
+            frame.put(name.getBytes(StandardCharsets.US_ASCII));
+            stamp(frame, id, 0040000, 4096);
+            stamp(frame, id, 0040000, 4096);
+            stamp(frame, identity(file), 0100000, bytes.length);
+            frame.put(bytes);
+        }
+        assertThat(compare(frame.array(), base, domain, domain, "tenant", "actor", rows)).isEqualTo(HOLD_MATCH);
+        var wrongMount = List.of(new Registration(reservation, job, "LOCAL", "REGISTERED", "READY", 1, OPERATION,
+                "33333333-3333-4333-8333-333333333333", owner, "workspace-" + name, "ACTIVE", "actor", "OWNER"));
+        assertThat(compare(frame.array(), base, domain, domain, "tenant", "actor", wrongMount)).isEqualTo(HOLD_REJECT);
+        bytes[0] = ' ';
+        Files.write(file, bytes);
+        assertThat(compare(frame.array(), base, domain, domain, "tenant", "actor", rows)).isEqualTo(HOLD_REJECT);
+    }
+}
