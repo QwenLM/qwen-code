@@ -55,6 +55,18 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.view.sessions': 'Sessions',
   'sessionsOverview.view.subSessions': 'SubSessions',
   'sessionsOverview.view.supervisor': 'AI triage',
+  'sessionsOverview.view.runningTasks': 'Running tasks',
+  'runningTasks.types': 'All task types',
+  'runningTasks.type': 'Task type',
+  'runningTasks.openFailed':
+    'Cannot open session. The session owner changed or is unavailable.',
+  'runningTasks.unsupported': 'Running tasks are unavailable on this daemon.',
+  'runningTasks.scheduled': 'Scheduled session',
+  'runningTasks.scope':
+    'Snapshot of trusted local workspaces. Scheduled sessions show prompt activity, not a confirmed fire. — means duration unavailable.',
+  'runningTasks.partial': 'Task data unavailable or incomplete',
+  'runningTasks.changed':
+    'Task or permissions changed. No stop request was sent.',
   'supervisor.workspace': 'Choose a trusted workspace',
   'supervisor.unavailable':
     'No trusted sessions available. Check filters or refresh.',
@@ -403,6 +415,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     plural(v?.['count'], 'Monitor'),
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     plural(v?.['count'], 'Workflow'),
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    plural(v?.['count'], 'Delegation'),
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     plural(v?.['count'], 'Automation run'),
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -414,6 +428,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': 'Hide tasks',
   'sessionsOverview.fleet.tasks.stopRequested': 'Stopping',
   'sessionsOverview.fleet.tasks.openChild': 'View child',
+  'sessionsOverview.fleet.tasks.openTarget': 'View delegated',
   'sessionsOverview.fleet.tasks.more': (v) =>
     `+${plural(v?.['count'], 'more task')}`,
   'sessionsOverview.fleet.tasksUnknown': 'Tasks not checked',
@@ -516,6 +531,19 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.view.sessions': 'セッション',
   'sessionsOverview.view.subSessions': 'サブセッション',
   'sessionsOverview.view.supervisor': 'AI トリアージ',
+  'sessionsOverview.view.runningTasks': '実行中のタスク',
+  'runningTasks.types': 'すべてのタスク種別',
+  'runningTasks.type': 'タスク種別',
+  'runningTasks.openFailed':
+    'セッションの所有者が変更されたか、利用できないため開けません。',
+  'runningTasks.unsupported':
+    'このデーモンでは実行中のタスクを表示できません。',
+  'runningTasks.scheduled': '定期タスクのセッション',
+  'runningTasks.scope':
+    '信頼済みローカルワークスペースのスナップショット。定期セッションはプロンプトの実行を示し、特定の起動を保証しません。— は時間不明です。',
+  'runningTasks.partial': 'タスク情報が取得できないか不完全です',
+  'runningTasks.changed':
+    'タスクまたは権限が変更されたため、停止要求は送信されませんでした。',
   'supervisor.workspace': '信頼済みワークスペースを選択',
   'supervisor.unavailable':
     '利用可能な信頼済みセッションがありません。フィルターを確認するか、更新してください。',
@@ -873,6 +901,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} モニター`,
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     `${v?.['count'] ?? 0} ワークフロー`,
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    `${v?.['count'] ?? 0} 件の委任`,
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     `${v?.['count'] ?? 0} 自動化の実行`,
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -884,6 +914,7 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': 'タスクを非表示',
   'sessionsOverview.fleet.tasks.stopRequested': '停止中',
   'sessionsOverview.fleet.tasks.openChild': '子を表示',
+  'sessionsOverview.fleet.tasks.openTarget': '委任先を表示',
   'sessionsOverview.fleet.tasks.more': (v) =>
     `+${`${v?.['count'] ?? 0} 件の追加タスク`}`,
   'sessionsOverview.fleet.tasksUnknown': 'タスクは未確認です',
@@ -987,6 +1018,16 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.view.sessions': '会话',
   'sessionsOverview.view.subSessions': '子会话',
   'sessionsOverview.view.supervisor': 'AI 分诊',
+  'sessionsOverview.view.runningTasks': '运行任务',
+  'runningTasks.types': '全部任务类型',
+  'runningTasks.type': '任务类型',
+  'runningTasks.openFailed': '无法打开会话，所属工作区已变更或会话不可用。',
+  'runningTasks.unsupported': '此 Daemon 不支持查看运行任务。',
+  'runningTasks.scheduled': '定时任务会话',
+  'runningTasks.scope':
+    '受信任的本地工作区快照。定时会话仅表示有提示正在执行，不能确认是哪次触发。— 表示时长未知。',
+  'runningTasks.partial': '任务数据不可用或不完整',
+  'runningTasks.changed': '任务或权限已变化，未发送停止请求。',
   'supervisor.workspace': '选择可信工作区',
   'supervisor.unavailable': '没有可用的可信会话，请检查筛选条件或刷新。',
   'supervisor.model': '选择模型',
@@ -1308,6 +1349,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.monitors': (v) => `${v?.['count'] ?? 0} 个监视`,
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     `${v?.['count'] ?? 0} 个工作流`,
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    `${v?.['count'] ?? 0} 个委派`,
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     `${v?.['count'] ?? 0} 个自动化运行`,
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -1319,6 +1362,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': '收起任务',
   'sessionsOverview.fleet.tasks.stopRequested': '停止中',
   'sessionsOverview.fleet.tasks.openChild': '查看子会话',
+  'sessionsOverview.fleet.tasks.openTarget': '查看受委派会话',
   'sessionsOverview.fleet.tasks.more': (v) => `另有 ${v?.['count'] ?? 0} 个`,
   'sessionsOverview.fleet.tasksUnknown': '任务未检查',
   'sessionsOverview.fleet.tasksTruncated': '还有更多任务未加载',
@@ -1417,6 +1461,17 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.view.sessions': '工作階段',
   'sessionsOverview.view.subSessions': '子工作階段',
   'sessionsOverview.view.supervisor': 'AI 分診',
+  'sessionsOverview.view.runningTasks': '執行中任務',
+  'runningTasks.types': '全部任務類型',
+  'runningTasks.type': '任務類型',
+  'runningTasks.openFailed':
+    '無法開啟工作階段，所屬工作區已變更或工作階段無法使用。',
+  'runningTasks.unsupported': '此 Daemon 不支援檢視執行中的任務。',
+  'runningTasks.scheduled': '排程任務工作階段',
+  'runningTasks.scope':
+    '受信任的本機工作區快照。排程工作階段僅表示有提示正在執行，無法確認是哪次觸發。— 表示時長未知。',
+  'runningTasks.partial': '任務資料無法取得或不完整',
+  'runningTasks.changed': '任務或權限已變更，未傳送停止請求。',
   'supervisor.workspace': '選擇信任的工作區',
   'supervisor.unavailable':
     '沒有可用的信任工作階段，請檢查篩選條件或重新整理。',
@@ -1744,6 +1799,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.monitors': (v) => `${v?.['count'] ?? 0} 個監視`,
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     `${v?.['count'] ?? 0} 個工作流`,
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    `${v?.['count'] ?? 0} 個委派`,
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     `${v?.['count'] ?? 0} 個自動化執行`,
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -1755,6 +1812,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': '收合任務',
   'sessionsOverview.fleet.tasks.stopRequested': '停止中',
   'sessionsOverview.fleet.tasks.openChild': '檢視子會話',
+  'sessionsOverview.fleet.tasks.openTarget': '檢視受委派會話',
   'sessionsOverview.fleet.tasks.more': (v) => `另有 ${v?.['count'] ?? 0} 個`,
   'sessionsOverview.fleet.tasksUnknown': '任務未檢查',
   'sessionsOverview.fleet.tasksTruncated': '還有更多任務未載入',
@@ -1853,6 +1911,19 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.view.sessions': 'Сеансы',
   'sessionsOverview.view.subSessions': 'Подсессии',
   'sessionsOverview.view.supervisor': 'ИИ-разбор',
+  'sessionsOverview.view.runningTasks': 'Активные задачи',
+  'runningTasks.types': 'Все типы задач',
+  'runningTasks.type': 'Тип задачи',
+  'runningTasks.openFailed':
+    'Не удалось открыть сеанс: владелец изменился или недоступен.',
+  'runningTasks.unsupported':
+    'Этот демон не поддерживает просмотр активных задач.',
+  'runningTasks.scheduled': 'Сеанс по расписанию',
+  'runningTasks.scope':
+    'Снимок доверенных локальных рабочих областей. Активность сеанса не подтверждает запуск по расписанию. — означает неизвестную длительность.',
+  'runningTasks.partial': 'Данные задач недоступны или неполны',
+  'runningTasks.changed':
+    'Задача или права доступа изменились. Запрос на остановку не отправлен.',
   'supervisor.workspace': 'Выберите доверенную рабочую область',
   'supervisor.unavailable':
     'Нет доступных доверенных сессий. Проверьте фильтры или обновите список.',
@@ -2205,6 +2276,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'Монитор', 'Монитора', 'Мониторов')}`,
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'Workflow', 'Workflow', 'Workflow')}`,
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'Делегирование', 'Делегирования', 'Делегирований')}`,
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'Запуск автоматизации', 'Запуска автоматизации', 'Запусков автоматизации')}`,
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -2218,6 +2291,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': 'Скрыть задачи',
   'sessionsOverview.fleet.tasks.stopRequested': 'Остановка',
   'sessionsOverview.fleet.tasks.openChild': 'Открыть дочернюю',
+  'sessionsOverview.fleet.tasks.openTarget': 'Открыть делегированную',
   'sessionsOverview.fleet.tasks.more': (v) =>
     `ещё ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'задача', 'задачи', 'задач')}`,
   'sessionsOverview.fleet.tasksUnknown': 'Задачи не проверены',
@@ -2321,6 +2395,17 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.view.sessions': 'الجلسات',
   'sessionsOverview.view.subSessions': 'الجلسات الفرعية',
   'sessionsOverview.view.supervisor': 'فرز ذكي',
+  'sessionsOverview.view.runningTasks': 'المهام الجارية',
+  'runningTasks.types': 'كل أنواع المهام',
+  'runningTasks.type': 'نوع المهمة',
+  'runningTasks.openFailed':
+    'تعذر فتح الجلسة لأن مالكها تغير أو لم يعد متاحًا.',
+  'runningTasks.unsupported': 'لا تدعم هذه الخدمة عرض المهام الجارية.',
+  'runningTasks.scheduled': 'جلسة مجدولة',
+  'runningTasks.scope':
+    'لقطة لمساحات العمل المحلية الموثوقة. نشاط الجلسة لا يؤكد تنفيذًا مجدولًا بعينه. — تعني أن المدة غير معروفة.',
+  'runningTasks.partial': 'بيانات المهام غير متوفرة أو غير مكتملة',
+  'runningTasks.changed': 'تغيرت المهمة أو الأذونات. لم يُرسل طلب الإيقاف.',
   'supervisor.workspace': 'اختر مساحة عمل موثوقة',
   'supervisor.unavailable':
     'لا توجد جلسات موثوقة متاحة. تحقق من عوامل التصفية أو حدّث القائمة.',
@@ -2749,6 +2834,16 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
       `${v?.['count'] ?? 0} سير عمل`,
       `${v?.['count'] ?? 0} سير عمل`,
     ),
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    arPlural(
+      v?.['count'],
+      '0 تفويضات',
+      'تفويض واحد',
+      'تفويضان',
+      `${v?.['count'] ?? 0} تفويضات`,
+      `${v?.['count'] ?? 0} تفويضًا`,
+      `${v?.['count'] ?? 0} تفويض`,
+    ),
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     arPlural(
       v?.['count'],
@@ -2794,6 +2889,7 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': 'إخفاء المهام',
   'sessionsOverview.fleet.tasks.stopRequested': 'جارٍ الإيقاف',
   'sessionsOverview.fleet.tasks.openChild': 'فتح الجلسة الفرعية',
+  'sessionsOverview.fleet.tasks.openTarget': 'فتح الجلسة المفوَّضة',
   'sessionsOverview.fleet.tasks.more': (v) =>
     arPlural(
       v?.['count'],

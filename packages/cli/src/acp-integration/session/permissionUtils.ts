@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
+import { offersSwitchToDefault } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   AgentSideConnection,
@@ -79,16 +80,14 @@ function filterAlwaysAllowOptions(
     forceHideAlwaysAllow ||
     confirmation.autoModeFallback !== undefined ||
     (confirmation.type === 'info' &&
-      confirmation.permissionRules?.length === 0) ||
+      confirmation.permissionRules?.length === 0 &&
+      !confirmation.canTrustSkillHooks) ||
     (supportsHideAlwaysAllow(confirmation) &&
       confirmation.hideAlwaysAllow === true);
   const visibleOptions = hideAlwaysAllow
     ? options.filter((option) => option.kind !== 'allow_always')
     : options;
-  if (
-    confirmation.autoModeFallback?.reason !== 'classifier_unavailable' &&
-    confirmation.autoModeFallback?.reason !== 'consecutive_unavailable'
-  ) {
+  if (!offersSwitchToDefault(confirmation.autoModeFallback)) {
     return visibleOptions;
   }
 
@@ -162,14 +161,16 @@ export function buildPermissionRequestContent(
   const content: ToolCallContent[] = [];
 
   if (confirmation.autoModeFallback) {
-    const { reason, message, detail } = confirmation.autoModeFallback;
+    const { reason, message, detail, inPlan } = confirmation.autoModeFallback;
     content.push({
       type: 'content',
       content: {
         type: 'text',
         text: message,
         ...(isStandardAutoModeMessage(confirmation.autoModeFallback) && {
-          _meta: { autoModeFallback: { reason, detail } },
+          _meta: {
+            autoModeFallback: { reason, detail, ...(inPlan && { inPlan }) },
+          },
         }),
       },
     });

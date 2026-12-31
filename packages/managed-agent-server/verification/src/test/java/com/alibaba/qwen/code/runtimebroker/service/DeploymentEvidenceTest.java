@@ -26,6 +26,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Scope;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
 import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Snapshot;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
@@ -1057,6 +1058,186 @@ class DeploymentEvidenceTest {
             denied(broker.startExecution("harness", "session", prepared.getExecutionCallId(),
                     payload, "pub-1", "token"));
             verify(transport, never()).installPublication(any(), any(), any());
+            verify(transport, never()).executeV3(any(), any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    void publicationInstallDiscardsChannelWhenExecutionBecameTerminal() {
+        runTerminalInstallDiscard(false);
+    }
+
+    @Test
+    void publicationInstallKeepsSettledRecordWhenDiscardFails() {
+        runTerminalInstallDiscard(true);
+    }
+
+    private void runTerminalInstallDiscard(boolean failDiscard) {
+        stubAttestation();
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        var source = source();
+        var bindings = new JdbcRuntimeBindingRepository(source,
+                new AesGcmSecretProtector("test", new byte[32]));
+        var sessions = new JdbcRuntimeSessionRepository(source);
+        var executions = new JdbcToolExecutionRepository(source);
+        var startup = new Provider("external-workspace");
+        var externalShellScope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        var current = new AtomicReference<ToolExecutionRecord>();
+        var discarded = new AtomicBoolean();
+        var producer = new ExternalShellPublication() {
+            @Override
+            public CompletionStage<String> begin(RuntimeLease lease, RuntimeBindingRecord binding,
+                    ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                executions.requestCancel(current.get().getExecutionCallId(), current.get().getVersion());
+                return completedFuture("channel");
+            }
+
+            @Override
+            public CompletionStage<Void> renew(RuntimeLease lease, RuntimeBindingRecord binding,
+                    RuntimePublicationGrant grant, String channelId) {
+                return completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Void> drain(RuntimeLease lease, RuntimeBindingRecord binding,
+                    ToolExecutionRecord execution, RuntimePublicationGrant grant,
+                    String channelId, Map<String, Object> result) {
+                return completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+                    ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                discarded.set(true);
+                return failDiscard
+                        ? failedFuture(new RuntimeBrokerException(503,
+                                "managed_runtime_unavailable", "Worker unavailable", true))
+                        : completedFuture(null);
+            }
+        };
+        var verifier = new RuntimePublicationVerifier() {
+            @Override
+            public RuntimePublicationGrant verify(ToolExecutionRecord execution,
+                    String publicationId, String token) {
+                return new RuntimePublicationGrant(publicationId, token, "https://publisher.test",
+                        Map.of("sessionKey", Map.of("tenantId", "tenant", "sessionId", "managed"),
+                                "turnId", "prompt", "executionCallId", execution.getExecutionCallId(),
+                                "bindingGeneration", "1"));
+            }
+
+            @Override
+            public ExternalShellPublication externalShell() {
+                return producer;
+            }
+        };
+        try (var broker = new RuntimeBrokerService(id -> completedFuture(externalShellScope), startup, transport,
+                bindings, sessions, executions, "broker", Duration.ofMinutes(1), Duration.ofMinutes(1), verifier)) {
+            var evidence = broker.requireDeploymentEvidence(TARGET);
+            var boundaries = Instant.now().plusSeconds(600);
+            evidence.replace(1, new Snapshot(TARGET, boundaries, boundaries));
+            broker.warm("harness").toCompletableFuture().join();
+            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            var payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\"}}";
+            var digest = "sha256:" + org.apache.commons.codec.digest.DigestUtils.sha256Hex(payload);
+            Map<String, Object> reference = Map.of("sessionId", "session", "promptId", "prompt", "callId", "call",
+                    "argsDigest", "sha256:" + "a".repeat(64));
+            var prepared = broker.prepareExecution("harness", "session", "key", reference, digest, "pub-1")
+                    .toCompletableFuture().join();
+            current.set(prepared);
+            var started = broker.startExecution("harness", "session", prepared.getExecutionCallId(),
+                    payload, "pub-1", "token").toCompletableFuture().join();
+            assertTrue(discarded.get());
+            assertEquals("not_started", started.getExecutionStatus());
+            verify(transport, never()).executeV3(any(), any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    void publicationInstallKeepsTheChannelWhenUnknownExecutionIsCancelled() {
+        stubAttestation();
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        var source = source();
+        var bindings = new JdbcRuntimeBindingRepository(source,
+                new AesGcmSecretProtector("test", new byte[32]));
+        var sessions = new JdbcRuntimeSessionRepository(source);
+        var executions = new JdbcToolExecutionRepository(source);
+        var startup = new Provider("external-workspace");
+        var externalShellScope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        var current = new AtomicReference<ToolExecutionRecord>();
+        var discarded = new AtomicBoolean();
+        var producer = new ExternalShellPublication() {
+            @Override
+            public CompletionStage<String> begin(RuntimeLease lease, RuntimeBindingRecord binding,
+                    ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                var record = executions.findByExecutionCallId(current.get().getExecutionCallId());
+                var claimed = executions.claimDispatch(record.getExecutionCallId(), "broker",
+                        Duration.ofMinutes(1));
+                assertNotNull(claimed);
+                var unknown = executions.compareAndSet(claimed, claimed.withUnknown(), "broker",
+                        claimed.getDispatchGeneration());
+                assertNotNull(unknown);
+                var cancelled = executions.requestCancel(unknown.getExecutionCallId(), unknown.getVersion());
+                assertNotNull(cancelled);
+                assertTrue(cancelled.isCancelRequested());
+                return completedFuture("channel");
+            }
+
+            @Override
+            public CompletionStage<Void> renew(RuntimeLease lease, RuntimeBindingRecord binding,
+                    RuntimePublicationGrant grant, String channelId) {
+                return completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Void> drain(RuntimeLease lease, RuntimeBindingRecord binding,
+                    ToolExecutionRecord execution, RuntimePublicationGrant grant,
+                    String channelId, Map<String, Object> result) {
+                return completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+                    ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                discarded.set(true);
+                return completedFuture(null);
+            }
+        };
+        var verifier = new RuntimePublicationVerifier() {
+            @Override
+            public RuntimePublicationGrant verify(ToolExecutionRecord execution,
+                    String publicationId, String token) {
+                return new RuntimePublicationGrant(publicationId, token, "https://publisher.test",
+                        Map.of("sessionKey", Map.of("tenantId", "tenant", "sessionId", "managed"),
+                                "turnId", "prompt", "executionCallId", execution.getExecutionCallId(),
+                                "bindingGeneration", "1"));
+            }
+
+            @Override
+            public ExternalShellPublication externalShell() {
+                return producer;
+            }
+        };
+        try (var broker = new RuntimeBrokerService(id -> completedFuture(externalShellScope), startup, transport,
+                bindings, sessions, executions, "broker", Duration.ofMinutes(1), Duration.ofMinutes(1), verifier)) {
+            var evidence = broker.requireDeploymentEvidence(TARGET);
+            var boundaries = Instant.now().plusSeconds(600);
+            evidence.replace(1, new Snapshot(TARGET, boundaries, boundaries));
+            broker.warm("harness").toCompletableFuture().join();
+            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            var payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\"}}";
+            var digest = "sha256:" + org.apache.commons.codec.digest.DigestUtils.sha256Hex(payload);
+            Map<String, Object> reference = Map.of("sessionId", "session", "promptId", "prompt", "callId", "call",
+                    "argsDigest", "sha256:" + "a".repeat(64));
+            var prepared = broker.prepareExecution("harness", "session", "key", reference, digest, "pub-1")
+                    .toCompletableFuture().join();
+            current.set(prepared);
+            var started = broker.startExecution("harness", "session", prepared.getExecutionCallId(),
+                    payload, "pub-1", "token").toCompletableFuture().join();
+            assertFalse(discarded.get());
+            assertEquals(ToolExecutionRecord.State.UNKNOWN, started.getState());
+            assertTrue(started.isCancelRequested());
             verify(transport, never()).executeV3(any(), any(), any(), any(), any());
         }
     }

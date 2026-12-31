@@ -765,6 +765,10 @@ export interface ToolMessageProps extends IndividualToolCallDisplay {
    * post-delete panel-snapshot drop and the parent turn committing.
    */
   isPending?: boolean;
+  /** Highlight the tool header row on hover. */
+  headerHovered?: boolean;
+  /** Subtle hint appended next to the tool name when hovered. */
+  collapseHint?: string;
 }
 
 export const ToolMessage: React.FC<ToolMessageProps> = ({
@@ -792,6 +796,8 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   isFocused,
   isPending,
   executionStartTime,
+  headerHovered = false,
+  collapseHint,
 }) => {
   const settings = useSettings();
   const isThisShellFocused =
@@ -993,13 +999,17 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
 
   return (
     <Box paddingY={0} flexDirection="column">
-      <Box minHeight={1}>
+      <Box
+        minHeight={1}
+        backgroundColor={headerHovered ? theme.background.surface : undefined}
+      >
         <ToolStatusIndicator status={status} name={name} />
         <ToolInfo
           name={name}
           status={status}
           description={description}
           emphasis={emphasis}
+          collapseHint={headerHovered ? collapseHint : undefined}
           hideDescription={
             status === ToolCallStatus.Confirming &&
             confirmationDetails?.type === 'info' &&
@@ -1348,6 +1358,7 @@ type ToolInfo = {
   status: ToolCallStatus;
   emphasis: TextEmphasis;
   hideDescription?: boolean;
+  collapseHint?: string;
 };
 const ToolInfo: React.FC<ToolInfo> = ({
   name,
@@ -1355,6 +1366,7 @@ const ToolInfo: React.FC<ToolInfo> = ({
   status,
   emphasis,
   hideDescription,
+  collapseHint,
 }) => {
   const nameColor = React.useMemo<string>(() => {
     switch (emphasis) {
@@ -1376,6 +1388,9 @@ const ToolInfo: React.FC<ToolInfo> = ({
         <Text color={nameColor} bold>
           {localizeToolDisplayName(name)}
         </Text>
+        {collapseHint && (
+          <Text color={theme.text.accent}>{` · ${collapseHint}`}</Text>
+        )}
         {!hideDescription && (
           <>
             {' '}
