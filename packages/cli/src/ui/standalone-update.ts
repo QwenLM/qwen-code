@@ -1040,11 +1040,9 @@ function deferredMarkerError(standaloneDir: string): Error {
   );
 }
 
-// A bat swap waits at most ~60s for the CLI and launcher to exit before
-// moving directories, so a .new directory older than this without a
-// .deferred marker cannot belong to a live swap: the bat deletes the marker
-// when it exits, and the parent writes the marker right after spawning it —
-// only a *fresh* marker-less .new can still be in flight.
+// The parent writes .deferred just after spawning the bat. Allow for that
+// gap before treating a marker-less .new as stale. A cancelled wait keeps
+// the marker so checkDeferredSwap can verify the helper has exited instead.
 const PENDING_SWAP_STALE_MS = 15 * 60 * 1000;
 
 function checkDeferredSwap(standaloneDir: string): void {
@@ -1071,11 +1069,9 @@ function checkDeferredSwap(standaloneDir: string): void {
       // A PID that cannot be proven gone normally means the bat is still
       // swapping — but a hung bat or a reused PID would block every future
       // update forever, so an aged marker escapes to a deferred-marker remedy
-      // instead. The parent writes the marker right after spawning the bat and
-      // the bat deletes it on exit, so the marker's mtime ages the same way as
-      // the marker-less .new check below. The escape must not authorize
-      // deleting .new: a stale marker does not prove the swap directory is
-      // safe to remove, so swapProvenDead stays false.
+      // instead. The parent writes the marker right after spawning the bat,
+      // so its mtime approximates when the wait began. A stale marker alone
+      // cannot prove that .new is safe to remove, so swapProvenDead stays false.
       let markerStale = false;
       try {
         markerStale =
@@ -1112,10 +1108,8 @@ function checkDeferredSwap(standaloneDir: string): void {
   const pendingDir = `${standaloneDir}.new`;
   if (fs.existsSync(pendingDir)) {
     if (!swapProvenDead) {
-      // No marker: normally failed-swap residue (the bat deletes the marker
-      // on exit), but the parent spawns the bat BEFORE writing the marker,
-      // so a marker-less .new could still be mid-swap right now. Only a
-      // provably stale directory is safe to remove.
+      // A failed move can leave .new without a marker. A fresh .new could
+      // still be in the gap between spawning the bat and writing the marker.
       let stale = false;
       try {
         stale =
@@ -1395,9 +1389,9 @@ function atomicReplace(
     //    move #1 so the user is never left without a working install.
     // 3. Log success/failure to qwen-update.log for post-mortem (the bat
     //    runs with stdio:ignore — the log is the only diagnostic surface).
-    // 4. Delete the .deferred marker so future `qwen update` calls know the
-    //    swap is complete (the lock file alone is insufficient because
-    //    acquireLock falls through when the Node PID is dead).
+    // 4. Delete .deferred after a successful swap or failed move. If the
+    //    wait fails, keep the helper PID in .deferred so checkDeferredSwap
+    //    can discard .new once the helper is provably gone.
     const script = [
       '@echo off',
       `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "${waitForExit}" >> "${logFile}" 2>&1`,

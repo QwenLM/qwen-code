@@ -180,11 +180,21 @@ describe('standalone-update', () => {
         'utf8',
       );
 
+      expect(source).toContain('const pids = [process.pid]');
+      expect(source.replace(/\s+/g, ' ')).toContain(
+        'if ( launcherPid > 0 && launcherPid <= 2147483647 && launcherPid !== process.pid ) { pids.push(launcherPid);',
+      );
       expect(source).toMatch(
-        /foreach \(\$processId in @\([\s\S]+?WaitForExit\(30000\)\) \{ exit 1 \}/,
+        /foreach \(\$processId in @\(\$\{pids\.join[\s\S]+?WaitForExit\(30000\)\) \{ exit 1 \}/,
       );
       expect(source).toMatch(
         /if errorlevel 1 goto wait_failed[\s\S]+?starting swap/,
+      );
+      expect(source).toMatch(
+        /':wait_failed',[\s\S]+?swap cancelled[\s\S]+?'goto cleanup_lock',\s+':cleanup',/,
+      );
+      expect(source).toMatch(
+        /':cleanup',\s+`del \/F \/Q "\$\{deferredMarker\}" 2>nul`,\s+':cleanup_lock'/,
       );
     });
 
