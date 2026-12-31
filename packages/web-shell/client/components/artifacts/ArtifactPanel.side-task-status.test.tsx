@@ -323,6 +323,55 @@ it('keeps cancelled children undecorated after their tab unmounts until new work
       ?.getAttribute('data-web-shell-session-status-icon'),
   ).toBe('unread');
 });
+it('does not let an older live observation clear cancellation', () => {
+  const root = mountReact(panel());
+  const startedBefore = performance.now();
+  act(() =>
+    settle({ sessionId: 'child', promptId: 'turn', outcome: 'cancelled' }),
+  );
+  expect(status()).toBeUndefined();
+  act(() => {
+    store.applyLiveState(
+      '/w',
+      [live({ hasActivePrompt: true })],
+      startedBefore,
+    );
+  });
+  expect(status()).toBeUndefined();
+  act(() => {
+    store.applyLiveState('/w', [live()], performance.now());
+  });
+  expect(status()).toBeUndefined();
+  rerenderReact(root, panel(false));
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  });
+  const menuRow = () =>
+    Array.from(document.querySelectorAll('[role="menuitem"]')).find((item) =>
+      item.textContent?.includes('Build'),
+    );
+  expect(menuRow()?.querySelector(icon)).toBeNull();
+  publish(live({ hasActivePrompt: true }));
+  expect(
+    menuRow()
+      ?.querySelector(icon)
+      ?.getAttribute('data-web-shell-session-status-icon'),
+  ).toBe('running');
+});
+it('does not infer completion from non-prompt activity', () => {
+  mountReact(panel());
+  publish(live({ hasRunningBackgroundTasks: true }));
+  expect(status()).toBe('background');
+  publish(live());
+  expect(status()).toBeUndefined();
+  publish(live({ activeWorkState: 'active' }));
+  expect(status()).toBe('running');
+  publish(live());
+  expect(status()).toBeUndefined();
+});
 it('keeps a settlement observed while an active kind is still visible', () => {
   const root = mountReact(panel());
   prompt = 'streaming';

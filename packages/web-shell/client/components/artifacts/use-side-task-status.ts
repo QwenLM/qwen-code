@@ -43,7 +43,7 @@ export function useSideTaskStatus(
     kind: SidebarSessionStatusKind | null;
     at: number;
   }>();
-  const cancelled = useRef(new Set<string>());
+  const cancelled = useRef(new Map<string, number>());
   useLayoutEffect(() => {
     cancelled.current.clear();
     if (!store || !cwd) {
@@ -66,10 +66,16 @@ export function useSideTaskStatus(
           const last = previous?.get(id);
           const kind = resolveSidebarSessionStatus(row, false);
           if (kind) {
-            cancelled.current.delete(id);
+            const cancelledAt = cancelled.current.get(id);
+            if (
+              cancelledAt === undefined ||
+              (started !== undefined && started > cancelledAt)
+            ) {
+              cancelled.current.delete(id);
+            }
             next.set(id, kind);
             if (kind === 'error') activeWork.delete(id);
-            else activeWork.add(id);
+            else if (row.hasActivePrompt) activeWork.add(id);
           } else if (
             row.activeWorkState === 'idle' &&
             row.hasActivePrompt === false &&
@@ -115,14 +121,13 @@ export function useSideTaskStatus(
       : undefined;
   const onStatus = useCallback(
     (kind: SidebarSessionStatusKind | null | undefined) => {
+      const at = performance.now();
       if (activeId) {
-        if (kind === null) cancelled.current.add(activeId);
+        if (kind === null) cancelled.current.set(activeId, at);
         else if (kind !== undefined) cancelled.current.delete(activeId);
       }
       setPanel(
-        activeId && kind !== undefined
-          ? { id: activeId, kind, at: performance.now() }
-          : undefined,
+        activeId && kind !== undefined ? { id: activeId, kind, at } : undefined,
       );
     },
     [activeId],
