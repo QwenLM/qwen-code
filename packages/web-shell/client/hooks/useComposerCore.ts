@@ -5930,9 +5930,7 @@ export function useComposerCore(
     const handler = (event: KeyboardEvent) => {
       if (disabledRef.current || searchMode || dialogOpen) return;
       if (event.defaultPrevented) return;
-      // Only capture keystrokes if the target is within the web-shell container
-      // or if no specific element has focus (document.body is active). A
-      // marked focus region (the managed page's non-interactive tabindex=-1
+      // A marked focus region (the managed page's non-interactive tabindex=-1
       // wrapper) parks focus without intent to interact, so it counts as
       // body focus too — otherwise clicking the pane silences "type anywhere".
       const target = event.target as Node;
@@ -5954,7 +5952,13 @@ export function useComposerCore(
         document.activeElement === document.body ||
         (activeRegion?.hasAttribute('data-web-shell-focus-region') === true &&
           activeRegion.contains(editor));
-      if (!isWithinContainer && !isBodyFocused) return;
+      // The transcript keeps focus for native arrow scrolling. Only route
+      // typed characters to the composer in the same chat surface.
+      const isTranscriptTyping =
+        event.key.length === 1 &&
+        activeRegion?.hasAttribute('data-web-shell-message-list') &&
+        activeRegion.closest('[data-web-shell-chat-surface]')?.contains(editor);
+      if (!isWithinContainer && !isBodyFocused && !isTranscriptTyping) return;
       const view = viewRef.current;
       if (
         event.key === 'Escape' ||

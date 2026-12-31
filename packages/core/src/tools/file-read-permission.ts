@@ -13,6 +13,7 @@ import {
   getUserAutoMemoryRoot,
   isAnyAutoMemPath,
 } from '../memory/paths.js';
+import type { CanRead } from '../permissions/shell-read-scope.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   isSubpath,
@@ -124,10 +125,10 @@ export function getFileReadDefaultPermission(
 }
 
 /** Whether `read_file` may read a path without approval. */
-export function canReadWithoutApproval(
-  config: Config,
-): (filePath: string) => boolean {
-  return (filePath) =>
+export function canReadWithoutApproval(config: Config): CanRead {
+  return (filePath, context) =>
+    (context !== 'leading-glob' ||
+      !config.getPermissionManager?.()?.hasRestrictiveReadRules()) &&
     getFileReadDefaultPermission(config, filePath) === 'allow';
 }
 

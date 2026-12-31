@@ -2,7 +2,7 @@
 
 [English](2026-12-24-acp-protocol-package.md) | [简体中文](2026-12-24-acp-protocol-package.zh-CN.md)
 
-状态：实施中，由 [#21209](https://github.com/QwenLM/qwen-code/issues/21209) 跟踪。
+状态：已实施，由 [#21209](https://github.com/QwenLM/qwen-code/issues/21209) 跟踪。
 
 基线：upstream `main` 的 `ab9567c5da5`（2026-12-24）。文中的行号、数量都以这个提交为准。
 
@@ -165,7 +165,7 @@ export type ChildRequestHandlers = {
   ): Promise<ResultOf<DaemonToChildRequests, M>>;
   ```
 
-  现有的 `requestSessionStatus`、`requestWorkspaceStatus`、`invokeWorkspaceCommand` 把 `method: string` 加调用方自填的 `<T>` 改成 `M extends ...`，返回类型由方法表推出。serve 里写了 `<T>` 的调用点删掉类型参数。方法所在的家族还没有类型时，`invokeWorkspaceCommand` 对它返回 `unknown`，由调用点收窄；`queryWorkspaceStatus` 则返回调用点为“没有子进程在运行”准备的那个答案的类型。之后协议里改一个字段，读这个字段的 bridge 或 serve 代码就编译不过。
+  现有的 `requestSessionStatus`、`requestWorkspaceStatus`、`invokeWorkspaceCommand` 把 `method: string` 加调用方自填的 `<T>` 改成 `M extends ...`，返回类型由方法表推出。serve 里写了 `<T>` 的调用点删掉类型参数。各家族搬迁期间，`invokeWorkspaceCommand` 和 `queryWorkspaceStatus` 也接受还没有类型的方法，步骤 14 去掉了这一点。协议里改一个字段，读这个字段的 bridge 或 serve 代码就编译不过。
 
 - **旧子进程一端。** 只做两件事：私有方法返回处的 `as unknown as Record<string, unknown>` 换成带类型的小函数 `childResult(method, value)`，它要求 `value` 是 `ResultOf<...>`，返回 `Record<string, unknown>`，唯一一处转换在它里面（只写 `satisfies` 不行：接口类型没有索引签名，不能赋给 `Record<string, unknown>`，这也是现在到处要转换的原因）【核实，最小样例】；发通知和反向请求的地方改用带类型的小包装 `notifyDaemon(connection, method, params)`、`requestDaemon(connection, method, params)`。参数的手写校验（`acpAgent.ts` 里有 293 处 `RequestError.invalidParams`）不动，分发函数的签名不动。`acpAgent.ts` 超过 5000 行，按规定不能变长；这些改动不增加行数，新的包装放在新模块里。
 - **新子进程一端。** 用 `Partial<ChildRequestHandlers>` 写处理表，参数和返回值都有类型；没写的键就是不支持。
@@ -335,7 +335,7 @@ conformance.childToDaemonNotification(
 | 3    | 81 个 `_meta` 键和能力键进 `child/meta-keys.ts`。已导出的常量保持原标识符并在原处 re-export，其余的进一张新表 `META_KEYS`，两端的字面量换成常量。定义在旧 core 里的键由 `acp-bridge` 的比对测试钉住。                                                                                  | 同上；比对测试通过。                                                                                                                                                       | 握手和每个标准方法上要带、要认的 `_meta` 键。 |
 | 4    | 一致性夹具、两个坏子进程和元测试、旧子进程的启动描述、握手请求的比对测试；四个场景用例，三种登记方式各一个方法用例（关闭会话、轮中队列、最近一条用户提示词）。接入 CI。                                                                                                                | 旧子进程通过；两个坏子进程上场景用例通过，没有方法用例通过；CI 任务运行时间。                                                                                              | 写自己的启动描述，对新子进程跑这些用例。      |
 | 5–13 | 每批一个 PR（大的批次拆两个）：各家族的线上类型进 `child/families/`，原处 re-export；方法表加条目；bridge 和 serve 的调用点改用带类型的调用；旧子进程的返回处改用 `childResult`；需要时在 `protocol-core-parity.test.ts` 加断言；家族的一致性用例。                                    | 类型定义只有移动，附录 B 里要重新定义的类型除外；类型检查；家族用例对旧子进程通过、对坏子进程失败；Serve A/B 无变化；随着各家族迁入，对应方法表缺少的键逐步减少。          | 这个家族的方法可以照类型实现并自测。          |
-| 14   | 收尾：删掉 bridge 里不再使用的泛型调用函数；检查名单清空；包的 README（附录 D 的约定）。                                                                                                                                                                                               | 见“验收”。                                                                                                                                                                 |                                               |
+| 14   | 收尾：bridge 的私有请求全部走带类型的调用，为“还没有类型的方法”保留的部分删掉；检查名单清空；包的 README（附录 D 的约定）。                                                                                                                                                            | 见“验收”。                                                                                                                                                                 |                                               |
 
 **家族的分批和顺序**（数量是属于协议的名字数，合计 145）：【测量】
 
@@ -427,16 +427,16 @@ conformance.childToDaemonNotification(
 
 全部完成时：
 
-|          | 标准                                                                                                                                                            |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 依赖     | `@qwen-code/acp-protocol` 的 `dependencies` 为空；`src/` 没有对 `@qwen-code/*` 和 `node:*` 的引用；lint 规则和 manifest 测试在 CI 里运行。                      |
-| 名字     | 145 个名字各只有一处定义。“名字只有一个出处”的检查通过，例外名单里只剩步骤 2 列明保留的副本和协议外的名字。                                                     |
-| 类型     | 每张方法表的键与各自清单完全一致。bridge、serve 里没有绕过带类型调用的 `extMethod` 调用；旧子进程的私有方法返回处没有 `as unknown as Record<string, unknown>`。 |
-| 旧 core  | `protocol-core-parity.test.ts` 和 `_meta` 键比对测试通过。                                                                                                      |
-| 一致性   | 旧子进程通过全部用例，`unsupported` 为空。两个坏子进程上场景用例通过，没有方法用例通过。用例在 CI 的 `Integration Tests (no-AK)` 任务里运行。                   |
-| 新子进程 | 在 `packages/qwen` 里只依赖协议包和 ACP SDK，就能写出 `Partial<ChildRequestHandlers>` 并运行一致性用例。协议包的测试里有一个这样的编译样例。                    |
-| 线上     | CLI、hosted、SDK 三套集成测试通过；Serve A/B 无变化。                                                                                                           |
-| 文档     | 中英文设计文档一致；包的 README 记录附录 D 的约定。                                                                                                             |
+|          | 标准                                                                                                                                                                                                                                     |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 依赖     | `@qwen-code/acp-protocol` 的 `dependencies` 为空；`src/` 没有对 `@qwen-code/*` 和 `node:*` 的引用；lint 规则和 manifest 测试在 CI 里运行。                                                                                               |
+| 名字     | 145 个名字和之后新增的名字各只有一处定义。“名字只有一个出处”的检查通过，例外名单里只剩步骤 2 列明保留的副本和协议外的名字。                                                                                                              |
+| 类型     | 每张方法表的键与各自清单完全一致。bridge、serve 里没有绕过带类型调用的 `extMethod` 调用，只有 serve 发给自己的 worker 的受限轮次例外，它按协议检查参数并解析回答；旧子进程的私有方法返回处没有 `as unknown as Record<string, unknown>`。 |
+| 旧 core  | `protocol-core-parity.test.ts` 和 `_meta` 键比对测试通过。                                                                                                                                                                               |
+| 一致性   | 旧子进程通过全部用例，`unsupported` 为空。两个坏子进程上场景用例通过，没有方法用例通过。用例在 CI 的 `Integration Tests (no-AK)` 任务里运行。                                                                                            |
+| 新子进程 | 在 `packages/qwen` 里只依赖协议包和 ACP SDK，就能写出 `Partial<ChildRequestHandlers>` 并运行一致性用例。协议包的测试里有一个这样的编译样例。                                                                                             |
+| 线上     | CLI、hosted、SDK 三套集成测试通过；Serve A/B 无变化。                                                                                                                                                                                    |
+| 文档     | 中英文设计文档一致；包的 README 记录附录 D 的约定。                                                                                                                                                                                      |
 
 ## 已定事项
 
@@ -552,7 +552,7 @@ conformance.childToDaemonNotification(
 
 ## 附录 D：本包 README 要记录、但不由本设计处理的约定
 
-这些是 daemon 拉起子进程时的现有约定【核实】，新子进程需要适配，由负责新子进程的团队处理：
+这些是 daemon 拉起子进程时的约定，以基线为准【核实】，现在的约定见 [README](../../packages/acp-protocol/README.md)；新子进程需要适配，由负责新子进程的团队处理：
 
 - **入口。** bridge 用 `process.execPath` 运行 `QWEN_CLI_ENTRY` 指向的脚本，没有设置时用 `process.argv[1]`（`spawnChannel.ts` 453–454 行）。
 - **参数。** `--acp`，按配置附加 `--experimental-lsp`、`--restore-ask-user-question`、`--openai-logging-dir=<目录>`（`serve/src/acp-child-extra-args.ts`）；Managed 引擎另有 `--acp-execution-engine managed`。

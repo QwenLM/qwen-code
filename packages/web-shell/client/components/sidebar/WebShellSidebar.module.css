@@ -542,7 +542,7 @@
 
 .navIcon svg,
 .iconButton svg,
-.collapseButton svg {
+.collapseButton:where(:not(.railMoreButton)) svg {
   display: block;
   fill: none;
   stroke: currentColor;
@@ -1736,6 +1736,12 @@ button.livePendingSession:hover {
     transparent
   );
   color: var(--session-question-color);
+}
+
+.sessionTreeToggle[data-child-status='continuation'] {
+  color: var(--session-continuation-color, var(--muted-foreground));
+  border-color: color-mix(in srgb, currentColor 40%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
 }
 
 .sessionTreeToggle[data-child-status='error'] {
@@ -4911,16 +4917,6 @@ button.livePendingSession:hover {
   justify-content: center;
 }
 
-.unifiedFooterRow [data-web-shell-settings-shortcut] {
-  width: 34px;
-  height: 34px;
-}
-
-.unifiedFooterRow [data-web-shell-settings-shortcut][aria-current='page'] {
-  background: var(--sidebar-accent);
-  color: var(--sidebar-accent-foreground);
-}
-
 .unifiedFooterWaterline {
   padding: 6px 10px 0;
   display: flex;
@@ -4972,8 +4968,7 @@ button.livePendingSession:hover {
   .railBrandButton,
   .railMoreButton,
   .railOverflowPill,
-  .unifiedPrimaryTrigger,
-  .unifiedFooterRow [data-web-shell-settings-shortcut] {
+  .unifiedPrimaryTrigger {
     min-width: var(--sidebar-touch-target);
     min-height: var(--sidebar-touch-target);
   }

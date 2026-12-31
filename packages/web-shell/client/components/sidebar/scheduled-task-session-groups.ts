@@ -68,6 +68,7 @@ export function isScheduledTaskSession(session: DaemonSessionSummary): boolean {
 
 export function withScheduledTaskRoots(
   tree: SessionTreeControllers,
+  continuationByRun?: ReadonlyMap<string, number>,
 ): SessionTreeControllers {
   return {
     ...tree,
@@ -89,7 +90,20 @@ export function withScheduledTaskRoots(
         .buildRows(groupSessions, { revealEditingParent: true })
         .map((row) => {
           const run = runs.get(row.session.sessionId);
-          return run ? { ...row, session: run } : row;
+          const result = run ? { ...row, session: run } : row;
+          const count = continuationByRun?.get(row.session.sessionId);
+          if (
+            count &&
+            row.childStatus !== 'approval' &&
+            row.childStatus !== 'input'
+          ) {
+            return {
+              ...result,
+              childStatus: 'continuation' as const,
+              childStatusCount: count,
+            };
+          }
+          return result;
         });
     },
   };
@@ -112,11 +126,13 @@ export function getScheduledTaskRunTitle(
 
 /**
  * Splits scheduled-task runs from the other sessions. A sub-session goes with
- * the run that started it: its parent lives in the task's section, so anywhere
+ * the run that started it, into the task's section or into the one of
+ * `organizedSections` (colors and named groups) that holds the run: anywhere
  * else it would be listed as a top-level session.
  */
 export function partitionScheduledTaskSessions(
   sessions: readonly DaemonSessionSummary[],
+  organizedSections: ReadonlyArray<{ sessions: DaemonSessionSummary[] }> = [],
 ): {
   scheduledSections: ScheduledTaskSessionSection[];
   otherSessions: DaemonSessionSummary[];
@@ -127,8 +143,10 @@ export function partitionScheduledTaskSessions(
   );
   const scheduledSections = [...sections.values()];
   const sectionByRunId = new Map(
-    scheduledSections.flatMap((section) =>
-      section.sessions.map((run) => [run.sessionId, section] as const),
+    [...organizedSections, ...scheduledSections].flatMap((section) =>
+      section.sessions
+        .filter((session) => getScheduledTaskSessionGroup(session))
+        .map((run) => [run.sessionId, section] as const),
     ),
   );
   const otherSessions = notRuns.filter((session) => {
