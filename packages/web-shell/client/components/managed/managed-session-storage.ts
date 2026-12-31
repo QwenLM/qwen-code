@@ -1,4 +1,7 @@
+import { buildNavigationUrl } from '../../utils/navigationUrl';
 import { randomUUID } from '../../utils/random-uuid.js';
+import { inferStandaloneBasePath } from '../../utils/sessionPath';
+
 export function managedRequestId(): string {
   return `managed_${randomUUID()}`;
 }
@@ -84,6 +87,29 @@ export function hasManagedLocalTarget(props: {
       props.workspaceCwd ||
       props.sessionContext,
   );
+}
+
+export function buildManagedSessionLink(
+  page: Pick<URL, 'origin' | 'pathname' | 'protocol'>,
+  sessionId: string,
+  basePath = inferStandaloneBasePath(page.pathname),
+): string | undefined {
+  if (
+    !['http:', 'https:'].includes(page.protocol) ||
+    !sessionId.trim() ||
+    sessionId === 'new'
+  )
+    return undefined;
+  const link = buildNavigationUrl(
+    new URL(page.origin),
+    { page: 'chat' },
+    basePath,
+  );
+  link.searchParams.set('managed', '1');
+  link.searchParams.set('managedSession', sessionId);
+  return link.searchParams.get('managedSession') === sessionId
+    ? link.href
+    : undefined;
 }
 
 export function saveManagedSelection(open: boolean, sessionId?: string): void {

@@ -1,13 +1,12 @@
 import { InfoIcon, TerminalIcon } from 'lucide-react';
 import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
-import {
-  useManagedUserMessages,
-  valuesEqual,
-} from './use-managed-user-messages';
+import { useManagedUserMessages } from './use-managed-user-messages';
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
 import { startsWithShellBang } from '../composer/shell-mode-input';
+import { hasComposerSubmissionAttachments } from '../composer/composer-compression-strip-policy';
+import { SLASH_COMMAND_PATTERN } from '../../utils/slash-command-action';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
@@ -125,11 +124,13 @@ import {
   replaceManagedSessionCatalog,
   withManagedListAttention,
   resolveManagedSearchTarget,
+  startManagedBackgroundPoll,
   syncManagedSessionSummary,
   useManagedSidebarBridge,
   type ManagedNavigationSearchScope,
   type ManagedSessionListScope,
   type ManagedSidebarHostFilters,
+  type ManagedSidebarPage,
   type ManagedSidebarSnapshot,
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
@@ -698,15 +699,14 @@ function ManagedSessionsContent({
   const handleClearWorkspace = useCallback(() => {
     onSessionWorkspaceChange?.(null);
   }, [onSessionWorkspaceChange]);
+  const inputAttachmentsEnabled =
+    summary?.capabilities.inputAttachments === true &&
+    summary.sessionId === sessionId &&
+    worktreeReady;
   const fileReferences = useManagedFileReferences(
     provider,
     clientId,
-    detail.summary &&
-      detail.summary.sessionId === sessionId &&
-      worktreeReady &&
-      detail.summary.capabilities.inputAttachments
-      ? detail.summary.workspace
-      : undefined,
+    inputAttachmentsEnabled ? summary.workspace : undefined,
     sessionId,
   );
   const skills = useManagedSkills(provider, clientId, sessionId);
@@ -2039,6 +2039,10 @@ function ManagedSessionsContent({
   const searchUnassignedOnly = searchTarget.mode === 'unassigned';
   const listTitleQuery = searchSuppressed ? '' : rawListQuery;
   const searching = gateway && Boolean(listTitleQuery);
+  const sidebarUsesCatalog = gateway || (home && !!onSidebarSnapshotChange);
+  const sidebarQuery =
+    sidebarUsesCatalog || (home && supportsContentSearch) ? '' : listTitleQuery;
+  const sidebarPages = useRef(new Map<string, ManagedSidebarPage>());
   const prevListScope = useRef<ManagedSessionListScope | undefined>(undefined);
   useEffect(() => {
     if (hostSessionOnly) {
@@ -2074,6 +2078,7 @@ function ManagedSessionsContent({
         titleQuery: listTitleQuery,
       });
     prevListScope.current = scope;
+    if (catalogChanged) sidebarPages.current.clear();
     const abort = new AbortController();
     listLifetime.current = abort;
     listBusy.current = false;
@@ -2111,6 +2116,12 @@ function ManagedSessionsContent({
               : mergeManagedSessionCatalog(current, page.sessions),
           );
           recordGitPage(page.sessions);
+          if (listTitleQuery === sidebarQuery) {
+            sidebarPages.current.clear();
+            for (const snapshot of page.sessions) {
+              sidebarPages.current.set(snapshot.sessionId, { snapshot });
+            }
+          }
           if (!listTitleQuery) setUnfilteredSessions(page.sessions);
           setSearchState({
             matches: page.searchMatches,
@@ -2154,6 +2165,7 @@ function ManagedSessionsContent({
     archiveState,
     rawListQuery,
     listTitleQuery,
+    sidebarQuery,
     searchTargetKey,
     searchSuppressed,
     searchWorkspaceId,
@@ -2194,92 +2206,62 @@ function ManagedSessionsContent({
       .map((row) => row.sessionId)
       .sort(),
   );
+  const attentionTargets = JSON.stringify(
+    (sidebarUsesCatalog ? unfilteredSessions : sessions)
+      .filter(
+        (row) =>
+          (!navigationActive || row.sessionId !== sessionId) &&
+          (row.pendingApproval ||
+            row.pendingQuestion ||
+            isManagedSessionRunning(row.phase)),
+      )
+      .map((row) => [
+        row.sessionId,
+        row.workspace?.workspaceId ?? null,
+        Boolean(row.pendingApproval || row.pendingQuestion),
+      ]),
+  );
+  const attentionPage = useRef(0);
   useEffect(() => {
     const ids = JSON.parse(backgroundSessionIds) as string[];
-    if (!ids.length) return;
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let running = false;
-    const isHidden = () =>
-      typeof document !== 'undefined' &&
-      (document.hidden || document.visibilityState === 'hidden');
-    const clearTimer = () => {
-      clearTimeout(timer);
-      timer = undefined;
-    };
-    const schedule = () => {
-      clearTimer();
-      if (abort.signal.aborted || running || isHidden()) return;
-      timer = setTimeout(() => void poll(), 3000);
-    };
-    const poll = async () => {
-      if (abort.signal.aborted || running || isHidden()) return;
-      clearTimer();
-      running = true;
-      try {
-        const results = await Promise.allSettled(
-          ids.map((id) =>
-            provider.getSession(id, { clientId, signal: abort.signal }),
-          ),
-        );
-        if (abort.signal.aborted) return;
-        const updates = new Map<string, ManagedAgentSessionSummary>();
-        results.forEach((result, index) => {
-          if (
-            result.status === 'fulfilled' &&
-            result.value.sessionId === ids[index]
-          ) {
-            updates.set(result.value.sessionId, result.value);
-          }
-        });
-        if (updates.size > 0) {
-          const applyUpdates = (rows: ManagedAgentSessionSummary[]) => {
-            let changed = false;
-            const next = rows.map((row) => {
-              const detail = updates.get(row.sessionId);
-              if (!detail) return row;
-              const update = withManagedListAttention(detail, row);
-              if (
-                update.updatedAt > row.updatedAt ||
-                (update.updatedAt === row.updatedAt &&
-                  !valuesEqual(row, update))
-              ) {
-                changed = true;
-                return update;
-              }
-              return row;
-            });
-            return changed ? next : rows;
-          };
-          setSessions(applyUpdates);
-          setUnfilteredSessions(applyUpdates);
-        }
-      } finally {
-        running = false;
-        schedule();
-      }
-    };
-    const onVisibilityChange = () => {
-      if (abort.signal.aborted) return;
-      if (isHidden()) {
-        clearTimer();
-      } else {
-        clearTimer();
-        void poll();
-      }
-    };
-    schedule();
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-    }
-    return () => {
-      abort.abort();
-      clearTimer();
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-      }
-    };
-  }, [provider, clientId, backgroundSessionIds, listRevision]);
+    const targets = JSON.parse(attentionTargets) as Array<
+      [string, string | null, boolean]
+    >;
+    if (
+      hostSessionOnly ||
+      navigationTarget === null ||
+      listLoading ||
+      (!ids.length && !targets.length)
+    )
+      return;
+    return startManagedBackgroundPoll({
+      provider,
+      clientId,
+      archiveState,
+      sidebarQuery,
+      ids,
+      targets,
+      pages: sidebarPages.current,
+      nextPage: () => attentionPage.current++,
+      onUpdate(applyUpdates) {
+        setSessions(applyUpdates);
+        setUnfilteredSessions(applyUpdates);
+      },
+    });
+  }, [
+    provider,
+    clientId,
+    backgroundSessionIds,
+    attentionTargets,
+    listRevision,
+    hostSessionOnly,
+    navigationTarget,
+    listLoading,
+    archiveState,
+    sidebarQuery,
+    rawListQuery,
+    searchTargetKey,
+  ]);
 
   const reloadSession = detail.reload;
   const refresh = useCallback(() => {
@@ -2306,6 +2288,14 @@ function ManagedSessionsContent({
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
+      if (listTitleQuery === sidebarQuery) {
+        for (const snapshot of page.sessions) {
+          sidebarPages.current.set(snapshot.sessionId, {
+            snapshot,
+            cursor: nextCursor,
+          });
+        }
+      }
       recordGitPage(page.sessions);
       setSessions((current) => [
         ...new Map(
@@ -2403,6 +2393,27 @@ function ManagedSessionsContent({
     }
   }
 
+  const offerCompress =
+    compression.supported &&
+    (!skills.supported || skills.loaded) &&
+    !skills.skills.some(({ name }) => name === 'compress');
+  const compressSkillCheck = useRef<AbortController | undefined>(undefined);
+  useEffect(
+    () => () => {
+      compressSkillCheck.current?.abort();
+      compressSkillCheck.current = undefined;
+    },
+    [
+      provider,
+      clientId,
+      sessionId,
+      interactive,
+      active,
+      busy,
+      compression.blocked,
+    ],
+  );
+
   async function submit(
     submittedText = text,
     commit?: ComposerSubmitCommit,
@@ -2414,6 +2425,104 @@ function ManagedSessionsContent({
     if (hasPendingActionsRef.current) return;
     const retryTurn = options?.retryTurn === true;
     composerStatus.clear();
+    // Tags and reply quotes can prefix the wire text before it reaches us.
+    const draft = (metadata?.draftText ?? submittedText).trim();
+    const command = SLASH_COMMAND_PATTERN.exec(draft)?.[1];
+    const isCompress =
+      sessionId &&
+      !pendingRef.current &&
+      !retryTurn &&
+      !metadata?.shellMode &&
+      command?.toLowerCase() === 'compress';
+    if (
+      isCompress &&
+      (selection.current !== sessionId ||
+        compression.isBlocked() ||
+        compressSkillCheck.current)
+    )
+      return;
+    let catalog = skills.skills;
+    if (isCompress && provider.skills && !skills.loaded) {
+      // Paste and history recall can bypass the lazy slash menu entirely.
+      const check = new AbortController();
+      compressSkillCheck.current = check;
+      try {
+        const result = await provider.skills.list(sessionId, {
+          clientId,
+          signal: check.signal,
+        });
+        catalog = result.skills;
+      } catch {
+        if (!check.signal.aborted && metadata?.isCurrentDraft?.() !== false)
+          composerStatus.notify(
+            'error',
+            t('managed.creationSkillsUnavailable'),
+          );
+        return;
+      } finally {
+        if (compressSkillCheck.current === check)
+          compressSkillCheck.current = undefined;
+      }
+      if (
+        check.signal.aborted ||
+        selection.current !== sessionId ||
+        pendingRef.current ||
+        hasPendingActionsRef.current ||
+        metadata?.isCurrentDraft?.() === false
+      )
+        return;
+    }
+    if (isCompress && !catalog.some(({ name }) => name === command)) {
+      if (
+        hasComposerSubmissionAttachments(images, files, metadata) ||
+        metadata?.draftTags?.length ||
+        metadata?.draftReplyQuotes?.length ||
+        metadata?.draftInputAnnotations?.length ||
+        metadata?.assetReference ||
+        composerRef.current?.hasAttachments?.()
+      ) {
+        composerStatus.notify(
+          'error',
+          t('composerCompression.attachmentsUnsupported'),
+        );
+        return;
+      }
+      if (draft.length > '/compress'.length) {
+        composerStatus.notify(
+          'error',
+          {
+            en: 'Managed sessions do not support custom instructions for /compress. Use /compress by itself.',
+            'zh-CN':
+              '托管会话的 /compress 不支持自定义指令。请单独输入 /compress。',
+            'zh-TW':
+              '受管會話的 /compress 不支援自訂指令。請單獨輸入 /compress。',
+            ru: 'В управляемом сеансе /compress не принимает инструкции. Введите только /compress.',
+            ar: 'لا تدعم الجلسات المُدارة تعليمات مخصصة مع ‎/compress. أدخل ‎/compress وحده.',
+            ja: '管理セッションの /compress はカスタム指示に対応していません。/compress のみを入力してください。',
+          }[language],
+        );
+        return;
+      }
+      if (!compression.controls?.canCompress || composerDisabled) {
+        composerStatus.notify(
+          'error',
+          t(
+            active
+              ? 'managed.compression.busy'
+              : 'contextUsage.compressUnavailable',
+          ),
+        );
+        return;
+      }
+      const outcome = await compression.controls.compress();
+      if (
+        (outcome === 'compressed' || outcome === 'noop') &&
+        selection.current === sessionId &&
+        metadata?.isCurrentDraft?.() !== false
+      )
+        commit?.();
+      return;
+    }
     if (
       !pendingRef.current &&
       !retryTurn &&
@@ -2572,6 +2681,12 @@ function ManagedSessionsContent({
           files,
           metadata,
         );
+        if (
+          sessionId &&
+          (images?.length || prepared.files.length) &&
+          (!inputAttachmentsEnabled || (active && !userMessages.supported))
+        )
+          throw new Error(t('composerAdd.file.attachDisabled'));
         if (
           userMessages.supported &&
           images?.length &&
@@ -2825,9 +2940,7 @@ function ManagedSessionsContent({
   const attachmentCapability = useRef({ sessionId, enabled: false });
   if (attachmentCapability.current.sessionId !== sessionId)
     attachmentCapability.current = { sessionId, enabled: false };
-  if (summary)
-    attachmentCapability.current.enabled =
-      summary.capabilities.inputAttachments === true && worktreeReady;
+  if (summary) attachmentCapability.current.enabled = inputAttachmentsEnabled;
   const cancel = useCallback(async () => {
     const abort = lifetime.current;
     if (!abort || abort.signal.aborted) return;
@@ -4457,6 +4570,16 @@ function ManagedSessionsContent({
                 }
                 commands={[
                   ...skills.commands,
+                  ...(offerCompress
+                    ? [
+                        {
+                          name: 'compress',
+                          description: t('contextUsage.compress'),
+                          source: 'builtin-command',
+                          displayCategory: 'system' as const,
+                        },
+                      ]
+                    : []),
                   ...(sideQueries.available('btw')
                     ? [
                         {
@@ -4549,7 +4672,9 @@ function ManagedSessionsContent({
                   onInputTextChange: setText,
                   onAttachmentsChange: setHasComposerAttachments,
                   btwEnabled: sideQueries.available('btw'),
-                  reservedSlashCommandNames: ['btw', 'recap'],
+                  reservedSlashCommandNames: sessionId
+                    ? ['btw', 'recap', 'compress']
+                    : ['btw', 'recap'],
                   skills: skills.skills,
                   onSkillsOpenChange: skills.supported
                     ? skills.onOpenChange
@@ -4565,8 +4690,9 @@ function ManagedSessionsContent({
                   fileUploadTarget: fileReferences.uploadTarget,
                   managedFileMenu: true,
                   persistFileReferences: true,
-                  attachmentsEnabled:
-                    attachmentCapability.current.enabled && !active,
+                  // A capability revocation clears draft attachments. A running
+                  // turn only changes delivery; submit checks queue eligibility.
+                  attachmentsEnabled: attachmentCapability.current.enabled,
                   currentModel: displayedModel,
                   modelShortcutsKey: modelChange.options?.supported
                     ? modelShortcutsKey

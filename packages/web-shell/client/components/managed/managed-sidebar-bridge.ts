@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react';
 import { valuesEqual } from './use-managed-user-messages';
+import { isManagedSessionRunning } from './managed-agent-provider';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -210,6 +211,233 @@ export function withManagedListAttention(
     detail.pendingQuestion === pendingQuestion
     ? detail
     : { ...detail, pendingApproval, pendingQuestion };
+}
+
+function isCurrentBackgroundRead(
+  row: ManagedAgentSessionSummary,
+  read: ManagedAgentSessionSummary,
+): boolean {
+  if (
+    row.sessionId !== read.sessionId ||
+    row.workspace?.workspaceId !== read.workspace?.workspaceId
+  )
+    return false;
+  if (row.updatedAt !== read.updatedAt) return read.updatedAt > row.updatedAt;
+  return (
+    read.lastSequence === undefined ||
+    row.lastSequence === undefined ||
+    read.lastSequence >= row.lastSequence
+  );
+}
+
+function mergeManagedBackgroundSession(
+  row: ManagedAgentSessionSummary,
+  detail: ManagedAgentSessionSummary | undefined,
+  list: ManagedAgentSessionSummary | undefined,
+): ManagedAgentSessionSummary {
+  const current =
+    detail && isCurrentBackgroundRead(row, detail)
+      ? withManagedListAttention(detail, row)
+      : row;
+  if (!list || !isCurrentBackgroundRead(current, list)) return current;
+  // A background page is a patch, not a replacement: omission cannot resolve a request.
+  const pendingApproval =
+    typeof list.pendingApproval === 'boolean'
+      ? list.pendingApproval
+      : current.pendingApproval;
+  const pendingQuestion =
+    typeof list.pendingQuestion === 'boolean'
+      ? list.pendingQuestion
+      : current.pendingQuestion;
+  return current.pendingApproval === pendingApproval &&
+    current.pendingQuestion === pendingQuestion
+    ? current
+    : { ...current, pendingApproval, pendingQuestion };
+}
+
+export interface ManagedSidebarPage {
+  cursor?: string;
+  probeCursor?: string;
+  snapshot: ManagedAgentSessionSummary;
+}
+
+export function startManagedBackgroundPoll({
+  provider,
+  clientId,
+  archiveState,
+  sidebarQuery,
+  ids,
+  targets,
+  pages,
+  nextPage,
+  onUpdate,
+}: {
+  provider: ManagedAgentProvider;
+  clientId: string;
+  archiveState: 'unarchived' | 'archived';
+  sidebarQuery: string;
+  ids: string[];
+  targets: Array<
+    [sessionId: string, workspaceId: string | null, pending: boolean]
+  >;
+  pages: Map<string, ManagedSidebarPage>;
+  nextPage: () => number;
+  onUpdate: (
+    apply: (rows: ManagedAgentSessionSummary[]) => ManagedAgentSessionSummary[],
+  ) => void;
+}) {
+  let request: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const isHidden = () =>
+    document.hidden || document.visibilityState === 'hidden';
+  const stop = () => {
+    clearTimeout(timer);
+    request?.abort();
+    request = undefined;
+  };
+  const schedule = () => {
+    if (!isHidden()) timer = setTimeout(() => void poll(), 3000);
+  };
+  const poll = async () => {
+    if (request || isHidden()) return;
+    clearTimeout(timer);
+    request = new AbortController();
+    const { signal } = request;
+    try {
+      const results = await Promise.allSettled(
+        ids.map((id) => provider.getSession(id, { clientId, signal })),
+      );
+      if (signal.aborted) return;
+      const updates = new Map<string, ManagedAgentSessionSummary>();
+      results.forEach((result, index) => {
+        if (
+          result.status === 'fulfilled' &&
+          result.value.sessionId === ids[index]
+        ) {
+          updates.set(result.value.sessionId, result.value);
+        }
+      });
+      const watched = new Map<string, string | null>();
+      const groups = new Map<string | undefined, ManagedSidebarPage[]>();
+      for (const [id, workspace, pending] of targets) {
+        const detail = updates.get(id);
+        const previous = pages.get(id);
+        if (
+          detail &&
+          previous &&
+          !isCurrentBackgroundRead(previous.snapshot, detail)
+        ) {
+          updates.delete(id);
+        } else if (
+          !pending &&
+          detail &&
+          !isManagedSessionRunning(detail.phase)
+        ) {
+          continue;
+        }
+        watched.set(id, workspace);
+        const group = groups.get(previous?.cursor) ?? [];
+        if (
+          previous &&
+          (previous.snapshot.workspace?.workspaceId ?? null) === workspace
+        )
+          group.push(previous);
+        groups.set(previous?.cursor, group);
+      }
+      const attention = new Map<string, ManagedAgentSessionSummary>();
+      if (watched.size && !isHidden()) {
+        // A probe borrows its original page's turn so other pages keep their slots.
+        const [anchor, group] = [...groups][nextPage() % groups.size]!;
+        const probe = group.find((entry) => entry.probeCursor)?.probeCursor;
+        const cursor = probe ?? anchor;
+        const page = await provider
+          .listSessions({
+            clientId,
+            ...(provider.lifecycle ? { archiveState } : {}),
+            ...(sidebarQuery ? { titleQuery: sidebarQuery } : {}),
+            ...(cursor ? { cursor } : {}),
+            limit: 50,
+            signal,
+          })
+          .catch(() => undefined);
+        if (signal.aborted) return;
+        const rows = page?.sessions ?? [];
+        const tail = rows.at(-1);
+        const next = page?.nextCursor;
+        // A probe never follows its own continuation. A miss returns to the anchor.
+        if (probe) {
+          for (const entry of group) delete entry.probeCursor;
+        } else if (
+          tail &&
+          typeof next === 'string' &&
+          next.trim() &&
+          !groups.has(next)
+        ) {
+          for (const entry of group) {
+            const { createdAt, sessionId } = entry.snapshot;
+            if (
+              (tail.createdAt > createdAt ||
+                (tail.createdAt === createdAt && tail.sessionId > sessionId)) &&
+              !rows.some((row) => row.sessionId === sessionId)
+            ) {
+              entry.probeCursor = next;
+            }
+          }
+        }
+        for (const snapshot of rows) {
+          const id = snapshot.sessionId;
+          if (
+            watched.get(id) !== (snapshot.workspace?.workspaceId ?? null) ||
+            (snapshot.lifecycleStatus === 'archived') !==
+              (archiveState === 'archived')
+          )
+            continue;
+          // The list can lead the detail. Never advance the detail's own clock.
+          const previous = pages.get(id)?.snapshot;
+          if (
+            previous &&
+            (previous.createdAt !== snapshot.createdAt ||
+              previous.agentId !== snapshot.agentId ||
+              !isCurrentBackgroundRead(previous, snapshot))
+          )
+            continue;
+          pages.set(id, { snapshot, cursor });
+          attention.set(id, snapshot);
+        }
+      }
+      if (updates.size || attention.size) {
+        onUpdate((rows) => {
+          let changed = false;
+          const next = rows.map((row) => {
+            const update = mergeManagedBackgroundSession(
+              row,
+              updates.get(row.sessionId),
+              attention.get(row.sessionId),
+            );
+            if (update === row || valuesEqual(row, update)) return row;
+            changed = true;
+            return update;
+          });
+          return changed ? next : rows;
+        });
+      }
+    } finally {
+      if (!signal.aborted) {
+        request = undefined;
+        schedule();
+      }
+    }
+  };
+  const onVisibilityChange = () => {
+    if (isHidden()) stop();
+    else void poll();
+  };
+  schedule();
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  return () => {
+    stop();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  };
 }
 
 export function replaceManagedSessionCatalog(
