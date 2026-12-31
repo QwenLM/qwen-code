@@ -305,6 +305,100 @@ it('does not revive a pending admission after its cache entry was evicted', asyn
   expect(prOneObserves).toBe(3);
 });
 
+it('accepts a SHA-256 64-hex head SHA from authoritative snapshots', async () => {
+  const sha256 = 'd'.repeat(64);
+  const { poll, read, observe } = fixture();
+  read.mockResolvedValue({ ...open, headSha: sha256 });
+  await poll(identity);
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(observe.mock.calls[0]![0]).toMatchObject({
+    kind: 'pr_push',
+    headSha: sha256,
+  });
+});
+
+it('refreshes recency on poll so an active PR survives cache pressure', async () => {
+  const { poll, observe } = fixture();
+  await poll(identity);
+  for (let number = 1000; number < 5096; number++) {
+    await poll({ ...identity, number });
+    if ((number - 1000) % 512 === 511) await poll(identity);
+  }
+  await poll(identity);
+  expect(
+    observe.mock.calls.filter(([event]) => event.prNumber === identity.number),
+  ).toHaveLength(1);
+});
+
+it('does not re-emit close when a closed PR head moves', async () => {
+  const { poll, read, observe } = fixture();
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  await poll(identity);
+  read.mockResolvedValue({ ...open, state: 'closed', headSha: b });
+  await poll(identity);
+  expect(observe).toHaveBeenCalledTimes(1);
+});
+
+it('admits a merged snapshot while a close observation is pending', async () => {
+  const { poll, read, observe } = fixture();
+  const pendingClose = deferred<void>();
+  let observeCalls = 0;
+  observe.mockImplementation(() => {
+    observeCalls += 1;
+    return observeCalls === 2 ? pendingClose.promise : Promise.resolve();
+  });
+  await poll(identity);
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  const closing = poll(identity);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(2));
+  read.mockResolvedValue(merged);
+  await poll(identity);
+  expect(observe.mock.calls.map(([event]) => event.kind)).toEqual([
+    'pr_push',
+    'pr_closed',
+    'pr_closed',
+  ]);
+  pendingClose.resolve();
+  await closing;
+});
+
+it('does not synthesize merged terminal state behind newer pending admissions', async () => {
+  const { poll, read, observe } = fixture();
+  await poll(identity);
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  await poll(identity);
+  const pendingReopen = deferred<void>();
+  const pendingClose = deferred<void>();
+  observe
+    .mockImplementationOnce(() => pendingReopen.promise)
+    .mockImplementationOnce(() => pendingClose.promise);
+  read.mockResolvedValue(open);
+  const reopenPoll = poll(identity);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(3));
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  const closePoll = poll(identity);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(4));
+  read.mockResolvedValue({ ...merged, headSha: a });
+  const mergedPoll = poll(identity);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(5));
+  await mergedPoll;
+  pendingClose.reject(new Error('close failed'));
+  await expect(closePoll).rejects.toThrow('close failed');
+  pendingReopen.resolve();
+  await reopenPoll;
+});
+
+it('records a closed-to-merged transition as terminal without a duplicate close', async () => {
+  const { poll, read, observe } = fixture();
+  read.mockResolvedValue({ ...open, state: 'closed' });
+  await poll(identity);
+  read.mockResolvedValue({ ...merged, headSha: a });
+  await poll(identity);
+  read.mockResolvedValue(open);
+  await poll(identity);
+  expect(observe).toHaveBeenCalledTimes(1);
+});
+
 it('keeps a merged observation terminal', async () => {
   const { poll, read, observe } = fixture();
   read.mockResolvedValue({ state: 'merged', headSha: a });

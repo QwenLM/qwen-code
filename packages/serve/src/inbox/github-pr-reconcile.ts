@@ -105,7 +105,9 @@ export function createGitHubPrReconciler({
         }),
       );
       const closed = current.state !== 'open';
-      const previous = latestAdmission(last.get(key));
+      const resident = last.get(key);
+      if (resident) remember(last, key, resident);
+      const previous = latestAdmission(resident);
       // A rejected webhook still fences other heads, but cannot admit its own snapshot.
       if (
         sequence < cursor.completed ||
@@ -125,6 +127,24 @@ export function createGitHubPrReconciler({
       }
       cursor.completed = sequence;
       if (previous?.state === 'merged') return previous.done;
+      if (previous?.state === 'closed') {
+        if (current.state === 'closed') return previous.done;
+        const entry = last.get(key);
+        if (
+          current.state === 'merged' &&
+          previous === entry?.accepted &&
+          previous.state === 'closed'
+        ) {
+          entry.accepted = {
+            order: ++nextOrder,
+            state: 'merged',
+            kind: 'pr_closed',
+            sha: current.headSha,
+            done: Promise.resolve(),
+          };
+          return previous.done;
+        }
+      }
       const wasClosed = previous?.state === 'closed';
       if (
         !(wasClosed && !closed) &&

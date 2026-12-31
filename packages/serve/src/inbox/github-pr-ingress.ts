@@ -14,7 +14,7 @@ export type GitHubPrObservation = Pick<
 
 export const headSha = z
   .string()
-  .regex(/^[a-f0-9]{40}$/i)
+  .regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i)
   .toLowerCase();
 export const repositoryKey = z
   .string()
@@ -127,12 +127,4 @@ export function classifyGitHubPrWebhook(
       headSha: pr.head.sha,
     },
   };
-}
-
-export function parseGitHubPrWebhook(
-  body: Buffer,
-  deliveryId: string,
-): GitHubPrObservation | undefined {
-  const result = classifyGitHubPrWebhook(body, deliveryId);
-  return result.kind === 'event' ? result.event : undefined;
 }

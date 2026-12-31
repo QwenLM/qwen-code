@@ -34,16 +34,20 @@ const body = {
   pull_request: pr,
 };
 
-function fixture(state: 'open' | 'closed' | 'merged' = 'open') {
+function fixture(
+  state: 'open' | 'closed' | 'merged' = 'open',
+  readHeadSha = sha,
+) {
   const app = express();
   const observe = vi.fn(async () => {});
-  const read = vi.fn(async () => ({ state, headSha: sha }));
+  const read = vi.fn(async () => ({ state, headSha: readHeadSha }));
+  const warn = vi.fn();
   const { webhook } = createGitHubPrReconciler({
     repositories: ['ghe.example/Org/Repo'],
     read,
     observe,
   });
-  registerInboxGitHubPrRoutes(app, { secret, webhook });
+  registerInboxGitHubPrRoutes(app, { secret, webhook, daemonLog: { warn } });
   const send = (raw: string | Buffer, id: string = randomUUID()) =>
     request(app)
       .post(path)
@@ -55,7 +59,7 @@ function fixture(state: 'open' | 'closed' | 'merged' = 'open') {
         `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`,
       )
       .send(raw);
-  return { send, read, observe };
+  return { send, read, observe, warn };
 }
 
 it.each([
@@ -110,10 +114,13 @@ it('rechecks a new delivery ID without repeating an unchanged observation', asyn
   expect(observe).toHaveBeenCalledTimes(1);
 });
 
-it('maps a port-bearing Enterprise webhook to the normalized repository identity', async () => {
+it.each([
+  'https://ghe.example:8443/Org/Repo',
+  'https://www.ghe.example:8443/Org/Repo',
+])('maps %s to the normalized repository identity', async (htmlUrl) => {
   const enterprise = {
     ...repo,
-    html_url: 'https://ghe.example:8443/Org/Repo',
+    html_url: htmlUrl,
   };
   const { send, read, observe } = fixture();
   await send(
@@ -129,6 +136,21 @@ it('maps a port-bearing Enterprise webhook to the normalized repository identity
     number: 3,
   });
   expect(observe).toHaveBeenCalledTimes(1);
+});
+
+it('accepts a SHA-256 64-hex head SHA', async () => {
+  const sha256 = 'b'.repeat(64);
+  const { send, read, observe } = fixture('open', sha256);
+  await send(
+    JSON.stringify({
+      ...body,
+      pull_request: { ...pr, head: { sha: sha256 } },
+    }),
+  ).expect(202);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(observe).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'pr_push', headSha: sha256 }),
+  );
 });
 
 it('mounts before JSON parsing and beside generic channel webhook routes', async () => {
@@ -163,7 +185,7 @@ it('mounts before JSON parsing and beside generic channel webhook routes', async
 });
 
 it('acknowledges authenticated events with no actionable PR transition without reading', async () => {
-  const { send, read, observe } = fixture();
+  const { send, read, observe, warn } = fixture();
   const raw = JSON.stringify(body);
   await send(raw).set('X-GitHub-Event', 'push').expect(202);
   await send(JSON.stringify({ zen: 'hello', hook_id: 1 }))
@@ -173,6 +195,7 @@ it('acknowledges authenticated events with no actionable PR transition without r
   await send(JSON.stringify({ ...body, action: 'labeled' })).expect(202);
   expect(read).not.toHaveBeenCalled();
   expect(observe).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
 });
 
 it('rejects wrong signatures, malformed and oversized bodies before reading', async () => {
@@ -186,6 +209,13 @@ it('rejects wrong signatures, malformed and oversized bodies before reading', as
   await send(raw).type('text').expect(415);
   await send('{').expect(400);
   await send(raw + ' '.repeat(1024 * 1024)).expect(413);
+  const withUrl = (htmlUrl: string) => {
+    const repository = { ...repo, html_url: htmlUrl };
+    return {
+      repository,
+      pull_request: { ...pr, base: { repo: repository } },
+    };
+  };
   for (const invalid of [
     { number: '3' },
     { number: 4 },
@@ -197,7 +227,9 @@ it('rejects wrong signatures, malformed and oversized bodies before reading', as
         base: { repo: { ...repo, full_name: 'other/repo' } },
       },
     },
-    { repository: { ...repo, html_url: 'https://other@ghe.example/Org/Repo' } },
+    withUrl('https://other@ghe.example/Org/Repo'),
+    withUrl('https://ghe.example/Org/Repo?tab=readme'),
+    withUrl('https://ghe.example/Org/Repo#readme'),
     { action: 'closed', pull_request: { ...pr, state: 'open' } },
     { action: 'synchronize', pull_request: { ...pr, merged: true } },
   ])
@@ -235,4 +267,33 @@ it('does not acknowledge or remember failed admission', async () => {
   expect(response.text).not.toContain(secret);
   await send(JSON.stringify(body), id).expect(202);
   expect(observe).toHaveBeenCalledTimes(2);
+});
+
+it('logs secret-free rejections for bad signatures and observer failures', async () => {
+  const { send, observe, warn } = fixture();
+  const raw = JSON.stringify(body);
+  const invalidId = randomUUID();
+  const rejected = await send(raw, invalidId)
+    .set('X-Hub-Signature-256', `sha256=${'0'.repeat(64)}`)
+    .expect(401);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith('Inbox GitHub PR webhook rejected', {
+    status: 401,
+    deliveryId: invalidId,
+    outcome: 'invalid-signature',
+  });
+  expect(rejected.text).not.toContain(secret);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+
+  const failedId = randomUUID();
+  observe.mockRejectedValueOnce(new Error(secret));
+  const failed = await send(raw, failedId).expect(503);
+  expect(warn).toHaveBeenCalledTimes(2);
+  expect(warn).toHaveBeenLastCalledWith('Inbox GitHub PR webhook rejected', {
+    status: 503,
+    deliveryId: failedId,
+    outcome: 'webhook-failed',
+  });
+  expect(failed.text).not.toContain(secret);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
 });
