@@ -555,14 +555,18 @@ function checkInstalledSearchPath(
       )
         ambiguous();
       const raw = assignment.slice(key.length + 1);
-      // Include the shared trust/configuration policy, runner-specific paths
-      // and absolute paths from tools that the CLI does not know by name.
+      // A tool can consume a path list even if its name isn't in the shared
+      // policy. Include absolute entries after a colon, but not URL schemes.
+      const pathValue =
+        name === 'Environment' &&
+        (path.isAbsolute(raw) || /:\/(?!\/)/.test(raw));
       if (
+        !pathValue &&
         !isUntrustedSubprocessEnvKey(key) &&
-        !/^(?:PATH|HOME|XDG_(?:CONFIG_DIRS|DATA_HOME|DATA_DIRS|STATE_HOME|RUNTIME_DIR)|DOCKER_CONFIG|GIT_CONFIG)$/.test(
+        !key.endsWith('PATH') &&
+        !/^(?:HOME|XDG_(?:CONFIG_DIRS|DATA_HOME|DATA_DIRS|STATE_HOME|RUNTIME_DIR)|DOCKER_CONFIG|GIT_CONFIG)$/.test(
           key,
-        ) &&
-        !(name === 'Environment' && path.isAbsolute(raw))
+        )
       )
         continue;
       if (name !== 'Environment') ambiguous();
@@ -572,11 +576,10 @@ function checkInstalledSearchPath(
       }
       if (raw.replaceAll('%%', '').includes('%')) ambiguous();
       const literal = raw.replaceAll('%%', '%');
-      const paths =
-        key === 'PATH' || key === 'SSL_CERT_DIR' || key.endsWith('_DIRS')
-          ? literal.split(':')
-          : [literal];
+      const paths = literal.split(':');
       if (paths.some((dir) => !path.isAbsolute(dir))) ambiguous();
+      // A single filename may itself contain a colon on Linux.
+      if (key !== 'PATH' && paths.length > 1) paths.push(literal);
       assertPrivatePaths(paths, roots);
     }
   }

@@ -398,6 +398,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
   it.each(['status', 'resume', 'drain', 'disable'])(
     'routes %s without requiring the paired file',
     async (action) => {
+      vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', join(dir, 'missing.json'));
       const message = 'service result for ' + action;
       service.mockResolvedValueOnce(message);
       const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);

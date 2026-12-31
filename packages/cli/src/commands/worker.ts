@@ -475,16 +475,16 @@ export const workerCommand: CommandModule = {
                 configPath: rawConfigPath,
               },
             );
-            await checkRunnerPairing(
-              configPath,
-              allowedRoots,
-              argv.shell === true,
-            );
-          } else if (argv.shell === true) {
-            await assertRunnerDisconnected(configPath);
           }
           const allowShell =
             typeof argv.shell === 'boolean' ? argv.shell : loaded.allowShell;
+          // A runner may have been installed for another pairing since these
+          // roots were saved. Check the effective settings on every start.
+          if (allowedRoots.length) {
+            await checkRunnerPairing(configPath, allowedRoots, allowShell);
+          } else if (allowShell) {
+            await assertRunnerDisconnected(configPath);
+          }
           const effectiveConfig: PersonalWorkerConfig = {
             ...loaded,
             allowedRoots,

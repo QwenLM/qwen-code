@@ -12,6 +12,7 @@ import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isolateRunnerUnits } from '../test-utils/isolate-runner-units.js';
 import yargs from 'yargs';
+import { PersonalWorkerAgent } from '../worker/personal-worker-agent.js';
 import {
   loadPersonalWorkerConfig,
   savePersonalWorkerConfig,
@@ -171,10 +172,8 @@ describe('worker roots subcommands', () => {
       const root = path.join(base, 'repo');
       await fs.mkdir(root);
       const manager = path.join(base, 'manager.json');
-      await fs.writeFile(
-        manager,
-        JSON.stringify({ stateDir: path.join(root, 'state'), logDir: base }),
-      );
+      const stateDir = path.join(root, 'state');
+      await fs.writeFile(manager, JSON.stringify({ stateDir, logDir: base }));
       const unit = await runnerUnitPath(base);
       const install = () =>
         fs.writeFile(
@@ -200,19 +199,14 @@ describe('worker roots subcommands', () => {
         });
       await install();
       await expect(connect(true)).rejects.toThrow(/runner disable/);
-      await expect(
-        runWorkerCli(['start', '--config', configPath, '--shell']),
-      ).rejects.toThrow(/runner disable/);
-      await expect(
-        runWorkerCli([
-          'start',
-          '--config',
-          configPath,
-          '--root',
-          root,
-          '--shell',
-        ]),
-      ).rejects.toThrow(/runner disable/);
+      vi.spyOn(PersonalWorkerAgent.prototype, 'start').mockResolvedValue();
+      const start = (...flags: string[]) =>
+        runWorkerCli(['start', '--config', configPath, ...flags]);
+      const disabled = /runner disable/;
+      for (const shell of [[], ['--shell']]) {
+        await expect(start(...shell)).rejects.toThrow(disabled);
+        await expect(start('--root', root, ...shell)).rejects.toThrow(disabled);
+      }
       await expect(
         connect(false, 'http://gateway.example.com'),
       ).rejects.toThrow(/runner disable/);
@@ -220,7 +214,9 @@ describe('worker roots subcommands', () => {
       expect(fetchImpl).not.toHaveBeenCalled();
       expect(await fs.readFile(configPath, 'utf8')).toBe(original);
       await fs.unlink(unit);
-      await expect(connect()).rejects.toThrow(/outside worker roots/);
+      await expect(connect(false, 'http://127.0.0.1:8780')).rejects.toThrow(
+        /outside worker roots/,
+      );
       expect(fetchImpl).toHaveBeenCalledOnce();
       await fs.unlink(unit);
       await expect(connect(true)).rejects.toThrow(/runner disable/);
@@ -241,9 +237,9 @@ describe('worker roots subcommands', () => {
       const logDir = path.join(base, 'logs');
       const repo = path.join(base, 'repo');
       const manager = path.join(base, 'manager.json');
-      for (const dir of [stateDir, logDir, repo]) await fs.mkdir(dir);
       const socketDir = path.join(base, 'socket');
-      await fs.mkdir(socketDir);
+      for (const dir of [stateDir, logDir, repo, socketDir])
+        await fs.mkdir(dir);
       await fs.writeFile(
         manager,
         JSON.stringify({
@@ -258,11 +254,15 @@ describe('worker roots subcommands', () => {
       );
       const add = (dir: string) =>
         runWorkerCli(['roots', 'add', dir, '--config', configPath]);
+      const agent = vi.spyOn(PersonalWorkerAgent.prototype, 'start');
+      agent.mockResolvedValue();
+      const start = (...flags: string[]) =>
+        runWorkerCli(['start', '--config', configPath, '--no-shell', ...flags]);
       for (const dir of [stateDir, logDir, socketDir]) {
         await expect(add(dir)).rejects.toThrow(/outside worker roots/);
-        await expect(
-          runWorkerCli(['start', '--root', dir, '--config', configPath]),
-        ).rejects.toThrow(/outside worker roots/);
+        await expect(start('--root', dir)).rejects.toThrow(
+          /outside worker roots/,
+        );
       }
       if (profile === 'different') {
         await expect(add(ownerDir)).rejects.toThrow(/outside worker roots/);
@@ -281,16 +281,17 @@ describe('worker roots subcommands', () => {
         }
         expect(fetchImpl).not.toHaveBeenCalled();
       }
-      expect(
-        (await loadPersonalWorkerConfig(configPath))?.allowedRoots,
-      ).toEqual([]);
+      const read = () => loadPersonalWorkerConfig(configPath);
+      expect((await read())?.allowedRoots).toEqual([]);
       await add(repo);
-      expect(
-        (await loadPersonalWorkerConfig(configPath))?.allowedRoots,
-      ).toEqual([repo]);
+      expect((await read())?.allowedRoots).toEqual([repo]);
+      await start();
+      await seedConfig(base, [stateDir]);
+      await expect(start()).rejects.toThrow(/outside worker roots/);
+      expect(agent).toHaveBeenCalledOnce();
       if (profile === 'different') {
         await runWorkerCli(['disconnect', '--config', configPath]);
-        expect(await loadPersonalWorkerConfig(configPath)).toBeNull();
+        expect(await read()).toBeNull();
         expect(await loadPersonalWorkerConfig(owner)).not.toBeNull();
       }
     },

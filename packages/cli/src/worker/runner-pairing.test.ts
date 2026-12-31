@@ -93,6 +93,26 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
+  it('isolates fixture units from existing units outside the fixture root', async () => {
+    const sibling = await fs.mkdtemp(root + '-other-');
+    try {
+      const external = path.join(sibling, 'systemd', 'user', unit);
+      await fs.mkdir(path.dirname(external), { recursive: true });
+      await fs.writeFile(external, '[Service]');
+      await install();
+      await expect(fs.realpath(file)).resolves.toEqual(realpathSync(file));
+      await expect(fs.readdir(path.dirname(file))).resolves.toContain(unit);
+      await expect(fs.realpath(external)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(fs.readdir(path.dirname(external))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      await fs.rm(sibling, { recursive: true, force: true });
+    }
+  });
+
   it('reserves service and environment directories before any runner installation', async () => {
     const dir = path.dirname(file);
     for (const target of [
@@ -200,17 +220,20 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     );
   });
 
-  it.each(['XDG_CONFIG_DIRS', 'XDG_DATA_DIRS', 'SSL_CERT_DIR'])(
-    'checks each directory in the installed %s list',
-    async (name) => {
-      const workspace = path.join(root, 'workspace');
-      await install(
-        `Environment=PATH=/usr/bin "${name}=/etc/xdg:${workspace}/settings"`,
-      );
-      await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
-      await add(path.join(root, 'other'));
-    },
-  );
+  it.each([
+    'XDG_CONFIG_DIRS',
+    'XDG_DATA_DIRS',
+    'SSL_CERT_DIR',
+    'PYTHONPATH',
+    'TOOL_SEARCH',
+  ])('checks each directory in the installed %s list', async (name) => {
+    const workspace = path.join(root, 'workspace');
+    await install(
+      `Environment=PATH=/usr/bin "${name}=/etc/xdg:${workspace}/settings"`,
+    );
+    await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+    await add(path.join(root, 'other'));
+  });
 
   it.each(['PassEnvironment', 'UnsetEnvironment'])(
     'rejects a first PATH assignment in %s',
@@ -221,6 +244,25 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       );
     },
   );
+
+  it.each(['relative', '', '%h/lib'])(
+    'refuses an ambiguous first directory %j before an absolute search path',
+    async (first) => {
+      await install(`Environment=PATH=/usr/bin TOOL_SEARCH=${first}:/opt/lib`);
+      await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+        'Check the Environment directive',
+      );
+    },
+  );
+
+  it('protects a literal configuration path with a colon in a directory name', async () => {
+    const workspace = path.join(root, 'repo:', 'work');
+    await install(
+      `Environment=PATH=/usr/bin "TOOL_SETTINGS=${workspace}/settings"`,
+    );
+    await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+    await add(path.join(root, 'other'));
+  });
 
   it('requires an explicit service search path before widening roots', async () => {
     await install('');
@@ -356,6 +398,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'Environment=ENV=/opt/startup',
     'Environment=GIT_CONFIG_COUNT=1',
     'Environment=GIT_CONFIG_VALUE_0=/opt/tool',
+    'Environment=PYTHONPATH=relative',
     'EnvironmentFile=-/etc/runner',
     'ExecSearchPath=/opt/bin',
     'PassEnvironment=LANG PATH',
@@ -384,7 +427,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
 
   it('allows unrelated manager variables alongside a literal PATH', async () => {
     await install(
-      'Environment=PATH=/usr/bin:/bin\nPassEnvironment=LANG\nUnsetEnvironment=DEBUG',
+      'Environment=PATH=/usr/bin:/bin HTTPS_PROXY=https://proxy.example:8443 LANG=en_US.UTF-8\nPassEnvironment=LANG\nUnsetEnvironment=DEBUG',
     );
     await add(path.join(root, 'workspace'));
   });

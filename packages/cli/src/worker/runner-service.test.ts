@@ -49,7 +49,6 @@ const args = [
   '--manager-config',
   '/tmp/runner.json',
 ];
-
 describe.runIf(process.platform === 'linux')('runner service', () => {
   let root: string;
   let file: string;
@@ -98,6 +97,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
             : 'not-found',
           FragmentPath: file,
           DropInPaths: '',
+          NeedDaemonReload: 'no',
           ActiveState: activeState,
           UnitFileState: enabled ? 'enabled' : 'disabled',
           Result: result,
