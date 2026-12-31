@@ -1695,24 +1695,20 @@ describe('runNonInteractiveStreamJson', () => {
     async (signal) => {
       const baseline = process.listenerCount(signal);
       let endInput!: () => void;
-      const inputEnded = new Promise<void>((resolve) => {
-        endInput = resolve;
+      const inputEnded = new Promise<void>((r) => {
+        endInput = r;
       });
       mockInputReader.close = vi.fn(() => endInput());
-      // eslint-disable-next-line require-yield -- an open, silent input yields nothing
+      // eslint-disable-next-line require-yield -- open idle pipe yields nothing
       mockInputReader.read = async function* () {
-        // Nothing arrives and the input never reaches EOF on its own, like an
-        // SDK or IDE pipe that is still open while the session is idle.
         await inputEnded;
       };
-
       const run = runNonInteractiveStreamJson(config, '');
       await vi.waitFor(() => {
         expect(process.listenerCount(signal)).toBe(baseline + 1);
       });
       process.emit(signal, signal);
       await run;
-
       expect(mockInputReader.close).toHaveBeenCalled();
       expect(mockBackgroundShellRegistry.abortAll).toHaveBeenCalled();
       expect(process.listenerCount(signal)).toBe(baseline);
@@ -1729,8 +1725,7 @@ describe('runNonInteractiveStreamJson', () => {
       const initRequest = createControlRequest('initialize');
       const userMessage = createUserMessage('first turn');
 
-      // Block the in-flight user turn so the continuation accepted below stays
-      // queued (pendingContinueTurn) instead of being picked up by the work loop.
+      // Block the first turn so the continuation stays queued.
       let releaseFirstTurn!: () => void;
       runNonInteractiveMock.mockImplementationOnce(
         () =>
@@ -1738,21 +1733,15 @@ describe('runNonInteractiveStreamJson', () => {
             releaseFirstTurn = resolve;
           }),
       );
-
       mockInputReader.read = async function* () {
         yield initRequest;
         yield userMessage;
-        // Wait until the first (user-message) turn is actually running.
         await vi.waitFor(() => {
           expect(runNonInteractiveMock).toHaveBeenCalledTimes(1);
           expect(getControlContext()).toBeDefined();
         });
-        // Accept a continuation: an interrupted turn exists and no continuation is
-        // pending yet, so pendingContinueTurn becomes true. ensureProcessingStarted
-        // is a no-op because the user-message work loop is already running.
+        // Accept a continuation while the first turn is running, then shut down.
         continueResults.push(await getControlContext()?.onContinueLastTurn?.());
-        // Begin a real session shutdown before the continuation can run, then
-        // let the work loop unwind. Its abort guard skips the pending work.
         process.emit(signal, signal);
         releaseFirstTurn();
       };
