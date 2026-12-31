@@ -106,7 +106,26 @@ it.each([
   await check(records, kind === 'continued');
 });
 
-it.each(['complete', 'missing', 'unrelated'])(
+it.each(['system', 'attachment'])(
+  'accepts the last reply or the trailing %s as a checkpoint',
+  async (type) => {
+    const start = prompt(null);
+    const end = reply(start.uuid);
+    const extra = {
+      type,
+      uuid: randomUUID(),
+      parentUuid: end.uuid,
+      ...(type === 'system'
+        ? { subtype: 'turn_duration', content: '1s' }
+        : { attachment: { type: 'hook_success', content: 'ok' } }),
+    };
+    await check([start, end, extra, leaf(extra.uuid)], true);
+    await check([start, end, extra, leaf(end.uuid)], true);
+    await check([start, end, extra, leaf(end.uuid, true)], false);
+  },
+);
+
+it.each(['complete', 'missing', 'unrelated', 'retried', 'discarded'])(
   'checks parallel tool calls with a %s sibling result',
   async (kind) => {
     const start = prompt(null);
@@ -120,14 +139,21 @@ it.each(['complete', 'missing', 'unrelated'])(
       },
     });
     const records: object[] = [start, call];
-    if (kind !== 'missing')
-      records.push({
-        ...result('a', call.uuid),
-        parentUuid: kind === 'complete' ? call.uuid : randomUUID(),
-      });
+    if (kind === 'retried' || kind === 'discarded') {
+      const old = result('a', call.uuid);
+      records.push(old, leaf(old.uuid), leaf(call.uuid, true));
+    }
+    if (kind !== 'missing' && kind !== 'discarded') {
+      const a = result('a', call.uuid);
+      if (kind === 'unrelated') a.parentUuid = randomUUID();
+      records.push(a, leaf(a.uuid));
+    }
     const last = result('b', call.uuid);
     const end = reply(last.uuid);
-    await check([...records, last, end, leaf(end.uuid)], kind === 'complete');
+    await check(
+      [...records, last, end, leaf(end.uuid)],
+      kind === 'complete' || kind === 'retried',
+    );
   },
 );
 

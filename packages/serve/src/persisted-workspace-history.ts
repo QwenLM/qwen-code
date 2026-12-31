@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { Response } from 'express';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
   getHarnessProjectDir,
   readHarnessTranscriptMetaAsync,
@@ -371,6 +372,13 @@ async function readLegacyHead(file: string) {
     cwd: string;
   }>(file, 1);
   return complete && records.length === 1 ? records[0] : undefined;
+}
+
+export function readHistoryFileStat(file: string) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1n)
+    throw new SessionTranscriptChangedError();
+  return stat;
 }
 
 async function verifyHistoryFile(

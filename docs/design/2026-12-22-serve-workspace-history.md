@@ -130,8 +130,10 @@ For two copies with identical ID spelling and state, require the same
 verified owner and prefer Harness for replay. Matching worktree copies
 remain readable. A foreign copy, ambiguous spelling or conflicting state
 cannot authorize a read. Check the selected layout and file identities
-again before returning replay or details. Read archive generations beside
-the active file in that layout. A verified Harness-only session has no
+again before returning replay or details. For resource reads, check each
+copy's link count, size, change time and archive generation, including the
+legacy copy that supplies the artifact snapshot. Read each generation beside
+its active file even when the transcript is archived. A verified Harness-only session has no
 legacy artifact snapshot and returns an empty library even when the workspace
 is running and the session is unloaded. Track changes to both layouts in
 the artifact cache.
@@ -158,7 +160,8 @@ If resume skipped that interrupted message, require the converter's message
 ID and a later prompt on the completed branch.
 An unmatched pending tail still blocks the move. Record the legacy file's identity,
 size, modification and change times before checking completion. Reject
-changes to either file or the set of sources before the move. Hand the
+changes to either file or the set of sources before the move. Report a
+disappearing legacy copy as a transcript change. Hand the
 pair to Core once under its two archive locks. Core may append a title
 to the preferred file during restore. Verify that both original files
 reached their respective destinations before reporting success.
@@ -170,8 +173,10 @@ the pair, which requires online maintenance. Verify with a resumed legacy
 fixture, concurrent writes, rename failures and repeated archive/restore.
 
 Stream the original entries under the lease. Resolve the active branch
-before checking calls and replies. Count parallel results linked to the
-same assistant. A completed turn with a new checkpoint supersedes a
+before checking calls and replies. Group parallel results by assistant
+within one turn, separating retries after a rewind. A checkpoint following
+an attachment or ordinary system message can name that record or the latest
+conversation message. A completed turn with a new checkpoint supersedes a
 historical rewind. Reject a trailing rewind or an invalid leaf. A compact
 summary and its prefix carry the previous turn's completion state. Follow
 a retained tail even when written before its summary.
@@ -181,7 +186,9 @@ completed worktree visits. Ignore explicit empty checkpoints before the
 first message. Sidechain messages neither complete a main turn nor clear
 its pending tool calls. A worktree relocation must match the following
 worktree state and its original workspace. A validated `pendingExit`
-returns the runtime to that workspace. Refuse uncertain records, open
+returns the runtime to that workspace. Compare paths case-insensitively
+on Windows, as in the workspace ownership check. Refuse malformed JSON
+or content blocks, uncertain records, open
 worktrees and unrelated relocation. Preserve Core's
 duplicate-title handling. Verify with native and forked CLI conversations
 including a tool call, a restart after the

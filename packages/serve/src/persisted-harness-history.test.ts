@@ -853,6 +853,36 @@ it('paginates a mixed catalog without duplicates and checks both copies', async 
   await get('/session/' + third + '/transcript').expect(404);
 });
 
+it.each(['generation', 'hard link', 'append'])(
+  'discards archived artifacts after a legacy-only %s change',
+  async (change) => {
+    const legacy = write(first, true);
+    harness(first, true);
+    const route = '/session/' + first + '/artifact-library';
+    await get(route).expect(200);
+    const read = SessionService.prototype.readSessionArtifactSnapshot;
+    const spy = vi
+      .spyOn(SessionService.prototype, 'readSessionArtifactSnapshot')
+      .mockImplementationOnce(async function (this: SessionService, id) {
+        const snapshot = await read.call(this, id);
+        if (change === 'generation') {
+          fs.writeFileSync(
+            path.join(chats, id + '.jsonl.archive-generation'),
+            randomUUID(),
+          );
+        } else if (change === 'hard link') {
+          fs.linkSync(legacy, path.join(root, 'linked'));
+        } else {
+          fs.appendFileSync(legacy, '\n');
+        }
+        return snapshot;
+      });
+    const response = await get(route).expect(409);
+    expect(spy).toHaveBeenCalledOnce();
+    expect(response.body.code).toBe('session_transcript_changed');
+  },
+);
+
 it.each(['generation', 'shadow'])(
   'discards details when the %s changes during a read',
   async (change) => {

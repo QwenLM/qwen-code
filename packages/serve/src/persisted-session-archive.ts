@@ -20,7 +20,10 @@ import {
   SessionService,
   type SessionArchiveState,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import {
+  SessionTranscriptChangedError,
+  SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { readSessionArchiveGeneration } from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
 import { readManagedExecutionEvidenceSync } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import {
@@ -50,6 +53,7 @@ import {
 } from './daemon-discovery.js';
 import {
   hasWorkspacePathConflict,
+  readHistoryFileStat,
   verifyHistorySession,
   type PersistedWorkspaceHistory,
 } from './persisted-workspace-history.js';
@@ -98,6 +102,16 @@ function finishedBranch(branch: HarnessNode[]) {
   return completed && !pending.size;
 }
 
+function sameHistoryPath(value: unknown, expected: string | undefined) {
+  return (
+    value === expected ||
+    (os.platform() === 'win32' &&
+      typeof value === 'string' &&
+      expected !== undefined &&
+      value.toLowerCase() === expected.toLowerCase())
+  );
+}
+
 // The replay projection omits stop reasons. For maintenance we need positive
 // evidence of a finished turn, even when the transcript ends in a title.
 async function completedHarnessReply(
@@ -112,19 +126,26 @@ async function completedHarnessReply(
     const entries: HarnessNode[] = [];
     const siblingResults = new Map<string, string[]>();
     let leaf: string | undefined;
+    let conversationLeaf: string | undefined;
     let worktree: string | undefined;
     let relocation: string | undefined;
     let retained: string | undefined;
     let invalidCursor = false;
     for await (const line of handle.readLines()) {
       if (!line.trim()) continue;
-      const entry = JSON.parse(line) as Record<string, unknown>;
+      let entry: Record<string, unknown>;
+      try {
+        entry = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return false;
+      }
       if (
+        !entry ||
         !isHarnessEntryObject(entry) ||
         (entry['sessionId'] !== undefined && entry['sessionId'] !== id) ||
         (entry['cwd'] !== undefined &&
-          entry['cwd'] !== cwd &&
-          entry['cwd'] !== worktree)
+          !sameHistoryPath(entry['cwd'], cwd) &&
+          !sameHistoryPath(entry['cwd'], worktree))
       )
         return false;
       if (entry['isSidechain'] === true) continue;
@@ -133,7 +154,7 @@ async function completedHarnessReply(
       if (type === 'relocated') {
         const target = entry['relocatedCwd'];
         if (typeof target !== 'string' || !target) return false;
-        if (target !== cwd) relocation = target;
+        if (!sameHistoryPath(target, cwd)) relocation = target;
         continue;
       }
       if (type === 'worktree-state') {
@@ -149,14 +170,14 @@ async function completedHarnessReply(
         const root = state?.['worktreePath'];
         const target = state?.['worktreeCwd'] ?? root;
         if (
-          state?.['originalCwd'] !== cwd ||
+          !sameHistoryPath(state?.['originalCwd'], cwd) ||
           state['sessionId'] !== id ||
           typeof root !== 'string' ||
           !path.isAbsolute(root) ||
           typeof target !== 'string' ||
           !path.isAbsolute(target) ||
           !isWithinRoot(target, root) ||
-          (relocation && relocation !== target)
+          (relocation && !sameHistoryPath(relocation, target))
         )
           return false;
         relocation = undefined;
@@ -171,8 +192,11 @@ async function completedHarnessReply(
         const current =
           typeof target === 'string' &&
           target &&
-          (target === leaf || (target === retained && !entry['explicit']));
+          (target === leaf ||
+            target === conversationLeaf ||
+            (target === retained && !entry['explicit']));
         invalidCursor = Boolean(entry['rewound']) || !(initial || current);
+        if (invalidCursor) siblingResults.clear();
         if (current) leaf = target;
         entries.push({ type, leafUuid: target });
         continue;
@@ -192,6 +216,8 @@ async function completedHarnessReply(
           | { preservedSegment?: { tailUuid?: string } }
           | undefined;
         retained = metadata?.preservedSegment?.tailUuid ?? leaf;
+        conversationLeaf = uuid;
+        siblingResults.clear();
       }
       leaf = uuid;
       const node: HarnessNode = {
@@ -203,6 +229,10 @@ async function completedHarnessReply(
       };
       entries.push(node);
       if (type !== 'user' && type !== 'assistant') continue;
+      conversationLeaf = uuid;
+      // A retry can reuse the same assistant UUID after a rewind or a new turn.
+      if (type === 'assistant' || !entry['sourceToolAssistantUUID'])
+        siblingResults.clear();
       if (entry['sessionId'] !== id) return false;
       if (
         type === 'user' &&
@@ -224,6 +254,8 @@ async function completedHarnessReply(
       if (!Array.isArray(message.content)) return false;
       let text = false;
       for (const block of message.content as Array<Record<string, unknown>>) {
+        if (!block || typeof block !== 'object' || Array.isArray(block))
+          return false;
         if (block['type'] === 'tool_use' || block['type'] === 'tool_result') {
           const result = block['type'] === 'tool_result';
           if (result !== (type === 'user')) return false;
@@ -630,8 +662,7 @@ export async function changeHistoryArchive(
     checkMaintenance(history, id, sources, from, sourceSidecarNames);
     // The lease excludes writers by session ID but tracks the content of
     // only the preferred file. A restore may append a title to that file.
-    const shadowStat =
-      legacyShadow && fs.lstatSync(legacyShadow.file, { bigint: true });
+    const shadowStat = legacyShadow && readHistoryFileStat(legacyShadow.file);
     // Archived files use the generations beside their active paths.
     const generations =
       from === 'archived'
@@ -665,7 +696,7 @@ export async function changeHistoryArchive(
                 throw new SessionConflictError(id);
             }
             if (legacyShadow && shadowStat) {
-              const current = fs.lstatSync(legacyShadow.file, { bigint: true });
+              const current = readHistoryFileStat(legacyShadow.file);
               if (
                 current.size !== shadowStat.size ||
                 current.mtimeNs !== shadowStat.mtimeNs ||
@@ -755,6 +786,7 @@ export async function changeHistoryArchive(
             error instanceof HistoryWriteError ||
             error instanceof HistoryBusyError ||
             error instanceof SessionArchivingError ||
+            error instanceof SessionTranscriptChangedError ||
             error instanceof SessionConflictError
               ? error
               : new Error('Session maintenance could not be verified'),
