@@ -109,6 +109,16 @@ it.each([
   [{ ...item, id: '' }],
   [{ ...item, sessions: [{ id: 'broken', title: {} }] }],
   [item, { ...item, workspaceId: 'other' }],
+  [{ ...item, external: true }],
+  [{ ...item, canReleaseExternal: true }],
+  [
+    { ...item, external: true, state: 'unknown' },
+    { ...item, external: true, state: 'unknown', canReleaseExternal: true },
+  ],
+  [
+    { ...item, state: 'unknown', external: true },
+    { ...item, state: 'unknown', external: false },
+  ],
 ])('fails closed on malformed inventory %#', async (...items) => {
   request.mockResolvedValueOnce(Response.json({ items }));
   await click('Runtime resources');
