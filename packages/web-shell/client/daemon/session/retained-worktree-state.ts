@@ -102,6 +102,7 @@ export function createRetainedWorktreeTracker(
         errorStatus,
         loadingTranscript: undefined,
         catchingUp: undefined,
+        transcriptTooLarge: undefined,
       }));
     },
   };

@@ -115,8 +115,13 @@ function Reader({ client, workspaceCwd, sessionId }: Props) {
   const current = history?.client === client ? history : undefined;
   const messages = useMemo(() => {
     if (!current) return [];
+    // Trim-free: the default 1000-block/128MB window would silently drop the
+    // oldest loaded pages once the user pages far enough back.
     const { blocks } = reduceDaemonTranscriptEvents(
-      createDaemonTranscriptState(),
+      createDaemonTranscriptState({
+        maxBlocks: Number.MAX_SAFE_INTEGER,
+        maxRetainedBytes: Number.POSITIVE_INFINITY,
+      }),
       current.events.flatMap((event) => normalizeDaemonEvent(event)),
     );
     return transcriptBlocksToLocalizedMessages(blocks, t, false, {
