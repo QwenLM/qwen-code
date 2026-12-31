@@ -114,6 +114,45 @@ it('labels concurrent activity separately without leaking arguments or polling o
   expect(button.textContent).not.toContain('Session background');
 });
 
+it('switches only a linked bar to package counts and reverts on data loss', async () => {
+  const task = { ...build, command: 'npm run build' };
+  const outputTail =
+    'Scope: 2 of 3 workspace projects\npackages/private build$ secret\npackages/private build: Done\npackages/other build$ tsc';
+  const result = {
+    ...runtime,
+    runtime: {
+      ...runtime.runtime,
+      outputTail,
+      outputBytes: outputTail.length + 1,
+    },
+  };
+  getTaskRuntime.mockReset().mockResolvedValue(result);
+  const button = await renderWait([task]);
+  const width = () =>
+    parseFloat(
+      button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
+    );
+  expect(width()).toBeCloseTo(66.67);
+  expect(button.textContent).toContain(
+    'Session background · npm run build · Packages built 1/2',
+  );
+  expect(button.outerHTML).not.toMatch(/secret|private|Scope/);
+  await renderWait([task], 'Wait for bg_build');
+  expect(width()).toBe(50);
+  expect(button.textContent).not.toContain('Session background');
+  act(() => vi.advanceTimersByTime(1000));
+  expect(button.textContent).toContain('0:01 left in wait');
+  expect(width()).toBe(50);
+  expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+  getTaskRuntime.mockResolvedValue({
+    ...result,
+    runtime: { ...result.runtime, outputTailTruncated: true },
+  });
+  await renderWait([{ ...task }], 'Wait for bg_build');
+  expect(button.textContent).not.toContain('Packages built');
+  expect(width()).toBeCloseTo(83.33);
+});
+
 it('uses only the explicit target and keeps terminal results distinct from waiting', async () => {
   getTaskRuntime.mockReset();
   const tasks = [build, { ...build, id: 'bg_other', command: 'npm test' }];

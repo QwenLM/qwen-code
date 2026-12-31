@@ -1,4 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  buildTailBytes,
+  isWorkspaceBuild,
+  workspaceBuildProgress,
+} from './workspace-build-progress';
 import type { ACPToolCall } from '../../adapters/types';
 import { useShellDetails } from '../../shellDetailsContext';
 import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
@@ -107,9 +112,28 @@ function clock(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-function WaitActivity({ reason, now }: { reason?: string; now: number }) {
+function WaitTrack({ fraction }: { fraction: number }) {
+  return (
+    <span className={styles.track} aria-hidden="true">
+      <span style={{ width: `${fraction * 100}%` }} />
+    </span>
+  );
+}
+
+function WaitActivity({
+  reason,
+  now,
+  fraction,
+  enabled,
+}: {
+  reason?: string;
+  now: number;
+  fraction: number;
+  enabled: boolean;
+}) {
   const { t } = useI18n();
-  const details = useShellDetails();
+  const context = useShellDetails();
+  const details = enabled ? context : undefined;
   const { sessionId, getTaskRuntime, runningShells = [] } = details ?? {};
   const ids = reason?.match(/\bbg_[\w-]+/g);
   const task = ids
@@ -121,16 +145,31 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
       : undefined;
   const running =
     task?.isBackgrounded && task.status === 'running' ? task : undefined;
+  const { id, startTime, command } = running ?? {};
+  const source = useMemo(
+    () => ({
+      sessionId,
+      id,
+      startTime,
+      parse:
+        command && isWorkspaceBuild(command)
+          ? workspaceBuildProgress()
+          : undefined,
+    }),
+    [command, id, startTime, sessionId],
+  );
   const [sample, setSample] = useState<{
-    sessionId: string;
-    id: string;
     at: number;
+    source: typeof source;
+    progress?: { done: number; total: number };
   }>();
 
   useEffect(() => {
     if (!running || !sessionId || !getTaskRuntime || document.hidden) return;
     let disposed = false;
-    void getTaskRuntime(running.id, { tailBytes: 1 })
+    void getTaskRuntime(running.id, {
+      tailBytes: source.parse ? buildTailBytes : 1,
+    })
       .then((result) => {
         if (disposed) return;
         const { runtime } = result;
@@ -140,8 +179,8 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
             runtime?.outputBytes &&
             runtime.outputAgeMs !== undefined
             ? {
-                sessionId,
-                id: running.id,
+                source,
+                progress: source.parse?.(runtime),
                 at: Date.now() - runtime.outputAgeMs,
               }
             : undefined,
@@ -153,7 +192,9 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
     return () => {
       disposed = true;
     };
-  }, [getTaskRuntime, running, sessionId]);
+  }, [getTaskRuntime, source, running, sessionId]);
+
+  const timer = <WaitTrack fraction={fraction} />;
 
   // Session polling pauses while the tasks panel owns refreshes.
   if (
@@ -161,27 +202,43 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
     details?.snapshotAt !== undefined &&
     now - details.snapshotAt > 10000
   )
-    return null;
+    return timer;
   const background = t('runningCommands.live.background');
-  if (!task?.isBackgrounded) {
-    return !ids && runningShells.length > 1 ? (
-      <span className={styles.activity}>
-        {background} · {t('tasks.running')} × {runningShells.length}
-      </span>
-    ) : null;
-  }
+  const current = sample?.source === source ? sample : undefined;
+  const progress = current?.progress;
+  const count = progress && (
+    <>
+      {t('runningCommands.live.packages')}{' '}
+      <bdi dir="ltr">
+        {progress.done}/{progress.total}
+      </bdi>
+    </>
+  );
   return (
-    <span className={styles.activity}>
-      {!ids && `${background} · `}
-      <MachineText>{describeCommand(task.command).core}</MachineText>
-      {' · '}
-      {t(`tasks.${task.status}`)}
-      {running &&
-        sample &&
-        sample.id === task.id &&
-        sample.sessionId === sessionId &&
-        ` · ${t('runningCommands.live.outputAge', { time: formatLiveElapsed(now - sample.at) })}`}
-    </span>
+    <>
+      {ids && progress ? (
+        <WaitTrack fraction={progress.done / progress.total} />
+      ) : (
+        timer
+      )}
+      {task?.isBackgrounded ? (
+        <span className={styles.activity}>
+          {!ids && `${background} · `}
+          <MachineText>{describeCommand(task.command).core}</MachineText>
+          {' · '}
+          {count ?? t(`tasks.${task.status}`)}
+          {current &&
+            ` · ${t('runningCommands.live.outputAge', { time: formatLiveElapsed(now - current.at) })}`}
+        </span>
+      ) : (
+        !ids &&
+        runningShells.length > 1 && (
+          <span className={styles.activity}>
+            {background} · {t('tasks.running')} × {runningShells.length}
+          </span>
+        )
+      )}
+    </>
   );
 }
 
@@ -256,22 +313,20 @@ export function LiveCommandSummary({
             )}
             {elapsed !== undefined && seconds !== undefined && (
               <>
-                <span className={styles.track} aria-hidden="true">
-                  <span
-                    style={{
-                      width: `${seconds ? Math.min(1, elapsed / seconds) * 100 : 100}%`,
-                    }}
-                  />
-                </span>
                 <span>
                   {t('runningCommands.live.remaining', {
                     time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
                   })}
                 </span>
-                {commands.length === 1 &&
-                  formattedDescription === description && (
-                    <WaitActivity reason={formattedDescription} now={now} />
-                  )}
+                <WaitActivity
+                  reason={formattedDescription}
+                  enabled={
+                    commands.length === 1 &&
+                    formattedDescription === description
+                  }
+                  now={now}
+                  fraction={seconds ? Math.min(1, elapsed / seconds) : 1}
+                />
               </>
             )}
           </span>
