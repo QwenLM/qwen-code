@@ -187,8 +187,11 @@ function status() {
 function setConnectionField(key: string, value: unknown) {
   (connection as unknown as Record<string, unknown>)[key] = value;
 }
-it('bridges Tab between filter fields and lets rows take native Tab', () => {
+it('bridges Tab between filter fields and leaves the menu from a row or input', () => {
   const root = mountReact(panel(false));
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
   openSideTaskMenu(root);
   const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
   const search = document.querySelector<HTMLInputElement>(
@@ -202,16 +205,63 @@ it('bridges Tab between filter fields and lets rows take native Tab', () => {
   const toRow = pressKey(select, 'Tab');
   expect(toRow.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(row);
-  const rowForward = pressKey(row, 'Tab');
-  expect(rowForward.defaultPrevented).toBe(false);
-  expect(document.activeElement).toBe(row);
   const rowBackward = pressKey(row, 'Tab', true);
   expect(rowBackward.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(select);
   pressKey(select, 'Tab', true);
   expect(document.activeElement).toBe(search);
   const leaveBackward = pressKey(search, 'Tab', true);
-  expect(leaveBackward.defaultPrevented).toBe(false);
+  expect(leaveBackward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(trigger);
+
+  openSideTaskMenu(root);
+  const nextRow = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => nextRow.focus());
+  const rowForward = pressKey(nextRow, 'Tab');
+  expect(rowForward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(trigger);
+  expect(trigger.closest('[role="menu"]')).toBeNull();
+});
+
+it('moves focus from a menu row to the next visible control outside', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  const next = document.createElement('button');
+  next.textContent = 'After menu';
+  Object.defineProperty(next, 'getClientRects', {
+    value: () => [{}],
+  });
+  const guard = document.createElement('span');
+  guard.setAttribute('data-radix-focus-guard', '');
+  guard.tabIndex = 0;
+  Object.defineProperty(guard, 'getClientRects', {
+    value: () => [{}],
+  });
+  document.body.append(guard, next);
+  try {
+    act(() => row.focus());
+    const event = pressKey(row, 'Tab');
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(next);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  } finally {
+    guard.remove();
+    next.remove();
+  }
+});
+
+it('enters the filter when the menu container receives Tab', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  act(() => menu.focus());
+  expect(document.activeElement).toBe(menu);
+  const event = pressKey(menu, 'Tab');
+  expect(event.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(search);
 });
 
@@ -294,25 +344,41 @@ it('keeps filter focus when pointer enters an open submenu', async () => {
   expect(document.activeElement).toBe(search);
 });
 
-it('lets Tab fall through from an open submenu', async () => {
+it('returns from a submenu item and leaves the menu on Tab', async () => {
   const root = mountReact(panel(false, 'parent', true));
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
   openSideTaskMenu(root);
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
   const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => search.focus());
+  act(() => row.dispatchEvent(pointerEvent('pointermove')));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  let openItem = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Open'))!;
+  act(() => openItem.dispatchEvent(pointerEvent('pointermove')));
+  expect(document.activeElement).toBe(search);
+  const backward = pressKey(openItem, 'Tab', true);
+  expect(backward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(row);
+
   await act(async () => {
     row.click();
     await Promise.resolve();
   });
-  const openItem = Array.from(
+  openItem = Array.from(
     document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
   ).find((item) => item.textContent?.includes('Open'))!;
   act(() => openItem.focus());
-  expect(document.activeElement).toBe(openItem);
   const forward = pressKey(openItem, 'Tab');
-  expect(forward.defaultPrevented).toBe(false);
-  expect(document.activeElement).toBe(openItem);
-  const backward = pressKey(openItem, 'Tab', true);
-  expect(backward.defaultPrevented).toBe(true);
-  expect(document.activeElement).toBe(row);
+  expect(forward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(trigger);
 });
 
 it('closes the previous submenu when hovering another row', async () => {
@@ -427,12 +493,56 @@ it('allows hover after a WebKit keyCode 229 submit keydown', async () => {
   });
   Object.defineProperty(submit, 'keyCode', { value: 229 });
   act(() => input.dispatchEvent(submit));
+  expect(submit.defaultPrevented).toBe(false);
   act(() => row.dispatchEvent(pointerEvent('pointermove')));
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
   });
   expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
   expect(document.activeElement).toBe(input);
+});
+
+it('prevents non-IME Enter in the title search', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  act(() => input.focus());
+  const enter = new KeyboardEvent('keydown', {
+    key: 'Enter',
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => input.dispatchEvent(enter));
+  expect(enter.defaultPrevented).toBe(true);
+  const composing = new KeyboardEvent('keydown', {
+    key: 'Enter',
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(composing, 'isComposing', { value: true });
+  act(() => input.dispatchEvent(composing));
+  expect(composing.defaultPrevented).toBe(false);
+});
+
+it('ignores Escape on a WebKit keyCode 229 composition cancel', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  act(() => input.focus());
+  const escape = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(escape, 'keyCode', { value: 229 });
+  act(() => input.dispatchEvent(escape));
+  expect(escape.defaultPrevented).toBe(false);
+  expect(escape.key).toBe('Escape');
+  expect(document.querySelector('[role="menu"]')).not.toBeNull();
 });
 
 it('cancels a pending submenu hover open when composition starts', async () => {
@@ -694,6 +804,12 @@ it('keeps filter focus inside a shadow-DOM portal', async () => {
     });
     expect(portal.querySelectorAll('[role="menu"]')).toHaveLength(2);
     expect(shadow.activeElement).toBe(input);
+    const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Side task'),
+    )!;
+    const leave = pressKey(input, 'Tab', true);
+    expect(leave.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(trigger);
   } finally {
     host.remove();
   }

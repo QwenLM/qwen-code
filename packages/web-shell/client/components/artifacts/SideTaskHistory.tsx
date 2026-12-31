@@ -15,6 +15,23 @@ import {
 } from './use-side-task-status';
 import styles from './ArtifactPanel.module.css';
 
+function findElementById(
+  root: Document | ShadowRoot,
+  id: string,
+): HTMLElement | null {
+  const direct = Array.from(root.querySelectorAll<HTMLElement>('[id]')).find(
+    (element) => element.id === id,
+  );
+  if (direct) return direct;
+  for (const element of root.querySelectorAll('*')) {
+    if (element.shadowRoot) {
+      const nested = findElementById(element.shadowRoot, id);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 let submenuFocusRestoreToken = 0;
 
 export function isRestoringSideTaskSubmenuFocus(): boolean {
@@ -95,18 +112,64 @@ export function SideTaskHistory({
         pointerFocusUntil = performance.now() + 50;
       }
     };
+    const focusOutsideMenu = (backward: boolean): boolean => {
+      const menu = filterRef.current?.closest('[role="menu"]');
+      if (!menu) return false;
+      const triggerId = menu.getAttribute('aria-labelledby');
+      const trigger =
+        (triggerId ? findElementById(menu.ownerDocument, triggerId) : null) ??
+        Array.from(
+          eventRoot.querySelectorAll<HTMLElement>('[aria-controls]'),
+        ).find((element) => element.getAttribute('aria-controls') === menu.id);
+      if (!trigger) return false;
+      const triggerRoot = trigger.getRootNode();
+      const searchRoot =
+        triggerRoot instanceof Document || triggerRoot instanceof ShadowRoot
+          ? triggerRoot
+          : eventRoot;
+      const candidates = Array.from(
+        searchRoot.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (element) =>
+          !menu.contains(element) &&
+          !element.closest(
+            '[data-radix-focus-guard], [inert], [aria-hidden="true"]',
+          ) &&
+          !element.hasAttribute('disabled') &&
+          (element === trigger ||
+            (element.tabIndex >= 0 &&
+              !element.hidden &&
+              element.getClientRects().length > 0)),
+      );
+      const index = candidates.indexOf(trigger);
+      const target = candidates[index + (backward ? -1 : 1)] ?? trigger;
+      target.focus();
+      return true;
+    };
     const onKeyDown = (event: Event) => {
       const keyEvent = event as globalThis.KeyboardEvent;
       if (keyEvent.key !== 'Tab') return;
+      allow();
       const raw = keyEvent.composedPath()[0] ?? keyEvent.target;
       if (!(raw instanceof HTMLElement)) return;
       const menu = filterRef.current?.closest('[role="menu"]');
       if (!menu?.contains(raw)) return;
       const input = filterRef.current?.querySelector('input');
       const select = filterRef.current?.querySelector('select');
+      if (raw === menu) {
+        event.stopPropagation();
+        keyEvent.preventDefault();
+        if (!keyEvent.shiftKey || !focusOutsideMenu(true)) input?.focus();
+        return;
+      }
       if (raw !== input && raw !== select) {
         event.stopPropagation();
-        if (!keyEvent.shiftKey) return;
+        if (!keyEvent.shiftKey) {
+          if (focusOutsideMenu(false)) keyEvent.preventDefault();
+          return;
+        }
         keyEvent.preventDefault();
         const submenu = raw.closest('[role="menu"]');
         const trigger =
@@ -121,24 +184,22 @@ export function SideTaskHistory({
         (trigger ?? select)?.focus();
         return;
       }
-      allow();
+      if (raw === input && keyEvent.shiftKey) {
+        event.stopPropagation();
+        if (focusOutsideMenu(true)) keyEvent.preventDefault();
+        return;
+      }
       const row = menu.querySelector<HTMLElement>(
         '[role="menuitem"]:not([aria-disabled="true"])',
       );
-      const next =
-        raw === input
-          ? keyEvent.shiftKey
-            ? null
-            : select
-          : keyEvent.shiftKey
-            ? input
-            : row;
-      if (next) {
-        keyEvent.preventDefault();
-        next.focus();
-      } else {
+      const next = raw === input ? select : keyEvent.shiftKey ? input : row;
+      if (!next) {
         event.stopPropagation();
+        if (focusOutsideMenu(false)) keyEvent.preventDefault();
+        return;
       }
+      keyEvent.preventDefault();
+      next.focus();
     };
     const onPointerMove = (event: Event) => {
       markPointerFocus(event);
@@ -193,7 +254,7 @@ export function SideTaskHistory({
         } else {
           submenuFocusRestoreToken = 0;
         }
-        filterFocusRef.current.focus();
+        filterFocusRef.current.focus({ preventScroll: true });
         return;
       }
       filterFocusRef.current = null;
@@ -252,8 +313,13 @@ export function SideTaskHistory({
             aria-label={t('managed.titleSearch')}
             placeholder={t('managed.titleSearchPlaceholder')}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing)
+              if (
+                event.key === 'Enter' &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
                 event.preventDefault();
+              }
             }}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
