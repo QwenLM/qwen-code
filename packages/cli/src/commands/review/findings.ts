@@ -574,7 +574,7 @@ export function validateFindings(raw: unknown): Finding[] {
  */
 function namesPath(text: string, probe: string): boolean {
   const isNameChar = (c: string | undefined) =>
-    c !== undefined && /[A-Za-z0-9._-]/.test(c);
+    c !== undefined && /[\p{L}\p{N}._-]/u.test(c);
   // `/` is NOT a leading boundary. Probes reach here repo-relative, so a `/`
   // in front means the match sits under some other root —
   // `third_party/packages/cli/src/a.test.ts` is a vendored copy, not this
