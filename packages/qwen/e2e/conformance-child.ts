@@ -90,7 +90,6 @@ const child: ChildUnderTest = {
         NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingRelease]:
         NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.sessionParent]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]:
         'only handles directories and settings kinds yet',
@@ -145,7 +144,6 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask]: NOT_YET,
       [WORKFLOW_ANCESTOR_TRUST_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.updateAutofixWatch]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.resolveSessionAccess]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.liveTaskTool]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.liveSpeakToUser]: NOT_YET,
