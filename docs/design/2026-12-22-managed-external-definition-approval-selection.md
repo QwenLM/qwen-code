@@ -46,7 +46,7 @@ Top-level Sessions on registered external Workspaces can already be created pinn
 - **`packages/cli/src/serve/hosted-harness-session/turn.ts`**:
   - Add `HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE` and `HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE` to the `session.agentDefinition` allowlist in `registerHostedPromptRoute`.
   - Reject any `approvalSelection` on `HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE` whose mode is neither `'default'` nor `'auto-edit'` (`400 invalid_hosted_approval_selection`). Superseded by the [external Shell approval modes](2026-12-31-managed-external-shell-approval-modes.md) design, which admits `yolo`/`auto` once the Harness advertises `external-shell-approval-selection/1`.
-  - Guard the live approval store reader in `hostedApprovalForTurn` with the same external-Shell asking-mode check so live polling fails closed on any non-asking mode.
+  - Guard the live approval store reader in `hostedApprovalForTurn` with the same external-Shell asking-mode check so live polling fails closed on any non-asking mode. Superseded by the [external Shell approval modes](2026-12-31-managed-external-shell-approval-modes.md) design, which replaces that guard with the `external-shell-approval-selection/1` capability gate.
 - **`session-open.ts` definition serialization**: Keep `hostedApprovalDefinition(approval, !agentDefinition && ...)` unchanged so saved `managed-definition` JSON and digests remain identical across existing and newly created pinned Sessions, and initial `agentDefinition` pins survive reconnects unchanged.
 
 ## Constraints, rollout, and risks

@@ -37,6 +37,8 @@ As a result, every foreground Shell command on an external workspace required ma
   - `admitsExternalApprovalMode`: admits `default`, `auto`, `auto-edit`, and `yolo` on `EXTERNAL_SHELL`.
   - `requiresExternalShellApprovalSelection(profile, mode)`: identifies `EXTERNAL_SHELL` holding `yolo` or `auto`.
 - `SessionCreationCommand`, `ExternalWorkspaceSessionPolicies`, `AgentSessionPolicies`, `ManagedAgentStore`, and `ManagedAgentService` thread `harness.supportsExternalShellApprovalSelection()` through creation, `session-options/query` (including external-workspace-only deployments), `session-approval/query`, `session-approval/change`, and `foregroundShell` capability reporting.
+- The Web Shell sends the optional `workspaceId` to `session-options/query` and reloads options after a Workspace switch. For the built-in Agent the server resolves the caller's eligible binding using the same profile precedence as creation. Local Shell can still offer Full Access when an older Harness only allows asking modes on external Shell. Unscoped clients receive the common choices.
+- Both public and Web Shell capability reads and new Turn admission check the immutable initial policy and the current selection. Changing back to an asking mode restores submission only if the initial policy still works. A Session created with `yolo` needs the capability restored. A recorded submission still replays.
 - `QwenHostedHarnessConnector` fails closed before `createOrLoad` and `submitTurn` whenever an `EXTERNAL_SHELL` session holds `yolo` or `auto` (initial, selected, or active-turn snapshot) and the connected Harness lacks `external-shell-approval-selection/1`.
 
 ### 3. Hosted Harness Execution
