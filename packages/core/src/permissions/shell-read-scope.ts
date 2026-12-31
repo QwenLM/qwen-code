@@ -328,6 +328,15 @@ function readWord(node: Parameters<typeof getWordValue>[0]): Word | null {
   };
 }
 
+/** Whether `*` can expand to a word that a program takes for an option. */
+function hasNameLikeOption(directory: string): boolean {
+  try {
+    return fs.readdirSync(directory).some((name) => name.startsWith('-'));
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Splits off the operands of a command. Returns null for an option that is
  * not accepted, or one whose file is not readable.
@@ -336,6 +345,7 @@ function readOperands(
   program: string,
   words: Word[],
   isReadable: (word: Word) => boolean,
+  directories: string[],
 ): Word[] | null {
   const table = OPTION_TABLES.get(program);
   const refused = COMMANDS_WITHOUT_TABLE.get(program);
@@ -359,8 +369,12 @@ function readOperands(
       break;
     }
     if (!word.value.startsWith('-') || word.value === '-') {
-      // Before `--`, a leading wildcard can expand to an option.
-      if ((table || refused) && word.wildcard && /^[*?[]/.test(word.value)) {
+      if (
+        (table || refused) &&
+        word.wildcard &&
+        /^[*?[]/.test(word.value) &&
+        directories.some(hasNameLikeOption)
+      ) {
         return null;
       }
       operands.push(word);
@@ -530,6 +544,7 @@ async function namesOnlyReadablePaths(
         isGit ? `git ${words[0]?.value}` : name,
         isGit ? words.slice(1) : words,
         isReadable,
+        directories,
       );
       const currentDirectory = { value: '.', wildcard: false };
       if (!operands || ![currentDirectory, ...operands].every(isReadable)) {

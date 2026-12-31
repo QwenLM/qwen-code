@@ -78,6 +78,10 @@ describe('isUnpromptedShellRead', () => {
     'cat < /dev/null',
     'cat <<EOF\ntext\nEOF',
     'wc -l src/*.ts',
+    'wc -l *.ts',
+    'ls *.md',
+    'du -h *.ts',
+    'cd src && grep foo *.ts',
     'cd src && cat a.ts',
     'cd src && cd deep && ls',
     '(cd src && ls) | sort',
@@ -94,6 +98,7 @@ describe('isUnpromptedShellRead', () => {
     'grep -rn --include=*.ts foo src',
     'grep -5 -A 3 -e ../foo notes.txt',
     'grep ../foo notes.txt',
+    'grep foo *.txt',
     'grep -n foo ./*.txt',
     'grep -- foo *.txt',
     'grep foo src -m 1 --include "*.ts"',
@@ -163,7 +168,6 @@ describe('isUnpromptedShellRead', () => {
     'cat .[.]/secret.txt',
     'cat */../../secret.txt',
     'grep ../* notes.txt',
-    'grep foo *.txt',
     'echo ../*',
     'ls -*',
     // What only a run can resolve
@@ -242,6 +246,20 @@ describe('isUnpromptedShellRead', () => {
     expect(await runs('ls', base)).toBe(false);
     expect(await runs('cat workspace/notes.txt', base)).toBe(false);
     expect(await runs('pwd', base)).toBe(true);
+  });
+
+  it('asks for a leading wildcard that can expand to an option', async () => {
+    const dashed = path.join(workspace, 'dashed');
+    // `*/secret.txt` becomes `-f../secret.txt`.
+    fs.mkdirSync(path.join(dashed, '-f..'), { recursive: true });
+    fs.writeFileSync(path.join(dashed, '-f..', 'secret.txt'), '');
+    expect(await runs('grep foo */secret.txt', dashed)).toBe(false);
+    expect(await runs('ls [-]*', dashed)).toBe(false);
+    expect(await runs('cd dashed && grep foo *.txt')).toBe(false);
+    expect(await runs('cd missing && grep foo *.txt')).toBe(false);
+    expect(await runs('grep foo ./*/secret.txt', dashed)).toBe(true);
+    expect(await runs('grep -- foo */secret.txt', dashed)).toBe(true);
+    expect(await runs('cat *', dashed)).toBe(true);
   });
 
   it('asks for status expansion in file arguments and redirects', async () => {
