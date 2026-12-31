@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -10,18 +11,25 @@ import java.util.UUID;
 public final class CloneMySqlDrainProbe {
     private CloneMySqlDrainProbe() {}
 
+    record Identity(long connection, long generation, long modified) {}
+
+    record Signals(boolean sessions, boolean transactions, boolean locks, boolean xa) {}
+
     public static void main(String[] args) {
         String report;
         try {
             String database = required("D64_DATABASE");
+            String observer = required("D64_OBSERVER");
+            String password = required("D64_PASSWORD");
             int port = Integer.parseInt(required("D64_PORT"));
             if (!database.matches("[a-zA-Z0-9_]{1,64}") || port < 1 || port > 65535) {
                 throw new IllegalArgumentException();
             }
             String url = "jdbc:mysql://localhost:" + port + "/" + database
                     + "?sslMode=VERIFY_IDENTITY&connectTimeout=3000&socketTimeout=5000&enableQueryTimeouts=false";
-            try (Connection connection = DriverManager.getConnection(url, required("D64_OBSERVER"), required("D64_PASSWORD"))) {
-                report = observe(connection, required("D64_SERVER_UUID"), database, required("D64_OLD_USER"));
+            try (Connection connection = DriverManager.getConnection(url, observer, password);
+                    Connection sentinel = DriverManager.getConnection(url, observer, password)) {
+                report = observe(connection, sentinel, required("D64_SERVER_UUID"), database, required("D64_OLD_USER"));
             }
         } catch (SQLException | RuntimeException failure) {
             report = "HOLD UNKNOWN";
@@ -38,39 +46,90 @@ public final class CloneMySqlDrainProbe {
         return value;
     }
 
-    static String observe(Connection connection, String server, String database, String oldUser) throws SQLException {
+    static String observe(Connection connection, Connection sentinel, String server, String database, String oldUser)
+            throws SQLException {
         try (Statement query = connection.createStatement()) {
-            long id = identity(query, server, database);
-            String account;
-            try (var login = connection.prepareStatement("""
-                    SELECT COUNT(*), COUNT(CASE WHEN account_locked = 'Y' THEN 1 END)
-                    FROM mysql.user WHERE CAST(User AS BINARY) = CAST(? AS BINARY)
-                    """)) {
-                login.setString(1, oldUser);
-                try (ResultSet rows = login.executeQuery()) {
-                    require(rows.next());
-                    long total = rows.getLong(1);
-                    require(!rows.wasNull() && total >= 0);
-                    long locked = rows.getLong(2);
-                    require(!rows.wasNull() && locked >= 0 && locked <= total && !rows.next());
-                    account = total == 0 ? "MISSING" : locked == total ? "ALL_LOCKED" : "NOT_ALL_LOCKED";
-                    checkWarnings(login, rows);
-                }
-            }
-            boolean sessions = present(query, "SELECT 1 FROM performance_schema.threads WHERE TYPE='FOREGROUND' "
-                    + "AND NOT (PROCESSLIST_ID <=> CONNECTION_ID()) LIMIT 1");
-            boolean transactions = present(query, "SELECT 1 FROM information_schema.innodb_trx LIMIT 1");
-            boolean locks = present(query, "SELECT 1 FROM performance_schema.data_locks LIMIT 1");
-            boolean xa = present(query, "XA RECOVER");
-            require(identity(query, server, database) == id && connection.getWarnings() == null);
-            return "HOLD account=" + account + " observed: sessions=" + sessions + " transactions=" + transactions
-                    + " locks=" + locks + " xa=" + xa;
+            long sentinelId = sentinelId(sentinel);
+            Identity identity = identity(query, server, database);
+            require(visible(connection, sentinelId) && xaAdmin(query));
+            String account = account(connection, oldUser);
+            Signals signals = signals(query, identity.connection(), sentinelId);
+            require(account.equals(account(connection, oldUser))
+                    && identity.equals(identity(query, server, database)) && connection.getWarnings() == null);
+            return "HOLD account=" + account + " observed: sessions=" + signals.sessions() + " transactions="
+                    + signals.transactions() + " locks=" + signals.locks() + " xa=" + signals.xa();
         }
     }
 
-    private static long identity(Statement query, String server, String database) throws SQLException {
+    private static long sentinelId(Connection sentinel) throws SQLException {
+        try (Statement query = sentinel.createStatement();
+                ResultSet rows = query.executeQuery("SELECT CONNECTION_ID()")) {
+            require(rows.next());
+            long id = rows.getLong(1);
+            require(id > 0 && !rows.wasNull() && !rows.next());
+            checkWarnings(query, rows);
+            return id;
+        }
+    }
+
+    private static boolean visible(Connection connection, long sentinel) throws SQLException {
+        try (Statement query = connection.createStatement();
+                ResultSet rows = query.executeQuery("SELECT COUNT(*) FROM performance_schema.threads "
+                        + "WHERE TYPE='FOREGROUND' AND PROCESSLIST_ID=" + sentinel)) {
+            require(rows.next());
+            boolean seen = rows.getLong(1) == 1 && !rows.wasNull() && !rows.next();
+            checkWarnings(query, rows);
+            return seen;
+        }
+    }
+
+    private static boolean xaAdmin(Statement query) throws SQLException {
+        require(query.execute("SHOW GRANTS"));
+        try (ResultSet rows = query.getResultSet()) {
+            boolean granted = false;
+            while (rows.next()) {
+                String grant = rows.getString(1);
+                require(grant != null);
+                granted |= grant.contains("ALL PRIVILEGES ON *.*")
+                        || (grant.contains("XA_RECOVER_ADMIN") && grant.contains(" ON *.* "));
+            }
+            checkWarnings(query, rows);
+            return granted;
+        }
+    }
+
+    private static String account(Connection connection, String oldUser) throws SQLException {
+        try (PreparedStatement login = connection.prepareStatement("""
+                SELECT COUNT(*), COUNT(CASE WHEN account_locked = 'Y' THEN 1 END)
+                FROM mysql.user WHERE CAST(User AS BINARY) = CAST(? AS BINARY)
+                """)) {
+            login.setString(1, oldUser);
+            try (ResultSet rows = login.executeQuery()) {
+                require(rows.next());
+                long total = rows.getLong(1);
+                require(!rows.wasNull() && total >= 0);
+                long locked = rows.getLong(2);
+                require(!rows.wasNull() && locked >= 0 && locked <= total && !rows.next());
+                checkWarnings(login, rows);
+                return total == 0 ? "MISSING" : locked == total ? "ALL_LOCKED" : "NOT_ALL_LOCKED";
+            }
+        }
+    }
+
+    private static Signals signals(Statement query, long connection, long sentinel) throws SQLException {
+        return new Signals(
+                present(query, "SELECT 1 FROM performance_schema.threads WHERE TYPE='FOREGROUND' AND PROCESSLIST_ID<>"
+                        + connection + " AND PROCESSLIST_ID<>" + sentinel
+                        + " AND PROCESSLIST_USER IS NOT NULL"
+                        + " AND PROCESSLIST_USER NOT IN ('event_scheduler', 'system user') LIMIT 1"),
+                present(query, "SELECT 1 FROM information_schema.innodb_trx LIMIT 1"),
+                present(query, "SELECT 1 FROM performance_schema.data_locks LIMIT 1"),
+                present(query, "XA RECOVER"));
+    }
+
+    private static Identity identity(Statement query, String server, String database) throws SQLException {
         try (ResultSet rows = query.executeQuery("""
-                SELECT @@server_uuid, DATABASE(), CONNECTION_ID()
+                SELECT @@server_uuid, DATABASE(), CONNECTION_ID(), generation, gmt_modified
                 FROM ma_clone_gate WHERE domain_id=1 AND approved_digest IS NULL
                   AND VERSION() LIKE '8.4.%' AND @@performance_schema=1
                   AND @@global.transaction_isolation='READ-COMMITTED'
@@ -82,10 +141,12 @@ public final class CloneMySqlDrainProbe {
                 """)) {
             require(rows.next() && UUID.fromString(server).toString().equals(server) && server.equals(rows.getString(1))
                     && database.equals(rows.getString(2)));
-            long id = rows.getLong(3);
-            require(id > 0 && !rows.next());
+            long connection = rows.getLong(3);
+            long generation = rows.getLong(4);
+            long modified = rows.getLong(5);
+            require(connection > 0 && !rows.wasNull() && generation >= 0 && modified > 0 && !rows.next());
             checkWarnings(query, rows);
-            return id;
+            return new Identity(connection, generation, modified);
         }
     }
 
