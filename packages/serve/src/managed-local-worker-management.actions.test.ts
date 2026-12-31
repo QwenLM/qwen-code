@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import express from 'express';
 import request from 'supertest';
@@ -71,10 +72,13 @@ function visible(state = 'active') {
     });
 }
 function expectStateQueryIncludesRemoved() {
+  expect(String(upstream.mock.calls[1]?.[0])).toMatch(
+    /\/api\/agent\/web-shell\/v1\/workspaces\/get$/,
+  );
   const body: unknown = JSON.parse(
     String(upstream.mock.calls[1]?.[1]?.body ?? '{}'),
   );
-  expect(body).toMatchObject({ includeRemoved: true });
+  expect(body).toMatchObject({ workspaceId, includeRemoved: true });
 }
 function post(route: string, body: object) {
   return request(app)
@@ -123,6 +127,9 @@ it('checks the owned binding and signed Java visibility before Git and projects 
   expect(
     new Headers(upstream.mock.calls[1]?.[1]?.headers).get('X-Qwen-Signature'),
   ).toMatch(/^v1=/);
+  expect(
+    JSON.parse(String(upstream.mock.calls[1]?.[1]?.body ?? '{}')),
+  ).not.toHaveProperty('includeRemoved');
   expect(upstream.mock.calls[2]).toMatchObject([
     `${gateway}${path}/git`,
     { method: 'POST', body: JSON.stringify({ operation: 'diff' }) },
@@ -189,7 +196,10 @@ it('keeps the original storage receipt key when backfilling a later revision', a
     .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
     .expect(200, workspace);
   expect(JSON.parse(String(upstream.mock.calls[2]?.[1]?.body))).toMatchObject({
-    idempotencyKey: `pw-reg-${workspaceId}:storage`,
+    idempotencyKey: `pw-storage-${createHash('sha256')
+      .update(`${tenantId}\0${workspace.physicalKey}\0${workspaceId}`)
+      .digest('hex')
+      .slice(0, 32)}`,
     identity: { registrationRevision: 7 },
   });
 });

@@ -27,6 +27,7 @@ import {
   type RelayedWorkerReply,
   type RelayedWorkerRequest,
 } from './personal-worker-agent.js';
+import { workspaceIdentity } from './personal-worker-git-legacy.js';
 import type { PersonalWorkerConfig } from './personal-worker-policy.js';
 
 type MockGatewayHarness = Awaited<ReturnType<typeof startMockWorkerGateway>>;
@@ -669,6 +670,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     expect(JSON.parse(register.body!)).toMatchObject({
       allowed: true,
       canonicalRoot: workspace,
+      markerId: (await workspaceIdentity(workspace)).markerId,
     });
 
     // 2. PROVISION with externalStorage (scoped per-test TMPDIR for hermetic spool assertion)

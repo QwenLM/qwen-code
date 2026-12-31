@@ -464,18 +464,13 @@ async function confirmJavaWorkspace(
     actorId,
   );
   if (state !== 'absent') return state;
-  const baseKey = `pw-reg-${workspace.workspaceId}`;
-  // Use Gateway's first-registration key so Java can verify a legacy binding.
-  // Rebinds keep their existing receipt keys.
-  const storageKey =
-    workspace.registrationRevision === 1
-      ? `pw-storage-${createHash('sha256')
-          .update(
-            `${tenantId}\0${workspace.physicalKey}\0${workspace.workspaceId}`,
-          )
-          .digest('hex')
-          .slice(0, 32)}`
-      : `${baseKey}:storage`;
+  // Match the Gateway's deterministic keys for every registration revision so
+  // Java replays or adopts the receipt the Gateway already committed.
+  const bindingHash = createHash('sha256')
+    .update(`${tenantId}\0${workspace.physicalKey}\0${workspace.workspaceId}`)
+    .digest('hex')
+    .slice(0, 32);
+  const storageKey = `pw-storage-${bindingHash}`;
   const storage = await javaOperatorPost(
     java,
     tenantId,
@@ -510,7 +505,7 @@ async function confirmJavaWorkspace(
       registeredAliasId: workspace.workspaceId,
       displayName: workspace.displayName,
       ownerActorId: actorId,
-      idempotencyKey: `${baseKey}:workspace`,
+      idempotencyKey: `pw-workspace-${bindingHash}`,
       requestId: randomUUID(),
     },
   );

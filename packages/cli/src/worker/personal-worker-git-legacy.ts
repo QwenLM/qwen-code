@@ -503,11 +503,7 @@ async function inspect(
         env: gitReaderEnv({ GIT_INDEX_FILE: index }),
       },
     );
-    const cachedPaths = (
-      operation === 'diff'
-        ? new TextDecoder('utf8', { fatal: true }).decode(cachedBytes)
-        : new TextDecoder('utf8').decode(cachedBytes)
-    ).split('\0');
+    const cachedPaths = new TextDecoder('utf8').decode(cachedBytes).split('\0');
     for (const entry of cachedPaths) {
       if (entry && !isWorkspaceFilePath(entry)) throw new Error();
     }
@@ -525,10 +521,7 @@ async function inspect(
       ),
       listUntrackedPaths(root, index, gitDir, deadline - Date.now(), signal),
     ]);
-    const raw =
-      operation === 'diff'
-        ? new TextDecoder('utf8', { fatal: true }).decode(statusBytes)
-        : new TextDecoder('utf8').decode(statusBytes);
+    const raw = new TextDecoder('utf8').decode(statusBytes);
     if (!raw.endsWith('\0')) throw new Error();
     const [header, ...tokens] = raw.slice(0, -1).split('\0');
     const branch = parseStatusBranchLine(header);
