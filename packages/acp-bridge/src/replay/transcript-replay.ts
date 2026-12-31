@@ -1338,6 +1338,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     PendingTranscriptToolCall
   >();
   private readonly usedToolCallIds = new Set<string>();
+  private readonly rewrittenToolCallIds = new Set<string>();
   private readonly gapByChild = new Map<string, TranscriptReplayGapInput>();
   private readonly usage: {
     promptTokens: number;
@@ -1915,10 +1916,26 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       );
     }
     const explicitCallId = extractToolResultCallId(record, result);
+    const pending = explicitCallId
+      ? this.findPendingCall(explicitCallId, toolName)
+      : undefined;
+    // A page can start at a result, and todo_write starts are intentionally omitted.
+    if (explicitCallId && !pending && toolName !== 'todo_write') {
+      this.report(
+        'ambiguous_tool_call_correlation',
+        'No matching pending tool call for this recorded result.',
+        record.uuid,
+        undefined,
+        false,
+      );
+    }
     const callId = explicitCallId
-      ? (this.findPendingCall(explicitCallId, toolName)?.callId ??
-        this.allocateToolCallId(explicitCallId))
+      ? (pending?.callId ?? this.allocateToolCallId(explicitCallId))
       : this.correlateResultCallId(toolName, record.uuid);
+    const closed = this.pendingToolCalls.get(callId);
+    if (this.options.includeTiming && closed?.rawCallId) {
+      this.rewrittenToolCallIds.add(closed.rawCallId);
+    }
     this.pendingToolCalls.delete(callId);
 
     const resultDisplay = result?.['resultDisplay'];
@@ -2141,8 +2158,25 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         );
         return;
       }
-      const callId = payload['callId'];
-      if (!this.pendingToolCalls.has(callId)) {
+      const agents = [...this.pendingToolCalls.values()].filter((pending) => {
+        const name =
+          pending.resolvedToolName?.toLowerCase() ?? pending.toolName;
+        return (
+          (pending.rawCallId ?? pending.callId) === payload['callId'] &&
+          (name === 'agent' || name === 'task')
+        );
+      });
+      if (agents.length > 1) {
+        this.report(
+          'ambiguous_tool_call_correlation',
+          'Skipped subagent readiness matching multiple pending Agent calls.',
+          record.uuid,
+          'systemPayload.callId',
+        );
+        return;
+      }
+      const [pending] = agents;
+      if (!pending) {
         this.report(
           'orphan_agent_session_ready',
           'Skipped subagent readiness without a matching pending tool call.',
@@ -2153,7 +2187,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       }
       yield emit({
         sessionUpdate: 'tool_call_update',
-        toolCallId: callId,
+        toolCallId: pending.callId,
         _meta: buildUpdateMeta({
           ...meta,
           extra: {
@@ -2516,9 +2550,14 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     timing: TranscriptTimingMeta,
   ): TranscriptTimingMeta {
     if (timing.kind !== 'tool' || timing.callId === undefined) return timing;
-    if (isSubagentPromptId(timing.promptId)) return timing;
+    if (timing.subagentId || isSubagentPromptId(timing.promptId)) return timing;
     const pending = this.findPendingCall(timing.callId, timing.toolName, true);
-    if (!pending) return timing;
+    if (!pending) {
+      // After a reused id closes, a late sample cannot safely name the first call.
+      if (!this.rewrittenToolCallIds.has(timing.callId)) return timing;
+      const { callId: _callId, ...unpaired } = timing;
+      return unpaired;
+    }
     this.pendingToolCalls.set(pending.callId, {
       ...pending,
       timingMatched: true,
