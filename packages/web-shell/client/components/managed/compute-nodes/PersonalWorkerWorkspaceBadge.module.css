@@ -64,7 +64,7 @@
 }
 
 .inlineStatusBadge {
-  min-width: min-content;
+  min-width: 0;
 }
 
 .inlineStatusHost {

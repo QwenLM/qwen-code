@@ -537,6 +537,31 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  'keeps the host hint in the option accessible name when the worker has no status (touch=%s)',
+  async (touchFriendly) => {
+    await renderMenu({
+      touchFriendly,
+      managedWorkspaces: [
+        {
+          workspaceId: 'ws-remote',
+          label: 'fastjson2',
+          executionLabel: 'MacBook Pro',
+          remoteWorker: true,
+        },
+      ],
+    });
+    await openMenu();
+    if (touchFriendly) await tap(workspaceTrigger(sortSheet()!));
+    else await openSubmenu('Workspace');
+    const remote = radioByText(document.body, 'fastjson2');
+    expect(remote?.textContent).toContain('MacBook Pro');
+    expect(remote?.getAttribute('aria-label')).toBe(
+      'fastjson2 · Managed · MacBook Pro',
+    );
+  },
+);
+
 it.each([
   ['desktop', false],
   ['touch', true],

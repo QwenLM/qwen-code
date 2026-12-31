@@ -605,4 +605,228 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       unsubscribe();
     }
   });
+
+  it('preserves loaded workspaces when a later /workspaces lookup reports unsupported', async () => {
+    const ws = makePersonalWorkspace();
+    let wsSupported = true;
+    let workspacesCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path.includes('/nodes')) {
+        return jsonResponse({
+          nodes: [makeWorkerNode({ activeSessions: 4, maxSessions: 8 })],
+        });
+      }
+      workspacesCalls += 1;
+      return wsSupported
+        ? jsonResponse({ workspaces: [ws] })
+        : jsonResponse({ error: 'Not Found' }, 404);
+    });
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(latest.workspaces).toHaveLength(1);
+
+    wsSupported = false;
+    await act(async () => {
+      latest.refresh();
+      await flushMicrotasks();
+    });
+    await flushMicrotasks();
+    expect(workspacesCalls).toBe(2);
+    expect(latest.workspaces).toHaveLength(1);
+    expect(latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName).toBe(
+      'MacBook Pro',
+    );
+  });
+
+  it('stops retrying /workspaces after a failed lookup turns unsupported on a poll', async () => {
+    vi.useFakeTimers();
+    const ws = makePersonalWorkspace();
+    let wsMode: 'ok' | '503' | '404' = 'ok';
+    let workspacesCalls = 0;
+    let nodeCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path.includes('/nodes')) {
+        nodeCalls += 1;
+        return jsonResponse({
+          nodes: [makeWorkerNode({ activeSessions: 4, maxSessions: 8 })],
+        });
+      }
+      workspacesCalls += 1;
+      return wsMode === 'ok'
+        ? jsonResponse({ workspaces: [ws] })
+        : wsMode === '503'
+          ? jsonResponse({ error: 'Restarting' }, 503)
+          : jsonResponse({ error: 'Not Found' }, 404);
+    });
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(workspacesCalls).toBe(1);
+    expect(latest.workspaces).toHaveLength(1);
+
+    wsMode = '503';
+    await act(async () => {
+      latest.refresh();
+      await flushMicrotasks();
+    });
+    expect(workspacesCalls).toBe(2);
+    expect(latest.workspaces).toHaveLength(1);
+
+    wsMode = '404';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushMicrotasks();
+    });
+    expect(workspacesCalls).toBe(3);
+    const nodesAfterFirstPoll = nodeCalls;
+
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await flushMicrotasks();
+      });
+    }
+    expect(workspacesCalls).toBe(3);
+    expect(nodeCalls).toBeGreaterThan(nodesAfterFirstPoll);
+  });
+
+  it('stops retrying /workspaces on permanent 4xx failures', async () => {
+    vi.useFakeTimers();
+    let workspacesCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path.includes('/nodes')) {
+        return jsonResponse({
+          nodes: [makeWorkerNode({ maxSessions: 8 })],
+        });
+      }
+      workspacesCalls += 1;
+      return jsonResponse({ error: 'Forbidden' }, 403);
+    });
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(workspacesCalls).toBe(1);
+
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await flushMicrotasks();
+      });
+    }
+    expect(workspacesCalls).toBe(1);
+  });
+
+  it('keeps the nodes array reference when a poll returns unchanged node data', async () => {
+    vi.useFakeTimers();
+    let activeSessions = 3;
+    const ws = makePersonalWorkspace();
+    const request = vi.fn<WorkerGatewayRequester>(async (path) =>
+      path.includes('/nodes')
+        ? jsonResponse({ nodes: [makeWorkerNode({ activeSessions })] })
+        : jsonResponse({ workspaces: [ws] }),
+    );
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    const initialNodes = latest.nodes;
+    expect(
+      latest.getWorkspaceMeta(ws.workspaceId)?.capacity?.activeSessions,
+    ).toBe(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushMicrotasks();
+    });
+    expect(latest.nodes).toBe(initialNodes);
+
+    activeSessions = 5;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushMicrotasks();
+    });
+    expect(latest.nodes).not.toBe(initialNodes);
+    expect(
+      latest.getWorkspaceMeta(ws.workspaceId)?.capacity?.activeSessions,
+    ).toBe(5);
+  });
+
+  it('aborts an in-flight poll when refresh is triggered manually', async () => {
+    vi.useFakeTimers();
+    const ws = makePersonalWorkspace();
+    let nodeCalls = 0;
+    let workspacesCalls = 0;
+    let releasePoll: (() => void) | undefined;
+    const request = vi.fn<WorkerGatewayRequester>((path) => {
+      if (path.includes('/nodes')) {
+        nodeCalls += 1;
+        if (nodeCalls === 2) {
+          return new Promise<Response>((resolve) => {
+            releasePoll = () =>
+              resolve(
+                jsonResponse({
+                  nodes: [makeWorkerNode({ activeSessions: 8 })],
+                }),
+              );
+          });
+        }
+        return Promise.resolve(
+          jsonResponse({ nodes: [makeWorkerNode({ activeSessions: 3 })] }),
+        );
+      }
+      workspacesCalls += 1;
+      return Promise.resolve(jsonResponse({ workspaces: [ws] }));
+    });
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(nodeCalls).toBe(1);
+    expect(workspacesCalls).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(nodeCalls).toBe(2);
+    expect(workspacesCalls).toBe(1);
+
+    await act(async () => {
+      latest.refresh();
+      await flushMicrotasks();
+    });
+    expect(nodeCalls).toBe(3);
+    expect(workspacesCalls).toBe(2);
+
+    await act(async () => {
+      releasePoll?.();
+      await flushMicrotasks();
+    });
+    expect(
+      latest.getWorkspaceMeta(ws.workspaceId)?.capacity?.activeSessions,
+    ).toBe(3);
+  });
 });

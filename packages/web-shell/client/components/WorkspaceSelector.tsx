@@ -317,8 +317,8 @@ export function WorkspaceSelector({
     : triggerLabel;
   const selectLabel = t('sidebar.workspaceSelectLabel');
   const triggerAriaLabel =
-    selectedRemoteWorker && selected?.executionBadge && selected.executionStatus
-      ? `${selectLabel}, ${triggerLabel}, ${selected.executionBadge}${selected.executionStatus.suffix}`
+    selectedRemoteWorker && selected?.executionBadge
+      ? `${selectLabel}, ${triggerLabel}, ${selected.executionBadge}${selected.executionStatus?.suffix ?? ''}`
       : selectLabel;
 
   const renderTriggerIcon = () => {

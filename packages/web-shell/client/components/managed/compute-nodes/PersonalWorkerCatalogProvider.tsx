@@ -80,6 +80,30 @@ const DEFAULT_CATALOG: PersonalWorkerCatalogValue = {
   notifyWorkspaceBound: () => {},
 };
 
+function hasSameBadgeNodeData(
+  current: readonly WorkerGatewayNode[],
+  next: readonly WorkerGatewayNode[],
+): boolean {
+  return (
+    current.length === next.length &&
+    current.every((node, index) => {
+      const other = next[index];
+      return (
+        node.nodeId === other.nodeId &&
+        node.displayName === other.displayName &&
+        node.status === other.status &&
+        node.onlineState === other.onlineState &&
+        node.online === other.online &&
+        node.draining === other.draining &&
+        node.activeSessions === other.activeSessions &&
+        node.maxSessions === other.maxSessions &&
+        node.activeTurns === other.activeTurns &&
+        node.maxTurns === other.maxTurns
+      );
+    })
+  );
+}
+
 export const PersonalWorkerCatalogContext =
   createContext<PersonalWorkerCatalogValue>(DEFAULT_CATALOG);
 
@@ -194,7 +218,10 @@ export function usePersonalWorkerCatalogController({
           return;
         }
         setSupported(true);
-        setNodes(sortPersonalWorkerNodes(nodeResult.nodes));
+        const sortedNodes = sortPersonalWorkerNodes(nodeResult.nodes);
+        setNodes((current) =>
+          hasSameBadgeNodeData(current, sortedNodes) ? current : sortedNodes,
+        );
         if (poll && !workspacesFailedRef.current) return;
 
         try {
@@ -207,15 +234,20 @@ export function usePersonalWorkerCatalogController({
             workspacesFailedRef.current = false;
             setWorkspacesFailed(false);
           } else if (!controller.signal.aborted) {
-            setWorkspaces([]);
             workspacesFailedRef.current = false;
             setWorkspacesFailed(false);
           }
-        } catch {
-          // Supplemental metadata lookup; retry on background polls while nodes stay available.
+        } catch (failure) {
+          // Supplemental metadata lookup; retry transient failures on background polls while nodes stay available.
           if (!controller.signal.aborted) {
-            workspacesFailedRef.current = true;
-            setWorkspacesFailed(true);
+            const permanentFailure =
+              isWorkerGatewayClientError(failure) &&
+              failure.status >= 400 &&
+              failure.status < 500 &&
+              failure.status !== 408 &&
+              failure.status !== 429;
+            workspacesFailedRef.current = !permanentFailure;
+            setWorkspacesFailed(!permanentFailure);
           }
         }
       } catch (failure) {

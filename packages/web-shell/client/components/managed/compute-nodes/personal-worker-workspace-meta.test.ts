@@ -241,6 +241,29 @@ describe('personal-worker-workspace-meta', () => {
     expect(formatPersonalWorkerBadgeText(saturatedMeta, en)).toBe(
       'MacBook Pro (Busy)',
     );
+
+    const turnFullMeta = resolvePersonalWorkerWorkspaceMeta(
+      'pw_e3690eef6ced117d',
+      [makePersonalWorkspace()],
+      [
+        makeWorkerNode({
+          activeSessions: 0,
+          maxSessions: 8,
+          activeTurns: 4,
+          maxTurns: 4,
+        }),
+      ],
+    )!;
+    expect(isPersonalWorkerCapacitySaturated(turnFullMeta)).toBe(true);
+    expect(formatPersonalWorkerBadgeParts(turnFullMeta, en).status?.state).toBe(
+      'BUSY',
+    );
+    const turnNotFullMeta = resolvePersonalWorkerWorkspaceMeta(
+      'pw_e3690eef6ced117d',
+      [makePersonalWorkspace()],
+      [makeWorkerNode({ activeTurns: 3, maxTurns: 4 })],
+    )!;
+    expect(isPersonalWorkerCapacitySaturated(turnNotFullMeta)).toBe(false);
     expect(
       formatPersonalWorkerTooltip('fastjson2', saturatedMeta, en, '.'),
     ).toBe(

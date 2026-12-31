@@ -11,7 +11,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { I18nProvider } from '../../../i18n';
-import { PersonalWorkerWorkspaceBadge } from './PersonalWorkerWorkspaceBadge';
+import {
+  PersonalWorkerWorkspaceBadge,
+  WorkspaceExecutionPill,
+} from './PersonalWorkerWorkspaceBadge';
 import { resolvePersonalWorkerWorkspaceMeta } from './personal-worker-workspace-meta';
 import {
   makePersonalWorkspace,
@@ -109,16 +112,62 @@ describe('PersonalWorkerWorkspaceBadge load', () => {
     expect(badge.textContent).not.toContain('Занят');
   });
 
-  it('lets inline status host text grow into leftover badge space', () => {
+  function readClientCss(relative: string): string {
     const cssPath = [
-      'client/components/managed/compute-nodes/PersonalWorkerWorkspaceBadge.module.css',
-      'components/managed/compute-nodes/PersonalWorkerWorkspaceBadge.module.css',
-    ]
-      .map((relative) => resolve(process.cwd(), relative))
-      .find((candidate) => existsSync(candidate));
+      resolve(process.cwd(), 'client', relative),
+      resolve(process.cwd(), relative),
+    ].find((candidate) => existsSync(candidate));
     expect(cssPath).toBeTruthy();
-    const badgeCss = readFileSync(cssPath!, 'utf8');
+    return readFileSync(cssPath!, 'utf8');
+  }
+
+  it('lets inline status host text grow and ellipsize inside the row cap', () => {
+    const badgeCss = readClientCss(
+      'components/managed/compute-nodes/PersonalWorkerWorkspaceBadge.module.css',
+    );
     expect(badgeCss).toMatch(/\.inlineStatusHost\s*\{\s*flex:\s*1 1 0px;/);
     expect(badgeCss).not.toMatch(/\.inlineStatusHost\s*\{[^}]*flex-grow:\s*0/);
+    expect(badgeCss).toMatch(/\.inlineStatusBadge\s*\{\s*min-width:\s*0;/);
+    expect(badgeCss).not.toMatch(/min-width:\s*min-content/);
+    expect(badgeCss).toMatch(
+      /@container\s*\(max-width:\s*40rem\)\s*\{[\s\S]*?\.headerServerIcon,[\s\S]*?\.headerDot\s*\{\s*display:\s*none;[\s\S]*?\.headerStatusIcon\s*\{\s*display:\s*block;/,
+    );
+  });
+
+  it('pins container-query wiring on the chat header and sidebar status rows', () => {
+    const headerCss = readClientCss('components/ChatContextHeader.module.css');
+    expect(headerCss).toMatch(
+      /\.header\s*\{[^}]*container-type:\s*inline-size;/,
+    );
+    const sectionCss = readClientCss(
+      'components/sidebar/WorkspaceSection.module.css',
+    );
+    expect(sectionCss).toMatch(
+      /\.headerRow:has\(\[data-worker-status\]\)\s*\{[^}]*flex-wrap:\s*wrap;/,
+    );
+    expect(sectionCss).toMatch(
+      /\.headerRow:has\(\[data-worker-status\]\)\s*>\s*\[data-workspace-actions\]\s*\{[^}]*position:\s*static;/,
+    );
+  });
+
+  it('keeps the non-busy pill icon visible when its text is sr-only', () => {
+    act(() => {
+      root.render(
+        <WorkspaceExecutionPill
+          remote
+          status={{ state: 'DRAINING', suffix: ' (Draining)' }}
+        >
+          MacBook Pro
+        </WorkspaceExecutionPill>,
+      );
+    });
+    const pill = container.querySelector<HTMLElement>(
+      '[data-workspace-execution="remote-worker"]',
+    )!;
+    expect(pill.querySelector('svg.lucide-hourglass')).not.toBeNull();
+    const suffix = [...pill.querySelectorAll('span')].find(
+      (span) => span.textContent === ' (Draining)',
+    );
+    expect(suffix?.className).toContain('sr-only');
   });
 });
