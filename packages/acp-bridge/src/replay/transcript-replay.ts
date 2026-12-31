@@ -5,6 +5,10 @@
  */
 
 import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
+import {
   parseHookLifecycle,
   type HookLifecycleEvent,
 } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -1183,6 +1187,7 @@ export function createTranscriptToolCallStartUpdate(
       ...options,
       extra: {
         toolName: options.toolName,
+        ...toolSkillActivation(options.toolName, options.args),
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
@@ -1584,10 +1589,15 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             : [];
         })
       : [];
+    const activation = record.subtype ? {} : recordedSkillActivation(payload);
     const userMeta: UpdateMetaOptions = {
       ...meta,
       extra: {
         ...meta.extra,
+        ...activation,
+        ...('skillActivation' in activation && record.promptId
+          ? { promptId: record.promptId }
+          : {}),
         ...(sessionArtifacts.length ? { sessionArtifacts } : {}),
         ...(typeof record.daemonPromptId === 'string' &&
         record.daemonPromptId.trim().length > 0

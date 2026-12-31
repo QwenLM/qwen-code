@@ -10,6 +10,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,6 +19,9 @@ import java.util.Set;
 
 @Component
 public class SshSessionWorktreeOperations {
+    static final int MAX_IDENTITY_JSON_BYTES = 65_535;
+    private static final Set<String> TARGET_IDENTITY_KEYS = Set.of(
+            "device", "inode", "birthTime", "canonicalPath");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> VERIFY_REFUSALS = Set.of(
             "worktree_identity_conflict",
@@ -186,21 +190,49 @@ public class SshSessionWorktreeOperations {
     private static String encodeIdentity(Map<String, Object> result) {
         Object gitdir = result.get("gitdir");
         Object target = result.get("target");
-        if (!(gitdir instanceof String gitdirText) || gitdirText.isBlank() || !(target instanceof Map<?, ?>)) {
+        if (!(gitdir instanceof String gitdirText) || gitdirText.isBlank() || !(target instanceof Map<?, ?> targetMap)) {
             throw SessionWorktreeOperations.error("worktree_identity_conflict",
                     "Remote SSH worktree identity response is incomplete.");
         }
+        Map<String, Object> validatedTarget = validateTargetIdentity(targetMap);
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("gitdir", gitdirText);
         if (result.get("branch") instanceof String branch && !branch.isBlank()) {
             identity.put("branch", branch);
         }
-        identity.put("target", target);
+        identity.put("target", validatedTarget);
         try {
-            return JSON.writeValueAsString(identity);
+            String encoded = JSON.writeValueAsString(identity);
+            if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_IDENTITY_JSON_BYTES) {
+                throw SessionWorktreeOperations.error("worktree_identity_conflict",
+                        "Remote SSH worktree identity exceeds maximum size.");
+            }
+            return encoded;
         } catch (JsonProcessingException error) {
             throw new IllegalStateException("Could not encode SSH worktree identity", error);
         }
+    }
+
+    private static Map<String, Object> validateTargetIdentity(Map<?, ?> raw) {
+        Map<String, Object> validated = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : raw.entrySet()) {
+            if (!(entry.getKey() instanceof String key) || !TARGET_IDENTITY_KEYS.contains(key)) {
+                throw SessionWorktreeOperations.error("worktree_identity_conflict",
+                        "Remote SSH worktree target identity contains unexpected field.");
+            }
+            Object value = entry.getValue();
+            if (value != null && !(value instanceof String)) {
+                throw SessionWorktreeOperations.error("worktree_identity_conflict",
+                        "Remote SSH worktree target identity field must be a string.");
+            }
+            validated.put(key, value);
+        }
+        if (!(validated.get("device") instanceof String device) || device.isBlank()
+                || !(validated.get("inode") instanceof String inode) || inode.isBlank()) {
+            throw SessionWorktreeOperations.error("worktree_identity_conflict",
+                    "Remote SSH worktree target identity is incomplete.");
+        }
+        return validated;
     }
 
     private static Object parseJsonObject(String raw) {

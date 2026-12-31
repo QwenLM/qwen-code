@@ -450,7 +450,7 @@ public class WorkspaceFileUploadStore {
         if (!operation.target().actor().equals(actor)
                 || !registry.accessOf(operation.target().tenant(), actor, operation.target().workspace()).canCreate()
                 || operation.target().session() != null
-                        && jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? AND status <> 'DELETED'",
+                        && jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? AND status NOT IN ('DELETED', 'IMPORTING')",
                                 Integer.class, operation.target().tenant(), operation.target().session()).isEmpty()) {
             throw notFound();
         }

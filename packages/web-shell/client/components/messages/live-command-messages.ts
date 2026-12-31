@@ -14,12 +14,12 @@ export const LIVE_COMMAND_MESSAGES = {
   },
   'zh-CN': {
     'runningCommands.live.running': '正在执行',
-    'runningCommands.live.waiting': '等待中',
+    'runningCommands.live.waiting': '定时等待',
     'runningCommands.live.remaining': (v) => `剩余 ${v?.time}`,
   },
   'zh-TW': {
     'runningCommands.live.running': '正在執行',
-    'runningCommands.live.waiting': '等待中',
+    'runningCommands.live.waiting': '定時等待',
     'runningCommands.live.remaining': (v) => `剩餘 ${v?.time}`,
   },
   ru: {

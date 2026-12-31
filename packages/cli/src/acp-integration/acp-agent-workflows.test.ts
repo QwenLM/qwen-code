@@ -178,6 +178,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       "  name: 'deep-review',",
       "  description: 'Review deeply',",
       "  phases: [{ title: 'Scan', detail: 'grep' }],",
+      "  inputs: [{ name: 'dry', type: 'boolean', default: false }],",
       '}',
       "return await agent('go')",
       '',
@@ -218,6 +219,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         source: 'project',
         scriptPath,
         script,
+        inputs: [{ name: 'dry', type: 'boolean', default: false }],
+        preview: {
+          agentCallSites: 1,
+          argsMaxDepth: 64,
+          warningAgents: expect.any(Number),
+          warningTokens: expect.any(Number),
+        },
         meta: {
           name: 'deep-review',
           description: 'Review deeply',

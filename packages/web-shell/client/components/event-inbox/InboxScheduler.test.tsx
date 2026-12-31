@@ -355,9 +355,9 @@ describe('InboxScheduler', () => {
     const { rerender } = render(renderSchedulerWith(snapshot()));
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
-    fireEvent.change(await screen.findByLabelText('Mode'), {
-      target: { value: 'assist' },
-    });
+    fireEvent.click(
+      await screen.findByRole('radio', { name: 'Require confirmation' }),
+    );
     chooseModel('Decision model', 'model1');
     listInboxCases.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
