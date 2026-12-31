@@ -78,7 +78,7 @@ const daemonClientParamValidators = new Map<
   [CLIENT_METHODS.terminal_wait_for_exit, zWaitForTerminalExitRequest],
 ]);
 
-function validateDaemonInboundMessage(message: AnyMessage): boolean {
+export function validateDaemonInboundMessage(message: AnyMessage): boolean {
   if (!('method' in message)) return true;
   const validator = daemonClientParamValidators.get(message.method);
   return !validator || validator.safeParse(message.params).success;
