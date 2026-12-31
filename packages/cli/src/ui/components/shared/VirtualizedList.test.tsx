@@ -8,6 +8,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
 } from 'react';
@@ -41,6 +42,79 @@ const renderItem = ({ item }: { item: Item }) => <Text>{item.label}</Text>;
 const estimatedItemHeight = () => 1;
 
 describe('<VirtualizedList />', () => {
+  it.each([
+    {
+      anchor: 'bottom',
+      initialScrollIndex: SCROLL_TO_ITEM_END,
+      edge: 3,
+      visible: 11,
+    },
+    { anchor: 'top', initialScrollIndex: 0, edge: 9, visible: 0 },
+  ])(
+    'keeps the $anchor-anchored window mounted when a hint borrows one row',
+    async ({ initialScrollIndex, edge, visible }) => {
+      const mounted = new Set<number>();
+      function Row({ item }: { item: Item }) {
+        useEffect(() => {
+          mounted.add(item.id);
+          return () => {
+            mounted.delete(item.id);
+          };
+        }, [item.id]);
+        return <Text>{item.label}</Text>;
+      }
+      const data = makeItems(12);
+      const viewport = (height: number) => (
+        <VirtualizedList<Item>
+          data={data}
+          renderItem={({ item }) => <Row item={item} />}
+          estimatedItemHeight={estimatedItemHeight}
+          keyExtractor={keyExtractor}
+          initialScrollIndex={initialScrollIndex}
+          containerHeight={height}
+          renderWindowHeight={8}
+          width={40}
+          showScrollbar={false}
+        />
+      );
+      const { rerender, lastFrame } = render(viewport(8));
+      await act(async () => {});
+      const original = new Set(mounted);
+      expect(original.has(edge)).toBe(true);
+      rerender(viewport(7));
+      await act(async () => {});
+      expect(mounted).toEqual(original);
+      expect(lastFrame()?.split('\n')).toHaveLength(7);
+      expect(lastFrame()).toContain('item-' + visible);
+    },
+  );
+
+  it('mounts all visible rows when the requested window is shorter than the viewport', async () => {
+    const { lastFrame } = render(
+      <VirtualizedList<Item>
+        data={makeItems(12)}
+        renderItem={renderItem}
+        estimatedItemHeight={estimatedItemHeight}
+        keyExtractor={keyExtractor}
+        initialScrollIndex={SCROLL_TO_ITEM_END}
+        containerHeight={8}
+        renderWindowHeight={4}
+        width={40}
+        showScrollbar={false}
+      />,
+    );
+    await act(async () => {});
+    expect(
+      lastFrame()
+        ?.split('\n')
+        .map((line) => line.trim()),
+    ).toEqual(
+      makeItems(12)
+        .slice(-8)
+        .map((item) => item.label),
+    );
+  });
+
   it('keeps a one-row upward scroll when new history is appended', async () => {
     let currentList: VirtualizedListRef<Item> | null = null;
     const Wrapper = ({ count }: { count: number }) => (

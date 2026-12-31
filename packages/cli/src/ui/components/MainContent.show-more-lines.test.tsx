@@ -6,7 +6,10 @@
 
 import type React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { Text } from 'ink';
+import { act, useEffect } from 'react';
+import { Box, Text } from 'ink';
+import { MaxSizedBox } from './shared/MaxSizedBox.js';
+import { useOverflowActions } from '../contexts/OverflowContext.js';
 import { MainContent } from './MainContent.js';
 import { UIStateContext, type UIState } from '../contexts/UIStateContext.js';
 import {
@@ -66,6 +69,20 @@ vi.mock('../utils/measure-element-position.js', () => ({
   layoutRowForEvent: vi.fn(),
 }));
 
+const renderList = vi.fn();
+const renderHistoryItem = vi.fn();
+
+vi.mock('./HistoryItemDisplay.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./HistoryItemDisplay.js')>();
+  return {
+    ...actual,
+    HistoryItemDisplay: (
+      props: React.ComponentProps<typeof actual.HistoryItemDisplay>,
+    ) => renderHistoryItem(props) ?? <actual.HistoryItemDisplay {...props} />,
+  };
+});
+
 // Skip the virtualization math: drive the real renderItem for every history
 // item so each mounts through the real component stack, exactly as the
 // visible window of the real VirtualizedList would render it.
@@ -82,13 +99,14 @@ vi.mock('./shared/ScrollableList.js', async () => {
         item: { id: number };
         index: number;
       }) => React.ReactNode;
-    }) => (
-      <>
-        {props.data.map((item, index) => (
-          <Fragment key={index}>{props.renderItem({ item, index })}</Fragment>
-        ))}
-      </>
-    ),
+    }) =>
+      renderList(props) ?? (
+        <>
+          {props.data.map((item, index) => (
+            <Fragment key={index}>{props.renderItem({ item, index })}</Fragment>
+          ))}
+        </>
+      ),
   };
 });
 
@@ -265,7 +283,7 @@ const appTree = (uiState: UIState) => (
   <AppContext.Provider value={{ version: '1.2.3', startupWarnings: [] }}>
     <UIActionsContext.Provider value={createUIActions()}>
       <UIStateContext.Provider value={uiState}>
-        <StreamingContext.Provider value={StreamingState.Idle}>
+        <StreamingContext.Provider value={uiState.streamingState}>
           <ThoughtExpandedProvider value={thoughtValue}>
             <MainContent />
           </ThoughtExpandedProvider>
@@ -491,5 +509,141 @@ describe('ctrl+s hint honesty for capped shell output (#10640)', () => {
     const frame = lastFrame() ?? '';
     expect(frame).toContain('row 20');
     expect(frame).not.toContain('hidden ...');
+  });
+});
+
+describe('Ctrl-S hint in the history viewport', () => {
+  const viewport = (overrides: Partial<UIState> = {}) =>
+    createUIState({
+      useTerminalBuffer: true,
+      constrainHeight: true,
+      availableTerminalHeight: 8,
+      streamingState: StreamingState.Idle,
+      ...overrides,
+    });
+
+  it('keeps the full viewport height when no content overflows', () => {
+    const { lastFrame } = renderMainContent(viewport());
+    expect(renderList.mock.calls.at(-1)?.[0]).toMatchObject({
+      containerHeight: 8,
+      renderWindowHeight: 8,
+    });
+    expect(lastFrame()).not.toContain(HINT);
+  });
+
+  it('reserves a row only while an eligible hint fits and reuses an unchanged list', async () => {
+    let overflow: ReturnType<typeof useOverflowActions>;
+    function ReportOverflow() {
+      const actions = useOverflowActions();
+      useEffect(() => {
+        overflow = actions;
+        actions?.addOverflowingId('first');
+      }, [actions]);
+      return null;
+    }
+
+    renderList.mockImplementation(() => <ReportOverflow />);
+    try {
+      const { lastFrame, rerender } = renderMainContent(viewport());
+      await vi.waitFor(() => expect(lastFrame()).toContain(HINT));
+      expect(renderList.mock.calls.at(-1)?.[0]).toMatchObject({
+        containerHeight: 7,
+        renderWindowHeight: 8,
+      });
+
+      renderList.mockClear();
+      await act(async () => {
+        overflow!.addOverflowingId('second');
+      });
+      expect(renderList).not.toHaveBeenCalled();
+
+      const check = async (state: UIState, hint: boolean) => {
+        const height = state.availableTerminalHeight ?? 8;
+        rerender(wrappedTree(state));
+        await act(async () => {});
+        expect(lastFrame()?.includes(HINT)).toBe(hint);
+        expect(renderList.mock.calls.at(-1)?.[0]).toMatchObject({
+          containerHeight: hint ? height - 1 : height,
+          renderWindowHeight: height,
+        });
+      };
+      await check(viewport({ constrainHeight: false }), false);
+      await check(
+        viewport({ streamingState: StreamingState.WaitingForConfirmation }),
+        true,
+      );
+      await check(
+        viewport({ streamingState: StreamingState.Responding }),
+        false,
+      );
+      await check(viewport({ availableTerminalHeight: 1 }), false);
+      await check(viewport({ availableTerminalHeight: 2 }), true);
+    } finally {
+      renderList.mockReset();
+    }
+  });
+
+  it('keeps the last history row visible as the real viewport shrinks', async () => {
+    const { ScrollableList } = await vi.importActual<
+      typeof import('./shared/ScrollableList.js')
+    >('./shared/ScrollableList.js');
+    renderList.mockImplementation((props) => <ScrollableList {...props} />);
+    const history = Array.from({ length: 12 }, (_, i) => ({
+      id: i + 1,
+      type: 'user' as const,
+      text: 'row',
+    }));
+    try {
+      for (const { id } of history) {
+        renderHistoryItem.mockImplementation(({ item }) =>
+          item.id === id ? (
+            <MaxSizedBox maxHeight={2} maxWidth={40}>
+              <Box>
+                <Text>first</Text>
+              </Box>
+              <Box>
+                <Text>second</Text>
+              </Box>
+              <Box>
+                <Text>row-{id}</Text>
+              </Box>
+            </MaxSizedBox>
+          ) : (
+            <Text>row-{item.id}</Text>
+          ),
+        );
+        const view = renderMainContent(
+          viewport({ history, showScrollbar: false }),
+        );
+        await act(async () => {});
+        const frame = view.lastFrame() ?? '';
+        expect(frame.split('\n').length).toBeLessThanOrEqual(8);
+        expect(frame).toContain('row-12');
+        // The eight-row window mounts one extra row above the visible range.
+        expect(frame.includes(HINT)).toBe(id >= 4);
+        if (id === history.length) {
+          for (const height of [1, 2, 8]) {
+            view.rerender(
+              wrappedTree(
+                viewport({
+                  history,
+                  showScrollbar: false,
+                  availableTerminalHeight: height,
+                }),
+              ),
+            );
+            await act(async () => {});
+            const resized = view.lastFrame() ?? '';
+            expect(resized.split('\n').length).toBeLessThanOrEqual(height);
+            expect(resized).toContain('row-12');
+            expect(resized.includes(HINT)).toBe(height > 1);
+          }
+        }
+        view.unmount();
+      }
+    } finally {
+      renderHistoryItem.mockReset();
+      renderList.mockReset();
+    }
   });
 });

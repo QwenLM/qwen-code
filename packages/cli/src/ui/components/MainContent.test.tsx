@@ -9,8 +9,13 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from 'ink-testing-library';
 import { Text } from 'ink';
-import { MainContent } from './MainContent.js';
-import { UIStateContext, type UIState } from '../contexts/UIStateContext.js';
+import { MainContent as ActualMainContent } from './MainContent.js';
+import { StreamingContext } from '../contexts/StreamingContext.js';
+import {
+  UIStateContext,
+  useUIState,
+  type UIState,
+} from '../contexts/UIStateContext.js';
 import {
   UIActionsContext,
   type UIActions,
@@ -369,28 +374,14 @@ vi.mock('./HistoryItemDisplay.js', () => ({
     ),
 }));
 
-// Context-aware mock — `useOverflowState()` returns undefined when the
-// component is not nested under <OverflowProvider>. We render different
-// markers for the two outcomes so the VP-mode "ShowMoreLines reachable"
-// test can distinguish between "mounted but disconnected from overflow
-// state" and "mounted with a live overflow context".
-vi.mock('./ShowMoreLines.js', async () => {
-  const { useOverflowState } = await vi.importActual<
-    typeof import('../contexts/OverflowContext.js')
-  >('../contexts/OverflowContext.js');
-  return {
-    ShowMoreLines: () => {
-      const overflow = useOverflowState();
-      // Non-overlapping markers so a `toContain('SHOW_MORE')` substring
-      // assertion can't accidentally match the disconnected case.
-      return (
-        <Text>
-          {overflow === undefined ? 'OVERFLOW_DISCONNECTED' : 'SHOW_MORE'}
-        </Text>
-      );
-    },
-  };
-});
+function MainContent(props: React.ComponentProps<typeof ActualMainContent>) {
+  const { streamingState } = useUIState();
+  return (
+    <StreamingContext.Provider value={streamingState}>
+      <ActualMainContent {...props} />
+    </StreamingContext.Provider>
+  );
+}
 
 vi.mock('./Notifications.js', () => ({
   Notifications: () => <Text>NOTIFICATIONS</Text>,
@@ -1641,33 +1632,6 @@ describe('<MainContent />', () => {
       expect(
         scrollableListPropsSpy.mock.calls.at(-1)?.[0].measureAtFullHeight,
       ).toBe(false);
-    });
-
-    it('keeps ShowMoreLines reachable in VP mode (regression of OverflowProvider misplacement)', () => {
-      const { lastFrame } = renderMainContent(
-        createUIState({
-          useTerminalBuffer: true,
-          constrainHeight: true,
-          // Build pending content tall enough that ShowMoreLines would announce
-          // hidden lines if it sees the overflow context. We don't assert the
-          // hidden-line count here (depends on OverflowContext internals); the
-          // smoke check is that <ShowMoreLines> mounts at all, which the
-          // previous OverflowProvider-misplacement bug suppressed.
-          pendingHistoryItems: [
-            {
-              type: 'gemini',
-              text: Array.from({ length: 200 }, (_, i) => `line ${i}`).join(
-                '\n',
-              ),
-            },
-          ],
-        }),
-      );
-
-      // SHOW_MORE = live overflow context; OVERFLOW_DISCONNECTED = mounted
-      // but the OverflowProvider does not wrap it (the previous bug).
-      expect(lastFrame()).toContain('SHOW_MORE');
-      expect(lastFrame()).not.toContain('OVERFLOW_DISCONNECTED');
     });
 
     it('threads source-copy index offsets into renderItem for static history', () => {
