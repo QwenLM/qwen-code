@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   useConnection,
   useWorkspace,
@@ -98,7 +98,10 @@ function artifactDescriptorTarget(
   }
   const url = artifact.url?.trim();
   if (url) {
-    return { fromUrl: true, path: urlPathForArtifact(url) };
+    const path = urlPathForArtifact(url);
+    if (/\./.test(path.split('/').pop() ?? '')) {
+      return { fromUrl: true, path };
+    }
   }
   return { fromUrl: false, path: artifact.title };
 }
@@ -309,6 +312,7 @@ function WorkspaceLibrary({
 
   const sessionFallback = t('workspaceArtifactLibrary.sessionFallback');
   const normalizedFilter = filterText.trim().toLowerCase();
+  const lastKnownSessionLabelsRef = useRef<Map<string, string>>(new Map());
 
   const sessions = useMemo(() => {
     const labels = new Map<string, string>();
@@ -324,8 +328,18 @@ function WorkspaceLibrary({
     for (const [id, label] of labels) {
       if (duplicates.has(label)) labels.set(id, `${label} · ${id}`);
     }
+    if (library.scanning) {
+      for (const [id, label] of lastKnownSessionLabelsRef.current) {
+        labels.set(id, label);
+      }
+    }
     return labels;
-  }, [library.rows, sessionFallback]);
+  }, [library.rows, library.scanning, sessionFallback]);
+
+  useEffect(() => {
+    if (library.scanning && library.rows.length === 0) return;
+    lastKnownSessionLabelsRef.current = new Map(sessions);
+  }, [library.rows.length, library.scanning, sessions]);
 
   const filteredRows = useMemo(() => {
     const rows = library.rows.filter((row) => {
@@ -519,7 +533,7 @@ function WorkspaceLibrary({
         data-testid="workspace-artifact-library-status"
       >
         {library.rows.length > 0 && (
-          <span>
+          <span aria-live="off">
             {t('workspaceArtifactLibrary.results')} {filteredRows.length}/
             {library.rows.length}
           </span>

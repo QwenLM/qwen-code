@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The session right panel shows names in provider order. Finding a recent file or distinguishing a reference requires opening rows. Change only `ArtifactsListPanel`, its wiring, styles, translations and tests. Leave the workspace library, `TurnOutputs` and transports unchanged.
+The session right panel shows names in provider order. Finding a recent file or distinguishing a reference requires opening rows. Session-list changes are limited to `ArtifactsListPanel`, its wiring, styles, translations and tests; this branch also carries the stacked workspace artifact library filters, icon coverage and copy from #23157. Leave `TurnOutputs` and transports unchanged.
 
 ## Design
 

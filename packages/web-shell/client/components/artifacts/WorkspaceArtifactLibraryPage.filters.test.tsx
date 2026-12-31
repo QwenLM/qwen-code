@@ -156,6 +156,11 @@ async function pick(label: string, value: string) {
 }
 it('classifies descriptors into six groups without refetching', async () => {
   await render();
+  expect(
+    container.querySelector(
+      '[data-testid="workspace-artifact-library-status"] [aria-live="off"]',
+    )?.textContent,
+  ).toContain('Results');
   for (const [type, id] of Object.entries({
     web: 'snapshot',
     document: '10.md',
@@ -292,6 +297,21 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
     artifactLibraryStream: vi.fn(),
   };
   await render('/extended', 50, extendedReader, 'en', false);
+  const titleInput = container.querySelector<HTMLInputElement>(
+    '[data-testid="workspace-artifact-library-filter"]',
+  )!;
+  const setTitleFilter = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(titleInput, value);
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  await setTitleFilter('external-link');
+  expect(ids()).toEqual(['external-link']);
+  await setTitleFilter('');
   await pick('Artifact type', 'web');
   expect(ids().sort()).toEqual([
     'external-link',
@@ -345,6 +365,7 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
     'memo.rtf',
     'notebook-file',
     'notes?draft.txt',
+    'query-only-url',
     'run.log',
     'signed-pdf-link',
   ]);
@@ -362,6 +383,13 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
       )
       ?.getAttribute('data-file-type-icon'),
   ).toBe('pdf');
+  expect(
+    container
+      .querySelector(
+        '[data-artifact-id="query-only-url"] [data-file-type-icon]',
+      )
+      ?.getAttribute('data-file-type-icon'),
+  ).toBe('pdf');
   await pick('Artifact type', 'table');
   expect(ids()).toEqual(['macro-sheet']);
   await pick('Artifact type', 'other');
@@ -369,18 +397,10 @@ it('classifies icon-aligned extensions, links, Office MIME types and workspace p
     'cts-source',
     'managed-hash-other',
     'mts-source',
-    'query-only-url',
     'report.pdf#draft',
     'ts-source',
     'tsx-source',
   ]);
-  expect(
-    container
-      .querySelector(
-        '[data-artifact-id="query-only-url"] [data-file-type-icon]',
-      )
-      ?.getAttribute('data-file-type-icon'),
-  ).toBe('file');
   for (const id of ['ts-source', 'mts-source', 'cts-source', 'tsx-source']) {
     expect(rowIconClass(id)).toContain('lucide-file-code-corner');
     expect(
@@ -560,6 +580,77 @@ it('sorts before slicing, keeps ties in time order, puts unknown sizes below zer
     'z-cyrillic',
     'a-latin',
   ]);
+});
+it('keeps the selected session label stable across a refresh scan and partial batches', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let scan = 0;
+  const refreshReader: WorkspaceArtifactLibraryReader = {
+    artifactLibrary: vi.fn(),
+    async *artifactLibraryStream(): AsyncGenerator<DaemonWorkspaceArtifactLibraryStreamEvent> {
+      scan += 1;
+      yield { type: 'start', v: 1, total: 2 };
+      if (scan === 1) {
+        yield { type: 'session', ...sessions[0] };
+        yield { type: 'session', ...sessions[1] };
+        yield {
+          type: 'complete',
+          v: 1,
+          total: 2,
+          succeeded: 2,
+          failed: 0,
+          skipped: 0,
+        };
+        return;
+      }
+      yield { type: 'session', ...sessions[0] };
+      await gate;
+      yield { type: 'session', ...sessions[1] };
+      yield {
+        type: 'complete',
+        v: 1,
+        total: 2,
+        succeeded: 2,
+        failed: 0,
+        skipped: 0,
+      };
+    },
+  };
+  await render('/refresh-scan', 50, refreshReader, 'en', true);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const sourceSelect = () =>
+    container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Source session"]',
+    )!;
+  await pick('Source session', 'second');
+  expect(sourceSelect().selectedOptions[0]?.textContent).toBe(
+    'Report · second',
+  );
+
+  await act(async () => {
+    container
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-artifact-library-refresh"]',
+      )!
+      .click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(sourceSelect().selectedOptions[0]?.textContent).toBe(
+    'Report · second',
+  );
+
+  await act(async () => {
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(ids()).toEqual(['snapshot', 'clip', 'photo.png']);
+  expect(sourceSelect().selectedOptions[0]?.textContent).toBe(
+    'Report · second',
+  );
 });
 it('keeps a filter through streamed batches without declaring no matches prematurely', async () => {
   let release!: () => void;
