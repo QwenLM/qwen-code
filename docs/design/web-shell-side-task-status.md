@@ -10,11 +10,12 @@ The side-task menu shows titles and times. Every side-task tab uses the same ico
 
 - `App.tsx` passes daemon availability. The sidebar can own live-state even when the App poll list is empty. `ArtifactPanel` reads the catalog store without starting a query. Join only the current parent's rows and tabs by workspace and child ID. Use the live map, not volatile fields cached by a one-shot list. Missing coverage or a missing child means no snapshot status.
 - Reuse the sidebar resolver, glyphs and localized labels for approval, question, background work, retry, running and error. Include the status in the tab's display title because the shell hides the icon from assistive technology. Keep persisted titles unchanged.
-- Only the mounted `SideTaskPanel` can report its connection's prompt, pending interaction and non-replayed settlement. Clear its override on disconnect, a new turn or owner change. A completed turn is not inferred from a timestamp, archive permission or initial idle. For other children follow the sidebar's observed prompt-to-idle transition with explicit non-error evidence; finished means no longer running, not verified success.
+- Only the mounted `SideTaskPanel` can report its connection's prompt, pending interaction and settlement, including a reconnect replay for that child. Clear transient overrides on disconnect, a new turn or owner change. Cancellation shows no outcome while the panel is mounted and suppresses an inferred Finished state until new active work appears or the panel is destroyed. A completed turn is not inferred from a timestamp, archive permission or initial idle. For other children follow the sidebar's observed prompt-to-idle transition with explicit non-error evidence; finished means no longer running, not verified success.
+- The observation map is workspace-scoped for the mounted panel, so switching parents does not discard Finished. Closing or remounting the panel starts without history.
 
 ## Constraints and risks
 
-No extra polling, connections, persistence, sorting or changes to catalog requests, failure handling, creation, sending, references or archiving. Background updates have the existing live-state latency. An unsupported host can leave a row undecorated. Do not retain disconnected panel observations as a second history.
+No extra polling, connections, persistence, sorting or changes to catalog requests, failure handling, creation, sending, references or archiving. Background updates have the existing live-state latency. An unsupported host can leave a row undecorated. Do not retain disconnected panel observations as a second history across unmounts.
 
 ## Acceptance and open questions
 

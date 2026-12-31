@@ -187,12 +187,41 @@ it('requires an observed terminal transition, never initial idle, missing or unk
   publish(live({ hasActivePrompt: true }));
   publish(live());
   expect(status()).toBe('unread');
-  publish(live({ hasRunningBackgroundTasks: true }));
-  expect(status()).toBe('background');
   rerenderReact(root, panel(true, 'different'));
   expect(status()).toBeUndefined();
-  publish();
   rerenderReact(root, panel());
+  expect(status()).toBe('unread');
+  publish(live({ hasRunningBackgroundTasks: true }));
+  expect(status()).toBe('background');
+  publish();
+  expect(status()).toBeUndefined();
+});
+it('treats a missing hasTurnError field as no error', () => {
+  mountReact(panel());
+  const active = live({ hasActivePrompt: true });
+  delete active.hasTurnError;
+  publish(active);
+  expect(status()).toBe('running');
+  const idle = live();
+  delete idle.hasTurnError;
+  publish(idle);
+  expect(status()).toBe('unread');
+  act(() =>
+    settle({ sessionId: 'child', promptId: 'failed', outcome: 'failed' }),
+  );
+  expect(status()).toBe('error');
+  publish(idle);
+  expect(status()).toBe('unread');
+});
+it('retires a failed panel override with an idle row missing hasTurnError', () => {
+  mountReact(panel());
+  act(() =>
+    settle({ sessionId: 'child', promptId: 'failed', outcome: 'failed' }),
+  );
+  expect(status()).toBe('error');
+  const idle = live();
+  delete idle.hasTurnError;
+  publish(idle);
   expect(status()).toBeUndefined();
 });
 it('keeps a snapshot background state over an active panel finish', () => {
@@ -243,6 +272,57 @@ it('ignores an in-flight response but accepts the next identical observation', (
   publish(live({ hasTurnError: true }));
   expect(status()).toBe('error');
 });
+it('applies a replay settlement buffered while reconnecting', () => {
+  const root = mountReact(panel());
+  connection.status = 'connecting';
+  rerenderReact(root, panel());
+  act(() =>
+    settle({
+      sessionId: 'child',
+      promptId: 'turn',
+      outcome: 'failed',
+      replay: true,
+    }),
+  );
+  expect(status()).toBeUndefined();
+  connection.status = 'connected';
+  rerenderReact(root, panel());
+  expect(status()).toBe('error');
+});
+it('keeps cancelled children undecorated after their tab unmounts until new work', () => {
+  const root = mountReact(panel());
+  publish(live({ hasActivePrompt: true }));
+  publish(live());
+  expect(status()).toBe('unread');
+  act(() =>
+    settle({ sessionId: 'child', promptId: 'turn', outcome: 'cancelled' }),
+  );
+  expect(status()).toBeUndefined();
+  rerenderReact(root, panel(false));
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  });
+  const menuRow = () =>
+    Array.from(document.querySelectorAll('[role="menuitem"]')).find((item) =>
+      item.textContent?.includes('Build'),
+    );
+  expect(menuRow()?.querySelector(icon)).toBeNull();
+  publish(live({ hasActivePrompt: true }));
+  expect(
+    menuRow()
+      ?.querySelector(icon)
+      ?.getAttribute('data-web-shell-session-status-icon'),
+  ).toBe('running');
+  publish(live());
+  expect(
+    menuRow()
+      ?.querySelector(icon)
+      ?.getAttribute('data-web-shell-session-status-icon'),
+  ).toBe('unread');
+});
 it('keeps a settlement observed while an active kind is still visible', () => {
   const root = mountReact(panel());
   prompt = 'streaming';
@@ -265,7 +345,7 @@ it('keeps a settlement observed while an active kind is still visible', () => {
   rerenderReact(root, panel());
   expect(status()).toBeUndefined();
 });
-it('uses only the mounted child and discards stale or replayed outcomes', () => {
+it('accepts locally bound replay settlements and filters foreign outcomes', () => {
   const root = mountReact(panel());
   const terminal = {
     sessionId: 'child',
@@ -273,8 +353,9 @@ it('uses only the mounted child and discards stale or replayed outcomes', () => 
     outcome: 'completed' as const,
   };
   act(() => settle({ ...terminal, replay: true }));
-  act(() => settle({ ...terminal, sessionId: 'parent' }));
-  expect(status()).toBeUndefined();
+  expect(status()).toBe('unread');
+  act(() => settle({ ...terminal, sessionId: 'parent', outcome: 'failed' }));
+  expect(status()).toBe('unread');
   prompt = 'streaming';
   rerenderReact(root, panel());
   expect(status()).toBe('running');

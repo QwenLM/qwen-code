@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useLayoutEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
@@ -43,7 +43,9 @@ export function useSideTaskStatus(
     kind: SidebarSessionStatusKind | null;
     at: number;
   }>();
+  const cancelled = useRef(new Set<string>());
   useLayoutEffect(() => {
+    cancelled.current.clear();
     if (!store || !cwd) {
       setSnapshot(undefined);
       return;
@@ -56,6 +58,7 @@ export function useSideTaskStatus(
       const started = store.getLiveSessionRequestStartedAt(cwd);
       if (live !== previous) {
         const next = new Map<string, SidebarSessionStatusKind>();
+        if (!live) cancelled.current.clear();
         for (const id of activeWork) {
           if (!live?.has(id)) activeWork.delete(id);
         }
@@ -63,13 +66,14 @@ export function useSideTaskStatus(
           const last = previous?.get(id);
           const kind = resolveSidebarSessionStatus(row, false);
           if (kind) {
+            cancelled.current.delete(id);
             next.set(id, kind);
             if (kind === 'error') activeWork.delete(id);
             else activeWork.add(id);
           } else if (
             row.activeWorkState === 'idle' &&
             row.hasActivePrompt === false &&
-            row.hasTurnError === false &&
+            !row.hasTurnError &&
             !row.backgroundTurn &&
             (activeWork.has(id) ||
               (kinds.get(id) === 'unread' && last?.updatedAt === row.updatedAt))
@@ -93,7 +97,7 @@ export function useSideTaskStatus(
         const row = live?.get(current.id);
         if (!row || resolveSidebarSessionStatus(row, false)) return undefined;
         if (current.kind === 'unread' || current.kind === null) return current;
-        return row.activeWorkState === 'idle' && row.hasTurnError === false
+        return row.activeWorkState === 'idle' && !row.hasTurnError
           ? undefined
           : current;
       });
@@ -101,7 +105,7 @@ export function useSideTaskStatus(
     setSnapshot(undefined);
     update();
     return store.subscribeLiveSessionObservations(cwd, update);
-  }, [store, cwd, parent]);
+  }, [store, cwd]);
 
   const activeId =
     active?.kind === 'side_task' &&
@@ -111,6 +115,10 @@ export function useSideTaskStatus(
       : undefined;
   const onStatus = useCallback(
     (kind: SidebarSessionStatusKind | null | undefined) => {
+      if (activeId) {
+        if (kind === null) cancelled.current.add(activeId);
+        else if (kind !== undefined) cancelled.current.delete(activeId);
+      }
       setPanel(
         activeId && kind !== undefined
           ? { id: activeId, kind, at: performance.now() }
@@ -129,7 +137,10 @@ export function useSideTaskStatus(
       ('parentSessionId' in task && task.parentSessionId !== parent)
     )
       return;
-    const snapshotKind = snapshot?.get(task.sessionId);
+    let snapshotKind = snapshot?.get(task.sessionId);
+    if (snapshotKind === 'unread' && cancelled.current.has(task.sessionId)) {
+      snapshotKind = undefined;
+    }
     const kind =
       panel &&
       panel.id === task.sessionId &&

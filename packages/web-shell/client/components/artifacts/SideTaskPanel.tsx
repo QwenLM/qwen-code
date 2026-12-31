@@ -306,21 +306,36 @@ function SideTaskStatusBridge({
   const [terminal, setTerminal] = useState<
     SidebarSessionStatusKind | null | undefined
   >();
+  const pendingSettlementRef = useRef<{
+    kind: SidebarSessionStatusKind | null;
+  } | null>(null);
   useDaemonPromptSettled((event) => {
-    if (!connected || event.replay || event.sessionId !== sessionId) return;
-    setTerminal(
+    if (event.sessionId !== sessionId) return;
+    const settled: SidebarSessionStatusKind | null =
       event.outcome === 'failed'
         ? 'error'
         : event.outcome === 'completed'
           ? 'unread'
-          : null,
-    );
+          : null;
+    if (!connected) {
+      pendingSettlementRef.current = { kind: settled };
+      return;
+    }
+    pendingSettlementRef.current = null;
+    setTerminal(settled);
   });
   const activeKindRef = useRef<SidebarSessionStatusKind | undefined>(kind);
   useLayoutEffect(() => {
     if (!connected) {
       activeKindRef.current = undefined;
       setTerminal(undefined);
+      return;
+    }
+    if (pendingSettlementRef.current) {
+      const settled = pendingSettlementRef.current.kind;
+      pendingSettlementRef.current = null;
+      activeKindRef.current = kind;
+      setTerminal(settled);
       return;
     }
     if (kind && !activeKindRef.current) setTerminal(undefined);
