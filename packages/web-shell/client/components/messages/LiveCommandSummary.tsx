@@ -121,7 +121,10 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
       ? runningShells[0]
       : undefined;
   const running =
-    task?.isBackgrounded && task.status === 'running' ? task : undefined;
+    task && task.isBackgrounded !== false && task.status === 'running'
+      ? task
+      : undefined;
+  const runningId = running?.id;
   const [sample, setSample] = useState<{
     sessionId: string;
     id: string;
@@ -129,20 +132,20 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
   }>();
 
   useEffect(() => {
-    if (!running || !sessionId || !getTaskRuntime || document.hidden) return;
+    if (!runningId || !sessionId || !getTaskRuntime || document.hidden) return;
     let disposed = false;
-    void getTaskRuntime(running.id, { tailBytes: 1 })
+    void getTaskRuntime(runningId, { tailBytes: 1 })
       .then((result) => {
         if (disposed) return;
         const { runtime } = result;
         setSample(
           result.sessionId === sessionId &&
-            result.taskId === running.id &&
+            result.taskId === runningId &&
             runtime?.outputBytes &&
             runtime.outputAgeMs !== undefined
             ? {
                 sessionId,
-                id: running.id,
+                id: runningId,
                 at: Date.now() - runtime.outputAgeMs,
               }
             : undefined,
@@ -154,7 +157,7 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
     return () => {
       disposed = true;
     };
-  }, [getTaskRuntime, running, sessionId]);
+  }, [getTaskRuntime, runningId, sessionId]);
 
   // Session polling pauses while the tasks panel owns refreshes.
   if (
@@ -164,7 +167,7 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
   )
     return null;
   const background = t('runningCommands.live.background');
-  if (!task?.isBackgrounded) {
+  if (!task || task.isBackgrounded === false) {
     return !ids && runningShells.length > 1 ? (
       <span className={styles.activity}>
         {background} · {t('tasks.running')} × {runningShells.length}
@@ -202,8 +205,11 @@ export function LiveCommandSummary({
           seconds === undefined
             ? getShellToolSemanticDescription(tool)
             : getWaitReason(tool);
-        const formattedDescription = description
-          ? sanitizeControlChars(truncateText(description, 120))
+        const truncatedDescription = description
+          ? truncateText(description, 120)
+          : undefined;
+        const formattedDescription = truncatedDescription
+          ? sanitizeControlChars(truncatedDescription)
           : undefined;
         const inlineCommand = !formattedDescription && seconds === undefined;
         const showSecondaryRow =
@@ -270,7 +276,8 @@ export function LiveCommandSummary({
                   })}
                 </span>
                 {commands.length === 1 &&
-                  formattedDescription === description && (
+                  description !== undefined &&
+                  truncatedDescription === description && (
                     <WaitActivity reason={formattedDescription} now={now} />
                   )}
               </>
