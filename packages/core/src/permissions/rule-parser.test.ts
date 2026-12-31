@@ -6,10 +6,62 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  buildPermissionRules,
+  matchesPathPattern,
   matchesToolPattern,
   splitCompoundCommandSegments,
 } from './rule-parser.js';
 import type { CompoundCommandSegment } from './rule-parser.js';
+
+describe('root directory permissions', () => {
+  it.each([
+    ['read_file', '/notes.txt'],
+    ['list_directory', '/'],
+    ['read_file', '/a/../notes.txt'],
+    ['list_directory', '/./'],
+    ['read_file', 'D:\\notes.txt'],
+    ['read_file', 'D:/notes.txt'],
+    ['glob', 'D:\\'],
+  ])('does not persist %s on %s', (toolName, filePath) => {
+    expect(buildPermissionRules({ toolName, filePath })).toEqual([]);
+  });
+
+  it.each([
+    ['///**', '/'],
+    ['//D://**', 'D:/'],
+    ['D:\\/**', 'D:/'],
+  ])('ignores legacy %s for allows only', (pattern, root) => {
+    expect(matchesPathPattern(pattern, root, '/p', '/p')).toBe(false);
+    expect(matchesPathPattern(pattern, root, '/p', '/p', 'canonical')).toBe(
+      true,
+    );
+  });
+
+  it('keeps explicit whole-volume patterns and ordinary directories', () => {
+    expect(matchesPathPattern('//**', '/notes.txt', '/p', '/p')).toBe(true);
+    expect(matchesPathPattern('//D:/**', 'D:/notes.txt', '/p', '/p')).toBe(
+      true,
+    );
+    expect(
+      buildPermissionRules({
+        toolName: 'read_file',
+        filePath: '/docs/notes.txt',
+      }),
+    ).toEqual(['Read(//docs/**)']);
+  });
+});
+
+// A pathless glob search prompts with no concrete path in its permission
+// context. `Read` is a meta-category covering every read tool, so persisting it
+// there would allow reads of any path; the prompt has to stay one-time.
+describe('path tools without a concrete path', () => {
+  it.each(['glob', 'grep_search'])(
+    'does not persist a tool-wide rule for %s',
+    (toolName) => {
+      expect(buildPermissionRules({ toolName })).toEqual([]);
+    },
+  );
+});
 
 // A lone CR right after a clobber operator is the whole redirect target: bash
 // writes a file named `\r`, so the CR stays in the segment instead of being

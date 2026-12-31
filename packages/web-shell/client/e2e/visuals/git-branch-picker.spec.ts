@@ -51,7 +51,7 @@ test('branch picker, commit dialog, create PR form', async ({
       ahead: 3,
       behind: 0,
       stashCount: 0,
-      operation: null,
+      operation: undefined,
       // Derived from the frozen capture instant per the harness rule: a value
       // meant to be "now" must not come from Node's real clock. No behaviour
       // rides on it either way -- BranchPickerPopover stamps

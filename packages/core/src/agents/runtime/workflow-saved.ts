@@ -916,16 +916,14 @@ export async function persistInlineWorkflowScript(
   }
 }
 
-/** Best-effort cleanup for a persisted inline workflow script. */
-export async function deleteInlineWorkflowScript(
-  config: Config,
+/** Best-effort cleanup at a path already confined by the caller. */
+export async function deleteInlineWorkflowScriptAtPath(
+  scriptPath: string,
   runId: string,
 ): Promise<boolean> {
   if (!isWorkflowRunId(runId)) return false;
-  const storage = config.storage;
-  if (!storage) return false;
   try {
-    await fs.rm(storage.getInlineWorkflowScriptPath(runId), { force: true });
+    await fs.rm(scriptPath, { force: true });
     return true;
   } catch (error) {
     debugLogger.warn(
@@ -933,4 +931,18 @@ export async function deleteInlineWorkflowScript(
     );
     return false;
   }
+}
+
+/** Best-effort cleanup for a persisted inline workflow script. */
+export async function deleteInlineWorkflowScript(
+  config: Config,
+  runId: string,
+): Promise<boolean> {
+  const storage = config.storage;
+  return storage
+    ? deleteInlineWorkflowScriptAtPath(
+        storage.getInlineWorkflowScriptPath(runId),
+        runId,
+      )
+    : false;
 }

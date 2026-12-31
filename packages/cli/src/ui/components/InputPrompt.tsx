@@ -92,7 +92,12 @@ import { panelDisplayOrder } from './background-view/agent-forest.js';
 import { FEEDBACK_DIALOG_KEYS } from '../FeedbackDialog.js';
 import { BaseTextInput } from './BaseTextInput.js';
 import type { RenderLineOptions } from './BaseTextInput.js';
-import { getApprovalModePromptStyle } from './approvalModeVisuals.js';
+import {
+  getApprovalModeCycleHint,
+  getApprovalModeIndicatorColor,
+  getApprovalModeLabel,
+  getApprovalModePromptStyle,
+} from './approvalModeVisuals.js';
 import type { MicrophonePermission } from '../hooks/use-voice-input.js';
 import { usePromptVoiceInput } from '../hooks/use-prompt-voice-input.js';
 import { VoiceIndicator } from './VoiceIndicator.js';
@@ -219,6 +224,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   const isShellFocused = useShellFocusState();
   const uiState = useUIState();
   const uiActions = useUIActions();
+  const setInputPrefixWidth = uiActions.setInputPrefixWidth;
   const feedbackOpenRef = useRef(uiState.isFeedbackDialogOpen);
   useEffect(() => {
     feedbackOpenRef.current = uiState.isFeedbackDialogOpen;
@@ -437,6 +443,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     onSubmit: (text) => voiceSubmitRef.current(text),
     voiceMicWarnedStatusRef: sessionVoiceMicWarnedStatusRef,
   });
+  const cancelVoiceRecording = voiceInput.cancelRecording;
+  const prevFocusForVoiceRef = useRef(focus);
+  useEffect(() => {
+    if (prevFocusForVoiceRef.current && !focus) {
+      cancelVoiceRecording?.();
+    }
+    prevFocusForVoiceRef.current = focus;
+  }, [focus, cancelVoiceRecording]);
 
   const resetCompletionState = completion.resetCompletionState;
   const dismissCompletion = completion.dismissCompletion;
@@ -864,7 +878,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         // terminal-delivered text: key.pasteImage is only ever broadcast
         // with an empty key.sequence — a text-bearing paste arrives through
         // key.paste instead.
-        const text = await readClipboardText();
+        const text = await readClipboardText((message) => {
+          if (submitEpochRef.current === submitEpoch) {
+            uiState.historyManager?.addItem(
+              { type: 'error', text: message },
+              Date.now(),
+            );
+          }
+        });
         if (text && submitEpochRef.current === submitEpoch) {
           await insertClipboardText(text);
         }
@@ -876,7 +897,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         }
       }
     },
-    [reportClipboardUnavailable, insertClipboardText],
+    [reportClipboardUnavailable, insertClipboardText, uiState.historyManager],
   );
 
   // Handle deletion of an attachment from the list
@@ -2230,10 +2251,11 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           scrollOffset: activeCompletion.visibleStartIndex,
         };
   const shouldShowSuggestions =
-    (shouldUseExportSuggestions && exportCompletion.shouldShowSuggestions) ||
-    (!isHistoryRestoredText || commandSearchActive || reverseSearchActive
-      ? activeCompletion.showSuggestions
-      : false);
+    !uiState.isStatusLineDialogOpen &&
+    ((shouldUseExportSuggestions && exportCompletion.shouldShowSuggestions) ||
+      (!isHistoryRestoredText || commandSearchActive || reverseSearchActive
+        ? activeCompletion.showSuggestions
+        : false));
 
   // Mouse hover/select must target the SAME completion source that builds
   // suggestionDisplayProps. For reverse/command search, selecting also resets
@@ -2250,6 +2272,27 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         reverseSearchCompletion.setActiveSuggestionIndex(index);
       } else {
         completion.setActiveSuggestionIndex(index);
+      }
+    },
+    [
+      commandSearchActive,
+      reverseSearchActive,
+      commandSearchCompletion,
+      reverseSearchCompletion,
+      completion,
+    ],
+  );
+  const handleSuggestionWheel = useCallback(
+    (direction: 'up' | 'down') => {
+      const target = commandSearchActive
+        ? commandSearchCompletion
+        : reverseSearchActive
+          ? reverseSearchCompletion
+          : completion;
+      if (direction === 'up') {
+        target.navigateUp(false);
+      } else {
+        target.navigateDown(false);
       }
     },
     [
@@ -2443,6 +2486,11 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         ? 2 // "* " = 2 chars
         : 2; // "> " = 2 chars
 
+  useEffect(() => {
+    setInputPrefixWidth?.(prefixWidth);
+    return () => setInputPrefixWidth?.(2);
+  }, [prefixWidth, setInputPrefixWidth]);
+
   return (
     <>
       {attachments.length > 0 && (
@@ -2477,9 +2525,21 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         prefixWidth={prefixWidth}
         borderColor={borderColor}
         topRightLabel={voiceStatusLabel ?? uiState.sessionName ?? undefined}
-        isActive={!isEmbeddedShellFocused}
+        bottomRightLabel={
+          isVpMode && !shellModeActive
+            ? `${getApprovalModeLabel(approvalMode)} ${getApprovalModeCycleHint()}`
+            : undefined
+        }
+        bottomRightLabelColor={getApprovalModeIndicatorColor(approvalMode)}
+        isActive={
+          !isEmbeddedShellFocused &&
+          !uiState.isStatusLineDialogOpen &&
+          !uiState.dialogsVisible
+        }
         renderLine={renderLineWithHighlighting}
-        mouseEnabled={mouseInteractionsEnabled}
+        mouseEnabled={
+          mouseInteractionsEnabled && focus && !uiState.dialogsVisible
+        }
       />
       {shouldShowSuggestions && (
         <Box marginLeft={2} marginRight={2}>
@@ -2515,6 +2575,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
             onSelectIndex={
               suggestionsFromExport ? undefined : handleSuggestionSelect
             }
+            onWheel={suggestionsFromExport ? undefined : handleSuggestionWheel}
             onSelectCategory={
               suggestionsFromExport ||
               commandSearchActive ||

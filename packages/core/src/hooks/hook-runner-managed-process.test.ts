@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import * as childProcess from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -49,11 +49,15 @@ async function expectNotLive(pid: number) {
 }
 describe('managed command admission', () => {
   it('does not drain a removed unit after a launcher spawn error has settled', async () => {
-    const child = childProcess.spawn(process.execPath, ['--eval', ''], {
-      cwd: path.join(cwd, 'missing'),
+    const { spawn } =
+      await vi.importActual<typeof childProcess>('node:child_process');
+    const closed = new Promise<void>((resolve) => {
+      vi.mocked(childProcess.spawn).mockImplementationOnce(() =>
+        spawn(process.execPath, ['--eval', ''], {
+          cwd: path.join(cwd, 'missing'),
+        }).once('close', resolve),
+      );
     });
-    const closed = new Promise<void>((resolve) => child.once('close', resolve));
-    vi.mocked(childProcess.spawn).mockReturnValueOnce(child);
     const waitForEmpty = vi.fn(async () => false);
     const terminate = vi.fn(async () => undefined);
     const remove = vi.fn();
@@ -129,6 +133,28 @@ describe('managed command admission', () => {
   });
 });
 describe.skipIf(!hasCgroup)('managed command process receipt', () => {
+  it('resolves a bare executable on the hook PATH', async () => {
+    await symlink(process.execPath, path.join(cwd, 'qwen-test-hook'));
+    await expect(
+      new HookRunner().executeHook(
+        {
+          type: HookType.Command,
+          command: 'qwen-test-hook',
+          args: ['-e', 'process.stdout.write("path-ok")'],
+          env: { PATH: cwd },
+        },
+        HookEventName.PreToolUse,
+        input(),
+        undefined,
+        { waitForProcessTree: true, cgroupRoot },
+      ),
+    ).resolves.toMatchObject({
+      success: true,
+      stdout: 'path-ok',
+      processTreeDrained: true,
+    });
+  });
+
   it('waits for a detached descendant after the original process group exits', async () => {
     await writeFile(
       path.join(cwd, 'child.mjs'),

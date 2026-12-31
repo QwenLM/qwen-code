@@ -47,6 +47,9 @@ describe('AgentBrowser', () => {
     const config = {
       getModelProviderManager: emptySnapshotSource.getModelProviderManager,
       getAgentRegistry: vi.fn().mockReturnValue(registry),
+      getModelRequestIdentity: () => 'identity',
+      getSessionId: () => 'session',
+      getModel: () => 'model',
     } as unknown as Config;
     const settings = createMockSettings();
     settings.mutateScope = vi.fn().mockReturnValue(false);

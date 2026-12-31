@@ -13,6 +13,7 @@ import { MockTool } from '../test-utils/mock-tool.js';
 import { ExecTool } from './exec.js';
 import { ToolRegistry } from './tool-registry.js';
 import { ToolNames } from './tool-names.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   runWithToolCallRuntime,
   type ToolCallRuntimeContext,
@@ -71,11 +72,16 @@ function setup(
       };
     },
   );
-  const run = (source: string, signal = new AbortController().signal) =>
-    runWithToolCallRuntime({ parentCallId: 'exec-test', dispatch }, () =>
-      new ExecTool(config).build({ source }).execute(signal),
+  const run = (
+    source: string,
+    signal = new AbortController().signal,
+    allowedToolNames?: readonly string[],
+  ) =>
+    runWithToolCallRuntime(
+      { parentCallId: 'exec-test', dispatch, allowedToolNames },
+      () => new ExecTool(config).build({ source }).execute(signal),
     );
-  return { run, dispatch, registry };
+  return { config, run, dispatch, registry };
 }
 
 function outputText(result: ToolResult): string {
@@ -85,6 +91,22 @@ function outputText(result: ToolResult): string {
 }
 
 describe('exec context tool results', () => {
+  it('reserves the session evaluator for the unfiltered tool surface', async () => {
+    const { config, run } = setup(ToolNames.READ_FILE, {}, 'fixture');
+    const session = new CodeModeSession();
+    vi.spyOn(config, 'getCodeModeSession').mockReturnValue(session);
+    try {
+      await run('var exampleCount = 7;');
+      expect(outputText(await run('text(exampleCount)'))).toBe('7');
+      expect(
+        outputText(await run('text(typeof exampleCount)', undefined, [])),
+      ).toBe('undefined');
+      expect(outputText(await run('text(exampleCount)'))).toBe('7');
+    } finally {
+      session.dispose();
+    }
+  });
+
   it.each([false, true])(
     'does not add nested skill results without explicit text output, including later failure: %s',
     async (fail) => {

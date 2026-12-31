@@ -94,6 +94,9 @@ class StoreLockTraceTest {
                 select + "tenant_id = ? and harness_session_id = ?"
                         + " and head_kind = 'managed_session' for update",
                 Map.of(1, "tenant", 2, "session"));
+        var keyedHead = new StoreLockTrace.Event(SUCCEEDED, 1, 1, false,
+                select + "tenant_id = ? and harness_session_id = ? for update",
+                Map.of(1, "tenant", 2, "session"));
         var authority = new StoreLockTrace.Event(SUCCEEDED, 1, 1, false,
                 select + "head_kind = 'managed_session' and tenant_id = ? and harness_session_id = ? for update",
                 Map.of(1, "tenant", 2, "session"));
@@ -102,6 +105,8 @@ class StoreLockTraceTest {
                         + " tenant_id = ? and harness_session_id = ?"
                         + " and head_kind = 'managed_session' for update", journal.arguments());
         assertThat(journal.mappedHead()).isTrue();
+        assertThat(keyedHead.mappedHead()).isTrue();
+        assertThat(keyedHead.head()).isTrue();
         assertThat(authority.mappedHead()).isFalse();
         assertThat(authority.head()).isTrue();
         assertThat(checkpoint.mappedHead()).isFalse();

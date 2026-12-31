@@ -48,7 +48,10 @@ public class ManagedExtensionProjectionContractTest {
                                         .put("kind", "child_agent")))
                         .put("workflow", body.taskKindOf().apply(
                                 JSON.createObjectNode()
-                                        .put("kind", "workflow"))));
+                                        .put("kind", "workflow")))
+                        .put("session_delegation", body.taskKindOf().apply(
+                                JSON.createObjectNode()
+                                        .put("kind", "session_delegation"))));
             } else {
                 // Probe with a record-shaped node carrying the identity
                 // fields a mapping could regress into reading — the real

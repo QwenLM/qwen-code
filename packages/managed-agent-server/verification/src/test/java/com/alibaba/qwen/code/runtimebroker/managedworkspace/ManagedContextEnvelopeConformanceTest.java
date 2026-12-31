@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.managedworkspace;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.IntNode;
@@ -9,6 +11,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,6 +20,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -232,8 +236,10 @@ class ManagedContextEnvelopeConformanceTest {
         Map<String, Set<String>> keySets = Map.of("bootV2", BOOT_KEYS,
                 "readyV2", READY_KEYS, "attestationRequestV3",
                 ATTESTATION_KEYS, "attestationResponseV3", RESPONSE_KEYS,
+                "negotiatedAttestationResponseV3", RESPONSE_KEYS,
                 "installationRequest", INSTALLATION_KEYS, "binding",
-                BINDING_KEYS, "receipt", RECEIPT_KEYS);
+                BINDING_KEYS, "receipt", RECEIPT_KEYS,
+                "workerEnvironment", Set.of("platform", "arch"));
         JsonNode definitions = schema().required("$defs");
         for (Map.Entry<String, Set<String>> keySet : keySets.entrySet()) {
             JsonNode definition = definitions.required(keySet.getKey());
@@ -241,7 +247,12 @@ class ManagedContextEnvelopeConformanceTest {
             assertEquals(new TreeSet<>(keySet.getValue()),
                     strings(definition.required("required")),
                     keySet.getKey());
-            assertEquals(new TreeSet<>(keySet.getValue()),
+            Set<String> optional = switch (keySet.getKey()) {
+                case "receipt", "negotiatedAttestationResponseV3" -> Set.of("workerEnvironment");
+                case "workerEnvironment" -> Set.of("osVersion", "shell", "executionEnvironment");
+                default -> Set.of();
+            };
+            assertEquals(union(keySet.getValue(), optional),
                     keys(definition.required("properties")), keySet.getKey());
             JsonNode additional = definition.required("additionalProperties");
             assertTrue(additional.isBoolean() && !additional.booleanValue(),
@@ -256,6 +267,33 @@ class ManagedContextEnvelopeConformanceTest {
                 keys(fixtures.required("ready")));
         assertEquals(new TreeSet<>(RESPONSE_KEYS),
                 keys(fixtures.required("attestationResponse")));
+    }
+
+    @Test
+    void acceptsWorkerEnvironmentOnlyOnNegotiatedAttestation() throws IOException {
+        var suite = fixtures();
+        var proof = ManagedContextProtocol.parse(JSON.writeValueAsBytes(suite.required("attestationResponse")));
+        ManagedContextProtocol.verify(proof, proof);
+        assertEquals(Map.of(), ManagedContextProtocol.verifyWorkerEnvironment(proof, proof));
+        for (var item : suite.required("workerEnvironmentCases")) {
+            var extended = new LinkedHashMap<>(proof);
+            var labels = JSON.treeToValue(item.required("value"), Object.class);
+            extended.put("workerEnvironment", labels);
+            assertThrows(RuntimeBrokerException.class, () -> ManagedContextProtocol.verify(extended, proof));
+            if (item.required("valid").asBoolean()) {
+                assertEquals(labels, ManagedContextProtocol.verifyWorkerEnvironment(extended, proof));
+                extended.put("token", "extra");
+                assertThrows(RuntimeBrokerException.class,
+                        () -> ManagedContextProtocol.verifyWorkerEnvironment(extended, proof));
+                extended.remove("token");
+                extended.put("leaseId", "another-lease");
+                assertThrows(RuntimeBrokerException.class,
+                        () -> ManagedContextProtocol.verifyWorkerEnvironment(extended, proof));
+            } else {
+                assertThrows(RuntimeBrokerException.class,
+                        () -> ManagedContextProtocol.verifyWorkerEnvironment(extended, proof));
+            }
+        }
     }
 
     @Test
@@ -461,8 +499,7 @@ class ManagedContextEnvelopeConformanceTest {
     private static Path contractDirectory() {
         Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         for (int depth = 0; depth < 6 && current != null; depth++) {
-            Path candidate = current.resolve(Path.of("packages", "cli", "src",
-                    "serve", "contracts"));
+            Path candidate = current.resolve(Path.of("packages", "serve", "src", "contracts"));
             if (Files.isDirectory(candidate)) {
                 return candidate;
             }

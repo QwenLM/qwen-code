@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityRea
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader.Identity;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -121,8 +123,11 @@ final class LocalStorageOwners {
         }
     }
 
+    static void lockGuards(JdbcTemplate jdbc, String tenantId, StorageIdentityReader.Identity identity) {
+        WorkspaceStorageKindGuard.lockDomains(jdbc, tenantId, "local-storage-host/" + identity.hostId());
+    }
+
     static void requireNonOverlapping(JdbcTemplate jdbc, StorageIdentityReader.Identity identity) {
-        WorkspaceStorageKindGuard.lockDomain(jdbc, "local-storage-host/" + identity.hostId());
         String key = physicalKey(identity);
         var owners = jdbc.queryForList("SELECT physical_id, mount_root FROM ma_storage_owner"
                 + " WHERE mount_host_id = ? AND storage_kind IN ('LOCAL', 'SSH_LOCAL') FOR UPDATE", identity.hostId());
@@ -137,7 +142,7 @@ final class LocalStorageOwners {
         }
     }
 
-    /** The column is VARBINARY, but queryForList hands an identifier back as text on MySQL. */
+    /** The column is VARBINARY; row-reading callers decode it to text, others keep the bytes. */
     private static boolean samePhysicalRef(Object stored, String key) {
         return stored instanceof byte[] bytes
                 ? java.util.Arrays.equals(bytes, key.getBytes(java.nio.charset.StandardCharsets.UTF_8))
@@ -167,11 +172,16 @@ final class LocalStorageOwners {
     }
 
     static String key(JdbcTemplate jdbc, String tenant, String storage) {
-        return key(jdbc, tenant, storage, TransactionSynchronizationManager.isActualTransactionActive());
+        return key(jdbc, tenant, storage,
+                TransactionSynchronizationManager.isActualTransactionActive() ? LockMode.UPDATE : LockMode.NONE);
     }
 
     static String key(JdbcTemplate jdbc, String tenant, String storage, boolean lock) {
-        String clause = lock ? " FOR UPDATE" : "";
+        return key(jdbc, tenant, storage, lock ? LockMode.UPDATE : LockMode.NONE);
+    }
+
+    static String key(JdbcTemplate jdbc, String tenant, String storage, LockMode mode) {
+        String clause = JdbcLockClauses.clause(jdbc, mode);
         var alias = alias(jdbc, tenant, storage, clause);
         requireOwner(jdbc, alias, clause);
         return (String) alias.get("physical_id");
@@ -183,7 +193,7 @@ final class LocalStorageOwners {
                 || !(alias.get("physical_id") instanceof String physical)) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        var owners = WorkspaceOperations.rows(jdbc, "SELECT physical_id, storage_kind, mount_state FROM ma_storage_owner WHERE physical_id = ?"
+        var owners = WorkspaceOperations.rows(jdbc, "SELECT physical_id, storage_kind, mount_state, holder_id FROM ma_storage_owner WHERE physical_id = ?"
                 + lock, physical);
         if (owners.size() != 1 || !physical.equals(owners.getFirst().get("physical_id"))
                 || !"LOCAL".equals(owners.getFirst().get("storage_kind"))) {

@@ -28,14 +28,19 @@ import {
   findingsPointerOf,
   writeFindingsFile,
 } from './prompt-record.js';
-import { writeStderrLineSafe } from '../../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
-vi.mock('../../../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../utils/stdioHelpers.js')>()),
-  writeStdoutLine: vi.fn(),
-  writeStderrLine: vi.fn(),
-  writeStderrLineSafe: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStdoutLine: vi.fn(),
+    writeStderrLine: vi.fn(),
+    writeStderrLineSafe: vi.fn(),
+  }),
+);
 
 const BUILT = [
   'You are review agent `chunk 1 of 5` — the territory agent for lines 1-389.',

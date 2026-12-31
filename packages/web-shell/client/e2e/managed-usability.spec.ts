@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 
 for (const width of [1280, 390]) {
@@ -132,6 +132,10 @@ for (const width of [1280, 390]) {
           },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       return route.fulfill({
         status: 500,
         json: { error: `Unexpected request: ${path}` },
@@ -199,9 +203,6 @@ for (const width of [1280, 390]) {
       .click();
     await expect(editor.locator('.cm-line')).toHaveText(['!inspect', 'x']);
     await expect(page.locator('#managed-workspace-cwd')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Shell mode' })).toHaveCount(
-      0,
-    );
     await editor.press('Enter');
     if (width === 390) {
       await expect(
@@ -212,10 +213,11 @@ for (const width of [1280, 390]) {
         .getByRole('button', { name: 'Retry the same request' })
         .click();
     }
-    await expect(
-      page.locator('[data-managed-workspace-binding]'),
-    ).toContainText('ws-b');
-    await expect(page.locator('[data-managed-model]')).toContainText('agent-b');
+    await expect(page.getByTestId('chat-header-workspace')).toHaveAttribute(
+      'aria-label',
+      /ws-b/,
+    );
+    await expect(page.getByRole('button', { name: /agent-b/ })).toBeVisible();
     expect(requests).toHaveLength(width === 390 ? 2 : 1);
     expect(requests[0]).toMatchObject({
       agentId: 'agent-b',
@@ -231,6 +233,7 @@ for (const width of [1280, 390]) {
     expect(skillQueries).toBe(0);
     await editor.fill('inspect the patch');
     await page.getByTestId('composer-add-menu-trigger').click();
+    await expect(page.getByTestId('composer-add-menu-shell')).toHaveCount(0);
     await page.getByTestId('composer-add-menu-skills').click();
     await page.getByTestId('composer-add-menu-skills-item').click();
     await expect(editor).toHaveText('/repository-review inspect the patch');
@@ -250,7 +253,7 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('abandoning an unconfirmed first input warns about execution and refreshes Sessions @smoke', async ({
+test('abandoning an unconfirmed first input warns about execution and refreshes Sessions', async ({
   page,
 }) => {
   let admitted: JavaAgentSession | undefined;
@@ -324,6 +327,10 @@ test('abandoning an unconfirmed first input warns about execution and refreshes 
       await held;
       return route.abort('failed');
     }
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     unexpected.push(path);
     return route.fulfill({
       status: 500,

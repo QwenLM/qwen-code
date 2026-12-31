@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   createSidebarMocks,
@@ -141,6 +141,7 @@ vi.mock('./WorkspaceSection', async () => {
 
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
+type SidebarProps = ComponentProps<typeof WebShellSidebar>;
 
 installSidebarDomShims();
 
@@ -150,6 +151,8 @@ const onNewSession = vi.fn(() => false);
 const onError = vi.fn();
 
 function renderSidebar(
+  // Every prop a caller passes is declared here, typed from the component's own
+  // surface so the helper cannot silently drift from it.
   props: {
     collapsed?: boolean;
     layout?: 'rail';
@@ -157,9 +160,19 @@ function renderSidebar(
     overloadPaused?: boolean;
     overloadDetail?: string;
     onOverloadRefused?: () => void;
+    onInspectOverload?: () => void;
+    onOpenDaemonStatus?: () => void;
     onNewWorktreeSession?: (cwd?: string) => void;
     onLoadStandaloneSession?: (id: string) => void;
     onStandaloneNotice?: (message: string) => void;
+    diskSpace?: SidebarProps['diskSpace'];
+    loadAdmission?: SidebarProps['loadAdmission'];
+    hostMemory?: SidebarProps['hostMemory'];
+    showResourceStrip?: SidebarProps['showResourceStrip'];
+    onInspectDiskSpace?: () => void;
+    daemonHealthStatus?: SidebarProps['daemonHealthStatus'];
+    daemonIssueCount?: number;
+    footer?: SidebarProps['footer'];
   } = {},
   language: 'en' | 'zh-CN' = 'en',
 ) {
@@ -168,7 +181,7 @@ function renderSidebar(
       collapsed={false}
       onCollapsedChange={() => {}}
       onOpenSettings={() => {}}
-      onOpenDaemonStatus={() => {}}
+      onOpenDaemonStatus={props.onOpenDaemonStatus ?? (() => {})}
       onOpenScheduledTasks={() => {}}
       onOpenWorkflows={() => {}}
       onOpenGoals={() => {}}
@@ -373,10 +386,18 @@ describe('WebShellSidebar overload strip', () => {
     // must be disabled, not only the first DOM match.
     const buttons = Array.from(
       container.querySelectorAll<HTMLButtonElement>(
-        'button[aria-label="New session"]',
+        'button[aria-label="New session"], button[aria-label^="New session: "]',
       ),
     );
     expect(buttons.length).toBeGreaterThanOrEqual(2);
+    expect(
+      buttons.some((btn) => btn.getAttribute('aria-label') === 'New session'),
+    ).toBe(true);
+    expect(
+      buttons.some((btn) =>
+        btn.getAttribute('aria-label')?.startsWith('New session: '),
+      ),
+    ).toBe(true);
     for (const btn of buttons) {
       expect(btn.disabled).toBe(true);
     }
@@ -487,7 +508,9 @@ describe('WebShellSidebar overload strip', () => {
     expect(element).not.toBeNull();
     expect(element!.closest('[data-web-shell-navigation-rail]')).not.toBeNull();
     expect(element!.closest('[hidden]')).toBeNull();
-    expect(element!.getAttribute('title')).toContain('Host load ratio 2.50');
+    expect(element!.getAttribute('title')).toBe(
+      'System overloaded — new tasks paused: Host load ratio 2.50, event-loop p99 20 ms (cpu_load).',
+    );
   });
 
   it('shows the compact rail warning on a non-home page when expanded', async () => {
@@ -527,6 +550,7 @@ describe('WebShellSidebar overload strip', () => {
     });
     await flushSidebar();
 
+    expect(home!.previousElementSibling).toBeNull();
     expect(
       document.querySelectorAll('[data-web-shell-overload-strip]'),
     ).toHaveLength(1);
@@ -620,5 +644,414 @@ describe('WebShellSidebar overload strip', () => {
     });
     await flushSidebar();
     expect(strip()).toBeNull();
+  });
+
+  it('opens overload diagnostics when the strip is clicked, falling back to onOpenDaemonStatus', async () => {
+    const onInspectOverload = vi.fn();
+    const onOpenDaemonStatus = vi.fn();
+    renderSidebar({
+      overloadPaused: true,
+      overloadDetail:
+        'Host load ratio 0.39, event-loop p99 1102 ms (event_loop_lag).',
+      onInspectOverload,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    const element = strip();
+    expect(element).not.toBeNull();
+    expect(element!.tagName).toBe('BUTTON');
+    act(() => {
+      element!.click();
+    });
+    expect(onInspectOverload).toHaveBeenCalledTimes(1);
+    expect(onOpenDaemonStatus).not.toHaveBeenCalled();
+
+    // Without an explicit onInspectOverload, clicking falls back to onOpenDaemonStatus.
+    onInspectOverload.mockClear();
+    onOpenDaemonStatus.mockClear();
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: true,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    const compact = strip();
+    expect(compact).not.toBeNull();
+    expect(compact!.tagName).toBe('BUTTON');
+    act(() => {
+      compact!.click();
+    });
+    expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses duplicate rail hover tooltips on the overload strip while showing the focus popover for keyboard users (R1-9/R2-15)', async () => {
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: true,
+      overloadDetail:
+        'Host load ratio 0.39, event-loop p99 1102 ms (event_loop_lag).',
+    });
+    await flushSidebar();
+
+    // Hovering the rail overload strip must not trigger the rail's floating
+    // navigation-hint tooltip on top of the native title tooltip.
+    const compact = strip();
+    expect(compact).not.toBeNull();
+    const pointer = new MouseEvent('pointerover', {
+      bubbles: true,
+      composed: true,
+    });
+    Object.defineProperty(pointer, 'pointerType', { value: 'mouse' });
+    act(() => {
+      compact!.dispatchEvent(pointer);
+    });
+    await flushSidebar();
+    expect(
+      document.querySelector('[data-web-shell-rail-tooltip], [role="tooltip"]'),
+    ).toBeNull();
+
+    // Keyboard focus (where native title never shows) DOES open the rail popover.
+    act(() => {
+      compact!.focus();
+    });
+    await flushSidebar();
+    expect(document.body.textContent).toContain(
+      'System overloaded — new tasks paused',
+    );
+    expect(document.body.textContent).toContain('event_loop_lag');
+  });
+
+  it('renders advisory disk warning/critical strips without disabling creation, stacks cleanly with overload, and supports rail hover/focus', async () => {
+    const GIB = 1024 ** 3;
+    const diskSpace = {
+      enabled: true,
+      level: 'critical' as const,
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/home/dev',
+          paths: ['/home/dev/.qwen', '/home/dev/repo'],
+          roles: ['qwen_home', 'workspace'],
+          level: 'critical' as const,
+          reason: 'bytes',
+          freeBytes: 512 * 1024 ** 2,
+          totalBytes: 200 * GIB,
+          freeRatio: 0.0025,
+          freeInodes: 400_000,
+          totalInodes: 2_000_000,
+          freeInodeRatio: 0.2,
+          warnEnterBytes: 5 * GIB,
+          warnExitBytes: 6 * GIB,
+          critEnterBytes: 1 * GIB,
+          critExitBytes: 1.5 * GIB,
+          warnEnterInodes: 50_000,
+          warnExitInodes: 60_000,
+          critEnterInodes: 10_000,
+          critExitInodes: 15_000,
+        },
+      ],
+    };
+    const onInspectDiskSpace = vi.fn();
+    const onOpenDaemonStatus = vi.fn();
+    const diskStrip = () =>
+      document.querySelector<HTMLButtonElement>('[data-web-shell-disk-strip]');
+
+    // Disk critical alone: strip renders with level=critical, but creation stays enabled!
+    renderSidebar({
+      overloadPaused: false,
+      diskSpace,
+      onInspectDiskSpace,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    expect(strip()).toBeNull();
+    const diskBtn = diskStrip();
+    expect(diskBtn).not.toBeNull();
+    expect(diskBtn!.getAttribute('data-level')).toBe('critical');
+    expect(diskBtn!.textContent).toContain('Disk almost full · 512 MB free');
+    const createBtn = newTaskButton('New session');
+    expect(createBtn).not.toBeNull();
+    expect(createBtn!.disabled).toBe(false);
+    act(() => {
+      createBtn!.click();
+    });
+    await flushSidebar();
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    act(() => {
+      diskBtn!.click();
+    });
+    expect(onInspectDiskSpace).toHaveBeenCalledTimes(1);
+    expect(onOpenDaemonStatus).not.toHaveBeenCalled();
+
+    // Coexistence: overload + disk both visible (2 stacked strips) in expanded and rail views.
+    renderSidebar({
+      overloadPaused: true,
+      diskSpace,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    expect(strip()).not.toBeNull();
+    expect(diskStrip()).not.toBeNull();
+
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: true,
+      diskSpace,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    const railDisk = diskStrip();
+    expect(railDisk).not.toBeNull();
+    expect(strip()).not.toBeNull();
+    expect(
+      railDisk!.closest('[data-web-shell-navigation-rail]'),
+    ).not.toBeNull();
+
+    // Hovering the rail disk strip suppresses duplicate floating hint tooltip.
+    const pointer = new MouseEvent('pointerover', {
+      bubbles: true,
+      composed: true,
+    });
+    Object.defineProperty(pointer, 'pointerType', { value: 'mouse' });
+    act(() => {
+      railDisk!.dispatchEvent(pointer);
+    });
+    await flushSidebar();
+    expect(
+      document.querySelector('[data-web-shell-rail-tooltip], [role="tooltip"]'),
+    ).toBeNull();
+
+    // Fallback click without explicit onInspectDiskSpace calls onOpenDaemonStatus.
+    act(() => {
+      railDisk!.click();
+    });
+    expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards daemonHealthStatus and daemonIssueCount to the footer DaemonStatusFooterButton', async () => {
+    renderSidebar({
+      daemonHealthStatus: 'warning',
+      daemonIssueCount: 2,
+      footer: { items: ['daemonStatus'] },
+    });
+    await flushSidebar();
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[data-daemon-health="warning"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.getAttribute('aria-label')).toBe(
+      'Daemon Status — Warning (2 issues)',
+    );
+    const badge = button!.querySelector('[data-daemon-health-badge="warning"]');
+    expect(badge?.textContent).toBe('2');
+
+    renderSidebar({
+      daemonHealthStatus: 'ok',
+      daemonIssueCount: 0,
+      footer: { items: ['daemonStatus'] },
+    });
+    await flushSidebar();
+    expect(container.querySelector('[data-daemon-health]')).toBeNull();
+    expect(container.querySelector('[data-daemon-health-badge]')).toBeNull();
+  });
+
+  it('pins top-left headroom strip when showResourceStrip is enabled and appends live readout to footer hover title', async () => {
+    const GiB = 1024 ** 3;
+    const onInspectOverload = vi.fn();
+    const onInspectDiskSpace = vi.fn();
+    renderSidebar({
+      footer: { items: ['daemonStatus'] },
+      showResourceStrip: true,
+      loadAdmission: {
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0.7,
+        eventLoopLagP99Ms: 12,
+        sampledAtMs: 5_000,
+      },
+      hostMemory: {
+        enabled: true,
+        level: 'ok',
+        source: 'meminfo',
+        scope: 'host',
+        usedBytes: 32 * GiB,
+        availableBytes: 32 * GiB,
+        totalBytes: 64 * GiB,
+        usedRatio: 0.5,
+        sampledAtMs: 5_000,
+      },
+      diskSpace: {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: 5_000,
+        mounts: [],
+        headroom: {
+          minFreeBytes: 180 * GiB,
+          minFreeTotalBytes: 500 * GiB,
+          minFreeRatio: 0.36,
+        },
+      },
+      onInspectOverload,
+      onInspectDiskSpace,
+    });
+    await flushSidebar();
+
+    const pinned = container.querySelector(
+      '[data-daemon-resource-pills="sidebar"]',
+    );
+    expect(pinned).not.toBeNull();
+    const loadPill = pinned!.querySelector<HTMLButtonElement>(
+      '[data-daemon-resource-pill="load"]',
+    )!;
+    act(() => loadPill.click());
+    expect(onInspectOverload).toHaveBeenCalledTimes(1);
+
+    const footerButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Daemon Status"]',
+    );
+    expect(footerButton?.getAttribute('title')).toBe(
+      'Daemon Status\nLoad 0.7x · MEM 50% · DSK 180G',
+    );
+  });
+
+  it.each([true, false])(
+    'keeps Activity independent of pinned readings (%s)',
+    async (showResourceStrip) => {
+      const props = {
+        layout: 'rail' as const,
+        showResourceStrip,
+        loadAdmission: {
+          enabled: true,
+          overloaded: false,
+          reason: null,
+          loadRatio: 0.5,
+          eventLoopLagP99Ms: 5,
+          sampledAtMs: 1000,
+        },
+      };
+      renderSidebar(props);
+      await flushSidebar();
+      const activity = container.querySelector(
+        '[data-web-shell-resource-trigger]',
+      );
+      expect(activity?.getAttribute('aria-label')).toContain('0.5x');
+      expect(
+        container.querySelector(
+          '[data-web-shell-home-column] [data-daemon-resource-pill]',
+        ) !== null,
+      ).toBe(showResourceStrip);
+      expect(
+        container.querySelector(
+          '[data-web-shell-unified-footer] [data-web-shell-rail-more-trigger]',
+        ),
+      ).toBeNull();
+      renderSidebar({ ...props, collapsed: true });
+      await flushSidebar();
+      expect(container.querySelector('[data-web-shell-resource-trigger]')).toBe(
+        activity,
+      );
+      expect(container.querySelector('[data-daemon-resource-pill]')).toBeNull();
+      renderSidebar({ ...props, footer: { items: ['collapse'] } });
+      await flushSidebar();
+      expect(
+        container.querySelector('[data-web-shell-resource-trigger]'),
+      ).toBeNull();
+    },
+  );
+
+  it('marks More only while disconnected, independently of pressure', async () => {
+    const props = { layout: 'rail' as const, overloadPaused: true };
+    for (const status of ['connecting', 'disconnected', 'connected'] as const) {
+      connection.status = status;
+      renderSidebar({ ...props, collapsed: status === 'connected' });
+      await flushSidebar();
+      const more = container.querySelector(
+        '[data-web-shell-rail-more-trigger]',
+      )!;
+      expect(
+        more.querySelector('[data-testid="qwen-brand-mark"]'),
+      ).not.toBeNull();
+      expect(
+        more
+          .querySelector('[data-web-shell-status-ring]')
+          ?.getAttribute('data-level'),
+      ).toBe(status === 'disconnected' ? 'critical' : undefined);
+    }
+  });
+
+  it('keeps one resource status dot on the rail trigger including overload pause', async () => {
+    const healthyMemory = {
+      enabled: true,
+      level: 'ok' as const,
+      source: 'meminfo' as const,
+      scope: 'host' as const,
+      usedBytes: 32 * 1024 ** 3,
+      availableBytes: 32 * 1024 ** 3,
+      totalBytes: 64 * 1024 ** 3,
+      usedRatio: 0.5,
+      sampledAtMs: 5_000,
+    };
+    const healthyLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.7,
+      eventLoopLagP99Ms: 12,
+      sampledAtMs: 5_000,
+    };
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      showResourceStrip: true,
+      loadAdmission: healthyLoad,
+      hostMemory: healthyMemory,
+    });
+    await flushSidebar();
+    let dots = container.querySelectorAll('[data-web-shell-status-ring]');
+    expect(dots).toHaveLength(0);
+
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      showResourceStrip: true,
+      loadAdmission: { ...healthyLoad, loadRatio: 1.8 },
+      hostMemory: healthyMemory,
+    });
+    await flushSidebar();
+    dots = container.querySelectorAll('[data-web-shell-status-ring]');
+    expect(dots).toHaveLength(1);
+    expect(dots[0].getAttribute('data-level')).toBe('elevated');
+    const elevatedTrigger = dots[0].closest(
+      '[data-web-shell-resource-trigger]',
+    );
+    expect(elevatedTrigger).not.toBeNull();
+    expect(elevatedTrigger?.getAttribute('aria-label')).toContain(
+      'Resources elevated',
+    );
+
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      showResourceStrip: true,
+      overloadPaused: true,
+      loadAdmission: healthyLoad,
+      hostMemory: healthyMemory,
+    });
+    await flushSidebar();
+    dots = container.querySelectorAll('[data-web-shell-status-ring]');
+    expect(dots).toHaveLength(1);
+    expect(dots[0].getAttribute('data-level')).toBe('critical');
+    const overloadTrigger = dots[0].closest(
+      '[data-web-shell-resource-trigger]',
+    );
+    expect(overloadTrigger).not.toBeNull();
+    expect(overloadTrigger?.getAttribute('aria-label')).toContain(
+      'System overloaded — new tasks paused',
+    );
   });
 });

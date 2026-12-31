@@ -307,6 +307,8 @@ Because the head is sealed, a load takes it over at once instead of waiting for 
 
      - A lost resource then fails a Turn instead of the load answering `409 hosted_turn_recovery_required` with reason `restore_verification_failed`.
 
+   - (d) **Skip saved model requests that recovery cannot use again.** This is done. A saved model request exists to resume an unsettled Turn, and each one holds the whole history of its round, so together they grow with the square of the number of rounds. A load therefore no longer reads those of settled Turns. A lost or corrupt one no longer fails the load; recovery would never have read it. The requests of unsettled Turns are still verified.
+
    None of these makes a load independent of history, because the state a Session needs grows with it: its messages and extension records. They cut the cost per earlier Turn. Question 5 asks which to take.
 
 4. **Parking for Sessions without MCP, Hooks or live background runs.** It covers:

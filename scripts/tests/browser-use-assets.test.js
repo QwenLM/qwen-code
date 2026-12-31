@@ -215,7 +215,7 @@ describe('isolated browser runtime fixtures', () => {
   });
 
   it('builds browser-use before core when publishing Live Host', () => {
-    const publish = getWorkflowJob(
+    const buildQwenLive = getWorkflowJob(
       fs.readFileSync(
         new URL(
           '../../.github/workflows/live-host-release.yml',
@@ -223,15 +223,30 @@ describe('isolated browser runtime fixtures', () => {
         ),
         'utf8',
       ),
-      'publish',
+      'build_qwen_live',
     );
-    const browserUseIndex = publish.indexOf(
+    const browserUseIndex = buildQwenLive.indexOf(
       'npm run build --workspace @qwen-code/browser-use',
     );
     expect(browserUseIndex).toBeGreaterThanOrEqual(0);
     expect(browserUseIndex).toBeLessThan(
-      publish.indexOf('npm run build --workspace @qwen-code/qwen-code-core'),
+      buildQwenLive.indexOf(
+        'npm run build --workspace @qwen-code/qwen-code-core',
+      ),
     );
+    const acpBridgeIndex = buildQwenLive.indexOf(
+      'npm run build --workspace @qwen-code/acp-bridge',
+    );
+    const sdkProtocolIndex = buildQwenLive.indexOf(
+      'npm run build --workspace @qwen-code/sdk-protocol',
+    );
+    const sdkIndex = buildQwenLive.indexOf(
+      'npm run build --workspace @qwen-code/sdk\n',
+    );
+    expect(acpBridgeIndex).toBeGreaterThanOrEqual(0);
+    expect(sdkProtocolIndex).toBeGreaterThanOrEqual(0);
+    expect(sdkProtocolIndex).toBeGreaterThan(acpBridgeIndex);
+    expect(sdkProtocolIndex).toBeLessThan(sdkIndex);
   });
 
   it('keeps the pinned Playwright installable as a workspace dependency', () => {

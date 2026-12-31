@@ -7,6 +7,7 @@ import { WebShellCustomizationProvider } from '../../customization';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { getSelectedReplyContent } from '../../utils/selectionClipboard';
 import { getSelectedReplyText as getTranscriptSelectedReplyText } from '../../utils/selectionClipboard.transcript-stub';
+import { OpenTrajectory } from '../../trajectory/TrajectoryLink';
 import type { SessionContentGenerator } from './AssistantMessage';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import styles from './AssistantMessage.module.css';
@@ -1270,6 +1271,54 @@ describe('AssistantMessage Markdown copy', () => {
     ).toBe(false);
   });
 
+  it('positions a hover-only Hook trigger beside the reply', () => {
+    const inlineHook = `.${styles.messageWithInlineHook}`;
+    const hookTurn = { sessionId: 's1', promptId: 'p1' };
+    const completed = render(
+      <AssistantMessage
+        content="answer"
+        showFooterActions
+        hookTurn={hookTurn}
+      />,
+    );
+    expect(completed.querySelector(inlineHook)).toBeNull();
+
+    const alwaysVisible = render(
+      <AssistantMessage
+        content="answer"
+        hookTurn={hookTurn}
+        footerAlwaysVisible
+      />,
+    );
+    expect(alwaysVisible.querySelector(inlineHook)).toBeNull();
+
+    const withSources = render(
+      <AssistantMessage
+        content="answer"
+        hookTurn={hookTurn}
+        turnSources={[
+          {
+            type: 'source',
+            source: {
+              id: 'source',
+              title: 'Reference',
+              kind: 'link',
+              locator: { type: 'url', url: 'https://example.com/source' },
+              createdAt: '2026-01-01',
+              updatedAt: '2026-01-01',
+            },
+          },
+        ]}
+      />,
+    );
+    expect(withSources.querySelector(inlineHook)).toBeNull();
+
+    const intermediate = render(
+      <AssistantMessage content="intermediate" hookTurn={hookTurn} />,
+    );
+    expect(intermediate.querySelector(inlineHook)).not.toBeNull();
+  });
+
   it('reports clipboard failure without a success flash', async () => {
     vi.stubGlobal('navigator', {
       clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
@@ -1855,6 +1904,36 @@ describe('rendered code selection semantics', () => {
       container.querySelector(
         '[data-selection-code-language="typescript"] pre',
       ),
+    ).not.toBeNull();
+  });
+  it('only offers a trajectory jump when the reply has persisted records', () => {
+    // Live-only text has no stable occurrence to select, so its jump would
+    // inevitably report no unique match.
+    for (const sourceRecordIds of [undefined, []] as const) {
+      const live = render(
+        <OpenTrajectory.Provider value={() => {}}>
+          <AssistantMessage
+            content="Live"
+            showFooterActions
+            sourceRecordIds={sourceRecordIds}
+          />
+        </OpenTrajectory.Provider>,
+      );
+      expect(
+        live.querySelector('[aria-label="Show in trajectory"]'),
+      ).toBeNull();
+    }
+    const replay = render(
+      <OpenTrajectory.Provider value={() => {}}>
+        <AssistantMessage
+          content="Replay"
+          showFooterActions
+          sourceRecordIds={['record-1']}
+        />
+      </OpenTrajectory.Provider>,
+    );
+    expect(
+      replay.querySelector('[aria-label="Show in trajectory"]'),
     ).not.toBeNull();
   });
   it('omits the actual Mermaid loading placeholder from copied prose', () => {

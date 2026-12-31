@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { createDebugLogger } from './debugLogger.js';
+import { readGitBranchFast } from './git-branch-fast.js';
 
 const debugLogger = createDebugLogger('GIT');
 const GIT_STATUS_TIMEOUT_MS = 5000;
@@ -65,6 +66,130 @@ export const NO_EXEC_CONFIG = NO_EXEC_CONFIG_SETTINGS.flatMap((setting) => [
   '-c',
   setting,
 ]) as readonly string[];
+
+const SAFE_FILTER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export const FILTER_NEUTRALIZATION_FIELDS = [
+  ['clean', ''],
+  ['smudge', ''],
+  ['process', ''],
+  ['required', 'false'],
+] as const;
+
+function parseConfiguredFilterNames(stdout: string): string[] {
+  const names = new Set<string>();
+  for (const key of stdout.split('\n')) {
+    if (!key.startsWith('filter.')) continue;
+    const lastDot = key.lastIndexOf('.');
+    if (lastDot <= 'filter.'.length) continue;
+    names.add(key.slice('filter.'.length, lastDot));
+  }
+  return [...names];
+}
+
+/**
+ * Names of repository-configured filters.
+ */
+export async function getConfiguredFilterNames(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  let stdout: string;
+  try {
+    stdout = execFileSync(
+      'git',
+      [
+        ...NO_EXEC_CONFIG,
+        'config',
+        '--name-only',
+        '--get-regexp',
+        '^filter\\.',
+      ],
+      {
+        cwd,
+        env: env ?? process.env,
+        encoding: 'utf8',
+        maxBuffer: 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+  } catch (error) {
+    const failure = error as {
+      status?: unknown;
+      code?: unknown;
+      stdout?: string;
+      stderr?: string;
+    };
+    if (
+      ((failure.status === 1 || failure.code === 1) &&
+        !(failure.stdout ?? '').trim() &&
+        !(failure.stderr ?? '').trim()) ||
+      failure.code === 'ENOENT' ||
+      failure.code === 'ENOTDIR'
+    ) {
+      return [];
+    }
+    throw error;
+  }
+  return parseConfiguredFilterNames(stdout);
+}
+
+export async function getFilterDisabledConfigEnv(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<Record<string, string>> {
+  const names = await getConfiguredFilterNames(cwd, env);
+  const configEnv: Record<string, string> = {};
+  let index = 0;
+  for (const name of names) {
+    for (const [field, value] of FILTER_NEUTRALIZATION_FIELDS) {
+      configEnv[`GIT_CONFIG_KEY_${index}`] = `filter.${name}.${field}`;
+      configEnv[`GIT_CONFIG_VALUE_${index}`] = value;
+      index += 1;
+    }
+  }
+  if (index > 0) configEnv['GIT_CONFIG_COUNT'] = String(index);
+  return configEnv;
+}
+
+export async function getFilterDisabledConfigSettings(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const names = await getConfiguredFilterNames(cwd, env);
+  const settings: string[] = [];
+  for (const name of names) {
+    if (!SAFE_FILTER_NAME.test(name)) {
+      throw new Error(`Unsafe filter name: ${name}`);
+    }
+    for (const [field, value] of FILTER_NEUTRALIZATION_FIELDS) {
+      settings.push(`filter.${name}.${field}=${value}`);
+    }
+  }
+  return settings;
+}
+
+export async function getFilterDisabledConfigArgs(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const names = await getConfiguredFilterNames(cwd, env);
+  const targetEnv = env ?? process.env;
+  const args: string[] = [];
+  let envIndex = 0;
+  for (const name of names) {
+    for (const [field, value] of FILTER_NEUTRALIZATION_FIELDS) {
+      if (SAFE_FILTER_NAME.test(name)) {
+        args.push('-c', `filter.${name}.${field}=${value}`);
+      } else {
+        const envName = `QWEN_DISABLED_FILTER_${envIndex++}`;
+        targetEnv[envName] = value;
+        args.push(`--config-env=filter.${name}.${field}=${envName}`);
+      }
+    }
+  }
+  return args;
+}
 
 // Bound the read: these files are one short line, never megabytes.
 const MAX_GIT_METADATA_BYTES = 4096;
@@ -178,6 +303,10 @@ export function findGitRoot(directory: string): string | null {
  * Gets the current git branch, if in a git repository.
  */
 export const getGitBranch = (cwd: string): string | undefined => {
+  const fast = readGitBranchFast(cwd);
+  if (fast.resolved) {
+    return fast.branch;
+  }
   try {
     const branch = execFileSync(
       'git',

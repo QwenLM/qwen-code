@@ -1,9 +1,23 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+
+async function expectUpdateInMore(page: Page) {
+  const more = page.locator('[data-web-shell-sidebar-more]');
+  const update = more.locator('[data-web-shell-update]');
+  await expect(update).toBeVisible();
+  await expect(update).toContainText(/\S+/);
+  await expect
+    .poll(async () => (await update.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(48);
+  const settings = { name: '设置', exact: true };
+  const rail = page.locator('[data-web-shell-navigation-rail]');
+  await expect(rail.getByRole('button', settings)).toHaveCount(0);
+  await expect(more.getByRole('button', settings)).toBeVisible();
+}
 
 test('downloads silently, shows an update action in More and restarts in place @smoke', async ({
   page,
@@ -50,12 +64,7 @@ test('downloads silently, shows an update action in More and restarts in place @
   await page.getByRole('button', { name: '更多', exact: true }).click();
   await expect(entry).toHaveAccessibleName('更新');
   await expect(entry).toBeVisible();
-  const buttonBox = (await entry.boundingBox())!;
-  const settingsBox = (await page
-    .getByRole('button', { name: '设置', exact: true })
-    .boundingBox())!;
-  expect(buttonBox.width).toBeGreaterThan(100);
-  expect(buttonBox.y + buttonBox.height).toBeLessThan(settingsBox.y);
+  await expectUpdateInMore(page);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '收起', exact: true }).click();
   await page.getByRole('button', { name: '更多', exact: true }).click();
@@ -66,7 +75,7 @@ test('downloads silently, shows an update action in More and restarts in place @
   await entry.click();
   await expect(entry).toHaveAccessibleName('重启中…');
   await expect(entry).toBeDisabled();
-  expect(restarts).toBe(1);
+  await expect.poll(() => restarts).toBe(1);
   await page.keyboard.press('Escape');
   await expect(entry).toHaveCount(0);
   status = { state: 'up-to-date', currentVersion: '0.24.6', canInstall: false };
@@ -78,7 +87,7 @@ test('downloads silently, shows an update action in More and restarts in place @
   expect(restarts).toBe(1);
 });
 
-test('keeps the update action above Settings across sidebar widths @smoke', async ({
+test('keeps the update action in More across sidebar widths', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -110,7 +119,6 @@ test('keeps the update action above Settings across sidebar widths @smoke', asyn
   });
   await page.goto(`/session/${scenario.sessionId}?language=zh-CN#turn-2`);
   const sidebar = page.getByRole('complementary', { name: '工作区侧边栏' });
-  const entry = page.locator('[data-web-shell-update]');
   const widths = [
     { stored: 220, expected: 276 },
     { stored: 343, expected: 343 },
@@ -128,19 +136,13 @@ test('keeps the update action above Settings across sidebar widths @smoke', asyn
     }
     await expect(sidebar).toHaveCSS('width', `${expected}px`);
     await page.getByRole('button', { name: '更多', exact: true }).click();
-    await expect(entry).toBeVisible();
-    const buttonBox = (await entry.boundingBox())!;
-    const settingsBox = (await page
-      .getByRole('button', { name: '设置', exact: true })
-      .boundingBox())!;
-    expect(buttonBox.width).toBeGreaterThan(100);
-    expect(buttonBox.y + buttonBox.height).toBeLessThan(settingsBox.y);
+    await expectUpdateInMore(page);
   }
   expect(updatePosts).toBe(0);
   await page.screenshot({ path: testInfo.outputPath('update-sidebar.png') });
 });
 
-test('older daemons do not expose update controls @smoke', async ({
+test('older daemons do not expose update controls', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -154,14 +156,12 @@ test('older daemons do not expose update controls @smoke', async ({
   });
   await page.goto(`/session/${scenario.sessionId}?language=en`);
   await page.getByRole('button', { name: 'More', exact: true }).click();
-  await expect(
-    page.getByRole('button', { name: 'Settings', exact: true }),
-  ).toBeVisible();
+  await expect(page.locator('[data-web-shell-sidebar-more]')).toBeVisible();
   await expect(page.locator('[data-web-shell-update]')).toHaveCount(0);
   expect(requests).toBe(0);
 });
 
-test('returns to the original task after a restart-time session 404 @smoke', async ({
+test('returns to the original task after a restart-time session 404', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -241,7 +241,7 @@ test('returns to the original task after a restart-time session 404 @smoke', asy
   expect(restarts).toBe(1);
 });
 
-test('shows manual update instructions when one-click is unavailable @smoke', async ({
+test('shows manual update instructions when one-click is unavailable', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -326,11 +326,14 @@ test('nightly versions and update remain readable in More with a narrow sidebar'
   await page.getByRole('button', { name: 'More', exact: true }).click();
   const button = page.getByRole('button', { name: 'Update', exact: true });
   await expect(button).toBeVisible();
+  await expect(button).toContainText('Update');
   const buttonBox = (await button.boundingBox())!;
-  expect(buttonBox.width).toBeGreaterThan(100);
+  expect(buttonBox.width).toBeGreaterThan(60);
   const badge = page.getByTitle(`Qwen Code v${version}`, { exact: true });
   await expect(badge).toHaveCSS('text-overflow', 'ellipsis');
   await expect(badge).toBeVisible();
+  const badgeBox = (await badge.boundingBox())!;
+  expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(buttonBox.x + 1);
   const menu = page.locator('[data-web-shell-sidebar-more]');
   expect(
     await menu.evaluate(

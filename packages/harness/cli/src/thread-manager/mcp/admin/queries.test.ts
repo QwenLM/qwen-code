@@ -25,6 +25,8 @@ import {
   listMcpServers,
   readMcpServerResource,
   reconnectMcpServer,
+  subscribeMcpServerResource,
+  unsubscribeMcpServerResource,
 } from './queries.js';
 import { pluginMcpServerId } from './serverIds.js';
 import { mcpConfigVersion } from './userSettings.js';
@@ -33,11 +35,15 @@ interface FakeClient {
   status: MCPServerStatus;
   lastError?: unknown;
   tools?: unknown[];
+  resources?: unknown[];
+  prompts?: unknown[];
   discoveryError?: unknown;
   initializeResult?: Record<string, unknown>;
   callTool?: ReturnType<typeof vi.fn>;
   listResourcesPage?: ReturnType<typeof vi.fn>;
   readResource?: ReturnType<typeof vi.fn>;
+  subscribeResource?: ReturnType<typeof vi.fn>;
+  unsubscribeResource?: ReturnType<typeof vi.fn>;
 }
 
 interface FakePluginServer extends FakeClient {
@@ -104,11 +110,15 @@ function setup(options: {
     },
     getLastConnectError: () => fake.lastError,
     getDiscoveredTools: () => fake.tools ?? [],
+    getDiscoveredResources: () => fake.resources ?? [],
+    getDiscoveredPrompts: () => fake.prompts ?? [],
     getToolDiscoveryError: () => fake.discoveryError,
     callMcpTool: fake.callTool ?? vi.fn(async () => ({ content: [] })),
     listResourcesPage:
       fake.listResourcesPage ?? vi.fn(async () => ({ resources: [] })),
     readResource: fake.readResource ?? vi.fn(async () => ({ contents: [] })),
+    subscribeResource: fake.subscribeResource ?? vi.fn(async () => {}),
+    unsubscribeResource: fake.unsubscribeResource ?? vi.fn(async () => {}),
   });
   const pooled = new Map<string, ReturnType<typeof fakeClient>>();
   for (const [name, fake] of Object.entries(options.clients ?? {})) {
@@ -159,7 +169,11 @@ describe('listMcpServers', () => {
           status: MCPServerStatus.AUTH_REQUIRED,
           lastError: new Error('401 Unauthorized'),
         },
-        local: { status: MCPServerStatus.CONNECTED },
+        local: {
+          status: MCPServerStatus.CONNECTED,
+          tools: [{}, {}],
+          resources: [{}],
+        },
         off: { status: MCPServerStatus.CONNECTED },
       },
       withCredentials: ['github'],
@@ -167,7 +181,14 @@ describe('listMcpServers', () => {
 
     const list = await listMcpServers(context);
 
-    expect(list.configPath).toBe(Storage.getGlobalSettingsPath());
+    expect(list.configs).toEqual([
+      {
+        configPath: Storage.getGlobalSettingsPath(),
+        configVersion: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    ]);
+    expect(list.configPath).toBe(list.configs[0]!.configPath);
+    expect(list.configVersion).toBe(list.configs[0]!.configVersion);
     expect(list.invalidEntries).toEqual([]);
     expect(
       list.servers.map(
@@ -215,6 +236,19 @@ describe('listMcpServers', () => {
         error: undefined,
         hasCredentials: false,
       },
+    ]);
+    // Counts only for a connected server.
+    expect(
+      list.servers.map(({ toolCount, resourceCount, promptCount }) => ({
+        toolCount,
+        resourceCount,
+        promptCount,
+      })),
+    ).toEqual([
+      { toolCount: undefined, resourceCount: undefined, promptCount: undefined },
+      { toolCount: 2, resourceCount: 1, promptCount: 0 },
+      { toolCount: undefined, resourceCount: undefined, promptCount: undefined },
+      { toolCount: undefined, resourceCount: undefined, promptCount: undefined },
     ]);
   });
 
@@ -558,6 +592,49 @@ describe('callMcpServerTool', () => {
     });
   });
 
+  it('forwards per-call _meta as a sibling of arguments and rejects non-object _meta', async () => {
+    const callTool = vi.fn(async () => ({
+      content: [{ type: 'text', text: 'ok' }],
+    }));
+    const { context } = setup({
+      raw: { local: { command: 'node' } },
+      clients: {
+        local: {
+          status: MCPServerStatus.CONNECTED,
+          tools: [{ serverToolName: 'show', name: 'mcp__local__show' }],
+          callTool,
+        },
+      },
+    });
+
+    await callMcpServerTool(
+      context,
+      'user:local',
+      'show',
+      { id: 1 },
+      { _meta: { 'qoder/resource': { path: '/workspace/src/app.ts' } } },
+    );
+
+    expect(callTool).toHaveBeenCalledWith({
+      name: 'show',
+      arguments: { id: 1 },
+      _meta: { 'qoder/resource': { path: '/workspace/src/app.ts' } },
+    });
+
+    await expect(
+      callMcpServerTool(
+        context,
+        'user:local',
+        'show',
+        { id: 1 },
+        { _meta: ['invalid'] as unknown as Record<string, unknown> },
+      ),
+    ).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: expect.stringContaining('_meta must be an object'),
+    });
+  });
+
   it('rejects an unknown tool, a model-only tool or disconnected server', async () => {
     const { context } = setup({
       raw: { local: { command: 'node' }, cold: { command: 'node' } },
@@ -639,6 +716,45 @@ describe('daemon-level MCP resources', () => {
     await expect(
       readMcpServerResource(context, 'user:cold', 'docs://a'),
     ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+  });
+
+  it('subscribes and unsubscribes resources and forwards abort signals', async () => {
+    const subscribeResource = vi.fn(async () => {});
+    const unsubscribeResource = vi.fn(async () => {});
+    const readResource = vi.fn(async () => ({ contents: [] }));
+    const { context } = setup({
+      raw: { local: { command: 'node' } },
+      clients: {
+        local: {
+          status: MCPServerStatus.CONNECTED,
+          subscribeResource,
+          unsubscribeResource,
+          readResource,
+        },
+      },
+    });
+    const controller = new AbortController();
+
+    await expect(
+      subscribeMcpServerResource(context, 'user:local', 'docs://a', {
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual({ serverId: 'user:local', uri: 'docs://a' });
+    expect(subscribeResource).toHaveBeenCalledWith('docs://a', {
+      signal: controller.signal,
+    });
+
+    await expect(
+      unsubscribeMcpServerResource(context, 'user:local', 'docs://a'),
+    ).resolves.toEqual({ serverId: 'user:local', uri: 'docs://a' });
+    expect(unsubscribeResource).toHaveBeenCalledWith('docs://a');
+
+    await readMcpServerResource(context, 'user:local', 'docs://a', {
+      signal: controller.signal,
+    });
+    expect(readResource).toHaveBeenCalledWith('docs://a', {
+      signal: controller.signal,
+    });
   });
 });
 

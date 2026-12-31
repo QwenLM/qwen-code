@@ -521,21 +521,24 @@ here keeps the obvious typo out entirely.
 
 ### 8. issue-autofix — Secret-bearing and executes agent-driven code, but the agent runs inside the docker…
 
-In `issue-autofix`.
+In `qwen-autofix-issue.yml` (`assess`, `develop`), called by `qwen-autofix.yml` (`issue-autofix`).
 
 ```text
-Secret-bearing and executes agent-driven code, but the agent runs inside
-the docker sandbox image and only ever writes a new branch as the
-dev-bot — it never executes a foreign author's code. Forks of this repo
-(and MAINTAINER_ECS_RUNNER_DISABLED) fall back to hosted. On
-pull_request / pull_request_review events the ECS route additionally
-needs a same-repo head or a write+ author (ci.yml's pick_runner form);
-the other triggers skip that clause and rely on their own gates
-instead: issues / schedule require autofix/approved plus
-status/ready-for-agent on the issue, and workflow_dispatch rides the
-actor's own write access. Docker availability on this pool is proven
-in-repo by qwen-triage's container jobs, which run on the same
-runner labels.
+The issue-autofix caller delegates to qwen-autofix-issue.yml so the outer
+concurrency group stays atomic while untrusted agent/verification jobs
+(`assess`, `develop`) hold zero GitHub write PATs and route model calls
+through the staged docker-bridge OpenAI proxy. All CI_DEV_BOT_PAT writes
+(`scan` credential preflight, `claim`, and `publish` / claim withdrawal)
+run in dedicated GitHub-hosted `ubuntu-latest` jobs with zero repo
+checkout or agent-code execution. Forks of this repo (and
+MAINTAINER_ECS_RUNNER_DISABLED) fall back to hosted. On pull_request /
+pull_request_review events the ECS route additionally needs a same-repo
+head or a write+ author (ci.yml's pick_runner form); the other triggers
+skip that clause and rely on their own gates instead: issues / schedule
+require autofix/approved plus status/ready-for-agent on the issue, and
+workflow_dispatch rides the actor's own write access. Docker availability
+on this pool is proven in-repo by qwen-triage's container jobs, which run
+on the same runner labels.
 ```
 
 <a id="af-009"></a>
@@ -695,34 +698,19 @@ skip package tests; legitimate no-match input already exits 0 empty.
 
 ### 14. issue-autofix · Publish PR — Take this PAT-bearing step off every mutable host git surface — both the shared config…
 
-In `issue-autofix` · `Publish PR`.
+In `qwen-autofix-issue.yml` (`publish` · `Publish PR`) and `qwen-autofix.yml` (`review-address` · `Push and report`).
 
 ```text
-Take this PAT-bearing step off every mutable host git surface —
-both the shared config FILES and git's ENV channels — keep this
-block byte-identical to its twin in 'Push and report' (the
-contract test pins them equal). File scopes: the pool shares one
-HOME across ~27 runner registrations and review-address fans out
-max-parallel, so a concurrent job can rewrite ~/.gitconfig inside
-this step's sweep->push window (a URL-scoped sslVerify=false there
-overrides the -c pin below over real TLS); redirect global/system
-to a per-run throwaway (as the gates do) so the push reads neither.
-Env channels: branch code in an earlier step of THIS job can inject
-env through $GITHUB_ENV, and several channels OUTRANK file config or
-bypass it entirely — pin PATH to the staged trusted value and drop
-LD_PRELOAD/LD_AUDIT/LD_LIBRARY_PATH first (else a swapped
-git/sha256sum/bash defeats the digest gate below), then strip
-GIT_CONFIG_COUNT/_PARAMETERS (command-line-precedence config),
-GIT_ALLOW_PROTOCOL (env twin of protocol.allow — arms ext::),
-GIT_SSL_NO_VERIFY/GIT_SSL_CAINFO (override the sslVerify pin over
-real TLS), GIT_PROXY_COMMAND, GIT_EXEC_PATH (transport-helper
-binary), GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR/GIT_OBJECT_DIRECTORY/
-GIT_ALTERNATE_OBJECT_DIRECTORIES/GIT_SHALLOW_FILE (repoint the repo
-git reads and pushes), GIT_ASKPASS/GIT_SSH/GIT_SSH_COMMAND
-(credential/exec hijack). The throwaway global uses an
-unpredictable mktemp path so a same-user watcher cannot re-plant
-http.proxy/sslCAInfo into a fixed literal after the seed. All
-probe-verified in the #8961 review.
+For the issue lane, `Publish PR` now runs in a dedicated GitHub-hosted
+`ubuntu-latest` job (`qwen-autofix-issue.yml` `publish`) that never checks
+out the working tree or executes repo/agent code: it verifies the staged
+SHA-256 digest of `autofix.bundle`, validates the bundle and expected head
+SHA inside a fresh `git init --bare` temp repo with hooks severed and
+global/system/env git config channels cleared, and pushes with
+`--no-verify` via a one-shot credential helper. For `review-address`
+(`Push and report`, until Batch 3 Slice 5b-2 splits the PR lane), the step
+still runs in-job on the persistent pool and keeps its staged
+`resanitize-git-config.sh` sweep and trusted-PATH pin.
 ```
 
 <a id="af-015"></a>
@@ -3493,14 +3481,20 @@ In `review-address` · `Triage and address`.
 ```text
 Prepare severed hooks for its PAT-bearing git ops; THIS step
 holds no PAT, so the branch's own hooks may check the agent's
-commits again. HONEST LIMIT: the model key (OPENAI_API_KEY) IS
-forwarded into the docker sandbox by the CLI, and the agent's
-job is to build/test the branch — so on a taken-over
-human-authored PR, branch-controlled scripts can read that key.
-This is an accepted, explicit consequence of takeover
-(triage+-gated, in-repo branches only, whose authors are
-write-capable collaborators); keep AUTOFIX_OPENAI_API_KEY a
-low-privilege, quota-bounded, rotatable key.
+commits again. Model calls are routed through the staged
+docker-bridge OpenAI proxy (run-with-openai-proxy.sh +
+review-openai-proxy.cjs), so the docker sandbox receives only
+an ephemeral per-run proxy token and a host.docker.internal
+endpoint — never AUTOFIX_OPENAI_API_KEY itself. HONEST LIMIT:
+branch-controlled scripts running inside the sandbox can still
+issue inference calls through that ephemeral proxy token until
+the step exits and the proxy shuts down (and on taken-over
+human-authored PRs, the host-side verification gate runs branch
+build/test commands before Repair deterministic rejection,
+which is why Repair launches inside an env -i clean child with
+stage-captured PATH/HOME/proxy settings). Keep
+AUTOFIX_OPENAI_API_KEY a low-privilege, quota-bounded,
+rotatable key.
 ```
 
 <a id="af-127"></a>

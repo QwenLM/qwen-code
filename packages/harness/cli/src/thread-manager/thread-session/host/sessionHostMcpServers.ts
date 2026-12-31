@@ -114,7 +114,7 @@ export async function registerHostMcpServers(
     }
   }
 
-  const mcpManager = config.getMcpClientManager?.();
+  const mcpManager = config.getSessionMcpManager?.();
   if (!mcpManager) {
     runLogger.warn(
       '[thread-session] sdkMcpServers received but mcpManager is unavailable — skipping registration.',

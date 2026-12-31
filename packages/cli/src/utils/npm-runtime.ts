@@ -14,6 +14,7 @@ import {
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { JsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import { resolveOpenTuiAssetRoot } from './opentui-assets.js';
 import { NPM_RUNTIME_CONTEXT } from './env-provenance.js';
 import {
   OPEN_TUI_RENDERER_VALUE,
@@ -169,6 +170,12 @@ export function selectNpmBunHandoff({
     // Source and standalone installations keep their existing runtime policy.
     return undefined;
   }
+  const assetRoot = resolveOpenTuiAssetRoot(root, env, platform, arch);
+  if (!assetRoot) {
+    return unavailable(
+      `missing or incomplete OpenTUI assets for ${platform}-${arch}`,
+    );
+  }
   try {
     const manifest = JSON.parse(
       readFileSync(join(root, 'package.json'), 'utf8'),
@@ -210,6 +217,7 @@ export function selectNpmBunHandoff({
     return {
       interpreter: { command, runtime: 'bun' },
       childEnv: {
+        OTUI_ASSET_ROOT: assetRoot,
         [NPM_RUNTIME_CONTEXT]: JSON.stringify({
           node: executableFile(process.execPath),
           bun: command,

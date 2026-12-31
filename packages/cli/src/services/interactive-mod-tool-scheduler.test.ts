@@ -9,13 +9,16 @@ import {
   getHookExecutionOwner,
 } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MockTool } from '@qwen-code/qwen-code-core';
+import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
 import type {
   Config,
   CompletedToolCall,
   ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
-import type { ModToolCall } from '@qwen-code/qwen-code-core/mods/tool-events.js';
+import type {
+  ModToolCall,
+  ModToolRunner,
+} from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import {
   InteractiveModToolScheduler,
   type InteractiveCompletedToolCall,
@@ -36,6 +39,7 @@ vi.mock(
       ...actual,
       CoreToolScheduler: class {
         constructor(private readonly options: Record<string, unknown>) {}
+        resetValidationRetryCounts = vi.fn();
         schedule(
           request: ToolCallRequestInfo,
           signal: AbortSignal,
@@ -58,11 +62,15 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function setup(middleware?: ModToolCall, ready = Promise.resolve()) {
+function setup(
+  middleware?: ModToolRunner,
+  ready = Promise.resolve(),
+  hears: ModToolCall['hears'] = () => true,
+) {
   const generation = new AbortController();
   mocks.session.mockReturnValue({
     ready,
-    toolCall: () => middleware,
+    toolCall: () => middleware && Object.assign(middleware, { hears }),
     captureToolSignal: () => generation.signal,
   });
   const config = {
@@ -70,7 +78,7 @@ function setup(middleware?: ModToolCall, ready = Promise.resolve()) {
     getSessionId: () => 'session',
     getToolRegistry: () => ({
       getTool: () => ({}),
-      getAllToolNames: () => ['read_file'],
+      getAllToolNames: () => ['read_file', 'write_file'],
     }),
   } as unknown as Config;
   const complete = vi.fn(async (_calls: InteractiveCompletedToolCall[]) => {});
@@ -393,6 +401,58 @@ describe('interactive Mod logical scheduler', () => {
     expect(test.update.mock.lastCall?.[0]).toEqual([]);
     continuation.resolve();
     await run;
+  });
+
+  it('keeps a batch no Mod hears on the native scheduler, in one piece', async () => {
+    const middleware = vi.fn<ModToolRunner>();
+    const test = setup(
+      middleware,
+      Promise.resolve(),
+      (tool) => tool === 'write_file',
+    );
+    mocks.schedule.mockResolvedValue(undefined);
+    const batch = [test.request, { ...test.request, callId: 'second' }];
+    await test.scheduler.schedule(batch, signal());
+    expect(mocks.schedule).toHaveBeenCalledOnce();
+    expect(mocks.schedule.mock.calls[0][1]).toBe(batch);
+    expect(middleware).not.toHaveBeenCalled();
+  });
+
+  it('shows the Mods only the calls they may hear in a mixed batch', async () => {
+    const middleware = vi.fn<ModToolRunner>((input, next, active) =>
+      next(input, active, check),
+    );
+    const test = setup(
+      middleware,
+      Promise.resolve(),
+      (tool) => tool === 'write_file',
+    );
+    await test.scheduler.schedule(
+      [test.request, { ...test.request, callId: 'heard', name: 'write_file' }],
+      signal(),
+    );
+    expect(middleware.mock.calls.map(([input]) => input.tool)).toEqual([
+      'write_file',
+    ]);
+    // Only a call the Mods hear is checked by them.
+    expect(
+      mocks.schedule.mock.calls.map(([options, request]) => [
+        request.name,
+        options.modToolCheck !== undefined,
+      ]),
+    ).toEqual([
+      ['read_file', false],
+      ['write_file', true],
+    ]);
+    expect(
+      test.complete.mock.calls[0][0].map(({ request, status }) => [
+        request.callId,
+        status,
+      ]),
+    ).toEqual([
+      ['call', 'success'],
+      ['heard', 'success'],
+    ]);
   });
 
   it('preserves one native scheduler for command-only, client and disabled paths', async () => {

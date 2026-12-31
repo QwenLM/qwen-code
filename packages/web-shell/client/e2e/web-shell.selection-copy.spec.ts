@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -258,7 +258,7 @@ test('@smoke partial mouse selection offers plain text and Markdown copying and 
   );
 });
 
-test('@smoke copies through the real clipboard fallback from a ShadowRoot menu', async ({
+test('copies through the real clipboard fallback from a ShadowRoot menu', async ({
   page,
   context,
 }, testInfo) => {

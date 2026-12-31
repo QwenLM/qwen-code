@@ -70,14 +70,17 @@ public final class JdbcRepositoryContract {
             throws Exception {
         verifySchema(dataSource);
         verifyBinding(dataSource, prefix);
+        verifyActiveProvisionRequests(dataSource, prefix);
         verifyProvisionerKindRoundTrip(dataSource, prefix);
         verifySeedCiphertextIsImmutable(dataSource, prefix);
         verifySession(dataSource, prefix);
         verifyExecution(dataSource, prefix);
         verifyExecutionFences(dataSource, prefix);
         verifyExecutionForgeries(dataSource, prefix);
+        verifyFencedAbandonment(dataSource, prefix + "-fenced");
         verifyBackgroundProcesses(dataSource, prefix + "-holds");
         ExecutionTakeoverContract.verify(new JdbcToolExecutionRepository(dataSource), prefix + "-takeover-scan");
+        ExecutionTakeoverContract.verifyAdoption(new JdbcToolExecutionRepository(dataSource), prefix + "-adoption");
         verifyLeaseDeadlines(dataSource, prefix);
         RuntimeRecoveryContract.verify(new JdbcRuntimeBindingRepository(dataSource, protector(prefix)),
                 new JdbcRuntimeSessionRepository(dataSource), new JdbcToolExecutionRepository(dataSource),
@@ -254,6 +257,7 @@ public final class JdbcRepositoryContract {
                         () -> prefix + "-binding-b-"
                                 + secondIds.incrementAndGet());
 
+        assertNull(first.findLatestForRequest(request));
         List<RuntimeBindingRecord> created = invokeConcurrently(32,
                 index -> (index % 2 == 0 ? first : second)
                         .findOrCreate(request));
@@ -327,9 +331,12 @@ public final class JdbcRepositoryContract {
                         START));
         assertFalse(released.isActive());
         assertNull(first.findActive(request));
+        assertEquals(released.getBindingId(), first.findLatestForRequest(request).getBindingId());
+        assertEquals(RuntimeBindingRecord.State.RELEASED, first.findLatestForRequest(request).getState());
 
         RuntimeBindingRecord next = first.findOrCreate(request);
         assertEquals(2, next.getGeneration());
+        assertEquals(next.getBindingId(), second.findLatestForRequest(request).getBindingId());
         assertTrue(next.isActive());
         JdbcRuntimeBindingRepository reconstructed =
                 new JdbcRuntimeBindingRepository(dataSource, protector);
@@ -1130,7 +1137,8 @@ public final class JdbcRepositoryContract {
         // Forge a session-identity near-match: the full-id comparison must
         // still exclude a row whose stored session differs from the queried
         // one, even by a trailing space.
-        tamper(dataSource, "runtime_session_id", sticky.getExecutionCallId(),
+        tamper(dataSource, "runtime_session_id", "execution_call_id",
+                sticky.getExecutionCallId(),
                 prefix + "-collision-runtime-session ");
         assertFalse(first.hasActiveByRuntimeSession(
                 prefix + "-collision-runtime-session"));
@@ -1350,8 +1358,8 @@ public final class JdbcRepositoryContract {
         repository.findOrCreate(execution(
                 prefix + "-keyed-execution", keyedKey,
                 prefix + "-keyed-digest"));
-        tamper(dataSource, "idempotency_key", prefix + "-keyed-execution",
-                keyedKey + " ");
+        tamper(dataSource, "idempotency_key", "execution_call_id",
+                prefix + "-keyed-execution", keyedKey + " ");
         if (padSpace) {
             assertEquals("Tool idempotency hash collision",
                     assertThrows(IllegalStateException.class,
@@ -1365,7 +1373,8 @@ public final class JdbcRepositoryContract {
                 indexedId,
                 prefix + "-indexed-idempotency",
                 prefix + "-indexed-digest"));
-        tamper(dataSource, "execution_call_id", indexedId, indexedId + " ");
+        tamper(dataSource, "execution_call_id", "execution_call_id",
+                indexedId, indexedId + " ");
         if (padSpace) {
             assertEquals("Tool execution-call hash collision",
                     assertThrows(IllegalStateException.class,
@@ -1378,7 +1387,7 @@ public final class JdbcRepositoryContract {
         // reading the record validates it before the reference guard runs. A
         // valid identity that disagrees with the reference still trips the
         // guard, and the raw exact lookup now finds the active row under it.
-        tamper(dataSource, "runtime_session_id", id,
+        tamper(dataSource, "runtime_session_id", "execution_call_id", id,
                 prefix + "-other-session");
         assertEquals("reference identity does not match execution identity",
                 assertThrows(IllegalArgumentException.class,
@@ -1386,6 +1395,36 @@ public final class JdbcRepositoryContract {
                         .getMessage());
         assertTrue(repository.hasActiveByRuntimeSession(
                 prefix + "-other-session"));
+    }
+
+    private static void verifyFencedAbandonment(DataSource dataSource, String prefix) {
+        JdbcToolExecutionRepository executions = new JdbcToolExecutionRepository(dataSource);
+        ToolExecutionRecord prepared = executions.findOrCreate(
+                execution(prefix + "-execution", prefix + "-idempotency", prefix + "-digest"));
+        assertNull(executions.abandonFenced(prepared, "evidence", START));
+        ToolExecutionRecord claimed = executions.claimDispatch(
+                prepared.getExecutionCallId(), prefix + "-dispatcher", Duration.ofMinutes(30));
+        assertNull(executions.abandonFenced(claimed, "evidence", START));
+        ToolExecutionRecord unknown = executions.compareAndSet(claimed, claimed.withUnknown(),
+                prefix + "-dispatcher", claimed.getDispatchGeneration());
+        ToolExecutionRecord cancelled = executions.requestCancel(
+                unknown.getExecutionCallId(), unknown.getVersion());
+        assertNull(executions.abandonFenced(unknown, "evidence", START));
+        assertTrue(executions.hasActiveByRuntimeSession(prefix + "-runtime-session"));
+
+        assertNotNull(executions.abandonFenced(cancelled, "evidence", START));
+
+        ToolExecutionRecord abandoned = executions.findByExecutionCallId(prepared.getExecutionCallId());
+        assertEquals(ToolExecutionRecord.State.ABANDONED, abandoned.getState());
+        assertEquals("evidence", abandoned.getLossEvidenceId());
+        assertEquals(START, abandoned.getAbandonedAt());
+        assertEquals(cancelled.getVersion() + 1, abandoned.getVersion());
+        assertTrue(abandoned.isCancelRequested());
+        assertNull(abandoned.getResult());
+        assertFalse(executions.hasActiveByRuntimeSession(prefix + "-runtime-session"));
+        assertFalse(executions.hasActiveByBinding(prefix + "-binding", 1));
+        assertNull(executions.abandonFenced(abandoned, "other", START));
+        assertNull(executions.resolveUnknown(abandoned, result("success"), START));
     }
 
     private static ToolExecutionRecord execution(String executionCallId,
@@ -1399,6 +1438,31 @@ public final class JdbcRepositoryContract {
                 Map.of("sessionId", prefix + "-runtime-session",
                         "promptId", prefix + "-turn", "callId",
                         prefix + "-tool", "argsDigest", digest));
+    }
+
+    private static void verifyActiveProvisionRequests(DataSource dataSource, String prefix) {
+        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(dataSource, protector(prefix));
+        RuntimeScope activeScope = scope(prefix + "-apr");
+        RuntimeScope failedScope = scope(prefix + "-aprf");
+        RuntimeBindingRecord active = bindings.findOrCreate(
+                new RuntimeProvisionRequest(activeScope, prefix + "-apr-a", "external-scratch"));
+        RuntimeBindingRecord released = bindings.findOrCreate(
+                new RuntimeProvisionRequest(activeScope, prefix + "-apr-r", "external-scratch"));
+        RuntimeBindingRecord failed = bindings.findOrCreate(
+                new RuntimeProvisionRequest(failedScope, prefix + "-apr-f", "external-scratch"));
+
+        RuntimeBindingRecord claimedReleased = bindings.claimOperation(
+                released.getBindingId(), "owner", Duration.ofMinutes(1));
+        assertNotNull(bindings.compareAndSet(claimedReleased,
+                claimedReleased.withState(RuntimeBindingRecord.State.RELEASED, null, HEALTH)));
+        RuntimeBindingRecord claimedFailed = bindings.claimOperation(
+                failed.getBindingId(), "owner", Duration.ofMinutes(1));
+        assertNotNull(bindings.compareAndSet(claimedFailed,
+                claimedFailed.withState(RuntimeBindingRecord.State.FAILED, null, HEALTH)));
+
+        Map<String, String> found = bindings.findActiveProvisionRequests(List.of(
+                active.getBindingId(), released.getBindingId(), failed.getBindingId(), prefix + "-apr-missing"));
+        assertEquals(Map.of(active.getBindingId(), active.getProvisionSeed().getProvisionRequestId()), found);
     }
 
     private static Map<String, Object> result(String status) {
@@ -1422,13 +1486,13 @@ public final class JdbcRepositoryContract {
     }
 
     private static void tamper(DataSource dataSource, String column,
-            String executionCallId, String value) throws SQLException {
+            String selectorColumn, String selectorValue, String value) throws SQLException {
         try (Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(
                         "UPDATE ma_tool_execution SET " + column
-                                + " = ? WHERE execution_call_id = ?")) {
+                                + " = ? WHERE " + selectorColumn + " = ?")) {
             statement.setString(1, value);
-            statement.setString(2, executionCallId);
+            statement.setString(2, selectorValue);
             assertEquals(1, statement.executeUpdate());
         }
     }

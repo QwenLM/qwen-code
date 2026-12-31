@@ -20,16 +20,19 @@ import {
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { createBusEvent } from './bus.js';
 import { createLoopEventRuntime } from './runtime.js';
+import {
+  DEFAULT_STREAMING_CLEANUP_TIMEOUT_MS,
+  shouldEnableStreamingToolDispatch,
+  StreamingToolDispatchController,
+} from './streaming-tool-dispatch.js';
 
 const debugLogger = createDebugLogger('EVENT_BUS');
 
 /**
  * The event-driven implementation of `runAgentLoop`. It creates the run
  * state, submits `loop.started`, and resolves with the run's result when
- * Conversation publishes `loop.finished` (or rejects when a handler fails,
- * matching the procedural loop's thrown errors). The host callbacks fire
- * from the handlers at the same points as the procedural loop, so surfaces
- * observe no difference.
+ * Conversation publishes `loop.finished` (or rejects when a handler fails).
+ * The host callbacks fire from the handlers.
  */
 export async function runAgentLoopOnBus(
   options: AgentLoopOptions,
@@ -40,20 +43,47 @@ export async function runAgentLoopOnBus(
     options.executor ??
     createSchedulerExecutor(config, options.scheduler, options.runtimeView);
   const runId = randomUUID();
-  // Execution marker: with QWEN_DEBUG_LOG_FILE on, this line proves a run
-  // took the bus path rather than the procedural loop.
+  // Execution marker: with QWEN_DEBUG_LOG_FILE on, the integration suites
+  // count the runs by this line.
   debugLogger.debug(
     'runAgentLoopOnBus started',
     runId,
     `(prompt ${options.first.promptId})`,
   );
   const runtime = createLoopEventRuntime();
+  const streamingDispatch = shouldEnableStreamingToolDispatch(options)
+    ? new StreamingToolDispatchController({
+        config,
+        runSignal: options.signal,
+        toolSignal: options.toolSignal ?? options.signal,
+        duplicates,
+        duplicateStateForCall: options.duplicateStateForCall,
+        ...('getHistoryToolCallFingerprints' in options.client &&
+        typeof options.client.getHistoryToolCallFingerprints === 'function'
+          ? {
+              getHistoryToolCallFingerprints: () =>
+                (
+                  options.client as {
+                    getHistoryToolCallFingerprints: () => ReadonlyMap<
+                      string,
+                      string
+                    >;
+                  }
+                ).getHistoryToolCallFingerprints(),
+            }
+          : {}),
+        canDispatchToolEarly: options.canDispatchToolEarly,
+        refuseToolCall: options.scheduler?.refuseToolCall,
+        cleanupTimeoutMs: options.streamingCleanupTimeoutMs,
+      })
+    : undefined;
   const state = runtime.store.create({
     runId,
     promptId: options.first.promptId,
     input: options,
     duplicates,
     executor,
+    ...(streamingDispatch && { streamingDispatch }),
     current: options.first,
   });
 
@@ -70,8 +100,8 @@ export async function runAgentLoopOnBus(
       if (event.type === 'loop.finished') {
         resolve(event.data.result);
       } else if (event.type === 'handler.failed') {
-        // Reject with the original value, as the procedural loop throws it.
-        // Wrapping it (e.g. new Error(String(error))) can itself throw for a
+        // Reject with the original value the handler threw. Wrapping it
+        // (e.g. new Error(String(error))) can itself throw for a
         // null-prototype or non-stringifiable value and leave the run pending.
         reject(event.data.error);
       }
@@ -80,10 +110,13 @@ export async function runAgentLoopOnBus(
   );
 
   const { signal } = options;
-  const onAbort = () =>
+  let abortedAt: number | undefined;
+  const onAbort = () => {
+    abortedAt ??= Date.now();
     runtime.bus.publish(
       createBusEvent('loop.cancelled', state, { reason: 'abort' }),
     );
+  };
   try {
     runtime.bus.publish(
       createBusEvent('loop.started', state, { promptId: state.promptId }),
@@ -94,6 +127,19 @@ export async function runAgentLoopOnBus(
   } finally {
     signal.removeEventListener('abort', onAbort);
     clearTimeout(state.settleTimer);
+    if (streamingDispatch) {
+      const capMs =
+        options.streamingCleanupTimeoutMs ??
+        DEFAULT_STREAMING_CLEANUP_TIMEOUT_MS;
+      const cleanupTimeoutMs =
+        abortedAt === undefined
+          ? capMs
+          : Math.max(0, capMs - (Date.now() - abortedAt));
+      await streamingDispatch.waitForCleanup(
+        abortedAt !== undefined ? 'abort' : 'terminal_cleanup',
+        cleanupTimeoutMs,
+      );
+    }
     off();
     runtime.store.delete(runId);
     runtime.dispose();

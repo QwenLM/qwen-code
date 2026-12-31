@@ -5,8 +5,12 @@
  */
 
 import nodePath from 'node:path';
+import chalk from 'chalk';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core';
+import { tildeifyPath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { StreamingState } from './types.js';
+import type { SemanticColors } from './themes/semantic-tokens.js';
+import { resolveColor } from './themes/color-utils.js';
 
 export const STATUS_LINE_PRESET_ITEM_IDS = [
   'project-name',
@@ -29,6 +33,39 @@ export const STATUS_LINE_PRESET_ITEM_IDS = [
 
 export type StatusLinePresetItemId =
   (typeof STATUS_LINE_PRESET_ITEM_IDS)[number];
+
+const PRESET_COLOR_CATEGORIES = {
+  'project-name': 'project',
+  'git-branch': 'project',
+  'model-with-reasoning': 'model',
+  model: 'model',
+  'context-remaining': 'context',
+  'total-input-tokens': 'context',
+  'total-output-tokens': 'context',
+  'current-dir': 'project',
+  'pull-request-number': 'project',
+  'branch-changes': 'project',
+  'context-used': 'context',
+  'run-state': 'session',
+  'qwen-version': 'session',
+  'context-window-size': 'context',
+  'used-tokens': 'context',
+  'session-id': 'session',
+} as const satisfies Record<StatusLinePresetItemId, string>;
+
+function stylePresetText(
+  text: string,
+  color: string | false | undefined,
+): string {
+  const resolved = color ? resolveColor(color) : undefined;
+  if (!resolved) return text;
+  if (resolved.startsWith('#')) return chalk.hex(resolved)(text);
+  const name = resolved.replace(
+    /bright$/,
+    'Bright',
+  ) as typeof chalk.ForegroundColor;
+  return chalk[name](text);
+}
 
 export interface StatusLinePresetItem {
   id: StatusLinePresetItemId;
@@ -342,6 +379,9 @@ export function buildStatusLinePresetData(params: {
   };
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function formatPresetItem(
   item: StatusLinePresetItemId,
   data: StatusLinePresetData,
@@ -357,7 +397,7 @@ function formatPresetItem(
       }
       return undefined;
     case 'current-dir':
-      return data.currentDir;
+      return data.currentDir ? tildeifyPath(data.currentDir) : undefined;
     case 'context-used':
       if (data.contextWindowSize > 0 && data.usedPercentage > 0) {
         return `${formatTokenCount(data.contextWindowSize)} Context ${formatPercent(data.usedPercentage)} used`;
@@ -365,7 +405,7 @@ function formatPresetItem(
       return undefined;
     case 'git-branch':
       if (data.branch) {
-        return `git:(${data.branch})`;
+        return data.branch;
       }
       return undefined;
     case 'project-name':
@@ -405,7 +445,10 @@ function formatPresetItem(
     case 'total-output-tokens':
       return `${formatTokenCount(data.totalOutputTokens)} total out`;
     case 'session-id':
-      return data.sessionId || undefined;
+      if (!data.sessionId) return undefined;
+      return UUID_RE.test(data.sessionId)
+        ? data.sessionId.slice(0, 7)
+        : data.sessionId;
     default: {
       item satisfies never;
       return undefined;
@@ -416,12 +459,28 @@ function formatPresetItem(
 export function buildStatusLinePresetParts(
   config: StatusLinePresetConfig,
   data: StatusLinePresetData,
+  colors?: SemanticColors,
 ): string[] {
+  const palette = colors && {
+    project: colors.status.success,
+    model: colors.text.accent,
+    context: colors.text.link,
+    session: colors.status.warning,
+  };
+  const ordered = orderStatusLinePresetItems(config.items);
+  const skipDuplicateProject =
+    ordered.includes('project-name') &&
+    ordered.includes('current-dir') &&
+    Boolean(data.projectName) &&
+    nodePath.basename(data.currentDir) === data.projectName;
   const parts: string[] = [];
-  for (const item of orderStatusLinePresetItems(config.items)) {
+  for (const item of ordered) {
+    if (skipDuplicateProject && item === 'project-name') continue;
     const text = formatPresetItem(item, data);
     if (text) {
-      parts.push(text);
+      const color =
+        config.useThemeColors && palette?.[PRESET_COLOR_CATEGORIES[item]];
+      parts.push(stylePresetText(text, color));
     }
   }
   return parts;
@@ -430,11 +489,14 @@ export function buildStatusLinePresetParts(
 export function buildStatusLinePresetLines(
   config: StatusLinePresetConfig,
   data: StatusLinePresetData,
+  colors?: SemanticColors,
 ): string[] {
   // Dynamic path fields may contain line breaks, but valid horizontal
   // whitespace must survive unchanged.
-  const line = buildStatusLinePresetParts(config, data)
-    .join(' \u00b7 ')
+  const separatorColor = config.useThemeColors && colors?.text.secondary;
+  const separator = stylePresetText(' \u00b7 ', separatorColor);
+  const line = buildStatusLinePresetParts(config, data, colors)
+    .join(separator)
     .replace(/[\n\r\v\f\u0085\u2028\u2029]+/g, ' ');
   return line ? [line] : [];
 }

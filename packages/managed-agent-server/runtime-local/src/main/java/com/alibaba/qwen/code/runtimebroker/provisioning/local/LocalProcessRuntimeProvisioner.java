@@ -5,10 +5,12 @@ import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
@@ -18,6 +20,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.spi.OperatorRuntimeRecovery;
 import org.apache.commons.codec.digest.DigestUtils;
 
@@ -37,8 +40,10 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -46,6 +51,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -59,23 +65,33 @@ import java.util.regex.Pattern;
  * after that process attests as the same identity.
  */
 public final class LocalProcessRuntimeProvisioner
-        implements OperatorRuntimeRecovery {
+        implements OperatorRuntimeRecovery, com.alibaba.qwen.code.runtimebroker.spi.ConfinedWorkspaceHandbackVerifier {
     public static final String KIND = "local-process";
     public static final Duration READY_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration GRACE_BEFORE_FORCE = Duration.ofSeconds(5);
+    private static final long[] DURABLE_READY_POLL_MS = {5L, 10L, 20L, 50L};
+    private static final long[] STOP_POLL_MS = {5L, 10L, 25L};
     private static final int READY_RECORD_LIMIT = 32 * 1024;
     private static final int MAXIMUM_OPERATIONS = 16;
-    private static final int MAXIMUM_READERS = 64;
+    private static final int MAXIMUM_PROBES = 64;
+    // Each live ephemeral worker keeps a blocking stdout pipe reader open for its
+    // lifetime. On JDK 21 Process.PipeInputStream performs blocking native read(2)
+    // that occupies a virtual-thread carrier (compensating up to maxPoolSize), so
+    // isolating readers on a dedicated bounded platform pool prevents silent workers
+    // from exhausting carriers shared with CoordinationScheduler while raising the
+    // effective per-host ephemeral worker ceiling from 64 to 256 with fail-closed
+    // 503 runtime_local_capacity backpressure before spawn (0 idle threads, 60s TTL).
+    private static final int MAXIMUM_READERS = 256;
     private static final int MAXIMUM_STOPS = 4;
     private static final Pattern CAPABILITY_DIGEST =
             Pattern.compile("sha256:[0-9a-f]{64}");
     private static final SecureRandom RANDOM = new SecureRandom();
     // Workers run model-directed tools. The control plane's own settings,
-    // its credentials among them, stay out of their environment, and so does
-    // the Hosted Harness's Broker URL and token; Spring also binds lower-case
-    // variable names.
+    // its credentials among them, stay out of their environment, and so do
+    // the Hosted Harness's Broker URL and token and the OTLP collector
+    // credentials; Spring also binds lower-case variable names.
     private static final List<String> CONTROL_PLANE_ENV_PREFIXES = List.of("QWEN_MANAGED_AGENT_",
-            "QWEN_MANAGEDAGENT_", "QWEN_MANAGED_RUNTIME_BROKER_", "SPRING_", "OSS_");
+            "QWEN_MANAGEDAGENT_", "QWEN_MANAGED_RUNTIME_BROKER_", "SPRING_", "OSS_", "OTEL_");
 
     private final String ownerDomain = UUID.randomUUID().toString();
     private final List<String> command;
@@ -86,14 +102,25 @@ public final class LocalProcessRuntimeProvisioner
     private final boolean trustedRebootRecovery;
     private String managedExtensionCacheDirectory;
     private String managedExtensionCgroupRoot;
-    private final ExecutorService executor = pool("runtime-provisioner-", MAXIMUM_OPERATIONS);
+    private List<byte[]> poolRecoveryKeys = List.of();
+    private boolean physicalWorkerPoolEnabled;
+    private LocalPhysicalWorkerPool physicalWorkerPool;
+    private static final long QUEUE_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(MAXIMUM_OPERATIONS, MAXIMUM_OPERATIONS,
+            60, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAXIMUM_OPERATIONS),
+            Thread.ofPlatform().daemon().name("runtime-provisioner-", 0).factory());
+    private final ScheduledThreadPoolExecutor expiry = new ScheduledThreadPoolExecutor(1,
+            Thread.ofPlatform().daemon().name("runtime-admission-", 0).factory());
+    private final ExecutorService probes = pool("runtime-probe-", MAXIMUM_PROBES);
     private final ExecutorService readers = pool("runtime-ready-", MAXIMUM_READERS);
     private final ExecutorService stops = pool("runtime-stop-", MAXIMUM_STOPS);
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private final ConcurrentMap<List<Object>, OwnedProcess> owned =
             new ConcurrentHashMap<>();
     // Tombstones need only equality: store the SHA-256 of the canonical
     // identity encoding rather than the lease material itself.
-    private final Set<String> issued = ConcurrentHashMap.newKeySet();
+    private static final int MAX_ISSUED_TOMBSTONES = 16_384;
+    private final java.util.LinkedHashSet<String> issued = new java.util.LinkedHashSet<>();
     // A reaped worker's facts (pid), keyed by the same digest so no lease
     // material is retained: observe() is a read callers may discard, so the
     // NOT_FOUND verdict must stay reproducible after the entry is gone.
@@ -110,7 +137,9 @@ public final class LocalProcessRuntimeProvisioner
     // by terminateAll.
     private final ReentrantLock lifecycle = new ReentrantLock();
     private volatile boolean terminated;
+    private volatile boolean applyDefaultNodeHeapLimit;
     private final Thread exitHook;
+    private volatile LocalWarmWorkerPool warmPool;
 
     private static ExecutorService pool(String name, int maximum) {
         return new ThreadPoolExecutor(0, maximum, 60, TimeUnit.SECONDS,
@@ -118,9 +147,81 @@ public final class LocalProcessRuntimeProvisioner
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
+    @Override
+    public void configureTracer(ManagedTracer value) {
+        ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
+        this.tracer = resolved;
+        this.transport.withTracer(resolved);
+    }
+
     private <T> CompletionStage<T> submit(Supplier<T> operation) {
+        var task = new Startup<>(tracer.wrap(operation));
         try {
-            return CompletableFuture.supplyAsync(operation, executor);
+            executor.execute(task);
+        } catch (RejectedExecutionException rejected) {
+            if (terminated) {
+                // Keep the closed guard's refusal for callers racing close().
+                return CompletableFuture.failedFuture(failed(
+                        "Managed Runtime provisioner is closed."));
+            }
+            return CompletableFuture.failedFuture(capacity(
+                    "Managed Runtime provisioner is at capacity or closed.", rejected));
+        }
+        if (executor.getQueue().contains(task)) {
+            try {
+                var timeout = expiry.schedule(() -> {
+                    // Only the owner of a still-queued task can report pre-start refusal.
+                    if (executor.remove(task)) {
+                        task.refuse();
+                    }
+                }, task.deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                task.result.whenComplete((value, error) -> {
+                    timeout.cancel(false);
+                    if (error != null) {
+                        executor.remove(task);
+                    }
+                });
+            } catch (RejectedExecutionException closed) {
+                // close drains the startup queue before shutting down expiry.
+            }
+        }
+        return task.result;
+    }
+
+    private final class Startup<T> implements Runnable {
+        private final long deadline = System.nanoTime() + QUEUE_WAIT_NANOS;
+        private final CompletableFuture<T> result = new CompletableFuture<>();
+        private final Supplier<T> operation;
+
+        Startup(Supplier<T> operation) {
+            this.operation = operation;
+        }
+
+        @Override
+        public void run() {
+            if (executor.isShutdown() || deadline - System.nanoTime() <= 0) {
+                refuse();
+            } else {
+                result.completeAsync(operation, Runnable::run);
+            }
+        }
+
+        void refuse() {
+            // Completing a stage runs dependent callbacks inline, including Broker JDBC work.
+            // Keep that work off both the expiry timer and the queue-draining close thread.
+            Thread.ofVirtual().name("runtime-startup-refusal").start(() -> result.completeExceptionally(
+                    capacity("Managed Runtime provisioner is at capacity or closed.",
+                            new RejectedExecutionException("Local Runtime startup expired or closed"))));
+        }
+    }
+
+    private <T> CompletionStage<T> submitProbe(Supplier<T> operation) {
+        return submit(probes, operation);
+    }
+
+    private <T> CompletionStage<T> submit(ExecutorService pool, Supplier<T> operation) {
+        try {
+            return CompletableFuture.supplyAsync(tracer.wrap(operation), pool);
         } catch (RejectedExecutionException rejected) {
             return CompletableFuture.failedFuture(capacity(
                     "Managed Runtime provisioner is at capacity or closed.", rejected));
@@ -146,9 +247,22 @@ public final class LocalProcessRuntimeProvisioner
 
     public static LocalProcessRuntimeProvisioner durable(List<String> command,
             Path stateDirectory, HttpRuntimeTransport transport, boolean trustedRebootRecovery) {
+        return durable(command, stateDirectory, transport, trustedRebootRecovery, null);
+    }
+
+    static LocalProcessRuntimeProvisioner durable(List<String> command, Path stateDirectory,
+            HttpRuntimeTransport transport, boolean trustedRebootRecovery, Path cgroupRoot) {
+        return durable(command, stateDirectory, transport, trustedRebootRecovery, cgroupRoot, null);
+    }
+
+    static LocalProcessRuntimeProvisioner durable(List<String> command, Path stateDirectory,
+            HttpRuntimeTransport transport, boolean trustedRebootRecovery, Path cgroupRoot, Path privateRootfs) {
         LocalRuntimeStore.HostIdentity identity = LocalRuntimeStore.HostIdentity.current();
-        return new LocalProcessRuntimeProvisioner(command, stateDirectory, transport, null,
-                new LocalRuntimeStore(stateDirectory, identity), trustedRebootRecovery);
+        var store = new LocalRuntimeStore(stateDirectory, identity, cgroupRoot, privateRootfs);
+        if (privateRootfs != null) {
+            transport.withPrivateRoot(store::currentPrivateRoot);
+        }
+        return new LocalProcessRuntimeProvisioner(command, stateDirectory, transport, null, store, trustedRebootRecovery);
     }
 
     LocalProcessRuntimeProvisioner(List<String> command, Path workingDirectory,
@@ -164,6 +278,8 @@ public final class LocalProcessRuntimeProvisioner
             throw new IllegalArgumentException(
                     "worker command, directory, and transport are required");
         }
+        executor.allowCoreThreadTimeOut(true);
+        expiry.setRemoveOnCancelPolicy(true);
         this.command = List.copyOf(command);
         this.workingDirectory = workingDirectory;
         this.transport = transport;
@@ -185,6 +301,98 @@ public final class LocalProcessRuntimeProvisioner
         return this;
     }
 
+    LocalProcessRuntimeProvisioner withPoolRecoveryKeys(List<byte[]> keys) {
+        poolRecoveryKeys = keys.stream().map(store::poolKey).toList();
+        return this;
+    }
+
+    public LocalProcessRuntimeProvisioner withPhysicalWorkerPool(boolean enabled) {
+        return withPhysicalWorkerPool(enabled, null);
+    }
+
+    LocalProcessRuntimeProvisioner withPhysicalWorkerPool(boolean enabled, Integer maxIdle) {
+        lifecycle.lock();
+        try {
+            if (enabled && store != null && store.hasConfinement()) {
+                throw new IllegalArgumentException(
+                        "physical-worker-pool-enabled cannot be combined with cgroup-root or private-rootfs confinement.");
+            }
+            if (enabled && managedExtensionCacheDirectory != null) {
+                throw new IllegalArgumentException(
+                        "physical-worker-pool-enabled cannot be combined with managed-extension execution.");
+            }
+            if (enabled && physicalWorkerPool == null) {
+                physicalWorkerPool = new LocalPhysicalWorkerPool(
+                        () -> workerProcess(true), workingDirectory, store != null, readers, poolRecoveryKeys, maxIdle);
+            }
+            physicalWorkerPoolEnabled = enabled;
+        } finally {
+            lifecycle.unlock();
+        }
+        return this;
+    }
+
+    private boolean usesPhysicalWorkerPool(RuntimeProvisionRequest request) {
+        return physicalWorkerPoolEnabled
+                && physicalWorkerPool != null
+                && request != null
+                && request.isManagedContext()
+                && !WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                && !WorkspaceExecutionProfile.isConfined(request.getScope().getCapabilityDigest())
+                && managedExtensionCacheDirectory == null
+                && (store == null || !store.hasConfinement());
+    }
+
+    public LocalProcessRuntimeProvisioner withDefaultNodeHeapLimit(boolean enabled) {
+        this.applyDefaultNodeHeapLimit = enabled;
+        return this;
+    }
+
+    /**
+     * Enables a bounded pool of anonymous {@code --standby} workers for
+     * non-durable provisioning. Durable mode ({@code store != null}) always
+     * bypasses the pool because it requires per-resource stdout file
+     * redirection and optional pre-spawn Linux cgroup enrollment.
+     */
+    public LocalProcessRuntimeProvisioner withWarmPoolSize(int poolSize) {
+        if (poolSize < 0 || poolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
+            throw new IllegalArgumentException("Warm worker pool size must be between 0 and "
+                    + LocalWarmWorkerPool.MAX_POOL_SIZE);
+        }
+        if (store != null) {
+            return this;
+        }
+        if (poolSize == 0) {
+            return installWarmPool(null);
+        }
+        return installWarmPool(new LocalWarmWorkerPool(this::workerProcess, poolSize));
+    }
+
+    int warmPoolReadyCount() {
+        LocalWarmWorkerPool pool = this.warmPool;
+        return pool == null ? 0 : pool.readyCount();
+    }
+
+    private LocalProcessRuntimeProvisioner installWarmPool(LocalWarmWorkerPool pool) {
+        LocalWarmWorkerPool previous;
+        lifecycle.lock();
+        try {
+            if (terminated) {
+                if (pool != null) {
+                    pool.close();
+                }
+                throw new IllegalStateException("Managed Runtime provisioner is closed.");
+            }
+            previous = this.warmPool;
+            this.warmPool = pool;
+        } finally {
+            lifecycle.unlock();
+        }
+        if (previous != null && previous != pool) {
+            previous.close();
+        }
+        return this;
+    }
     private Thread registerExitHook() {
         Thread hook = new Thread(this::terminateAll, "runtime-provisioner-exit");
         Runtime.getRuntime().addShutdownHook(hook);
@@ -193,18 +401,25 @@ public final class LocalProcessRuntimeProvisioner
 
     private void terminateAll() {
         List<Process> all;
+        LocalPhysicalWorkerPool pool;
         lifecycle.lock();
         try {
             terminated = true;
-            all = new ArrayList<>(starting.size() + owned.size());
+            all = new ArrayList<>(starting.size() + owned.size() + 1);
             for (OwnedProcess process : starting) {
                 all.add(process.process);
             }
             for (OwnedProcess process : owned.values()) {
-                all.add(process.process);
+                if (process.process != null && !process.pooled) {
+                    all.add(process.process);
+                }
             }
+            pool = physicalWorkerPool;
         } finally {
             lifecycle.unlock();
+        }
+        if (pool != null) {
+            all.addAll(pool.snapshotProcessesAndClose());
         }
         all.forEach(Process::destroy);
         forceAllAfterGrace(all);
@@ -227,11 +442,20 @@ public final class LocalProcessRuntimeProvisioner
     @Override
     public CompletionStage<RuntimeLease> provision(
             RuntimeProvisionRequest request) {
-        return submit(() -> start(request, null));
+        return submit(() -> start(request, null).lease());
     }
 
     @Override
     public CompletionStage<RuntimeLease> provision(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        if (seed == null) {
+            throw new IllegalArgumentException("seed is required");
+        }
+        return submit(() -> start(request, seed).lease());
+    }
+
+    @Override
+    public CompletionStage<ProvisionedRuntime> provisionAttested(
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         if (seed == null) {
             throw new IllegalArgumentException("seed is required");
@@ -246,6 +470,9 @@ public final class LocalProcessRuntimeProvisioner
         if (store != null) {
             return submit(() -> store.locked(request, seed, knownHandle, true,
                     (resource, registration) -> registration.handle()));
+        }
+        if (WorkspaceExecutionProfile.isConfined(request.getScope().getCapabilityDigest())) {
+            return CompletableFuture.failedFuture(WorkspaceExecutionProfile.confinementUnavailable());
         }
         if (knownHandle != null) {
             if (!KIND.equals(knownHandle.getKind())
@@ -281,14 +508,25 @@ public final class LocalProcessRuntimeProvisioner
         return store.locked(binding.getRequest(), binding.getProvisionSeed(),
                 binding.getResourceHandle(), false, (resource, registration) -> {
                     boolean sameBoot = store.sameBoot(registration);
+                    boolean processStopped = sameBoot && registration.processAbsent();
+                    boolean pooledSlotFenced = registration.pooled() && sameBoot
+                            && registration.state() == LocalRuntimeStore.State.RETIRED;
                     if ((!sameBoot && !store.rebooted(registration))
                             || (registration.state() != LocalRuntimeStore.State.READY
                                     && registration.state() != LocalRuntimeStore.State.RETIRED)
-                            || (sameBoot && !registration.processAbsent())) {
+                            || (sameBoot && !processStopped && !pooledSlotFenced)) {
                         throw LocalRuntimeStore.blocked();
                     }
                     if (registration.state() != LocalRuntimeStore.State.RETIRED) {
-                        resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+                        if (sameBoot && RuntimeProviderKinds.isLocalProcessCgroup(registration.handle())) {
+                            var unit = LinuxRuntimeCgroup.saved(registration.handle());
+                            if (!unit.empty()) {
+                                throw LocalRuntimeStore.blocked();
+                            }
+                            recordCgroupStop(resource, registration, unit);
+                        } else {
+                            resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+                        }
                     }
                     RuntimeProvisionSeed seed = binding.getProvisionSeed();
                     RuntimeResourceHandle handle = binding.getResourceHandle();
@@ -327,13 +565,13 @@ public final class LocalProcessRuntimeProvisioner
     public CompletionStage<RuntimeObservation> reconcile(
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, RuntimeLease lastLease) {
-        return submit(() -> observe(request, seed, handle, lastLease));
+        return submitProbe(() -> observe(request, seed, handle, lastLease));
     }
 
     @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request,
             RuntimeLease lease) {
-        return submit(() -> {
+        return submitProbe(() -> {
             attestOwned(request, lease);
             return null;
         });
@@ -348,7 +586,11 @@ public final class LocalProcessRuntimeProvisioner
     public CompletionStage<Void> release(RuntimeProvisionRequest request,
             RuntimeLease lease) {
         if (store == null) {
-            stop(lease);
+            try {
+                stop(lease);
+            } catch (RuntimeException error) {
+                return CompletableFuture.failedFuture(error);
+            }
         }
         return CompletableFuture.completedFuture(null);
     }
@@ -359,7 +601,42 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     @Override
+    public Long registeredLocalPid(String requestId, String handleJson) {
+        return store == null ? null : store.registeredPid(requestId, handleJson);
+    }
+
+    @Override
+    public void trimIdleWorker(RuntimeBindingRecord released) {
+        if (physicalWorkerPool == null || released.getLease() == null) {
+            return;
+        }
+        URI endpoint = released.getLease().getEndpoint();
+        if (store == null) {
+            physicalWorkerPool.trimIdleWorker(endpoint);
+            return;
+        }
+        if (released.getProvisionSeed() == null || released.getResourceHandle() == null) {
+            return;
+        }
+        LocalRuntimeStore.Registration registration;
+        try {
+            registration = store.locked(released.getRequest(), released.getProvisionSeed(),
+                    released.getResourceHandle(), false, (resource, saved) -> saved);
+        } catch (RuntimeException unavailable) {
+            return;
+        }
+        physicalWorkerPool.trimIdleWorker(endpoint, registration);
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
+        // The Broker commits the handle before launch; its drain claim fences late startup.
+        boolean createIntent = binding.getResourceHandle() == null && binding.getLease() == null
+                && binding.getAttestationGeneration() == 0;
+        if (!createIntent && WorkspaceExecutionProfile.isConfined(binding.getRequest().getScope().getCapabilityDigest())
+                && !RuntimeProviderKinds.isLocalProcessCgroup(binding.getResourceHandle())) {
+            return CompletableFuture.failedFuture(LocalRuntimeStore.blocked());
+        }
         if (store == null || !binding.isDrainRequested() || !binding.getRequest().isManagedContext()
                 || !(WorkspaceExecutionProfile.admitsIsolationClass(binding.getRequest().getScope().getIsolationClass())
                         || HarnessOwnership.sharesRuntimeSessions(binding.getRequest()))
@@ -367,19 +644,25 @@ public final class LocalProcessRuntimeProvisioner
                 || binding.getProvisionSeed() == null) {
             return OperatorRuntimeRecovery.super.stopDrained(binding);
         }
-        // The Broker commits the handle before launch; its drain claim fences late startup.
-        boolean createIntent = binding.getResourceHandle() == null && binding.getLease() == null
-                && binding.getAttestationGeneration() == 0;
-        return submit(() -> store.locked(binding.getRequest(),
+        return submitProbe(() -> store.locked(binding.getRequest(),
                 binding.getProvisionSeed(), binding.getResourceHandle(), createIntent, (resource, registration) -> {
                 boolean originalBootStopped = trustedRebootRecovery && store.rebooted(registration);
                 if (!originalBootStopped && (!store.sameBoot(registration)
                         || registration.state() == LocalRuntimeStore.State.LAUNCHING
                         || registration.pid() == 0 && registration.state() != LocalRuntimeStore.State.INTENT
+                                && registration.state() != LocalRuntimeStore.State.RETIRING
                                 && registration.state() != LocalRuntimeStore.State.RETIRED)) {
                     throw LocalRuntimeStore.blocked();
                 }
                 boolean neverStarted = registration.pid() == 0;
+                if (RuntimeProviderKinds.isLocalProcessCgroup(registration.handle())) {
+                    if (createIntent && !neverStarted) {
+                        throw LocalRuntimeStore.blocked();
+                    }
+                    stopCgroup(resource, registration, originalBootStopped);
+                    return new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                            binding.getProvisionSeed().getProvisionRequestId(), registration.handle(), Instant.now());
+                }
                 var worker = originalBootStopped ? null : registration.process();
                 if (!originalBootStopped && !neverStarted && worker == null && !registration.processAbsent()) {
                     throw LocalRuntimeStore.blocked();
@@ -402,7 +685,43 @@ public final class LocalProcessRuntimeProvisioner
                         throw LocalRuntimeStore.blocked();
                     }
                 }
+                boolean pooledActive = !originalBootStopped && !neverStarted
+                        && physicalWorkerPool != null
+                        && physicalWorkerPool.matchesActiveWorker(
+                                registration.pid(), registration.started(), registration.endpoint());
+                if (registration.pooled() || pooledActive) {
+                    // Never terminate a sibling's process to drain a single slot.
+                    RuntimeProvisionSeed seed = binding.getProvisionSeed();
+                    if (worker != null && registration.state() != LocalRuntimeStore.State.RETIRED) {
+                        if (pooledActive) {
+                            physicalWorkerPool.unregisterContext(registration.endpoint(), seed, registration);
+                        } else {
+                            LocalPhysicalWorkerPool.retireDetached(registration, seed, poolRecoveryKeys);
+                        }
+                    }
+                    if (registration.endpoint() != null) {
+                        owned.remove(List.of(seed.getProvisionalRuntimeId(), registration.endpoint(),
+                                seed.getLeaseId(), seed.getEpoch(), seed.getToken()));
+                    }
+                    resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+                    if (pooledActive) {
+                        // A prior atomic rename may have succeeded even if the directory sync failed.
+                        physicalWorkerPool.finishRetirement(seed, registration);
+                    } else if (worker != null && registration.state() == LocalRuntimeStore.State.RETIRED
+                            && registration.endpoint() != null && !poolRecoveryKeys.isEmpty()) {
+                        try {
+                            LocalPhysicalWorkerPool.retireDetached(registration, seed, poolRecoveryKeys);
+                        } catch (RuntimeException ignored) {
+                            // An interrupted retirement may leave a spare, but the slot is already fenced.
+                        }
+                    }
+                    return new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                            seed.getProvisionRequestId(), registration.handle(), Instant.now(), mode, proofScope);
+                }
                 resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+                if (physicalWorkerPool != null && neverStarted) {
+                    physicalWorkerPool.forgetUnstartedPlacement(binding.getProvisionSeed());
+                }
                 if (worker != null) {
                     worker.destroy();
                     waitForStop(registration, 5);
@@ -421,17 +740,62 @@ public final class LocalProcessRuntimeProvisioner
             }));
     }
 
+    private static void stopCgroup(LocalRuntimeStore.Resource resource, LocalRuntimeStore.Registration registration,
+            boolean rebooted) throws IOException {
+        if (registration.state() == LocalRuntimeStore.State.RETIRED) {
+            if (!rebooted) {
+                LinuxRuntimeCgroup.saved(registration.handle()).removeEmpty();
+            }
+            return;
+        }
+        if (rebooted) {
+            resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+            return;
+        }
+        var unit = LinuxRuntimeCgroup.saved(registration.handle());
+        try {
+            unit.killAndWait(GRACE_BEFORE_FORCE);
+            if (registration.pid() != 0) {
+                waitForStop(registration, 5);
+                if (!registration.processAbsent()) {
+                    throw new IOException("The original Runtime PID still exists.");
+                }
+            }
+        } catch (IOException failure) {
+            throw new RuntimeBrokerException(503, "workspace_close_stop_unconfirmed",
+                    "Original Runtime cgroup stop could not be verified.", true, failure);
+        }
+        recordCgroupStop(resource, registration, unit);
+    }
+
+    private static void recordCgroupStop(LocalRuntimeStore.Resource resource,
+            LocalRuntimeStore.Registration registration, LinuxRuntimeCgroup unit) throws IOException {
+        resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+        unit.removeEmpty();
+    }
+
     private static void waitForStop(LocalRuntimeStore.Registration registration, int seconds) {
         long until = System.nanoTime() + Duration.ofSeconds(seconds).toNanos();
-        while (!registration.processAbsent() && System.nanoTime() < until) {
+        int attempt = 0;
+        while (!registration.processAbsent()) {
+            long remainingNanos = until - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                break;
+            }
+            long delayMs = pollDelayMillis(STOP_POLL_MS, attempt++);
+            long sleepMs = Math.min(delayMs, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
             try {
-                Thread.sleep(25);
+                Thread.sleep(sleepMs);
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeBrokerException(503, "workspace_close_stop_unconfirmed",
                         "Worker stop was interrupted.", true, error);
             }
         }
+    }
+
+    private static long pollDelayMillis(long[] schedule, int attempt) {
+        return schedule[Math.min(attempt, schedule.length - 1)];
     }
 
     @Override
@@ -441,6 +805,23 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     void stop(RuntimeLease lease) {
+        List<Object> key = ownershipKey(lease);
+        OwnedProcess current = owned.get(key);
+        if (current != null && current.pooled) {
+            LocalPhysicalWorkerPool pool = physicalWorkerPool;
+            pool.withSeed(current.seed, () -> {
+                if (owned.get(key) == current) {
+                    if (!terminated && current.alive()) {
+                        pool.unregisterContext(lease, current.seed);
+                    }
+                    owned.remove(key, current);
+                    reaped.remove(tombstone(key));
+                }
+                return null;
+            });
+            return;
+        }
+
         OwnedProcess process;
         lifecycle.lock();
         try {
@@ -450,8 +831,8 @@ public final class LocalProcessRuntimeProvisioner
             // Like spawn-and-register in start(), this is structural: the
             // window it closes is inside the lock, so no test can reach the
             // interleaving from outside it.
-            process = owned.remove(ownershipKey(lease));
-            reaped.remove(tombstone(ownershipKey(lease)));
+            process = owned.remove(key);
+            reaped.remove(tombstone(key));
             if (process != null && !terminated) {
                 starting.add(process);
             }
@@ -520,14 +901,49 @@ public final class LocalProcessRuntimeProvisioner
         }
     }
 
+    private static void refuseQueued(List<Runnable> pending) {
+        for (Runnable task : pending) {
+            if (task instanceof Startup<?> startup) {
+                startup.refuse();
+            }
+        }
+    }
+
     @Override
     public void close() {
+        executor.shutdown();
+        List<Runnable> queued = new ArrayList<>();
+        executor.getQueue().drainTo(queued);
+        refuseQueued(queued);
         if (store == null) {
             terminateAll();
+        } else if (physicalWorkerPool != null) {
+            List<Process> idle = physicalWorkerPool.snapshotProcessesAndClose();
+            idle.forEach(Process::destroy);
+            forceAllAfterGrace(idle);
+        }
+        refuseQueued(executor.shutdownNow());
+        expiry.shutdown();
+        LocalWarmWorkerPool pool;
+        lifecycle.lock();
+        try {
+            pool = this.warmPool;
+            this.warmPool = null;
+        } finally {
+            lifecycle.unlock();
+        }
+        if (pool != null) {
+            pool.close();
         }
         owned.clear();
         reaped.clear();
-        executor.shutdownNow();
+        lifecycle.lock();
+        try {
+            issued.clear();
+        } finally {
+            lifecycle.unlock();
+        }
+        probes.shutdownNow();
         readers.shutdownNow();
         stops.shutdownNow();
         starting.clear();
@@ -540,7 +956,7 @@ public final class LocalProcessRuntimeProvisioner
         }
     }
 
-    private RuntimeLease start(RuntimeProvisionRequest request,
+    private ProvisionedRuntime start(RuntimeProvisionRequest request,
             RuntimeProvisionSeed provided) {
         if (store != null) {
             RuntimeProvisionSeed seed = provided == null ? newSeed() : provided;
@@ -548,6 +964,9 @@ public final class LocalProcessRuntimeProvisioner
                 store.locked(request, seed, null, true, (resource, registration) -> registration.handle());
             }
             return startDurable(request, seed);
+        }
+        if (usesPhysicalWorkerPool(request)) {
+            return startPooled(request, provided);
         }
         CompletableFuture<Process> readerProcess = new CompletableFuture<>();
         CompletableFuture<String> ready = new CompletableFuture<>();
@@ -573,8 +992,12 @@ public final class LocalProcessRuntimeProvisioner
                             "Managed Runtime provisioner is closed.");
                     throw closedRefusal;
                 }
-                process = workerProcess().start();
-                ownedProcess = new OwnedProcess(process, null, seed);
+                LocalWarmWorkerPool pool = this.warmPool;
+                process = pool != null ? pool.acquire() : null;
+                if (process == null) {
+                    process = workerProcess().start();
+                }
+                ownedProcess = new OwnedProcess(process, null, seed, false);
                 starting.add(ownedProcess);
             } finally {
                 lifecycle.unlock();
@@ -585,11 +1008,11 @@ public final class LocalProcessRuntimeProvisioner
             String readyLine = readReadyLine(process, ready);
             RuntimeLease lease = readyLease(request, seed, document,
                     readyLine.getBytes(StandardCharsets.UTF_8));
-            attest(request, ownedProcess.seed, lease);
+            RuntimeAttestation attestation = attest(request, ownedProcess.seed, lease);
             List<Object> key = ownershipKey(lease);
             // A dead worker's port can be reused, but its old lease may still
             // arrive for release. Never issue that identity again.
-            if (!issued.add(tombstone(key))) {
+            if (!recordIssuedTombstone(tombstone(key))) {
                 throw new RuntimeBrokerException(409,
                         "runtime_broker_resource_conflict",
                         "Managed Runtime lease identity was already issued.",
@@ -598,7 +1021,7 @@ public final class LocalProcessRuntimeProvisioner
             owned.put(key, ownedProcess);
             starting.remove(ownedProcess);
             adopted = true;
-            return lease;
+            return new ProvisionedRuntime(lease, attestation);
         } catch (IOException | RuntimeException exception) {
             if (exception == closedRefusal) {
                 // A closed provisioner is not a managed-context startup
@@ -623,6 +1046,65 @@ public final class LocalProcessRuntimeProvisioner
             if (!adopted && ownedProcess != null) {
                 starting.remove(ownedProcess);
                 ownedProcess.process.destroyForcibly();
+            }
+        }
+    }
+
+    private ProvisionedRuntime startPooled(RuntimeProvisionRequest request,
+            RuntimeProvisionSeed provided) {
+        RuntimeProvisionSeed seed = provided != null ? provided : newSeed();
+        LocalPhysicalWorkerPool pool = physicalWorkerPool;
+        return pool.withSeed(seed, () -> registerPooled(pool, request, seed));
+    }
+
+    private ProvisionedRuntime registerPooled(LocalPhysicalWorkerPool pool,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        Map<String, Object> document = boot(request, seed);
+        RuntimeLease registeredLease = null;
+        boolean adopted = false;
+        try {
+            LocalPhysicalWorkerPool.ActiveWorker worker = pool.registerContext(document, seed);
+            RuntimeLease lease = new RuntimeLease(seed.getProvisionalRuntimeId(),
+                    worker.url(), seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+            registeredLease = lease;
+            RuntimeAttestation attestation = attest(request, seed, lease);
+            List<Object> key = ownershipKey(lease);
+            lifecycle.lock();
+            try {
+                if (terminated) {
+                    throw failed("Managed Runtime provisioner is closed.");
+                }
+                OwnedProcess existingOwned = owned.get(key);
+                if (existingOwned != null && existingOwned.pooled) {
+                    adopted = true;
+                    return new ProvisionedRuntime(lease, attestation);
+                }
+                if (!recordIssuedTombstone(tombstone(key))) {
+                    throw new RuntimeBrokerException(409,
+                            "runtime_broker_resource_conflict",
+                            "Managed Runtime lease identity was already issued.",
+                            false);
+                }
+                owned.put(key, new OwnedProcess(worker.process(), null, seed, true));
+            } finally {
+                lifecycle.unlock();
+            }
+            adopted = true;
+            return new ProvisionedRuntime(lease, attestation);
+        } catch (RuntimeException exception) {
+            if (exception instanceof RuntimeBrokerException brokerException) {
+                if ("Managed Runtime provisioner is closed.".equals(brokerException.getMessage())
+                        || "runtime_pool_capacity".equals(brokerException.getCode())
+                        || "runtime_pool_slot_refused".equals(brokerException.getCode())) {
+                    throw brokerException;
+                }
+            }
+            throw new RuntimeBrokerException(503, "runtime_provision_failed",
+                    "Managed context startup failed; recovery is blocked.",
+                    false, exception);
+        } finally {
+            if (!adopted && registeredLease != null && !owned.containsKey(ownershipKey(registeredLease))) {
+                pool.unregisterContextBestEffort(registeredLease.getEndpoint(), seed);
             }
         }
     }
@@ -657,7 +1139,14 @@ public final class LocalProcessRuntimeProvisioner
         boot.put("workspaceGeneration", scope.getWorkspaceGeneration());
         boot.put("workspaceId", scope.getWorkspaceId());
         Map<String, Object> document = request.isManagedContext()
-                ? ManagedContextProtocol.boot(request, seed, ManagedExtensionExecutionProfile.admits(scope.getCapabilityDigest()) ? ManagedExtensionExecutionProfile.configuration(scope.getCapabilityDigest(), managedExtensionCacheDirectory, managedExtensionCgroupRoot) : null).toWire() : boot;
+                ? ManagedContextProtocol.boot(request, seed,
+                        ManagedExtensionExecutionProfile.admits(scope.getCapabilityDigest())
+                                ? ManagedExtensionExecutionProfile.configuration(scope.getCapabilityDigest(),
+                                        managedExtensionCacheDirectory, managedExtensionCgroupRoot)
+                                : null,
+                        WorkspaceExecutionProfile.isConfined(scope.getCapabilityDigest())
+                                ? store.currentPrivateRoot() : null).toWire()
+                : boot;
         byte[] encoded = JsonCodec.encode(document);
         if (encoded.length > READY_RECORD_LIMIT) {
             throw new IllegalArgumentException("Managed Runtime boot exceeds 32 KiB.");
@@ -710,6 +1199,10 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     private ProcessBuilder workerProcess() {
+        return workerProcess(false);
+    }
+
+    private ProcessBuilder workerProcess(boolean poolWorker) {
         // The ephemeral provisioner has no durable store to create the state
         // directory, and ProcessBuilder.start fails on a missing working
         // directory. Ensure it here, immediately before spawn, so create()
@@ -735,7 +1228,46 @@ public final class LocalProcessRuntimeProvisioner
         ProcessBuilder builder = new ProcessBuilder(command).directory(workingDirectory.toFile())
                 .redirectError(ProcessBuilder.Redirect.DISCARD);
         removeControlPlaneEnvironment(builder.environment());
+        builder.command(buildWorkerCommand(command, builder.environment(),
+                applyDefaultNodeHeapLimit, poolWorker));
         return builder;
+    }
+
+    static final String WORKER_MAX_OLD_SPACE_SIZE_FLAG = "--max-old-space-size=512";
+    static final String POOL_WORKER_MAX_OLD_SPACE_SIZE_FLAG = "--max-old-space-size=2048";
+
+    static List<String> buildWorkerCommand(List<String> baseCommand, Map<String, String> environment,
+            boolean applyDefaultHeapLimit) {
+        return buildWorkerCommand(baseCommand, environment, applyDefaultHeapLimit, false);
+    }
+
+    static List<String> buildWorkerCommand(List<String> baseCommand, Map<String, String> environment,
+            boolean applyDefaultHeapLimit, boolean poolWorker) {
+        if (baseCommand.size() < 2) {
+            return baseCommand;
+        }
+        boolean addDefaultHeapLimit = applyDefaultHeapLimit
+                && !hasExplicitOldSpaceLimit(baseCommand, environment);
+        if (!addDefaultHeapLimit) {
+            return baseCommand;
+        }
+        List<String> resolved = new ArrayList<>(baseCommand.size() + 1);
+        resolved.add(baseCommand.get(0));
+        resolved.add(poolWorker ? POOL_WORKER_MAX_OLD_SPACE_SIZE_FLAG : WORKER_MAX_OLD_SPACE_SIZE_FLAG);
+        resolved.addAll(baseCommand.subList(1, baseCommand.size()));
+        return resolved;
+    }
+
+    private static boolean hasExplicitOldSpaceLimit(List<String> baseCommand, Map<String, String> environment) {
+        for (String arg : baseCommand) {
+            if (arg.contains("--max-old-space-size") || arg.contains("--max_old_space_size")) {
+                return true;
+            }
+        }
+        String existing = environment == null ? null : environment.get("NODE_OPTIONS");
+        return existing != null
+                && (existing.contains("--max-old-space-size")
+                        || existing.contains("--max_old_space_size"));
     }
 
     static void removeControlPlaneEnvironment(Map<String, String> environment) {
@@ -745,32 +1277,75 @@ public final class LocalProcessRuntimeProvisioner
         });
     }
 
-    private RuntimeLease startDurable(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+    private static LocalRuntimeStore.Registration pooledRegistration(LocalRuntimeStore.Registration original,
+            LocalPhysicalWorkerPool.ActiveWorker worker) {
+        return new LocalRuntimeStore.Registration(original.handle(), LocalRuntimeStore.State.REGISTERED,
+                worker.pid(), worker.started(), worker.url(), true);
+    }
+
+    private ProvisionedRuntime startDurable(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         Map<String, Object> document = boot(request, seed);
         return store.locked(request, seed, null, false, (resource, original) -> {
             if (!store.sameBoot(original)) {
                 throw LocalRuntimeStore.blocked();
             }
+            if (original.state() == LocalRuntimeStore.State.RETIRING) {
+                stopCgroup(resource, original, false);
+                throw LocalRuntimeStore.blocked();
+            }
+            requireLaunchRecipe(request, document, original);
             LocalRuntimeStore.Registration registration = original;
             if (registration.state() == LocalRuntimeStore.State.INTENT) {
-                resource.save(registration.withState(LocalRuntimeStore.State.LAUNCHING));
-                Path output = resource.createReady();
-                Process process = workerProcess().redirectOutput(output.toFile()).start();
-                try {
-                    String started = LocalRuntimeStore.startIdentity(process.toHandle());
-                    if (started == null) {
-                        throw LocalRuntimeStore.blocked();
+                var unit = RuntimeProviderKinds.isLocalProcessCgroup(original.handle())
+                        ? LinuxRuntimeCgroup.saved(original.handle()) : null;
+                if (unit == null && usesPhysicalWorkerPool(request)) {
+                    // Remember the only possible owner before the worker can commit the slot.
+                    // A lost reply must remain recoverable across a Broker restart.
+                    try {
+                        var worker = physicalWorkerPool.registerContext(document, seed,
+                                selected -> resource.save(pooledRegistration(original, selected)));
+                        registration = pooledRegistration(original, worker);
+                    } catch (RuntimeBrokerException failure) {
+                        if ("runtime_pool_capacity".equals(failure.getCode())
+                                || "runtime_pool_slot_refused".equals(failure.getCode())
+                                || physicalWorkerPool.isPlacementWriteFailure(failure)) {
+                            resource.save(original);
+                        }
+                        throw failure;
                     }
-                    registration = new LocalRuntimeStore.Registration(original.handle(),
-                            LocalRuntimeStore.State.REGISTERED, process.pid(), started, null);
-                    resource.save(registration);
-                } catch (IOException | RuntimeException error) {
-                    // No boot byte was sent; this process cannot have accepted work.
-                    process.destroyForcibly();
-                    throw error;
-                }
-                try (var input = process.getOutputStream()) {
-                    input.write(JsonCodec.encode(document));
+                } else {
+                    resource.save(registration.withState(LocalRuntimeStore.State.LAUNCHING));
+                    // Durable launches intentionally bypass LocalWarmWorkerPool: stdout must
+                    // point directly at the per-resource .ready file for crash-safe adoption
+                    // and Broker-restart survival, and cgroup launches must enroll before exec.
+                    Path output = resource.createReady();
+                    var builder = workerProcess().redirectOutput(output.toFile());
+                    Process process = (unit == null ? builder : unit.prepare(builder)).start();
+                    try {
+                        if (unit != null) {
+                            unit.awaitMember(process, GRACE_BEFORE_FORCE);
+                        }
+                        String started = LocalRuntimeStore.startIdentity(process.toHandle());
+                        if (started == null) {
+                            throw LocalRuntimeStore.blocked();
+                        }
+                        registration = new LocalRuntimeStore.Registration(original.handle(),
+                                LocalRuntimeStore.State.REGISTERED, process.pid(), started, null);
+                        resource.save(registration);
+                    } catch (IOException | RuntimeException error) {
+                        // No boot byte was sent; this process cannot have accepted work.
+                        process.destroyForcibly();
+                        if (unit != null) {
+                            retireFailedLaunch(resource, original, process, error);
+                        }
+                        throw error;
+                    }
+                    try (var input = process.getOutputStream()) {
+                        if (unit != null) {
+                            input.write("start\n".getBytes(StandardCharsets.US_ASCII));
+                        }
+                        input.write(JsonCodec.encode(document));
+                    }
                 }
             }
             if (registration.state() != LocalRuntimeStore.State.REGISTERED
@@ -778,16 +1353,20 @@ public final class LocalProcessRuntimeProvisioner
                 throw LocalRuntimeStore.blocked();
             }
             long deadline = System.nanoTime() + READY_TIMEOUT.toNanos();
+            int attempt = 0;
             while (true) {
-                RuntimeLease lease = adoptDurable(request, seed, document, resource, registration);
-                if (lease != null) {
-                    return lease;
+                ProvisionedRuntime provisioned = adoptDurable(request, seed, document, resource, registration);
+                if (provisioned != null) {
+                    return provisioned;
                 }
-                if (System.nanoTime() >= deadline) {
+                long remainingNanos = deadline - System.nanoTime();
+                if (remainingNanos <= 0L) {
                     throw failed("Registered Runtime has not become ready.");
                 }
+                long sleepMs = Math.min(durableReadyPollMillis(attempt++),
+                        Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
                 try {
-                    Thread.sleep(50);
+                    Thread.sleep(sleepMs);
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
                     throw failed("Local Runtime observation was interrupted.", error);
@@ -796,16 +1375,44 @@ public final class LocalProcessRuntimeProvisioner
         });
     }
 
-    private RuntimeLease adoptDurable(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+    static long durableReadyPollMillis(int attempt) {
+        return pollDelayMillis(DURABLE_READY_POLL_MS, attempt);
+    }
+
+    private static void retireFailedLaunch(LocalRuntimeStore.Resource resource,
+            LocalRuntimeStore.Registration original, Process trampoline, Exception failure) {
+        try {
+            // An empty unit alone cannot rule out a trampoline still joining it.
+            if (trampoline.waitFor(GRACE_BEFORE_FORCE.toMillis(), TimeUnit.MILLISECONDS)) {
+                var retiring = original.withState(LocalRuntimeStore.State.RETIRING);
+                resource.save(retiring);
+                stopCgroup(resource, retiring, false);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            failure.addSuppressed(interrupted);
+        } catch (IOException | RuntimeException cleanup) {
+            failure.addSuppressed(cleanup);
+        }
+    }
+
+    private ProvisionedRuntime adoptDurable(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             Map<String, Object> document, LocalRuntimeStore.Resource resource,
             LocalRuntimeStore.Registration registration) throws IOException {
+        requireLaunchRecipe(request, document, registration);
+        boolean contained = RuntimeProviderKinds.isLocalProcessCgroup(registration.handle());
         if (registration.processAbsent()) {
-            resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+            if (!contained) {
+                resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+            }
             throw LocalRuntimeStore.blocked();
         }
         ProcessHandle process = registration.process();
         if (process == null) {
             return null;
+        }
+        if (contained && !LinuxRuntimeCgroup.saved(registration.handle()).contains(process.pid())) {
+            throw LocalRuntimeStore.blocked();
         }
         RuntimeLease lease;
         if (registration.endpoint() == null) {
@@ -816,31 +1423,66 @@ public final class LocalProcessRuntimeProvisioner
             try {
                 lease = readyLease(request, seed, document, ready);
             } catch (RuntimeException rejection) {
-                // A definitive rejection recurs on every retry and
-                // reconcile, so retire the binding and reap the worker
-                // instead of wedging both.
-                ProcessHandle worker = registration.process();
-                if (worker != null) {
-                    worker.destroyForcibly();
+                if (contained) {
+                    // Persist the stop intent before killing the group so recovery
+                    // can finish proving retirement even after the leader exits.
+                    var retiring = registration.withState(LocalRuntimeStore.State.RETIRING);
+                    resource.save(retiring);
+                    stopCgroup(resource, retiring, false);
+                } else {
+                    ProcessHandle worker = registration.process();
+                    if (worker != null) {
+                        worker.destroyForcibly();
+                    }
+                    resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
                 }
-                resource.save(registration.withState(
-                        LocalRuntimeStore.State.RETIRED));
                 throw rejection;
             }
         } else {
             lease = new RuntimeLease(seed.getProvisionalRuntimeId(), registration.endpoint(),
                     seed.getToken(), seed.getLeaseId(), seed.getEpoch());
         }
-        attest(request, seed, lease);
+        RuntimeAttestation attestation = attest(request, seed, lease);
         if (registration.process() == null) {
             return null;
         }
-        if (registration.state() != LocalRuntimeStore.State.READY) {
-            resource.save(new LocalRuntimeStore.Registration(registration.handle(), LocalRuntimeStore.State.READY,
-                    registration.pid(), registration.started(), lease.getEndpoint()));
+        boolean pooled = registration.pooled() || (physicalWorkerPool != null
+                && physicalWorkerPool.matchesActiveWorker(
+                        registration.pid(), registration.started(), lease.getEndpoint()));
+        if (registration.state() != LocalRuntimeStore.State.READY || registration.pooled() != pooled) {
+            registration = new LocalRuntimeStore.Registration(registration.handle(), LocalRuntimeStore.State.READY,
+                    registration.pid(), registration.started(), lease.getEndpoint(), pooled);
+            resource.save(registration);
         }
-        owned.put(ownershipKey(lease), new OwnedProcess(null, registration, seed));
-        return lease;
+        owned.put(ownershipKey(lease), new OwnedProcess(null, registration, seed, pooled));
+        return new ProvisionedRuntime(lease, attestation);
+    }
+
+    private static void requireLaunchRecipe(RuntimeProvisionRequest request, Map<String, Object> boot,
+            LocalRuntimeStore.Registration registration) {
+        if (WorkspaceExecutionProfile.isConfined(request.getScope().getCapabilityDigest())
+                && !Objects.equals(boot.get("privateRoot"), registration.handle().getValue().get("privateRoot"))) {
+            throw WorkspaceExecutionProfile.confinementUnavailable();
+        }
+    }
+
+    @Override
+    public CompletionStage<Void> verifyConfinedHandback(RuntimeBindingRecord binding) {
+        if (store == null || binding.getProvisionSeed() == null
+                || !RuntimeProviderKinds.isLocalProcessCgroup(binding.getResourceHandle())) {
+            return CompletableFuture.failedFuture(LocalRuntimeStore.blocked());
+        }
+        return submitProbe(() -> store.locked(binding.getRequest(), binding.getProvisionSeed(),
+                binding.getResourceHandle(), false, (resource, registration) -> {
+                    if (!store.sameBoot(registration) || registration.state() != LocalRuntimeStore.State.READY
+                            || registration.process() == null
+                            || !LinuxRuntimeCgroup.saved(registration.handle()).onlyMember(registration.pid())
+                            || registration.process() == null) {
+                        throw new RuntimeBrokerException(409, "workspace_writer_unproven",
+                                "The original confined Runtime did not prove Workspace handback.", false);
+                    }
+                    return null;
+                }));
     }
 
     private RuntimeObservation observeDurable(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
@@ -860,15 +1502,31 @@ public final class LocalProcessRuntimeProvisioner
                 if (!store.sameBoot(registration)) {
                     return RuntimeObservation.unknown(handle);
                 }
-                if (registration.state() == LocalRuntimeStore.State.RETIRED || registration.processAbsent()) {
-                    if (registration.state() != LocalRuntimeStore.State.RETIRED) {
-                        resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+                boolean retired = registration.state() == LocalRuntimeStore.State.RETIRED;
+                if (registration.state() == LocalRuntimeStore.State.RETIRING) {
+                    stopCgroup(resource, registration, false);
+                    retired = true;
+                }
+                if (retired || registration.processAbsent()) {
+                    boolean contained = RuntimeProviderKinds.isLocalProcessCgroup(handle);
+                    if (!retired) {
+                        if (contained) {
+                            var unit = LinuxRuntimeCgroup.saved(handle);
+                            if (observedEmpty(unit)) {
+                                recordCgroupStop(resource, registration, unit);
+                                retired = true;
+                            }
+                        } else {
+                            resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
+                        }
                     }
                     if (lastLease == null) {
                         return RuntimeObservation.conflict(handle);
                     }
                     return RuntimeObservation.notFound(localEvidence(seed, handle,
-                            RuntimeRecoveryEvidence.Fact.JOURNAL_LOST, "registered-process-exit"), null);
+                            RuntimeRecoveryEvidence.Fact.JOURNAL_LOST, "registered-process-exit"),
+                            contained && retired ? localEvidence(seed, handle,
+                                    RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED, "original-cgroup-stopped") : null);
                 }
                 if (registration.state() == LocalRuntimeStore.State.INTENT
                         || registration.state() == LocalRuntimeStore.State.LAUNCHING) {
@@ -878,10 +1536,11 @@ public final class LocalProcessRuntimeProvisioner
                         && registration.state() != LocalRuntimeStore.State.READY) {
                     return RuntimeObservation.unknown(handle);
                 }
-                RuntimeLease lease = adoptDurable(request, seed, boot(request, seed), resource, registration);
-                if (lease == null) {
+                ProvisionedRuntime provisioned = adoptDurable(request, seed, boot(request, seed), resource, registration);
+                if (provisioned == null) {
                     return RuntimeObservation.starting(handle);
                 }
+                RuntimeLease lease = provisioned.lease();
                 if (lastLease != null && !ownershipKey(lastLease).equals(ownershipKey(lease))) {
                     return RuntimeObservation.conflict(handle);
                 }
@@ -890,6 +1549,14 @@ public final class LocalProcessRuntimeProvisioner
             });
         } catch (RuntimeBrokerException error) {
             return error.isRetryable() ? RuntimeObservation.unknown(handle) : RuntimeObservation.conflict(handle);
+        }
+    }
+
+    private static boolean observedEmpty(LinuxRuntimeCgroup unit) {
+        try {
+            return unit.empty();
+        } catch (IOException unverified) {
+            return false;
         }
     }
 
@@ -1015,10 +1682,10 @@ public final class LocalProcessRuntimeProvisioner
         return DigestUtils.sha256Hex(canonical.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private void attest(RuntimeProvisionRequest request,
+    private RuntimeAttestation attest(RuntimeProvisionRequest request,
             RuntimeProvisionSeed seed, RuntimeLease lease) {
         try {
-            transport.attest(lease, request, seed).toCompletableFuture()
+            return transport.attest(lease, request, seed).toCompletableFuture()
                     .get(READY_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
         } catch (ExecutionException exception) {
             if (exception
@@ -1031,7 +1698,7 @@ public final class LocalProcessRuntimeProvisioner
         }
     }
 
-    private static void readOutput(CompletableFuture<Process> process, CompletableFuture<String> line) {
+    static void readOutput(CompletableFuture<Process> process, CompletableFuture<String> line) {
         try (BufferedReader input = new BufferedReader(new InputStreamReader(
                 process.join().getInputStream(), StandardCharsets.UTF_8.newDecoder()))) {
             line.complete(readLine(input, true));
@@ -1045,7 +1712,7 @@ public final class LocalProcessRuntimeProvisioner
         }
     }
 
-    private static String readReadyLine(Process process, CompletableFuture<String> line) {
+    static String readReadyLine(Process process, CompletableFuture<String> line) {
         String ready;
         try {
             ready = line.get(READY_TIMEOUT.toMillis(),
@@ -1094,6 +1761,25 @@ public final class LocalProcessRuntimeProvisioner
         }
     }
 
+    private boolean recordIssuedTombstone(String digest) {
+        lifecycle.lock();
+        try {
+            if (!issued.add(digest)) {
+                return false;
+            }
+            if (issued.size() > MAX_ISSUED_TOMBSTONES) {
+                var iterator = issued.iterator();
+                if (iterator.hasNext()) {
+                    iterator.next();
+                    iterator.remove();
+                }
+            }
+            return true;
+        } finally {
+            lifecycle.unlock();
+        }
+    }
+
     private static RuntimeBrokerException failed(String message) {
         return failed(message, null);
     }
@@ -1109,7 +1795,12 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     private record OwnedProcess(Process process, LocalRuntimeStore.Registration registration,
-            RuntimeProvisionSeed seed) {
+            RuntimeProvisionSeed seed, boolean pooled) {
+        OwnedProcess(Process process, LocalRuntimeStore.Registration registration,
+                RuntimeProvisionSeed seed) {
+            this(process, registration, seed, false);
+        }
+
         boolean alive() {
             return process != null ? process.isAlive() : !registration.processAbsent();
         }

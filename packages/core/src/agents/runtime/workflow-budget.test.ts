@@ -209,12 +209,13 @@ describe('WorkflowBudgetImpl.fromConfig', () => {
       getSessionId: () => sessionId,
       getTurnBudget: () => turns,
     } as unknown as Config;
-    const charge = (outputTokens: number) =>
+    const charge = (outputTokens: number, promptId = 'p', responseId = 'r') =>
       uiTelemetryService.addEvent(
         {
           'event.name': EVENT_API_RESPONSE,
           model: 'qwen-test',
-          prompt_id: 'p',
+          prompt_id: promptId,
+          response_id: responseId,
           duration_ms: 1,
           input_token_count: 1,
           output_token_count: outputTokens,
@@ -247,6 +248,24 @@ describe('WorkflowBudgetImpl.fromConfig', () => {
     expect(b.spent()).toBe(5_000);
     expect(b.directiveText).toBe('+300k');
   });
+
+  it.each(['voice', 'live'])(
+    'keeps %s usage out of the active turn budget',
+    (source) => {
+      const { config, charge, beginTurn } = session();
+      charge(50);
+      beginTurn(1_000);
+      const budget = WorkflowBudgetImpl.fromConfig(config, {});
+      charge(980);
+      expect(budget.remaining()).toBe(20);
+
+      charge(30, source, `${source}-${randomUUID()}`);
+      expect(budget.remaining()).toBe(20);
+
+      charge(20);
+      expect(budget.remaining()).toBe(0);
+    },
+  );
 
   it('falls back to the env cap when the turn set no target', () => {
     const { config, beginTurn } = session();

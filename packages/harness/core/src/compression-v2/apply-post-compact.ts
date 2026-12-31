@@ -19,10 +19,11 @@ import { registerRestoredFileReads } from '../attachments/transcript-state.js';
  * to this function, ensuring identical post-compact behavior.
  *
  * Steps performed:
+ *   0. Persist prior events still queued at the host before replacing history.
  *   1. Replace runtime messages with newHistory (fixes drift bug).
  *   2. Keep the pre-compact transcript parent as the logical boundary parent.
  *   3+5. In parallel: await recordMessages(boundaryHead) AND finalizePostCompact().
- *   4. (No-op) UI stats are NOT updated here — the next API response provides the authoritative value.
+ *   4. (No-op) UI telemetry is NOT updated here — the next API response provides the authoritative value.
  *   6a. If hasPendingToolTail: enqueue attachments to ctx drain queues and
  *       return newHistory (attachments are injected inter-turn after tool_result).
  *   6b. If !hasPendingToolTail:
@@ -86,6 +87,8 @@ export interface ApplyPostCompactCallbacks {
 
   /** Mutable attachment pipeline context. */
   attachmentCtx: AttachmentToolUseContext;
+  /** Snapshot taken before automatically replacing the tool file state. */
+  priorFileMtimes?: FinalizePostCompactArgs['priorFileMtimes'];
 
   /** External system references for agent listing / MCP delta generators. */
   externalContext?: AttachmentExternalContext;
@@ -152,17 +155,28 @@ export async function applyPostCompact(
   newHistory: readonly Message[],
   cb: ApplyPostCompactCallbacks,
 ): Promise<readonly Message[]> {
+  const isPersisted = createPersistedLookup(cb.transcriptWriter);
+  let preCompactParentUuid = cb.transcriptParentUuid();
+  if (cb.transcriptWriter) {
+    // The agent loop can compact while the host is still consuming queued
+    // events. Persist that tail before replacing history makes it look known.
+    const pending = priorHistory.filter(
+      (message) => !isPersisted(message.uuid),
+    );
+    if (pending.length > 0) {
+      preCompactParentUuid = await cb.transcriptWriter.recordMessages(
+        pending,
+        preCompactParentUuid,
+      );
+      cb.setTranscriptParentUuid(preCompactParentUuid);
+    }
+  }
+
   // ── 1. Replace runtime messages ─────────────────────────────────────────
   // Critical drift-fix: previous implementations only appended attachment
   // messages to the original (pre-compression) this.messages, so the
   // compressed summary was never installed as the new baseline.
   cb.replaceMessages([...newHistory]); // spread so the caller owns a mutable copy
-
-  // ── 2. Capture the pre-compact parentUuid ───────────────────────────────
-  // The compact boundary must point logically to the transcript leaf that
-  // existed before compression. Advancing the parent before persistence would
-  // make the boundary point at the compact summary that follows it.
-  const preCompactParentUuid = cb.transcriptParentUuid();
 
   // ── 3. Persist boundary marker + compact summary ─────────────────────────
   // Extract the compact_boundary system message + isCompactSummary user
@@ -188,7 +202,6 @@ export async function applyPostCompact(
   // uuid is on the transcript already, and the writer only skips an
   // already-written prefix — a second append would duplicate the node and hang
   // every later message (fresh hooks, recovery attachments) off the copy.
-  const isPersisted = createPersistedLookup(cb.transcriptWriter);
   const sessionStartHooks = newHistory.filter(
     (message) =>
       !message.isCompactionPrefix && isSessionStartHookOutput(message),
@@ -269,6 +282,7 @@ export async function applyPostCompact(
         newHistory,
         targetDir: cb.attachmentCtx.cwd,
         ctx: cb.attachmentCtx,
+        priorFileMtimes: cb.priorFileMtimes,
         externalContext: cb.externalContext,
         config: cb.config,
       };
@@ -315,7 +329,7 @@ export async function applyPostCompact(
   }
   const { attachmentMessages, hasPendingToolTail } = finalizeResult.value;
 
-  // ── 4. UI stats — NOT updated here ──────────────────────────────────
+  // ── 4. UI telemetry — NOT updated here ──────────────────────────────────
   // The status bar update is handled by agent-loop.ts immediately after
   // compression completes, where systemPrompt and toolSchemas are available
   // to compute an accurate estimate (compressedMsgTokens + systemPrompt +

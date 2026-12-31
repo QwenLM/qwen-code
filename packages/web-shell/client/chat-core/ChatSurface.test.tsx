@@ -62,10 +62,13 @@ vi.mock('../components/ChatEditor.js', () => ({
   },
 }));
 vi.mock('../i18n.js', () => ({
-  useI18n: () => ({ t: (key: string) => `localized:${key}` }),
+  useI18n: () => ({ t: (key: string) => `localized:${key}`, language: 'en' }),
 }));
 
 import { ChatSurface } from './ChatSurface.js';
+import { TableSelectionAction } from '../components/table-selection/TableSelectionAction.js';
+import type { TableComposer } from '../components/table-selection/TableSelectionAction.js';
+import type { TableSelection } from '../components/table-selection/selection.js';
 import {
   cleanupReact,
   mountReact,
@@ -2051,12 +2054,12 @@ describe('ChatSurface', () => {
     expect(container.querySelector('[data-testid="chat-editor"]')).toBeNull();
   });
 
-  it('supports transcriptRef, footerClassName, composerEditorVisible, transcript isResponding override, and excludes questions from TranscriptViewport.pendingApproval', () => {
+  it('supports transcriptRef, footerClassName, composerEditorVisible, controller-derived isResponding, and excludes questions from TranscriptViewport.pendingApproval', () => {
     captured.transcriptScrollToBottom.mockClear();
     const transcriptRef = { current: null as MessageListHandle | null };
     const questionRequest = permissionRequest('q-only');
     const controller = fakeController({
-      phase: 'idle',
+      phase: 'running',
       pendingApprovals: [],
       pendingQuestions: [{ id: 'q-only', request: questionRequest }],
     });
@@ -2066,7 +2069,6 @@ describe('ChatSurface', () => {
         controller={controller}
         transcriptRef={transcriptRef}
         footerClassName="custom-footer"
-        transcriptProps={{ isResponding: true }}
         composerEditorVisible={false}
         composerStatus={<div data-testid="ro-status">status</div>}
         composerFooter={<div data-testid="ro-footer">footer</div>}
@@ -2077,7 +2079,7 @@ describe('ChatSurface', () => {
     transcriptRef.current?.scrollToBottom();
     expect(captured.transcriptScrollToBottom).toHaveBeenCalledTimes(1);
 
-    // transcriptProps.isResponding overrides controller.phase-derived isRunning.
+    // controller.phase drives TranscriptViewport.isResponding directly.
     expect(captured.transcript?.isResponding).toBe(true);
 
     // AskUserQuestion is not a tool approval: pendingApproval stays null while
@@ -2341,5 +2343,79 @@ describe('ChatSurface', () => {
     );
     expect(captured.editor?.dialogOpen).toBe(true);
     expect(captured.editor?.commands).toBe(firstCommands);
+  });
+
+  it('hides the composer for pending actions without a renderable decision card', () => {
+    const container = mountReact(
+      <ChatSurface
+        controller={fakeController({
+          pendingApprovals: [],
+          pendingQuestions: [],
+        })}
+        pendingActionsActive
+        composerClassName="pending-only-composer"
+      />,
+    );
+    expect(
+      container
+        .querySelector('.pending-only-composer')
+        ?.className.includes('composerHidden'),
+    ).toBe(true);
+    expect(captured.editor?.dialogOpen).toBe(true);
+    expect(container.querySelector('[data-testid="tool-approval"]')).toBeNull();
+
+    rerenderReact(
+      container,
+      <ChatSurface
+        controller={fakeController({
+          pendingApprovals: [],
+          pendingQuestions: [],
+        })}
+        pendingActionsActive={false}
+        composerClassName="pending-only-composer"
+      />,
+    );
+    expect(
+      container
+        .querySelector('.pending-only-composer')
+        ?.className.includes('composerHidden'),
+    ).toBe(false);
+    expect(captured.editor?.dialogOpen).toBe(false);
+  });
+
+  it('blocks the table composer context while pending actions are active', () => {
+    const tableComposer = {
+      scope: 's1',
+      enabled: true,
+      editor: {
+        current: {
+          addTags: vi.fn(),
+          getText: () => 'draft',
+          isShellMode: () => false,
+          focus: vi.fn(),
+        },
+      },
+      isCurrent: () => true,
+    } as unknown as TableComposer;
+    const selection: TableSelection = {
+      source: 'XLSX',
+      rowCount: 1,
+      columns: [1],
+      heading: () => 'Value',
+      sourceRow: () => 1,
+      value: () => '1',
+    };
+    const renderTable = (pendingActionsActive: boolean) => (
+      <ChatSurface
+        controller={fakeController()}
+        tableComposer={tableComposer}
+        transcriptContent={<TableSelectionAction selection={selection} />}
+        pendingActionsActive={pendingActionsActive}
+      />
+    );
+    const container = mountReact(renderTable(true));
+    expect(container.querySelector('[data-table-add]')).toBeNull();
+    rerenderReact(container, renderTable(false));
+    expect(container.querySelector('[data-table-add]')).not.toBeNull();
   });
 });

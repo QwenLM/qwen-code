@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
-import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
+import {
+  ManagedSurfaceDecisionsDialog,
+  managedSurfaceDecisionsTitle,
+} from './ManagedSurfaceDecisionsDialog';
 import {
   MANAGED_SURFACE_CATEGORY_LABELS,
   MANAGED_SURFACE_DECISIONS,
@@ -79,7 +82,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(language: 'en' | 'zh-CN' | 'zh-TW' | 'ru' = 'en') {
+async function render(language: WebShellLanguage = 'en') {
   await act(async () =>
     root.render(
       <I18nProvider language={language}>
@@ -107,7 +110,7 @@ async function setFilterValue(search: HTMLInputElement, value: string) {
   });
 }
 
-async function open(language: 'en' | 'zh-CN' | 'zh-TW' | 'ru' = 'en') {
+async function open(language: WebShellLanguage = 'en') {
   await render(language);
   const trigger = container.querySelector(
     '[data-managed-surface-decisions-trigger]',
@@ -117,6 +120,18 @@ async function open(language: 'en' | 'zh-CN' | 'zh-TW' | 'ru' = 'en') {
 }
 
 describe('ManagedSurfaceDecisionsDialog', () => {
+  it('uses the existing English fallback for Arabic without losing dialog content', async () => {
+    await open('ar');
+    expect(portal.textContent).toContain('Managed capabilities');
+    expect(portal.textContent).toContain(
+      MANAGED_SURFACE_DECISIONS[0]!.label[0],
+    );
+    expect(portal.querySelector('input')?.getAttribute('placeholder')).toBe(
+      'Search surfaces',
+    );
+    expect(portal.textContent).not.toContain('undefined');
+  });
+
   it('inventories all 35 unique groups in five categories with explicit owners', () => {
     expect(MANAGED_SURFACE_DECISIONS).toHaveLength(35);
     expect(
@@ -196,10 +211,10 @@ describe('ManagedSurfaceDecisionsDialog', () => {
         id: 'github',
         category: 'configuration',
         issue: 15084,
-        label: ['GitHub setup and pull requests', 'GitHub 设置与 Pull Request'],
+        label: ['GitHub setup and PR write actions', 'GitHub 设置与 PR 写操作'],
         reason: [
-          'Managed has no GitHub setup, pull-request list or pull-request files surface.',
-          'Managed 没有 GitHub 设置、Pull Request 列表或 Pull Request 文件界面。',
+          'Managed supports Session PR bindings, status refresh and read-only Workspace PR list/files via the shared GitHub engine. GitHub Actions setup, PR merge/update-branch write actions and autofix watches remain daemon-only.',
+          'Managed 已通过共用 GitHub 引擎支持会话 PR 绑定、状态刷新与工作区 PR 只读列表/文件。GitHub Actions 初始化、PR 合并/更新分支等写操作以及 autofix 监视仍仅在 daemon 提供。',
         ],
       },
       {
@@ -649,5 +664,53 @@ describe('ManagedSurfaceDecisionsDialog', () => {
     await click(trigger);
     expect(portal.querySelectorAll('[data-managed-surface]')).toHaveLength(35);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('supports controlled open/onOpenChange without rendering a built-in trigger and restores focus on close', async () => {
+    expect(managedSurfaceDecisionsTitle('en')).toBe('Managed capabilities');
+    expect(managedSurfaceDecisionsTitle('zh-CN')).toBe('Managed 功能说明');
+
+    function ControlledHarness() {
+      const [isOpen, setIsOpen] = useState(false);
+      const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+      return (
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <button
+              ref={returnFocusRef}
+              type="button"
+              data-testid="external-opener"
+              onClick={() => setIsOpen(true)}
+            >
+              Open
+            </button>
+            <ManagedSurfaceDecisionsDialog
+              open={isOpen}
+              onOpenChange={setIsOpen}
+              showTrigger={false}
+              returnFocusRef={returnFocusRef}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>
+      );
+    }
+
+    await act(async () => root.render(<ControlledHarness />));
+    expect(
+      container.querySelector('[data-managed-surface-decisions-trigger]'),
+    ).toBeNull();
+    expect(portal.querySelector('[role="dialog"]')).toBeNull();
+
+    const opener = container.querySelector<HTMLButtonElement>(
+      '[data-testid="external-opener"]',
+    )!;
+    await click(opener);
+    expect(portal.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(portal.querySelectorAll('[data-managed-surface]')).toHaveLength(35);
+
+    await click(portal.querySelector('[data-slot="dialog-close"]')!);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(portal.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
   });
 });

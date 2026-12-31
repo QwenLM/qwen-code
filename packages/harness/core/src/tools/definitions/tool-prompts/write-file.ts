@@ -17,7 +17,7 @@ export function getWriteFileDescription(
   if (bundle === 'lean') {
     return `Writes a file to the local filesystem, overwriting if one exists.
 
-When to use: creating a new file, or fully replacing one you've already ${READ_FILE_TOOL_NAME}. Overwriting an existing file outside the working directory that you haven't ${READ_FILE_TOOL_NAME} will fail. For partial changes, use ${EDIT_TOOL_NAME} instead.`;
+When to use: creating a new file, or fully replacing one you've already ${READ_FILE_TOOL_NAME}. Overwriting an existing file you haven't ${READ_FILE_TOOL_NAME} will fail. For partial changes, use ${EDIT_TOOL_NAME} instead.`;
   }
 
   return `Writes a file to the local filesystem.

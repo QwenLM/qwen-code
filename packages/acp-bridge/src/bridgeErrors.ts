@@ -24,7 +24,7 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
-import { MAX_WORKSPACE_PATH_LENGTH } from './workspacePaths.js';
+import { MAX_WORKSPACE_PATH_LENGTH } from './utils/workspacePaths.js';
 
 export const NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE =
   'Not currently generating' as const;
@@ -831,10 +831,32 @@ export class InvalidRewindTargetError extends Error {
 
 export class BranchWhilePromptActiveError extends Error {
   readonly sessionId: string;
-  constructor(sessionId: string) {
-    super(`Cannot branch session ${sessionId}: a prompt is currently active`);
+  constructor(sessionId: string, sideRequest = false) {
+    super(
+      sideRequest
+        ? `Cannot branch session ${sessionId}: a side request (for example a running shell command) is currently active`
+        : `Cannot branch session ${sessionId}: a prompt is currently active`,
+    );
     this.name = 'BranchWhilePromptActiveError';
     this.sessionId = sessionId;
+  }
+
+  static forState(
+    sessionId: string,
+    state: {
+      checkoutSideRequestCount: number;
+      pendingPromptCount: number;
+      promptActive: boolean;
+      backgroundTurn?: unknown;
+    },
+  ): BranchWhilePromptActiveError {
+    return new BranchWhilePromptActiveError(
+      sessionId,
+      state.checkoutSideRequestCount > 0 &&
+        state.pendingPromptCount === 0 &&
+        !state.promptActive &&
+        !state.backgroundTurn,
+    );
   }
 }
 
@@ -857,11 +879,22 @@ export class CdWhilePromptActiveError extends Error {
  * closed for its duration; the session id in the message is the superseded
  * one.
  */
+export class SessionCwdChangedError extends Error {
+  readonly sessionId: string;
+  constructor(sessionId: string) {
+    super(
+      `Session ${sessionId} changed directory while the shell command was preparing; retry the command`,
+    );
+    this.name = 'SessionCwdChangedError';
+    this.sessionId = sessionId;
+  }
+}
+
 export class SessionResetPendingError extends Error {
   readonly sessionId: string;
   constructor(sessionId: string) {
     super(
-      `Session ${sessionId} is mid worktree reset; prompt admission is closed until the reset completes`,
+      `Session ${sessionId} is mid worktree operation; prompt admission is closed until the operation completes`,
     );
     this.name = 'SessionResetPendingError';
     this.sessionId = sessionId;

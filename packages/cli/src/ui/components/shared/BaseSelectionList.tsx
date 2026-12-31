@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Key } from '../../hooks/useKeypress.js';
 import type React from 'react';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Text, Box, type DOMElement } from 'ink';
 import { theme } from '../../semantic-colors.js';
+import { themeManager } from '../../themes/theme-manager.js';
 import { useSelectionList } from '../../hooks/useSelectionList.js';
 import { SettingsContext } from '../../contexts/SettingsContext.js';
 import { useVirtualViewport } from '../../contexts/VirtualViewportContext.js';
@@ -20,6 +22,7 @@ export interface RenderItemContext {
   isSelected: boolean;
   titleColor: string;
   numberColor: string;
+  rowBackground?: string;
 }
 
 export interface BaseSelectionListProps<
@@ -32,10 +35,13 @@ export interface BaseSelectionListProps<
   onHighlight?: (value: T) => void;
   isFocused?: boolean;
   showNumbers?: boolean;
+  ignoreKey?: (key: Key) => boolean;
   showScrollArrows?: boolean;
   maxItemsToShow?: number;
   /** Gap (in rows) between each item. */
   itemGap?: number;
+  /** Visual highlight treatment: 'classic' keeps legacy green text, 'palette' uses a full-row surface bar + accent cue. */
+  highlightStyle?: 'classic' | 'palette';
   renderItem: (item: TItem, context: RenderItemContext) => React.ReactNode;
 }
 
@@ -73,20 +79,24 @@ export function BaseSelectionList<
   onSelect,
   onHighlight,
   isFocused = true,
+  ignoreKey,
   showNumbers = true,
   showScrollArrows = false,
   maxItemsToShow = 10,
   itemGap = 0,
+  highlightStyle = 'classic',
   renderItem,
 }: BaseSelectionListProps<T, TItem>): React.JSX.Element {
-  const { activeIndex, setActiveIndex, selectIndex } = useSelectionList({
-    items,
-    initialIndex,
-    onSelect,
-    onHighlight,
-    isFocused,
-    showNumbers,
-  });
+  const { activeIndex, setActiveIndex, selectIndex, moveUp, moveDown } =
+    useSelectionList({
+      items,
+      initialIndex,
+      onSelect,
+      onHighlight,
+      isFocused,
+      showNumbers,
+      ignoreKey,
+    });
 
   const [scrollOffset, setScrollOffset] = useState(() =>
     getScrollOffsetForIndex(activeIndex, items.length, maxItemsToShow),
@@ -124,13 +134,21 @@ export function BaseSelectionList<
   const settings = useContext(SettingsContext);
   const mouseTrackingEnabled = useMouseTrackingEnabled();
   const mouseEnabled =
-    useVirtualViewport(settings?.merged.ui?.useTerminalBuffer) &&
+    useVirtualViewport(settings?.merged?.ui?.useTerminalBuffer) &&
     mouseTrackingEnabled;
   const containerRef = useRef<DOMElement | null>(null);
   const itemRefs = useRef<Array<DOMElement | null>>([]);
 
   const visibleItems = items.slice(scrollOffset, scrollOffset + maxItemsToShow);
   const numberColumnWidth = String(items.length).length;
+  const activeTheme = themeManager.getActiveTheme();
+  const paletteRowBg =
+    theme.background?.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
 
   return (
     <Box ref={containerRef} flexDirection="column" gap={itemGap}>
@@ -142,6 +160,9 @@ export function BaseSelectionList<
           isDisabled={(index) => !!items[index]?.disabled}
           onHoverIndex={setActiveIndex}
           onSelectIndex={selectIndex}
+          onWheel={(direction) =>
+            direction === 'up' ? moveUp(false) : moveDown(false)
+          }
         />
       )}
       {/* Use conditional coloring instead of conditional rendering */}
@@ -156,12 +177,19 @@ export function BaseSelectionList<
       {visibleItems.map((item, index) => {
         const itemIndex = scrollOffset + index;
         const isSelected = activeIndex === itemIndex;
+        const isPalette = highlightStyle === 'palette';
+        const rowBackground =
+          isPalette && isSelected ? paletteRowBg : undefined;
 
         // Determine colors based on selection and disabled state
         let titleColor = theme.text.primary;
-        let numberColor = theme.text.primary;
+        let numberColor = isPalette ? theme.ui.comment : theme.text.primary;
 
-        if (isSelected) {
+        if (isPalette) {
+          if (item.disabled) {
+            titleColor = theme.text.secondary;
+          }
+        } else if (isSelected) {
           titleColor = theme.status.success;
           numberColor = theme.status.success;
         } else if (item.disabled) {
@@ -169,7 +197,7 @@ export function BaseSelectionList<
           numberColor = theme.text.secondary;
         }
 
-        if (!isFocused && !item.disabled) {
+        if (!isFocused && !item.disabled && !isPalette) {
           numberColor = theme.text.secondary;
         }
 
@@ -185,6 +213,8 @@ export function BaseSelectionList<
           <Box
             key={item.key}
             alignItems="flex-start"
+            width={isPalette ? '100%' : undefined}
+            backgroundColor={rowBackground}
             ref={(node) => {
               itemRefs.current[index] = node;
             }}
@@ -192,7 +222,14 @@ export function BaseSelectionList<
             {/* Radio button indicator */}
             <Box minWidth={2} flexShrink={0}>
               <Text
-                color={isSelected ? theme.status.success : theme.text.primary}
+                color={
+                  isSelected
+                    ? isPalette
+                      ? theme.text.accent
+                      : theme.status.success
+                    : theme.text.primary
+                }
+                backgroundColor={rowBackground}
                 aria-hidden
               >
                 {isSelected ? '›' : ' '}
@@ -207,7 +244,9 @@ export function BaseSelectionList<
                 minWidth={itemNumberText.length}
                 aria-state={{ checked: isSelected }}
               >
-                <Text color={numberColor}>{itemNumberText}</Text>
+                <Text color={numberColor} backgroundColor={rowBackground}>
+                  {itemNumberText}
+                </Text>
               </Box>
             )}
 
@@ -217,6 +256,7 @@ export function BaseSelectionList<
                 isSelected,
                 titleColor,
                 numberColor,
+                rowBackground,
               })}
             </Box>
           </Box>

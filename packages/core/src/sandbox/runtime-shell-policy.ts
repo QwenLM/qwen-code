@@ -11,6 +11,7 @@ import type {
   ConfigParameters,
   ShellExecutionSandboxPolicy,
 } from '../config/config.js';
+import { resolveActiveExecutionPolicy } from '../services/shell-execution-policy.js';
 import { isSubpath, realpathNearestExisting } from '../utils/paths.js';
 import type { ResolvedExecutionSandboxPolicy } from './sandbox-execution.js';
 
@@ -29,6 +30,25 @@ export function assertShellSandboxCwd(
   }
 }
 
+export function isShellSandboxWritablePath(
+  policy: Readonly<ShellExecutionSandboxPolicy>,
+  filePath: string,
+): boolean {
+  if (policy.filesystem !== 'workspace-write' || !path.isAbsolute(filePath)) {
+    return false;
+  }
+  try {
+    const canonical = realpathNearestExisting(filePath);
+    if (!isSubpath(policy.workspace, canonical)) return false;
+    if (policy.maskedPaths?.some((masked) => isSubpath(masked, canonical))) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function admitShellSandbox(
   params: ConfigParameters,
   runtimeRoot: string,
@@ -41,6 +61,13 @@ export function admitShellSandbox(
   }
   const policy = params.shellExecutionSandbox;
   if (!policy) return undefined;
+  if (
+    resolveActiveExecutionPolicy(params.shellExecutionConfig?.executionPolicy)
+  ) {
+    throw new Error(
+      'Command execution policy (read-only bwrap) cannot be combined with tools.executionSandbox; enable only one isolation mechanism.',
+    );
+  }
   const legacySelection = process.env['QWEN_SANDBOX']?.trim().toLowerCase();
   if (
     process.env['SANDBOX']?.trim() ||
@@ -55,7 +82,6 @@ export function admitShellSandbox(
   if (
     params.provisionalWorkspace ||
     params.sdkMode ||
-    params.experimentalZedIntegration ||
     params.sandbox ||
     params.overrideExtensions?.some(
       (name) => name.trim() !== '' && name.trim().toLowerCase() !== 'none',
@@ -72,7 +98,7 @@ export function admitShellSandbox(
     params.executionEnvironmentFactory !== undefined
   ) {
     throw new Error(
-      'Tool execution sandbox does not support SDK/ACP sessions, provisional workspaces, extensions, MCP, discovery, LSP, agent execution environments, or a whole-CLI sandbox.',
+      'Tool execution sandbox does not support SDK sessions, provisional workspaces, extensions, MCP, discovery, LSP, agent execution environments, or a whole-CLI sandbox.',
     );
   }
   if (

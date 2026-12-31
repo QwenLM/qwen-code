@@ -106,15 +106,20 @@ export function OpentuiRewindSelector(props: OpentuiRewindSelectorProps) {
     ? t(
         'This will remove all conversation after this turn. The prompt will be pre-populated in the input for editing.',
       )
-    : restoreOptions.some(
-          (option) => option.key === 'code' || option.key === 'both',
-        )
+    : diffStats?.conflicts?.length
       ? t(
-          'Rewinding does not affect files edited manually or via shell commands.',
+          'Cannot safely restore {{files}}. The files changed or their history is incomplete.',
+          { files: diffStats.conflicts.join(', ') },
         )
-      : t(
-          'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
-        );
+      : restoreOptions.some(
+            (option) => option.key === 'code' || option.key === 'both',
+          )
+        ? t(
+            'Rewinding does not affect files edited manually or via shell commands.',
+          )
+        : t(
+            'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
+          );
   const optionPhase = !picking && !legacyConfirm;
   const layout = scrollDialogLayout(
     regionHeight,
@@ -402,6 +407,39 @@ export function OpentuiRewindSelector(props: OpentuiRewindSelectorProps) {
         flexShrink={0}
         overflow="hidden"
         flexDirection="column"
+        onMouseScroll={(e) => {
+          const direction = e.scroll?.direction;
+          if (direction !== 'up' && direction !== 'down') return;
+          e.stopPropagation?.();
+          if (picking) {
+            if (direction === 'up') {
+              pickIndexRef.current = Math.max(0, pickIndexRef.current - 1);
+              dispatch({ type: 'select-up' });
+            } else {
+              pickIndexRef.current = Math.min(
+                Math.max(0, userTurns.length - 1),
+                pickIndexRef.current + 1,
+              );
+              dispatch({ type: 'select-down' });
+            }
+          } else if (optionPhase && !loadingDiff && !isRestoring) {
+            const delta = direction === 'up' ? -1 : 1;
+            const next = Math.max(
+              0,
+              Math.min(
+                Math.max(0, restoreOptions.length - 1),
+                restoreOptionRef.current + delta,
+              ),
+            );
+            if (next !== restoreOptionRef.current) {
+              restoreOptionRef.current = next;
+              dispatch({
+                type: direction === 'up' ? 'option-up' : 'option-down',
+                optionCount: restoreOptions.length,
+              });
+            }
+          }
+        }}
       >
         {picking ? (
           userTurns

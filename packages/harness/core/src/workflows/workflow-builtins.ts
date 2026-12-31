@@ -513,5 +513,6 @@ export const BUILT_IN_WORKFLOWS: WorkflowRegistryInlineDefinition[] = [
   {
     script: DEEP_RESEARCH_WORKFLOW_SCRIPT,
     sourceId: DEEP_RESEARCH_WORKFLOW_NAME,
+    disableModelInvocation: true,
   },
 ];

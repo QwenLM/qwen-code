@@ -7,7 +7,8 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { MCPServerStatus, type McpClient } from '@qwen-code/qwen-code-core';
+import type { McpClient } from '@qwen-code/qwen-code-core';
+import { MCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import { appEvents } from '../../utils/events.js';
 import { useConfigInitMessage } from './useConfigInitMessage.js';
 

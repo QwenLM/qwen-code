@@ -56,8 +56,12 @@ function extractTodosFromResultDisplay(
 
   let candidate: unknown = resultDisplay;
   if (typeof candidate === 'string') {
+    const trimmed = candidate.trimStart();
+    if (!trimmed.startsWith('{') || !trimmed.includes('"todo_list"')) {
+      return null;
+    }
     try {
-      candidate = JSON.parse(candidate);
+      candidate = JSON.parse(trimmed);
     } catch {
       return null;
     }
@@ -130,17 +134,15 @@ function hasUserMessageAfter(
   return false;
 }
 
-export function getStickyTodos(
-  history: readonly HistoryItem[],
+export function hasPendingTodoSnapshot(
   pendingHistoryItems: readonly HistoryItemWithoutId[],
-): TodoItem[] | null {
-  const pendingSnapshot = findLatestTodoSnapshot(pendingHistoryItems);
-  if (pendingSnapshot !== undefined) {
-    // The pending TodoWrite result is already rendered inline above the
-    // composer, so defer the sticky panel until the turn commits to history.
-    return null;
-  }
+): boolean {
+  return findLatestTodoSnapshot(pendingHistoryItems) !== undefined;
+}
 
+export function getHistoryStickyTodos(
+  history: readonly HistoryItem[],
+): TodoItem[] | null {
   const historySnapshot = findLatestTodoSnapshot(history);
   if (historySnapshot === undefined || historySnapshot.todos === null) {
     return null;
@@ -166,6 +168,19 @@ export function getStickyTodos(
   return historySnapshot.todos;
 }
 
+export function getStickyTodos(
+  history: readonly HistoryItem[],
+  pendingHistoryItems: readonly HistoryItemWithoutId[],
+): TodoItem[] | null {
+  if (hasPendingTodoSnapshot(pendingHistoryItems)) {
+    // The pending TodoWrite result is already rendered inline above the
+    // composer, so defer the sticky panel until the turn commits to history.
+    return null;
+  }
+
+  return getHistoryStickyTodos(history);
+}
+
 export function getOrderedStickyTodos(todos: readonly TodoItem[]): TodoItem[] {
   return todos
     .map((todo, index) => ({ todo, index }))
@@ -188,30 +203,6 @@ export function getStickyTodosRenderKey(
   return JSON.stringify(
     todos.map((todo) => [todo.id, todo.content, todo.status]),
   );
-}
-
-export function getStickyTodosLayoutKey(
-  todos: readonly TodoItem[] | null,
-  width: number,
-  maxVisibleItems: number,
-): string {
-  if (!todos) {
-    return 'null';
-  }
-
-  const visibleTodoCount = clampStickyTodoVisibleItems(maxVisibleItems);
-  const orderedOpenTodos = getOrderedStickyTodos(todos).filter(
-    (todo) => todo.status !== 'completed',
-  );
-  const visibleTodos = orderedOpenTodos.slice(0, visibleTodoCount);
-  const hasHiddenTodos = orderedOpenTodos.length > visibleTodos.length;
-
-  return JSON.stringify({
-    width,
-    maxVisibleItems: visibleTodoCount,
-    hasHiddenTodos,
-    todos: visibleTodos.map((todo) => [todo.id, todo.content, todo.status]),
-  });
 }
 
 export function getStickyTodoMaxVisibleItems(terminalHeight: number): number {

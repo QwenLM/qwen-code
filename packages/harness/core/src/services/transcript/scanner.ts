@@ -15,7 +15,8 @@ import {
   type ResumeReadAttempt,
 } from './resume-read-budget.js';
 
-const DEFAULT_CHUNK_BYTES = 64 * 1024;
+const DEFAULT_READ_CHUNK_BYTES = 1024 * 1024;
+const LINE_SEGMENT_BYTES = 64 * 1024;
 const LARGE_ENTRY_DIAGNOSTIC_BYTES = 2 * 1024 * 1024;
 /**
  * Byte threshold past which pre-compact history is dropped: the scanner takes
@@ -84,6 +85,113 @@ export interface TranscriptScanResult {
 
 export interface EntryScannerOptions {
   readonly chunkBytes?: number;
+}
+
+/** A user or assistant row identified from its first and last bytes; the body was not decoded. */
+export interface SkimmedTranscriptMessage {
+  readonly order: number;
+  readonly byteOffset: number;
+  readonly byteLength: number;
+  readonly line: number;
+  readonly uuid: string;
+  readonly sessionId: string;
+}
+
+/**
+ * Lets a consumer that only needs message identity skip decoding message
+ * bodies. Rows that are not in the writer's layout are decoded as usual.
+ */
+export interface TranscriptMessageSkimmer {
+  /** Asked per row, so a consumer can start skimming partway through a scan. */
+  wanted(): boolean;
+  take(message: SkimmedTranscriptMessage): void;
+}
+
+const SKIM_HEADS = ['user', 'assistant'].map((type) =>
+  Buffer.from(`{"type":"${type}","uuid":"`),
+);
+const SKIM_TIMESTAMP = Buffer.from('","timestamp":"');
+const SKIM_MESSAGE = Buffer.from('","message":{');
+const SKIM_SESSION = Buffer.from(',"sessionId":"');
+const SKIM_STRING_BYTES = 128;
+const SKIM_TAIL_BYTES = 1024;
+
+/**
+ * The writer puts type, uuid, timestamp and message first and sessionId among
+ * the short fields after the body. The head match covers what the codec
+ * requires of these rows; a JSON error inside the body is not detected.
+ */
+function skimMessageIdentity(
+  line: Buffer,
+): { uuid: string; sessionId: string } | undefined {
+  const head = hasBytesAt(line, 0, SKIM_HEADS[0])
+    ? SKIM_HEADS[0]
+    : hasBytesAt(line, 0, SKIM_HEADS[1])
+      ? SKIM_HEADS[1]
+      : undefined;
+  if (!head) return undefined;
+  const uuidEnd = plainStringEnd(line, head.length);
+  if (uuidEnd <= head.length || !hasBytesAt(line, uuidEnd, SKIM_TIMESTAMP))
+    return undefined;
+  const timestampEnd = plainStringEnd(line, uuidEnd + SKIM_TIMESTAMP.length);
+  if (timestampEnd < 0 || !hasBytesAt(line, timestampEnd, SKIM_MESSAGE))
+    return undefined;
+  const bodyStart = timestampEnd + SKIM_MESSAGE.length;
+  const tail = line.subarray(
+    Math.max(bodyStart, line.length - SKIM_TAIL_BYTES),
+  );
+  const key = tail.lastIndexOf(SKIM_SESSION);
+  if (key < 0) return undefined;
+  const valueStart = key + SKIM_SESSION.length;
+  const valueEnd = plainStringEnd(tail, valueStart);
+  if (valueEnd < 0 || !closesEntry(tail, valueEnd + 1)) return undefined;
+  return {
+    uuid: line.toString('utf8', head.length, uuidEnd),
+    sessionId: tail.toString('utf8', valueStart, valueEnd),
+  };
+}
+
+function hasBytesAt(line: Buffer, at: number, bytes: Buffer): boolean {
+  return (
+    line.length - at >= bytes.length &&
+    line.compare(bytes, 0, bytes.length, at, at + bytes.length) === 0
+  );
+}
+
+/** Closing quote of a short string that needs no unescaping, or -1. */
+function plainStringEnd(line: Buffer, start: number): number {
+  const limit = Math.min(line.length, start + SKIM_STRING_BYTES);
+  for (let index = start; index < limit; index++) {
+    const byte = line[index];
+    if (byte === 0x22) return index;
+    if (byte === 0x5c || byte < 0x20) return -1;
+  }
+  return -1;
+}
+
+/**
+ * True when the bytes from `from` only finish the entry's own object. A key
+ * found inside a nested value closes that value first and is rejected.
+ */
+function closesEntry(line: Buffer, from: number): boolean {
+  const last = line.length - 1;
+  let depth = 0;
+  let inString = false;
+  for (let index = from; index <= last; index++) {
+    const byte = line[index];
+    if (inString) {
+      if (byte === 0x5c) index++;
+      else if (byte === 0x22) inString = false;
+    } else if (byte === 0x22) {
+      inString = true;
+    } else if (byte === 0x7b || byte === 0x5b) {
+      depth++;
+    } else if (byte === 0x7d || byte === 0x5d) {
+      if (depth === 0) return byte === 0x7d && index === last;
+      depth--;
+    }
+  }
+  return false;
 }
 
 /** Decodes an already ordered transcript snapshot without reopening its file. */
@@ -163,7 +271,7 @@ export class EntryScanner {
   private readonly chunkBytes: number;
 
   constructor(options: EntryScannerOptions = {}) {
-    this.chunkBytes = options.chunkBytes ?? DEFAULT_CHUNK_BYTES;
+    this.chunkBytes = options.chunkBytes ?? DEFAULT_READ_CHUNK_BYTES;
     if (this.chunkBytes <= 0) {
       throw new RangeError('chunkBytes must be greater than zero');
     }
@@ -171,16 +279,14 @@ export class EntryScanner {
 
   async consume(
     filePath: string,
-    visitor: (
-      line: ScannedTranscriptLine,
-      validatedNestedItems?: number,
-    ) => void | Promise<void>,
+    visitor: (line: ScannedTranscriptLine) => void | Promise<void>,
     options: {
       attempt: ResumeReadAttempt;
       handle?: FileHandle;
       snapshot?: TranscriptFileSnapshot;
       startOffset?: number;
       endOffset?: number;
+      skim?: TranscriptMessageSkimmer;
     },
   ): Promise<TranscriptFileSnapshot> {
     const { attempt } = options;
@@ -203,7 +309,15 @@ export class EntryScanner {
       ) {
         throw new ResumeReadError('unsafe');
       }
-      await this.scanLines(handle, startOffset, endOffset, visitor, false, attempt);
+      await this.scanLines(
+        handle,
+        startOffset,
+        endOffset,
+        visitor,
+        false,
+        attempt,
+        options.skim,
+      );
       attempt.check();
       return snapshot;
     } finally {
@@ -443,24 +557,21 @@ export class EntryScanner {
     };
   }
 
-  /** 收集读取和逐条释放共用字节内核；仅恢复租约启用预算、取消和让出检查。 */
+  /** 收集读取和逐条释放共用字节内核；恢复租约负责取消和读取统计。 */
   private async scanLines(
     handle: FileHandle,
     startOffset: number,
     endOffset: number,
-    visitor: (
-      line: ScannedTranscriptLine,
-      validatedNestedItems?: number,
-    ) => void | Promise<void>,
+    visitor: (line: ScannedTranscriptLine) => void | Promise<void>,
     metadata: boolean,
     attempt?: ResumeReadAttempt,
+    skim?: TranscriptMessageSkimmer,
   ): Promise<number> {
     if (startOffset === endOffset) return 0;
-    const buffer = Buffer.allocUnsafe(
-      attempt
-        ? Math.min(this.chunkBytes, DEFAULT_CHUNK_BYTES, endOffset - startOffset)
-        : this.chunkBytes,
-    );
+    const readChunkBytes = attempt
+      ? Math.min(this.chunkBytes, DEFAULT_READ_CHUNK_BYTES)
+      : this.chunkBytes;
+    const buffer = Buffer.allocUnsafe(Math.min(readChunkBytes, endOffset - startOffset));
     const segments: Buffer[] = [];
     let scratch: Buffer | undefined;
     let segmentUsed = 0;
@@ -474,7 +585,6 @@ export class EntryScanner {
 
     const retainSegment = (start: number, end: number) => {
       if (end <= start || metadataDecision === 'irrelevant') return;
-      attempt?.checkLineBytes(lineBytes + end - start);
       let cursor = start;
       while (cursor < end) {
         let segment: Buffer | undefined = segments[segments.length - 1];
@@ -482,13 +592,7 @@ export class EntryScanner {
           // 合并短读、复用首段；对象数量由行字节量而非 read 次数决定。
           segment = segments.length === 0 ? scratch : undefined;
           if (!segment) {
-            segment = Buffer.allocUnsafe(
-              Math.min(
-                DEFAULT_CHUNK_BYTES,
-                (attempt?.limits.maxLineBytes ?? Infinity) -
-                  lineBytes - (cursor - start),
-              ),
-            );
+            segment = Buffer.allocUnsafe(LINE_SEGMENT_BYTES);
             if (segments.length === 0) scratch = segment;
           }
           segments.push(segment);
@@ -527,7 +631,6 @@ export class EntryScanner {
         metadataDecision = 'undecided';
         return;
       }
-      attempt?.checkLineBytes(lineBytes);
       if (segments.length > 0) {
         const last = segments.length - 1;
         segments[last] = segments[last].subarray(0, segmentUsed);
@@ -539,19 +642,26 @@ export class EntryScanner {
       lineBytes = 0;
       metadataDecision = 'undecided';
       if (isBlankLine(lineBuffer)) return;
+      if (skim?.wanted()) {
+        const identity = skimMessageIdentity(lineBuffer);
+        if (identity) {
+          attempt?.check();
+          skim.take({
+            order: order++,
+            byteOffset: lineStartOffset,
+            byteLength,
+            line: lineNumber,
+            ...identity,
+          });
+          return;
+        }
+      }
       const decodeBuffer =
         lineStartOffset === 0 && hasUtf8Bom(lineBuffer)
           ? lineBuffer.subarray(3)
           : lineBuffer;
       const decoded = decodeTranscriptLine(decodeBuffer);
-      let validatedNestedItems: number | undefined;
-      if (attempt) {
-        if (decoded.kind === 'entry')
-          validatedNestedItems = attempt.validateValue(decoded.entry);
-        else if (decoded.kind !== 'malformed')
-          attempt.validateValue(decoded.value);
-        attempt.check();
-      }
+      attempt?.check();
       if (
         metadata &&
         (decoded.kind !== 'entry' ||
@@ -559,16 +669,13 @@ export class EntryScanner {
       ) {
         return;
       }
-      return visitor(
-        {
-          order: order++,
-          byteOffset: lineStartOffset,
-          byteLength,
-          line: lineNumber,
-          decoded,
-        },
-        validatedNestedItems,
-      );
+      return visitor({
+        order: order++,
+        byteOffset: lineStartOffset,
+        byteLength,
+        line: lineNumber,
+        decoded,
+      });
     };
 
     while (position < endOffset) {

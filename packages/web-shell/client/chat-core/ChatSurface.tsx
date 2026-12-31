@@ -5,6 +5,7 @@
  */
 
 import {
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -20,6 +21,8 @@ import {
   TranscriptViewport,
   type TranscriptViewportProps,
 } from '../components/TranscriptViewport.js';
+import { isExitPlanApprovalRequest } from '../utils/todos.js';
+import type { PlanApprovalConfig } from '../components/messages/PlanApprovalFooter.js';
 import { ToolApproval } from '../components/messages/ToolApproval.js';
 import type { SessionContentGenerator } from '../components/messages/AssistantMessage.js';
 import {
@@ -30,12 +33,33 @@ import {
   ChatEditor,
   type ComposerToolbarAction,
 } from '../components/ChatEditor.js';
+import {
+  TableComposerProvider,
+  type TableComposer,
+} from '../components/table-selection/TableSelectionAction';
 import type { EditorHandle } from '../hooks/useComposerCore.js';
 import { useI18n } from '../i18n.js';
+import {
+  buildReplyQuoteSearchMatch,
+  type ReplyQuote,
+} from '../utils/reply-quote.js';
+import {
+  ReplyQuoteBridgeContext,
+  type ReplyQuoteScrollHandle,
+} from '../components/reply-quote-bridge.js';
 import type { QuestionAnswer, SessionChatController } from './contract.js';
 import styles from './ChatSurface.module.css';
 
 const EMPTY_TOOLBAR_ACTIONS: readonly ComposerToolbarAction[] = [];
+
+function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+  if (!ref) return;
+  if (typeof ref === 'function') {
+    ref(value);
+  } else {
+    (ref as { current: T | null }).current = value;
+  }
+}
 
 type SurfaceOwnedTranscriptKeys =
   | 'ref'
@@ -44,6 +68,7 @@ type SurfaceOwnedTranscriptKeys =
   | 'approvalOverlayActive'
   | 'sessionViewportEnabled'
   | 'loadingTranscript'
+  | 'isResponding'
   | 'sessionKey'
   | 'hasOlderHistory'
   | 'onLoadOlderHistory'
@@ -142,6 +167,9 @@ export interface ChatSurfaceProps {
   // that allow queueing or inspecting the composer alongside pending actions
   // pass false.
   readonly hideComposerWhenCardActive?: boolean;
+  // Pending actions without a renderable card (for example while an exact
+  // selection is unavailable) still reserve the composer slot.
+  readonly pendingActionsActive?: boolean;
   // Composer draft scope for a new chat (no session id yet): the workspace cwd
   // and/or an explicit scope key, so the draft persists before a session exists.
   readonly atWorkspaceCwd?: string;
@@ -152,6 +180,8 @@ export interface ChatSurfaceProps {
   readonly composerClassName?: string;
   readonly composerVisible?: boolean;
   readonly composerEditorVisible?: boolean;
+  readonly onQuoteAdded?: () => void;
+  readonly tableComposer?: TableComposer;
   readonly composerKey?: string;
   readonly composerRef?: Ref<EditorHandle>;
   readonly composerContainerRef?: Ref<HTMLDivElement>;
@@ -160,10 +190,12 @@ export interface ChatSurfaceProps {
   readonly onComposerSubmit?: ChatEditorComponentProps['onSubmit'];
   readonly composerProps?: ChatSurfaceComposerProps;
   // Opt-in flags for host-context integrations (historical turn-navigation /
-  // message-deletion viewport, workspace-backed composer features, and explicit
-  // composer toolbar actions). All default closed/empty so a non-daemon surface
-  // never crashes outside daemon providers or leaks an ancestor daemon
-  // provider's session, workspace, or voice state when co-mounted.
+  // message-deletion viewport — requires pairing with
+  // `transcriptProps.sessionViewportComponent`, workspace-backed composer
+  // features, and explicit composer toolbar actions). All default closed/empty
+  // so a non-daemon surface never crashes outside daemon providers or leaks an
+  // ancestor daemon provider's session, workspace, or voice state when
+  // co-mounted.
   readonly sessionViewportEnabled?: boolean;
   readonly workspaceFeaturesEnabled?: boolean;
   readonly visibleToolbarActions?: readonly ComposerToolbarAction[];
@@ -222,12 +254,15 @@ export function ChatSurface({
   askUserOnDraftChange,
   askUserSubmitDisabled,
   hideComposerWhenCardActive = true,
+  pendingActionsActive = false,
   atWorkspaceCwd,
   composerScopeKey,
   composerSubmitBlocked,
   composerClassName,
   composerVisible = true,
   composerEditorVisible = true,
+  onQuoteAdded,
+  tableComposer,
   composerKey,
   composerRef,
   composerContainerRef,
@@ -240,11 +275,104 @@ export function ChatSurface({
   visibleToolbarActions = EMPTY_TOOLBAR_ACTIONS,
 }: ChatSurfaceProps) {
   const { t } = useI18n();
+  const internalTranscriptRef = useRef<MessageListHandle | null>(null);
+  const registeredScrollHandleRef = useRef<ReplyQuoteScrollHandle | null>(null);
+  const internalComposerRef = useRef<EditorHandle | null>(null);
+  const boundTranscriptRef = useCallback(
+    (handle: MessageListHandle | null) => {
+      internalTranscriptRef.current = handle;
+      assignRef(transcriptRef, handle);
+    },
+    [transcriptRef],
+  );
+  const registerScrollHandle = useCallback(
+    (handle: ReplyQuoteScrollHandle | null) => {
+      registeredScrollHandleRef.current = handle;
+    },
+    [],
+  );
+  const boundComposerRef = useCallback(
+    (handle: EditorHandle | null) => {
+      internalComposerRef.current = handle;
+      assignRef(composerRef, handle);
+    },
+    [composerRef],
+  );
+  useLayoutEffect(() => {
+    if (
+      transcriptContent !== undefined &&
+      transcriptRef &&
+      typeof transcriptRef === 'object'
+    ) {
+      internalTranscriptRef.current = transcriptRef.current;
+    }
+  });
+  const composerNoticeRef = useRef(composerProps?.onImageIngestionNotice);
+  composerNoticeRef.current = composerProps?.onImageIngestionNotice;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const handleQuoteReply = useCallback(
+    (quote: ReplyQuote) => {
+      internalComposerRef.current?.addReplyQuote?.(quote);
+      onQuoteAdded?.();
+    },
+    [onQuoteAdded],
+  );
+  const handleLocateReplyQuote = useCallback(
+    (quote: ReplyQuote) => {
+      const target =
+        internalTranscriptRef.current ?? registeredScrollHandleRef.current;
+      const located =
+        target?.scrollToMessage(
+          quote.messageId,
+          undefined,
+          buildReplyQuoteSearchMatch(quote),
+          quote.recordId ? [quote.recordId] : undefined,
+        ) ?? false;
+      if (!located) {
+        composerNoticeRef.current?.(
+          'warning',
+          t('replyQuote.sourceUnavailable'),
+        );
+      }
+    },
+    [t],
+  );
+  const handleComposerNotice = useCallback(
+    (tone: 'warning' | 'error', message: string) => {
+      if (composerNoticeRef.current) {
+        composerNoticeRef.current(tone, message);
+      } else if (tone === 'error') {
+        onErrorRef.current?.(new Error(message), message);
+      }
+    },
+    [],
+  );
   const activeApproval = controller.pendingApprovals.find(
     (approval) => approval.status === 'pending',
   );
   const activeQuestion = controller.pendingQuestions[0];
   const cardActive = Boolean(activeApproval || activeQuestion);
+  const hideComposer =
+    hideComposerWhenCardActive && (cardActive || pendingActionsActive);
+  const canQuoteIntoComposer =
+    composerVisible &&
+    composerEditorVisible &&
+    !composerProps?.disabled &&
+    !hideComposer;
+  const replyQuoteBridge = useMemo(
+    () => ({
+      onQuoteReply: canQuoteIntoComposer ? handleQuoteReply : undefined,
+      onLocateReplyQuote: handleLocateReplyQuote,
+      registerScrollHandle,
+    }),
+    [
+      canQuoteIntoComposer,
+      handleLocateReplyQuote,
+      handleQuoteReply,
+      registerScrollHandle,
+    ],
+  );
   // The controller's phase is a getter over a snapshot with no reactive source
   // here, so an attachment-bearing submit (no optimistic user echo) would not
   // re-render this surface until admission. Hold the in-flight latch locally so
@@ -340,6 +468,40 @@ export function ChatSurface({
     decisionRef !== undefined ||
     decisionHeader !== undefined ||
     decisionFooter !== undefined;
+  const planApprovalConfig = useMemo<PlanApprovalConfig | undefined>(() => {
+    if (
+      !activeApproval ||
+      planExecutionMode === undefined ||
+      !isExitPlanApprovalRequest(activeApproval.request)
+    ) {
+      return undefined;
+    }
+    return {
+      planExecutionMode,
+      availableModes: composerProps?.availableModes ?? [],
+      currentModel: composerProps?.currentModel ?? '',
+      availableModels: composerProps?.availableModels ?? [],
+      unavailableModels: composerProps?.unavailableModels,
+      currentReasoning: composerProps?.reasoning,
+      compactOverlays: composerProps?.compactOverlays,
+      modelShortcutsKey: composerProps?.modelShortcutsKey,
+      modelRoutes: composerProps?.modelRoutes,
+      mountUnavailableModelTooltip: composerProps?.mountUnavailableModelTooltip,
+    };
+  }, [
+    activeApproval,
+    planExecutionMode,
+    composerProps?.availableModes,
+    composerProps?.currentModel,
+    composerProps?.availableModels,
+    composerProps?.unavailableModels,
+    composerProps?.reasoning,
+    composerProps?.compactOverlays,
+    composerProps?.modelShortcutsKey,
+    composerProps?.modelRoutes,
+    composerProps?.mountUnavailableModelTooltip,
+  ]);
+
   const decisionCards = (
     <>
       {activeApproval && (
@@ -359,13 +521,17 @@ export function ChatSurface({
             keyboardActive={approvalKeyboardActive}
             showBrowserNotifications={showBrowserNotifications}
             planExecutionMode={planExecutionMode}
+            planApprovalConfig={planApprovalConfig}
             planTodos={planTodos}
             generateContent={generateContent}
             extraDescriptionId={approvalExtraDescriptionId}
-            onConfirm={async (id, optionId) => {
+            workspaceCwd={atWorkspaceCwd}
+            onConfirm={async (id, optionId, planSelection) => {
               const confirmSessionId = controller.sessionId;
               const token = committedTokenRef.current;
-              const result = await controller.respondApproval(id, optionId);
+              const result = planSelection
+                ? await controller.respondApproval(id, optionId, planSelection)
+                : await controller.respondApproval(id, optionId);
               if (result.admission !== 'accepted') {
                 // ToolApproval re-arms only through rejection; a non-accepted
                 // admission must surface as an error, not a silent success.
@@ -546,8 +712,6 @@ export function ChatSurface({
   };
 
   const editorCommands = useMemo(() => [...commands], [commands]);
-  const hideComposer = hideComposerWhenCardActive && cardActive;
-
   const bottomContent = (
     <>
       {footerHeader}
@@ -604,7 +768,11 @@ export function ChatSurface({
               <ChatEditor
                 {...composerProps}
                 key={composerKey}
-                ref={composerRef}
+                ref={boundComposerRef}
+                onImageIngestionNotice={handleComposerNotice}
+                onLocateReplyQuote={
+                  composerProps?.onLocateReplyQuote ?? handleLocateReplyQuote
+                }
                 commands={editorCommands}
                 sessionId={
                   composerProps && 'sessionId' in composerProps
@@ -624,7 +792,9 @@ export function ChatSurface({
                 }
                 dialogOpen={
                   hideComposerWhenCardActive
-                    ? cardActive || Boolean(composerProps?.dialogOpen)
+                    ? cardActive ||
+                      pendingActionsActive ||
+                      Boolean(composerProps?.dialogOpen)
                     : Boolean(composerProps?.dialogOpen)
                 }
                 // The deferred commit keeps the draft, so the send button would
@@ -659,61 +829,85 @@ export function ChatSurface({
     footerRef !== undefined ||
     footerStyle !== undefined;
 
+  const surface = (
+    <ReplyQuoteBridgeContext.Provider value={replyQuoteBridge}>
+      <div
+        className={className ? `${styles.root} ${className}` : styles.root}
+        data-web-shell-chat-surface
+        data-testid="chat-surface"
+      >
+        {header}
+        {transcriptContent !== undefined ? (
+          transcriptContent
+        ) : (
+          <div
+            className={
+              transcriptClassName
+                ? `${styles.transcript} ${transcriptClassName}`
+                : styles.transcript
+            }
+          >
+            {controller.transcriptState === 'error' ? (
+              transcriptError
+            ) : (
+              <TranscriptViewport
+                {...transcriptProps}
+                ref={boundTranscriptRef}
+                messages={[...controller.messages]}
+                onQuoteReply={
+                  transcriptProps?.onQuoteReply ??
+                  (canQuoteIntoComposer ? handleQuoteReply : undefined)
+                }
+                onLocateReplyQuote={
+                  transcriptProps?.onLocateReplyQuote ?? handleLocateReplyQuote
+                }
+                pendingApproval={activeApproval?.request ?? null}
+                approvalOverlayActive={cardActive}
+                sessionViewportEnabled={sessionViewportEnabled}
+                loadingTranscript={controller.transcriptState === 'loading'}
+                isResponding={isRunning}
+                sessionKey={controller.sessionId}
+                hasOlderHistory={hasOlderHistory ?? controller.hasOlderHistory}
+                onLoadOlderHistory={loadOlder}
+                historyPaginationError={
+                  historyPaginationError ?? controller.historyPaginationError
+                }
+                loadingOlderHistory={
+                  loadingOlderHistory ?? controller.loadingOlderHistory
+                }
+                historyCapacityReached={
+                  historyCapacityReached ?? controller.historyCapacityReached
+                }
+              />
+            )}
+          </div>
+        )}
+        {hasFooterWrapper ? (
+          <div ref={footerRef} style={footerStyle} className={footerClassName}>
+            {bottomContent}
+          </div>
+        ) : (
+          bottomContent
+        )}
+      </div>
+    </ReplyQuoteBridgeContext.Provider>
+  );
   return (
-    <div
-      className={className ? `${styles.root} ${className}` : styles.root}
-      data-testid="chat-surface"
+    <TableComposerProvider
+      value={tableComposer}
+      blocked={
+        !composerVisible ||
+        !composerEditorVisible ||
+        cardActive ||
+        pendingActionsActive ||
+        composerSubmitBlocked ||
+        submitInFlight ||
+        admissionLocked ||
+        controller.phase === 'submitting' ||
+        controller.transcriptState !== 'ready'
+      }
     >
-      {header}
-      {transcriptContent !== undefined ? (
-        transcriptContent
-      ) : (
-        <div
-          className={
-            transcriptClassName
-              ? `${styles.transcript} ${transcriptClassName}`
-              : styles.transcript
-          }
-        >
-          {controller.transcriptState === 'error' ? (
-            transcriptError
-          ) : (
-            <TranscriptViewport
-              {...transcriptProps}
-              ref={transcriptRef}
-              messages={[...controller.messages]}
-              pendingApproval={activeApproval?.request ?? null}
-              approvalOverlayActive={cardActive}
-              sessionViewportEnabled={sessionViewportEnabled}
-              loadingTranscript={controller.transcriptState === 'loading'}
-              isResponding={
-                transcriptProps && 'isResponding' in transcriptProps
-                  ? Boolean(transcriptProps.isResponding)
-                  : isRunning
-              }
-              sessionKey={controller.sessionId}
-              hasOlderHistory={hasOlderHistory ?? controller.hasOlderHistory}
-              onLoadOlderHistory={loadOlder}
-              historyPaginationError={
-                historyPaginationError ?? controller.historyPaginationError
-              }
-              loadingOlderHistory={
-                loadingOlderHistory ?? controller.loadingOlderHistory
-              }
-              historyCapacityReached={
-                historyCapacityReached ?? controller.historyCapacityReached
-              }
-            />
-          )}
-        </div>
-      )}
-      {hasFooterWrapper ? (
-        <div ref={footerRef} style={footerStyle} className={footerClassName}>
-          {bottomContent}
-        </div>
-      ) : (
-        bottomContent
-      )}
-    </div>
+      {surface}
+    </TableComposerProvider>
   );
 }

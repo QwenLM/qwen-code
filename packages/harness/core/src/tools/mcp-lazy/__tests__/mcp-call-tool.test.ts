@@ -104,7 +104,7 @@ function fakeEntry(
 
 function makeFakeConfig(entries: FakeEntry[]): {
   getMcpServers: () => Record<string, { command: string }>;
-  getMcpClientManager: () => {
+  getSessionMcpManager: () => {
     getMcpServers: () => Record<string, { command: string }>;
     prepareLazyMcpTool: (entry: FakeEntry) => Promise<FakeEntry>;
     getLazyDiscoveredMcpTools: () => FakeEntry[];
@@ -116,7 +116,7 @@ function makeFakeConfig(entries: FakeEntry[]): {
 } {
   return {
     getMcpServers: () => ({ weather: { command: 'node' } }),
-    getMcpClientManager: () => ({
+    getSessionMcpManager: () => ({
       getMcpServers: () => ({ weather: { command: 'node' } }),
       prepareLazyMcpTool: async (entry: FakeEntry) => entry,
       getLazyDiscoveredMcpTools: () => entries,
@@ -145,9 +145,9 @@ describe('mcp_call tool', () => {
       'pluginName',
       { value: 'recovered-owner' },
     );
-    const manager = makeFakeConfig([original]).getMcpClientManager();
+    const manager = makeFakeConfig([original]).getSessionMcpManager();
     manager.prepareLazyMcpTool = async () => prepared;
-    const config = { ...makeFakeConfig([original]), getMcpClientManager: () => manager } as never;
+    const config = { ...makeFakeConfig([original]), getSessionMcpManager: () => manager } as never;
     const rawRecord = {};
     await new McpCallTool(config).build({ toolName: original.qualifiedName }).executeWithContext!({
       signal: new AbortController().signal, extensionExecutionRawRecord: rawRecord,
@@ -174,14 +174,14 @@ describe('mcp_call tool', () => {
         'pluginName',
         { value: 'selected-owner' },
       );
-      const manager = makeFakeConfig([original]).getMcpClientManager();
+      const manager = makeFakeConfig([original]).getSessionMcpManager();
       manager.prepareLazyMcpTool = async () => {
         if (failed) throw new Error('prepare failed');
         return prepared;
       };
       const config = {
         ...makeFakeConfig([original]),
-        getMcpClientManager: () => manager,
+        getSessionMcpManager: () => manager,
       } as never;
       const rawRecord = {};
 
@@ -367,7 +367,7 @@ describe('mcp_call tool', () => {
           plugin,
         );
         const config = makeFakeConfig([entry]);
-        const manager = config.getMcpClientManager();
+        const manager = config.getSessionMcpManager();
         manager.prepareLazyMcpTool = async () => ({
           ...entry,
           tool: prepared as unknown as FakeEntry['tool'],
@@ -375,7 +375,7 @@ describe('mcp_call tool', () => {
         const post = vi.fn();
         const runtimeConfig = {
           ...config,
-          getMcpClientManager: () => manager,
+          getSessionMcpManager: () => manager,
           getHookSystem: () => ({ firePostToolUseEvent: post }),
         } as unknown as Config;
         const tool = new McpCallTool(runtimeConfig);
@@ -510,7 +510,7 @@ describe('mcp_call tool', () => {
 
   it('returns an error when the MCP client manager is unavailable', async () => {
     const config = {
-      getMcpClientManager: () => undefined,
+      getSessionMcpManager: () => undefined,
     } as never;
     const tool = new McpCallTool(config);
     const result = await tool
@@ -661,14 +661,14 @@ describe('mcp_call tool', () => {
   it('preserves cause diagnostics when connection preparation fails', async () => {
     const { entry, invocation } = fakeEntry('mcp__db__query');
     const config = makeFakeConfig([entry]);
-    const manager = config.getMcpClientManager();
+    const manager = config.getSessionMcpManager();
     const cause = Object.assign(new Error('socket timed out'), {
       code: 'ETIMEDOUT',
     });
     vi.spyOn(manager, 'prepareLazyMcpTool').mockRejectedValue(
       new Error('connection failed', { cause }),
     );
-    vi.spyOn(config, 'getMcpClientManager').mockReturnValue(manager);
+    vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(manager);
     const result = await new McpCallTool(config as never)
       .build({ toolName: entry.qualifiedName })
       .execute(new AbortController().signal);

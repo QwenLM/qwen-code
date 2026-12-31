@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -16,14 +18,30 @@ public interface SessionWorktreeStore {
             String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
             String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
             String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch,
-            String storageIdentity) {
+            String storageIdentity,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String sshNodeId) {
         public Plan(String tenantId, String workspaceId, long workspaceGeneration, String storageId,
                 String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
                 String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
                 String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch) {
             this(tenantId, workspaceId, workspaceGeneration, storageId, sourceCwdRelative, contextConfigRef, contextRevision,
                     root, rootIdentity, repositoryRelative, sourceOffset, commonDirectory, commonIdentity, baseRef,
-                    baseCommit, worktreeId, worktreeRoot, cwdRelative, branch, null);
+                    baseCommit, worktreeId, worktreeRoot, cwdRelative, branch, null, null);
+        }
+
+        public Plan(String tenantId, String workspaceId, long workspaceGeneration, String storageId,
+                String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
+                String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
+                String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch,
+                String storageIdentity) {
+            this(tenantId, workspaceId, workspaceGeneration, storageId, sourceCwdRelative, contextConfigRef, contextRevision,
+                    root, rootIdentity, repositoryRelative, sourceOffset, commonDirectory, commonIdentity, baseRef,
+                    baseCommit, worktreeId, worktreeRoot, cwdRelative, branch, storageIdentity, null);
+        }
+
+        @JsonIgnore
+        public boolean isSsh() {
+            return sshNodeId != null && !sshNodeId.isBlank();
         }
         public ContextBinding source() {
             return new ContextBinding(tenantId, workspaceId, workspaceGeneration, storageId, sourceCwdRelative,
@@ -40,7 +58,22 @@ public interface SessionWorktreeStore {
     }
 
     public record Descriptor(String id, String sessionId, String workspaceId, String state, String branch,
-            String baseCommit, String cwdRelative, String operationId, long revision, String errorCode) {
+            String baseCommit, String cwdRelative, String operationId, long revision, String errorCode,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> gitOperations) {
+        public Descriptor {
+            gitOperations = gitOperations == null ? List.of() : List.copyOf(gitOperations);
+        }
+
+        public Descriptor(String id, String sessionId, String workspaceId, String state, String branch,
+                String baseCommit, String cwdRelative, String operationId, long revision, String errorCode) {
+            this(id, sessionId, workspaceId, state, branch, baseCommit, cwdRelative, operationId, revision, errorCode, List.of());
+        }
+
+        public Descriptor withGitOperations(List<String> operations) {
+            return new Descriptor(id, sessionId, workspaceId, state, branch, baseCommit, cwdRelative,
+                    operationId, revision, errorCode, operations);
+        }
+
         public String worktreeId() {
             return id;
         }
@@ -59,7 +92,16 @@ public interface SessionWorktreeStore {
         }
     }
 
-    public record SourceLocation(ResolvedBinding resolved, Path root, String storageIdentity) { }
+    public record SourceLocation(ResolvedBinding resolved, Path root, String storageIdentity,
+            String sshNodeId, String sshPlatform, String rootIdentity) {
+        public SourceLocation(ResolvedBinding resolved, Path root, String storageIdentity) {
+            this(resolved, root, storageIdentity, null, null, null);
+        }
+
+        public boolean isSsh() {
+            return sshNodeId != null && !sshNodeId.isBlank();
+        }
+    }
 
     public SourceLocation source(String tenant, String actor, WorkspaceSelection selection);
 

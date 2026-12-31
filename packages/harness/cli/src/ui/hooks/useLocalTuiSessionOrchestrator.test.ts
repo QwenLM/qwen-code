@@ -1,3 +1,4 @@
+import { runLogger as localTimingLogger } from '../../../../core/src/utils/runLogger.js';
 /**
  * @license
  * Copyright 2026 Google LLC
@@ -12,6 +13,7 @@ import * as nodePath from 'node:path';
 import React, { type MutableRefObject } from 'react';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import {
   initializeI18nService,
   resetI18nService,
@@ -35,14 +37,19 @@ import { SessionContextAttachment } from '../../../../core/src/attachments/model
 import { createFileChangedWatcher } from '../../../../core/src/hooks/fileChangedWatcher.js';
 import type { HookRegistry } from '../../../../core/src/hooks/hookRegistry.js';
 import type { HookEventHandler } from '../../../../core/src/hooks/hookEventHandler.js';
+import { RequestPreparationTiming } from '../../../../core/src/model-request/preparation-timing.js';
 
 import { cloneUsage } from '../../../../core/src/protocol/provider/empty-usage.js';
 import * as Shell from '../../../../core/src/utils/Shell.js';
 import { worktreeSessionService } from '../../../../core/src/services/worktreeSessionService.js';
 import { FileHistoryManager as RealFileHistoryManager } from '../../../../core/src/file-history/file-history.js';
+import { createToolFileStateCache } from '../../../../core/src/utils/fileStateCache.js';
 import { runWithWorkspaceTransition } from '../../../../core/src/utils/workspaceTransition.js';
 import { TranscriptStore } from '../../../../core/src/services/transcript/store.js';
-import { TranscriptRepository } from '../../../../core/src/services/transcript/repository.js';
+import { createBoundedResumeReadState, TranscriptRepository } from '../../../../core/src/services/transcript/repository.js';
+import { beginResumeRead } from '../../../../core/src/services/transcript/resume-read-budget.js';
+import { createUserMessage } from '../../../../core/src/protocol/transcript/conversions.js';
+import { generateSessionTitleForCurrentSession as generatePersistedTitle, getResumeTitleSnapshot } from '../../../../core/src/services/sessionTitleUtils.js';
 import { nodeTranscriptFileSystem } from '../../../../core/src/services/transcript/append-channel.js';
 import {
   applyPostCompact,
@@ -53,7 +60,7 @@ import {
   createTurnPromptResolver,
   buildStartupMemoryPrefix,
   countRequestTokens,
-  sessionStatsService,
+  uiTelemetryService,
   type FileHistoryManager,
   type Message,
   type ModelConfig,
@@ -67,7 +74,7 @@ import {
   getModelVisibleSkillsForTools,
   generateSessionTitleForCurrentSession,
   HookEventName,
-  isVisionSupportedModel,
+  isVisionSupportedWithFallback,
   isChainParticipant,
   isCommandStyleUserPromptText,
   isHumanTaskInputMessage,
@@ -112,7 +119,7 @@ const coreMocks = vi.hoisted(() => {
   return {
     cwd: process.cwd(),
     compressionPipelineInstances: [] as Array<{
-      compress: ReturnType<typeof vi.fn>;
+      compress: ReturnType<typeof vi.fn<Procedure>>;
       options: { target: string; modelProviderManager: unknown };
     }>,
     fileHistoryManagerInstances: [] as Array<{
@@ -122,24 +129,24 @@ const coreMocks = vi.hoisted(() => {
         enabled: boolean;
         acceptLegacySnapshots?: boolean;
       };
-      makeSnapshot: ReturnType<typeof vi.fn>;
-      reset: ReturnType<typeof vi.fn>;
-      rehydrateFromResume: ReturnType<typeof vi.fn>;
-      setRecorder: ReturnType<typeof vi.fn>;
-      setSessionId: ReturnType<typeof vi.fn>;
+      makeSnapshot: ReturnType<typeof vi.fn<Procedure>>;
+      reset: ReturnType<typeof vi.fn<Procedure>>;
+      rehydrateFromResume: ReturnType<typeof vi.fn<Procedure>>;
+      setRecorder: ReturnType<typeof vi.fn<Procedure>>;
+      setSessionId: ReturnType<typeof vi.fn<Procedure>>;
     }>,
     restoreInvokedSkillsFromTranscript: vi.fn(),
     applyResumeWorktreeState: vi.fn(),
     rehydrateFileHistory: vi.fn(async (_options?: unknown) => undefined),
     originalCwd: process.cwd(),
-    bindSessionUsagePersistence: vi.fn(
-      async (): Promise<() => Promise<void>> => async () => undefined,
-    ),
+    bindSessionUsagePersistence: vi.fn<
+      typeof import('@qwen-code/core').bindSessionUsagePersistence
+    >(async () => async () => undefined),
     flushSessionUsage: vi.fn(async () => undefined),
     executeConversationRewind: vi.fn(),
     sessionStateStoreInstances: [] as Array<{
       args: { projectRoot: string; sessionId: string };
-      setWorkspaceDirectories: ReturnType<typeof vi.fn>;
+      setWorkspaceDirectories: ReturnType<typeof vi.fn<Procedure>>;
     }>,
     promptAssemblerContexts: [] as unknown[],
     setWorkspaceDirectoriesImpl: vi.fn(
@@ -147,16 +154,16 @@ const coreMocks = vi.hoisted(() => {
     ),
     transcriptWriterInstances: [] as Array<{
       args: { cwd: string; filePath: string; sessionId: string };
-      adoptMainParentUuid: ReturnType<typeof vi.fn>;
-      close: ReturnType<typeof vi.fn>;
+      adoptMainParentUuid: ReturnType<typeof vi.fn<Procedure>>;
+      close: ReturnType<typeof vi.fn<Procedure>>;
       getSessionId: () => string;
       getSessionFilePath: () => string;
-      recordActiveLeaf: ReturnType<typeof vi.fn>;
-      recordFileHistorySnapshot: ReturnType<typeof vi.fn>;
-      recordMessages?: ReturnType<typeof vi.fn>;
-      recordRuntimeConfig?: ReturnType<typeof vi.fn>;
-      recordWorktreeState: ReturnType<typeof vi.fn>;
-      relocate?: ReturnType<typeof vi.fn>;
+      recordActiveLeaf: ReturnType<typeof vi.fn<Procedure>>;
+      recordFileHistorySnapshot: ReturnType<typeof vi.fn<Procedure>>;
+      recordMessages?: ReturnType<typeof vi.fn<Procedure>>;
+      recordRuntimeConfig?: ReturnType<typeof vi.fn<Procedure>>;
+      recordWorktreeState: ReturnType<typeof vi.fn<Procedure>>;
+      relocate?: ReturnType<typeof vi.fn<Procedure>>;
     }>,
     getPromptSuggestionFeatureConfig: vi.fn(
       (): import('@qwen-code/core').PromptSuggestionFeatureConfig => ({
@@ -203,6 +210,9 @@ vi.mock('chokidar', () => ({
 }));
 
 vi.mock('@qwen-code/core', async () => ({
+  ExecutionLifecycleService: (
+    await import('../../../../core/src/services/executionLifecycleService.js')
+  ).ExecutionLifecycleService,
   ...(await import('../../../../core/src/i18n/index.js')),
   backgroundContinuationRegistry: (
     await import(
@@ -238,7 +248,7 @@ vi.mock('@qwen-code/core', async () => ({
     await import('../../../../core/src/config/generation-config.js')
   ).generationFromModelConfig,
   isContextWindowSelectionEnabled: () => true,
-  isVisionSupportedModel: vi.fn(() => true),
+  isVisionSupportedWithFallback: vi.fn(async () => true),
   IMAGE_EXTENSIONS: new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']),
   restoreAttachment: (
     await import('../../../../core/src/attachments/transcript-conversion.js')
@@ -246,6 +256,9 @@ vi.mock('@qwen-code/core', async () => ({
   snapshotAttachmentDeltaState: (
     await import('../../../../core/src/attachments/transcript-state.js')
   ).snapshotAttachmentDeltaState,
+  RequestPreparationTiming: (
+    await import('../../../../core/src/model-request/preparation-timing.js')
+  ).RequestPreparationTiming,
   createQueryBusinessInfo: vi.fn(
     async (_sessionId, name, id, _source, modelKey) => ({
       id,
@@ -271,12 +284,20 @@ vi.mock('@qwen-code/core', async () => ({
   BRAND_EVENT_PREFIX: 'qwen_',
   BRAND_IGNORE_FILE: '.qwenignore',
   BRAND_NAME: 'Qwen Code',
+  getSkillSlashInputName: (
+    await import('../../../../core/src/utils/commandStyleText.js')
+  ).getSlashCommandCandidate,
   buildSlashCommandMetadata: (commandName: string, args?: string) =>
     [
       `<command-message>${commandName}</command-message>`,
       `<command-name>/${commandName}</command-name>`,
       ...(args ? [`<command-args>${args}</command-args>`] : []),
     ].join('\n'),
+  TaskCancellationScope: class {
+    arm = vi.fn();
+    disarm = vi.fn();
+    cancel = vi.fn();
+  },
   CompressionPipeline: class {
     compress = vi.fn();
 
@@ -369,9 +390,7 @@ vi.mock('@qwen-code/core', async () => ({
   NoopHookCoordinator: class {
     dispose = vi.fn();
   },
-  RequestPreparationTiming: (
-    await import('../../../../core/src/model-request/preparation-timing.js')
-  ).RequestPreparationTiming,
+
   ROOT_TOOL_CALL_SCOPE_ID: 'root-scheduler',
   REMOVED_MODEL_GENERATION_FIELDS: [],
   REMOVED_PROVIDER_MODEL_FIELDS: [],
@@ -459,13 +478,14 @@ vi.mock('@qwen-code/core', async () => ({
     announcedLazyMcpTools: new Set(),
     announcedMcpInstructionServers: new Set(),
     cwd,
+    fileReadState: createToolFileStateCache(),
     isFirstTurnSeedDone: false,
     loadedNestedMemoryPaths: new Set(),
     pendingHookAttachments: [],
     pendingHookOutputs: [],
     readFileState: new Map(),
     seenSessionStartHookOutputs: new Set(),
-    sentSkillNames: new Map(),
+    sentSkillFingerprints: new Map(),
   })),
   restoreAttachmentTranscriptState: vi.fn(
     (
@@ -475,15 +495,24 @@ vi.mock('@qwen-code/core', async () => ({
         attachment?: Record<string, unknown>;
       }>,
     ) => {
-      ctx.sentSkillNames.clear();
+      ctx.sentSkillFingerprints.clear();
       ctx.seenSessionStartHookOutputs.clear();
-      const names = new Set<string>();
+      const fingerprints = new Map<string, string | undefined>();
       for (const message of messages) {
         const attachment = message.attachment;
         if (message.type !== 'attachment' || !attachment) continue;
         if (attachment['type'] === 'skill_listing') {
+          if (attachment['isInitial']) fingerprints.clear();
+          const digests = new Map(
+            (
+              (attachment['fingerprints'] as Array<{
+                name: string;
+                digest: string;
+              }>) ?? []
+            ).map(({ name, digest }) => [name, digest]),
+          );
           for (const name of (attachment['names'] as string[]) ?? []) {
-            names.add(name);
+            fingerprints.set(name, digests.get(name));
           }
         }
         if (
@@ -495,8 +524,8 @@ vi.mock('@qwen-code/core', async () => ({
           );
         }
       }
-      if (names.size > 0) {
-        ctx.sentSkillNames.set(ctx.agentId ?? 'main', names);
+      if (fingerprints.size > 0) {
+        ctx.sentSkillFingerprints.set(ctx.agentId ?? 'main', fingerprints);
       }
     },
   ),
@@ -554,6 +583,7 @@ vi.mock('@qwen-code/core', async () => ({
   diagnosticLogger: {
     debugMessage: vi.fn(),
   },
+
   ensureQwenRuntimeReady: vi.fn(async () => ({ authenticated: true })),
   ensureConfigReadyForRequest: vi.fn(async () => ({
     status: 'ready',
@@ -574,6 +604,7 @@ vi.mock('@qwen-code/core', async () => ({
   getSkillListingConfig: vi.fn(() => ({})),
   getModelVisibleSkillsForTools: vi.fn(() => []),
   getContentBlocks: vi.fn(() => []),
+  getTelemetryAuthReadiness: vi.fn(() => ({ ready: true })),
   getOriginalCwd: vi.fn(() => coreMocks.originalCwd),
   getSessionTranscriptPath: vi.fn((projectRoot: string, sessionId: string) =>
     nodePath.join(projectRoot, `${sessionId}.jsonl`),
@@ -671,6 +702,11 @@ vi.mock('@qwen-code/core', async () => ({
       >('../../../../core/src/commands/types.js')
     ).pickQueryOverrides,
   ),
+  resolveInvokedSkillFromActivation: (
+    await vi.importActual<
+      typeof import('../../../../core/src/skills/inlineSkillActivation.js')
+    >('../../../../core/src/skills/inlineSkillActivation.js')
+  ).resolveInvokedSkillFromActivation,
   processPastedImages: vi.fn(async () => []),
   query: vi.fn(),
   createQueryEventBus: vi.fn(() => ({ dispose: vi.fn() })),
@@ -763,7 +799,7 @@ vi.mock('@qwen-code/core', async () => ({
     coreMocks.originalCwd = cwd;
   }),
   stripThoughtSignaturesFromMessages: vi.fn((messages) => messages),
-  sessionStatsService: {
+  uiTelemetryService: {
     clear: vi.fn(),
     getLastPromptTokenCount: vi.fn(() => 0),
     hydrateFromMessages: vi.fn(),
@@ -1165,7 +1201,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     process.chdir(originalCwd);
   });
 
-  function createDirs() {
+  function createDirs({ linkWorktree = true } = {}) {
     const root = mkdtempSync(nodePath.join(tmpdir(), 'qwen-resume-'));
     const mainRoot = nodePath.join(root, 'main');
     const oldWorktreeRoot = nodePath.join(root, 'worktree-old');
@@ -1179,7 +1215,9 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     mkdirSync(oldWorktreeChild, { recursive: true });
     mkdirSync(targetWorktreeChild, { recursive: true });
     mkdirSync(extraRoot, { recursive: true });
-    symlinkSync(oldWorktreeChild, oldWorktreeChildLink, 'dir');
+    if (linkWorktree) {
+      symlinkSync(oldWorktreeChild, oldWorktreeChildLink, 'dir');
+    }
 
     return {
       extraRoot,
@@ -1370,7 +1408,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     let sessionId = 'current-session';
     let worktreeSettings = options.worktreeSettings;
     let fileHistoryManager = options.fileHistoryManager;
-    let promptAssembler: { clearCache: ReturnType<typeof vi.fn> } | undefined =
+    let promptAssembler: { clearCache: ReturnType<typeof vi.fn<Procedure>> } | undefined =
       {
         clearCache: vi.fn(),
       };
@@ -1395,6 +1433,8 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     };
     const toolExecutor = new StreamingToolExecutor();
     const config = {
+      bindGoalCheckinRuntime: vi.fn(),
+      noteGoalHumanInput: vi.fn(),
       getToolExecutor: vi.fn(() => toolExecutor),
       getContentGeneratorConfig: vi.fn(() => ({ authType: 'qoder-browser' })),
       getProcessPermissionManager: vi.fn(() => undefined),
@@ -1406,7 +1446,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       getAgentRegistry: vi.fn(() => undefined),
       getFileHistoryManager: vi.fn(() => fileHistoryManager),
       getHookSystem: vi.fn(() => undefined),
-      getMcpClientManager: vi.fn(() => undefined),
+      getSessionMcpManager: vi.fn(() => undefined),
       getMemoryContextManager: vi.fn(() => memoryContextManager),
       getModel: vi.fn(() => 'test-model'),
       getModelRequestIdentity: vi.fn(() => 'test-account'),
@@ -1425,9 +1465,10 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       getSessionId: vi.fn(() => sessionId),
       getSkillListingBudgetFraction: vi.fn(() => undefined),
       getSkillListingMaxDescChars: vi.fn(() => undefined),
-      getSkillManager: vi.fn(() => ({
+      getSkillManager: vi.fn().mockReturnValue({
         getModelVisibleSkills: vi.fn(() => []),
-      })),
+        resetSessionSkillActivations: vi.fn(),
+      }),
       getSkillVisibilityOverrides: vi.fn(() => undefined),
       getStartupRuntime: vi.fn(() => startupRuntime),
       getTaskStore: vi.fn(() => undefined),
@@ -1571,17 +1612,18 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
   async function renderOrchestrator(
     config: Config,
     overrides: {
-      addItem?: ReturnType<typeof vi.fn>;
+      addItem?: ReturnType<typeof vi.fn<Procedure>>;
       awaitSessionStartHooks?: (signal?: AbortSignal) => Promise<void>;
-      onCancelSubmit?: ReturnType<typeof vi.fn>;
-      onLocalUserMessage?: ReturnType<typeof vi.fn>;
-      onProvisionalSessionTitle?: ReturnType<typeof vi.fn>;
-      onPromptSuggestions?: ReturnType<typeof vi.fn>;
-      onStartupWaitingChange?: ReturnType<typeof vi.fn>;
-      onTurnComplete?: ReturnType<typeof vi.fn>;
-      onCoreEvent?: ReturnType<typeof vi.fn>;
-      onSlashCommand?: ReturnType<typeof vi.fn>;
-      onBashCommand?: ReturnType<typeof vi.fn>;
+      onCancelSubmit?: ReturnType<typeof vi.fn<Procedure>>;
+      onLocalUserMessage?: ReturnType<typeof vi.fn<Procedure>>;
+      onLocalAiTitle?: ReturnType<typeof vi.fn<Procedure>>;
+      onProvisionalSessionTitle?: ReturnType<typeof vi.fn<Procedure>>;
+      onPromptSuggestions?: ReturnType<typeof vi.fn<Procedure>>;
+      onStartupWaitingChange?: ReturnType<typeof vi.fn<Procedure>>;
+      onTurnComplete?: ReturnType<typeof vi.fn<Procedure>>;
+      onCoreEvent?: ReturnType<typeof vi.fn<Procedure>>;
+      onSlashCommand?: ReturnType<typeof vi.fn<Procedure>>;
+      onBashCommand?: ReturnType<typeof vi.fn<Procedure>>;
       initialConversationHistory?: Message[];
       deferInitialTranscriptWriter?: boolean;
       promptSuggestionEnabled?: boolean;
@@ -1613,6 +1655,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
         getPreferredEditor: () => undefined,
         onCancelSubmit,
         onLocalUserMessage: overrides.onLocalUserMessage,
+        onLocalAiTitle: overrides.onLocalAiTitle,
         onProvisionalSessionTitle: overrides.onProvisionalSessionTitle,
         onPromptSuggestions: overrides.onPromptSuggestions,
         onStartupWaitingChange: overrides.onStartupWaitingChange,
@@ -1669,6 +1712,10 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       }),
     );
     const handle = rendered.result.current.getSession();
+    await React.act(async () => { await rendered.waitUntilReady(); });
+    await waitFor(() => expect(config.bindGoalCheckinRuntime).toHaveBeenCalledWith(expect.any(Function)));
+    const isBusy = vi.mocked(config.bindGoalCheckinRuntime).mock.calls.find(([callback]) => callback)?.[0];
+    expect(isBusy?.()).toBe(false);
     expect(rendered.result.current.getSession()).toBe(handle);
     await handle.start();
     const end = vi.spyOn(handle, 'end');
@@ -1715,6 +1762,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       await rendered.result.current.dispose();
     });
     expect(handle.getState().access.status).toBe('disconnected');
+    expect(config.bindGoalCheckinRuntime).toHaveBeenLastCalledWith(undefined);
     await expect(handle.resume()).rejects.toThrow('ended');
     await React.act(async () => rendered.unmount());
     expect(handle.getState().access.status).toBe('disconnected');
@@ -2050,39 +2098,47 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     expect(writer.recordMessages).not.toHaveBeenCalled();
   });
 
-  it('persists command caveat and wrapper as one writer-owned batch', async () => {
-    const { mainRoot } = createDirs();
-    const { config } = createConfig({
-      directories: [mainRoot],
-      targetDir: mainRoot,
-    });
-    vi.mocked(isCommandStyleUserPromptText).mockReturnValue(true);
-    const { result } = await renderOrchestrator(config);
-    await result.current.replaceMessages([], config.getSessionId(), {
-      restoreExistingSession: true,
-      transcriptProjectRoot: mainRoot,
-    });
-    const writer = coreMocks.transcriptWriterInstances.at(-1)!;
-    writer.recordMessages?.mockClear();
+  it.each([
+    ['/model', 'model'],
+    ['/web admin:deploy staging', 'web'],
+    ['/web admin:deploy staging', 'web admin:deploy'],
+  ])(
+    'persists command caveat and wrapper as one writer-owned batch for %s',
+    async (input, name) => {
+      const { mainRoot } = createDirs();
+      const { config } = createConfig({
+        directories: [mainRoot],
+        targetDir: mainRoot,
+      });
+      vi.mocked(isCommandStyleUserPromptText).mockReturnValue(true);
+      const { result } = await renderOrchestrator(config);
+      await result.current.replaceMessages([], config.getSessionId(), {
+        restoreExistingSession: true,
+        transcriptProjectRoot: mainRoot,
+      });
+      const writer = coreMocks.transcriptWriterInstances.at(-1)!;
+      writer.recordMessages?.mockClear();
 
-    await result.current.recordSupplementaryHistoryItem({
-      type: 'user',
-      text: '/model',
-    });
+      await result.current.recordSupplementaryHistoryItem({
+        type: 'user',
+        text: input,
+        slashCommandName: name.includes(' ') ? name : undefined,
+      });
 
-    expect(writer.recordMessages).toHaveBeenCalledTimes(1);
-    const batch = writer.recordMessages?.mock.calls[0]?.[0] as Message[];
-    expect(batch).toHaveLength(2);
-    expect(batch.map((message) => message.type)).toEqual(['user', 'user']);
-    const commandMessage = batch[1];
-    if (commandMessage?.type !== 'user') {
-      throw new Error('Expected the command wrapper to be a user message.');
-    }
-    expect(JSON.stringify(commandMessage.message.content)).toContain(
-      '<command-name>/model</command-name>',
-    );
-    expect(result.current.getMessages()).toEqual(batch);
-  });
+      expect(writer.recordMessages).toHaveBeenCalledTimes(1);
+      const batch = writer.recordMessages?.mock.calls[0]?.[0] as Message[];
+      expect(batch).toHaveLength(2);
+      expect(batch.map((message) => message.type)).toEqual(['user', 'user']);
+      const commandMessage = batch[1];
+      if (commandMessage?.type !== 'user') {
+        throw new Error('Expected the command wrapper to be a user message.');
+      }
+      expect(JSON.stringify(commandMessage.message.content)).toContain(
+        `<command-name>/${name}</command-name>`,
+      );
+      expect(result.current.getMessages()).toEqual(batch);
+    },
+  );
 
   it('does not persist a null-content user message for a bare slash input', async () => {
     const { mainRoot } = createDirs();
@@ -2690,57 +2746,88 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     unmount();
   });
 
-  it('restores credits before starting resumed-session title generation', async () => {
+  it('恢复会话用量后才启动标题生成', async () => {
     const dirs = createDirs();
     const { config } = createConfig({
       directories: [dirs.mainRoot],
       targetDir: dirs.mainRoot,
     });
-    let resolveCreditsBinding:
+    let resolveUsageBinding:
       | ((dispose: () => Promise<void>) => void)
       | undefined;
     coreMocks.bindSessionUsagePersistence.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          resolveCreditsBinding = resolve;
+          resolveUsageBinding = resolve;
         }),
     );
     vi.mocked(isChainParticipant).mockReturnValue(true);
-    const { result } = await renderOrchestrator(config);
-    const resumedMessage = {
-      type: 'user',
-      uuid: 'resumed-user-message',
-      message: { content: [{ type: 'text', text: 'resume this work' }] },
-    } as Message;
-
-    const resume = result.current.replaceMessages(
-      [resumedMessage],
-      'resumed-session',
-      {
+    const store = new TranscriptStore({ coordinatorOptions: { flushIntervalMs: 0 } });
+    vi.mocked(config.getTranscriptStore).mockReturnValue(store);
+    const sessionId = 'resumed-session';
+    const filePath = nodePath.join(dirs.mainRoot, 'resumed-session.jsonl');
+    const original = await store.acquireSessionWriter({
+      sessionId, filePath, cwd: dirs.mainRoot, entrypoint: 'test',
+    });
+    await original.recordMessages([createUserMessage('resume this work')], undefined, { immediate: true });
+    await original.recordCustomTitle('existing title');
+    await original.close();
+    const repository = store.repository();
+    const attempt = await beginResumeRead();
+    const candidate = (await repository.readForResume(filePath, { sessionId, attempt }))!;
+    const read = vi.spyOn(repository, 'readForResume');
+    vi.mocked(generateSessionTitleForCurrentSession).mockImplementationOnce(generatePersistedTitle);
+    const onLocalAiTitle = vi.fn();
+    const { result, unmount } = await renderOrchestrator(config, {
+      deferInitialTranscriptWriter: true,
+      onLocalAiTitle,
+    });
+    try {
+      const resume = result.current.replaceMessages([...candidate.messages], sessionId, {
         restoreExistingSession: true,
+        coldResume: { attempt },
+        resume: {
+          state: createBoundedResumeReadState(candidate),
+          onRefresh: () => { throw new Error('unexpected refresh'); },
+        },
+        resumeTitleSnapshot: getResumeTitleSnapshot(candidate),
+        sessionPath: filePath,
         setConfigSessionId: true,
         transcriptProjectRoot: dirs.mainRoot,
       },
     );
     await vi.waitFor(() => {
-      expect(coreMocks.bindSessionUsagePersistence).toHaveBeenCalled();
+      expect(coreMocks.bindSessionUsagePersistence).toHaveBeenCalledWith(
+        'resumed-session',
+        expect.any(Object),
+      );
     });
     expect(generateSessionTitleForCurrentSession).not.toHaveBeenCalled();
 
-    resolveCreditsBinding?.(async () => undefined);
+    resolveUsageBinding?.(async () => undefined);
     await resume;
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(generateSessionTitleForCurrentSession).toHaveBeenCalledTimes(1);
+    await vi.mocked(generateSessionTitleForCurrentSession).mock.results[0].value;
+    expect(onLocalAiTitle).toHaveBeenCalledWith('existing title', 'existing-custom');
+    const index = await repository.loadIndex(filePath);
+    expect(index?.metadata.runtimeConfigs.get(sessionId)?.model).toBe('test-model');
+    expect(read).not.toHaveBeenCalled();
     expect(
       coreMocks.bindSessionUsagePersistence.mock.invocationCallOrder[0],
     ).toBeLessThan(
       vi.mocked(generateSessionTitleForCurrentSession).mock
         .invocationCallOrder[0],
     );
+    } finally {
+      attempt.finish();
+      unmount();
+      await store.close();
+    }
   });
 
-  it('caps the settle wait when an interactive path disposes the previous credits binding', async () => {
+  it('交互式切换会话释放旧用量绑定时使用短等待预算', async () => {
     const dirs = createDirs();
     const { config } = createConfig({
       directories: [dirs.mainRoot],
@@ -3138,6 +3225,9 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
         const error = await completion;
         if (failResume) {
           expect(error).toEqual(new Error('rehydration failed'));
+          expect(
+            config.getSkillManager().resetSessionSkillActivations,
+          ).not.toHaveBeenCalled();
           expect(config.getWorkingDir()).toBe(oldCwd);
           expect(workspaceContext.getDirectories()).toEqual([oldCwd]);
           expect(config.getFileHistoryManager()).toBe(previousHistory);
@@ -3668,7 +3758,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     // TUI input is already usable. Building the turn prompt resolver on a
     // slash submission then dereferenced an undefined registry.
     (
-      config.isInitialized as unknown as ReturnType<typeof vi.fn>
+      config.isInitialized as unknown as ReturnType<typeof vi.fn<Procedure>>
     ).mockReturnValue(false);
     vi.mocked(createTurnPromptResolver).mockImplementation(async () =>
       // Mirror core's render-inputs crash when the registry is undefined.
@@ -3810,6 +3900,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       directories: [mainRoot],
       targetDir: mainRoot,
     });
+    const prepareTools = config.preparePendingSessionTools = vi.fn();
     let releaseConfig!: () => void;
     vi.mocked(ensureConfigReadyForRequest).mockImplementationOnce(
       () =>
@@ -3837,6 +3928,12 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
 
     releaseConfig();
     await pending;
+    expect(prepareTools).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), 'request', {
+      status: 'ready', source: 'remote', revision: 'test:1',
+    });
+    expect(prepareTools.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(executeUserInput).mock.invocationCallOrder[0],
+    );
     expect(executeUserInput).toHaveBeenCalledTimes(1);
     expect(createTurnPromptResolver).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenCalledTimes(1);
@@ -3914,8 +4011,8 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     const attachmentCtx = vi.mocked(createAttachmentContext).mock.results.at(-1)
       ?.value as AttachmentToolUseContext;
     expect([
-      ...attachmentCtx.sentSkillNames.get(config.getSessionId())!,
-    ]).toEqual(['inspect']);
+      ...attachmentCtx.sentSkillFingerprints.get(config.getSessionId())!,
+    ]).toEqual([['inspect', undefined]]);
     expect(attachmentCtx.pendingHookOutputs).toEqual([
       expect.objectContaining({ output: 'new startup context' }),
     ]);
@@ -3956,6 +4053,15 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       expect.any(Object),
       history,
     );
+    const reset = config.getSkillManager().resetSessionSkillActivations;
+    expect(reset).toHaveBeenCalledBefore(coreMocks.restoreInvokedSkillsFromTranscript);
+
+    await result.current.replaceMessages(history, 'resumed-session', {
+      restoreExistingSession: true,
+      setConfigSessionId: true,
+      transcriptProjectRoot: mainRoot,
+    });
+    expect(reset).toHaveBeenCalledOnce();
   });
 
   it('drops queued SessionStart context already present in replacement history', async () => {
@@ -4122,6 +4228,33 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     });
   });
 
+  it('stops existing background shells on explicit user stop even when the turn is idle', async () => {
+    const { ExecutionLifecycleService: lifecycle } = await import(
+      '@qwen-code/core'
+    );
+    const { mainRoot } = createDirs();
+    const { config } = createConfig({
+      directories: [mainRoot],
+      targetDir: mainRoot,
+    });
+    const { result } = await renderOrchestrator(config);
+    const list = vi
+      .spyOn(lifecycle, 'backgroundShellIdsForSession')
+      .mockReturnValue([101, 102]);
+    const stop = vi.spyOn(lifecycle, 'stopShellForUser').mockResolvedValue();
+    try {
+      result.current.cancelOngoingRequest('send_now', 'user');
+      result.current.cancelOngoingRequest();
+      expect(list).not.toHaveBeenCalled();
+      result.current.cancelOngoingRequest('esc', 'user');
+      expect(list).toHaveBeenCalledExactlyOnceWith(config.getSessionId());
+      expect(stop.mock.calls).toEqual([[101], [102]]);
+    } finally {
+      list.mockRestore();
+      stop.mockRestore();
+    }
+  });
+
   it('restores the prompt when input processing rejects a pasted image', async () => {
     const { mainRoot } = createDirs();
     const { config } = createConfig({
@@ -4187,7 +4320,8 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       const preparing = deferred<void>();
       const prepared = deferred<void>();
       if (stage === 'model preparation') {
-        const whenReady = vi.fn()
+        const whenReady = vi
+          .fn()
           .mockResolvedValueOnce(undefined)
           .mockImplementationOnce(async () => {
             preparing.resolve();
@@ -4304,6 +4438,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       ),
     ).toHaveLength(1);
     expect(query).toHaveBeenCalledTimes(1);
+
     expect(vi.mocked(query).mock.calls[0]?.[0]).toMatchObject({
       prompt: promptText,
       skipInitialUserMessage: true,
@@ -4377,6 +4512,52 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       prompt: promptText,
       skipInitialUserMessage: true,
     });
+  });
+
+  it('renders separate user bubbles for batched human and multimodal bridge queued commands', async () => {
+    const { mainRoot } = createDirs();
+    const { config } = createConfig({
+      directories: [mainRoot],
+      targetDir: mainRoot,
+    });
+    const addItem = vi.fn();
+    const { result } = await renderOrchestrator(config, { addItem });
+
+    await result.current.submitQuery('first desktop\n\n[Image]', {
+      queuedCommands: [
+        {
+          prompt: 'first desktop',
+          commandMode: 'prompt',
+          priority: 'next',
+          uuid: 'u-desktop',
+          origin: { kind: 'human' },
+        },
+        {
+          prompt: [
+            {
+              type: 'image',
+              source: {
+                type: 'base64',
+                mediaType: 'image/png',
+                data: 'iVBORw0KGgo=',
+              },
+            },
+          ],
+          commandMode: 'prompt',
+          priority: 'next',
+          uuid: 'u-mobile',
+          origin: { kind: 'bridge', sessionId: 'rc-1' },
+          bridgeOrigin: true,
+          skipSlashCommands: true,
+        },
+      ],
+      useInputProcessor: true,
+    });
+
+    const userBubbles = addItem.mock.calls
+      .filter(([item]) => item.type === MessageType.USER)
+      .map(([item]) => item.text);
+    expect(userBubbles).toEqual(['first desktop', '[Image]']);
   });
 
   it('mirrors pasted images once when command-style input falls back to text', async () => {
@@ -4511,7 +4692,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
   it.each(['vision', 'non-vision', 'cancelled'] as const)(
     'checks image capability after readiness and cleans up %s input',
     async (scenario) => {
-      const { mainRoot } = createDirs();
+      const { mainRoot } = createDirs({ linkWorktree: false });
       const { config } = createConfig({
         directories: [mainRoot],
         targetDir: mainRoot,
@@ -4528,7 +4709,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       Object.assign(config, {
         getGoalManager: () => ({ isGoalActive: false }),
       });
-      const vision = vi.mocked(isVisionSupportedModel).mockReturnValue(false);
+      const vision = vi.mocked(isVisionSupportedWithFallback).mockResolvedValue(false);
       vision.mockClear();
       vi.mocked(executeUserInput).mockClear();
       vi.mocked(executeUserInput).mockResolvedValue({
@@ -4546,12 +4727,13 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       expect(vision).not.toHaveBeenCalled();
       expect(executeUserInput).not.toHaveBeenCalled();
       if (scenario === 'cancelled') result.current.cancelOngoingRequest();
-      vision.mockReturnValue(scenario === 'vision');
+      vision.mockResolvedValue(scenario === 'vision');
       resolveReadiness();
       await submission;
       if (scenario === 'vision') {
         expect(vision).toHaveBeenCalledWith(
           expect.objectContaining({ key: 'test-model' }),
+          config,
         );
         expect(executeUserInput).toHaveBeenCalledOnce();
       } else {
@@ -4560,7 +4742,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
         if (scenario === 'non-vision')
           expect(onCancelSubmit).toHaveBeenCalledWith(true);
       }
-      vision.mockReturnValue(true);
+      vision.mockResolvedValue(true);
     },
   );
 
@@ -4669,6 +4851,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     expect(vi.mocked(query).mock.calls[0]?.[0]).toMatchObject({
       taskTrigger: 'user_prompt',
       userMessageSubmittedAtMs: expect.any(Number),
+      requestPreparationTiming: expect.any(RequestPreparationTiming),
     });
 
     vi.mocked(query).mockClear();
@@ -5000,7 +5183,6 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       modelTurnActive: false,
     });
     expect(runtimeProjection.handleInputResolved).toHaveBeenCalledWith(true);
-
   });
 
   it('records a submitted prompt the user typed in a dialog as their words', async () => {
@@ -5037,6 +5219,65 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
         origin: { kind: 'human' },
       }),
     ]);
+  });
+
+  it('tags slash skill submit_prompt messages with invokedSkill and omits it when elided', async () => {
+    const { mainRoot } = createDirs();
+    const { config } = createConfig({
+      directories: [mainRoot],
+      targetDir: mainRoot,
+    });
+    vi.mocked(config.getSkillManager).mockReturnValue({
+      getSkill: (name: string) =>
+        name === 'review'
+          ? { location: '/project/.qoder/skills/review/SKILL.md' }
+          : null,
+    } as never);
+    vi.mocked(isCommandStyleUserPromptText).mockReturnValue(true);
+
+    const capture = async (dedupHit: boolean) => {
+      const onSlashCommand = vi.fn(async () => ({
+        type: 'submit_prompt' as const,
+        content: dedupHit
+          ? 'Skill /review is already loaded above; instructions unchanged.'
+          : 'Full review skill instructions',
+        isMeta: true,
+        skillActivation: {
+          skillName: 'review',
+          activationSource: 'slash_command' as const,
+          bodyDedupHit: dedupHit,
+        },
+      }));
+      let recorded: unknown[] = [];
+      vi.mocked(executeUserInput).mockImplementationOnce(
+        async (_commands, context) => {
+          const processed = await context.onSlashCommand?.('/review', [], [], []);
+          expect(processed).not.toBe(false);
+          recorded = (processed as { messages: unknown[] }).messages;
+          return processed as Exclude<typeof processed, false | undefined>;
+        },
+      );
+      const { result, unmount } = await renderOrchestrator(config, {
+        onSlashCommand,
+      });
+      await result.current.submitQuery('/review', { useInputProcessor: true });
+      unmount();
+      return recorded;
+    };
+
+    expect(await capture(false)).toEqual([
+      expect.objectContaining({
+        type: 'user',
+        isMeta: true,
+        invokedSkill: {
+          name: 'review',
+          path: '/project/.qoder/skills/review/SKILL.md',
+        },
+      }),
+    ]);
+    const elided = await capture(true);
+    expect(elided).toHaveLength(1);
+    expect(elided[0]).not.toHaveProperty('invokedSkill');
   });
 
   it('queries the model for a scheduled tool post-submit prompt', async () => {
@@ -5209,12 +5450,12 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     expect(inputContext.taskId).toEqual(expect.any(String));
     expect(inputContext.taskId).toBe(queryOptions.preallocatedRequestSetId);
     expect(inputContext.promptId).toBe(queryOptions.promptId);
-
   });
 
   it.each(['SessionStart', 'request configuration'])(
     'restores a non-slash prompt when startup readiness fails in %s',
     async (failureSource) => {
+      const timingReporter = captureTurnTiming();
       const { mainRoot } = createDirs();
       const { config } = createConfig({
         directories: [mainRoot],
@@ -5252,6 +5493,27 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
         modelTurnActive: true,
       });
       expect(runtimeProjection.finishTurn).toHaveBeenCalledOnce();
+      const timingEvents = timingReporter.mock.calls.filter(
+        ([eventName]) =>
+          eventName === 'qwen_turn_started' ||
+          eventName === 'qwen_turn_finished',
+      );
+      expect(timingEvents.map(([eventName]) => eventName)).toEqual([
+        'qwen_turn_started',
+        'qwen_turn_finished',
+      ]);
+      expect(timingEvents[1][1]).toMatchObject({
+        outcome: 'failed',
+        timing_complete: true,
+      });
+      const timeline = JSON.parse(
+        timingEvents[1][1]!['phase_timing_json'] as string,
+      );
+      expect(timeline.result_ready_ms).toBeGreaterThanOrEqual(0);
+      expect(timeline.result_ready_ms).toBeLessThanOrEqual(
+        timingEvents[1][1]!['duration_ms'] as number,
+      );
+      timingReporter.mockRestore();
     },
   );
 
@@ -5422,6 +5684,36 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     expect(writer?.recordMessages).toHaveBeenLastCalledWith([reminder]);
   });
 
+  it('retains the Skill listing baseline across turns and hot reload', async () => {
+    const { mainRoot } = createDirs();
+    const { config } = createConfig({
+      directories: [mainRoot],
+      targetDir: mainRoot,
+    });
+    let ctx: AttachmentToolUseContext | undefined;
+    vi.mocked(getAttachmentMessages).mockImplementation((async (
+      _input: string,
+      context: AttachmentToolUseContext,
+    ) => {
+      ctx = context;
+      return [];
+    }) as never);
+    const { result } = await renderOrchestrator(config);
+    await result.current.submitQuery('initial');
+    ctx!.sentSkillFingerprints.set(
+      ctx!.agentId ?? 'main',
+      new Map([['inspect', 'digest']]),
+    );
+
+    for (const [listener] of vi.mocked(config.onSkillChange).mock.calls) {
+      listener();
+    }
+    await result.current.submitQuery('after reload');
+    expect(
+      ctx!.sentSkillFingerprints.get(ctx!.agentId ?? 'main')?.get('inspect'),
+    ).toBe('digest');
+  });
+
   describe('raw input reminder baseline', () => {
     const lazyReminder = {
       type: 'attachment',
@@ -5533,6 +5825,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
             type: 'skill_listing',
             content: '- alpha: skill',
             names: ['alpha'],
+            fingerprints: [{ name: 'alpha', digest: 'a'.repeat(40) }],
             skillCount: 1,
             isInitial: true,
           },
@@ -5544,11 +5837,13 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
         ) => {
           attachmentCtx = ctx;
           const out: Message[] = [];
-          if (!ctx.sentSkillNames.get(ctx.agentId ?? 'main')?.has('alpha')) {
-            ctx.sentSkillNames.set(ctx.agentId ?? 'main', new Set(['alpha']));
-            ctx.sentSkillListingFingerprints = new Map([
-              [ctx.agentId ?? 'main', 'generated-fingerprint'],
-            ]);
+          if (
+            !ctx.sentSkillFingerprints.get(ctx.agentId ?? 'main')?.has('alpha')
+          ) {
+            ctx.sentSkillFingerprints.set(
+              ctx.agentId ?? 'main',
+              new Map([['alpha', 'a'.repeat(40)]]),
+            );
             out.push(skillMessage);
           }
           if (!ctx.announcedLazyMcpTools.has('mcp__files__read')) {
@@ -5598,10 +5893,10 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
         await result.current.submitQuery('first');
         if (failureKind !== 'write-failure') {
           expect([
-            ...attachmentCtx!.sentSkillNames.get(
+            ...attachmentCtx!.sentSkillFingerprints.get(
               attachmentCtx!.agentId ?? 'main',
             )!,
-          ]).toEqual(['alpha']);
+          ]).toEqual([['alpha', 'a'.repeat(40)]]);
           expect(attachmentCtx!.announcedLazyMcpTools.size).toBe(0);
         }
         if (failureKind === 'write-failure') {
@@ -5764,46 +6059,34 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     );
   });
 
-  describe(
-    'background wake businessId',
-    () => {
-      it(
-        'inherits B1 after B2 while allocating fresh request sets and resetting for user input',
-        async () => {
-          const mainRoot = mkdtempSync(
-            nodePath.join(
-              tmpdir(),
-              'qoder-background-wake-'
-            ),
-          );
-          const { config } = createConfig({
-            directories: [mainRoot],
-            targetDir: mainRoot,
-          });
-          const { result } = await renderOrchestrator(config);
-          await result.current.submitQuery('user B2');
-          const user = vi.mocked(query).mock.calls.at(-1)![0];
-          await result.current.submitQuery(
-            'background B1',
-            {
-              backgroundWakeBusinessId: 'B1',
-            }
-          );
-          const wake = vi.mocked(query).mock.calls.at(-1)![0];
-          expect(wake.businessInfo?.id).toBe('B1');
-          expect(wake.preallocatedRequestSetId).toEqual(expect.any(String));
-          expect(wake.preallocatedRequestSetId).not.toBe(
-            user.preallocatedRequestSetId,
-          );
-          expect(wake.preallocatedRequestSetId).not.toBe('B1');
-          await result.current.submitQuery('next user');
-          const next = vi.mocked(query).mock.calls.at(-1)![0];
-          expect(next.businessInfo?.id).toBe(next.preallocatedRequestSetId);
-          expect(next.businessInfo?.id).not.toBe('B1');
-        }
+  describe('background wake businessId', () => {
+    it('inherits B1 after B2 while allocating fresh request sets and resetting for user input', async () => {
+      const mainRoot = mkdtempSync(
+        nodePath.join(tmpdir(), 'qoder-background-wake-'),
       );
-    }
-  );
+      const { config } = createConfig({
+        directories: [mainRoot],
+        targetDir: mainRoot,
+      });
+      const { result } = await renderOrchestrator(config);
+      await result.current.submitQuery('user B2');
+      const user = vi.mocked(query).mock.calls.at(-1)![0];
+      await result.current.submitQuery('background B1', {
+        backgroundWakeBusinessId: 'B1',
+      });
+      const wake = vi.mocked(query).mock.calls.at(-1)![0];
+      expect(wake.businessInfo?.id).toBe('B1');
+      expect(wake.preallocatedRequestSetId).toEqual(expect.any(String));
+      expect(wake.preallocatedRequestSetId).not.toBe(
+        user.preallocatedRequestSetId,
+      );
+      expect(wake.preallocatedRequestSetId).not.toBe('B1');
+      await result.current.submitQuery('next user');
+      const next = vi.mocked(query).mock.calls.at(-1)![0];
+      expect(next.businessInfo?.id).toBe(next.preallocatedRequestSetId);
+      expect(next.businessInfo?.id).not.toBe('B1');
+    });
+  });
 
   it('retains the first title business model while a later turn selects another model', async () => {
     const { mainRoot } = createDirs();
@@ -5835,6 +6118,40 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     titleGate.resolve();
     await titleGate.promise;
     expect(firstTitle?.model_key).toBe('ultimate');
+  });
+
+  it('commits prepared skill output before sending the query', async () => {
+    const { mainRoot } = createDirs();
+    const { config } = createConfig({
+      directories: [mainRoot],
+      targetDir: mainRoot,
+    });
+    const beforeQuery = vi.fn();
+    vi.mocked(executeUserInput).mockResolvedValueOnce({
+      messages: [
+        {
+          type: 'user',
+          uuid: 'prepared-skill',
+          isMeta: true,
+          message: { role: 'user', content: 'prepared skill body' },
+        } as Message,
+      ],
+      shouldQuery: true,
+      beforeQuery,
+    });
+    const { result, unmount } = await renderOrchestrator(config);
+    try {
+      await result.current.submitQuery('/skill', { useInputProcessor: true });
+      expect(beforeQuery).toHaveBeenCalledOnce();
+      expect(beforeQuery).toHaveBeenCalledBefore(vi.mocked(query));
+      expect(
+        result.current
+          .getMessages()
+          .some((message) => message.uuid === 'prepared-skill'),
+      ).toBe(true);
+    } finally {
+      unmount();
+    }
   });
 
   it('does not generate an ai-title for a local slash command', async () => {
@@ -6261,7 +6578,10 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     ).toBe(true);
   });
 
-  it('finishes the turn without waiting for a background prompt suggestion', async () => {
+  it('finishes TUI timing without waiting for a background prompt suggestion', async () => {
+    let clock = 100;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const reporter = captureTurnTiming();
     const { mainRoot } = createDirs();
     const { config } = createConfig({
       directories: [mainRoot],
@@ -6274,7 +6594,10 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
           resolveSuggestion = resolve;
         }),
     );
-    const finishTurn = vi.fn();
+    // Projection cleanup after main-result readiness is part of the entrypoint tail.
+    const finishTurn = vi.fn(() => {
+      clock += 5;
+    });
     try {
       const { result } = await renderOrchestrator(config, {
         runtimeProjection: { ...NOOP_RUNTIME_PROJECTION, finishTurn },
@@ -6284,8 +6607,32 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       await waitFor(() =>
         expect(coreMocks.tryGeneratePromptSuggestion).toHaveBeenCalledOnce(),
       );
+      const finished = reporter.mock.calls.find(
+        ([eventName]) => eventName === 'qwen_turn_finished',
+      )![1];
+      expect(finished).toMatchObject({
+        duration_ms: 5,
+        timing_complete: true,
+        unattributed_ms: 0,
+      });
+      const timeline = JSON.parse(finished['phase_timing_json'] as string);
+      expect(timeline).toMatchObject({
+        result_ready_ms: 0,
+        phases_ms: { post_result: 5 },
+      });
+      expect(timeline.phases_ms.finalization ?? 0).toBe(0);
+      clock += 30_000;
+      resolveSuggestion(null);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(
+        reporter.mock.calls.filter(
+          ([eventName]) => eventName === 'qwen_turn_finished',
+        ),
+      ).toHaveLength(1);
     } finally {
       resolveSuggestion?.(null);
+      reporter.mockRestore();
+      now.mockRestore();
     }
   });
 
@@ -7309,7 +7656,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
         tools: expect.any(Array),
       }),
     );
-    expect(sessionStatsService.setLastPromptTokenCount).toHaveBeenLastCalledWith(
+    expect(uiTelemetryService.setLastPromptTokenCount).toHaveBeenLastCalledWith(
       52003,
     );
     unmount();
@@ -7795,28 +8142,98 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     );
   });
 
-  it('preallocates one requestSetId shared by the turn query and its business info', async () => {
+  it('passes effectiveModel for in-query compaction and leaves manual compact to finalize defaults', async () => {
     const { mainRoot } = createDirs();
     const { config } = createConfig({
       directories: [mainRoot],
       targetDir: mainRoot,
     });
-    const { result } = await renderOrchestrator(config);
-
-    await result.current.submitQuery('trace this query');
-
-    const queryOptions = vi.mocked(query).mock.calls[0]?.[0] as
-      | {
-          preallocatedRequestSetId?: string;
-          businessInfo?: { id: string };
-        }
+    vi.mocked(executeUserInput).mockResolvedValueOnce({
+      shouldQuery: true,
+      messages: [],
+      model: 'slash-override-model',
+    });
+    let inQueryCompress:
+      | ((prior: Message[], next: Message[]) => Promise<readonly Message[]>)
       | undefined;
+    vi.mocked(query).mockImplementationOnce(async function* (options: {
+      onCompressionCompleted?: (
+        prior: Message[],
+        next: Message[],
+      ) => Promise<readonly Message[]>;
+    }) {
+      inQueryCompress = options.onCompressionCompleted;
+      yield* [];
+      return { reason: 'end_turn' };
+    } as never);
+    vi.mocked(applyPostCompact).mockImplementation(async (_prior, next) => next);
 
-    expect(queryOptions?.preallocatedRequestSetId).toEqual(expect.any(String));
-    // 计量与请求集锚在同一次 turn 上：businessInfo.id 就是预分配的 requestSetId。
-    expect(queryOptions?.businessInfo?.id).toBe(
-      queryOptions?.preallocatedRequestSetId,
+    const { result, unmount } = await renderOrchestrator(config);
+    try {
+      await result.current.submitQuery('/custom-cmd', {
+        useInputProcessor: true,
+      });
+      expect(inQueryCompress).toBeDefined();
+
+      const prior = [createUserMessage('old')];
+      const next = [createUserMessage('summary')];
+      await inQueryCompress!(prior, next);
+      expect(
+        vi.mocked(applyPostCompact).mock.calls.at(-1)?.[2].externalContext,
+      ).toMatchObject({
+        effectiveModel: 'slash-override-model',
+      });
+
+      const pipeline = coreMocks.compressionPipelineInstances.at(-1)!;
+      pipeline.compress.mockResolvedValueOnce({
+        newHistory: next,
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 20,
+          compressionStatus: 'compressed',
+        },
+      });
+      await result.current.runManualCompress();
+      const manualExternalContext = vi
+        .mocked(applyPostCompact)
+        .mock.calls.at(-1)?.[2].externalContext;
+      expect(manualExternalContext?.effectiveModel).toBeUndefined();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('预分配 requestSetId 贯通查询及回合生命周期事件', async () => {
+    const { EVENT_NAMES } = await import(
+      '../../../../core/src/telemetry/eventNames.js'
     );
+    const emit = captureTurnTiming();
+    const { mainRoot } = createDirs();
+    const { config } = createConfig({
+      directories: [mainRoot],
+      targetDir: mainRoot,
+    });
+    const { result, unmount } = await renderOrchestrator(config);
+    try {
+      await result.current.submitQuery('trace this query');
+      const queryOptions = vi.mocked(query).mock.calls[0]?.[0];
+      const requestSetId = queryOptions?.preallocatedRequestSetId;
+      expect(requestSetId).toEqual(expect.any(String));
+      expect(queryOptions?.userMessage?.requestSetId).toBe(requestSetId);
+      for (const eventType of [
+        EVENT_NAMES.TURN_STARTED,
+        EVENT_NAMES.TURN_FINISHED,
+      ]) {
+        expect(
+          emit.mock.calls
+            .filter(([eventName]) => eventName === eventType)
+            .map(([, attributes]) => attributes?.['request_set_id']),
+        ).toEqual([requestSetId]);
+      }
+    } finally {
+      unmount();
+      emit.mockRestore();
+    }
   });
 
   it('generates distinct user message UUIDs for separate TUI owners of the same resumed session', async () => {
@@ -7905,6 +8322,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       uuid: 'local-session-original',
       timestamp: '2026-11-02T12:00:00Z',
     };
+    const extraHeaders = { [Symbol('per-input metadata')]: 'test-model' };
     vi.mocked(executeUserInput).mockResolvedValueOnce({
       messages: [
         {
@@ -7919,6 +8337,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
       contentBlocks,
       userMessage,
       hideFromDisplay: true,
+      extraHeaders,
     });
     expect(executeUserInput).toHaveBeenCalledWith(
       [
@@ -7932,6 +8351,7 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     expect(vi.mocked(query).mock.calls[0]?.[0]?.userMessage).toEqual(
       expect.objectContaining(userMessage),
     );
+    expect(vi.mocked(query).mock.calls[0]?.[0]?.extraHeaders).toEqual(extraHeaders);
     expect(
       coreMocks.fileHistoryManagerInstances.at(-1)?.makeSnapshot,
     ).toHaveBeenCalledWith(userMessage.uuid);
@@ -7963,3 +8383,17 @@ describe('useLocalTuiSessionOrchestrator worktree resume rebinding', () => {
     ).toHaveBeenCalledWith('provided-user-message-id');
   });
 });
+
+function captureTurnTiming() {
+  const record = vi.fn<
+    (name: string, fields: Record<string, unknown>) => boolean
+  >(() => true);
+  const debug = vi
+    .spyOn(localTimingLogger, 'debug')
+    .mockImplementation((tag, ...args) => {
+      const fields = args[0] as Record<string, unknown> | undefined;
+      if (tag === '[timing]' && typeof fields?.['event'] === 'string')
+        record(fields['event'], fields);
+    });
+  return Object.assign(record, { mockRestore: () => debug.mockRestore() });
+}

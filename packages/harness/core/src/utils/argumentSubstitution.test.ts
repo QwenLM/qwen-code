@@ -169,9 +169,125 @@ describe('substituteArguments', () => {
       'A: only-one, B: , C: ',
     );
   });
+
+  it('matches a declared name before a shorter built-in placeholder', () => {
+    expect(
+      substituteArguments(
+        'file=$ARGUMENTS_FILE mode=$mode first=$ARGUMENTS[0] all=$ARGUMENTS',
+        'foo bar',
+        true,
+        ['ARGUMENTS_FILE', 'mode'],
+      ),
+    ).toBe('file=foo mode=bar first=foo all=foo bar');
+  });
+
+  it('does not interpret $& or $$ in named argument values', () => {
+    expect(
+      substituteArguments('Val: $pattern', "'a$$b$&c'", true, ['pattern']),
+    ).toBe('Val: a$$b$&c');
+  });
+
+  it('does not re-expand placeholders inside named or positional argument values', () => {
+    expect(
+      substituteArguments(
+        'Named: $pattern, First: $ARGUMENTS[0], Second: $1, All: $ARGUMENTS',
+        '"$1 $ARGUMENTS" literal',
+        true,
+        ['pattern'],
+      ),
+    ).toBe(
+      'Named: $1 $ARGUMENTS, First: $1 $ARGUMENTS, Second: literal, All: "$1 $ARGUMENTS" literal',
+    );
+  });
+
+  it('does not append arguments when placeholder value equals the literal placeholder', () => {
+    expect(substituteArguments('Hello $ARGUMENTS', '$ARGUMENTS')).toBe(
+      'Hello $ARGUMENTS',
+    );
+  });
 });
 
 describe('substituteSkillBody', () => {
+  it('only expands environment and plugin variables in the template', () => {
+    const args = '${QWEN_SKILL_DIR} ${CLAUDE_PLUGIN_ROOT}';
+    const options = {
+      args,
+      skillDir: '/skills/$0',
+      sessionId: 'id',
+      pluginPath: '/plugin',
+    };
+    expect(substituteSkillBody({ body: `${args} | $ARGUMENTS` }, options)).toBe(
+      `/skills/$0 /plugin | ${args}`,
+    );
+    expect(substituteSkillBody({ body: 'Print' }, options)).toBe(
+      `Print\n\nARGUMENTS: ${args}`,
+    );
+  });
+
+  it.each([
+    ['green', 'green $target'],
+    ['green ""', 'green '],
+    ['', '$source $target'],
+  ])(
+    'distinguishes absent and empty named arguments with %j',
+    (args, expected) => {
+      expect(
+        substituteSkillBody(
+          {
+            body: '$source $target',
+            arguments: [{ name: 'source' }, { name: 'target' }],
+          },
+          { args, skillDir: '/skills/example', sessionId: 'session' },
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  it.each([
+    {
+      args: 'green',
+      expected: 'all=<green> short=<green|$1> indexed=<green|$ARGUMENTS[1]>',
+    },
+    {
+      args: 'green ""',
+      expected: 'all=<green ""> short=<green|> indexed=<green|>',
+    },
+    {
+      args: '$1 "$ARGUMENTS"',
+      expected:
+        'all=<$1 "$ARGUMENTS"> short=<$1|$ARGUMENTS> indexed=<$1|$ARGUMENTS>',
+    },
+    {
+      args: '',
+      expected: 'all=<> short=<$0|$1> indexed=<$ARGUMENTS[0]|$ARGUMENTS[1]>',
+    },
+    {
+      args: undefined,
+      expected: 'all=<> short=<$0|$1> indexed=<$ARGUMENTS[0]|$ARGUMENTS[1]>',
+    },
+  ])('preserves missing positional placeholders with args $args', ({
+    args,
+    expected,
+  }) => {
+    const body =
+      'all=<$ARGUMENTS> short=<$0|$1> indexed=<$ARGUMENTS[0]|$ARGUMENTS[1]>';
+    expect(
+      substituteSkillBody(
+        { body },
+        { args, skillDir: '/skills/example', sessionId: 'session' },
+      ),
+    ).toBe(expected);
+  });
+
+  it('appends supplied arguments if no placeholder is resolved', () => {
+    const body = 'short=<$4> indexed=<$ARGUMENTS[4]>';
+    expect(
+      substituteSkillBody(
+        { body },
+        { args: 'green', skillDir: '/skills/example', sessionId: 'session' },
+      ),
+    ).toBe(`${body}\n\nARGUMENTS: green`);
+  });
   it.each([false, true])(
     'keeps brand template markers literal (builtin: %s)',
     (isBuiltin) => {

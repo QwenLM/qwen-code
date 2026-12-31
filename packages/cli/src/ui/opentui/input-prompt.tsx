@@ -55,7 +55,9 @@ import {
 } from './input-prompt-key.js';
 import type { KeyEvent, PasteEvent, TextareaRenderable } from '@opentui/core';
 import { decodePasteBytes } from '@opentui/core';
-import { ApprovalMode, Storage, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   clipboardHasImage,
   saveClipboardImage,
@@ -119,6 +121,7 @@ import {
 } from '../utils/textUtils.js';
 import { C } from './theme.js';
 import { useBatchSafeCursor, useBatchSafeState } from './batch-cursor.js';
+import { useWheelHoverGuard } from './dialogs-shared.js';
 import { useFollowupSuggestionsCLI } from '../hooks/useFollowupSuggestions.js';
 import { useAtCompletion } from '../hooks/useAtCompletion.js';
 import { categoryLabel } from '../components/SuggestionsDisplay.js';
@@ -131,7 +134,7 @@ import {
 import { OpenTuiVoiceIndicator } from './OpenTuiVoiceIndicator.js';
 import { Command, matchesCommand, toOriginalKey } from './key-map.js';
 import { loadInteractiveCommands } from './slash-dispatch.js';
-import { useSubscriptionCommandVisibility } from '../hooks/use-subscription-command-visibility.js';
+import { usePresentedCommands } from '../hooks/use-presented-commands.js';
 import {
   CompletionMode,
   EscapeClearModel,
@@ -206,7 +209,7 @@ function buildCompletionContext(
   } as unknown as CommandContext;
 }
 
-const DEFAULT_PLACEHOLDER = '  Type your message or @path/to/file';
+const DEFAULT_PLACEHOLDER = 'Type your message or @path/to/file';
 const ESCAPE_ARM_HINT = 'Press Esc again to clear.';
 const noPathInference = () => false;
 /** Floor a described `@` row keeps for its description (ink parity). */
@@ -348,6 +351,17 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const shellModeRef = useRef(shellModeActive);
   shellModeRef.current = shellModeActive;
   const editorRef = useRef<TextareaRenderable | null>(null);
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (focus) {
+      editor.focusable = true;
+      editor.focus();
+    } else {
+      editor.blur();
+      editor.focusable = false;
+    }
+  }, [focus]);
   const scrollCursorBefore = useRef<number | null>(null);
   const vimModeEnabled = props.vim?.enabled ?? false;
   const userMessagesRef = useRef(userMessages);
@@ -524,6 +538,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     cursorRef: activeIndexRef,
     setCursor: setActiveIndex,
   } = useBatchSafeCursor();
+  const suggestionHoverGuard = useWheelHoverGuard();
   const activeIndex = searchActive
     ? search.activeSuggestionIndex
     : completionIndex;
@@ -556,10 +571,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const restoredQueueDraftRef = useRef<OpenTuiRestoredDraft | null>(null);
   const dismissedUntilChangeRef = useRef<string | null>(null);
   const [commands, setCommands] = useState<readonly SlashCommand[]>([]);
-  const presentedCommands = useSubscriptionCommandVisibility(
-    commands,
-    config ?? null,
-  );
+  const presentedCommands = usePresentedCommands(commands, config ?? null);
   const commandsRef = useRef(presentedCommands);
   useLayoutEffect(() => {
     commandsRef.current = presentedCommands;
@@ -932,7 +944,9 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
                   submittedPrompt:
                     restoredProvenanceRef.current?.text === current
                       ? restoredProvenanceRef.current.submittedPrompt
-                      : current,
+                      : unknownHistoryInputRef.current
+                        ? undefined
+                        : current,
                   humanInput: unknownHistoryInputRef.current
                     ? undefined
                     : { text: expandedCurrent },
@@ -1014,11 +1028,13 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       if (!el || !raw.trim() || claimedDraftRef.current) return;
       const draft = draftRef.current;
       claimedDraftRef.current = draft;
+      const hasUnknownInput = unknownHistoryInputRef.current;
       const submittedPrompt =
         restoredProvenanceRef.current?.text === raw
           ? restoredProvenanceRef.current.submittedPrompt
-          : raw;
-      const hasUnknownInput = unknownHistoryInputRef.current;
+          : hasUnknownInput
+            ? undefined
+            : raw;
       const restoredDraft = restoredQueueDraftRef.current ?? undefined;
       draftRef.current = newDraft();
       replaceText('');
@@ -1055,9 +1071,12 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         submission = {
           text: modelText,
           imagePaths: draft.attachments.map((attachment) => attachment.path),
-          submittedPrompt: [submittedPrompt, ...draft.fallback]
-            .filter(Boolean)
-            .join('\n\n'),
+          submittedPrompt:
+            submittedPrompt === undefined
+              ? undefined
+              : [submittedPrompt, ...draft.fallback]
+                  .filter(Boolean)
+                  .join('\n\n') || undefined,
           deferUntilIdle,
           displayText,
           humanInput: hasUnknownInput
@@ -1111,10 +1130,39 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     ],
   );
 
+  const voiceInput = usePromptVoiceInput({
+    ...props.voice,
+    config,
+    buffer,
+    onSubmit: (text) => {
+      invalidateImportedInput();
+      void submitDraft(text);
+    },
+  });
+  const { isActive: isVoiceActive, cancelRecording: cancelVoiceRecording } =
+    voiceInput;
+
+  // Floating modals keep the composer mounted underneath with focus={false}.
+  // Cancel any active voice capture or in-flight transcription when focus
+  // leaves the composer so a stale transcript can never clobber a later draft.
+  const prevFocusForVoiceRef = useRef(focus);
+  useEffect(() => {
+    if (prevFocusForVoiceRef.current && !focus) {
+      cancelVoiceRecording?.();
+    }
+    prevFocusForVoiceRef.current = focus;
+  }, [focus, cancelVoiceRecording]);
+
   useEffect(() => {
     if (!props.composerHandle) return;
     props.composerHandle.current = {
       getText: () => bufferRef.current.text,
+      isInputBusy: () =>
+        claimedDraftRef.current !== null ||
+        cancelPendingRef.current ||
+        draftRef.current.pending !== null ||
+        (searchActiveRef.current && searchSnapshot.current.text !== '') ||
+        isVoiceActive?.() === true,
       setText: (text) => {
         replaceText(text);
       },
@@ -1136,6 +1184,8 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     props.composerHandle,
     cancelTurn,
     submitDraft,
+    isVoiceActive,
+    searchActiveRef,
     invalidateImportedInput,
     replaceText,
     restoreSubmission,
@@ -1263,7 +1313,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         notify('Could not save clipboard image. Paste the image again.');
       }
       if (!isCurrent()) return { paths: [] };
-      const text = await readClipboardText();
+      const text = await readClipboardText(notify);
       return { paths: [], ...(text ? { fallback: text } : {}) };
     });
   }, [queuePaste]);
@@ -1464,16 +1514,6 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       }
     }
   }, [props.preferredEditor, renderer, onNotice, replaceText]);
-
-  const voiceInput = usePromptVoiceInput({
-    ...props.voice,
-    config,
-    buffer,
-    onSubmit: (text) => {
-      invalidateImportedInput();
-      void submitDraft(text);
-    },
-  });
 
   // ── keyboard: global handlers run BEFORE the focused editor, so
   //    preventDefault here keeps the editor from double-handling a key ─────
@@ -2168,15 +2208,16 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const columns = Math.max(width, 1);
   const renderedLabel = truncateToWidth(
     sanitizeTerminalLine(voiceStatusLabel ?? topRightLabel ?? ''),
-    columns - 5,
+    Math.max(0, columns - 5),
   );
   const labelWidth = renderedLabel
     ? getCachedStringWidth(renderedLabel) + 4
     : 0;
-  const dashLine = '─'.repeat(columns - labelWidth);
+  const dashLine = '─'.repeat(Math.max(0, columns - labelWidth));
   const topBorderLine = renderedLabel
     ? `${dashLine} ${renderedLabel} ──`
     : dashLine;
+  const bottomBorderLine = '─'.repeat(columns);
   const { visible, startIndex, hasMoreAbove, hasMoreBelow } = suggestionWindow(
     suggestions,
     activeIndex,
@@ -2261,9 +2302,6 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       </text>
       <box
         flexDirection="row"
-        border={['bottom']}
-        borderStyle="single"
-        borderColor={borderColor}
         onMouse={(event) => {
           const editor = editorRef.current;
           if (!focus || !editor || event.target !== editor) return;
@@ -2291,7 +2329,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           placeholder={
             availableSuggestion ??
             (vimModeEnabled
-              ? '  ' + t("Press 'i' for INSERT mode and 'Esc' for NORMAL mode.")
+              ? t("Press 'i' for INSERT mode and 'Esc' for NORMAL mode.")
               : placeholder)
           }
           placeholderColor={C.dim}
@@ -2322,23 +2360,57 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           ]}
         />
       </box>
+      {!props.screenReader && <text fg={borderColor}>{bottomBorderLine}</text>}
       {showDropdown && (
-        <box flexDirection="column" marginLeft={2} marginRight={2}>
+        <box
+          flexDirection="column"
+          marginLeft={2}
+          marginRight={2}
+          onMouseScroll={(event) => {
+            const direction = event.scroll?.direction;
+            if (direction !== 'up' && direction !== 'down') return;
+            event.stopPropagation?.();
+            suggestionHoverGuard.recordWheel(event);
+            if (searchActiveRef.current) {
+              if (direction === 'up') search.navigateUp(false);
+              else search.navigateDown(false);
+              return;
+            }
+            if (suggestions.length <= 1) return;
+            const prev = activeIndexRef.current;
+            const last = suggestions.length - 1;
+            const next =
+              direction === 'up'
+                ? Math.max(0, prev - 1)
+                : Math.min(last, prev + 1);
+            if (next === prev) return;
+            suggestionNavigatedRef.current = true;
+            setActiveIndex(next);
+          }}
+        >
           {loadingSuggestions && <text fg={C.dim}>Loading suggestions...</text>}
           {categoryTabs.length > 2 && (
             <box flexDirection="row" marginBottom={1}>
               {categoryTabs.map((cat, i) => {
                 const active = cat === atCategory;
                 return (
-                  <box key={cat} marginLeft={i === 0 ? 0 : 1}>
+                  <box
+                    key={cat}
+                    marginLeft={i === 0 ? 0 : 1}
+                    onMouseUp={() => {
+                      setActiveCategory(cat);
+                      setActiveIndex(0);
+                    }}
+                  >
                     <text
                       id={
                         active
                           ? 'screen-reader-selected-category'
                           : 'screen-reader-unselected-category'
                       }
-                      fg={active ? C.hover : C.dim}
-                      bg={active ? C.accent : undefined}
+                      fg={active ? C.text : C.dim}
+                      bg={active ? C.hover : undefined}
+                      attributes={active ? 1 : 0}
                     >
                       {` ${categoryLabel(cat)} `}
                     </text>
@@ -2465,6 +2537,15 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
                     : 'screen-reader-unselected-suggestion'
                 }
                 flexDirection="row"
+                backgroundColor={isActive ? C.hover : undefined}
+                onMouseOver={(event) => {
+                  if (suggestionHoverGuard.shouldIgnoreHover(event)) return;
+                  suggestionNavigatedRef.current = true;
+                  setActiveIndex(originalIndex);
+                }}
+                onMouseUp={() => {
+                  acceptSuggestion(originalIndex, true);
+                }}
               >
                 <box width={2} flexShrink={0}>
                   <text fg={color}>{isActive ? '> ' : '  '}</text>
@@ -2513,10 +2594,12 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
               </box>
             );
           })}
-          {hasMoreBelow && <text fg={C.text}>▼</text>}
-          {suggestions.length > MAX_SUGGESTIONS_TO_SHOW && (
+          {(hasMoreBelow || suggestions.length > MAX_SUGGESTIONS_TO_SHOW) && (
             <text fg={C.dim}>
-              ({activeIndex + 1}/{suggestions.length})
+              {hasMoreBelow ? '▼ ' : '  '}
+              {suggestions.length > MAX_SUGGESTIONS_TO_SHOW
+                ? `(${activeIndex + 1}/${suggestions.length})`
+                : ''}
             </text>
           )}
         </box>

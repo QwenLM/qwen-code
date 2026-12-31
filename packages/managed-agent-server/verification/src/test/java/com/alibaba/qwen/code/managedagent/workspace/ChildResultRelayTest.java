@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
+import com.alibaba.qwen.code.managedagent.CallerThreadPool;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -7,20 +8,29 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChildWorkspaceStore;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.BootstrapAdmission;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.DispatchRuntime;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.PendingChild;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.RelayRow;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.TurnLine;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,9 +38,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -50,12 +65,15 @@ class ChildResultRelayTest {
     private JdbcChildResultRelayStore store;
     private ManagedAgentService sessions;
     private RuntimeBrokerService broker;
+    private ObjectProvider<RuntimeBrokerOperations> provider;
     private RecordingHarness harness;
     private ChildResultRelay relay;
     private ChildLifecycleAdmissions childCloses;
     private ChildWorkspaceService childWorkspaces;
     private PendingChild pending;
     private AtomicReference<RelayRow> row;
+    private final AtomicReference<TurnLine> bootstrapTurn = new AtomicReference<>();
+    private final AtomicReference<Long> clock = new AtomicReference<>();
     private long now;
 
     private static final class RecordingHarness implements HarnessConnector {
@@ -84,13 +102,9 @@ class ChildResultRelayTest {
         @Override
         public HarnessConnector.Admission submit(String tenantId,
                 String sessionId, String promptId,
-                List<Map<String, Object>> input, String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                List<Map<String, Object>> input, String payloadDigest,
+                String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
@@ -149,19 +163,64 @@ class ChildResultRelayTest {
         }
     }
 
+    @Test
+    void missingCreationReceiptNeverDeliversOrClosesFromAnUnrelatedCompletedTurn() {
+        when(store.bootstrapAdmission(TENANT, PARENT, RUN, "creation-key", CHILD))
+                .thenThrow(new IllegalStateException("Child creation receipt is unavailable"));
+        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine("later", "COMPLETED", now, null, true, "later-epoch"));
+        when(store.executionState(TENANT, PARENT, RUN)).thenReturn("intent");
+        for (String phase : List.of("watching", "binding")) {
+            row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD, phase, "owner", now + 30_000,
+                    63, 0, null, now, now));
+            relay.scan();
+            assertThat(row.get().state()).isEqualTo(phase);
+            assertThat(harness.operations).isEmpty();
+        }
+        verify(store, never()).terminalResultText(TENANT, CHILD, "later");
+        verify(childCloses, never()).admitChildClose(TENANT, PARENT, CHILD, RUN);
+    }
+
+    private RuntimeBindingRecord privateBinding() {
+        bootstrapTurn.compareAndSet(null, new TurnLine("turn-1", "RUNNING", null, null, true, null));
+        var scope = new RuntimeScope(TENANT, "workspace", "2", "/workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        var binding = mock(RuntimeBindingRecord.class);
+        when(binding.getRequest()).thenReturn(new RuntimeProvisionRequest(scope, CHILD, "local-process", "storage"));
+        return binding;
+    }
+
+    private void relayOn(ThreadPoolExecutor pool) {
+        relayOn(pool, 10_000);
+    }
+
+    private void relayOn(ThreadPoolExecutor pool, long renewMillis) {
+        stopRenewals();
+        relay = new ChildResultRelay(store, sessions, provider, harness,
+                new ObjectMapper(), childCloses, childWorkspaces, pool, clock::get, renewMillis);
+    }
+
+    @AfterEach
+    void stopRenewals() {
+        if (relay != null) {
+            relay.stopRenewals();
+        }
+    }
+
     @BeforeEach
     void setUp() throws Exception {
         store = mock(JdbcChildResultRelayStore.class);
+        when(store.bootstrapAdmission(TENANT, PARENT, RUN, "creation-key", CHILD)).thenAnswer(ignored -> {
+            var turn = bootstrapTurn.get();
+            return turn == null ? null : new BootstrapAdmission(turn, "prompt", "workspace", 2, true);
+        });
         sessions = mock(ManagedAgentService.class);
         broker = mock(RuntimeBrokerService.class);
-        ObjectProvider<com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations> provider =
-                Mockito.mock(ObjectProvider.class);
+        provider = Mockito.mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenAnswer(ignored -> broker);
         harness = new RecordingHarness();
         childCloses = mock(ChildLifecycleAdmissions.class);
         when(childCloses.closeSupported()).thenReturn(true);
         now = 1_000_000L;
-        AtomicReference<Long> clock = new AtomicReference<>(now);
+        clock.set(now);
         childWorkspaces = mock(ChildWorkspaceService.class);
         when(childWorkspaces.capable()).thenReturn(true);
         // As the store does: a recorded finish request answers its row;
@@ -187,8 +246,7 @@ class ChildResultRelayTest {
                     }
                     return withFinish(before, finish);
                 });
-        relay = new ChildResultRelay(store, sessions, provider, harness,
-                new ObjectMapper(), childCloses, childWorkspaces, clock::get);
+        relayOn(new CallerThreadPool());
         pending = new PendingChild(TENANT, PARENT, RUN, 1, "planned",
                 "resource-body");
         row = new AtomicReference<>(new RelayRow(TENANT, PARENT, RUN,
@@ -284,14 +342,14 @@ class ChildResultRelayTest {
         when(sessions.createChildSession(TENANT, PARENT, RUN,
                 "audit the diff", "review", false)).thenReturn(
                     new CommandAdmission(CHILD, null, "accepted", false));
-        RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
+        RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
         when(binding.getGeneration()).thenReturn(7L);
-        when(broker.findLatestBindingByHarnessSession(TENANT, CHILD))
+        when(broker.findChildDispatchBinding(Mockito.eq(TENANT), Mockito.eq(CHILD), Mockito.eq("prompt"), Mockito.anyBoolean(), Mockito.eq(false), Mockito.eq(true)))
                 .thenReturn(binding);
         relay.scan();
         relay.scan();
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -306,15 +364,37 @@ class ChildResultRelayTest {
     }
 
     @Test
+    void passesTheSettingsOfTheLaunchingTurnToTheChild() throws Exception {
+        String environment = "{\"PROJECT_ID\":\"alpha\",\"RESOURCE_GROUP_ID\":null}";
+        String instructions = "{\"resourceId\":\"host-instructions-a\"}";
+        String skills = "[\"export\"]";
+        when(store.readResource(TENANT, PARENT, "resource-input")).thenReturn(
+                "{\"description\":\"audit the diff\",\"prompt\":\"review\",\"shellEnvironment\":" + environment
+                        + ",\"hostInstructionsRef\":" + instructions + ",\"disabledSkills\":" + skills + "}");
+        when(sessions.createChildSession(TENANT, PARENT, RUN, "audit the diff", "review", false, null,
+                new ObjectMapper().readTree(environment), new ObjectMapper().readTree(instructions),
+                new ObjectMapper().readTree(skills)))
+                .thenReturn(new CommandAdmission(CHILD, null, "accepted", false));
+        relay.scan();
+        assertThat(row.get().childSessionId()).isEqualTo(CHILD);
+    }
+
+    @Test
     void drivesAChildFromCreationToDelivery() {
         when(sessions.createChildSession(TENANT, PARENT, RUN,
                 "audit the diff", "review", false)).thenReturn(
                     new CommandAdmission(CHILD, null, "accepted", false));
+        var original = new TurnLine("turn-1", "COMPLETED", now + 1L, null, true, "child-epoch");
+        when(store.bootstrapAdmission(TENANT, PARENT, RUN, "creation-key", CHILD))
+                .thenReturn(new BootstrapAdmission(original, "prompt", "workspace", 2, false));
+        var scope = new RuntimeScope(TENANT, "workspace", "2", "/workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
         RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
-        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getBindingId()).thenReturn("shared-at-admission");
         when(binding.getGeneration()).thenReturn(7L);
-        when(broker.findLatestBindingByHarnessSession(TENANT, CHILD))
-                .thenReturn(binding);
+        when(binding.getState()).thenReturn(RuntimeBindingRecord.State.READY);
+        when(binding.getRequest()).thenReturn(new RuntimeProvisionRequest(scope, null, "local-process", "storage"));
+        when(store.dispatchRuntime(TENANT, CHILD, "prompt")).thenReturn(new DispatchRuntime("shared-at-admission", 7));
+        when(broker.recordedChildDispatchBinding(TENANT, "shared-at-admission", 7)).thenReturn(binding);
 
         relay.scan();
         assertThat(row.get().state()).isEqualTo("binding");
@@ -326,9 +406,9 @@ class ChildResultRelayTest {
                 .map(operation -> operation.get("kind")))
                 .containsExactly("dispatch_started", "attach");
 
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
-                new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
-                        null));
+        assertThat(harness.operations.getFirst()).containsEntry("runtimeBindingId", "shared-at-admission")
+                .containsEntry("generation", "7");
+        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine("unrelated", "RUNNING", null, null, true, null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
                 .thenReturn("审阅通过");
         relay.scan();
@@ -369,15 +449,20 @@ class ChildResultRelayTest {
                         + "\"definitionRevision\":1,"
                         + "\"definitionDigest\":\"" + "a".repeat(64)
                         + "\"},\"script\":\"return args.x + 1;\","
-                        + "\"args\":{\"x\":1}}");
+                        + "\"args\":{\"x\":1},\"shellEnvironment\":{\"PROJECT_ID\":\"alpha\"},"
+                        + "\"hostInstructionsRef\":{\"resourceId\":\"host-instructions-a\"},"
+                        + "\"disabledSkills\":[\"export\"]}");
+        var environment = new ObjectMapper().createObjectNode().put("PROJECT_ID", "alpha");
+        var instructions = new ObjectMapper().createObjectNode().put("resourceId", "host-instructions-a");
+        var skills = new ObjectMapper().createArrayNode().add("export");
         when(sessions.createWorkflowChildSession(TENANT, PARENT, RUN,
                 "workflow/audit", 1L, "a".repeat(64), "return args.x + 1;",
-                Map.of("x", 1))).thenReturn(
+                Map.of("x", 1), environment, instructions, skills)).thenReturn(
                     new CommandAdmission(CHILD, null, "accepted", false));
-        RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
+        RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
         when(binding.getGeneration()).thenReturn(7L);
-        when(broker.findLatestBindingByHarnessSession(TENANT, CHILD))
+        when(broker.findChildDispatchBinding(Mockito.eq(TENANT), Mockito.eq(CHILD), Mockito.eq("prompt"), Mockito.anyBoolean(), Mockito.eq(false), Mockito.eq(true)))
                 .thenReturn(binding);
 
         relay.scan();
@@ -392,7 +477,7 @@ class ChildResultRelayTest {
                 .map(operation -> operation.get("kind")))
                 .containsExactly("dispatch_started", "attach");
 
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -428,7 +513,7 @@ class ChildResultRelayTest {
                 anyString(), anyString(), anyString(), Mockito.anyBoolean());
         verify(sessions, never()).createWorkflowChildSession(anyString(),
                 anyString(), anyString(), anyString(), anyLong(), anyString(),
-                anyString(), any());
+                anyString(), any(), any(), any(), any());
     }
 
     @Test
@@ -461,7 +546,7 @@ class ChildResultRelayTest {
         // The acceptance committed, but the advance to delivering died
         // with the reply: the row stays watching instead.
         when(store.hasAcceptance(TENANT, PARENT, RUN)).thenReturn(true);
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -483,7 +568,7 @@ class ChildResultRelayTest {
     void aRunningChildWaitsWithoutEatingAttempts(String recoveryCode) {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "RUNNING", now + 1L, recoveryCode.isEmpty() ? null : recoveryCode, true,
                         null));
         relay.scan();
@@ -506,7 +591,7 @@ class ChildResultRelayTest {
     void aWorkflowTurnMarkedRecoveryBlockedSettlesTheRunBlocked() {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "RUNNING", null,
                         AgentStateStore.WORKFLOW_RECOVERY_BLOCKED, true,
                         "epoch-old"));
@@ -534,7 +619,7 @@ class ChildResultRelayTest {
         when(childCloses.closeSupported()).thenReturn(false);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "RUNNING", null,
                         AgentStateStore.WORKFLOW_RECOVERY_BLOCKED, true,
                         "epoch-old"));
@@ -560,7 +645,7 @@ class ChildResultRelayTest {
     void aMarkedTurnInCancellingKeepsWaitingForTheCancel() {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "CANCELLING", null,
                         AgentStateStore.WORKFLOW_RECOVERY_BLOCKED, true,
                         "epoch-old"));
@@ -575,7 +660,7 @@ class ChildResultRelayTest {
     void aTurnFailureSettlesTheRunFailedWithoutAnAcceptance() {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "FAILED", now + 1L, "model", true,
                         null));
         relay.scan();
@@ -600,7 +685,7 @@ class ChildResultRelayTest {
         when(childCloses.closeSupported()).thenReturn(false);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "FAILED", now + 1L, "model", true,
                         null));
         relay.scan();
@@ -640,7 +725,7 @@ class ChildResultRelayTest {
         Mockito.when(childCloses.closeSupported()).thenReturn(true, false);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 63, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(null);
+        bootstrapTurn.set(null);
         relay.scan();
         verify(childCloses, Mockito.times(1)).closeSupported();
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
@@ -658,12 +743,12 @@ class ChildResultRelayTest {
         when(store.findLineageChild(TENANT, PARENT, RUN)).thenReturn(CHILD);
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn(
                 "intent");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "RUNNING", null, null, true, null));
-        RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
+        RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
         when(binding.getGeneration()).thenReturn(7L);
-        when(broker.findLatestBindingByHarnessSessionAnyState(TENANT, CHILD))
+        when(broker.findChildDispatchBinding(Mockito.eq(TENANT), Mockito.eq(CHILD), Mockito.eq("prompt"), Mockito.anyBoolean(), Mockito.eq(true), Mockito.eq(true)))
                 .thenReturn(binding);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", null,
                 "creating", "owner", now + 30_000, 63, 0, null, now, now));
@@ -709,7 +794,7 @@ class ChildResultRelayTest {
         when(childCloses.closeSupported()).thenReturn(false);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 63, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(null);
+        bootstrapTurn.set(null);
         relay.scan();
         verify(store).retainCloseDebt(any(RelayRow.class), anyString(),
                 Mockito.eq("unknown"), Mockito.eq(CHILD), anyLong(), any(),
@@ -751,7 +836,7 @@ class ChildResultRelayTest {
                 "close_debt", "owner", now + 30_000, 0, 0, null, now, now));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         verify(childCloses, never()).admitChildClose(anyString(), anyString(),
                 anyString(), anyString());
     }
@@ -939,12 +1024,12 @@ class ChildResultRelayTest {
                 .thenReturn(null, CHILD, CHILD, CHILD);
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn(
                 "intent");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "RUNNING", null, null, true, null));
-        RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
+        RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
         when(binding.getGeneration()).thenReturn(7L);
-        when(broker.findLatestBindingByHarnessSessionAnyState(TENANT, CHILD))
+        when(broker.findChildDispatchBinding(Mockito.eq(TENANT), Mockito.eq(CHILD), Mockito.eq("prompt"), Mockito.anyBoolean(), Mockito.eq(true), Mockito.eq(true)))
                 .thenReturn(binding);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", null,
                 "creating", "owner", now + 30_000, 63, 0, null, now, now));
@@ -1028,7 +1113,7 @@ class ChildResultRelayTest {
     void aFalteredCloseDelaysTheFailCommitUntilAdmitted() {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "FAILED", now + 1L, "model", true,
                         null));
         Mockito.doThrow(new IllegalStateException("admission refused"))
@@ -1066,7 +1151,7 @@ class ChildResultRelayTest {
     void anOverBoundResultSettlesQuotaWithItsClose() {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -1092,7 +1177,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 63, 0, null, now, now));
         // A settled Turn that yields no Turn line at all retried 64
         // times: the watcher defers until the give-up chain runs.
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(null);
+        bootstrapTurn.set(null);
         relay.scan();
         assertThat(row.get().state()).isEqualTo("unknown");
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
@@ -1180,14 +1265,17 @@ class ChildResultRelayTest {
                 "binding", "owner", now + 30_000, 63, 0, null, now, now));
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn(
                 "intent");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
-                new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
-                        null));
+        var original = new TurnLine("turn-1", "COMPLETED", now + 1L, null, true, "child-epoch");
+        when(store.bootstrapAdmission(TENANT, PARENT, RUN, "creation-key", CHILD))
+                .thenReturn(new BootstrapAdmission(original, "prompt", "workspace", 2, false));
+        when(store.dispatchRuntime(TENANT, CHILD, "prompt")).thenReturn(new DispatchRuntime("binding-1", 7));
         RuntimeBindingRecord retired = mock(RuntimeBindingRecord.class);
         when(retired.getBindingId()).thenReturn("binding-1");
         when(retired.getGeneration()).thenReturn(7L);
-        when(broker.findLatestBindingByHarnessSessionAnyState(TENANT, CHILD))
-                .thenReturn(retired);
+        var scope = new RuntimeScope(TENANT, "workspace", "2", "/workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        when(retired.getRequest()).thenReturn(new RuntimeProvisionRequest(scope, null, "local-process", "storage"));
+        when(retired.getState()).thenReturn(RuntimeBindingRecord.State.LOST);
+        when(broker.recordedChildDispatchBinding(TENANT, "binding-1", 7)).thenReturn(retired);
         relay.scan();
         assertThat(row.get().state()).isEqualTo("unknown");
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
@@ -1213,7 +1301,7 @@ class ChildResultRelayTest {
                 "binding", "owner", now + 30_000, 63, 0, null, now, now));
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn(
                 "intent");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "ACCEPTED", null, null, false, null));
         relay.scan();
         assertThat(row.get().state()).isEqualTo("binding");
@@ -1223,7 +1311,7 @@ class ChildResultRelayTest {
                 anyString(), anyString(), anyString());
         // The coordinator settles the admission as a pre-admission
         // failure: the named never-started pairing commits then.
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "FAILED", now + 1L,
                         "workspace_unavailable", false, null));
         RelayRow parked = row.get();
@@ -1253,13 +1341,13 @@ class ChildResultRelayTest {
                 "binding", "owner", now + 30_000, 63, 0, null, now, now));
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn(
                 "intent");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "CANCELLED", now + 1L, null, false,
                         null));
-        RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
+        RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
         when(binding.getGeneration()).thenReturn(7L);
-        when(broker.findLatestBindingByHarnessSessionAnyState(TENANT, CHILD))
+        when(broker.findChildDispatchBinding(Mockito.eq(TENANT), Mockito.eq(CHILD), Mockito.eq("prompt"), Mockito.anyBoolean(), Mockito.eq(true), Mockito.eq(true)))
                 .thenReturn(binding);
         relay.scan();
         assertThat(row.get().state()).isEqualTo("unknown");
@@ -1286,7 +1374,7 @@ class ChildResultRelayTest {
                 "binding", "owner", now + 30_000, 63, 0, null, now, now));
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn(
                 "intent");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "FAILED", now + 1L,
                         "workspace_unavailable", false, null));
         relay.scan();
@@ -1312,10 +1400,8 @@ class ChildResultRelayTest {
                 "binding", "owner", now + 30_000, 63, 0, null, now, now));
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn(
                 "intent");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "RUNNING", null, null, true, null));
-        when(broker.findLatestBindingByHarnessSession(TENANT, CHILD))
-                .thenReturn(null);
         relay.scan();
         assertThat(row.get().attempts()).isEqualTo(64);
         assertThat(row.get().state()).isEqualTo("binding");
@@ -1426,7 +1512,7 @@ class ChildResultRelayTest {
     private void watching() {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -1591,7 +1677,7 @@ class ChildResultRelayTest {
     @Test
     void waitsOutAParkedChildPastTheMessageTurnBound() {
         watching();
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "RUNNING", null,
                 AgentStateStore.HARNESS_ACTION_PARKED, true, "epoch-1"));
         holdsMessages();
@@ -1819,7 +1905,8 @@ class ChildResultRelayTest {
         return new JdbcChildWorkspaceStore.Row(TENANT, PARENT, RUN, WORKSPACE_ID,
                 "workspace", 1, "storage", ".", ".", ".", "b".repeat(40),
                 result, null, null, state, finish, outcome, conflicts, null,
-                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.WORKTREE);
+                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.WORKTREE,
+                true);
     }
 
     // ---- #13753 I3: snapshot runs ----
@@ -1836,7 +1923,8 @@ class ChildResultRelayTest {
         return new JdbcChildWorkspaceStore.Row(TENANT, PARENT, RUN, WORKSPACE_ID,
                 "workspace", 1, "storage", ".", ".", ".", "b".repeat(40),
                 null, null, null, state, finish, outcome, List.of(), null,
-                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.SNAPSHOT);
+                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.SNAPSHOT,
+                true);
     }
 
     private static JdbcChildWorkspaceStore.Row withFinish(
@@ -1851,7 +1939,7 @@ class ChildResultRelayTest {
                 row.outcomeCode(), row.conflictPaths(), row.lastError(),
                 row.claimedBy(), row.claimedUntil(), row.claimGeneration(),
                 row.attempts(), row.nextRetryAt(), row.createdAt(),
-                row.updatedAt(), row.workspaceMode());
+                row.updatedAt(), row.workspaceMode(), row.due());
     }
 
     private static ManagedAgentException refusal(String code) {
@@ -1870,7 +1958,7 @@ class ChildResultRelayTest {
         // Preparing: looked at again on the heartbeat, at no cost, with
         // the Git left to the child Workspace scan.
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(RelayRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
         verify(sessions, never()).createChildSession(anyString(), anyString(),
@@ -1899,7 +1987,7 @@ class ChildResultRelayTest {
                         JdbcChildWorkspaceStore.PREPARING, null, null));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(sessions, never()).createChildSession(anyString(), anyString(),
                 anyString(), anyString(), anyString(), Mockito.anyBoolean());
 
@@ -1964,7 +2052,7 @@ class ChildResultRelayTest {
         snapshotRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -1991,7 +2079,7 @@ class ChildResultRelayTest {
         snapshotRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.hasSessionMessages(TENANT, CHILD)).thenReturn(true);
@@ -2015,7 +2103,7 @@ class ChildResultRelayTest {
                 snapshotRow(JdbcChildWorkspaceStore.READY, null, null));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2049,7 +2137,7 @@ class ChildResultRelayTest {
         when(store.hasSessionMessages(TENANT, CHILD)).thenReturn(false);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 63, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(null);
+        bootstrapTurn.set(null);
         relay.scan();
         assertThat(harness.operations).extracting(op -> op.get("kind"))
                 .containsExactly("fail");
@@ -2214,7 +2302,7 @@ class ChildResultRelayTest {
         worktreeRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2238,7 +2326,7 @@ class ChildResultRelayTest {
         worktreeRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2259,7 +2347,7 @@ class ChildResultRelayTest {
         verify(childWorkspaces, Mockito.times(1)).requestFinish(TENANT,
                 PARENT, RUN, JdbcChildWorkspaceStore.MERGE);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2270,14 +2358,14 @@ class ChildResultRelayTest {
                         JdbcChildWorkspaceStore.MERGE, null, List.of(), null));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 63, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(null);
+        bootstrapTurn.set(null);
         relay.scan();
         // The give-up waits for the merge, at no cost, so the work never
         // lands after the failure is told.
         assertThat(row.get().state()).isEqualTo("watching");
         assertThat(harness.operations).isEmpty();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
 
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
@@ -2298,7 +2386,7 @@ class ChildResultRelayTest {
         worktreeRun("tool");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2331,7 +2419,7 @@ class ChildResultRelayTest {
         worktreeRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2347,7 +2435,7 @@ class ChildResultRelayTest {
                 JdbcChildWorkspaceStore.MERGE);
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
 
@@ -2384,7 +2472,7 @@ class ChildResultRelayTest {
     @Test
     void aWorktreeReceiptReportsEachOutcome() {
         worktreeRun("tool");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2425,7 +2513,7 @@ class ChildResultRelayTest {
         worktreeRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2460,7 +2548,7 @@ class ChildResultRelayTest {
         when(childCloses.closeSupported()).thenReturn(false);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2470,7 +2558,7 @@ class ChildResultRelayTest {
                         null));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         // The merge is asked all the same, so a parent's close meanwhile
         // pins the work; the close it needs waits for a host that can.
         verify(childWorkspaces, atLeastOnce()).requestFinish(TENANT, PARENT, RUN,
@@ -2485,7 +2573,7 @@ class ChildResultRelayTest {
         worktreeRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.hasSessionMessages(TENANT, CHILD)).thenReturn(true);
@@ -2520,7 +2608,7 @@ class ChildResultRelayTest {
                 new JdbcChildResultRelayStore.StopState(true, false));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.hasSessionMessages(TENANT, CHILD)).thenReturn(true);
@@ -2557,7 +2645,7 @@ class ChildResultRelayTest {
                 new JdbcChildResultRelayStore.StopState(true, false));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.hasSessionMessages(TENANT, CHILD)).thenReturn(true);
@@ -2584,7 +2672,7 @@ class ChildResultRelayTest {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         // The task Turn failed; a later message turn completed.
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "FAILED", now + 1L, "model", true,
                         null));
         when(store.hasSessionMessages(TENANT, CHILD)).thenReturn(true);
@@ -2602,7 +2690,7 @@ class ChildResultRelayTest {
         verify(childWorkspaces).requestFinish(TENANT, PARENT, RUN,
                 JdbcChildWorkspaceStore.MERGE);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2614,7 +2702,7 @@ class ChildResultRelayTest {
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
         when(store.findLineageChild(TENANT, PARENT, RUN)).thenReturn(CHILD);
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         JdbcChildWorkspaceStore.Row ready = workspaceRow(JdbcChildWorkspaceStore.READY,
@@ -2641,7 +2729,7 @@ class ChildResultRelayTest {
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
         when(store.findLineageChild(TENANT, PARENT, RUN)).thenReturn(CHILD);
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.hasSessionMessages(TENANT, CHILD)).thenReturn(true);
@@ -2664,7 +2752,7 @@ class ChildResultRelayTest {
         worktreeRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "FAILED", now + 1L, "model", true,
                         null));
         // The failure committed; its reply was lost.
@@ -2685,7 +2773,7 @@ class ChildResultRelayTest {
         worktreeRun("sent");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.hasSessionMessages(TENANT, CHILD)).thenReturn(true);
@@ -2720,7 +2808,7 @@ class ChildResultRelayTest {
         when(childWorkspaces.capable()).thenReturn(false);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2735,7 +2823,7 @@ class ChildResultRelayTest {
                 JdbcChildWorkspaceStore.MERGE);
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(RelayRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
@@ -2748,7 +2836,7 @@ class ChildResultRelayTest {
                         JdbcChildWorkspaceStore.MERGE, null, List.of(), null));
         relay.scan();
         verify(store, Mockito.times(2)).scheduleRetry(any(RelayRow.class),
-                anyString(), Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                anyString(), Mockito.eq(300_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2775,7 +2863,7 @@ class ChildResultRelayTest {
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
                 workspaceRow(JdbcChildWorkspaceStore.READY, null, null, List.of(),
                         null));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "CANCELLED", now + 1, null, true, "epoch-1"));
         relay.scan();
         verify(childWorkspaces, Mockito.times(2)).requestFinish(TENANT, PARENT,
@@ -2793,7 +2881,7 @@ class ChildResultRelayTest {
                 new JdbcChildResultRelayStore.StopState(true, false));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-2", "CANCELLED", now + 1, null, true, "epoch-1"));
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
                 workspaceRow(JdbcChildWorkspaceStore.READY,
@@ -2803,7 +2891,7 @@ class ChildResultRelayTest {
                 anyString(), anyString());
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
 
@@ -2827,7 +2915,7 @@ class ChildResultRelayTest {
                 new JdbcChildResultRelayStore.StopState(true, false));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "CANCELLED", now + 1, null, true, "epoch-1"));
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
                 workspaceRow(JdbcChildWorkspaceStore.READY,
@@ -2849,7 +2937,7 @@ class ChildResultRelayTest {
                         null));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "FAILED", now + 1L, "model", true,
                         null));
         relay.scan();
@@ -2871,7 +2959,7 @@ class ChildResultRelayTest {
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
                 workspaceRow(JdbcChildWorkspaceStore.CONFLICTED,
                         JdbcChildWorkspaceStore.MERGE, "conflicted",
@@ -2890,7 +2978,7 @@ class ChildResultRelayTest {
                         null));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2928,7 +3016,7 @@ class ChildResultRelayTest {
                         JdbcChildWorkspaceStore.MERGE);
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -2953,7 +3041,7 @@ class ChildResultRelayTest {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 63, 0, null, now, now));
         // A completed Turn that yields no answer retried to the budget.
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -3011,7 +3099,7 @@ class ChildResultRelayTest {
         // The creation committed, then its answer was lost; the child's
         // task Turn completed.
         when(store.findLineageChild(TENANT, PARENT, RUN)).thenReturn(CHILD);
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", null,
@@ -3033,7 +3121,7 @@ class ChildResultRelayTest {
                         null));
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 63, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(null);
+        bootstrapTurn.set(null);
         relay.scan();
         assertThat(row.get().state()).isEqualTo("unknown");
         assertThat(harness.operations).extracting(op -> op.get("kind"))
@@ -3050,7 +3138,7 @@ class ChildResultRelayTest {
         relay.scan();
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-1", "COMPLETED", now + 1L, null, true,
                         null));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
@@ -3062,7 +3150,7 @@ class ChildResultRelayTest {
                 .doesNotContain("workspace");
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(
+        bootstrapTurn.set(
                 new TurnLine("turn-2", "FAILED", now + 1L, "model", true,
                         null));
         relay.scan();
@@ -3108,7 +3196,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "RUNNING", null, null, true, "epoch-1"));
         relay.scan();
         verify(sessions).cancelChildTurn(TENANT, PARENT, CHILD, RUN,
@@ -3118,7 +3206,7 @@ class ChildResultRelayTest {
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
         // A Turn already cancelling is waited on, not cancelled again.
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "CANCELLING", null, null, true, "epoch-1"));
         relay.scan();
         verify(sessions, Mockito.times(1)).cancelChildTurn(TENANT, PARENT,
@@ -3127,7 +3215,7 @@ class ChildResultRelayTest {
 
         // The Turn ended without a result: the child's close is admitted
         // before the cancelled settlement, never a child_failed one.
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "CANCELLED", now + 1, null, true, "epoch-1"));
         relay.scan();
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
@@ -3145,7 +3233,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "COMPLETED", now + 1, null, true, "epoch-1"));
         when(store.terminalResultText(TENANT, CHILD, "turn-1"))
                 .thenReturn("审阅通过");
@@ -3166,7 +3254,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "COMPLETED", now + 1, null, true, "epoch-1"));
         holdsMessages();
         when(store.journalTurns(TENANT, CHILD)).thenReturn(
@@ -3206,7 +3294,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "RUNNING", null, null, true, "epoch-1"));
         holdsMessages();
         when(store.journalTurns(TENANT, CHILD)).thenReturn(
@@ -3220,7 +3308,7 @@ class ChildResultRelayTest {
                 .containsExactly("stop");
         assertThat(harness.operations).isEmpty();
         // The task is cancelled and nothing is owed: the run settles.
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "CANCELLED", now + 1, null, true, "epoch-1"));
         when(store.journalTurns(TENANT, CHILD)).thenReturn(
                 new JdbcChildResultRelayStore.JournalTurns(0,
@@ -3241,7 +3329,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "CANCELLED", now, null, true, "epoch-1"));
         holdsMessages();
         when(store.journalTurns(TENANT, CHILD)).thenReturn(
@@ -3265,7 +3353,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "RUNNING", null, null, true, "epoch-1"));
         holdsMessages();
         when(store.journalTurns(TENANT, CHILD)).thenReturn(
@@ -3297,7 +3385,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "COMPLETED", now, null, true, "epoch-1"));
         holdsMessages();
         when(store.journalTurns(TENANT, CHILD)).thenReturn(
@@ -3319,7 +3407,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "COMPLETED", now - 40 * 60_000L, null, true,
                 "epoch-1"));
         holdsMessages();
@@ -3345,7 +3433,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "COMPLETED", now + 1, null, true, "epoch-1"));
         holdsMessages();
         when(store.journalTurns(TENANT, CHILD)).thenReturn(
@@ -3370,7 +3458,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "COMPLETED", now + 1, null, true, "epoch-1"));
         holdsMessages();
         when(store.journalTurns(TENANT, CHILD)).thenReturn(
@@ -3393,7 +3481,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "FAILED", now + 1, "provider_error", true,
                 "epoch-1"));
         relay.scan();
@@ -3414,7 +3502,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "ACCEPTED", null, null, false, null));
         relay.scan();
         verify(sessions).cancelChildTurn(TENANT, PARENT, CHILD, RUN,
@@ -3433,7 +3521,7 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "FAILED", now + 1,
                 "managed_runtime_recovery_incomplete", true, "epoch-1"));
         when(store.turnCancelRequested(TENANT, CHILD, "turn-1"))
@@ -3455,7 +3543,7 @@ class ChildResultRelayTest {
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, false));
         when(store.findLineageChild(TENANT, PARENT, RUN)).thenReturn(CHILD);
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "CANCELLED", now + 1, null, false, null));
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn("intent");
         relay.scan();
@@ -3496,12 +3584,132 @@ class ChildResultRelayTest {
                 "watching", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.stopState(TENANT, PARENT, RUN)).thenReturn(
                 new JdbcChildResultRelayStore.StopState(true, true));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "RUNNING", null, null, true, "epoch-1"));
         relay.scan();
         verify(sessions, never()).cancelChildTurn(anyString(), anyString(),
                 anyString(), anyString(), anyString());
         assertThat(harness.operations).isEmpty();
+    }
+
+    // One parent whose step hangs must not hold the others: they keep moving
+    // on every later scan, and its own rows wait their turn.
+    @Test
+    @Timeout(30)
+    void aBlockedParentDoesNotStopTheOthers() throws Exception {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(2);
+        var release = new CountDownLatch(1);
+        var steps = new CopyOnWriteArrayList<String>();
+        relayOn(pool);
+        when(store.findPendingChildren(anyString(), Mockito.anyInt())).thenReturn(List.of(
+                child("slow", "run-1"), child("slow", "run-2"), child("other", "run-3")));
+        when(store.sessionStatus(TENANT, "slow")).thenAnswer(ignored -> {
+            release.await();
+            return "ACTIVE";
+        });
+        when(store.claim(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong())).thenAnswer(args -> {
+                    steps.add(args.getArgument(1) + "/" + args.getArgument(2));
+                    return null;
+                });
+        try {
+            await().until(() -> {
+                relay.scan();
+                return steps.size() >= 3;
+            });
+            assertThat(steps).containsOnly("other/run-3");
+            release.countDown();
+            await().until(() -> steps.contains("slow/run-2"));
+            assertThat(steps.stream().filter(step -> step.startsWith("slow")))
+                    .startsWith("slow/run-1", "slow/run-2");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // Parents still waiting for a thread mean the pool is full: another page
+    // would only pile up behind them.
+    @Test
+    @Timeout(30)
+    void aFullPoolTakesNoNewPage() {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        relayOn(pool);
+        when(store.findPendingChildren(anyString(), Mockito.anyInt())).thenReturn(List.of(
+                child("first", "run-1"), child("second", "run-2")));
+        when(store.sessionStatus(TENANT, "first")).thenAnswer(ignored -> {
+            release.await();
+            return "ACTIVE";
+        });
+        when(store.claim(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong())).thenReturn(null);
+        try {
+            relay.scan();
+            assertThat(pool.getQueue()).hasSize(1);
+            relay.scan();
+            verify(store).findPendingChildren(anyString(), Mockito.anyInt());
+            release.countDown();
+            await().until(() -> pool.getCompletedTaskCount() == 2);
+            relay.scan();
+            verify(store, Mockito.times(2)).findPendingChildren(anyString(), Mockito.anyInt());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // A step longer than the claim must not let another instance start it
+    // again: the claim is renewed while the step runs, and no longer.
+    @Test
+    @Timeout(30)
+    void aRunningStepRenewsItsClaim() {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        var renewals = new AtomicInteger();
+        relayOn(pool, 10);
+        RelayRow claimed = row.get();
+        when(store.renew(Mockito.same(claimed), anyString(), Mockito.eq(30_000L))).thenAnswer(ignored -> {
+            // A failed renewal is retried on the next tick.
+            if (renewals.incrementAndGet() == 1) {
+                throw new IllegalStateException("database unavailable");
+            }
+            return true;
+        });
+        when(store.deliveryState(TENANT, PARENT, RUN)).thenAnswer(ignored -> {
+            release.await();
+            return "cancelled";
+        });
+        try {
+            relay.scan();
+            await().until(() -> renewals.get() >= 3);
+            release.countDown();
+            await().until(() -> pool.getCompletedTaskCount() == 1);
+            var last = new AtomicInteger(-1);
+            await().during(Duration.ofMillis(200)).until(
+                    () -> last.getAndSet(renewals.get()) == renewals.get());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // More loads run at once now, so a Harness runs out of cold-open slots
+    // more easily: that is a wait, as it is for the message relay.
+    @Test
+    void aHarnessOutOfOpenSlotsSpendsNoAttempt() {
+        row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
+                "delivering", "owner", now + 30_000, 0, 0, null, now, now));
+        harness.refuseCodeKind = "mark_accepted";
+        harness.refuseCode = "hosted_session_open_busy";
+        relay.scan();
+        assertThat(row.get().attempts()).isZero();
+        verify(store).scheduleRetry(any(RelayRow.class), anyString(),
+                anyLong(), anyLong(), anyLong());
+    }
+
+    private static PendingChild child(String parent, String run) {
+        return new PendingChild(TENANT, parent, run, 1, "planned", "resource-body");
     }
 
     // R1-66: the relay's page of sequential harness calls must not ride
@@ -3527,11 +3735,9 @@ class ChildResultRelayTest {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "binding", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn("intent");
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "FAILED", now + 1L, "hosted_harness_unavailable",
                 false, null));
-        when(broker.findLatestBindingByHarnessSession(TENANT, CHILD))
-                .thenReturn(null);
         relay.scan();
         assertThat(row.get().state()).isEqualTo("unknown");
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
@@ -3566,13 +3772,12 @@ class ChildResultRelayTest {
             harness.operations.clear();
             row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                     "binding", "owner", now + 30_000, 0, 0, null, now, now));
-            when(store.latestTurn(TENANT, CHILD)).thenReturn(live);
-            when(broker.findLatestBindingByHarnessSession(TENANT, CHILD))
-                    .thenReturn(null);
+            bootstrapTurn.set(live);
             relay.scan();
             assertThat(row.get().state()).as(live.status()).isEqualTo("binding");
             assertThat(row.get().lastError()).as(live.status())
-                    .isEqualTo("child runtime binding is not visible yet");
+                    .isEqualTo(live.completedAt() == null ? "child runtime binding is not visible yet"
+                            : "terminal child Turn has no answerable dispatch Runtime; reconciliation required");
             assertThat(harness.operations).as(live.status()).isEmpty();
             verify(childCloses, never()).admitChildClose(TENANT, PARENT, CHILD,
                     RUN);
@@ -3585,9 +3790,7 @@ class ChildResultRelayTest {
     void aChildWithoutAnyTurnYetKeepsWaitingForItsBinding() {
         row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
                 "binding", "owner", now + 30_000, 0, 0, null, now, now));
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(null);
-        when(broker.findLatestBindingByHarnessSession(TENANT, CHILD))
-                .thenReturn(null);
+        bootstrapTurn.set(null);
         relay.scan();
         assertThat(row.get().state()).isEqualTo("binding");
         assertThat(row.get().lastError())
@@ -3608,14 +3811,12 @@ class ChildResultRelayTest {
                 "binding", "owner", now + 30_000, 0, 0, null, now, now));
         when(store.executionState(TENANT, PARENT, RUN)).thenReturn("intent");
         // Undispatched and terminal: exactly the shape the new guard admits.
-        when(store.latestTurn(TENANT, CHILD)).thenReturn(new TurnLine(
+        bootstrapTurn.set(new TurnLine(
                 "turn-1", "CANCELLED", now + 1L, null, false, null));
-        when(broker.findLatestBindingByHarnessSession(TENANT, CHILD))
-                .thenReturn(null);
-        RuntimeBindingRecord retired = mock(RuntimeBindingRecord.class);
+        RuntimeBindingRecord retired = privateBinding();
         when(retired.getBindingId()).thenReturn("binding-1");
         when(retired.getGeneration()).thenReturn(7L);
-        when(broker.findLatestBindingByHarnessSessionAnyState(TENANT, CHILD))
+        when(broker.findChildDispatchBinding(Mockito.eq(TENANT), Mockito.eq(CHILD), Mockito.eq("prompt"), Mockito.anyBoolean(), Mockito.eq(true), Mockito.eq(true)))
                 .thenReturn(retired);
         relay.scan();
         assertThat(row.get().state()).isEqualTo("unknown");

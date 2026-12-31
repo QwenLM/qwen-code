@@ -13,6 +13,7 @@ import { Storage } from '../config/storage.js';
 import {
   deleteFileCheckpointSession,
   FileHistoryManager,
+  type FileHistorySnapshot,
 } from './file-history.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => ({
@@ -32,6 +33,307 @@ afterEach(async () => {
 });
 
 describe('FileHistoryManager', () => {
+  it.each(['backup', 'transcript'] as const)(
+    'keeps the file when writing the delete %s fails',
+    async (phase) => {
+      const file = path.join(tempDir, 'old.ts');
+      const recordSnapshotDurably = vi.fn(async () => {
+        throw new Error('transcript unavailable');
+      });
+      const manager = new FileHistoryManager({
+        cwd: tempDir,
+        sessionId: 'session-1',
+        recordSnapshotDurably,
+      });
+      await fs.writeFile(file, 'before');
+      await manager.makeSnapshot('m1');
+      if (phase === 'backup') {
+        vi.spyOn(fs, 'copyFile').mockRejectedValueOnce(new Error('disk full'));
+      }
+      await expect(
+        manager.deleteWithCheckpoint(file, 'm1', () => {}),
+      ).rejects.toThrow(
+        phase === 'backup'
+          ? 'could not be backed up'
+          : 'transcript unavailable',
+      );
+      expect(recordSnapshotDurably).toHaveBeenCalledTimes(
+        phase === 'backup' ? 0 : 1,
+      );
+      expect(manager.getSnapshots()[0].deletions).toBeUndefined();
+      expect(await fs.readFile(file, 'utf8')).toBe('before');
+    },
+  );
+
+  it('restores the round-start bytes from a prepared deletion after restart', async () => {
+    const file = path.join(tempDir, 'old.ts');
+    const options = { cwd: tempDir, sessionId: 'session-1' };
+    let prepared: FileHistorySnapshot | undefined;
+    const manager = new FileHistoryManager({
+      ...options,
+      recordSnapshotDurably: async ({ snapshot }) => {
+        if (snapshot.deletions?.['old.ts'] !== 'prepared') {
+          throw new Error('interrupted before confirmation');
+        }
+        expect(await fs.readFile(file, 'utf8')).toBe('version = 2');
+        prepared = snapshot;
+      },
+    });
+    await fs.writeFile(file, 'version = 1', { mode: 0o640 });
+    await manager.makeSnapshot('m1');
+    await manager.trackEdit(file, 'm1');
+    await fs.writeFile(file, 'version = 2');
+    await manager.deleteWithCheckpoint(file, 'm1', () => {});
+    expect(prepared).toBeDefined();
+    await expect(fs.lstat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const resumed = new FileHistoryManager(options);
+    resumed.restoreStateFromSnapshots(JSON.parse(JSON.stringify([prepared])));
+    expect((await resumed.getDiffStats('m1'))?.filesChanged).toEqual([file]);
+    expect(await resumed.rewindDetailed('m1')).toEqual({
+      filesChanged: [file],
+      failedFiles: [],
+    });
+    expect(await fs.readFile(file, 'utf8')).toBe('version = 1');
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o640);
+    }
+    expect((await resumed.rewindDetailed('m1')).filesChanged).toEqual([]);
+  });
+
+  it('preserves a new same-name file even if it appears during publication', async () => {
+    const file = path.join(tempDir, 'old.ts');
+    const manager = new FileHistoryManager({
+      cwd: tempDir,
+      sessionId: 'session-1',
+      recordSnapshotDurably: async () => {},
+    });
+    await fs.writeFile(file, '');
+    await manager.makeSnapshot('m1');
+    await manager.deleteWithCheckpoint(file, 'm1', () => {});
+    expect(await manager.getDiffStats('m1')).toMatchObject({
+      filesChanged: [file],
+      insertions: 0,
+      deletions: 0,
+    });
+    const chmod = fs.chmod;
+    vi.spyOn(fs, 'chmod').mockImplementationOnce(
+      async (temporaryPath, mode) => {
+        await chmod(temporaryPath, mode);
+        await fs.writeFile(file, 'user content');
+      },
+    );
+    const attempted = await manager.rewindDetailed('m1');
+    expect(attempted).toMatchObject({
+      filesChanged: [],
+      failedFiles: [{ path: file }],
+    });
+    expect((await manager.getDiffStats('m1'))?.failedFiles).toEqual(
+      attempted.failedFiles,
+    );
+    expect(await fs.readFile(file, 'utf8')).toBe('user content');
+  });
+
+  it('treats a file created and deleted in one turn as absent at its checkpoint', async () => {
+    const file = path.join(tempDir, 'old.ts');
+    const manager = new FileHistoryManager({
+      cwd: tempDir,
+      sessionId: 'session-1',
+      recordSnapshotDurably: async () => {},
+    });
+    await manager.makeSnapshot('m1');
+    await manager.trackEdit(file, 'm1');
+    await fs.writeFile(file, 'created in m1');
+    manager.recordFileWrite(
+      await fs.realpath(file),
+      'm1',
+      undefined,
+      await fs.stat(file),
+    );
+    await manager.deleteWithCheckpoint(file, 'm1', () => {});
+    expect(await manager.rewindDetailed('m1')).toEqual({
+      filesChanged: [],
+      failedFiles: [],
+    });
+    await fs.writeFile(file, 'recreated');
+    expect((await manager.rewindDetailed('m1')).failedFiles).toEqual([
+      { path: file, error: 'A different file now exists at the deleted path.' },
+    ]);
+    expect(await fs.readFile(file, 'utf8')).toBe('recreated');
+  });
+
+  for (const aliasType of ['symlink', 'different casing']) {
+    it(`protects recreated files when tracked through ${aliasType}`, async ({
+      skip,
+    }) => {
+      const file = path.join(tempDir, 'old.ts');
+      const alias = path.join(
+        tempDir,
+        aliasType === 'symlink' ? 'alias.ts' : 'OLD.ts',
+      );
+      const options = { cwd: tempDir, sessionId: 'session-1' };
+      const manager = new FileHistoryManager({
+        ...options,
+        recordSnapshotDurably: async () => {},
+      });
+      await fs.writeFile(file, 'version 1');
+      if (aliasType === 'symlink') {
+        if (process.platform === 'win32') skip();
+        await fs.symlink('old.ts', alias);
+      } else if (!(await fs.stat(alias).catch(() => undefined))) {
+        skip();
+      }
+      await manager.makeSnapshot('m1');
+      await manager.trackEdit(alias, 'm1');
+      await fs.writeFile(alias, 'version 2');
+      await manager.deleteWithCheckpoint(file, 'm1', () => {});
+      const resumed = new FileHistoryManager(options);
+      resumed.restoreStateFromSnapshots(
+        JSON.parse(JSON.stringify(manager.getSnapshots())),
+      );
+
+      await fs.writeFile(file, 'user recreated');
+      const rewind = await resumed.rewindDetailed('m1');
+      expect(rewind).toMatchObject({
+        filesChanged: [],
+        failedFiles: [{ path: file }],
+      });
+      expect((await resumed.getDiffStats('m1'))?.failedFiles).toEqual(
+        rewind.failedFiles,
+      );
+      expect(await fs.readFile(file, 'utf8')).toBe('user recreated');
+
+      await fs.unlink(file);
+      expect(await resumed.rewindDetailed('m1')).toEqual({
+        filesChanged: [file],
+        failedFiles: [],
+      });
+      expect(await fs.readFile(file, 'utf8')).toBe('version 1');
+    });
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'does not reuse a backup captured before an alias pointed to the deleted file',
+    async () => {
+      const file = path.join(tempDir, 'old.ts');
+      const alias = path.join(tempDir, 'alias.ts');
+      const manager = new FileHistoryManager({
+        cwd: tempDir,
+        sessionId: 'session-1',
+        recordSnapshotDurably: async () => {},
+      });
+      await fs.writeFile(file, 'old.ts contents');
+      await fs.writeFile(path.join(tempDir, 'other.ts'), 'other.ts contents');
+      await fs.symlink('other.ts', alias);
+      await manager.makeSnapshot('m1');
+      await manager.trackEdit(alias, 'm1');
+      await fs.unlink(alias);
+      await fs.symlink('old.ts', alias);
+
+      await manager.deleteWithCheckpoint(file, 'm1', () => {});
+      expect(await manager.rewindDetailed('m1')).toEqual({
+        filesChanged: [file],
+        failedFiles: [],
+      });
+      expect(await fs.readFile(file, 'utf8')).toBe('old.ts contents');
+    },
+  );
+
+  it('protects later absent checkpoints while restoring other edits normally', async () => {
+    const file = path.join(tempDir, 'old.ts');
+    const otherFile = path.join(tempDir, 'other.ts');
+    const options = { cwd: tempDir, sessionId: 'session-1' };
+    const manager = new FileHistoryManager({
+      ...options,
+      recordSnapshotDurably: async () => {},
+    });
+    await fs.writeFile(file, 'original');
+    await manager.makeSnapshot('m1');
+    await manager.deleteWithCheckpoint(file, 'm1', () => {});
+    await manager.makeSnapshot('m2');
+    await manager.makeSnapshot('m3');
+    await fs.writeFile(otherFile, 'before');
+    await manager.trackEdit(otherFile, 'm3');
+    await fs.writeFile(otherFile, 'ordinary edit');
+    await fs.writeFile(file, 'user recreated');
+
+    const resumed = new FileHistoryManager(options);
+    resumed.restoreStateFromSnapshots(
+      JSON.parse(JSON.stringify(manager.getSnapshots())),
+    );
+    const preview = await resumed.getDiffStats('m3');
+    const applied = await resumed.rewindDetailed('m3');
+    expect(applied).toMatchObject({
+      filesChanged: [otherFile],
+      failedFiles: [{ path: file }],
+    });
+    expect(preview?.failedFiles).toEqual(applied.failedFiles);
+    expect(await fs.readFile(otherFile, 'utf8')).toBe('before');
+    expect(await fs.readFile(file, 'utf8')).toBe('user recreated');
+  });
+
+  it('preserves a late recreation addressed by an alias tracked after Delete', async ({ skip }) => {
+    const file = path.join(tempDir, 'old.ts');
+    const alias = path.join(tempDir, 'OLD.ts');
+    const manager = new FileHistoryManager({
+      cwd: tempDir,
+      sessionId: 'session-1',
+      recordSnapshotDurably: async () => {},
+    });
+    await fs.writeFile(file, 'original');
+    if (!(await fs.stat(alias).catch(() => undefined))) skip();
+    await manager.makeSnapshot('m1');
+    await manager.deleteWithCheckpoint(file, 'm1', () => {});
+    await manager.makeSnapshot('m2');
+    await manager.trackEdit(alias, 'm2');
+    const lstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementationOnce(async (candidate) => {
+      await fs.writeFile(file, 'user recreated during rewind');
+      return lstat(candidate);
+    });
+    expect(await manager.rewindDetailed('m2')).toMatchObject({
+      filesChanged: [],
+      failedFiles: [{ path: file }],
+    });
+    expect(await fs.readFile(file, 'utf8')).toBe('user recreated during rewind');
+  });
+
+  it('captures the correct round-start bytes even when the file mtime is older', async () => {
+    const file = path.join(tempDir, 'old.ts');
+    const manager = new FileHistoryManager({
+      cwd: tempDir,
+      sessionId: 'session-1',
+      recordSnapshotDurably: async () => {},
+    });
+    await fs.writeFile(file, 'version 1');
+    await manager.makeSnapshot('m1');
+    await manager.trackEdit(file, 'm1');
+    await fs.writeFile(file, 'version 2');
+    const past = new Date('2000-01-01T00:00:00Z');
+    await fs.utimes(file, past, past);
+    await manager.makeSnapshot('m2');
+    await manager.deleteWithCheckpoint(file, 'm2', () => {});
+    expect((await manager.rewindDetailed('m2')).filesChanged).toEqual([file]);
+    expect(await fs.readFile(file, 'utf8')).toBe('version 2');
+  });
+
+  it('backs up a file created outside the agent after an absent checkpoint', async () => {
+    const file = path.join(tempDir, 'old.ts');
+    const manager = new FileHistoryManager({
+      cwd: tempDir,
+      sessionId: 'session-1',
+      recordSnapshotDurably: async () => {},
+    });
+    await fs.writeFile(file, 'original');
+    await manager.makeSnapshot('m1');
+    await manager.deleteWithCheckpoint(file, 'm1', () => {});
+    await manager.makeSnapshot('m2');
+    await fs.writeFile(file, 'user content');
+    await manager.deleteWithCheckpoint(file, 'm2', () => {});
+    expect((await manager.rewindDetailed('m2')).filesChanged).toEqual([file]);
+    expect(await fs.readFile(file, 'utf8')).toBe('user content');
+  });
+
   it.each(['copyFile', 'chmod', 'rename'] as const)(
     'does not publish incomplete contents when %s fails',
     async (phase) => {

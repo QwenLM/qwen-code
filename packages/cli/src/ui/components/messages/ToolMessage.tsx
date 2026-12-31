@@ -379,9 +379,12 @@ const PlanResultRenderer: React.FC<{
 const priorApprovalCalls = (
   data: AgentResultDisplay,
 ): NonNullable<AgentResultDisplay['toolCalls']> =>
-  (data.toolCalls ?? [])
-    .filter((call) => call.status !== 'awaiting_approval')
-    .slice(-APPROVAL_CONTEXT_CALLS);
+  // These are not the calls of a nested agent that asks.
+  data.pendingConfirmationAgent
+    ? []
+    : (data.toolCalls ?? [])
+        .filter((call) => call.status !== 'awaiting_approval')
+        .slice(-APPROVAL_CONTEXT_CALLS);
 
 /**
  * The last few tool calls the subagent made before parking a permission
@@ -468,7 +471,9 @@ const SubagentExecutionRenderer: React.FC<{
     // `subagentName` is user-authored / model-chosen and may carry
     // ANSI control sequences; escape before rendering into Ink Text
     // (matches LiveAgentPanel + SubagentScrollbackSummary).
-    const agentLabel = escapeAnsiCtrlCodes(data.subagentName || 'agent');
+    const agentLabel = escapeAnsiCtrlCodes(
+      data.pendingConfirmationAgent || data.subagentName || 'agent',
+    );
     // Reserve height for everything this component renders above the
     // confirmation prompt — the "Approval requested by" header (1 line)
     // plus one sibling line per prior call — out of the confirmation's
@@ -495,6 +500,8 @@ const SubagentExecutionRenderer: React.FC<{
         </Box>
         <SubagentApprovalContext data={data} />
         <ToolConfirmationMessage
+          // A new prompt starts at its first option.
+          key={data.pendingConfirmationKey ?? data.pendingConfirmationCallId}
           confirmationDetails={data.pendingConfirmation}
           isFocused={isFocused}
           availableTerminalHeight={confirmationHeight}
@@ -509,7 +516,9 @@ const SubagentExecutionRenderer: React.FC<{
     // `subagentName` is user-authored / model-chosen and may carry
     // ANSI control sequences; escape before rendering into Ink Text
     // (matches LiveAgentPanel + SubagentScrollbackSummary).
-    const agentLabel = escapeAnsiCtrlCodes(data.subagentName || 'agent');
+    const agentLabel = escapeAnsiCtrlCodes(
+      data.pendingConfirmationAgent || data.subagentName || 'agent',
+    );
     return (
       <Box paddingLeft={1}>
         <Text color={theme.text.secondary} dimColor>
@@ -756,6 +765,10 @@ export interface ToolMessageProps extends IndividualToolCallDisplay {
    * post-delete panel-snapshot drop and the parent turn committing.
    */
   isPending?: boolean;
+  /** Highlight the tool header row on hover. */
+  headerHovered?: boolean;
+  /** Subtle hint appended next to the tool name when hovered. */
+  collapseHint?: string;
 }
 
 export const ToolMessage: React.FC<ToolMessageProps> = ({
@@ -783,6 +796,8 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   isFocused,
   isPending,
   executionStartTime,
+  headerHovered = false,
+  collapseHint,
 }) => {
   const settings = useSettings();
   const isThisShellFocused =
@@ -984,13 +999,17 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
 
   return (
     <Box paddingY={0} flexDirection="column">
-      <Box minHeight={1}>
+      <Box
+        minHeight={1}
+        backgroundColor={headerHovered ? theme.background.surface : undefined}
+      >
         <ToolStatusIndicator status={status} name={name} />
         <ToolInfo
           name={name}
           status={status}
           description={description}
           emphasis={emphasis}
+          collapseHint={headerHovered ? collapseHint : undefined}
           hideDescription={
             status === ToolCallStatus.Confirming &&
             confirmationDetails?.type === 'info' &&
@@ -1339,6 +1358,7 @@ type ToolInfo = {
   status: ToolCallStatus;
   emphasis: TextEmphasis;
   hideDescription?: boolean;
+  collapseHint?: string;
 };
 const ToolInfo: React.FC<ToolInfo> = ({
   name,
@@ -1346,6 +1366,7 @@ const ToolInfo: React.FC<ToolInfo> = ({
   status,
   emphasis,
   hideDescription,
+  collapseHint,
 }) => {
   const nameColor = React.useMemo<string>(() => {
     switch (emphasis) {
@@ -1367,6 +1388,9 @@ const ToolInfo: React.FC<ToolInfo> = ({
         <Text color={nameColor} bold>
           {localizeToolDisplayName(name)}
         </Text>
+        {collapseHint && (
+          <Text color={theme.text.accent}>{` · ${collapseHint}`}</Text>
+        )}
         {!hideDescription && (
           <>
             {' '}

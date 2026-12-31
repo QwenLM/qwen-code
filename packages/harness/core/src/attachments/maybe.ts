@@ -26,7 +26,7 @@ export interface AttachmentGeneratorDiagnostics {
 /**
  * Run an attachment generator, returning [] on any error.
  *
- * @param label - Short label for logs (e.g. 'file-generators.getChangedFiles')
+ * @param label - Short label for telemetry/logging (e.g. 'file-generators.getChangedFiles')
  * @param f - Generator function that returns a Promise<A[]>
  * @returns The generator result, or [] if the generator throws
  */

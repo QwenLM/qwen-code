@@ -223,7 +223,7 @@ async function startRecordingProxy(model: LiveModel): Promise<ModelBackend> {
         const upstreamResponse = await fetch(`${upstream}${request.url}`, {
           method: request.method,
           headers,
-          body: body.length ? body : undefined,
+          body: body.length ? new Uint8Array(body) : undefined,
           signal: controller.signal,
         });
         const responseHeaders: Record<string, string> = {};
@@ -598,13 +598,15 @@ export async function waitForCardOn(
 }
 
 /**
- * Observe the host's save bar before making a change and require a fresh,
- * visible outcome for a receipt. A pending write can delay the next change
- * even when the bar is hidden.
+ * Observe the host's save status before making a change and require a fresh
+ * outcome for a receipt. The host shows failures in its bar and only announces
+ * a working save to assistive technology. A pending write can delay the next
+ * change even when the status is hidden. A change can return false to stop
+ * without waiting for a new outcome.
  */
 export async function saveOutcome(
   card: Card,
-  change: () => Promise<void>,
+  change: () => Promise<boolean | void>,
   timeoutMs = 10_000,
 ): Promise<string | undefined> {
   let frame = card.view;
@@ -668,7 +670,7 @@ export async function saveOutcome(
     );
     if (previous === 'saving') return 'saving';
     await observation.evaluate((tracker) => tracker.reset());
-    await change();
+    if ((await change()) === false) return undefined;
     const outcome = await settle(
       () => observation.evaluate((tracker) => tracker.outcome()),
       (status) => status !== undefined && status !== 'saving',

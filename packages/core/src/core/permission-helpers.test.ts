@@ -4,17 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import os from 'node:os';
 import path from 'node:path';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   applyPermissionRequestHookUpdates,
   buildPermissionCheckContext,
+  injectPermissionRulesIfMissing,
   persistPermissionOutcome,
 } from './permission-helpers.js';
 import type { PermissionManager } from '../permissions/permission-manager.js';
 
 describe('buildPermissionCheckContext', () => {
+  it.each(['grep_search', 'glob'])(
+    'expands the %s root like the tool',
+    (tool) => {
+      const params = { path: '~/.ssh' };
+      expect(buildPermissionCheckContext(tool, params, '/repo').filePath).toBe(
+        path.join(os.homedir(), '.ssh'),
+      );
+    },
+  );
+
   it('uses an absolute directory as the permission cwd', () => {
     expect(
       buildPermissionCheckContext(
@@ -110,9 +122,47 @@ describe('buildPermissionCheckContext', () => {
       specifier: 'asys-mcp',
     });
   });
+
+  it('normalizes trailing DNS root dots on URL hostnames', () => {
+    expect(
+      buildPermissionCheckContext(
+        'web_fetch',
+        { url: 'https://Sub.Example.COM./secret' },
+        '/project',
+      ),
+    ).toMatchObject({
+      toolName: 'web_fetch',
+      domain: 'sub.example.com',
+    });
+  });
 });
 
 describe('persistPermissionOutcome', () => {
+  it('keeps a root-file approval one-time even with a stale client payload', async () => {
+    const details = {
+      type: 'info' as const,
+      title: 'Confirm read',
+      prompt: 'Read /notes.txt',
+      onConfirm: async () => undefined,
+    };
+    injectPermissionRulesIfMissing(details, {
+      toolName: 'read_file',
+      filePath: '/notes.txt',
+    });
+    expect(details).toMatchObject({ permissionRules: [] });
+    const persist = vi.fn();
+    const addPersistentRule = vi.fn();
+    await persistPermissionOutcome(
+      ToolConfirmationOutcome.ProceedAlwaysProject,
+      details,
+      persist,
+      { addPersistentRule } as never,
+      { permissionRules: ['Read(///**)'] },
+    );
+    expect(persist).not.toHaveBeenCalled();
+    expect(addPersistentRule).not.toHaveBeenCalled();
+  });
+
   it('never treats edit always-allow as a persistent project rule', async () => {
     const persist = vi.fn();
     const addPersistentRule = vi.fn();

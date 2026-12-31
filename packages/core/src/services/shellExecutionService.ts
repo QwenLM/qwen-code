@@ -28,17 +28,27 @@ import {
 } from '../utils/terminalSerializer.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
+import { stopLeftovers } from '../utils/stop-leftovers.js';
 import { formatMemoryUsage } from '../utils/formatters.js';
+import { withManagedShellEnvironment } from '../managed-runtime/managed-shell-environment.js';
 import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
+import {
+  resolveSessionExecutionPolicy,
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+} from './shell-execution-policy.js';
 
 const debugLogger = createDebugLogger('SHELL_EXECUTION');
 
 const DEFAULT_MAX_BUFFERED_OUTPUT_BYTES = 64 * 1024 * 1024;
 const MAX_BUFFERED_OUTPUT_BYTES_CEILING = 256 * 1024 * 1024;
 const SIGKILL_TIMEOUT_MS = 200;
+
+/** Stop the owned POSIX process group without a TERM grace period. */
+export const FORCE_STOP_SHELL = Symbol('force-stop-shell');
 /**
  * Post-exit settle fence: trailing stdio flows until 'close', but inherited
  * pipes held by descendants can defer 'close' indefinitely (PR #12067).
@@ -219,6 +229,8 @@ export interface ShellExecutionResult {
   rawOutput: Buffer;
   /** The combined, decoded output as a string. */
   output: string;
+  /** Separates retained process text from a runner-generated capture notice. */
+  capturePreview?: { output: string; notice: string };
   /**
    * The process exit code. Child-process signal termination reports null;
    * PTY signal termination may still carry a numeric exit code.
@@ -276,6 +288,11 @@ export interface ShellExecutionResult {
    * A held stderr alone does not set it.
    */
   stdoutHeldAfterExit?: boolean;
+  /**
+   * Set when a raw capture's command left processes that still held its output,
+   * and its process group was stopped.
+   */
+  leftoversStopped?: boolean;
 }
 
 /** A handle for an ongoing shell execution. */
@@ -303,6 +320,7 @@ function createPreSpawnAbortedHandle(): ShellExecutionHandle {
 }
 
 export interface ShellExecutionConfig {
+  observeShell?: (pid: number) => (() => void) | undefined;
   /** Emit buffered output snapshots while a non-PTY command is running. */
   streamBufferedOutput?: boolean;
   terminalWidth?: number;
@@ -311,6 +329,14 @@ export interface ShellExecutionConfig {
   showColor?: boolean;
   defaultFg?: string;
   defaultBg?: string;
+  /** Optional session-scoped command execution policy (e.g. read-only bwrap). */
+  executionPolicy?: CommandExecutionPolicy;
+  /**
+   * Optional trusted session root directory used to anchor relative writable
+   * subdirectories in `executionPolicy` (or operator env policy) even when a
+   * command executes in a subdirectory.
+   */
+  sessionRoot?: string;
   /**
    * Upper bound for foreground output retained in memory for the final
    * ShellExecutionResult. The process stream is still drained after this
@@ -335,7 +361,14 @@ function getMaxBufferedOutputBytes(config: ShellExecutionConfig): number {
 
 function decodeBufferedOutput(finalBuffer: Buffer): string {
   const fallbackEncoding = getCachedEncodingForBuffer(finalBuffer);
-  return new TextDecoder(fallbackEncoding).decode(finalBuffer);
+  try {
+    return new TextDecoder(fallbackEncoding).decode(finalBuffer);
+  } catch {
+    debugLogger.warn(
+      `Encoding "${fallbackEncoding}" is not supported by TextDecoder; falling back to "utf-8".`,
+    );
+    return new TextDecoder('utf-8').decode(finalBuffer);
+  }
 }
 
 function decodePreviewTail(buffer: Buffer): string {
@@ -352,14 +385,14 @@ function decodePreviewTail(buffer: Buffer): string {
   );
 }
 
-function appendOutputCaptureLimitNotice(
+function formatCapturedOutput(
   output: string,
   didExceedLimit: boolean,
   totalBytesReceived: number,
   maxBufferedOutputBytes: number,
-): string {
+): Pick<ShellExecutionResult, 'output' | 'capturePreview'> {
   if (!didExceedLimit) {
-    return output;
+    return { output };
   }
 
   const notice =
@@ -369,7 +402,10 @@ function appendOutputCaptureLimitNotice(
     `${formatMemoryUsage(totalBytesReceived)} and discarded the rest to ` +
     `avoid constructing an oversized JavaScript string.]`;
 
-  return output ? `${output}\n\n${notice}` : notice;
+  return {
+    output: output ? `${output}\n\n${notice}` : notice,
+    capturePreview: { output, notice },
+  };
 }
 
 /**
@@ -967,6 +1003,11 @@ export class ShellExecutionService {
       options.postPromote,
       shellExecutionConfig.streamBufferedOutput,
       options.rawCapture,
+      shellExecutionConfig.observeShell,
+      resolveSessionExecutionPolicy(
+        shellExecutionConfig.executionPolicy,
+        shellExecutionConfig.sessionRoot,
+      ),
     );
   }
 
@@ -982,7 +1023,10 @@ export class ShellExecutionService {
     postPromote?: ShellPostPromoteHandlers,
     streamBufferedOutput = false,
     rawCapture?: ShellRawCaptureSink,
+    observeShell?: ShellExecutionConfig['observeShell'],
+    executionPolicy?: CommandExecutionPolicy,
   ): ShellExecutionHandle {
+    let wrapped: ReturnType<typeof wrapCommandWithExecutionPolicy> | undefined;
     try {
       const isWindows = os.platform() === 'win32';
       const launch =
@@ -993,6 +1037,30 @@ export class ShellExecutionService {
         shell,
       } = launchCommand(commandToExecute);
 
+      const childEnv = launch
+        ? { ...launch.env }
+        : {
+            ...withManagedShellEnvironment(
+              normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+            ),
+            QWEN_CODE: '1',
+            TERM: 'xterm-256color',
+            ...getShellPagerEnv(pager, {
+              includeGitPager: false,
+              platform: os.platform(),
+            }),
+            ...getShellContextEnvVars(),
+          };
+      wrapped = wrapCommandWithExecutionPolicy(
+        {
+          executable,
+          args: shellArgs,
+          cwd,
+          env: childEnv,
+        },
+        executionPolicy,
+      );
+
       // Note: CodeQL flags this as js/shell-command-injection-from-environment.
       // This is intentional - CLI tool executes user-provided shell commands.
       //
@@ -1000,7 +1068,7 @@ export class ShellExecutionService {
       // Node's MSVC CRT escaping, which cmd.exe doesn't understand. For
       // PowerShell (.NET), we need the default escaping so that args
       // round-trip correctly through CommandLineToArgvW.
-      const child = cpSpawn(executable, shellArgs, {
+      const child = cpSpawn(wrapped.executable, wrapped.args, {
         cwd,
         stdio: [
           launch?.inheritStdin
@@ -1011,21 +1079,11 @@ export class ShellExecutionService {
           'pipe',
           'pipe',
         ],
-        windowsVerbatimArguments: isWindows && shell === 'cmd',
+        windowsVerbatimArguments:
+          !wrapped.isolated && isWindows && shell === 'cmd',
         detached: !isWindows,
         windowsHide: isWindows,
-        env: launch
-          ? { ...launch.env }
-          : {
-              ...normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
-              QWEN_CODE: '1',
-              TERM: 'xterm-256color',
-              ...getShellPagerEnv(pager, {
-                includeGitPager: false,
-                platform: os.platform(),
-              }),
-              ...getShellContextEnvVars(),
-            },
+        env: wrapped.env,
       });
 
       const result = new Promise<ShellExecutionResult>((resolve) => {
@@ -1067,6 +1125,7 @@ export class ShellExecutionService {
             : POST_EXIT_BUFFERED_DRAIN_MS;
         let drainStartedAt = 0;
         let stdoutHeld = false;
+        let leftoversStopped = false;
         let pendingCaptureWrites = 0;
         let stdoutEnded = false;
         let stderrEnded = false;
@@ -1084,18 +1143,34 @@ export class ShellExecutionService {
             return;
           }
           if (remainingDrainMs <= 0) {
-            stdoutHeld = !stdoutEnded;
-            void handleExit(recordedExit.code, recordedExit.signal);
+            endDrain(recordedExit);
             return;
           }
+          const recorded = recordedExit;
           drainStartedAt = performance.now();
           drainTimer = setTimeout(() => {
             drainTimer = null;
-            stdoutHeld = !stdoutEnded;
-            const recorded = recordedExit;
-            if (recorded) void handleExit(recorded.code, recorded.signal);
+            endDrain(recorded);
           }, remainingDrainMs);
           drainTimer.unref?.();
+        };
+        const endDrain = (recorded: NonNullable<typeof recordedExit>) => {
+          // A raw capture is only usable whole, so what still holds a pipe is
+          // stopped once and the rest of the output is drained.
+          if (
+            rawCapture &&
+            !leftoversStopped &&
+            !(stdoutEnded && stderrEnded) &&
+            child.pid !== undefined &&
+            stopLeftovers(child.pid)
+          ) {
+            leftoversStopped = true;
+            remainingDrainMs = POST_EXIT_STREAM_DRAIN_MS;
+            resumeDrain();
+            return;
+          }
+          stdoutHeld = !stdoutEnded;
+          void handleExit(recorded.code, recorded.signal);
         };
 
         let isStreamingRawContent = true;
@@ -1316,10 +1391,23 @@ export class ShellExecutionService {
             drainTimer = null;
           }
           if (rawCapture) {
-            await Promise.all([stdoutWrite, stderrWrite]);
+            const writes = await Promise.allSettled([stdoutWrite, stderrWrite]);
+            for (const result of writes) {
+              if (result.status === 'rejected') {
+                debugLogger.warn(
+                  'Shell raw capture write settlement failed',
+                  result.reason,
+                );
+              }
+            }
+            // Wrap each finish() so a synchronous throw cannot escape Promise.allSettled.
             const finished = await Promise.allSettled([
-              rawCapture.finish('stdout', stdoutEnded),
-              rawCapture.finish('stderr', stderrEnded),
+              Promise.resolve().then(() =>
+                rawCapture.finish('stdout', stdoutEnded),
+              ),
+              Promise.resolve().then(() =>
+                rawCapture.finish('stderr', stderrEnded),
+              ),
             ]);
             for (const result of finished) {
               if (result.status === 'rejected') {
@@ -1331,26 +1419,25 @@ export class ShellExecutionService {
             }
           }
           const { finalBuffer } = cleanup();
-          // Ensure we don't add an extra newline if stdout already ends with one.
-          const separator = stdout.endsWith('\n') ? '' : '\n';
-          const combinedOutput =
-            stdout + (stderr ? (stdout ? separator : '') + stderr : '');
 
-          const finalStrippedOutput = stripAnsi(combinedOutput).trim();
-          const stderrPreview = stderrTail?.read() ?? Buffer.alloc(0);
-          const tailPreview = retainedTail();
-          const tailText = rawCapture
-            ? stripAnsi(decodePreviewTail(tailPreview)).trim()
-            : '';
-          const stderrText = stderrPreview.length
-            ? stripAnsi(decodePreviewTail(stderrPreview)).trim()
-            : '';
-          const boundedOutput =
-            rawCapture &&
-            isStreamingRawContent &&
-            totalOutputBytes > previewHeadBytes
-              ? totalOutputBytes <= completePreviewBytes()
-                ? stripAnsi(
+          let finalStrippedOutput = '';
+          let captured: Pick<ShellExecutionResult, 'output' | 'capturePreview'>;
+          try {
+            // Ensure we don't add an extra newline if stdout already ends with one.
+            const separator = stdout.endsWith('\n') ? '' : '\n';
+            const combinedOutput =
+              stdout + (stderr ? (stdout ? separator : '') + stderr : '');
+
+            finalStrippedOutput = stripAnsi(combinedOutput).trim();
+            if (
+              rawCapture &&
+              isStreamingRawContent &&
+              totalOutputBytes > previewHeadBytes
+            ) {
+              const tailPreview = retainedTail();
+              if (totalOutputBytes <= completePreviewBytes()) {
+                captured = {
+                  output: stripAnsi(
                     decodeBufferedOutput(
                       Buffer.concat([
                         finalBuffer,
@@ -1359,28 +1446,64 @@ export class ShellExecutionService {
                         ),
                       ]),
                     ),
-                  ).trim()
-                : `${finalStrippedOutput}\n\n[Middle output omitted from this preview; complete bytes are retained in the managed capture.]\n${tailText}${stderrText ? `\n\n[Recent stderr]\n${stderrText}` : ''}`
-              : appendOutputCaptureLimitNotice(
-                  finalStrippedOutput,
-                  outputCaptureLimitExceeded,
-                  totalOutputBytes,
-                  maxBufferedOutputBytes,
-                );
-
-          if (isStreamingRawContent) {
-            // In streaming mode chunks were already emitted as they arrived;
-            // re-emitting the final blob would duplicate everything.
-            if (!streamStdout && boundedOutput) {
-              onOutputEvent({ type: 'data', chunk: boundedOutput });
+                  ).trim(),
+                };
+              } else {
+                const stderrPreview = stderrTail?.read() ?? Buffer.alloc(0);
+                const tailText = stripAnsi(
+                  decodePreviewTail(tailPreview),
+                ).trim();
+                const stderrText = stderrPreview.length
+                  ? stripAnsi(decodePreviewTail(stderrPreview)).trim()
+                  : '';
+                const middleNotice =
+                  '[Middle output omitted from this preview; complete bytes are retained in the managed capture.]';
+                captured = {
+                  output: `${finalStrippedOutput}\n\n${middleNotice}\n${tailText}${stderrText ? `\n\n[Recent stderr]\n${stderrText}` : ''}`,
+                  capturePreview: {
+                    output: finalStrippedOutput + tailText,
+                    notice: middleNotice,
+                  },
+                };
+              }
+            } else {
+              captured = formatCapturedOutput(
+                finalStrippedOutput,
+                outputCaptureLimitExceeded,
+                totalOutputBytes,
+                maxBufferedOutputBytes,
+              );
             }
-          } else {
-            onOutputEvent({ type: 'binary_detected' });
+          } catch (previewErr) {
+            debugLogger.warn(
+              'Shell exit preview formatting failed',
+              previewErr,
+            );
+            captured = formatCapturedOutput(
+              finalStrippedOutput,
+              outputCaptureLimitExceeded,
+              totalOutputBytes,
+              maxBufferedOutputBytes,
+            );
+          }
+
+          try {
+            if (isStreamingRawContent) {
+              // In streaming mode chunks were already emitted as they arrived;
+              // re-emitting the final blob would duplicate everything.
+              if (!streamStdout && captured.output) {
+                onOutputEvent({ type: 'data', chunk: captured.output });
+              }
+            } else {
+              onOutputEvent({ type: 'binary_detected' });
+            }
+          } catch (cbErr) {
+            debugLogger.warn('Shell exit output callback failed', cbErr);
           }
 
           resolve({
             rawOutput: finalBuffer,
-            output: boundedOutput,
+            ...captured,
             outputCaptureLimitExceeded,
             exitCode: code,
             signal: signal ? os.constants.signals[signal] : null,
@@ -1390,6 +1513,7 @@ export class ShellExecutionService {
             pid: undefined,
             executionMethod: 'child_process',
             ...(stdoutHeld ? { stdoutHeldAfterExit: true } : {}),
+            ...(leftoversStopped ? { leftoversStopped: true } : {}),
           });
         };
 
@@ -1535,7 +1659,7 @@ export class ShellExecutionService {
           const combined =
             snapStdout +
             (snapStderr ? (snapStdout ? separator : '') + snapStderr : '');
-          const boundedOutput = appendOutputCaptureLimitNotice(
+          const captured = formatCapturedOutput(
             stripAnsi(combined).trim(),
             outputCaptureLimitExceeded,
             totalOutputBytes,
@@ -1766,7 +1890,7 @@ export class ShellExecutionService {
           }
           resolve({
             rawOutput: finalBuffer,
-            output: boundedOutput,
+            ...captured,
             exitCode: null,
             signal: null,
             error: null,
@@ -1829,8 +1953,10 @@ export class ShellExecutionService {
             });
           } else {
             try {
-              process.kill(-child.pid, 'SIGTERM');
-              await new Promise((res) => setTimeout(res, SIGKILL_TIMEOUT_MS));
+              if (abortSignal.reason !== FORCE_STOP_SHELL) {
+                process.kill(-child.pid, 'SIGTERM');
+                await new Promise((res) => setTimeout(res, SIGKILL_TIMEOUT_MS));
+              }
               if (!exited) {
                 process.kill(-child.pid, 'SIGKILL');
               }
@@ -1875,6 +2001,8 @@ export class ShellExecutionService {
 
         if (child.pid) {
           this.activeChildProcesses.add(child.pid);
+          const release = observeShell?.(child.pid);
+          if (release) child.once('exit', release);
         }
 
         child.on('exit', exitHandler);
@@ -1892,6 +2020,16 @@ export class ShellExecutionService {
         function cleanup() {
           exited = true;
           abortSignal.removeEventListener('abort', abortHandler);
+          const emitFlushChunk = (
+            chunk: string,
+            stream: 'stdout' | 'stderr',
+          ) => {
+            try {
+              onOutputEvent({ type: 'data', chunk, stream });
+            } catch (cbErr) {
+              debugLogger.warn('Shell exit output callback failed', cbErr);
+            }
+          };
           if (stdoutDecoder) {
             const remaining = stdoutDecoder.decode();
             // In streaming binary mode the consumer was already told via
@@ -1900,12 +2038,7 @@ export class ShellExecutionService {
             // (e.g. U+FFFD) past that signal (PR #12067 review).
             if (remaining) {
               if (streamStdout) {
-                if (isStreamingRawContent)
-                  onOutputEvent({
-                    type: 'data',
-                    chunk: remaining,
-                    stream: 'stdout',
-                  });
+                if (isStreamingRawContent) emitFlushChunk(remaining, 'stdout');
               } else stdout += remaining;
             }
           }
@@ -1913,12 +2046,7 @@ export class ShellExecutionService {
             const remaining = stderrDecoder.decode();
             if (remaining) {
               if (streamStdout) {
-                if (isStreamingRawContent)
-                  onOutputEvent({
-                    type: 'data',
-                    chunk: remaining,
-                    stream: 'stderr',
-                  });
+                if (isStreamingRawContent) emitFlushChunk(remaining, 'stderr');
               } else stderr += remaining;
             }
           }
@@ -1931,6 +2059,8 @@ export class ShellExecutionService {
 
       return { pid: child.pid, result };
     } catch (e) {
+      // A denied launch has no process for a background task to register.
+      if (executionPolicy && !wrapped) throw e;
       const error = e as Error;
       return {
         pid: undefined,
@@ -1989,28 +2119,43 @@ export class ShellExecutionService {
       // CommandLineToArgvW round-tripping, which .NET correctly parses.
       // The string form breaks quoted paths ending in \ (e.g., "C:\Temp\")
       // because CommandLineToArgvW treats \" as an escaped quote.
+      const ptyEnv = launch
+        ? { ...launch.env }
+        : {
+            ...withManagedShellEnvironment(
+              normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+            ),
+            QWEN_CODE: '1',
+            TERM: 'xterm-256color',
+            ...getShellPagerEnv(shellExecutionConfig.pager, {
+              includeGitPager: true,
+              platform: os.platform(),
+            }),
+            ...getShellContextEnvVars(),
+          };
+      const wrappedPty = wrapCommandWithExecutionPolicy(
+        {
+          executable,
+          args: launchArgs,
+          cwd,
+          env: ptyEnv,
+        },
+        resolveSessionExecutionPolicy(
+          shellExecutionConfig.executionPolicy,
+          shellExecutionConfig.sessionRoot,
+        ),
+      );
       const args: string[] | string =
-        os.platform() === 'win32' && shell === 'cmd'
-          ? launchArgs.join(' ')
-          : launchArgs;
+        !wrappedPty.isolated && os.platform() === 'win32' && shell === 'cmd'
+          ? wrappedPty.args.join(' ')
+          : wrappedPty.args;
 
-      const ptyProcess = ptyInfo.module.spawn(executable, args, {
+      const ptyProcess = ptyInfo.module.spawn(wrappedPty.executable, args, {
         cwd,
         name: launch?.env['TERM'] ?? 'xterm',
         cols,
         rows,
-        env: launch
-          ? { ...launch.env }
-          : {
-              ...normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
-              QWEN_CODE: '1',
-              TERM: 'xterm-256color',
-              ...getShellPagerEnv(shellExecutionConfig.pager, {
-                includeGitPager: true,
-                platform: os.platform(),
-              }),
-              ...getShellContextEnvVars(),
-            },
+        env: wrappedPty.env,
         handleFlowControl: true,
         // Windows: with the inbox ConPTY backend a natural shell exit orphans
         // the `conhost.exe --headless` that backend spawned — the native exit
@@ -2059,6 +2204,8 @@ export class ShellExecutionService {
           : null;
 
         this.activePtys.set(ptyProcess.pid, { ptyProcess, headlessTerminal });
+        const release = shellExecutionConfig.observeShell?.(ptyProcess.pid);
+        if (release) ptyProcess.onExit(release);
 
         let processingChain = Promise.resolve();
         let decoder: TextDecoder | null = null;
@@ -2455,10 +2602,7 @@ export class ShellExecutionService {
                 // The streaming decoder used the first-chunk heuristic which
                 // can misdetect when early output is ASCII-only but later
                 // output is in a different encoding (e.g. GBK).
-                const finalEncoding = getCachedEncodingForBuffer(finalBuffer);
-                const decodedOutput = new TextDecoder(finalEncoding).decode(
-                  finalBuffer,
-                );
+                const decodedOutput = decodeBufferedOutput(finalBuffer);
                 fullOutput = await replayTerminalOutput(
                   decodedOutput,
                   cols,
@@ -2475,16 +2619,14 @@ export class ShellExecutionService {
                 // Ignore fallback rendering errors and resolve with empty text.
               }
             }
-            fullOutput = appendOutputCaptureLimitNotice(
-              fullOutput,
-              outputCaptureLimitExceeded,
-              totalBytesReceived,
-              maxBufferedOutputBytes,
-            );
-
             resolve({
               rawOutput: finalBuffer,
-              output: fullOutput,
+              ...formatCapturedOutput(
+                fullOutput,
+                outputCaptureLimitExceeded,
+                totalBytesReceived,
+                maxBufferedOutputBytes,
+              ),
               outputCaptureLimitExceeded,
               exitCode,
               signal,
@@ -2867,10 +3009,7 @@ export class ShellExecutionService {
             // mojibake on the promoted snapshot that the normal exit
             // path doesn't produce.
             if (isStreamingRawContent) {
-              const finalEncoding = getCachedEncodingForBuffer(finalBuffer);
-              const decodedOutput = new TextDecoder(finalEncoding).decode(
-                finalBuffer,
-              );
+              const decodedOutput = decodeBufferedOutput(finalBuffer);
               snapshot = await replayTerminalOutput(
                 decodedOutput,
                 cols,
@@ -2898,16 +3037,15 @@ export class ShellExecutionService {
               // Both paths failed — leave snapshot empty.
             }
           }
-          snapshot = appendOutputCaptureLimitNotice(
-            snapshot,
-            outputCaptureLimitExceeded,
-            totalBytesReceived,
-            maxBufferedOutputBytes,
-          );
           try {
             resolve({
               rawOutput: finalBuffer,
-              output: snapshot,
+              ...formatCapturedOutput(
+                snapshot,
+                outputCaptureLimitExceeded,
+                totalBytesReceived,
+                maxBufferedOutputBytes,
+              ),
               exitCode: null,
               signal: null,
               error: null,

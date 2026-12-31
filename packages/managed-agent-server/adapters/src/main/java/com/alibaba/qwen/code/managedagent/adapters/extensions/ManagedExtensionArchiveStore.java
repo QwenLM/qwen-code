@@ -10,6 +10,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -21,8 +22,9 @@ import java.util.concurrent.Semaphore;
 
 @Component
 public class ManagedExtensionArchiveStore implements ExtensionArchives {
+    public static final int DEFAULT_MAX_STAGING_PERMITS = 32;
     private final ExtensionArchiveStorage storage;
-    private final Semaphore staging = new Semaphore(4);
+    private final Semaphore staging = new Semaphore(DEFAULT_MAX_STAGING_PERMITS);
 
     @Autowired
     public ManagedExtensionArchiveStore(ExtensionArchiveStorage storage) {
@@ -48,6 +50,23 @@ public class ManagedExtensionArchiveStore implements ExtensionArchives {
                 storage.putIfAbsent(new ExtensionArchiveStorage.Key(tenant, workspace, digest), length, input);
             }
             return length;
+        } catch (IOException error) {
+            throw new ManagedAgentException(503, "extension_package_unavailable", "The extension archive write outcome is unknown.", error);
+        }
+    }
+
+    @Override
+    public long putVerified(String tenant, String workspace, String digest, byte[] archive) {
+        requireConfigured(digest);
+        if (archive == null || archive.length == 0) {
+            throw new ManagedAgentException(400, "extension_package_digest_mismatch", "Extension archive digest does not match its contents.");
+        }
+        if (archive.length > ManagedExtensionPackages.MAX_ARCHIVE_BYTES) {
+            throw new ManagedAgentException(413, "extension_package_too_large", "Extension archive exceeds 100 MiB.");
+        }
+        try (InputStream input = new ByteArrayInputStream(archive)) {
+            storage.putIfAbsent(new ExtensionArchiveStorage.Key(tenant, workspace, digest), archive.length, input);
+            return archive.length;
         } catch (IOException error) {
             throw new ManagedAgentException(503, "extension_package_unavailable", "The extension archive write outcome is unknown.", error);
         }

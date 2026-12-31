@@ -10,6 +10,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,6 +44,48 @@ class ManagedLoopSkillTest {
         assertThat((String) skill.get("description")).isNotBlank();
         assertThat((String) skill.get("body")).isNotBlank();
         return skill;
+    }
+
+    /**
+     * The routing, asserted as behaviour over EVERY declared workspace profile
+     * rather than as a scrape of the selector's source. The expected mapping is
+     * the one the former if / else-if chain produced; a rewrite of forProfile
+     * (switch, lookup, early return) cannot redden this, while a wrong key, a
+     * dropped entry or a profile that silently gains a skill can.
+     */
+    @Test
+    void everyDeclaredProfileRoutesToItsDeclaredSidecarOrToNothing() throws Exception {
+        Map<String, String> expected = Map.of(
+                "SHELL_V4", "union",
+                "FILES_V4", "cron",
+                "INTERNAL_TEAM_LEAD_V2", "cron",
+                "SHELL_V3", "wakeup");
+        List<String> declared = new ArrayList<>();
+        for (Field field : WorkspaceToolProfiles.class.getFields()) {
+            if (field.getType() != String.class
+                    || !Modifier.isStatic(field.getModifiers())
+                    || !Modifier.isFinal(field.getModifiers())) {
+                continue;
+            }
+            String name = field.getName();
+            String profile = (String) field.get(null);
+            declared.add(name);
+            String key = expected.get(name);
+            Map<String, Object> skill = ManagedLoopSkill.forProfile(profile);
+            if (key == null) {
+                assertThat(skill)
+                        .as("creator-less profile %s receives no loop skill", name)
+                        .isNull();
+                continue;
+            }
+            assertThat(skill).as("profile %s receives the loop skill", name).isNotNull();
+            assertThat((String) skill.get("body"))
+                    .as("profile %s receives the %s sidecar", name, key)
+                    .isEqualTo(asset("managed-loop-skill-" + key + ".json"));
+        }
+        assertThat(declared)
+                .as("every routed constant is still declared")
+                .containsAll(expected.keySet());
     }
 
     @Test
@@ -238,10 +282,22 @@ class ManagedLoopSkillTest {
     }
 
     @Test
+    void externalProfileMergesDefinitionAndCallerSkills() {
+        var definitionSkill = Map.<String, Object>of("name", "docs", "description", "d", "body", "docs");
+        var callerSkill = Map.<String, Object>of("name", "review", "description", "d", "body", "b");
+        var merged = new ArrayList<>(List.of(definitionSkill));
+        var injected = ManagedLoopSkill.mergeInto(merged, List.of(callerSkill),
+                1, WorkspaceToolProfiles.EXTERNAL_FILES, true, List.of());
+        assertThat(injected).isNull();
+        assertThat(merged).containsExactly(definitionSkill, callerSkill);
+    }
+
+    @Test
     void mergeIntoDoesNotDoubleAppendCallerSkillsAlreadyCarriedByTheExternalPin() {
-        // External creationPin carries the caller skills into the pin, so merged
-        // already holds them. Appending callerSkills again duplicates every name
-        // and the catalog validation refuses the whole creation.
+        // A pin that already carries the caller skills means merged already
+        // holds them (the admission passes count 0 then). Appending callerSkills
+        // again duplicates every name and the catalog validation refuses the
+        // whole creation.
         var callerSkill = Map.<String, Object>of("name", "review", "description", "d", "body", "b");
         var merged = new ArrayList<>(List.of(callerSkill));
         var injected = ManagedLoopSkill.mergeInto(merged, List.of(),
@@ -349,6 +405,7 @@ class ManagedLoopSkillTest {
         var command = SessionCreationCommand.builder()
                 .agentId("qwen-code")
                 .skills(skills)
+                .requestedToolProfile(WorkspaceToolProfiles.EXTERNAL_FILES)
                 .build();
         return ExternalWorkspaceSessionPolicies.creationPin(true, workspaces, binding,
                 new AgentSessionPolicies.AgentPin("1", null, "default",
@@ -377,10 +434,7 @@ class ManagedLoopSkillTest {
 
     @Test
     void externalCreationDropsTheBundledLoopImportInsteadOfPublishingCreatorlessLoop() throws Exception {
-        // The files lane publishes no loop creator, so a bundled caller import that
-        // reached the pin must be dropped rather than served with a body naming
-        // creators the profile lacks. Classifying the pin slice as definition
-        // content (count merged.size()) leaves it in the catalog.
+        // The files profile has no loop creator for a bundled caller import.
         var review = Map.<String, Object>of("name", "review", "description", "d", "body", "b");
         var caller = List.of(review, bundledCallerLoop());
         var pin = externalCreationPin(caller);

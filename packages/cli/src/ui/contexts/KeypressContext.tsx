@@ -5,11 +5,9 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  KittySequenceOverflowEvent,
-  logKittySequenceOverflow,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+import { logKittySequenceOverflow } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { KittySequenceOverflowEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { useStdin } from 'ink';
 import type React from 'react';
 import {
@@ -151,6 +149,10 @@ const KeypressContext = createContext<KeypressContextValue | undefined>(
   undefined,
 );
 const debugLogger = createDebugLogger('KEYPRESS');
+
+export function useOptionalKeypressContext() {
+  return useContext(KeypressContext);
+}
 
 export function useKeypressContext() {
   const context = useContext(KeypressContext);

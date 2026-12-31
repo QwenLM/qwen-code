@@ -15,7 +15,7 @@
 import { runLogger, type AuthType, type Config } from '@qwen-code/core';
 import type { LoadedSettings } from '../../../config/settings.js';
 import type { ThreadInferencePreparation } from '../contract/hostContext.js';
-import type { SessionPhaseLog } from '../phase-log/sessionPhaseLog.js';
+import type { SessionPhaseLog } from '../telemetry/sessionPhaseLog.js';
 
 export interface InferenceReadinessContext {
   readonly sessionId: string;

@@ -47,6 +47,9 @@ public final class RuntimeBrokerHttpControllerTestFixture implements AutoCloseab
                 "runtimeBrokerService");
         applicationContext.registerBean(ManagedAgentProperties.class,
                 () -> properties);
+        applicationContext.registerBean(com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.class,
+                () -> org.mockito.Mockito.mock(com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.class));
+        applicationContext.registerBean(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting.class);
         applicationContext.registerBean(WebConfiguration.class);
         applicationContext.registerBean(RuntimeBrokerAuthenticationFilter.class);
         applicationContext.registerBean("multipartResolver",
@@ -101,6 +104,7 @@ public final class RuntimeBrokerHttpControllerTestFixture implements AutoCloseab
         }
         closed = true;
         Exception failure = null;
+        applicationContext.close();
         if (tomcat != null) {
             try {
                 tomcat.stop();
@@ -109,7 +113,6 @@ public final class RuntimeBrokerHttpControllerTestFixture implements AutoCloseab
                 failure = error;
             }
         }
-        applicationContext.close();
         service.close();
         try (var paths = Files.walk(baseDirectory)) {
             paths.sorted(Comparator.reverseOrder()).forEach(path -> {

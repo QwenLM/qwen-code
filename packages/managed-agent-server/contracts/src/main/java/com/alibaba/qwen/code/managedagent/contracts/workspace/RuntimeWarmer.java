@@ -1,9 +1,15 @@
 package com.alibaba.qwen.code.managedagent.contracts.workspace;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
+import java.util.Collection;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -19,6 +25,15 @@ public interface RuntimeWarmer {
      */
     public CompletionStage<Void> warm(String sessionId);
 
+    /** Whether this Session already holds a recently confirmed live binding, whose container was not deleted since. */
+    default boolean isWarm(String sessionId) {
+        return false;
+    }
+
+    default CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String sessionId) {
+        return CompletableFuture.failedFuture(WorkspaceExecutionStore.unavailable());
+    }
+
     /**
      * Retires Session admission during close/delete. Completion alone is not
      * proof that a worker stopped or Workspace storage may be released; those
@@ -31,7 +46,7 @@ public interface RuntimeWarmer {
     }
 
     default boolean supportsWorkspaceClose(String profile) {
-        return !WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+        return !WorkspaceToolProfiles.isExternal(profile)
                 && supportsWorkspaceClose();
     }
 
@@ -50,6 +65,10 @@ public interface RuntimeWarmer {
     public default CompletionStage<Void> closeWorkspace(String tenantId, String sessionId) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Workspace close is unavailable"));
+    }
+
+    public default CompletionStage<List<RuntimeDrainReceipt>> drainHarnessReceipts(String tenantId, String sessionId) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("Drain receipts are unavailable"));
     }
 
     public default CompletionStage<Void> drainWorkspaceResources(String tenantId, String sessionId,
@@ -94,5 +113,30 @@ public interface RuntimeWarmer {
      */
     public default ChildWorkspaceProvider childWorkspaces() {
         return null;
+    }
+
+    /** Records extension package digests already verified on a prewarmed Worker binding. */
+    public default void recordPrewarmedDigests(RuntimeBindingRecord binding, Collection<String> digests) {
+    }
+
+    /**
+     * Pre-populates and pre-materializes content-addressed extension packages into a ready Worker
+     * cache ahead of the first prompt. Returns the digests confirmed present on the Worker.
+     */
+    public default CompletionStage<Set<String>> prewarmExtensionPackages(
+            RuntimeBindingRecord binding, Collection<ManagedExtensionPackages.Pin> pins) {
+        return CompletableFuture.completedFuture(Set.of());
+    }
+
+    /**
+     * Best-effort asynchronous pre-warming of pinned extension packages into an already-ready
+     * workspace binding without provisioning a new Worker.
+     */
+    public default void prewarmReadyWorkspaceExtensions(
+            String tenantId, String sessionId, Collection<ManagedExtensionPackages.Pin> pins) {
+    }
+
+    /** Clears cached package-presence assumptions for a restarted or retired Worker lease. */
+    public default void invalidateConfirmedDigests(String leaseId) {
     }
 }

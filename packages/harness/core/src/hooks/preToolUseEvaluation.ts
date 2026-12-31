@@ -78,7 +78,12 @@ export async function evaluatePreToolUseHook(
       request.originalRequestName,
       signal,
       model,
-      ...(skillContext ? ([skillContext] as const) : []),
+      skillContext ? {
+        skillContext: {
+          ...skillContext,
+          ...(skillContext.plugin && { plugin: { ...skillContext.plugin } }),
+        },
+      } : undefined,
     )) ?? EMPTY_SUCCESS_HOOK_RESULT;
 
   const beforeOutput = aggregatedResult.finalOutput as

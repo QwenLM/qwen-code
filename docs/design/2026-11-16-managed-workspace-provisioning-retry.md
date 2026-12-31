@@ -12,10 +12,9 @@ Instead, prepare the Runtime before an unsubmitted Workspace Turn loads its Harn
 
 ## Execution order
 
-1. Keep optional Session-create warm-up asynchronous; it may start preparation early.
-2. Before an unsubmitted, non-cancelling Workspace Turn loads the Harness, start or join the Broker's existing warm operation and wait for completion.
-3. Once warm completion and its `environment.ready` publication have finished, load the Harness Session. This still checks that the daemon Workspace is active; Broker warm completion alone does not prove daemon activation.
-4. Submit the original Turn through the existing admission and journal fences.
+1. Before an unsubmitted, non-cancelling Workspace Turn loads the Harness, start or join the Broker's existing warm operation and wait for completion.
+2. Once warm completion and its `environment.ready` publication have finished, load the Harness Session. This still checks that the daemon Workspace is active; Broker warm completion alone does not prove daemon activation.
+3. Submit the original Turn through the existing admission and journal fences.
 
 The production dispatcher already uses virtual threads. A bounded future wait does not occupy a fixed dispatch worker pool, and the existing independent scheduler continues renewing the Turn lease.
 
@@ -36,6 +35,10 @@ Disabled warm-up skips preparation. Unbound text Turns keep optional asynchronou
 After successful preparation, any load refusal uses the ordinary retry policy. The named 503 `workspace_runtime_unavailable` already retains its code. Preserve the legacy 409 `workspace_unavailable` at exhaustion as well. A permanently blocked daemon Workspace therefore still terminates. Do not extend pool/ownership exemptions, generation churn limits or post-admission retries.
 
 No daemon route, tenant check, Workspace grant, storage claim, API schema or database operation changes. The intentional cost is that an unsubmitted Workspace Turn waits for enabled Runtime preparation even if its eventual response would not use a tool.
+
+## Hot-Turn amendment (#23371)
+
+The Broker now keeps a bounded confirmation freshness timestamp (`DEFAULT_CONFIRM_FRESHNESS = 30s`, enabled on `EmbeddedRuntimeBroker`) on each live attested binding, updated only after durable attestation or a successful `provisioner.confirm`. While a live binding remains `READY`, not draining, locally usable (`isUsable`), deployment-evidence-current, and within that window, `ensureBinding` skips redundant remote `confirm()` calls — eliminating the duplicate remote probes between Java preparation, the Harness's concurrent `broker.warm()`, and subsequent acquisitions. On an already-attached Workspace Session (`harnessBootId != null`), `prepareRuntime` checks `RuntimeWarmer.isWarm(sessionId)` and returns immediately when the binding is already confirmed fresh, skipping blocking warm-up and duplicate `environment.provisioning`/`environment.ready` events. For a shared external Workspace, `isWarm` still asks the provider whether the container was terminated since, and full preparation runs if it was ([termination design](2026-12-27-managed-external-worker-termination.md#5-the-broker-asks-when-a-worker-does-not-answer)). Cold starts (`harnessBootId == null`), stale or restarted bindings, maintenance CLI commands, and mock/default `RuntimeWarmer` implementations keep full synchronous preparation and live confirmation.
 
 ## Validation and acceptance
 

@@ -43,12 +43,18 @@ const mockResolveEndpoint = vi.hoisted(() =>
   })),
 );
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => ({
     debug: mockDebug,
     warn: mockWarn,
   }),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/ide/ide-client.js', () => ({
   IdeClient: { getInstance: () => mockGetIdeClientInstance() },
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/sdk.js', () => ({
   initializeTelemetry: (...args: unknown[]) => mockInitializeTelemetry(...args),
 }));
 
@@ -56,7 +62,7 @@ vi.mock('../utils/apiPreconnect.js', () => ({
   preconnectApi: (...args: unknown[]) => mockPreconnectApi(...args),
 }));
 
-vi.mock('../utils/startupProfiler.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/startupProfiler.js', () => ({
   recordStartupEvent: (...args: unknown[]) => mockRecordStartupEvent(...args),
 }));
 
@@ -87,7 +93,7 @@ vi.mock('../utils/updateEventEmitter.js', () => ({
   },
 }));
 
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (key: string, params?: Record<string, string | number>) =>
     params
       ? key.replace(/\{\{(\w+)\}\}/g, (match, name) =>

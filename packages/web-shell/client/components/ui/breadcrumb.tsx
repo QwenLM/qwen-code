@@ -3,11 +3,13 @@ import { Slot } from 'radix-ui';
 
 import { cn } from '@/lib/utils';
 import { ChevronRightIcon, MoreHorizontalIcon } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 function Breadcrumb({ className, ...props }: React.ComponentProps<'nav'>) {
+  const { t } = useI18n();
   return (
     <nav
-      aria-label="breadcrumb"
+      aria-label={t('breadcrumb.label')}
       data-slot="breadcrumb"
       className={cn(className)}
       {...props}
@@ -82,7 +84,7 @@ function BreadcrumbSeparator({
       className={cn('[&>svg]:size-3.5', className)}
       {...props}
     >
-      {children ?? <ChevronRightIcon />}
+      {children ?? <ChevronRightIcon className="rtl:-scale-x-100" />}
     </li>
   );
 }
@@ -91,6 +93,7 @@ function BreadcrumbEllipsis({
   className,
   ...props
 }: React.ComponentProps<'span'>) {
+  const { t } = useI18n();
   return (
     <span
       data-slot="breadcrumb-ellipsis"
@@ -103,7 +106,7 @@ function BreadcrumbEllipsis({
       {...props}
     >
       <MoreHorizontalIcon />
-      <span className="sr-only">More</span>
+      <span className="sr-only">{t('breadcrumb.more')}</span>
     </span>
   );
 }

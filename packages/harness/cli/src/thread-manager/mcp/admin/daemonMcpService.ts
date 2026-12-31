@@ -15,6 +15,7 @@
  * maps `DaemonMcpError.code` to its error encoding.
  */
 
+import type { McpSelectionFlags } from '../../../config/mcpSelection.js';
 import {
   MCPOAuthTokenStorage,
   MCPServerStatus,
@@ -41,6 +42,7 @@ import {
 import { defaultMcpAuthMethod, type DaemonMcpContext } from './context.js';
 import { DaemonMcpError } from './errors.js';
 import { UserPoolSync, type McpPoolDiff } from './poolSync.js';
+import { ProjectPoolSync } from './projectPoolSync.js';
 import {
   EnterpriseMcpAdmin,
   enterpriseMcpError,
@@ -52,7 +54,7 @@ import {
   rawUserMcpServers,
   requireReadable,
 } from './userSettings.js';
-import { serverIdForKey } from './serverIds.js';
+import { isProjectMcpServerId, serverIdForKey } from './serverIds.js';
 import {
   callMcpServerTool,
   getMcpServerInfo,
@@ -61,19 +63,24 @@ import {
   listMcpServers,
   readMcpServerResource,
   reconnectMcpServer,
+  subscribeMcpServerResource,
+  unsubscribeMcpServerResource,
   type McpServerInfo,
   type McpServerList,
   type McpServerResourceResult,
+  type McpServerResourceSubscriptionResult,
   type McpServerSummary,
   type McpServerToolCall,
 } from './queries.js';
 import { parseServerId } from './serverIds.js';
 import { waitAtMost } from './waitAtMost.js';
 import {
+  applyProjectMcpServers,
   createUserMcpServers,
   deleteUserMcpServer,
   setUserMcpServerEnabled,
   updateUserMcpServer,
+  validateProjectMcpServers,
   validateUserMcpServers,
   type McpValidateResult,
   type UserServerTarget,
@@ -90,20 +97,22 @@ export type DaemonMcpEvent = {
 } & (
   | { readonly kind: 'tools'; readonly toolsCount: number }
   | { readonly kind: 'status' }
+  | { readonly kind: 'resource_updated'; readonly uri: string }
 );
 
 export interface DaemonMcpServiceDeps {
+  readonly mcpSelection?: McpSelectionFlags;
   getMcpManager(): McpManager | undefined;
   getManagedResourcesProvider?(): Promise<ManagedResourcesProvider | undefined>;
   getSettingsService(): SettingsService;
   /** Optional fallback when the pool cannot report what it was given. */
   startupUserServers?(): readonly McpServerRegistration[];
-  /** The product's plugin manager factory, for user-level plugin servers. */
+  /** The product's plugin manager factory, shared by both management scopes. */
   getPluginManagerFactory?(): PluginManagerFactory | undefined;
   /** Re-reads MCP in every open session, reporting each session's outcome. */
   refreshSessions(options: {
-    readonly plugins: boolean;
     readonly serverNames?: readonly string[];
+    readonly projectTargets?: ReadonlyMap<string, readonly string[]>;
     readonly enterprise?: {
       targets?: readonly ManagedMcpRefreshTarget[];
       assertCurrent: () => void;
@@ -204,6 +213,7 @@ export class DaemonMcpService {
   private readonly enterprise: EnterpriseMcpAdmin;
   private coordinationTail: Promise<unknown> = Promise.resolve();
   private readonly pool: UserPoolSync;
+  private readonly projectPool: ProjectPoolSync;
   private readonly authorization: DaemonMcpAuthorization;
   private readonly waitMs: number;
   private disposed = false;
@@ -225,6 +235,7 @@ export class DaemonMcpService {
       );
     };
     this.pool = new UserPoolSync({
+      mcpSelection: deps.mcpSelection,
       getMcpManager: deps.getMcpManager,
       readUserSettings,
       startupServers: () =>
@@ -234,60 +245,57 @@ export class DaemonMcpService {
       waitMs: this.waitMs,
       pluginManagerFactory: deps.getPluginManagerFactory?.(),
     });
+    const authMethodOf = (config: MCPServerConfig) =>
+      deps.getMcpManager()?.authMethodOf?.(config) ?? defaultMcpAuthMethod(config);
+    const oauthStorage = (name: string, config: MCPServerConfig) => {
+      if (authMethodOf(config) !== 'oauth') return undefined;
+      const storage = MCPOAuthTokenStorage.forServer(name, config);
+      // The fallback store is keyed by name alone and may belong to another scope.
+      return storage.credentialKey(name) === name ? undefined : storage;
+    };
     this.context = {
       resolveEnterprise: (id, allowDisabled) =>
         this.enterprise.resolve(this.context, id, allowDisabled),
       getMcpManager: deps.getMcpManager,
-      authMethodOf: (config) =>
-        deps.getMcpManager()?.authMethodOf?.(config) ??
-        defaultMcpAuthMethod(config),
+      authMethodOf,
       readUserSettings,
-      hasCredentials: async (serverName, config) =>
-        (await readCredentials(serverName, config)) !== null,
+      hasCredentials: async (serverName, config) => {
+        try {
+          const storage = oauthStorage(serverName, config);
+          return !!(await storage?.getCredentials(serverName));
+        } catch {
+          return false;
+        }
+      },
       deleteCredentials: async (serverName, config) => {
-        if (config) {
-          // The server's own identity, plus the keys it may have been stored
-          // under before; another server of the same name is left alone.
-          const storage = MCPOAuthTokenStorage.forServer(serverName, config);
-          if ((await storage.getCredentials(serverName)) === null) return false;
-          try {
-            await storage.deleteCredentials(serverName);
-            return true;
-          } catch {
+        try {
+          const storage = oauthStorage(serverName, config);
+          if (!storage || !(await storage.getCredentials(serverName))) {
             return false;
           }
+          await storage.deleteCredentials(serverName);
+          return true;
+        } catch {
+          return false;
         }
-        // Config already gone: everything under the name that is not a
-        // plugin's (the old management target had no plugin owner).
-        const existing = await new MCPOAuthTokenStorage()
-          .getAllCredentials()
-          .catch(() => new Map());
-        const existed = [...existing.keys()].some(
-          (key) => key === serverName || key.startsWith(`${serverName}|`),
-        );
-        await MCPOAuthTokenStorage.deleteCredentialsByServerName(serverName);
-        return existed;
       },
       deleteCredentialsIfToken: async (serverName, token, config) => {
-        if (config) {
-          await MCPOAuthTokenStorage.forServer(serverName, config)
-            .deleteInvalidToken(serverName, token)
-            .catch(() => {});
-          return;
-        }
-        const storage = new MCPOAuthTokenStorage();
-        let stored;
-        try {
-          stored = await storage.getCredentials(serverName);
-        } catch {
-          return; // unreadable counts as present: never drop on a read failure
-        }
-        if (stored?.token.accessToken !== token.accessToken) return;
-        await storage.deleteCredentials(serverName).catch(() => {});
+        await oauthStorage(serverName, config)
+          ?.deleteInvalidToken(serverName, token)
+          .catch(() => {});
       },
       userRegistrations: () => this.pool.registrations(),
       syncPool: () => this.pool.sync(),
+      resolveProject: (serverId, options) =>
+        this.projectPool.resolve(serverId, options),
     };
+    this.projectPool = new ProjectPoolSync(
+      this.context,
+      deps.getSettingsService,
+      (key) => this.authorization.invalidate(key),
+      (serverId) => this.emitMcpEvent({ kind: 'status', serverId }),
+      deps.getPluginManagerFactory?.(),
+    );
     this.authorization = new DaemonMcpAuthorization(this.context);
   }
 
@@ -313,12 +321,23 @@ export class DaemonMcpService {
     const manager = this.deps.getMcpManager();
     if (!manager) return;
     this.managerUnsubscribe = manager.addListener((key, event) => {
-      if (event.type !== 'tools' && event.type !== 'status') return;
-      const serverId = this.enterprise.serverId(key) ?? serverIdForKey(key);
+      if (
+        event.type !== 'tools' &&
+        event.type !== 'status' &&
+        event.type !== 'resource_updated'
+      ) {
+        return;
+      }
+      const projectId = this.projectPool.serverId(key);
+      const serverId =
+        projectId ?? this.enterprise.serverId(key) ?? serverIdForKey(key);
       // The pool also holds session-owned servers; they have no daemon id.
       if (
+        projectId === undefined &&
         !serverId.startsWith('user:') &&
-        !serverId.startsWith('plugin:') &&
+        !(serverId.startsWith('plugin:') && this.pool.registrations().some(
+          (registration) => mcpServerKeyId(registration.key) === mcpServerKeyId(key),
+        )) &&
         !serverId.startsWith('enterprise:')
       ) {
         return;
@@ -326,30 +345,35 @@ export class DaemonMcpService {
       const eventValue: DaemonMcpEvent =
         event.type === 'tools'
           ? { kind: 'tools', serverId, toolsCount: event.tools.length }
-          : { kind: 'status', serverId };
-      for (const listener of this.eventListeners) {
-        try {
-          listener(eventValue);
-        } catch {
-          // 一个宿主监听失败不能断开连接池事件。
-        }
-      }
+          : event.type === 'resource_updated'
+            ? { kind: 'resource_updated', serverId, uri: event.uri }
+            : { kind: 'status', serverId };
+      this.emitMcpEvent(eventValue);
     });
+  }
+
+  private emitMcpEvent(event: DaemonMcpEvent): void {
+    for (const listener of this.eventListeners) {
+      try {
+        listener(event);
+      } catch {
+        // 一个宿主监听失败不能断开连接池事件。
+      }
+    }
   }
 
   // ── queries ──────────────────────────────────────────────────────────────
 
-  /** `cwds` is reserved for project-level servers, which are not supported yet. */
+  loadProject(cwds: readonly string[]): ReturnType<ProjectPoolSync['load']> {
+    this.ensureEventSubscription();
+    return this.coordinate(() => this.projectPool.load(cwds));
+  }
+
   async list(
     options: { readonly cwds?: readonly string[] } = {},
   ): Promise<McpServerList> {
+    if (options.cwds?.length) return this.projectPool.list(options.cwds);
     this.ensureEventSubscription();
-    if (options.cwds && options.cwds.length > 0) {
-      throw new DaemonMcpError(
-        'UNSUPPORTED',
-        'Project-level MCP servers are not supported yet; omit cwds.',
-      );
-    }
     const identity = await this.ensureEnterpriseRuntime();
     const list = await listMcpServers(this.context);
     const resources = this.enterprise.resources();
@@ -362,6 +386,7 @@ export class DaemonMcpService {
 
   /** Summary, protocol facts and current tool catalog of one server. */
   async getServer(serverId: string): Promise<DaemonMcpServerDetail> {
+    if (isProjectMcpServerId(serverId)) return this.projectPool.get(serverId);
     if (parseServerId(serverId)?.kind === 'enterprise') {
       const identity = await this.ensureEnterpriseRuntime();
       const resource = this.enterprise.require(
@@ -408,29 +433,57 @@ export class DaemonMcpService {
     };
   }
 
-  callTool(
+  async callTool(
     serverId: string,
     toolName: string,
     args: Record<string, unknown>,
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly _meta?: Record<string, unknown>;
+    },
   ): Promise<McpServerToolCall> {
-    return callMcpServerTool(this.context, serverId, toolName, args);
+    await this.prepareProjectOperation(serverId);
+    return callMcpServerTool(this.context, serverId, toolName, args, options);
   }
 
-  listResources(
+  async listResources(
     serverId: string,
     cursor?: string,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<McpServerResourceResult> {
-    return listMcpServerResources(this.context, serverId, cursor);
+    await this.prepareProjectOperation(serverId);
+    return listMcpServerResources(this.context, serverId, cursor, options);
   }
 
-  readResource(
+  async readResource(
     serverId: string,
     uri: string,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<McpServerResourceResult> {
-    return readMcpServerResource(this.context, serverId, uri);
+    await this.prepareProjectOperation(serverId);
+    return readMcpServerResource(this.context, serverId, uri, options);
+  }
+
+  async subscribeResource(
+    serverId: string,
+    uri: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<McpServerResourceSubscriptionResult> {
+    await this.prepareProjectOperation(serverId);
+    return subscribeMcpServerResource(this.context, serverId, uri, options);
+  }
+
+  async unsubscribeResource(
+    serverId: string,
+    uri: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<McpServerResourceSubscriptionResult> {
+    await this.prepareProjectOperation(serverId);
+    return unsubscribeMcpServerResource(this.context, serverId, uri, options);
   }
 
   async reconnect(serverId: string): Promise<McpServerSummary> {
+    await this.prepareProjectOperation(serverId);
     if (parseServerId(serverId)?.kind !== 'enterprise')
       return reconnectMcpServer(this.context, serverId);
     await this.ensureEnterpriseRuntime();
@@ -453,10 +506,15 @@ export class DaemonMcpService {
    */
   async edit(request: {
     readonly mode: 'validate' | 'apply';
+    readonly projectDirectory?: string;
     readonly expectedVersion?: string;
     readonly confirmToken?: string;
     readonly items: readonly DaemonMcpEditItem[];
   }): Promise<DaemonMcpEditResult & Partial<DaemonMcpSessionSync>> {
+    const directory = request.projectDirectory;
+    if (directory !== undefined) {
+      return this.coordinate(() => this.editProject(directory, request));
+    }
     const startedAt = Date.now();
     runLogger.log(
       `[daemon-mcp] edit started mode=${request.mode} items=${request.items.length} ops=${request.items.map((item) => item.op).join(',') || 'none'}`,
@@ -482,6 +540,70 @@ export class DaemonMcpService {
       `[daemon-mcp] edit completed mode=${coordinated.result.mode} items=${request.items.length} background=true durationMs=${Date.now() - startedAt}`,
     );
     return coordinated.result;
+  }
+
+  private async editProject(
+    input: string,
+    request: {
+      readonly mode: 'validate' | 'apply';
+      readonly expectedVersion?: string;
+      readonly confirmToken?: string;
+      readonly items: readonly DaemonMcpEditItem[];
+    },
+  ): Promise<DaemonMcpEditResult> {
+    const view = this.projectPool.readForEdit(input);
+    if (request.mode === 'validate') {
+      return {
+        mode: 'validate',
+        validation: validateProjectMcpServers(view, request.items),
+      };
+    }
+    const {
+      configVersion,
+      results: written,
+      keys,
+    } = applyProjectMcpServers(view, request);
+    this.ensureEventSubscription();
+    const results: DaemonMcpEditResultItem[] = [];
+    try {
+      for (const item of written) {
+        if (item.op === 'delete') {
+          await this.authorization.settleProjectServer(item.serverId);
+          const credentialsDeleted = item.config
+            ? await this.context
+                .deleteCredentials(item.deleted, item.config)
+                .catch((error: unknown) => {
+                  runLogger.warn(
+                    '[daemon-mcp] Project MCP credentials cleanup failed',
+                    error,
+                  );
+                  return false;
+                })
+            : false;
+          results.push({
+            op: 'delete',
+            deleted: item.deleted,
+            credentialsDeleted,
+          });
+        } else if (item.op === 'set_enabled') {
+          const detail = await this.projectPool.get(item.serverId);
+          results.push({ op: 'set_enabled', server: detail.server });
+        } else {
+          results.push(item);
+        }
+      }
+    } finally {
+      try {
+        await this.projectPool.refreshProject(view.directory);
+      } catch (error) {
+        runLogger.warn(
+          '[daemon-mcp] Project MCP pool refresh failed after write',
+          error,
+        );
+      }
+      void this.sessionSync([], undefined, new Map([[view.directory, keys]]));
+    }
+    return { mode: 'apply', configVersion, results };
   }
 
   private async editCoordinated(
@@ -623,9 +745,9 @@ export class DaemonMcpService {
               expectedVersion: version!,
             });
             await this.authorization.settleUserServer(result.deleted);
-            const credentialsDeleted = await this.context.deleteCredentials(
-              result.deleted,
-            );
+            const credentialsDeleted = result.config
+              ? await this.context.deleteCredentials(result.deleted, result.config)
+              : false;
             changedOrdinary.add(result.deleted);
             version = result.configVersion;
             results.push({
@@ -701,7 +823,7 @@ export class DaemonMcpService {
             ),
           );
         }
-        sync = this.sessionSync(false, [...changedOrdinary], {
+        sync = this.sessionSync([...changedOrdinary], {
           // These names were verified by the edit, including newly created ordinary servers.
           targets: selection?.targets ?? [],
           assertCurrent: identity.assertCurrent,
@@ -726,9 +848,21 @@ export class DaemonMcpService {
    * what was added or changed, then every open session follows (reloading its
    * plugins too when a plugin server changed).
    */
-  reload(options?: {
+  async reload(options?: {
     readonly serverIds?: readonly string[];
   }): Promise<DaemonMcpReloadResult> {
+    const ids = options?.serverIds;
+    if (ids?.length && ids.every(isProjectMcpServerId)) {
+      this.ensureEventSubscription();
+      const project = await this.coordinate(async () =>
+        this.projectPool.prepareReload(ids),
+      );
+      const [sync] = await Promise.all([
+        this.sessionSync([], undefined, project.targets),
+        this.pool.waitForConnections(project.applying),
+      ]);
+      return { ...project.diff, ...sync };
+    }
     return this.reloadInternal(options, true);
   }
 
@@ -742,7 +876,8 @@ export class DaemonMcpService {
       const targets = options?.serverIds?.length
         ? [...new Set(options.serverIds)]
         : undefined;
-      for (const id of targets ?? []) {
+      const legacyTargets = targets?.filter((id) => !isProjectMcpServerId(id));
+      for (const id of legacyTargets ?? []) {
         if (!parseServerId(id))
           throw new DaemonMcpError(
             'INVALID_CONFIG',
@@ -755,7 +890,7 @@ export class DaemonMcpService {
         this.onEnterpriseChanged,
       );
       const resources = await this.enterprise.read(identity);
-      const enterpriseIds = targets?.filter(
+      const enterpriseIds = legacyTargets?.filter(
         (id) => parseServerId(id)?.kind === 'enterprise',
       );
       const selection = this.enterprise.select(
@@ -764,7 +899,9 @@ export class DaemonMcpService {
         enterpriseIds,
       );
       const ordinaryIds = reconnectUnchanged
-        ? targets?.filter((id) => parseServerId(id)?.kind !== 'enterprise')
+        ? legacyTargets?.filter(
+            (id) => parseServerId(id)?.kind !== 'enterprise',
+          )
         : [];
       const { diff: ordinaryDiff, applying } =
         ordinaryIds?.length === 0
@@ -786,22 +923,35 @@ export class DaemonMcpService {
       const scoped = ordinaryIds
         ? filterPoolDiff(ordinaryDiff, new Set(ordinaryIds))
         : ordinaryDiff;
+      const project = reconnectUnchanged
+        ? await this.projectPool.prepareReload(targets?.filter(isProjectMcpServerId))
+        : undefined;
       const diff = {
-        added: [...scoped.added, ...selection.diff.added],
-        removed: [...scoped.removed, ...selection.diff.removed],
-        changed: [...scoped.changed, ...selection.diff.changed],
-        unchanged: [...scoped.unchanged, ...selection.diff.unchanged],
+        added: [
+          ...scoped.added,
+          ...selection.diff.added,
+          ...(project?.diff.added ?? []),
+        ],
+        removed: [
+          ...scoped.removed,
+          ...selection.diff.removed,
+          ...(project?.diff.removed ?? []),
+        ],
+        changed: [
+          ...scoped.changed,
+          ...selection.diff.changed,
+          ...(project?.diff.changed ?? []),
+        ],
+        unchanged: [
+          ...scoped.unchanged,
+          ...selection.diff.unchanged,
+          ...(project?.diff.unchanged ?? []),
+        ],
       };
-      const plugins = [
-        ...scoped.added,
-        ...scoped.removed,
-        ...scoped.changed,
-      ].some((id) => parseServerId(id)?.kind === 'plugin');
       const names = ordinaryIds
         ?.map(serverNameOf)
         .filter((name): name is string => name !== undefined);
       const sync = this.sessionSync(
-        plugins,
         names,
         identity.generation || selection.targets.length
           ? {
@@ -809,6 +959,7 @@ export class DaemonMcpService {
               assertCurrent: identity.assertCurrent,
             }
           : undefined,
+        project?.targets.size ? project.targets : undefined,
       );
       const enterpriseApplying = this.applyEnterprise(
         identity,
@@ -820,7 +971,11 @@ export class DaemonMcpService {
       return {
         diff,
         sync,
-        applying: Promise.all([applying, enterpriseApplying]).then(() => {}),
+        applying: Promise.all([
+          applying,
+          enterpriseApplying,
+          project?.applying,
+        ]).then(() => {}),
       };
     });
     const [sync] = await Promise.all([
@@ -834,6 +989,7 @@ export class DaemonMcpService {
   // ── authorization ────────────────────────────────────────────────────────
 
   async auth(request: DaemonMcpAuthRequest): Promise<DaemonMcpAuthResult> {
+    await this.prepareProjectOperation(request.serverId);
     const enterprise = parseServerId(request.serverId)?.kind === 'enterprise';
     if (enterprise) await this.ensureEnterpriseRuntime();
     try {
@@ -842,6 +998,11 @@ export class DaemonMcpService {
       if (enterprise) throw safeEnterpriseOperationError(error);
       throw error;
     }
+  }
+
+  private async prepareProjectOperation(serverId: string): Promise<void> {
+    if (isProjectMcpServerId(serverId))
+      await this.projectPool.prepareOperation(serverId);
   }
 
   private authenticate(
@@ -871,7 +1032,7 @@ export class DaemonMcpService {
     }
   }
 
-  dispose(): void {
+  async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     this.enterprise.dispose();
@@ -881,11 +1042,12 @@ export class DaemonMcpService {
     this.managerUnsubscribe = undefined;
     this.eventListeners.clear();
     this.authorization.dispose();
+    await this.projectPool.dispose();
   }
 
   // ── internals ────────────────────────────────────────────────────────────
 
-  private readonly onEnterpriseChanged = () => {
+  private readonly onEnterpriseChanged = async () => {
     if (this.disposed) return;
     const previous = this.enterprise.registrations();
     this.enterprise.invalidate(this.context);
@@ -893,12 +1055,19 @@ export class DaemonMcpService {
     void this.pool
       .submitEnterprise(this.enterprise.registrations(), new Set())
       .catch(() => {});
-    void this.reloadInternal(undefined, false).catch((error) =>
-      runLogger.warn(
-        '[daemon-mcp] enterprise refresh failed',
-        enterpriseMcpError(error),
-      ),
-    );
+    try {
+      const sync = await this.reloadInternal(undefined, false);
+      if (!sync.sessionsSettled) {
+        throw new Error('Enterprise MCP session sync timed out');
+      }
+      if (sync.sessions.some((session) => !session.ok)) {
+        throw new Error(
+          'Enterprise MCP session sync did not apply to every session',
+        );
+      }
+    } catch (error) {
+      throw safeEnterpriseOperationError(error);
+    }
   };
 
   private cancelRemovedAuthorizations(
@@ -987,22 +1156,22 @@ export class DaemonMcpService {
 
   /** Refreshes every open session, waiting at most the bound. */
   private async sessionSync(
-    plugins: boolean,
     serverNames?: readonly string[],
     enterprise?: {
       targets?: readonly ManagedMcpRefreshTarget[];
       assertCurrent: () => void;
     },
+    projectTargets?: ReadonlyMap<string, readonly string[]>,
   ): Promise<DaemonMcpSessionSync> {
     const startedAt = Date.now();
     runLogger.log(
-      `[daemon-mcp] session sync started plugins=${plugins} servers=${serverNames?.length ?? 'all'} enterprise=${enterprise ? 'yes' : 'no'}`,
+      `[daemon-mcp] session sync started servers=${serverNames?.length ?? 'all'} enterprise=${enterprise ? 'yes' : 'no'}`,
     );
     const refresh = this.deps
       .refreshSessions({
-        plugins,
         ...(enterprise ? { enterprise } : {}),
         ...(serverNames !== undefined ? { serverNames } : {}),
+        ...(projectTargets !== undefined ? { projectTargets } : {}),
       })
       .catch((error: unknown) => {
         runLogger.warn('[daemon-mcp] refreshing sessions failed', error);
@@ -1057,17 +1226,6 @@ function configKeyOfServerId(serverId: string | undefined): string {
     );
   }
   return parsed.configKey;
-}
-
-async function readCredentials(serverName: string, config?: MCPServerConfig) {
-  try {
-    const storage = config
-      ? MCPOAuthTokenStorage.forServer(serverName, config)
-      : new MCPOAuthTokenStorage();
-    return await storage.getCredentials(serverName);
-  } catch {
-    return null;
-  }
 }
 
 function safeEnterpriseOperationError(error: unknown): DaemonMcpError {

@@ -19,7 +19,7 @@ import {
 } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { APPROVAL_MODES, ApprovalMode } from '../config/approval-mode.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -42,10 +42,10 @@ export interface ExitPlanModeParams {
   resolutionSummary?: string;
 }
 
-const exitPlanModeToolDescription = `Use this tool when you are in plan mode and have finished presenting your plan and are ready to code. This will prompt the user to exit plan mode.
+const exitPlanModeToolDescription = `Use this tool in plan mode to present your plan for approval before making changes.
 
 ## When to Use This Tool
-IMPORTANT: Only use this tool when the task requires planning the implementation steps of a task that requires writing code. For research tasks where you're gathering information, searching files, reading files or in general trying to understand the codebase - do NOT use this tool.
+Use it for implementation work, including code, configuration and dependency changes. Skip this tool for research alone.
 
 ## Before Using This Tool
 Ensure your plan is complete and unambiguous:
@@ -110,6 +110,7 @@ interface ExitApprovalSnapshot {
 interface ExitApproval {
   snapshot: ExitApprovalSnapshot;
   targetMode: ApprovalMode;
+  planApprovalId?: string;
 }
 
 class ExitPlanModeToolInvocation extends BaseToolInvocation<
@@ -172,8 +173,12 @@ class ExitPlanModeToolInvocation extends BaseToolInvocation<
     };
     this.approval = undefined;
 
+    const canExecuteInSubSession =
+      this.config.getPlanExecutionMode?.() !== undefined &&
+      !!this.config.getSubSessionSpawner?.();
     const details: ToolPlanConfirmationDetails = {
       type: 'plan',
+      ...(canExecuteInSubSession ? { canExecuteInSubSession } : {}),
       title: 'Would you like to proceed?',
       hideAlwaysAllow: true,
       plan: snapshot.plan,
@@ -187,17 +192,32 @@ class ExitPlanModeToolInvocation extends BaseToolInvocation<
             this.approval = undefined;
             const executionMode = this.config.getPlanExecutionMode?.();
             if (
-              executionMode !== undefined &&
-              payload?.expectedPlanExecutionMode !== executionMode
+              (payload?.planApprovalId && !canExecuteInSubSession) ||
+              (executionMode !== undefined &&
+                payload?.expectedPlanExecutionMode !== executionMode)
             ) {
               throw new StructuredToolError(
                 'Execution permission changed or was not confirmed. Request plan approval again with the current permission.',
                 ToolErrorType.EXECUTION_DENIED,
               );
             }
+            let targetMode = executionMode ?? snapshot.prePlanMode;
+            if (payload?.requestedPlanExecutionMode !== undefined) {
+              const requested = APPROVAL_MODES.find(
+                (mode) => mode === payload.requestedPlanExecutionMode,
+              );
+              if (!requested || requested === ApprovalMode.PLAN) {
+                throw new StructuredToolError(
+                  'Execution permission changed or was not confirmed. Request plan approval again with the current permission.',
+                  ToolErrorType.EXECUTION_DENIED,
+                );
+              }
+              targetMode = requested;
+            }
             this.approval = {
               snapshot,
-              targetMode: executionMode ?? snapshot.prePlanMode,
+              targetMode,
+              planApprovalId: payload?.planApprovalId,
             };
             break;
           }
@@ -264,7 +284,7 @@ class ExitPlanModeToolInvocation extends BaseToolInvocation<
         'Plan execution was not approved. Remaining in plan mode.',
       );
     }
-    const { snapshot, targetMode } = approval;
+    const { snapshot, targetMode, planApprovalId } = approval;
     if (signal.aborted) {
       return this.noActionResult(
         'Plan exit was cancelled. Remaining in plan mode.',
@@ -280,6 +300,38 @@ class ExitPlanModeToolInvocation extends BaseToolInvocation<
     }
 
     this.savePlanBestEffort(snapshot.plan);
+    if (planApprovalId) {
+      this.approval = undefined;
+      const spawn = this.config.getSubSessionSpawner();
+      let message: string;
+      let childSessionId: string | undefined;
+      try {
+        if (!spawn) throw new Error('Sub-sessions are unavailable.');
+        const { sessionId } = await spawn({
+          prompt: snapshot.plan,
+          completion: 'sent',
+          planApprovalId,
+        });
+        childSessionId = sessionId;
+        message = `Implementation started in [sub-session ${sessionId.slice(0, 8)}](qwen-session://${sessionId}). This session remains in plan mode.`;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        message = `Could not confirm the sub-session launch: ${reason} Remaining in plan mode. Check for a running sub-session before requesting approval again.`;
+      }
+      // A refused or uncertain launch also ends the turn. Retrying needs a new vote.
+      return {
+        llmContent: message,
+        returnDisplay: {
+          type: 'plan_summary',
+          message,
+          plan: snapshot.plan,
+          planApprovalId,
+          ...(childSessionId ? { childSessionId } : {}),
+        },
+        terminateTurn: true,
+        ...(signal.aborted ? { interruptedBeforeCompletion: true } : {}),
+      };
+    }
     try {
       this.config.setApprovalMode(targetMode, {
         fromApprovedPlanExit: true,

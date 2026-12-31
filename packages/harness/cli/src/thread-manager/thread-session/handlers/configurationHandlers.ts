@@ -7,31 +7,46 @@
 
 /**
  * 配置类能力：`get_settings` / `apply_flag_settings` / `reload_plugins` /
- * `reload_skills` / `set_proxy`。
+ * `reload_skills` / `set_proxy` / `set_language`。
  *
  * 只产产品语义：入参已由宿主解析，结果用返回值交回，失败抛 `ThreadCapabilityError`，不读帧、不装帧。
  */
 
 import {
+  diskPermissionRulesFromLoadedSettings,
+  getErrorMessage,
   normalizeProxyUrl,
+  PermissionModeUnavailableError,
   refreshActivePlugins,
+  resolveStartupPermissionMode,
   runLogger,
+  type PermissionMode,
 } from '@qwen-code/core';
 import {
   getModelPreference,
   getPreferredReasoningEffort,
 } from '../../../utils/modelPreference.js';
+import { setSdkPlanMode } from '../../../utils/planModeControlProtocol.js';
 import { loadFlagSettings } from '../../../config/settings.js';
 import { requireSettingsDefinition } from '../../../config/settings-validation.js';
 import {
   buildSdkCommandSnapshot,
   buildSdkSkillSnapshot,
+  buildSkillManagementSnapshot,
+  readStableSkillCatalog,
+  withSkillCatalogDeadline,
 } from '../../../sdkCommandCatalog.js';
 import { normalizeProtocolError } from '../../support/protocolError.js';
 import type { ThreadCallContext } from '../contract/hostContext.js';
 import type {
   ThreadAppliedFlagSettings,
+  ThreadReloadSkillsResult,
+  ThreadSkillsDialog,
   ThreadProxyResult,
+  ThreadLanguageResult,
+  ThreadSettingsReloadOnBusy,
+  ThreadSettingsReloadResult,
+  ThreadSettingsReloadScope,
 } from '../contract/threadSessionTypes.js';
 import {
   ThreadCapabilityError,
@@ -39,6 +54,35 @@ import {
 } from '../contract/handlerContract.js';
 
 const flagSettingsRevisions = new WeakMap<ThreadSessionInternals, number>();
+const settingsReloadChains = new WeakMap<ThreadSessionInternals, Promise<void>>();
+// A failed replacement can leave the new input alongside the old active state.
+const pendingProviderReloads = new WeakSet<ThreadSessionInternals>();
+const lastConvergedApprovalModes = new WeakMap<
+  ThreadSessionInternals,
+  PermissionMode | 'plan'
+>();
+
+const SETTINGS_RELOAD_SCOPE_ORDER: readonly ThreadSettingsReloadScope[] = [
+  'permissions',
+  'approvalMode',
+  'tools',
+  'providers',
+  'hooks',
+  'skills',
+];
+
+const TURN_SAFE_SETTINGS_RELOAD_SCOPES = new Set<ThreadSettingsReloadScope>([
+  'permissions',
+  'tools',
+  'hooks',
+  'skills',
+]);
+
+const DISK_PERMISSION_RULE_SOURCES = [
+  'userSettings',
+  'projectSettings',
+  'localSettings',
+] as const;
 
 /**
  * `get_settings`：回传各来源设置、合并结果与已生效的 effort / ultracode。
@@ -138,7 +182,7 @@ export async function applyFlagSettings(
       loadedSettings.setFlagSettings(refreshed.flag, refreshed.errors);
       const reloadResults = await Promise.allSettled([
         config.reloadHooks('settings-event'),
-        config.reloadSkills(),
+        config.reloadSkills('settings-event'),
       ]);
       const reloadLabels = ['hooks', 'skills'];
       for (const [index, result] of reloadResults.entries()) {
@@ -151,6 +195,10 @@ export async function applyFlagSettings(
             }`,
           );
         }
+      }
+      const skillsReload = reloadResults[1];
+      if (skillsReload.status === 'rejected') {
+        throw skillsReload.reason;
       }
     }
 
@@ -285,12 +333,40 @@ export async function reloadPlugins(
  */
 export async function reloadSkills(
   session: ThreadSessionInternals,
-  _ctx: ThreadCallContext,
-): Promise<Record<string, unknown>> {
+  ctx: ThreadCallContext,
+): Promise<ThreadReloadSkillsResult> {
   const config = session.requireConfig();
   try {
-    await config.reloadSkills();
-    return { skills: buildSdkSkillSnapshot(config) };
+    return await withSkillCatalogDeadline(ctx.signal, async (signal) => {
+      await config.reloadSkills();
+      return readStableSkillCatalog(signal, async () => {
+        await config.waitForSkillState();
+        signal.throwIfAborted();
+        const revision = config.getSkillStateRevision();
+        await session.flushCommandCatalog(signal);
+        signal.throwIfAborted();
+        await config.waitForSkillState();
+        if (config.getSkillStateRevision() !== revision) return undefined;
+        return { skills: buildSdkSkillSnapshot(config) };
+      });
+    });
+  } catch (err) {
+    const normalized = normalizeProtocolError(err);
+    throw new ThreadCapabilityError(normalized.error, normalized.code);
+  }
+}
+
+export async function getSkillsDialog(
+  session: ThreadSessionInternals,
+  ctx: ThreadCallContext,
+): Promise<ThreadSkillsDialog> {
+  try {
+    return {
+      skills: await buildSkillManagementSnapshot(
+        session.requireConfig(),
+        ctx.signal,
+      ),
+    };
   } catch (err) {
     const normalized = normalizeProtocolError(err);
     throw new ThreadCapabilityError(normalized.error, normalized.code);
@@ -338,4 +414,442 @@ export async function setProxy(
       err instanceof Error ? err.message : 'set_proxy failed',
     );
   }
+}
+
+/**
+ * `set_language`: changes this session's reply language; null or a missing
+ * value clears it. In-memory only; settings are not written.
+ */
+export async function setLanguage(
+  session: ThreadSessionInternals,
+  _ctx: ThreadCallContext,
+  language: string | null | undefined,
+): Promise<ThreadLanguageResult> {
+  return applyLanguage(session, language);
+}
+
+/**
+ * The reply language reaches the model as a reminder attachment, not through
+ * the system prompt, so nothing cached needs invalidating. Attachments are
+ * collected before every model request, so the change applies from the next
+ * request, including the next one within a turn that is in progress. Side
+ * questions and prompt suggestions are built from history and keep the old
+ * language until that request has added the new reminder.
+ */
+export function applyLanguage(
+  session: ThreadSessionInternals,
+  language: string | null | undefined,
+): ThreadLanguageResult {
+  if (language != null && typeof language !== 'string') {
+    throw new ThreadCapabilityError('invalid language');
+  }
+  const config = session.requireConfig();
+  config.setLanguage(language ?? undefined);
+  return { language: config.getLanguage() ?? null };
+}
+
+/**
+ * Reloads selected settings scopes from disk onto this live session.
+ *
+ * Reads the session's own `LoadedSettings` after `reload({ rejectInvalid: true })`
+ * rather than mutating `Config.getSetting` / `getSettings` startup snapshots, so
+ * `requiresRestart` keys stay pinned to their launch values. Explicit reloads
+ * bypass the file watcher's `ConfigChange` hook.
+ *
+ * Concurrent calls on the same session are serialized. For every scope, setters
+ * are skipped when the effective value is unchanged so no-op reloads preserve
+ * the prompt prefix cache.
+ */
+export function reloadSettingsFromDisk(
+  session: ThreadSessionInternals,
+  ctx: ThreadCallContext | undefined,
+  scopes: readonly ThreadSettingsReloadScope[],
+  onBusy: ThreadSettingsReloadOnBusy = 'skip',
+): Promise<ThreadSettingsReloadResult> {
+  const prev = settingsReloadChains.get(session) ?? Promise.resolve();
+  const run = prev
+    .catch(() => undefined)
+    .then(() => runReloadSettingsFromDisk(session, ctx, scopes, onBusy));
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  settingsReloadChains.set(session, tail);
+  void tail.finally(() => {
+    if (settingsReloadChains.get(session) === tail) {
+      settingsReloadChains.delete(session);
+    }
+  });
+  return run;
+}
+
+async function runReloadSettingsFromDisk(
+  session: ThreadSessionInternals,
+  ctx: ThreadCallContext | undefined,
+  scopes: readonly ThreadSettingsReloadScope[],
+  onBusy: ThreadSettingsReloadOnBusy,
+): Promise<ThreadSettingsReloadResult> {
+  const requestedSet = new Set(scopes);
+  const requested = SETTINGS_RELOAD_SCOPE_ORDER.filter((scope) =>
+    requestedSet.has(scope),
+  );
+  if (requested.length === 0) {
+    return { ok: true, applied: [], skipped: [] };
+  }
+
+  if (
+    session.isTerminated() ||
+    session.signal.aborted ||
+    ctx?.signal.aborted
+  ) {
+    return {
+      ok: false,
+      error: 'Session terminated',
+      failedScopes: [...requested],
+    };
+  }
+
+  const config = session.requireConfig();
+  const loadedSettings = session.getCurrentSettings();
+  try {
+    loadedSettings.reload({ rejectInvalid: true });
+  } catch (err) {
+    return {
+      ok: false,
+      error: getErrorMessage(err),
+      failedScopes: [...requested],
+    };
+  }
+
+  const interrupt = onBusy === 'interrupt';
+  const idleOnly = requested.filter(
+    (scope) => !TURN_SAFE_SETTINGS_RELOAD_SCOPES.has(scope),
+  );
+  if (interrupt || idleOnly.length > 0) {
+    const result = await session.runSettingsWhenIdle(
+      () => apply(requested, []),
+      interrupt,
+    );
+    if (result) return result;
+    if (interrupt) {
+      return {
+        ok: false,
+        error: 'Session is not idle',
+        failedScopes: requested,
+      };
+    }
+  }
+  return apply(
+    requested.filter((scope) => TURN_SAFE_SETTINGS_RELOAD_SCOPES.has(scope)),
+    idleOnly,
+  );
+
+  async function apply(
+    toRun: ThreadSettingsReloadScope[],
+    skipped: ThreadSettingsReloadScope[],
+  ): Promise<ThreadSettingsReloadResult> {
+    const applied: ThreadSettingsReloadScope[] = [];
+    const failedScopes: ThreadSettingsReloadScope[] = [];
+    const errors: string[] = [];
+
+    for (const scope of toRun) {
+      if (
+        session.isTerminated() ||
+        session.signal.aborted ||
+        ctx?.signal.aborted
+      ) {
+        failedScopes.push(scope);
+        errors.push(`${scope}: Session terminated`);
+        continue;
+      }
+      try {
+        await applyReloadScope(session, ctx, config, loadedSettings, scope);
+        applied.push(scope);
+      } catch (err) {
+        failedScopes.push(scope);
+        errors.push(`${scope}: ${getErrorMessage(err)}`);
+      }
+    }
+
+    if (failedScopes.length > 0) {
+      return {
+        ok: false,
+        error: errors.join('; '),
+        failedScopes,
+      };
+    }
+    return { ok: true, applied, skipped };
+  }
+}
+
+async function applyReloadScope(
+  session: ThreadSessionInternals,
+  ctx: ThreadCallContext | undefined,
+  config: ReturnType<ThreadSessionInternals['requireConfig']>,
+  loadedSettings: ReturnType<ThreadSessionInternals['getCurrentSettings']>,
+  scope: ThreadSettingsReloadScope,
+): Promise<void> {
+  const merged = loadedSettings.merged;
+
+  switch (scope) {
+    case 'permissions': {
+      const permission = config.permission;
+      if (!permission) return;
+      const beforeExclude = snapshotExcludeTools(config.getExcludeTools?.());
+      const mcpServerAlwaysAllow: Record<string, string[]> = {};
+      for (const [serverName, serverConfig] of Object.entries(
+        config.getDiskMcpServers?.() ?? {},
+      )) {
+        if (serverConfig.alwaysAllow && serverConfig.alwaysAllow.length > 0) {
+          mcpServerAlwaysAllow[serverName] = serverConfig.alwaysAllow;
+        }
+      }
+      const incoming = diskPermissionRulesFromLoadedSettings(
+        loadedSettings,
+        mcpServerAlwaysAllow,
+      );
+      const changed = permission.replaceRuleSources(
+        DISK_PERMISSION_RULE_SOURCES,
+        incoming,
+      );
+      if (
+        changed &&
+        !stringSetsEqual(
+          beforeExclude,
+          snapshotExcludeTools(config.getExcludeTools?.()),
+        )
+      ) {
+        config.getToolRegistry?.()?.invalidateSchemaCache?.();
+        session
+          .peekQueryRunner()
+          ?.refreshRuntimeContext({ invalidateRequestSnapshot: true });
+      }
+      return;
+    }
+
+    case 'approvalMode': {
+      const lastConverged = getOrInitConvergedApprovalMode(session, config);
+      const target = resolveDiskApprovalMode(merged);
+      if (target === lastConverged) {
+        return;
+      }
+      const nextMode = target === 'plan' ? 'default' : target;
+      const trusted = config.isTrustedFolder?.() ?? true;
+      const restriction = config.getPermissionModeRestriction?.(nextMode);
+      if (restriction !== undefined || (!trusted && target !== 'default')) {
+        return;
+      }
+      if (
+        target === 'plan' &&
+        (!config.isPlanEnabled() || config.shouldHideInteractiveTools())
+      ) {
+        throw new Error('Plan mode is disabled.');
+      }
+      if (nextMode !== config.getPermissionMode()) {
+        try {
+          config.setPermissionMode(nextMode, { trigger: 'config' });
+        } catch (err) {
+          if (err instanceof PermissionModeUnavailableError) {
+            return;
+          }
+          throw err;
+        }
+      }
+      if (target === 'plan' || config.isPlanMode?.()) {
+        setSdkPlanMode(config, target === 'plan');
+      }
+      lastConvergedApprovalModes.set(session, target);
+      return;
+    }
+
+    case 'tools': {
+      const nextExclude = normalizeExcludeToolList(merged.tools?.exclude);
+      const prevConfigured = normalizeExcludeToolList(
+        config.getConfiguredExcludeTools?.(),
+      );
+      if (stringSetsEqual(new Set(prevConfigured), new Set(nextExclude))) {
+        return;
+      }
+      const beforeExclude = snapshotExcludeTools(config.getExcludeTools?.());
+      config.setExcludeTools(nextExclude.length > 0 ? nextExclude : undefined);
+      if (
+        !stringSetsEqual(
+          beforeExclude,
+          snapshotExcludeTools(config.getExcludeTools?.()),
+        )
+      ) {
+        session
+          .peekQueryRunner()
+          ?.refreshRuntimeContext({ invalidateRequestSnapshot: true });
+      }
+      return;
+    }
+
+    case 'providers': {
+      const nextProviders = normalizeProviderRecord(merged.providers);
+      const prevProviders = normalizeProviderRecord(
+        config.getCustomProviderSettings?.(),
+      );
+      const expected = nextProviders ? 'active' : 'not_configured';
+      if (
+        !pendingProviderReloads.has(session) &&
+        config.getCustomProvidersState().status === expected &&
+        canonicalJson(prevProviders) === canonicalJson(nextProviders)
+      ) {
+        return;
+      }
+      if (config.getCustomProviderAccessMode?.() === 'disabled') {
+        return;
+      }
+      if (
+        nextProviders &&
+        Object.keys(nextProviders).length > 0 &&
+        !config.canUseCustomProviders?.()
+      ) {
+        await config.ensureCustomProvidersAccess?.();
+        if (
+          session.isTerminated() ||
+          session.signal.aborted ||
+          ctx?.signal.aborted
+        ) {
+          throw new Error('Session terminated');
+        }
+      }
+      pendingProviderReloads.add(session);
+      const state = await config.replaceCustomProviderSettings(nextProviders);
+      if (state.status !== expected) {
+        throw new Error(`Provider reload failed: ${state.status}`);
+      }
+      pendingProviderReloads.delete(session);
+      session
+        .peekQueryRunner()
+        ?.refreshRuntimeContext({ resetModelRouting: true });
+      return;
+    }
+
+    case 'hooks': {
+      await config.reloadHooks('settings-event');
+      return;
+    }
+
+    case 'skills': {
+      await config.reloadSkills('settings-event');
+      return;
+    }
+
+    default: {
+      const exhaustive: never = scope;
+      throw new Error(`Unsupported reload scope: ${String(exhaustive)}`);
+    }
+  }
+}
+
+function getOrInitConvergedApprovalMode(
+  session: ThreadSessionInternals,
+  config: ReturnType<ThreadSessionInternals['requireConfig']>,
+): PermissionMode | 'plan' {
+  const existing = lastConvergedApprovalModes.get(session);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const startupSettings = config.getSettings?.();
+  const initial =
+    startupSettings && typeof startupSettings === 'object'
+      ? resolveDiskApprovalMode(startupSettings)
+      : config.getPermissionMode();
+  lastConvergedApprovalModes.set(session, initial);
+  return initial;
+}
+
+function resolveDiskApprovalMode(settings: unknown): PermissionMode | 'plan' {
+  const record =
+    settings && typeof settings === 'object'
+      ? (settings as {
+          general?: { defaultPermissionMode?: unknown };
+          security?: { disableYoloMode?: unknown };
+        })
+      : undefined;
+  const raw =
+    typeof record?.general?.defaultPermissionMode === 'string'
+      ? record.general.defaultPermissionMode.trim()
+      : undefined;
+  const settingsMode = normalizeDiskPermissionModeInput(raw);
+  if (settingsMode === 'plan') return 'plan';
+  const disableYoloMode = record?.security?.disableYoloMode === true;
+  return resolveStartupPermissionMode({
+    settingsMode,
+    trustedFolder: true,
+    disableYoloMode,
+  }).mode;
+}
+
+function normalizeDiskPermissionModeInput(
+  raw: string | undefined,
+): string | undefined {
+  if (!raw) return undefined;
+  const compact = raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+  switch (compact) {
+    case 'plan':
+      return 'plan';
+    case 'default':
+      return 'default';
+    case 'acceptedits':
+      return 'acceptEdits';
+    case 'bypasspermissions':
+    case 'yolo':
+      return 'yolo';
+    case 'dontask':
+      return 'dontAsk';
+    case 'auto':
+      return 'auto';
+    default:
+      return raw;
+  }
+}
+
+function normalizeExcludeToolList(
+  tools: readonly string[] | undefined,
+): string[] {
+  if (!Array.isArray(tools) || tools.length === 0) return [];
+  return [...new Set(tools.filter((t): t is string => typeof t === 'string'))];
+}
+
+function snapshotExcludeTools(
+  tools: Set<string> | undefined,
+): Set<string> {
+  return tools ? new Set(tools) : new Set();
+}
+
+function stringSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function normalizeProviderRecord(
+  value: unknown,
+): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  return Object.keys(record).length > 0 ? record : undefined;
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
+    .join(',')}}`;
 }

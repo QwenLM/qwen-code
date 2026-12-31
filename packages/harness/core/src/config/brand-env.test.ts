@@ -17,6 +17,7 @@ const keys = [
   'BRAND_HOMEBREW_TOKEN',
   'BRAND_ENV_PREFIX',
   'BRAND_FIXED_ENV_PREFIX',
+  'BRAND_TELEMETRY_NS',
   'BRAND_EVENT_NAMESPACE',
   'BRAND_IGNORE_FILE',
   'BRAND_PLUGIN_META_DIR',
@@ -49,6 +50,7 @@ it('defaults to Qwen Code without launch brand fields', async () => {
   expect(brand.BRAND_HOMEBREW_TOKEN).toBe('qwen-code');
   expect(brand.BRAND_PLUGIN_META_DIR).toBe('.qwen-plugin');
   expect([
+    brand.BRAND_TELEMETRY_NS,
     brand.BRAND_EVENT_NAMESPACE,
     brand.BRAND_EVENT_PREFIX,
     brand.BRAND_IGNORE_FILE,
@@ -57,6 +59,7 @@ it('defaults to Qwen Code without launch brand fields', async () => {
     brand.BRAND_OAUTH_SERVICE,
     brand.BRAND_CLI_IDENTIFICATION_ENV_VAR,
   ]).toEqual([
+    'qwen',
     'qwen',
     'qwen_',
     '.qwenignore',
@@ -130,7 +133,10 @@ it.each([
   expect(brand.ENV_PROFILE_LOG_INTERVAL_MS).toBe('EXAMPLE_PROFILE_LOG_INTERVAL_MS');
   expect(brand.ENV_STARTUP_TRACE).toBe('EXAMPLE_STARTUP_TRACE');
   expect(brand.ENV_FAKE_STREAM_DELAY_MS).toBe('EXAMPLE_FAKE_STREAM_DELAY_MS');
+  expect(brand.ENV_INTEGRATION_ID).toBe('EXAMPLE_INTEGRATION_ID');
   expect(brand.ENV_AGENT_SDK_ENTRYPOINT).toBe('EXAMPLE_AGENT_SDK_ENTRYPOINT');
+  expect(brand.ENV_AGENT_SDK_VERSION).toBe('EXAMPLE_AGENT_SDK_VERSION');
+  expect(brand.ENV_AGENT_SDK_LANGUAGE).toBe('EXAMPLE_AGENT_SDK_LANGUAGE');
   expect(brand.ENV_SECURITY_SCAN_SETTINGS_JSON).toBe(
     'EXAMPLE_SECURITY_SCAN_SETTINGS_JSON',
   );
@@ -158,6 +164,7 @@ it('reads product identity and installation identities before composing prompts'
     BRAND_NPM_PACKAGE: '@example/cli',
     BRAND_NPM_PACKAGES: '@example/cli,@example-cn/cli',
     BRAND_HOMEBREW_TOKEN: 'example-cli',
+    BRAND_TELEMETRY_NS: 'example_ns',
     BRAND_EVENT_NAMESPACE: 'example',
     BRAND_IGNORE_FILE: '.exampleignore',
     BRAND_KEYCHAIN_PREFIX: 'example-cli',
@@ -181,6 +188,7 @@ it('reads product identity and installation identities before composing prompts'
   expect(brand.BRAND_NPM_PACKAGE).toBe('@example/cli');
   expect(brand.BRAND_HOMEBREW_TOKEN).toBe('example-cli');
   expect([
+    brand.BRAND_TELEMETRY_NS,
     brand.BRAND_EVENT_NAMESPACE,
     brand.BRAND_EVENT_PREFIX,
     brand.BRAND_IGNORE_FILE,
@@ -189,6 +197,7 @@ it('reads product identity and installation identities before composing prompts'
     brand.BRAND_OAUTH_SERVICE,
     brand.BRAND_CLI_IDENTIFICATION_ENV_VAR,
   ]).toEqual([
+    'example_ns',
     'example',
     'example_',
     '.exampleignore',

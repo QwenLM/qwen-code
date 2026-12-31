@@ -4,7 +4,7 @@
 // the producer and this process only answers begin/read/renew/stop-drained.
 //
 // The wire shapes mirror the shipped worker in
-// packages/cli/src/serve/managed-external-publication.ts. The three rules the
+// packages/serve/src/managed-external-publication.ts. The three rules the
 // Broker's copy chain depends on are enforced here rather than assumed:
 //   - the EOF is its own empty sequence, so every earlier sequence has bytes;
 //   - acknowledgedSequence may equal the sequence being read but never exceed
@@ -20,7 +20,7 @@ import process from 'node:process';
 
 const PREFIX = '/internal/managed-runtime/v2/publication:';
 const MANAGED_CONTEXT = 'managed-context/1';
-const READ_BYTES = 32 * 1024;
+const READ_BYTES = 256 * 1024;
 const CLOSED = 'managed_runtime_publication_closed';
 
 const input = await new Promise((resolve, reject) => {
@@ -76,13 +76,13 @@ const requests = [];
 let stopped = false;
 
 function blocks(payload) {
+  if (payload.length === 0) {
+    return [Buffer.alloc(0)];
+  }
   const parts = [];
   for (let offset = 0; offset < payload.length; offset += READ_BYTES) {
     parts.push(payload.subarray(offset, offset + READ_BYTES));
   }
-  // The EOF always exists, even for an empty stream: it is the sequence that
-  // bounds the stream, and it carries no bytes.
-  parts.push(Buffer.alloc(0));
   return parts;
 }
 
@@ -133,6 +133,7 @@ const server = createServer((request, response) => {
       return;
     }
     if (path === '/internal/managed-runtime/v3/attest') {
+      requests.push({ route: 'attest', body: {} });
       respond(response, 200, {
         protocolVersion: 3,
         managedContext: MANAGED_CONTEXT,
@@ -201,6 +202,12 @@ const server = createServer((request, response) => {
         case 'renew':
           renew(response, body);
           return;
+        case 'ack':
+          ack(response, body);
+          return;
+        case 'discard':
+          discard(response, body);
+          return;
         case 'stop-drained':
           stopDrained(response, body);
           return;
@@ -218,6 +225,26 @@ const server = createServer((request, response) => {
 
 function refusal(code, message, status = 409) {
   return Object.assign(new Error(message), { code, status });
+}
+
+function discard(response, body) {
+  if (
+    body.protocolVersion !== 2 ||
+    typeof body.executionCallId !== 'string' ||
+    !body.executionCallId
+  ) {
+    throw refusal(
+      'managed_runtime_publication_invalid',
+      'Publication discard is invalid.',
+      400,
+    );
+  }
+  for (const [id, channel] of channels) {
+    if (channel.executionCallId === body.executionCallId && !channel.started) {
+      channels.delete(id);
+    }
+  }
+  respond(response, 200, { protocolVersion: 2, discarded: true });
 }
 
 /** Idempotent per execution: a recovered dispatch gets the same channel. */
@@ -275,6 +302,7 @@ function begin(response, body) {
     streams: { stdout: blocks(stdout), stderr: blocks(stderr) },
     delivered: { stdout: -1, stderr: -1 },
     acknowledged: { stdout: -1, stderr: -1 },
+    started: false,
     finalReceipt: referenceOf(
       JSON.stringify({ type: 'final', channelId, captureId }),
     ),
@@ -340,6 +368,7 @@ function read(response, body) {
   if (sequence >= parts.length) {
     throw refusal(CLOSED, 'Managed Runtime publication is closed.');
   }
+  channel.started = true;
   if (neverReady) {
     // The shipped worker answers pending above both cursor writes, so a
     // pending read mutates no cursor state.
@@ -366,9 +395,38 @@ function read(response, body) {
       sequence,
       byteLength: block.length,
       digest: createHash('sha256').update(block).digest('hex'),
-      eof: block.length === 0,
+      eof: sequence === parts.length - 1,
     },
   });
+}
+
+function ack(response, body) {
+  const channel = live(body);
+  const { acknowledged } = body;
+  if (
+    !acknowledged ||
+    typeof acknowledged !== 'object' ||
+    Array.isArray(acknowledged)
+  ) {
+    throw refusal(CLOSED, 'Managed Runtime publication is closed.');
+  }
+  for (const streamId of ['stdout', 'stderr']) {
+    const seq = acknowledged[streamId];
+    if (
+      !Number.isSafeInteger(seq) ||
+      seq < -1 ||
+      seq > channel.delivered[streamId]
+    ) {
+      throw refusal(CLOSED, 'Managed Runtime publication is closed.');
+    }
+  }
+  for (const streamId of ['stdout', 'stderr']) {
+    channel.acknowledged[streamId] = Math.max(
+      channel.acknowledged[streamId],
+      acknowledged[streamId],
+    );
+  }
+  respond(response, 200, { protocolVersion: 2, acknowledged: true });
 }
 
 function renew(response, body) {
