@@ -182,7 +182,7 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `このプルリクエストは上流ブランチを対象にしていません（現在のベース: ${v?.['base'] ?? ''}）。同期は不要です。`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>
-    `この PR のマージ先はデフォルトブランチではなく、未マージの上流 PR #${v?.['number'] ?? ''} (${v?.['base'] ?? ''}) です。`,
+    `この PR のマージ先はデフォルトブランチではなく、未マージの上流 PR #${v?.['number'] ?? ''} (${v?.['base'] ?? ''}) です。マージすると変更はそのフィーチャーブランチに入ります。`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `上流 PR #${v?.['number'] ?? ''} は既にマージ済みですが、この PR はまだ ${v?.['base'] ?? ''} を対象にしています。マージ前にベース変更または同期してください。`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>
@@ -453,7 +453,7 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `Этот PR больше не нацелен на ветку верхнего PR (текущая база: ${v?.['base'] ?? ''}). Синхронизация не требуется.`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>
-    `Этот PR нацелен на ${v?.['base'] ?? ''} (открытый верхний PR #${v?.['number'] ?? ''}), а не на ветку по умолчанию.`,
+    `Этот PR нацелен на ${v?.['base'] ?? ''} (открытый верхний PR #${v?.['number'] ?? ''}), а не на ветку по умолчанию. Слияние внесёт изменения в эту ветку.`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `Верхний PR #${v?.['number'] ?? ''} уже слит, но этот PR всё ещё нацелен на ${v?.['base'] ?? ''}. Сначала смените базу или синхронизируйте ветку.`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>
@@ -544,7 +544,7 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `لم يعد طلب السحب هذا يستهدف فرع المنبع (فرع الأساس الحالي: ${v?.['base'] ?? ''}). لا حاجة إلى المزامنة.`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>
-    `يستهدف طلب السحب هذا ${v?.['base'] ?? ''} (PR منبع مفتوح #${v?.['number'] ?? ''}) وليس الفرع الافتراضي.`,
+    `يستهدف طلب السحب هذا ${v?.['base'] ?? ''} (PR منبع مفتوح #${v?.['number'] ?? ''}) وليس الفرع الافتراضي. ستُدمج التغييرات في فرع الميزة هذا.`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `تم دمج PR المنبع #${v?.['number'] ?? ''} بالفعل بينما ما زال هذا الطلب يستهدف ${v?.['base'] ?? ''}. غيّر الأساس أو زامن قبل الدمج.`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>

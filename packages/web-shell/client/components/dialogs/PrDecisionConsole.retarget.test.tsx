@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonGitHubPrDecisionResponse,
   DaemonGitHubPullRequest,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
@@ -128,7 +129,10 @@ describe('PrDecisionConsole retarget support', () => {
     ];
   });
 
-  async function renderConsole(onDecisionMutated = vi.fn()) {
+  async function renderConsole(
+    onDecisionMutated = vi.fn(),
+    stackSessions?: readonly DaemonSessionSummary[],
+  ) {
     host = document.createElement('div');
     portal = document.createElement('div');
     document.body.appendChild(host);
@@ -141,6 +145,7 @@ describe('PrDecisionConsole retarget support', () => {
             <PrDecisionConsole
               pr={samplePr()}
               workspaceCwd="/repo"
+              stackSessions={stackSessions}
               onDecisionMutated={onDecisionMutated}
             />
           </WebShellPortalRootContext.Provider>
@@ -170,6 +175,101 @@ describe('PrDecisionConsole retarget support', () => {
     expect(
       host.querySelector('[data-testid="pr-decision-retarget-btn"]'),
     ).toBeNull();
+  });
+
+  it('shows the open-upstream merge guardrail and opens retarget from the decision console', async () => {
+    const parentSession = {
+      sessionId: 's-parent',
+      workspaceCwd: '/repo',
+      displayName: 'Parent session',
+      prs: [
+        {
+          number: 101,
+          url: 'https://github.com/org/repo/pull/101',
+          state: 'open',
+          headRefName: 'feat/parent',
+          baseRefName: 'main',
+        },
+      ],
+    } as DaemonSessionSummary;
+    const childSession = {
+      sessionId: 's-child',
+      workspaceCwd: '/repo',
+      displayName: 'Child session',
+      prs: [
+        {
+          number: 108,
+          url: 'https://github.com/org/repo/pull/108',
+          state: 'open',
+          headRefName: 'feat/child',
+          baseRefName: 'feat/parent',
+        },
+      ],
+    } as DaemonSessionSummary;
+    workspaceJsonRequest.mockImplementation(
+      async (_ws: string, path: string) => {
+        if (path.includes('/decision')) {
+          return sampleDecisionResponse('feat/parent');
+        }
+        if (path.includes('/merge-info')) {
+          return {
+            state: 'open',
+            isDraft: false,
+            title: 'feat(web-shell): stacked PR in console',
+            headSha: HEAD_SHA,
+            headRefName: 'feat/child',
+            baseRefName: 'feat/parent',
+            mergeable: 'mergeable',
+            mergeStateStatus: 'clean',
+            allowedMergeMethods: ['squash', 'merge'],
+            autoMergeAllowed: false,
+            autoMergeRequest: null,
+            viewerLogin: 'wenshao',
+          };
+        }
+        if (path.includes('/retarget-info')) {
+          return {
+            state: 'open',
+            isDraft: false,
+            isCrossRepository: false,
+            title: 'feat(web-shell): stacked PR in console',
+            headSha: HEAD_SHA,
+            headRefName: 'feat/child',
+            baseRefName: 'feat/parent',
+            defaultBranch: 'main',
+            branches: ['main', 'feat/parent'],
+            viewerLogin: 'wenshao',
+            viewerCanUpdate: true,
+          };
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      },
+    );
+
+    await renderConsole(vi.fn(), [parentSession, childSession]);
+    const mergeBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-merge-btn"]',
+    );
+    expect(mergeBtn).not.toBeNull();
+    await act(async () => {
+      mergeBtn?.click();
+    });
+    const warning = portal.querySelector(
+      '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
+    );
+    expect(warning?.textContent).toContain('#101');
+    expect(warning?.textContent).toContain('feat/parent');
+
+    const shortcut = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-merge-pr-open-retarget]',
+    );
+    expect(shortcut).not.toBeNull();
+    await act(async () => {
+      shortcut?.click();
+    });
+    expect(
+      portal.querySelector('[data-web-shell-retarget-pr-dialog="108"]'),
+    ).not.toBeNull();
   });
 
   it('opens direct RetargetPrDialog, posts retarget, and reloads decision', async () => {

@@ -321,10 +321,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     workspaceRegistry: deps.workspaceRegistry,
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,
-    onPrMutated: (workspaceCwd, prNumber) => {
-      onPrMutated(workspaceCwd, prNumber);
-      invalidatePrFiles(workspaceCwd, prNumber);
-    },
+    onPrMutated,
   });
 
   registerWorkspaceGitHubPrViewedRoutes(app, {

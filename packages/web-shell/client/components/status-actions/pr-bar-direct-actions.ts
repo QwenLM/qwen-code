@@ -17,6 +17,7 @@ import type { PrSuggestionKind } from '../../utils/pr-suggestions';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import {
   SESSION_PR_ACTIONS_FEATURE,
+  SESSION_PR_RETARGET_FEATURE,
   canPerformSessionPrActions,
   createSessionPrActions,
   extractPrActionErrorMessage,
@@ -112,6 +113,8 @@ export function createPrBarDirectActionsHost(
       client: options.client,
       sessionPrActionsEnabled:
         options.features?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
+      sessionPrRetargetEnabled:
+        options.features?.includes(SESSION_PR_RETARGET_FEATURE) === true,
       standalone: false,
       refreshWorkspace: options.refreshWorkspace,
     },

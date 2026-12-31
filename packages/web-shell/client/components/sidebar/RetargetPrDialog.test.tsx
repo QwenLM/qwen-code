@@ -843,6 +843,123 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     expect(sendSync.mock.calls[0]?.[2]).toBe('/repo');
   });
 
+  it('keeps the typed custom branch across a pr_base_mismatch reload', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'open',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const child = makeSession('s-child', [childPr]);
+    const getRetargetInfo = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeRetargetInfo({
+          baseRefName: 'feat/parent',
+          branches: ['main', 'feat/parent'],
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeRetargetInfo({
+          baseRefName: 'main',
+          branches: ['main', 'feat/parent'],
+        }),
+      );
+    const retarget = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Conflict'), {
+          status: 409,
+          body: { code: 'pr_base_mismatch', error: 'Base changed' },
+        }),
+      )
+      .mockResolvedValueOnce({
+        retargeted: true,
+        previousBaseRefName: 'main',
+        baseRefName: 'release/9.9',
+        headRefName: 'feat/child',
+      });
+
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      prActions: { retarget: { getRetargetInfo, retarget } },
+      onSendSyncFollowUp: vi.fn(async () => {}),
+    });
+    const retargetBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+    );
+    await act(async () => {
+      retargetBtn?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const customToggle = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-custom-toggle]',
+    );
+    expect(customToggle).not.toBeNull();
+    await act(async () => {
+      customToggle?.click();
+    });
+    const input = portal.querySelector<HTMLInputElement>(
+      '[data-web-shell-retarget-branch-input]',
+    );
+    expect(input).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, 'release/9.9');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const submitDirect = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-direct]',
+    );
+    expect(submitDirect?.disabled).toBe(false);
+    await act(async () => {
+      submitDirect?.click();
+    });
+    expect(retarget).toHaveBeenCalledWith(childPr, {
+      baseBranch: 'release/9.9',
+      expectedBaseRefName: 'feat/parent',
+    });
+
+    const reloadBtn = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-reload-after-mismatch]',
+    );
+    expect(reloadBtn).not.toBeNull();
+    await act(async () => {
+      reloadBtn?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const retainedInput = portal.querySelector<HTMLInputElement>(
+      '[data-web-shell-retarget-branch-input]',
+    );
+    expect(retainedInput?.value).toBe('release/9.9');
+    const resubmit = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-direct]',
+    );
+    expect(resubmit?.disabled).toBe(false);
+    await act(async () => {
+      resubmit?.click();
+    });
+    expect(retarget).toHaveBeenLastCalledWith(childPr, {
+      baseBranch: 'release/9.9',
+      expectedBaseRefName: 'main',
+    });
+  });
+
   it('keeps action feedback visible after the PR becomes terminal', async () => {
     const basePr = makePr();
     const pr = makePr({

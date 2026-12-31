@@ -464,7 +464,7 @@ export function MergePrDialog({
       }}
     >
       <DialogContent
-        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] max-h-[85dvh] overflow-y-auto sm:max-w-lg"
+        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] max-h-[calc(85dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-lg"
         overlayProps={{
           className: 'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
         }}

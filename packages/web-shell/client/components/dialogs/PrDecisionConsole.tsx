@@ -31,6 +31,7 @@ import {
   type DaemonPrAutomationFindingSeverity,
   type DaemonPrAutomationReport,
   type DaemonSessionPrInfo,
+  type DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
@@ -65,6 +66,7 @@ import {
   type SessionPrMergeHandlers,
   type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
+import { deriveSessionPrStackRetargetContextForPr } from '../sidebar/session-pr-stack-context';
 import { SubmitPrReviewDialog } from './SubmitPrReviewDialog';
 import styles from './PrDecisionConsole.module.css';
 
@@ -73,6 +75,7 @@ export interface PrDecisionConsoleProps {
   workspaceCwd: string;
   repo?: string;
   now: number;
+  stackSessions?: readonly DaemonSessionSummary[];
   onDecisionMutated?: () => void;
   onDecisionLoaded?: (decision: DaemonGitHubPrDecision) => void;
 }
@@ -269,6 +272,7 @@ export function PrDecisionConsole({
   workspaceCwd,
   repo,
   now,
+  stackSessions,
   onDecisionMutated,
   onDecisionLoaded,
 }: PrDecisionConsoleProps) {
@@ -386,6 +390,19 @@ export function PrDecisionConsole({
   const dialogPr = useMemo(
     () => (decision ? toDialogPrInfo(pr, decision) : null),
     [pr, decision],
+  );
+  const stackContext = useMemo(
+    () =>
+      dialogPr
+        ? deriveSessionPrStackRetargetContextForPr(stackSessions, {
+            number: dialogPr.number,
+            url: dialogPr.url,
+            headRefName: dialogPr.headRefName,
+            baseRefName: dialogPr.baseRefName,
+            state: dialogPr.state,
+          })
+        : undefined,
+    [dialogPr, stackSessions],
   );
 
   const handleAfterMutation = useCallback(
@@ -1713,6 +1730,10 @@ export function PrDecisionConsole({
           onOpenChange={setMergeDialogOpen}
           pr={dialogPr}
           mergeActions={mergeHandlers}
+          stackContext={stackContext}
+          onOpenRetarget={
+            canRetarget ? () => setRetargetDialogOpen(true) : undefined
+          }
           onActionCompleted={(outcome) =>
             handleAfterMutation(
               t(
@@ -1749,6 +1770,7 @@ export function PrDecisionConsole({
           onOpenChange={setRetargetDialogOpen}
           pr={dialogPr}
           retargetActions={retargetHandlers}
+          stackContext={stackContext}
           onRetargeted={(outcome) =>
             handleAfterMutation(
               t('prDecision.actions.baseUpdated', {

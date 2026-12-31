@@ -25,9 +25,11 @@ import {
 import { PrLinkOpenerContext, type PrLinkOpener } from '../pr-panel/pr-link';
 import {
   SESSION_PR_ACTIONS_FEATURE,
+  SESSION_PR_RETARGET_FEATURE,
   type SessionPrActionHandlers,
 } from '../sidebar/session-pr-actions';
 import { SESSION_PR_REFRESH_FEATURE } from '../sidebar/session-pr-refresh';
+import { StackCatalogSessionsContext } from '../sidebar/session-pr-stack-context';
 import { prMessages } from './pr-messages';
 import { resetPrSuggestionDismissForTests } from './pr-suggestion-dismiss';
 import { useStatusTail, type StatusTailPrHost } from './StatusTail';
@@ -589,6 +591,111 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
       expect(
         host.querySelector('[data-web-shell-pr-suggestion-bar]'),
       ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      portalRoot.remove();
+    }
+  });
+
+  it('wires session_pr_retarget into status action sheet actions without reporting direct retargeting unavailable', async () => {
+    const { host, portalRoot, root } = createStage();
+    const pr = makePr({
+      number: 66,
+      url: 'https://github.com/test/repo/pull/66',
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    });
+    const summary = makeSummary(pr);
+    const upstream = {
+      sessionId: 's-up',
+      workspaceCwd: '/repo',
+      displayName: 'Upstream',
+      prs: [
+        {
+          number: 99,
+          url: 'https://github.com/test/repo/pull/99',
+          state: 'merged',
+          headRefName: 'feat/parent',
+          baseRefName: 'main',
+        },
+      ],
+    } as DaemonSessionSummary;
+    const source = {
+      subscribe: () => () => undefined,
+      getRevision: () => 1,
+      peek: () => [upstream, summary],
+    };
+    const getSessionPrRetargetInfo = vi.fn(async () => ({
+      state: 'open',
+      isDraft: false,
+      isCrossRepository: false,
+      title: 'feat: stacked',
+      headSha: 'a'.repeat(40),
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+      defaultBranch: 'main',
+      branches: ['main', 'feat/parent'],
+      viewerLogin: 'wenshao',
+      viewerCanUpdate: true,
+    }));
+    const trusted: readonly DaemonWorkspaceCapability[] = [
+      { id: 'ws-1', cwd: '/repo', primary: true, trusted: true },
+    ];
+    const prHost: StatusTailPrHost = {
+      workspaces: trusted,
+      workspaceCapabilities: { workspaceCwd: '/repo', workspaces: trusted },
+      features: [SESSION_PR_RETARGET_FEATURE],
+      client: {
+        workspaceByCwd: () =>
+          ({
+            getSessionPrRetargetInfo,
+            retargetSessionPr: vi.fn(),
+          }) as unknown as ReturnType<DaemonClient['workspaceByCwd']>,
+        workspaceJsonRequest: vi.fn(),
+      },
+      refreshWorkspace: vi.fn(),
+    };
+    try {
+      act(() =>
+        root.render(
+          <StackCatalogSessionsContext.Provider value={source}>
+            <StatusTailProbe
+              pr={pr}
+              portalRoot={portalRoot}
+              openPrLink={vi.fn(() => false)}
+              prHost={prHost}
+            />
+          </StackCatalogSessionsContext.Provider>,
+        ),
+      );
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-summary]',
+          )!
+          .click(),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const dialog = portalRoot.querySelector('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      const retargetBtn = dialog!.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-retarget="${pr.url}"]`,
+      );
+      expect(retargetBtn).not.toBeNull();
+      await act(async () => {
+        retargetBtn!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        portalRoot.querySelector(
+          '[data-web-shell-retarget-direct-unavailable]',
+        ),
+      ).toBeNull();
+      expect(getSessionPrRetargetInfo).toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
       host.remove();

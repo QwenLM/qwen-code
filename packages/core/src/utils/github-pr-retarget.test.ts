@@ -182,6 +182,43 @@ describe('github-pr-retarget', () => {
       }
     });
 
+    it('classifies GraphQL errors by type and ignores bare base wording', async () => {
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: { repository: { pullRequest: null } },
+          errors: [
+            {
+              type: 'FORBIDDEN',
+              message:
+                'You must grant your Personal Access token access to this organization.',
+            },
+          ],
+        }),
+      });
+      const forbidden = await fetchGitHubPullRequestRetargetInfo(
+        'https://github.com/QwenLM/qwen-code/pull/999',
+        tmpDir,
+      );
+      expect(forbidden).toMatchObject({ kind: 'error', reason: 'forbidden' });
+
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: { repository: { pullRequest: null } },
+          errors: [
+            {
+              type: 'INTERNAL',
+              message: 'Failed to change the base branch',
+            },
+          ],
+        }),
+      });
+      const internal = await fetchGitHubPullRequestRetargetInfo(
+        'https://github.com/QwenLM/qwen-code/pull/999',
+        tmpDir,
+      );
+      expect(internal).toMatchObject({ kind: 'error', reason: 'failed' });
+    });
+
     it('maps GraphQL not-found errors', async () => {
       mockExecOnce({
         stdout: JSON.stringify({

@@ -13,6 +13,7 @@ import {
   exactDeclaredDependency,
   hasConflictingStackSnapshots,
   isDelivery,
+  isStackTrunkBranch,
   prBindingIdentity,
   prRepoKey,
 } from './session-stack';
@@ -67,19 +68,12 @@ export interface StackDownstream {
 }
 
 const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
-const TRUNK_BRANCH_NAMES = new Set([
-  'main',
-  'master',
-  'HEAD',
-  'origin/main',
-  'origin/master',
-]);
 // eslint-disable-next-line no-control-regex -- stripping C0/C1 control chars
 const CONTROL_OR_BACKTICK = /[\u0000-\u001f\u007f-\u009f`]/g;
 const MAX_PROMPT_TOKEN = 80;
 
 function isTrunkBranch(value: string | undefined): boolean {
-  return value !== undefined && TRUNK_BRANCH_NAMES.has(value);
+  return isStackTrunkBranch(value);
 }
 
 /**

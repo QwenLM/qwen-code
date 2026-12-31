@@ -33,6 +33,7 @@ import {
   createSessionPrActions,
   SESSION_PR_ACTIONS_FEATURE,
   SESSION_PR_MERGE_FEATURE,
+  SESSION_PR_RETARGET_FEATURE,
   type SessionPrActionHandlers,
 } from '../sidebar/session-pr-actions';
 import {
@@ -282,6 +283,8 @@ export function useStatusTail(options: Options) {
               prHostFeatures?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
             sessionPrMergeEnabled:
               prHostFeatures?.includes(SESSION_PR_MERGE_FEATURE) === true,
+            sessionPrRetargetEnabled:
+              prHostFeatures?.includes(SESSION_PR_RETARGET_FEATURE) === true,
             standalone: prHostStandalone,
             refreshWorkspace,
           },

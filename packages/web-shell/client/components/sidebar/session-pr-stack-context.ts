@@ -86,7 +86,7 @@ export function useStackCatalogSessions(
   }, [active, source, workspaceCwd, revision]);
 }
 
-const SAFE_BRANCH_RE = /^[A-Za-z0-9._/+-]{1,255}$/;
+const SAFE_BRANCH_RE = /^[A-Za-z0-9._/+@#-]{1,255}$/;
 
 export function isValidTargetBranchName(raw: string): boolean {
   const value = raw.trim();
@@ -259,6 +259,7 @@ export function deriveSessionPrStackRetargetContext(
     !isStackTrunkBranch(normalizedBase) &&
     !stackBranchInferenceSuppressed(patchedSession);
   if (!lifecycleAppliesToThisPr && !upstreamPr && branchInferenceAllowed) {
+    const matches: Array<{ session: StackSession; pr: StackPrInfo }> = [];
     for (const candidate of patchedSessions) {
       if (candidate.sessionId === session.sessionId) continue;
       if (candidate.workspaceCwd !== session.workspaceCwd) continue;
@@ -274,11 +275,24 @@ export function deriveSessionPrStackRetargetContext(
         }
         if (prRepo && prRepoKey(candidatePr) !== prRepo) continue;
         if (candidatePr.state === 'closed') continue;
-        upstreamSession = candidate as StackSession;
-        upstreamPr = candidatePr as StackPrInfo;
-        break;
+        matches.push({
+          session: candidate as StackSession,
+          pr: candidatePr as StackPrInfo,
+        });
       }
-      if (upstreamPr) break;
+    }
+    if (matches.length > 0) {
+      matches.sort((a, b) => {
+        const aOpen = a.pr.state !== 'merged' && a.pr.state !== 'closed';
+        const bOpen = b.pr.state !== 'merged' && b.pr.state !== 'closed';
+        if (aOpen !== bOpen) return aOpen ? -1 : 1;
+        if (a.session.sessionId !== b.session.sessionId) {
+          return a.session.sessionId < b.session.sessionId ? -1 : 1;
+        }
+        return a.pr.number - b.pr.number;
+      });
+      upstreamSession = matches[0]!.session;
+      upstreamPr = matches[0]!.pr;
     }
   }
 
@@ -342,44 +356,64 @@ export function deriveSessionPrStackRetargetContext(
   };
 }
 
-function safePromptRef(raw: string | undefined): string | undefined {
+function promptBranchToken(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
-  if (!SAFE_BRANCH_RE.test(trimmed) || !isValidTargetBranchName(trimmed)) {
-    return undefined;
-  }
-  return trimmed;
+  if (!isValidTargetBranchName(trimmed)) return undefined;
+  return SAFE_BRANCH_RE.test(trimmed)
+    ? `\`${trimmed}\``
+    : JSON.stringify(trimmed);
+}
+
+function promptOriginBranchToken(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!isValidTargetBranchName(trimmed)) return undefined;
+  return promptBranchToken(`origin/${trimmed}`);
 }
 
 /**
  * Builds a conservative rebase + retarget instruction for the current session
  * when targeting a chosen base branch. Mirrors `buildStackSyncFollowUpPrompt`
  * safety constraints: stops on dirty working trees or conflicts and requires
- * human confirmation before any force-push.
+ * human confirmation before any push or base change.
  */
 export function buildManualRetargetSyncPrompt(
   pr: DaemonSessionPrInfo,
   targetBaseBranch?: string,
   mergedUpstreamPrNumber?: number,
 ): string {
-  const safeCurrentBase = safePromptRef(pr.baseRefName);
-  const safeTarget = safePromptRef(targetBaseBranch);
-  const targetLabel = safeTarget
-    ? `\`${safeTarget}\``
-    : 'the repository default branch';
+  const currentBase = pr.baseRefName?.trim();
+  const targetBase = targetBaseBranch?.trim();
+  const currentToken = promptBranchToken(currentBase);
+  const targetToken = promptBranchToken(targetBase);
+  const originTargetToken = promptOriginBranchToken(targetBase);
+  const originCurrentToken = promptOriginBranchToken(currentBase);
+  const targetLabel = targetToken ?? 'the repository default branch';
   const upstreamNote = mergedUpstreamPrNumber
-    ? `Upstream PR #${mergedUpstreamPrNumber} has merged while PR #${pr.number} still targets ${safeCurrentBase ? `\`${safeCurrentBase}\`` : 'its previous stack base'}.`
-    : `PR #${pr.number} needs to be rebased and retargeted from ${safeCurrentBase ? `\`${safeCurrentBase}\`` : 'its current base'} onto ${targetLabel}.`;
+    ? `Upstream PR #${mergedUpstreamPrNumber} has merged while PR #${pr.number} still targets ${currentToken ?? 'its previous stack base'}.`
+    : `PR #${pr.number} needs to be rebased and retargeted from ${currentToken ?? 'its current base'} onto ${targetLabel}.`;
 
+  const safeBoth =
+    currentBase !== undefined &&
+    targetBase !== undefined &&
+    SAFE_BRANCH_RE.test(currentBase) &&
+    SAFE_BRANCH_RE.test(targetBase);
   const rebaseStep =
-    safeTarget && safeCurrentBase
-      ? `3. Rebase this branch onto \`origin/${safeTarget}\` (dropping commits already landed from \`${safeCurrentBase}\`, e.g. \`git rebase --onto origin/${safeTarget} origin/${safeCurrentBase}\` after verifying ancestry).`
-      : safeTarget
-        ? `3. Verify ancestry and rebase this branch onto \`origin/${safeTarget}\`.`
+    targetToken && originTargetToken && currentToken && originCurrentToken
+      ? safeBoth
+        ? `3. Rebase this branch onto ${originTargetToken} (dropping commits already landed from ${currentToken}, e.g. \`git rebase --onto origin/${targetBase} origin/${currentBase}\` after verifying ancestry).`
+        : `3. Verify ancestry and rebase this branch onto ${originTargetToken} (dropping commits already landed from ${currentToken}) using \`git rebase --onto\` with the target and current base refs.`
+      : targetToken && originTargetToken
+        ? `3. Verify ancestry and rebase this branch onto ${originTargetToken}.`
         : '3. Verify the target base branch and rebase this branch onto it.';
 
-  const retargetStep = safeTarget
-    ? `5. Report the result and stop. Wait for explicit human confirmation before pushing or changing the PR base; once the user confirms, push the rebased branch and retarget PR #${pr.number} to \`${safeTarget}\` (e.g. \`gh pr edit ${pr.number} --base ${safeTarget}\`). Do not force-push without explicit human approval.`
+  const retargetCommand =
+    targetBase && SAFE_BRANCH_RE.test(targetBase)
+      ? ` (e.g. \`gh pr edit ${pr.number} --base ${targetBase}\`)`
+      : '';
+  const retargetStep = targetToken
+    ? `5. Report the result and stop. Wait for explicit human confirmation before pushing or changing the PR base; once the user confirms, push the rebased branch and retarget PR #${pr.number} to ${targetToken}${retargetCommand}. Do not force-push without explicit human approval.`
     : `5. Report the result and stop. Wait for explicit human confirmation before pushing or changing the PR base; once the user confirms, push the rebased branch and retarget PR #${pr.number} to the new base branch. Do not force-push without explicit human approval.`;
 
   return [
@@ -390,4 +424,58 @@ export function buildManualRetargetSyncPrompt(
     '4. Run the affected checks/tests for these changes. If rebase conflicts appear, stop and report them before continuing.',
     retargetStep,
   ].join('\n');
+}
+
+export interface StackRetargetDisplayPr {
+  number: number;
+  url: string;
+  headRefName?: string;
+  baseRefName?: string;
+  state?: 'open' | 'draft' | 'merged' | 'closed';
+}
+
+/**
+ * Derives stack retargeting signals for a PR shown outside a session summary
+ * (decision console / PR side panel) by finding the session binding that owns
+ * the PR in the workspace catalog.
+ */
+export function deriveSessionPrStackRetargetContextForPr(
+  sessions: readonly DaemonSessionSummary[] | undefined,
+  pr: StackRetargetDisplayPr,
+): SessionPrStackRetargetContext | undefined {
+  if (!sessions?.length) return undefined;
+  const normalizedState: DaemonSessionPrInfo['state'] | undefined =
+    pr.state === 'draft' ? 'open' : pr.state;
+  let matched:
+    | { session: DaemonSessionSummary; pr: DaemonSessionPrInfo }
+    | undefined;
+  for (const session of sessions) {
+    for (const candidate of session.prs ?? []) {
+      const samePr =
+        candidate.url === pr.url ||
+        (candidate.number === pr.number &&
+          prRepoKey(candidate) !== undefined &&
+          prRepoKey(candidate) === prRepoKey({ ...candidate, url: pr.url }));
+      if (!samePr) continue;
+      const better =
+        !matched ||
+        (isDelivery(candidate) && !isDelivery(matched.pr)) ||
+        (isDelivery(candidate) === isDelivery(matched.pr) &&
+          session.sessionId < matched.session.sessionId);
+      if (better) matched = { session, pr: candidate };
+    }
+  }
+  if (!matched) return undefined;
+  const displayedPr: DaemonSessionPrInfo = {
+    ...matched.pr,
+    url: pr.url,
+    ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
+    ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
+    ...(normalizedState ? { state: normalizedState } : {}),
+  };
+  return deriveSessionPrStackRetargetContext(
+    sessions,
+    matched.session,
+    displayedPr,
+  );
 }

@@ -82,6 +82,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 - **`PrDecisionConsole.tsx` 与 `PrPanelView.tsx`**：
   - 当 Daemon 广播 `workspace_github_pr_retarget`、PR 为 open/draft 且当前用户具备写权限时，提供 `Change base…` 按钮打开 `RetargetPrDialog`（直连 API 模式）；只读用户不显示该写操作入口。
   - 改基成功后自动刷新决策台与文件列表：详情页在决策变更时废弃旧的文件请求并重新拉取；右侧面板对已加载（ready）与进行中（loading）的文件请求都重新拉取，避免改基前发起的旧响应覆盖新 base 的文件 Diff。
+  - 两个入口还会从工作区会话目录推导同一份堆叠上下文并传给 `MergePrDialog`，确保 open-upstream / upstream-merged 合并防呆与直达 Retarget 快捷入口在会话浮层之外同样生效。
 
 ## 设计决策与约束
 

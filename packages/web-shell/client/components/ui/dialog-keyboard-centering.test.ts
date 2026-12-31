@@ -110,6 +110,16 @@ describe('dialog max-h override closure', () => {
       oldCap: 'max-h-[calc(100dvh-2rem)]',
       newCap: `max-h-[calc(100dvh_-_2rem_-_var(--web-shell-visual-viewport-inset-bottom,0px))]`,
     },
+    {
+      file: 'components/sidebar/RetargetPrDialog.tsx',
+      oldCap: 'max-h-[85dvh]',
+      newCap: `max-h-[calc(85dvh_-_${INSET})]`,
+    },
+    {
+      file: 'components/sidebar/MergePrDialog.tsx',
+      oldCap: 'max-h-[85dvh]',
+      newCap: `max-h-[calc(85dvh_-_${INSET})]`,
+    },
   ];
 
   for (const { file, oldCap, newCap } of consumers) {

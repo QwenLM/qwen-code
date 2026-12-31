@@ -166,31 +166,50 @@ function classifyGraphqlErrors(
   message: string;
 } {
   const messages: string[] = [];
+  const types: string[] = [];
   for (const item of errors) {
     if (!item || typeof item !== 'object') continue;
-    const msg = (item as Record<string, unknown>)['message'];
+    const record = item as Record<string, unknown>;
+    const type = record['type'];
+    if (typeof type === 'string' && type.trim()) {
+      types.push(type.trim().toUpperCase());
+    }
+    const msg = record['message'];
     if (typeof msg === 'string' && msg.trim()) {
       const clean = sanitizeBoundedText(msg, 300);
       if (clean) messages.push(clean);
     }
   }
   const combined = messages.join('; ') || fallbackMessage;
-  if (isGitHubRateLimitMessage(combined)) {
-    return { kind: 'error', reason: 'rate_limited', message: combined };
-  }
   if (
-    /could not resolve to a (?:repository|pullrequest)|not found/i.test(
+    types.includes('NOT_FOUND') ||
+    /could not resolve to a (?:repository|pullrequest|node)|not found/i.test(
       combined,
     )
   ) {
     return { kind: 'error', reason: 'not_found', message: combined };
   }
   if (
-    /forbidden|resource not accessible|must have|not authorized/i.test(combined)
+    types.includes('RATE_LIMITED') ||
+    types.includes('RESOURCE_LIMITS_EXCEEDED') ||
+    isGitHubRateLimitMessage(combined)
+  ) {
+    return { kind: 'error', reason: 'rate_limited', message: combined };
+  }
+  if (
+    types.includes('FORBIDDEN') ||
+    types.includes('UNAUTHORIZED') ||
+    /forbidden|resource not accessible|insufficient|must have|must grant|not authorized|not have permission|permission denied|requires authentication|bad credentials|read[- ]only|viewer cannot/i.test(
+      combined,
+    )
   ) {
     return { kind: 'error', reason: 'forbidden', message: combined };
   }
-  if (/unprocessable|not open|validation failed|base/i.test(combined)) {
+  if (
+    types.includes('UNPROCESSABLE') ||
+    types.includes('INVALID_INPUT') ||
+    /unprocessable|not open|validation failed|is not a valid/i.test(combined)
+  ) {
     return { kind: 'error', reason: 'unprocessable', message: combined };
   }
   return { kind: 'error', reason: 'failed', message: combined };

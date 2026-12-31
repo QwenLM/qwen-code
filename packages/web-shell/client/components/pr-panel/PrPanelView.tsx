@@ -81,6 +81,10 @@ import {
   type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
 import {
+  deriveSessionPrStackRetargetContextForPr,
+  useStackCatalogSessions,
+} from '../sidebar/session-pr-stack-context';
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -666,6 +670,10 @@ export function PrPanelView({
   fetchDiscussionRef.current = fetchDiscussion;
 
   const decision = decisionResponse?.decision;
+  const catalogSessions = useStackCatalogSessions(
+    workspaceCwd,
+    retargetSupported && decision !== undefined,
+  );
   const effectivePrUrl = decision?.url || discussion?.url || prUrl;
   const target = useMemo(
     () => parseGitHubPrUrl(effectivePrUrl),
@@ -1916,6 +1924,19 @@ export function PrPanelView({
         : null,
     [effectivePrUrl, decision],
   );
+  const stackContext = useMemo(
+    () =>
+      dialogPr
+        ? deriveSessionPrStackRetargetContextForPr(catalogSessions, {
+            number: dialogPr.number,
+            url: dialogPr.url,
+            headRefName: dialogPr.headRefName,
+            baseRefName: dialogPr.baseRefName,
+            state: dialogPr.state,
+          })
+        : undefined,
+    [catalogSessions, dialogPr],
+  );
 
   const handleAfterMutation = useCallback(
     (resultText?: string, kind: 'success' | 'error' = 'success') => {
@@ -3102,6 +3123,10 @@ export function PrPanelView({
           onOpenChange={setMergeDialogOpen}
           pr={dialogPr}
           mergeActions={mergeHandlers}
+          stackContext={stackContext}
+          onOpenRetarget={
+            perms.canRetarget ? () => setRetargetDialogOpen(true) : undefined
+          }
           headMismatch={effectiveHeadMismatch}
           panelHeadSha={decisionHeadSha}
           onReloadHead={handleRefreshAll}
@@ -3153,6 +3178,7 @@ export function PrPanelView({
           onOpenChange={setRetargetDialogOpen}
           pr={dialogPr}
           retargetActions={retargetHandlers}
+          stackContext={stackContext}
           onRetargeted={(outcome) => {
             handleAfterMutation(
               t('prDecision.actions.baseUpdated', {

@@ -126,6 +126,7 @@ export interface PrDecisionConsoleRenderArgs {
   workspaceCwd: string;
   repo?: string;
   now: number;
+  stackSessions?: readonly DaemonSessionSummary[];
   onDecisionMutated?: () => void;
   onDecisionLoaded: (decision: DaemonGitHubPrDecision | null) => void;
 }
@@ -464,6 +465,7 @@ export function GitHubPrDetailViewContent({
           workspaceCwd,
           repo,
           now,
+          stackSessions: readOnly ? undefined : stackSessions,
           onDecisionMutated: handleDecisionMutated,
           onDecisionLoaded: setLiveDecision,
         })}

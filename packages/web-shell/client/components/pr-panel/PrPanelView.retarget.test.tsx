@@ -8,8 +8,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DaemonGitHubPullRequestFiles } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonGitHubPullRequestFiles,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { StackCatalogSessionsContext } from '../sidebar/session-pr-stack-context';
 import { PrPanelView } from './PrPanelView';
 import {
   SAMPLE_HEAD_SHA,
@@ -55,20 +59,35 @@ const flush = () =>
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);
 
-function mount() {
+function mount(stackSessions?: readonly DaemonSessionSummary[]) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  const view = (
+    <PrPanelView
+      workspaceCwd="/repo"
+      prNumber={108}
+      prUrl={SAMPLE_PR_URL}
+      repo="org/repo"
+      now={SAMPLE_NOW_SECONDS}
+    />
+  );
   act(() => {
     root.render(
       <I18nProvider language="en">
-        <PrPanelView
-          workspaceCwd="/repo"
-          prNumber={108}
-          prUrl={SAMPLE_PR_URL}
-          repo="org/repo"
-          now={SAMPLE_NOW_SECONDS}
-        />
+        {stackSessions ? (
+          <StackCatalogSessionsContext.Provider
+            value={{
+              subscribe: () => () => undefined,
+              getRevision: () => 1,
+              peek: () => stackSessions,
+            }}
+          >
+            {view}
+          </StackCatalogSessionsContext.Provider>
+        ) : (
+          view
+        )}
       </I18nProvider>,
     );
   });
@@ -108,6 +127,22 @@ function stubRetargetRoutes() {
           viewerCanUpdate: true,
         });
       }
+      if (path.includes('/merge-info')) {
+        return Promise.resolve({
+          state: 'open',
+          isDraft: false,
+          title: 'feat(web-shell): retarget files',
+          headSha: SAMPLE_HEAD_SHA,
+          headRefName: 'feat/child',
+          baseRefName: 'feat/parent',
+          mergeable: 'mergeable',
+          mergeStateStatus: 'clean',
+          allowedMergeMethods: ['squash'],
+          autoMergeAllowed: false,
+          autoMergeRequest: null,
+          viewerLogin: 'wenshao',
+        });
+      }
       if (path.includes('/retarget') && init?.method === 'POST') {
         return Promise.resolve({
           retargeted: true,
@@ -143,6 +178,59 @@ afterEach(async () => {
 });
 
 describe('PrPanelView retarget support', () => {
+  it('shows the open-upstream merge guardrail and opens retarget from the right panel', async () => {
+    stubRetargetRoutes();
+    const parentSession = {
+      sessionId: 's-parent',
+      workspaceCwd: '/repo',
+      displayName: 'Parent session',
+      prs: [
+        {
+          number: 101,
+          url: 'https://github.com/org/repo/pull/101',
+          state: 'open',
+          headRefName: 'feat/parent',
+          baseRefName: 'main',
+        },
+      ],
+    } as DaemonSessionSummary;
+    const childSession = {
+      sessionId: 's-child',
+      workspaceCwd: '/repo',
+      displayName: 'Child session',
+      prs: [
+        {
+          number: 108,
+          url: SAMPLE_PR_URL,
+          state: 'open',
+          headRefName: 'feat/child',
+          baseRefName: 'feat/parent',
+        },
+      ],
+    } as DaemonSessionSummary;
+    mount([parentSession, childSession]);
+    await flush();
+
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    const warning = document.body.querySelector(
+      '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
+    );
+    expect(warning?.textContent).toContain('#101');
+    expect(warning?.textContent).toContain('feat/parent');
+    const shortcut = document.body.querySelector<HTMLButtonElement>(
+      '[data-web-shell-merge-pr-open-retarget]',
+    );
+    expect(shortcut).not.toBeNull();
+    await act(async () => {
+      shortcut?.click();
+    });
+    await flush();
+    expect(
+      document.body.querySelector('[data-web-shell-retarget-pr-dialog="108"]'),
+    ).not.toBeNull();
+  });
+
   it('hides all overflow actions including Change base for read-only viewers', async () => {
     workspaceJsonRequest.mockResolvedValue(
       makeSampleDecisionResponse({}, { viewerPermission: 'read' }),
@@ -151,6 +239,20 @@ describe('PrPanelView retarget support', () => {
     await flush();
 
     expect(byId('pr-panel-overflow-trigger')).toBeNull();
+  });
+
+  it('hides the retarget menu item when workspace_github_pr_retarget is not advertised', async () => {
+    workspaceMockState.features = [
+      'workspace_github_pr_decision',
+      'workspace_github_pr_actions',
+    ];
+    stubRetargetRoutes();
+    mount();
+    await flush();
+    await openOverflowMenu();
+    expect(
+      document.body.querySelector('[data-testid="pr-panel-menu-retarget"]'),
+    ).toBeNull();
   });
 
   it('reloads loaded files after a successful retarget', async () => {

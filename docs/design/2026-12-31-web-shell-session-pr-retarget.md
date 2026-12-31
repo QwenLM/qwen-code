@@ -187,6 +187,9 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     files list: the detail view invalidates and refetches on decision mutation,
     and the right panel reloads both ready and in-flight file requests so a
     pre-retarget response cannot overwrite the new base diff.
+  - Both surfaces also derive the same stack context from the workspace session
+    catalog for `MergePrDialog`, so open-upstream / upstream-merged guardrails
+    and the shortcut into retargeting are never inert outside session popovers.
 
 ## Design Decisions & Constraints
 

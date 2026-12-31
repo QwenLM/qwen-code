@@ -162,7 +162,7 @@ export function RetargetPrDialog({
     stackContext?.recommendedBaseBranch,
   ]);
 
-  const loadRetargetInfo = useCallback(async () => {
+  const loadRetargetInfo = useCallback(async (keepSelection = false) => {
     const actions = retargetActionsRef.current;
     if (!actions) return;
     const generation = ++requestGenRef.current;
@@ -174,6 +174,7 @@ export function RetargetPrDialog({
       const result = await actions.getRetargetInfo(prRef.current);
       if (requestGenRef.current !== generation) return;
       setData(result);
+      if (keepSelection) return;
       const currentBase = result.baseRefName ?? prRef.current.baseRefName;
       const sameRepoHead =
         result.isCrossRepository === false
@@ -403,7 +404,7 @@ export function RetargetPrDialog({
       }}
     >
       <DialogContent
-        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-lg"
+        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] flex max-h-[calc(85dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] flex-col overflow-hidden sm:max-w-lg"
         overlayProps={{
           className: 'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
         }}
@@ -804,7 +805,7 @@ export function RetargetPrDialog({
                     size="sm"
                     className="max-md:min-h-11"
                     data-web-shell-retarget-reload-after-mismatch=""
-                    onClick={() => void loadRetargetInfo()}
+                    onClick={() => void loadRetargetInfo(true)}
                   >
                     <RefreshCwIcon className="size-3.5" aria-hidden="true" />
                     {t('sidebar.sessionPrMergeRetry')}

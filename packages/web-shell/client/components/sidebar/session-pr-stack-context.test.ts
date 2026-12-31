@@ -12,6 +12,7 @@ import type {
 import {
   buildManualRetargetSyncPrompt,
   deriveSessionPrStackRetargetContext,
+  deriveSessionPrStackRetargetContextForPr,
   isValidTargetBranchName,
 } from './session-pr-stack-context';
 
@@ -203,6 +204,129 @@ describe('session-pr-stack-context', () => {
     expect(prompt).toContain(
       'Do not force-push without explicit human approval',
     );
+  });
+
+  it('keeps prompt-safe branch tokens for #, @, and quoted unsafe names', () => {
+    const pr: DaemonSessionPrInfo = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open',
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    };
+    for (const branch of ['release@2026', 'fix/#123-typo']) {
+      const prompt = buildManualRetargetSyncPrompt(pr, branch);
+      expect(prompt).toContain(`\`${branch}\``);
+      expect(prompt).toContain(`origin/${branch}`);
+    }
+    const unsafe = 'fix/a`b';
+    const quotedPrompt = buildManualRetargetSyncPrompt(pr, unsafe);
+    expect(quotedPrompt).toContain(unsafe);
+    expect(quotedPrompt).not.toContain('repository default branch');
+  });
+
+  it('does not match a trunk-base PR against a sibling merged main to production PR', () => {
+    const promotionPr: DaemonSessionPrInfo = {
+      number: 900,
+      url: 'https://github.com/QwenLM/qwen-code/pull/900',
+      state: 'merged',
+      headRefName: 'main',
+      baseRefName: 'production',
+    };
+    const displayedPr: DaemonSessionPrInfo = {
+      number: 901,
+      url: 'https://github.com/QwenLM/qwen-code/pull/901',
+      state: 'open',
+      headRefName: 'feat/x',
+      baseRefName: 'main',
+    };
+    const promotion = makeSession('s-promotion', [promotionPr]);
+    const displayed = makeSession('s-displayed', [displayedPr]);
+
+    const ctx = deriveSessionPrStackRetargetContext(
+      [promotion, displayed],
+      displayed,
+      displayedPr,
+    );
+    expect(ctx.isStackedTarget).toBe(false);
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+  });
+
+  it('picks the lowest session id deterministically for an inferred upstream match', () => {
+    const displayedPr: DaemonSessionPrInfo = {
+      number: 910,
+      url: 'https://github.com/QwenLM/qwen-code/pull/910',
+      state: 'open',
+      headRefName: 'feat/child',
+      baseRefName: 'feat/x',
+    };
+    const makeMerged = (id: string, number: number, base: string) => {
+      const pr: DaemonSessionPrInfo = {
+        number,
+        url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+        state: 'merged',
+        headRefName: 'feat/x',
+        baseRefName: base,
+      };
+      return makeSession(id, [pr]);
+    };
+    const displayed = makeSession('s-target', [displayedPr]);
+    const first = deriveSessionPrStackRetargetContext(
+      [
+        makeMerged('s-z', 920, 'staging'),
+        makeMerged('s-a', 921, 'production'),
+        displayed,
+      ],
+      displayed,
+      displayedPr,
+    );
+    const reversed = deriveSessionPrStackRetargetContext(
+      [
+        displayed,
+        makeMerged('s-a', 921, 'production'),
+        makeMerged('s-z', 920, 'staging'),
+      ],
+      displayed,
+      displayedPr,
+    );
+    expect(first.recommendedBaseBranch).toBe('production');
+    expect(reversed.recommendedBaseBranch).toBe('production');
+  });
+
+  it('derives stack context for a PR outside session popovers preferring delivery bindings', () => {
+    const parentPr: DaemonSessionPrInfo = {
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    };
+    const childPr: DaemonSessionPrInfo = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open',
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    };
+    const parent = makeSession('s-parent', [parentPr]);
+    const review = makeSession('a-review', [{ ...childPr, source: 'review' }]);
+    const delivery = makeSession('z-delivery', [
+      { ...childPr, source: 'create' },
+    ]);
+
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [review, delivery, parent],
+      {
+        number: childPr.number,
+        url: childPr.url,
+        headRefName: 'feat/child',
+        baseRefName: 'feat/parent',
+        state: 'open',
+      },
+    );
+    expect(ctx?.isStackedTarget).toBe(true);
+    expect(ctx?.needsRetargetAfterUpstreamMerge).toBe(true);
   });
 
   it('does not infer a stack from trunk heads such as a merged main to main fork PR', () => {
