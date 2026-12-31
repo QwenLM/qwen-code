@@ -112,10 +112,10 @@ index be49354..14215f0 100644
  /**
 diff --git a/node_modules/ink/build/frame-controller.d.ts b/node_modules/ink/build/frame-controller.d.ts
 new file mode 100644
-index 0000000..54d64fd
+index 0000000..754e536
 --- /dev/null
 +++ b/node_modules/ink/build/frame-controller.d.ts
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,43 @@
 +/// <reference types="node" />
 +export type ScreenSelection = {
 +    sx: number;
@@ -151,19 +151,20 @@ index 0000000..54d64fd
 +};
 +export type FrameController = {
 +    getFrame(): ReadonlyFrame | null;
++    getLastOutput(): string;
 +    getSelection(): ScreenSelection | null;
 +    setSelection(selection: ScreenSelection | null): void;
 +    subscribe(listener: (frame: ReadonlyFrame) => void): () => void;
 +    publishFrame(frame: ReadonlyFrame): void;
 +};
-+export declare const createFrameController: (requestRender: () => void) => FrameController;
++export declare const createFrameController: (requestRender: () => void, getLastOutput?: () => string) => FrameController;
 +export declare const getFrameController: (stdout: NodeJS.WriteStream) => FrameController | undefined;
 diff --git a/node_modules/ink/build/frame-controller.js b/node_modules/ink/build/frame-controller.js
 new file mode 100644
-index 0000000..d9a7f0a
+index 0000000..039fae4
 --- /dev/null
 +++ b/node_modules/ink/build/frame-controller.js
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,48 @@
 +import instances from './instances.js';
 +const sameSelection = (a, b) => {
 +    if (a === b) {
@@ -181,12 +182,13 @@ index 0000000..d9a7f0a
 +// (setSelection) that the renderer highlights before serialization. setSelection
 +// deduplicates and schedules exactly one repaint through Ink's own throttle via
 +// the requestRender callback, so it never mutates already-committed frame state.
-+export const createFrameController = (requestRender) => {
++export const createFrameController = (requestRender, getLastOutput = () => '') => {
 +    let currentSelection = null;
 +    let lastFrame = null;
 +    const listeners = new Set();
 +    return {
 +        getFrame: () => lastFrame,
++        getLastOutput: () => getLastOutput(),
 +        getSelection: () => currentSelection,
 +        setSelection(selection) {
 +            if (sameSelection(currentSelection, selection)) {
@@ -212,7 +214,7 @@ index 0000000..d9a7f0a
 +export const getFrameController = (stdout) => instances.get(stdout)?.frameController;
 +//# sourceMappingURL=frame-controller.js.map
 diff --git a/node_modules/ink/build/hooks/use-box-metrics.js b/node_modules/ink/build/hooks/use-box-metrics.js
-index c4386e4..753a9b4 100644
+index c4386e4..891d1a0 100644
 --- a/node_modules/ink/build/hooks/use-box-metrics.js
 +++ b/node_modules/ink/build/hooks/use-box-metrics.js
 @@ -1,4 +1,4 @@
@@ -383,10 +385,10 @@ index cc849f0..25d6b33 100644
  //# sourceMappingURL=index.js.map
 \ No newline at end of file
 diff --git a/node_modules/ink/build/ink.js b/node_modules/ink/build/ink.js
-index ef659f3..f455704 100644
+index ef659f3..e553c66 100644
 --- a/node_modules/ink/build/ink.js
 +++ b/node_modules/ink/build/ink.js
-@@ -17,6 +17,7 @@
+@@ -17,6 +17,7 @@ import { hideCursorEscape, showCursorEscape } from './cursor-helpers.js';
  import logUpdate from './log-update.js';
  import { bsu, esu, shouldSynchronize } from './write-synchronized.js';
  import instances from './instances.js';
@@ -394,29 +396,56 @@ index ef659f3..f455704 100644
  import App from './components/App.js';
  import { accessibilityContext as AccessibilityContext } from './components/AccessibilityContext.js';
  import { resolveFlags, } from './kitty-keyboard.js';
-@@ -124,6 +125,44 @@
-     else if (typeof throttledValue.cancel === 'function') {
+@@ -125,6 +126,74 @@ const settleThrottle = (throttled, canWriteToStdout) => {
          throttledValue.cancel();
      }
-+};
+ };
 +const createRenderScheduler = (render, interval) => {
 +    let lastRender = -Infinity;
 +    let timer;
 +    let pending = false;
++    let microtaskQueued = false;
++    let microtaskHops = 0;
++    const maxMicrotaskHops = 3;
 +    const invoke = () => {
 +        if (timer !== undefined) {
 +            clearTimeout(timer);
 +        }
 +        timer = undefined;
 +        pending = false;
++        microtaskQueued = false;
++        microtaskHops = 0;
 +        lastRender = performance.now();
 +        render();
 +    };
++    const scheduleMicrotaskFlush = () => {
++        microtaskQueued = true;
++        const currentHop = microtaskHops;
++        queueMicrotask(() => {
++            if (!pending || !microtaskQueued) {
++                return;
++            }
++            // Coalesce cascading layout-measurement commits (e.g. useBoxMetrics
++            // or useLayoutEffect updating sizes after resetAfterCommit) before
++            // painting to stdout, avoiding a 1-frame stale-layout flash.
++            if (microtaskHops > currentHop && microtaskHops <= maxMicrotaskHops) {
++                scheduleMicrotaskFlush();
++                return;
++            }
++            microtaskQueued = false;
++            invoke();
++        });
++    };
 +    const schedule = () => {
 +        pending = true;
++        if (microtaskQueued) {
++            microtaskHops += 1;
++            return;
++        }
 +        const remaining = interval - (performance.now() - lastRender);
 +        if (remaining <= 0) {
-+            invoke();
++            microtaskHops = 0;
++            scheduleMicrotaskFlush();
 +        }
 +        else if (timer === undefined) {
 +            timer = setTimeout(invoke, Math.ceil(remaining));
@@ -433,13 +462,20 @@ index ef659f3..f455704 100644
 +        }
 +        timer = undefined;
 +        pending = false;
++        microtaskQueued = false;
++        microtaskHops = 0;
 +        lastRender = -Infinity;
 +    };
 +    return schedule;
- };
++};
  export default class Ink {
      /**
-@@ -160,6 +199,7 @@
+     Whether this instance is using concurrent rendering mode.
+@@ -157,9 +226,11 @@ export default class Ink {
+     unsubscribeResize;
+     throttledOnRender;
+     hasPendingThrottledRender = false;
++    pendingResizeClear = false;
      kittyProtocolEnabled = false;
      cancelKittyDetection;
      nextRenderCommit;
@@ -447,7 +483,7 @@ index ef659f3..f455704 100644
      constructor(options) {
          autoBind(this);
          this.options = options;
-@@ -185,10 +225,7 @@
+@@ -185,10 +256,7 @@ export default class Ink {
              this.throttledOnRender = undefined;
          }
          else {
@@ -459,7 +495,7 @@ index ef659f3..f455704 100644
              this.rootNode.onRender = () => {
                  this.hasPendingThrottledRender = true;
                  throttled();
-@@ -196,6 +233,12 @@
+@@ -196,6 +264,12 @@ export default class Ink {
              this.throttledOnRender = throttled;
          }
          this.rootNode.onImmediateRender = this.onRender;
@@ -468,11 +504,55 @@ index ef659f3..f455704 100644
 +        // publishes its composited cells (see onRender).
 +        this.frameController = createFrameController(() => {
 +            this.rootNode.onRender?.();
-+        });
++        }, () => this.lastOutputToRender);
          this.rootNode.onStaticChange = this.handleStaticChange;
          this.log = logUpdate.create(options.stdout, {
              incremental: options.incrementalRendering,
-@@ -317,7 +360,16 @@
+@@ -204,15 +278,7 @@ export default class Ink {
+         this.throttledLog = unthrottled
+             ? this.log
+             : throttle((output) => {
+-                const shouldWrite = this.log.willRender(output);
+-                const sync = this.shouldSync();
+-                if (sync && shouldWrite) {
+-                    this.options.stdout.write(bsu);
+-                }
+-                this.log(output);
+-                if (sync && shouldWrite) {
+-                    this.options.stdout.write(esu);
+-                }
++                this.log(output, this.shouldSync());
+             }, undefined, {
+                 leading: true,
+                 trailing: true,
+@@ -262,14 +328,21 @@ export default class Ink {
+     resized = () => {
+         const currentWidth = getWindowSize(this.options.stdout).columns;
+         if (currentWidth < this.lastTerminalWidth) {
+-            // We clear the screen when decreasing terminal width to prevent duplicate overlapping re-renders.
+-            this.log.clear();
+-            this.lastOutput = '';
+-            this.lastOutputToRender = '';
++            // Defer the clear until the coalesced frame writes so shrink drags
++            // never emit a standalone blank clear frame ahead of the redraw.
++            this.pendingResizeClear = true;
+         }
+         this.calculateLayout();
+-        this.onRender();
+         this.lastTerminalWidth = currentWidth;
++        // Route through rootNode.onRender so resize paints coalesce with
++        // React's useTerminalSize / useBoxMetrics updates and respect maxFps
++        // during continuous window drags instead of painting twice per SIGWINCH.
++        if (typeof this.rootNode.onRender === 'function') {
++            this.rootNode.onRender();
++        }
++        else {
++            this.onRender();
++        }
+     };
+     resolveExitPromise = () => { };
+     rejectExitPromise = () => { };
+@@ -317,7 +390,16 @@ export default class Ink {
              this.nextRenderCommit = undefined;
          }
          const startTime = performance.now();
@@ -490,7 +570,7 @@ index ef659f3..f455704 100644
          this.options.onRender?.({ renderTime: performance.now() - startTime });
          // If <Static> output isn't empty, it means new children have been added to it
          const hasStaticOutput = staticOutput && staticOutput !== '\n';
-@@ -642,6 +694,7 @@
+@@ -642,6 +724,7 @@ export default class Ink {
          this.alternateScreen = this.resolveAlternateScreenOption(enabled, this.interactive);
          if (this.alternateScreen) {
              this.writeBestEffort(this.options.stdout, ansiEscapes.enterAlternativeScreen);
@@ -498,24 +578,51 @@ index ef659f3..f455704 100644
              this.writeBestEffort(this.options.stdout, hideCursorEscape);
          }
      }
-@@ -688,6 +741,7 @@
+@@ -688,6 +771,9 @@ export default class Ink {
          return this.nextRenderCommit.promise;
      }
      renderInteractiveFrame(output, outputHeight, staticOutput) {
++        const needsResizeClear = this.pendingResizeClear;
++        this.pendingResizeClear = false;
 +        this.log.setCursorPosition(this.cursorPosition);
          const hasStaticOutput = staticOutput !== '';
          const isTty = this.options.stdout.isTTY;
          // Detect fullscreen: output fills or exceeds terminal height.
-@@ -707,7 +761,7 @@
-             if (sync) {
-                 this.options.stdout.write(bsu);
-             }
+@@ -702,21 +788,24 @@ export default class Ink {
+             nextOutputHeight: outputHeight,
+             isUnmounting: this.isUnmounting,
+         });
+-        if (shouldClearTerminal) {
++        if (shouldClearTerminal || (needsResizeClear && this.alternateScreen)) {
+             const sync = this.shouldSync();
+-            if (sync) {
+-                this.options.stdout.write(bsu);
+-            }
 -            this.options.stdout.write(ansiEscapes.clearTerminal + this.fullStaticOutput + output);
-+            this.options.stdout.write(ansiEscapes.clearTerminal + this.fullStaticOutput + outputToRender);
              this.lastOutput = output;
              this.lastOutputToRender = outputToRender;
              this.lastOutputHeight = outputHeight;
-@@ -809,4 +863,4 @@
+-            this.log.sync(outputToRender);
+-            if (sync) {
+-                this.options.stdout.write(esu);
+-            }
++            const cursorSync = this.log.sync(outputToRender, true);
++            const clearEscape = shouldClearTerminal
++                ? ansiEscapes.clearTerminal
++                : ansiEscapes.clearViewport;
++            const payload = clearEscape + this.fullStaticOutput + outputToRender + cursorSync;
++            this.options.stdout.write(sync ? bsu + payload + esu : payload);
+             return;
+         }
++        if (needsResizeClear) {
++            this.log.clear();
++            this.lastOutput = '';
++            this.lastOutputToRender = '';
++        }
+         // To ensure static output is cleanly rendered before main output, clear main output first
+         if (hasStaticOutput) {
+             const sync = this.shouldSync();
+@@ -809,4 +898,4 @@ export default class Ink {
          this.kittyProtocolEnabled = true;
      }
  }
@@ -523,10 +630,25 @@ index ef659f3..f455704 100644
 \ No newline at end of file
 +//# sourceMappingURL=ink.js.map
 diff --git a/node_modules/ink/build/log-update.js b/node_modules/ink/build/log-update.js
-index cdb5fc4..cd10dc2 100644
+index cdb5fc4..e044dc5 100644
 --- a/node_modules/ink/build/log-update.js
 +++ b/node_modules/ink/build/log-update.js
-@@ -4,6 +4,10 @@ import { cursorPositionChanged, buildCursorSuffix, buildCursorOnlySequence, buil
+@@ -1,9 +1,25 @@
+ import ansiEscapes from 'ansi-escapes';
+ import cliCursor from 'cli-cursor';
++import stringWidth from 'string-width';
+ import { cursorPositionChanged, buildCursorSuffix, buildCursorOnlySequence, buildReturnToBottomPrefix, hideCursorEscape, } from './cursor-helpers.js';
++import { bsu, esu } from './write-synchronized.js';
++const lineFillsTerminalWidth = (stream, line) => {
++    const columns = stream.columns;
++    return (typeof columns === 'number' &&
++        columns > 0 &&
++        line.length * 2 >= columns &&
++        stringWidth(line) >= columns);
++};
++const writeFrame = (stream, payload, sync) => {
++    stream.write(sync ? bsu + payload + esu : payload);
++};
  // Count visible lines in a string, ignoring the trailing empty element
  // that `split('\n')` produces when the string ends with '\n'.
  const visibleLineCount = (lines, str) => str.endsWith('\n') ? lines.length - 1 : lines.length;
@@ -537,7 +659,7 @@ index cdb5fc4..cd10dc2 100644
  const createStandard = (stream, { showCursor = false } = {}) => {
      let previousLineCount = 0;
      let previousOutput = '';
-@@ -12,7 +16,26 @@ const createStandard = (stream, { showCursor = false } = {}) => {
+@@ -12,44 +28,76 @@ const createStandard = (stream, { showCursor = false } = {}) => {
      let cursorDirty = false;
      let previousCursorPosition;
      let cursorWasShown = false;
@@ -565,7 +687,19 @@ index cdb5fc4..cd10dc2 100644
      const hasChanges = (str, activeCursor) => {
          const cursorChanged = cursorPositionChanged(activeCursor, previousCursorPosition);
          return str !== previousOutput || cursorChanged;
-@@ -24,7 +47,7 @@ const createStandard = (stream, { showCursor = false } = {}) => {
+     };
+-    const render = (str) => {
++    const render = (str, sync = false) => {
++        let initialHide = '';
+         if (!showCursor && !hasHiddenCursor) {
+-            cliCursor.hide(stream);
++            if (sync) {
++                initialHide = hideCursorEscape;
++            }
++            else {
++                cliCursor.hide(stream);
++            }
+             hasHiddenCursor = true;
          }
          // Only use cursor if setCursorPosition was called since last render.
          // This ensures stale positions don't persist after component unmount.
@@ -574,7 +708,10 @@ index cdb5fc4..cd10dc2 100644
          cursorDirty = false;
          const cursorChanged = cursorPositionChanged(activeCursor, previousCursorPosition);
          if (!hasChanges(str, activeCursor)) {
-@@ -32,7 +55,8 @@ const createStandard = (stream, { showCursor = false } = {}) => {
++            if (initialHide) {
++                stream.write(initialHide);
++            }
+             return false;
          }
          const lines = str.split('\n');
          const visibleCount = visibleLineCount(lines, str);
@@ -582,25 +719,33 @@ index cdb5fc4..cd10dc2 100644
 +        const hasTrailingNewline = str.endsWith('\n');
 +        const cursorSuffix = buildCursorSuffix(visibleCount, activeCursor, hasTrailingNewline);
          if (str === previousOutput && cursorChanged) {
-             stream.write(buildCursorOnlySequence({
+-            stream.write(buildCursorOnlySequence({
++            writeFrame(stream, initialHide + buildCursorOnlySequence({
                  cursorWasShown,
-@@ -40,6 +64,7 @@ const createStandard = (stream, { showCursor = false } = {}) => {
+                 previousLineCount,
                  previousCursorPosition,
                  visibleLineCount: visibleCount,
                  cursorPosition: activeCursor,
+-            }));
 +                hasTrailingNewline: previousHasTrailingNewline,
-             }));
++            }), sync);
          }
          else {
-@@ -50,6 +75,7 @@ const createStandard = (stream, { showCursor = false } = {}) => {
+             previousOutput = str;
+             const returnPrefix = buildReturnToBottomPrefix(cursorWasShown, previousLineCount, previousCursorPosition);
+-            stream.write(returnPrefix +
++            writeFrame(stream, initialHide +
++                returnPrefix +
+                 ansiEscapes.eraseLines(previousLineCount) +
                  str +
-                 cursorSuffix);
+-                cursorSuffix);
++                cursorSuffix, sync);
              previousLineCount = lines.length;
 +            previousHasTrailingNewline = hasTrailingNewline;
          }
          previousCursorPosition = activeCursor ? { ...activeCursor } : undefined;
          cursorWasShown = activeCursor !== undefined;
-@@ -62,12 +88,16 @@ const createStandard = (stream, { showCursor = false } = {}) => {
+@@ -62,12 +110,16 @@ const createStandard = (stream, { showCursor = false } = {}) => {
          previousLineCount = 0;
          previousCursorPosition = undefined;
          cursorWasShown = false;
@@ -617,31 +762,41 @@ index cdb5fc4..cd10dc2 100644
          if (!showCursor) {
              cliCursor.show(stream);
              hasHiddenCursor = false;
-@@ -78,18 +108,21 @@ const createStandard = (stream, { showCursor = false } = {}) => {
+@@ -78,28 +130,40 @@ const createStandard = (stream, { showCursor = false } = {}) => {
          previousLineCount = 0;
          previousCursorPosition = undefined;
          cursorWasShown = false;
 +        previousHasTrailingNewline = true;
 +        invalidateActiveCursor();
      };
-     render.sync = (str) => {
+-    render.sync = (str) => {
 -        const activeCursor = cursorDirty ? cursorPosition : undefined;
++    render.sync = (str, deferred = false) => {
 +        const activeCursor = consumeActiveCursor();
          cursorDirty = false;
          const lines = str.split('\n');
          previousOutput = str;
          previousLineCount = lines.length;
 +        previousHasTrailingNewline = str.endsWith('\n');
++        let suffix = '';
          if (!activeCursor && cursorWasShown) {
-             stream.write(hideCursorEscape);
+-            stream.write(hideCursorEscape);
++            suffix += hideCursorEscape;
          }
          if (activeCursor) {
 -            stream.write(buildCursorSuffix(visibleLineCount(lines, str), activeCursor));
-+            stream.write(buildCursorSuffix(visibleLineCount(lines, str), activeCursor, previousHasTrailingNewline));
++            suffix += buildCursorSuffix(visibleLineCount(lines, str), activeCursor, previousHasTrailingNewline);
          }
          previousCursorPosition = activeCursor ? { ...activeCursor } : undefined;
          cursorWasShown = activeCursor !== undefined;
-@@ -97,9 +130,10 @@ const createStandard = (stream, { showCursor = false } = {}) => {
++        if (deferred) {
++            return suffix;
++        }
++        if (suffix) {
++            stream.write(suffix);
++        }
++        return '';
+     };
      render.setCursorPosition = (position) => {
          cursorPosition = position;
          cursorDirty = true;
@@ -653,7 +808,7 @@ index cdb5fc4..cd10dc2 100644
      return render;
  };
  const createIncremental = (stream, { showCursor = false } = {}) => {
-@@ -110,7 +144,26 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+@@ -110,55 +174,89 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
      let cursorDirty = false;
      let previousCursorPosition;
      let cursorWasShown = false;
@@ -681,7 +836,19 @@ index cdb5fc4..cd10dc2 100644
      const hasChanges = (str, activeCursor) => {
          const cursorChanged = cursorPositionChanged(activeCursor, previousCursorPosition);
          return str !== previousOutput || cursorChanged;
-@@ -122,7 +175,7 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+     };
+-    const render = (str) => {
++    const render = (str, sync = false) => {
++        let initialHide = '';
+         if (!showCursor && !hasHiddenCursor) {
+-            cliCursor.hide(stream);
++            if (sync) {
++                initialHide = hideCursorEscape;
++            }
++            else {
++                cliCursor.hide(stream);
++            }
+             hasHiddenCursor = true;
          }
          // Only use cursor if setCursorPosition was called since last render.
          // This ensures stale positions don't persist after component unmount.
@@ -690,24 +857,41 @@ index cdb5fc4..cd10dc2 100644
          cursorDirty = false;
          const cursorChanged = cursorPositionChanged(activeCursor, previousCursorPosition);
          if (!hasChanges(str, activeCursor)) {
-@@ -138,6 +191,7 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
++            if (initialHide) {
++                stream.write(initialHide);
++            }
+             return false;
+         }
+         const nextLines = str.split('\n');
+         const visibleCount = visibleLineCount(nextLines, str);
+         const previousVisible = visibleLineCount(previousLines, previousOutput);
+         if (str === previousOutput && cursorChanged) {
+-            stream.write(buildCursorOnlySequence({
++            writeFrame(stream, initialHide + buildCursorOnlySequence({
+                 cursorWasShown,
+                 previousLineCount: previousLines.length,
                  previousCursorPosition,
                  visibleLineCount: visibleCount,
                  cursorPosition: activeCursor,
+-            }));
 +                hasTrailingNewline: previousHasTrailingNewline,
-             }));
++            }), sync);
              previousCursorPosition = activeCursor ? { ...activeCursor } : undefined;
              cursorWasShown = activeCursor !== undefined;
-@@ -145,7 +199,7 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+             return true;
          }
          const returnPrefix = buildReturnToBottomPrefix(cursorWasShown, previousLines.length, previousCursorPosition);
          if (str === '\n' || previousOutput.length === 0) {
 -            const cursorSuffix = buildCursorSuffix(visibleCount, activeCursor);
+-            stream.write(returnPrefix +
 +            const cursorSuffix = buildCursorSuffix(visibleCount, activeCursor, str.endsWith('\n'));
-             stream.write(returnPrefix +
++            writeFrame(stream, initialHide +
++                returnPrefix +
                  ansiEscapes.eraseLines(previousLines.length) +
                  str +
-@@ -154,6 +208,7 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+-                cursorSuffix);
++                cursorSuffix, sync);
+             cursorWasShown = activeCursor !== undefined;
              previousCursorPosition = activeCursor ? { ...activeCursor } : undefined;
              previousOutput = str;
              previousLines = nextLines;
@@ -715,14 +899,37 @@ index cdb5fc4..cd10dc2 100644
              return true;
          }
          const hasTrailingNewline = str.endsWith('\n');
-@@ -187,13 +242,14 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+         // We aggregate all chunks for incremental rendering into a buffer, and then write them to stdout at the end.
+         const buffer = [];
++        if (initialHide) {
++            buffer.push(initialHide);
++        }
+         buffer.push(returnPrefix);
+         // Clear extra lines if the current content's line count is lower than the previous.
+         if (visibleCount < previousVisible) {
+@@ -180,20 +278,27 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+                 }
+                 continue;
+             }
++            // When a line fills the entire terminal width, writing its last cell
++            // leaves the cursor in pending-wrap at the right margin; emitting EL0
++            // there would erase that rightmost cell (e.g. a scrollbar glyph).
++            const clearTail = lineFillsTerminalWidth(stream, nextLines[i])
++                ? ''
++                : ansiEscapes.eraseEndLine;
+             buffer.push(ansiEscapes.cursorTo(0) +
+                 nextLines[i] +
+-                ansiEscapes.eraseEndLine +
++                clearTail +
+                 // Don't append newline after the last line when the input
                  // has no trailing newline (fullscreen mode).
                  (isLastLine && !hasTrailingNewline ? '' : '\n'));
          }
 -        const cursorSuffix = buildCursorSuffix(visibleCount, activeCursor);
 +        const cursorSuffix = buildCursorSuffix(visibleCount, activeCursor, hasTrailingNewline);
          buffer.push(cursorSuffix);
-         stream.write(buffer.join(''));
+-        stream.write(buffer.join(''));
++        writeFrame(stream, buffer.join(''), sync);
          cursorWasShown = activeCursor !== undefined;
          previousCursorPosition = activeCursor ? { ...activeCursor } : undefined;
          previousOutput = str;
@@ -731,7 +938,7 @@ index cdb5fc4..cd10dc2 100644
          return true;
      };
      render.clear = () => {
-@@ -203,12 +259,16 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+@@ -203,12 +308,16 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
          previousLines = [];
          previousCursorPosition = undefined;
          cursorWasShown = false;
@@ -748,31 +955,41 @@ index cdb5fc4..cd10dc2 100644
          if (!showCursor) {
              cliCursor.show(stream);
              hasHiddenCursor = false;
-@@ -219,18 +279,21 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+@@ -219,28 +328,40 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
          previousLines = [];
          previousCursorPosition = undefined;
          cursorWasShown = false;
 +        previousHasTrailingNewline = true;
 +        invalidateActiveCursor();
      };
-     render.sync = (str) => {
+-    render.sync = (str) => {
 -        const activeCursor = cursorDirty ? cursorPosition : undefined;
++    render.sync = (str, deferred = false) => {
 +        const activeCursor = consumeActiveCursor();
          cursorDirty = false;
          const lines = str.split('\n');
          previousOutput = str;
          previousLines = lines;
 +        previousHasTrailingNewline = str.endsWith('\n');
++        let suffix = '';
          if (!activeCursor && cursorWasShown) {
-             stream.write(hideCursorEscape);
+-            stream.write(hideCursorEscape);
++            suffix += hideCursorEscape;
          }
          if (activeCursor) {
 -            stream.write(buildCursorSuffix(visibleLineCount(lines, str), activeCursor));
-+            stream.write(buildCursorSuffix(visibleLineCount(lines, str), activeCursor, previousHasTrailingNewline));
++            suffix += buildCursorSuffix(visibleLineCount(lines, str), activeCursor, previousHasTrailingNewline);
          }
          previousCursorPosition = activeCursor ? { ...activeCursor } : undefined;
          cursorWasShown = activeCursor !== undefined;
-@@ -238,9 +301,10 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
++        if (deferred) {
++            return suffix;
++        }
++        if (suffix) {
++            stream.write(suffix);
++        }
++        return '';
+     };
      render.setCursorPosition = (position) => {
          cursorPosition = position;
          cursorDirty = true;
@@ -1428,3 +1645,18 @@ index 51f696c..1f66ca0 100644
  export default wrapText;
  //# sourceMappingURL=wrap-text.js.map
 \ No newline at end of file
+diff --git a/node_modules/ink/build/write-synchronized.js b/node_modules/ink/build/write-synchronized.js
+index 76880e8..eabf776 100644
+--- a/node_modules/ink/build/write-synchronized.js
++++ b/node_modules/ink/build/write-synchronized.js
+@@ -2,6 +2,10 @@ import isInCi from 'is-in-ci';
+ export const bsu = '\u001B[?2026h';
+ export const esu = '\u001B[?2026l';
+ export function shouldSynchronize(stream, interactive) {
++    if (process.env['QWEN_CODE_DISABLE_SYNCHRONIZED_OUTPUT'] === '1' ||
++        process.env['QWEN_CODE_SYNCHRONIZED_OUTPUT'] === '0') {
++        return false;
++    }
+     return ('isTTY' in stream &&
+         stream.isTTY &&
+         (interactive ?? !isInCi));

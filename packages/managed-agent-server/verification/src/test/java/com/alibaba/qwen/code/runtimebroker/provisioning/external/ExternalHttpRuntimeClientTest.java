@@ -320,4 +320,119 @@ class ExternalHttpRuntimeClientTest {
         return new ExternalHttpRuntimeClient(URI.create("http://127.0.0.1:"
                 + server.getAddress().getPort() + "/runtime"), TOKEN, Duration.ofSeconds(2));
     }
+
+    @Test
+    void workspaceGitSendsAuthenticatedRequestAndSupportsMultiHundredKilobyteResponses() throws Exception {
+        var received = new AtomicReference<Map<String, Object>>();
+        var authorization = new AtomicReference<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String largeDiff = "x".repeat(200 * 1024);
+        server.createContext("/runtime/workspace-git", exchange -> {
+            try (exchange) {
+                authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                received.set(JsonCodec.parseObject(exchange.getRequestBody().readAllBytes(), "request"));
+                byte[] body = JsonCodec.encode(Map.of("qwenVersion", "0.35.1",
+                        "git", Map.of("protocolVersion", 1, "operation", "diffFile",
+                                "data", Map.of("v", 1, "available", true, "path", "big.txt",
+                                        "hunks", java.util.List.of(), "note", largeDiff))));
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var request = Map.<String, Object>of("protocolVersion", 1,
+                    "scope", Map.of("tenantId", "t", "workspaceId", "w", "cwdRelative", "."));
+            var result = client(server).workspaceGit(request).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(request, received.get());
+            assertEquals("Bearer " + TOKEN, authorization.get());
+            assertEquals(largeDiff, ((Map<?, ?>) ((Map<?, ?>) result.get("git")).get("data")).get("note"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void workspaceGitMapsProviderStatusesToFailClosedBrokerErrors() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/runtime/workspace-git", exchange -> {
+            try (exchange) {
+                String probe = (String) JsonCodec.parseObject(
+                        exchange.getRequestBody().readAllBytes(), "request").get("probe");
+                int status = 200;
+                String json = "{}";
+                if ("404".equals(probe)) {
+                    status = 404;
+                    json = "{\"error\":{\"code\":\"not_found\"}}";
+                } else if ("404-reg".equals(probe)) {
+                    status = 404;
+                    json = "{\"error\":{\"code\":\"external_storage_registration_not_found\"}}";
+                } else if ("405".equals(probe)) {
+                    status = 405;
+                } else if ("501".equals(probe)) {
+                    status = 501;
+                } else if ("409-cap".equals(probe)) {
+                    status = 409;
+                    json = "{\"error\":{\"code\":\"workspace_git_unsupported\"}}";
+                } else if ("409-reg".equals(probe)) {
+                    status = 409;
+                    json = "{\"error\":{\"code\":\"external_storage_registration_mismatch\"}}";
+                } else if ("409-inactive".equals(probe)) {
+                    status = 409;
+                    json = "{\"error\":{\"code\":\"personal_worker_inactive\"}}";
+                } else if ("400".equals(probe)) {
+                    status = 400;
+                    json = "{\"error\":{\"code\":\"invalid_request\"}}";
+                } else if ("503".equals(probe)) {
+                    status = 503;
+                } else if ("overflow".equals(probe)) {
+                    byte[] big = new byte[2 * 1024 * 1024 + 16];
+                    exchange.sendResponseHeaders(200, big.length);
+                    exchange.getResponseBody().write(big);
+                    return;
+                }
+                byte[] body = json.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(status, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var baseClient = client(server);
+            for (String code : java.util.List.of("404", "405", "501", "409-cap")) {
+                var failure = workspaceGitError(baseClient, Map.of("probe", code));
+                assertEquals(409, failure.getStatusCode(), code);
+                assertEquals("workspace_files_unsupported", failure.getCode(), code);
+            }
+            for (String code : java.util.List.of("404-reg", "409-reg", "409-inactive")) {
+                var failure = workspaceGitError(baseClient, Map.of("probe", code));
+                assertEquals(409, failure.getStatusCode(), code);
+                assertEquals("workspace_git_scope_invalid", failure.getCode(), code);
+            }
+            var badRequest = workspaceGitError(baseClient, Map.of("probe", "400"));
+            assertEquals(400, badRequest.getStatusCode());
+            assertEquals("invalid_request", badRequest.getCode());
+
+            var offline = workspaceGitError(baseClient, Map.of("probe", "503"));
+            assertEquals("runtime_external_provider_failed", offline.getCode());
+            assertTrue(offline.isRetryable());
+
+            var overflow = workspaceGitError(baseClient, Map.of("probe", "overflow"));
+            assertEquals(502, overflow.getStatusCode());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static RuntimeBrokerException workspaceGitError(ExternalHttpRuntimeClient client,
+            Map<String, Object> body) {
+        var thrown = assertThrows(RuntimeException.class,
+                () -> client.workspaceGit(body).toCompletableFuture().join());
+        Throwable cause = thrown;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        assertTrue(cause instanceof RuntimeBrokerException, "Expected RuntimeBrokerException, got " + cause);
+        return (RuntimeBrokerException) cause;
+    }
 }

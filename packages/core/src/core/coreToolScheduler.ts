@@ -36,6 +36,7 @@ import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
+  getShellReadKey,
   getToolOutputProvenance,
   isToolOutputTruncated,
   measureToolOutput,
@@ -8132,6 +8133,10 @@ export class CoreToolScheduler {
             );
           }
         }
+        const shellReadKey =
+          canonicalName === ToolNames.SHELL && !hookReplacedOutput
+            ? await getShellReadKey(invocation.params, toolResult)
+            : undefined;
         if (
           cancelAfterPostProcessing(
             artifacts,
@@ -8145,6 +8150,12 @@ export class CoreToolScheduler {
           return;
         }
         observeProducerOutput(successResponse);
+        if (shellReadKey && successResponse.responseParts[0]) {
+          const source = getToolOutputProvenance(
+            successResponse.responseParts[0],
+          );
+          if (source) source.shellReadKey = shellReadKey;
+        }
         if (preDispatched && !preDispatchedCommitted) {
           preDispatchedCommitted = true;
           preDispatched.commitFileReadCache();

@@ -102,14 +102,10 @@ import {
 import { captureLogOffset } from './managed-local-storage-doctor.js';
 import { signedManagedHeaders } from './managed-local-web.js';
 import { isWorktreeRetentionFlushError } from './server/workspace-shutdown.js';
-import {
-  prewarmServeRuntimeModules,
-  runQwenServe,
-  validateAndCanonicalizeWorkspaceInput,
-  type RunHandle,
-} from './run-qwen-serve.js';
+import type { RunHandle } from './run-qwen-serve.js';
 import {
   createRestartWorkspaceValidator,
+  validateAndCanonicalizeWorkspaceInput,
   validateDistinctNonNestedWorkspaces,
 } from './serve-option-validation.js';
 import { loadServingTlsFiles } from './serving-tls-options.js';
@@ -557,6 +553,9 @@ export async function runManagedLocalServe(
   const recoveryStamp = process.env['QWEN_MANAGED_UPDATE_RECOVERY'];
   delete process.env['QWEN_MANAGED_UPDATE_RECOVERY'];
   const inheritedProcessStartedAt = consumeExecveProcessStartedAt();
+  const legacy = options.managedOnly
+    ? undefined
+    : await import('./run-qwen-serve.js');
   const processStartedAt =
     inheritedProcessStartedAt ??
     new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
@@ -1367,9 +1366,7 @@ export async function runManagedLocalServe(
     );
     serverEntry = activeServer.entry;
     // Warm lazy front-door serve modules while waiting for the Java control plane.
-    if (!options.managedOnly) {
-      prewarmServeRuntimeModules?.();
-    }
+    legacy?.prewarmServeRuntimeModules();
     const runtimeMetadataPromise = readManagedLocalRuntimeMetadata(
       runtime,
     ).catch((): Partial<ManagedLocalRuntimeMetadata> => ({}));
@@ -1647,6 +1644,15 @@ export async function runManagedLocalServe(
       directory,
       runtime.cliEntry,
       launcherBaseEnv,
+      managedSpawn
+        ? {
+            internalUrl,
+            harnessToken: state.harnessToken,
+            isAlive: () =>
+              serverEntry?.process.exitCode === null &&
+              serverEntry.process.signalCode === null,
+          }
+        : undefined,
     );
     const management =
       workerGatewayConfig.mode === 'external'
@@ -1845,7 +1851,7 @@ export async function runManagedLocalServe(
         };
       }
     }
-    frontDoor = options.managedOnly
+    frontDoor = !legacy
       ? await startManagedLocalGateway({
           managedOnlyWorkspaces: imports,
           team: state.schemaVersion === 2,
@@ -1872,7 +1878,7 @@ export async function runManagedLocalServe(
           managedUpdate,
           daemonUpdateManualOnlyInstructions,
         })
-      : await runQwenServe(
+      : await legacy.runQwenServe(
           buildFrontDoorRunQwenServeOptions(
             options,
             frontDoorToken,
