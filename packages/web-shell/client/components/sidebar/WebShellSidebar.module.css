@@ -4735,7 +4735,8 @@ button.livePendingSession:hover {
 /* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on
    the background dot must not hide the always-visible row actions. */
 @media (hover: hover) and (pointer: fine) {
-  .sessionRow:has(.sessionBackgroundRunning:hover) .sessionActions {
+  .sessionRow:has(.sessionBackgroundRunning:hover)
+    .sessionActions:not(:focus-within) {
     opacity: 0;
     pointer-events: none;
   }

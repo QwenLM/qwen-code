@@ -376,6 +376,24 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
     .toBeGreaterThan(0);
   await expect(actions).toHaveCSS('opacity', '0');
   await expect(actions).toHaveCSS('pointer-events', 'none');
+
+  await marker.click();
+  await expect(row).toBeFocused();
+  await page.keyboard.press('Tab');
+  const more = actions.getByRole('button', { name: 'More actions' });
+  await expect(more).toBeFocused();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expect(actions).toHaveCSS('pointer-events', 'auto');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('menu', { name: 'More actions' })).toBeVisible();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Shift+Tab');
+  await expect(row).toBeFocused();
+  await expect(actions).toHaveCSS('opacity', '0');
+
   await row.locator('[data-web-shell-session-title]').hover();
   await expect(actions).toHaveCSS('opacity', '1');
   await expect
