@@ -1961,12 +1961,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             dismissNotice,
             { hideHistoryTruncation: true, suppressSideEffects: true },
           );
-          const projected =
-            subagentTranscriptModeRef.current === 'summary'
+          const queuedOnlyTerminal = isQueuedOnlyTerminalEvent(event);
+          const projected = queuedOnlyTerminal
+            ? []
+            : subagentTranscriptModeRef.current === 'summary'
               ? projectMainTranscriptEvents(normalized)
               : normalized;
           for (const uiEvent of projected) appendFreshEvent(uiEvent);
-          if (!isQueuedOnlyTerminalEvent(event)) {
+          if (!queuedOnlyTerminal) {
             if (event.type === 'turn_complete') {
               const stopReason =
                 (event.data as DaemonTurnCompleteData | undefined)
@@ -4757,8 +4759,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               if (
                 generatedUiPolicyChanged ||
                 (recoveryEventCurrent &&
-                  (event.type === 'turn_complete' ||
-                    event.type === 'turn_error' ||
+                  ((!queuedOnlyTerminal &&
+                    (event.type === 'turn_complete' ||
+                      event.type === 'turn_error')) ||
                     // A rewind can drop the interrupted turn itself.
                     event.type === 'session_rewound' ||
                     uiEvents.some((item) => item.type === 'prompt.cancelled')))
@@ -7236,6 +7239,9 @@ function settleActivePromptFromTurnEvent(
   if (event.type !== 'turn_complete' && event.type !== 'turn_error') {
     return false;
   }
+  const queuedOnly = isQueuedOnlyTerminalEvent(event);
+  const transcriptAlreadyApplied =
+    opts.transcriptAlreadyApplied === true || queuedOnly;
   const promptId = (event.data as { promptId?: string } | null | undefined)
     ?.promptId;
   if (!promptId) return false;
@@ -7248,7 +7254,7 @@ function settleActivePromptFromTurnEvent(
     // Keep continuation terminals until the ACK identifies their owner; a
     // later queued turn can finish before that ACK too.
     active.replayedTurnEvents?.set(promptId, event);
-    if (!opts.requireBoundPromptId) {
+    if (!opts.requireBoundPromptId && !queuedOnly) {
       store.dispatch(
         assistantDoneFromTurnEvent(
           event,
@@ -7265,13 +7271,13 @@ function settleActivePromptFromTurnEvent(
     return false;
   }
 
-  if (!opts.transcriptAlreadyApplied) {
+  if (!transcriptAlreadyApplied) {
     clearPassiveAssistantDoneTimer(passiveAssistantDoneTimerRef);
   }
   try {
     const result = matchTurnEvent(event, promptId);
     if (!result) return false;
-    if (!opts.transcriptAlreadyApplied) {
+    if (!transcriptAlreadyApplied) {
       store.dispatch(assistantDoneFromTurnEvent(event, result.stopReason));
       setPromptStatus('idle');
     }
@@ -7286,7 +7292,7 @@ function settleActivePromptFromTurnEvent(
       });
     }
   } catch (error) {
-    if (!opts.transcriptAlreadyApplied) {
+    if (!transcriptAlreadyApplied) {
       store.dispatch(assistantDoneFromTurnEvent(event, 'error'));
       setPromptStatus('idle');
     }

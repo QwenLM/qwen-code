@@ -12,9 +12,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonEvent, DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import {
   DaemonSessionProvider,
+  useDaemonActions,
+  useDaemonConnection,
   useDaemonPromptSettled,
+  useDaemonPromptStatus,
   useDaemonTranscriptBlocks,
+  type DaemonConnectionState,
   type DaemonPromptSettledEvent,
+  type DaemonPromptStatus,
+  type DaemonSessionActions,
   type DaemonSessionProviderProps,
 } from './DaemonSessionProvider.js';
 
@@ -57,6 +63,7 @@ interface MinimalMockSession {
   };
   heartbeat: () => Promise<{ ok: boolean }>;
   events: (options?: { signal?: AbortSignal }) => AsyncGenerator<DaemonEvent>;
+  submitPrompt: () => Promise<{ promptId: string; lastEventId: number }>;
   setLastEventId: (id: number | undefined) => void;
   supportedCommands: () => Promise<never>;
   context: () => Promise<{
@@ -224,6 +231,10 @@ function makeMockSession(
       });
       yield* [];
     },
+    submitPrompt: vi.fn(async () => ({
+      promptId: 'prompt-1',
+      lastEventId: 0,
+    })),
     setLastEventId(id) {
       if (id !== undefined) session.lastEventId = id;
     },
@@ -497,5 +508,162 @@ describe('DaemonSessionProvider queued prompt terminals', () => {
           block.kind === 'error' && block.text.includes('queued failed'),
       ),
     ).toBe(false);
+  });
+
+  it('keeps active streaming, retry, and recovery state across live queued terminals', async () => {
+    const queuedGate = createDeferred<void>();
+    const contextCalls = vi.fn(async () => ({
+      v: 1 as const,
+      sessionId: 'sess-live-queued',
+      workspaceCwd: '/mock-workspace',
+      state: {},
+      recovery: { canContinue: false },
+    }));
+    const session = makeMockSession('sess-live-queued', {
+      hasActivePrompt: true,
+      lastEventId: 2,
+      replaySnapshot: {
+        compactedReplay: [
+          {
+            id: 1,
+            v: 1,
+            type: 'session_update',
+            promptId: 'active-other-client',
+            data: {
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'active streaming ' },
+              },
+            },
+          },
+        ],
+        liveJournal: [],
+      },
+      submitPrompt: vi.fn(async () => ({
+        promptId: 'queued-local',
+        lastEventId: 2,
+      })),
+      context: contextCalls as unknown as MinimalMockSession['context'],
+      events: async function* liveQueuedTerminals(
+        options: { signal?: AbortSignal } = {},
+      ) {
+        yield {
+          v: 1,
+          type: 'replay_complete',
+          data: { replayedCount: 0, lastReplayedEventId: 2 },
+        };
+        yield {
+          id: 3,
+          v: 1,
+          type: 'retry_status',
+          data: {
+            sessionId: 'sess-live-queued',
+            active: true,
+            attempt: 1,
+            maxRetries: 3,
+            delayMs: 100,
+            retryAt: 123,
+          },
+        };
+        await queuedGate.promise;
+        if (options.signal?.aborted) return;
+        yield {
+          id: 4,
+          v: 1,
+          type: 'turn_complete',
+          promptId: 'queued-other',
+          data: {
+            promptId: 'queued-other',
+            stopReason: 'cancelled',
+            queuedOnly: true,
+          },
+        };
+        yield {
+          id: 5,
+          v: 1,
+          type: 'turn_error',
+          promptId: 'queued-local',
+          data: {
+            promptId: 'queued-local',
+            message: 'queued failed',
+            queuedOnly: true,
+          },
+        };
+        await new Promise<void>((resolve) => {
+          if (options.signal?.aborted) {
+            resolve();
+            return;
+          }
+          options.signal?.addEventListener('abort', () => resolve(), {
+            once: true,
+          });
+        });
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let actions: DaemonSessionActions | undefined;
+    let connection: DaemonConnectionState | undefined;
+    let blocks: readonly DaemonTranscriptBlock[] = [];
+    let promptStatus: DaemonPromptStatus = 'idle';
+
+    function Harness() {
+      actions = useDaemonActions();
+      connection = useDaemonConnection();
+      blocks = useDaemonTranscriptBlocks();
+      promptStatus = useDaemonPromptStatus();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      sessionId: 'sess-live-queued',
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+    });
+    await act(async () => {
+      await flushPromises();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await flushPromises();
+    });
+    expect(blocks.filter((block) => block.kind === 'assistant')).toMatchObject([
+      { text: 'active streaming ', streaming: true },
+    ]);
+    expect(connection?.retryStatus).toBeTruthy();
+    if (!actions) throw new Error('actions were not initialized');
+
+    let localPrompt = Promise.resolve<unknown>(undefined);
+    await act(async () => {
+      localPrompt = actions!.sendPrompt('queued local', {
+        optimisticUserMessage: false,
+      });
+      localPrompt.catch(() => undefined);
+      await flushPromises();
+    });
+    const localPromptOutcome = localPrompt.catch((error: unknown) => error);
+    const contextCallsBefore = contextCalls.mock.calls.length;
+    const promptStatusBefore = promptStatus;
+
+    await act(async () => {
+      queuedGate.resolve();
+      await flushPromises();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await flushPromises();
+    });
+    expect(await localPromptOutcome).toBeInstanceOf(Error);
+
+    const assistants = blocks.filter((block) => block.kind === 'assistant');
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]).toMatchObject({
+      text: 'active streaming ',
+      streaming: true,
+    });
+    expect(
+      blocks.some(
+        (block) =>
+          block.kind === 'error' && block.text.includes('queued failed'),
+      ),
+    ).toBe(false);
+    expect(connection?.retryStatus).toBeTruthy();
+    expect(contextCalls.mock.calls.length).toBe(contextCallsBefore);
+    expect(promptStatus).toBe(promptStatusBefore);
   });
 });
