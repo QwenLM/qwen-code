@@ -923,6 +923,7 @@ export function registerHostedTakeoverRoutes({
                   session.managed.resources,
                 ),
                 userInstructions: session.userInstructions,
+                rules: session.rules,
                 hostInstructions: await readHostedHostInstructions(
                   session,
                   turnSettings.hostInstructionsRef,

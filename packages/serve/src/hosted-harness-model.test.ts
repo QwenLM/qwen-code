@@ -53,6 +53,7 @@ import {
 } from './hosted-harness-model.js';
 import { HostedModelUnavailableError } from './hosted-agent-definition.js';
 import { HostedSkillCatalog } from './hosted-skill-catalog.js';
+import type { HostedWorkspaceRules } from './hosted-workspace-rules.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { HostedModelRequest } from './hosted-model-recovery.js';
 import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
@@ -4155,13 +4156,23 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
       },
     ];
   });
+  const activate = vi.fn<HostedWorkspaceRules['activate']>(async () => {});
   await runHostedHarnessTextTurn({
     ...input,
     agentInstructions: 'AGENT_SECTION',
     extensionInstructions: 'EXTENSION_SECTION',
     skills,
     workspaceContext: { read: () => 'WORKSPACE_SECTION' },
+    rules: {
+      baseline: 'BASELINE_RULES',
+      get active() {
+        return round === 0 ? '' : 'ACTIVE_RULES';
+      },
+      activate,
+    },
+    hostInstructions: 'HOST_SECTION',
     toolTurn: {
+      projectDirectory: async () => 'queries',
       declarations: async () => [{ name: call.name }],
       consumeResults: async () => undefined,
       execute,
@@ -4170,7 +4181,11 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
     },
   });
   expect(execute).toHaveBeenCalledOnce();
+  expect(activate).toHaveBeenCalledOnce();
+  expect(activate.mock.calls[0][0][0].functionCall?.id).toBe(call.callId);
+  expect(await activate.mock.calls[0][2]()).toBe('queries');
   expect(observed).toHaveLength(2);
+  expect(observed[0]).not.toContain('ACTIVE_RULES');
   for (const [index, prompt] of observed.entries()) {
     let position = -1;
     for (const marker of [
@@ -4180,6 +4195,9 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
       'PLAN_SECTION',
       index === 0 ? 'TODO_FIRST' : 'TODO_UPDATED',
       'WORKSPACE_SECTION',
+      'BASELINE_RULES',
+      ...(index === 0 ? [] : ['ACTIVE_RULES']),
+      'HOST_SECTION',
     ]) {
       const next = prompt.indexOf(marker);
       expect(next).toBeGreaterThan(position);

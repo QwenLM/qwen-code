@@ -1291,7 +1291,12 @@ export async function executeHostedTurn(
                   agentDefinition: session.agentDefinition,
                   modelConfig: session.modelConfig,
                   userInstructions: session.userInstructions,
-                  workspaceInstructions: session.workspaceContext,
+                  workspaceInstructions: [
+                    session.workspaceContext,
+                    session.rules?.baseline,
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n'),
                   hostInstructions,
                 })
               : await runHostedHarnessTextTurn({
@@ -1394,6 +1399,7 @@ export async function executeHostedTurn(
                     session.managed.resources,
                   ),
                   userInstructions: session.userInstructions,
+                  rules: session.rules,
                   hostInstructions,
                   skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),

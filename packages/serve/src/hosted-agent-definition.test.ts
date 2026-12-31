@@ -120,6 +120,18 @@ it('accepts each instruction layer only under its own kind and bounds', () => {
       parseHostedInstructionsRef({ ...ref, ...invalid }, 'workspace'),
     ).toThrow('Invalid workspace instructions reference.');
   }
+  const rules = {
+    ...ref,
+    kind: 'managed-workspace-rules',
+    byteLength: 1024 * 1024,
+  };
+  expect(parseHostedInstructionsRef(rules, 'rules')).toEqual(rules);
+  expect(() =>
+    parseHostedInstructionsRef(
+      { ...rules, byteLength: 1024 * 1024 + 1 },
+      'rules',
+    ),
+  ).toThrow('Invalid rules instructions reference.');
 });
 
 it('accepts only bounded Skill resource references on create', () => {

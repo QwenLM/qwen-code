@@ -171,7 +171,41 @@ it('reads a fresh saved Workspace context after capabilities were cached', async
   expect(broker.acquired).toBe(false);
 });
 
+it('repeats an unanswered context read of a Turn and returns the project directory', async () => {
+  let requests = 0;
+  const broker = await fixture(() =>
+    ++requests === 1
+      ? { drop: true }
+      : {
+          body: {
+            protocolVersion: 1,
+            harnessSessionId: 'session',
+            scope: {
+              tenantId: 'tenant',
+              workspaceId: 'workspace',
+              workspaceGeneration: '1',
+              capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+              isolationClass: 'session',
+            },
+            workspaceContext: {
+              cwdRelative: '.qwen-managed-worktrees/id/queries',
+              contextRevision: '3',
+              projectRelative: 'queries',
+            },
+          },
+        },
+  );
+  await expect(broker.readWorkspaceContext()).rejects.toThrow();
+  requests = 0;
+  expect(
+    await broker.readWorkspaceContext(new AbortController().signal),
+  ).toMatchObject({ projectRelative: 'queries' });
+  expect(requests).toBe(2);
+});
+
 it.each([
+  { cwdRelative: '.', contextRevision: '1', projectRelative: '../other' },
+  { cwdRelative: '.', contextRevision: '1', projectRelative: null },
   { cwdRelative: '.', contextRevision: 1 },
   { cwdRelative: '.', contextRevision: '0' },
   { cwdRelative: '.', contextRevision: '01' },
