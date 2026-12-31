@@ -487,6 +487,7 @@ export function SidebarRail({
   );
   const focusInMoreRef = useRef(false);
   const focusOnOverflowRef = useRef(false);
+  const lastFocusTargetRef = useRef<Element | null>(null);
   const moreOpenRef = useRef(moreOpen);
   moreOpenRef.current = moreOpen;
   useEffect(() => {
@@ -505,6 +506,13 @@ export function SidebarRail({
       primaryRef.current?.closest('[data-web-shell-navigation-rail]')
         ?.parentElement ?? primaryRef.current?.parentElement;
     const handleFocusIn = (event: FocusEvent) => {
+      const path =
+        typeof event.composedPath === 'function'
+          ? event.composedPath()
+          : [event.target];
+      lastFocusTargetRef.current =
+        path.find((node): node is Element => node instanceof Element) ??
+        (event.target instanceof Element ? event.target : null);
       const railRoot = currentRailRoot();
       const trigger = findTarget(event, MORE_TRIGGER_SELECTOR);
       const panel = findTarget(event, MORE_PANEL_SELECTOR);
@@ -561,7 +569,8 @@ export function SidebarRail({
       !active ||
       active === document.body ||
       active === document.documentElement ||
-      Boolean(active.shadowRoot && !active.shadowRoot.activeElement);
+      (Boolean(active.shadowRoot && !active.shadowRoot.activeElement) &&
+        lastFocusTargetRef.current !== active);
     if (!focusLost && active) {
       const trigger = composedClosest(active, MORE_TRIGGER_SELECTOR);
       const panel = composedClosest(active, MORE_PANEL_SELECTOR);

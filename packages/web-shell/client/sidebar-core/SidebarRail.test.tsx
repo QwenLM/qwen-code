@@ -330,6 +330,71 @@ describe('SidebarRail', () => {
     );
   });
 
+  it('keeps focus on a focusable open shadow host across rerenders', () => {
+    let shadowHostNode: HTMLDivElement | null = null;
+    const attachShadowHost = (node: HTMLDivElement | null) => {
+      if (!node || node.shadowRoot) return;
+      node.tabIndex = 0;
+      node.attachShadow({ mode: 'open' });
+      shadowHostNode = node;
+    };
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    function StatefulShadowHost() {
+      const [tick, setTick] = useState(0);
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="rerender-shadow-host"
+            onClick={() => setTick((value) => value + 1)}
+          >
+            {tick}
+          </button>
+          <SidebarRail
+            entries={makeEntries(2)}
+            settingsActive={false}
+            home={{
+              active: true,
+              expanded: true,
+              previewAvailable: false,
+              triggerRef: null,
+              onClick: () => {},
+              onPointerEnter: () => {},
+            }}
+            overloadInRail={false}
+            diskInRail={false}
+            hasBaseMoreContent
+            moreOpen={true}
+            onMoreOpenChange={() => {}}
+            settingsVisible
+            onSettingsClick={() => {}}
+            moreContent={<div ref={attachShadowHost} />}
+          />
+        </>
+      );
+    }
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StatefulShadowHost />
+        </I18nProvider>,
+      );
+    });
+    expect(shadowHostNode).not.toBeNull();
+    shadowHostNode!.focus();
+    expect(document.activeElement).toBe(shadowHostNode);
+    act(() => {
+      host!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="rerender-shadow-host"]',
+        )!
+        .click();
+    });
+    expect(document.activeElement).toBe(shadowHostNode);
+  });
+
   it.each([true, false])(
     'does not create a More trigger for Settings alone (expanded: %s)',
     (expanded) => {
