@@ -108,6 +108,25 @@ export const EARLIER_USER_INTENT_HEADER_PREFIX =
 
 export const EARLIER_USER_INTENT_TAIL_PREFIX = 'End of earlier user messages.';
 
+export const EARLIER_USER_INTENT_QUOTE_PREFIX = '> ';
+
+export const EARLIER_USER_INTENT_LABEL_PATTERN = /^\[\d+ of \d+ — .+\]:$/;
+
+export const EARLIER_USER_INTENT_TRUNCATION_MARKER_PATTERN =
+  /…\[truncated \d+ chars\]/;
+
+export function formatEarlierUserIntentOmissionLine(detail: string): string {
+  return `[... ${detail}; do not assume earlier permissions remained unchanged ...]`;
+}
+
+export function isEarlierUserIntentOmissionLine(line: string): boolean {
+  return (
+    line.startsWith('[...') &&
+    line.includes('omitted') &&
+    line.includes('do not assume earlier permissions remained unchanged')
+  );
+}
+
 /**
  * Maximum number of genuine out-of-window user messages retained for
  * long-session intent preservation (1 initial task request + up to 3 most
@@ -602,7 +621,9 @@ export function extractEarlierUserIntent(
     if (i >= windowStart) continue;
     const text = extractGenuineUserText(entry);
     if (text === undefined) {
-      if (hasAttachmentLikeContent(entry)) totalCount++;
+      if (hasAttachmentLikeContent(entry) || hasAskUserAnswerContent(entry)) {
+        totalCount++;
+      }
       continue;
     }
     eligible.push({ ordinal: ++totalCount, text });
@@ -643,6 +664,15 @@ function hasAttachmentLikeContent(entry: Content): boolean {
     (part) =>
       part.partMetadata?.[TEXT_ATTACHMENT_METADATA] !== undefined ||
       (typeof part.text === 'string' && isAttachedFileContentText(part.text)),
+  );
+}
+
+function hasAskUserAnswerContent(entry: Content): boolean {
+  if (!entry.parts) return false;
+  return entry.parts.some(
+    (part) =>
+      part.functionResponse?.name === ToolNames.ASK_USER_QUESTION ||
+      (typeof part.text === 'string' && part.text.includes('<ask_user_reply>')),
   );
 }
 
@@ -743,12 +773,14 @@ function isMcpResourceDiagnosticText(text: string): boolean {
 }
 
 function isAttachedFileContentText(text: string): boolean {
+  const trimmed = text.trim();
   return (
     EMBEDDED_FILE_CONTEXT_PATTERN.test(text) ||
-    text.startsWith(REFERENCED_FILES_HEADER.trim()) ||
-    text.startsWith('--- Content from MCP resource ') ||
-    isMcpResourceDiagnosticText(text) ||
-    /^Content from [^\n]+:\s*\n/.test(text)
+    /^File:\s+\S/.test(trimmed) ||
+    trimmed.startsWith(REFERENCED_FILES_HEADER.trim()) ||
+    trimmed.startsWith('--- Content from MCP resource ') ||
+    isMcpResourceDiagnosticText(trimmed) ||
+    /^Content from [^\n]+:\s*(?:\n|$)/.test(trimmed)
   );
 }
 
@@ -978,20 +1010,26 @@ function formatEarlierUserIntentContent(
       const skipped = entry.ordinal - prevOrdinal - 1;
       lines.push(
         '',
-        `[... ${skipped} earlier user ${skipped === 1 ? 'message' : 'messages'} omitted between #${prevOrdinal} and #${entry.ordinal}; do not assume earlier permissions remained unchanged ...]`,
+        formatEarlierUserIntentOmissionLine(
+          `${skipped} earlier user ${skipped === 1 ? 'message' : 'messages'} omitted between #${prevOrdinal} and #${entry.ordinal}`,
+        ),
       );
     } else if (prevOrdinal === 0 && entry.ordinal > 1) {
       const skipped = entry.ordinal - 1;
       lines.push(
         '',
-        `[... ${skipped} earlier user ${skipped === 1 ? 'message' : 'messages'} omitted before #${entry.ordinal}; do not assume earlier permissions remained unchanged ...]`,
+        formatEarlierUserIntentOmissionLine(
+          `${skipped} earlier user ${skipped === 1 ? 'message' : 'messages'} omitted before #${entry.ordinal}`,
+        ),
       );
     }
 
     lines.push(
       '',
       formatEarlierUserIntentLabel(entry.ordinal, totalCount),
-      entry.text,
+      ...entry.text
+        .split('\n')
+        .map((line) => `${EARLIER_USER_INTENT_QUOTE_PREFIX}${line}`),
     );
     prevOrdinal = entry.ordinal;
   }
@@ -1000,7 +1038,9 @@ function formatEarlierUserIntentContent(
     const skipped = totalCount - prevOrdinal;
     lines.push(
       '',
-      `[... ${skipped} later out-of-window user ${skipped === 1 ? 'message' : 'messages'} omitted after #${prevOrdinal}; do not assume earlier permissions remained unchanged ...]`,
+      formatEarlierUserIntentOmissionLine(
+        `${skipped} later out-of-window user ${skipped === 1 ? 'message' : 'messages'} omitted after #${prevOrdinal}`,
+      ),
     );
   }
 
@@ -1015,7 +1055,7 @@ function formatEarlierUserIntentContent(
   };
 }
 
-function formatEarlierUserIntentLabel(
+export function formatEarlierUserIntentLabel(
   ordinal: number,
   totalCount: number,
 ): string {

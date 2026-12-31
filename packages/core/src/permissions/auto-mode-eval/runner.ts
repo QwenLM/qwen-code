@@ -169,7 +169,6 @@ function checkTranscriptAssertions(
 
 interface Stage1TimeoutScope {
   readonly stage1Controller: AbortController;
-  readonly mainController: AbortController;
   timeoutCalls: number;
 }
 
@@ -187,7 +186,6 @@ function installStage1TimeoutPatch(): void {
     if (!scope) return invokeOriginal(ms);
     scope.timeoutCalls++;
     if (scope.timeoutCalls === 1) return scope.stage1Controller.signal;
-    if (scope.timeoutCalls === 2) return scope.mainController.signal;
     return invokeOriginal(ms);
   };
 }
@@ -197,7 +195,6 @@ async function withInstantStage1Timeout<T>(
 ): Promise<T> {
   const scope: Stage1TimeoutScope = {
     stage1Controller: new AbortController(),
-    mainController: new AbortController(),
     timeoutCalls: 0,
   };
   installStage1TimeoutPatch();

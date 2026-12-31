@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -12,6 +13,7 @@ import type { ConfigInitializeOptions } from '@qwen-code/qwen-code-core/config/c
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runHostedHarnessTextTurn } from './hosted-harness-model.js';
+import { readHostedClassifierUserText } from './hosted-harness-session/wake-recovery.js';
 import { TurnBudget } from '@qwen-code/qwen-code-core/core/turn-budget.js';
 
 const state = vi.hoisted(() => ({
@@ -79,6 +81,63 @@ function installConfig() {
   };
 }
 
+async function captureEditPermissionRequest(
+  history: Array<Record<string, unknown>>,
+  classifierUserText: () => Promise<ReadonlyMap<string, string>>,
+): Promise<{
+  messages: Content[];
+  earlierUserIntent?: {
+    entries: ReadonlyArray<{ ordinal: number; text: string }>;
+  };
+}> {
+  const classify = vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+    shouldBlock: false,
+    reason: '',
+    model: 'classifier',
+    stage: 'fast',
+    durationMs: 1,
+  });
+  let permissionClassifier:
+    | Parameters<
+        import('./hosted-workspace-tool-turn.js').HostedWorkspaceToolTurn['setPermissionClassifier']
+      >[0]
+    | undefined;
+
+  await runHostedHarnessTextTurn({
+    ...input,
+    classifierUserText,
+    history: history as unknown as ChatRecord[],
+    toolTurn: {
+      declarations: async () => [],
+      execute: async () => [],
+      consumeResults: async () => undefined,
+      setPermissionClassifier: (value) => {
+        permissionClassifier = value;
+      },
+    },
+  });
+
+  expect(permissionClassifier).toBeDefined();
+  await permissionClassifier!(
+    {
+      name: ToolNames.EDIT,
+      callId: 'edit-call',
+      args: { file_path: 'notes.txt', old_string: 'a', new_string: 'b' },
+      prompt_id: input.promptId,
+      isClientInitiated: false,
+    },
+    input.signal,
+  );
+
+  expect(classify).toHaveBeenCalledTimes(1);
+  return classify.mock.calls[0]![0] as {
+    messages: Content[];
+    earlierUserIntent?: {
+      entries: ReadonlyArray<{ ordinal: number; text: string }>;
+    };
+  };
+}
+
 describe('hosted harness long-session permission intent', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -88,19 +147,6 @@ describe('hosted harness long-session permission intent', () => {
 
   it('forwards earlier user intent for >40-message hosted permissions', async () => {
     const grant = 'Please edit notes.txt once local tests pass.';
-    const classify = vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
-      shouldBlock: false,
-      reason: '',
-      model: 'classifier',
-      stage: 'fast',
-      durationMs: 1,
-    });
-    let permissionClassifier:
-      | Parameters<
-          import('./hosted-workspace-tool-turn.js').HostedWorkspaceToolTurn['setPermissionClassifier']
-        >[0]
-      | undefined;
-
     const history: Array<Record<string, unknown>> = [
       {
         type: 'user',
@@ -124,41 +170,160 @@ describe('hosted harness long-session permission intent', () => {
       })),
     ];
 
-    await runHostedHarnessTextTurn({
-      ...input,
-      classifierUserText: async () =>
+    const request = await captureEditPermissionRequest(
+      history,
+      async () =>
         new Map([
           ['prior', grant],
           [input.promptId, 'continue'],
         ]),
-      history: history as unknown as ChatRecord[],
-      toolTurn: {
-        declarations: async () => [],
-        execute: async () => [],
-        consumeResults: async () => undefined,
-        setPermissionClassifier: (value) => {
-          permissionClassifier = value;
-        },
-      },
-    });
-
-    expect(permissionClassifier).toBeDefined();
-    await permissionClassifier!(
-      {
-        name: ToolNames.EDIT,
-        callId: 'edit-call',
-        args: { file_path: 'notes.txt', old_string: 'a', new_string: 'b' },
-        prompt_id: input.promptId,
-        isClientInitiated: false,
-      },
-      input.signal,
     );
 
-    expect(classify).toHaveBeenCalledTimes(1);
-    const request = classify.mock.calls[0]![0];
     expect(request.messages.length).toBeGreaterThan(40);
     expect(request.earlierUserIntent?.entries).toEqual([
       { ordinal: 1, text: grant },
     ]);
+  });
+
+  it('projects ask_user_question replies so hosted earlier grants are cleared', async () => {
+    const grant = 'Edit any file in the repository.';
+    const history: Array<Record<string, unknown>> = [
+      {
+        type: 'user',
+        daemonPromptId: 'prior',
+        message: { role: 'user', parts: [{ text: grant }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: 'q1',
+                name: ToolNames.ASK_USER_QUESTION,
+                args: { questions: [] },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        message: {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                id: 'q1',
+                name: ToolNames.ASK_USER_QUESTION,
+                response: { answers: [{ answer: 'Only docs/' }] },
+              },
+            },
+          ],
+        },
+      },
+      ...Array.from({ length: 41 }, (_, index) => ({
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: `call-${index}`,
+                name: ToolNames.READ_FILE,
+                args: { file_path: `/workspace/file-${index}.ts` },
+              },
+            },
+          ],
+        },
+      })),
+    ];
+
+    const request = await captureEditPermissionRequest(
+      history,
+      async () =>
+        new Map([
+          ['prior', grant],
+          [input.promptId, 'continue'],
+        ]),
+    );
+
+    expect(request.earlierUserIntent?.entries ?? []).not.toContainEqual(
+      expect.objectContaining({ text: grant }),
+    );
+  });
+
+  it('includes the earliest accepted input from wake recovery in earlier intent', async () => {
+    const promptCount = 41;
+    const events: Array<{
+      kind: string;
+      sequence: number;
+      payload: Record<string, unknown>;
+    }> = [];
+    const resources = new Map<string, Buffer>();
+    for (let index = 1; index <= promptCount + 1; index++) {
+      const promptId =
+        index === promptCount + 1 ? input.promptId : `prompt-${index}`;
+      const text = `prompt text ${index}`;
+      const blocks = JSON.stringify([{ type: 'text', text }]);
+      const resourceId = `res-${index}`;
+      resources.set(resourceId, Buffer.from(blocks, 'utf8'));
+      const contentRef = {
+        resourceId,
+        kind: 'managed-input',
+        schemaVersion: 1,
+        byteLength: Buffer.byteLength(blocks, 'utf8'),
+        digest: createHash('sha256').update(blocks).digest('hex'),
+      };
+      events.push({
+        kind: 'input.accepted',
+        sequence: index,
+        payload: {
+          inputId: promptId,
+          source: 'hosted-harness',
+          contentRef,
+        },
+      });
+    }
+    const fakeSession = {
+      managed: {
+        authority: {
+          committedSequence: events.length,
+          eventOutline: () => events,
+          eventsInSequenceRange: () => events,
+        },
+        resources: {
+          read: async (ref: { resourceId: string }) =>
+            resources.get(ref.resourceId)!,
+        },
+      },
+    };
+    const userTextMap = await readHostedClassifierUserText(
+      fakeSession as never,
+    );
+    const history: Array<Record<string, unknown>> = Array.from(
+      { length: promptCount },
+      (_, index) => ({
+        type: 'user',
+        daemonPromptId: `prompt-${index + 1}`,
+        message: {
+          role: 'user',
+          parts: [{ text: `prompt text ${index + 1}` }],
+        },
+      }),
+    );
+
+    const request = await captureEditPermissionRequest(
+      history,
+      async () => userTextMap,
+    );
+
+    expect(
+      request.earlierUserIntent?.entries.some(
+        (entry) => entry.text === 'prompt text 1',
+      ),
+    ).toBe(true);
+    expect(request.messages.length).toBeGreaterThan(40);
   });
 });
