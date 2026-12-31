@@ -171,3 +171,66 @@ it('closes and returns focus through the shared ref-aware trigger after saving',
   expect(portal.querySelector('[role="dialog"]')).toBeNull();
   expect(document.activeElement).toBe(container.querySelector('button'));
 });
+
+it('supports controlled open/onOpenChange without rendering an inline trigger and syncs draft on open', async () => {
+  save.mockResolvedValue(true);
+  const onOpenChange = vi.fn();
+  const onCloseAutoFocus = vi.fn((event: Event) => event.preventDefault());
+  const renderControlled = async (
+    open: boolean,
+    revision = 0,
+    current: ManagedPermissionRules = rules,
+  ) => {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedPermissionRulesDialog
+              open={open}
+              onOpenChange={onOpenChange}
+              onCloseAutoFocus={onCloseAutoFocus}
+              rules={current}
+              revision={revision}
+              disabled={false}
+              busy={false}
+              onSave={save}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+  };
+
+  await renderControlled(false, 0, rules);
+  expect(container.querySelector('button')).toBeNull();
+  expect(portal.querySelector('[role="dialog"]')).toBeNull();
+
+  const updated = { allow: ['Read', 'Write'], ask: [], deny: ['Bash(rm *)'] };
+  await renderControlled(true, 2, updated);
+  expect(container.querySelector('button')).toBeNull();
+  expect(portal.querySelector('[role="dialog"]')).not.toBeNull();
+  const textareas = portal.querySelectorAll('textarea');
+  expect(textareas[0]!.value).toBe('Read\nWrite');
+  expect(textareas[2]!.value).toBe('Bash(rm *)');
+
+  // Concurrent revision while open triggers conflict banner until reloaded.
+  await renderControlled(true, 3, updated);
+  await fill(1, 'WebFetch(domain:example.com)');
+  await submit();
+  expect(save).not.toHaveBeenCalled();
+  expect(portal.textContent).toContain('changed elsewhere');
+  await click('Reload policies');
+
+  // Clear and save closes via onOpenChange(false) and fires onCloseAutoFocus.
+  await click('Clear rules');
+  await submit();
+  expect(save).toHaveBeenCalledWith({ allow: [], ask: [], deny: [] });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+
+  await renderControlled(false, 4, { allow: [], ask: [], deny: [] });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  expect(portal.querySelector('[role="dialog"]')).toBeNull();
+  expect(onCloseAutoFocus).toHaveBeenCalled();
+});

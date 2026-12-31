@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.191.0",
+    "version": "1.193.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -18773,8 +18773,8 @@
           "modelId": { "type": "string", "minLength": 1, "maxLength": 512 },
           "reasoningEffort": {
             "type": ["string", "null"],
-            "enum": ["low", "medium", "high", "xhigh", "max", null],
-            "description": "Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default."
+            "enum": ["none", "low", "medium", "high", "xhigh", "max", null],
+            "description": "Optional reasoning effort for later Turns. A tier must be listed in the target model's reasoningEfforts. \"none\" turns thinking off and requires reasoning.canDisable on the target model. Omit or pass null to use the model/provider default."
           },
           "expectedRevision": {
             "type": "integer",
@@ -19376,8 +19376,8 @@
           },
           "reasoningEffort": {
             "type": "string",
-            "enum": ["low", "medium", "high", "xhigh", "max"],
-            "description": "Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest."
+            "enum": ["none", "low", "medium", "high", "xhigh", "max"],
+            "description": "Optional initial reasoning effort for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that lists this tier or, for \"none\" (thinking off), has reasoning.canDisable; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest."
           },
           "modelConfig": { "$ref": "#/components/schemas/SessionModelConfig" },
           "title": {
@@ -20308,8 +20308,31 @@
               "enum": ["low", "medium", "high", "xhigh", "max"]
             },
             "description": "Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection."
+          },
+          "reasoning": {
+            "$ref": "#/components/schemas/WebShellModelReasoning"
           }
         }
+      },
+      "WebShellModelReasoning": {
+        "type": "object",
+        "required": ["canDisable", "toggleOnly"],
+        "properties": {
+          "canDisable": {
+            "type": "boolean",
+            "description": "Whether reasoningEffort \"none\" can be selected to turn thinking off."
+          },
+          "toggleOnly": {
+            "type": "boolean",
+            "description": "Whether thinking is only on or off, without effort tiers."
+          },
+          "defaultEffort": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "xhigh", "max"],
+            "description": "The tier used when no reasoningEffort is selected. Omitted when toggleOnly is true."
+          }
+        },
+        "description": "How thinking can be controlled for this model. Present only when the host declared it. Thinking is then on unless \"none\" is selected."
       },
       "WebShellModelSelection": {
         "type": "object",
@@ -20325,7 +20348,7 @@
           "reasoningEffort": {
             "type": "string",
             "enum": ["none", "low", "medium", "high", "xhigh", "max"],
-            "description": "Optional selected reasoning effort for later Turns. Omitted when using model/provider defaults. \"none\" means that thinking is turned off; only an embedding host can select it."
+            "description": "Optional selected reasoning effort for later Turns. Omitted when using model/provider defaults. \"none\" means that thinking is turned off."
           }
         }
       },

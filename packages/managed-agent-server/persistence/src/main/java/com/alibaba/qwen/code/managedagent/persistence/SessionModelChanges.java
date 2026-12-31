@@ -44,10 +44,11 @@ final class SessionModelChanges {
 
     WebShellModelChangeResult fromCatalog(String tenantId, String actorId, String sessionId, String key,
             String digest, String modelId, long expectedRevision, boolean supported, String reasoningEffort,
-            boolean reasoningEffortSupported, boolean hostModelCatalogSupported) {
+            boolean reasoningEffortSupported, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
         return change(tenantId, actorId, sessionId, key, digest, expectedRevision,
                 () -> modelCatalog.resolveCatalogChange(tenantId, actorId, workspaceFilesEnabled, supported, modelId,
-                        expectedRevision + 1, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported));
+                        expectedRevision + 1, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported,
+                        modelReasoningSupported));
     }
 
     WebShellModelChangeResult direct(String tenantId, String actorId, String sessionId, String key,

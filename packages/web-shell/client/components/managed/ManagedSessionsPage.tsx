@@ -96,7 +96,7 @@ import { useManagedContextCompression } from './use-managed-context-compression'
 import { useManagedModelChange } from './use-managed-model-change';
 import { useManagedModelHealth } from './use-managed-model-health';
 import { useManagedApprovalChange } from './use-managed-approval-change';
-import { ManagedPermissionRulesDialog } from './ManagedPermissionRulesDialog';
+import { useManagedPermissionRulesControl } from './ManagedPermissionRulesDialog';
 import { useManagedSkills } from './use-managed-skills';
 import { useManagedMcp } from './use-managed-mcp';
 import { isNonRetryableClientError } from './managed-request-error';
@@ -3467,6 +3467,31 @@ function ManagedSessionsContent({
     compression.blocked ||
     approvalChange.blocked ||
     sendsBlocked;
+  const permissionRules = useManagedPermissionRulesControl({
+    storageKey: provider.storageKey,
+    sessionId,
+    interactive,
+    approvalMode: summary?.approvalMode,
+    options: approvalChange.options,
+    busy: approvalChange.busy,
+    errorCode: approvalChange.errorCode,
+    disabled:
+      !approvalChange.options?.supported ||
+      approvalChange.optionsLoading ||
+      approvalChange.isBlocked() ||
+      compression.isBlocked() ||
+      modelChange.isBlocked() ||
+      busy ||
+      Boolean(active) ||
+      pendingActionsBlocked ||
+      Boolean(pending) ||
+      approvalChange.options.approvalRevision !==
+        (summary?.approvalRevision ?? 0),
+    onSave: (mode, rules) => approvalChange.submit(mode, undefined, rules),
+    composerContainerRef,
+    composerRef,
+    isTouchComposer,
+  });
   const tableComposer =
     sessionId && currentSummary
       ? {
@@ -4395,20 +4420,37 @@ function ManagedSessionsContent({
                 tableComposer={tableComposer}
                 composerVisible={composerVisible}
                 composerContainerRef={composerContainerRef}
-                composerClassName={`${shellStyles.footer} flex flex-col gap-2`}
+                composerClassName={shellStyles.footer}
                 composerKey={`${provider.storageKey}:${sessionId ?? 'new'}`}
                 composerRef={composerRef}
                 composerScopeKey={`managed:${provider.storageKey}:${sessionId ?? 'new'}`}
                 composerStatus={
                   <>
-                    <AutoRecapHint
-                      recap={sideQueries.automaticRecap}
-                      onDismiss={sideQueries.dismissAutomatic}
-                    />
-                    {fileReferences.error && (
-                      <p role="alert">{fileReferences.error}</p>
+                    {(sideQueries.automaticRecap ||
+                      fileReferences.error ||
+                      composerStatus.notice) && (
+                      <div className="mb-2 flex flex-col gap-2">
+                        <AutoRecapHint
+                          recap={sideQueries.automaticRecap}
+                          onDismiss={sideQueries.dismissAutomatic}
+                        />
+                        {fileReferences.error && (
+                          <p role="alert" className="text-xs text-destructive">
+                            {fileReferences.error}
+                          </p>
+                        )}
+                        <ManagedComposerStatus notice={composerStatus.notice} />
+                      </div>
                     )}
-                    <ManagedComposerStatus notice={composerStatus.notice} />
+                    {userMessages.snapshot && (
+                      <ManagedUserMessageQueue
+                        key={sessionId}
+                        snapshot={userMessages.snapshot}
+                        command={userMessages.command}
+                        active={active}
+                        docked
+                      />
+                    )}
                   </>
                 }
                 commands={[
@@ -4617,6 +4659,7 @@ function ManagedSessionsContent({
                   availableModes:
                     approvalChange.options?.availableApprovalModes ??
                     (summary?.approvalMode ? [summary.approvalMode] : []),
+                  approvalMenuAction: permissionRules.menuAction,
                   modeControlsDisabled:
                     !interactive ||
                     !approvalChange.supported ||
@@ -4664,7 +4707,10 @@ function ManagedSessionsContent({
                     compression.blocked ||
                     modelChange.busy ||
                     approvalChange.busy,
-                  dialogOpen: !interactive || conversationSearchOpen,
+                  dialogOpen:
+                    !interactive ||
+                    conversationSearchOpen ||
+                    permissionRules.open,
                   disabled: composerDisabled,
                   placeholderText: t(
                     alignManagedChatWithHost
@@ -4695,15 +4741,7 @@ function ManagedSessionsContent({
                   ),
                 }}
                 composerFooter={
-                  <>
-                    {userMessages.snapshot && (
-                      <ManagedUserMessageQueue
-                        key={sessionId}
-                        snapshot={userMessages.snapshot}
-                        command={userMessages.command}
-                        active={active}
-                      />
-                    )}
+                  <div className="space-y-2 empty:hidden">
                     {interactive && compression.blocked && (
                       <div
                         className="flex items-center gap-2 text-xs text-muted-foreground"
@@ -4796,38 +4834,6 @@ function ManagedSessionsContent({
                         )}
                       </p>
                     )}
-                    {interactive &&
-                      approvalChange.options?.permissionRulesSupported && (
-                        <ManagedPermissionRulesDialog
-                          key={`permission-rules:${provider.storageKey}:${sessionId}`}
-                          rules={approvalChange.options.permissionRules}
-                          revision={approvalChange.options.approvalRevision}
-                          busy={approvalChange.busy}
-                          errorCode={approvalChange.errorCode}
-                          disabled={
-                            !approvalChange.options.supported ||
-                            approvalChange.optionsLoading ||
-                            approvalChange.isBlocked() ||
-                            compression.isBlocked() ||
-                            modelChange.isBlocked() ||
-                            busy ||
-                            Boolean(active) ||
-                            pendingActionsBlocked ||
-                            Boolean(pending) ||
-                            approvalChange.options.approvalRevision !==
-                              (summary?.approvalRevision ?? 0)
-                          }
-                          onSave={(rules) =>
-                            summary?.approvalMode
-                              ? approvalChange.submit(
-                                  summary.approvalMode,
-                                  undefined,
-                                  rules,
-                                )
-                              : Promise.resolve(undefined)
-                          }
-                        />
-                      )}
                     {interactive &&
                       (approvalChange.busy ||
                         approvalChange.blocked ||
@@ -4932,7 +4938,7 @@ function ManagedSessionsContent({
                           {cancelButton}
                         </div>
                       )}
-                  </>
+                  </div>
                 }
                 footerTrailing={
                   diagnosticsAvailable && currentSummary ? (
@@ -4976,6 +4982,7 @@ function ManagedSessionsContent({
                 onClose={() => setArtifactLibraryWorkspace(undefined)}
               />
             )}
+          {permissionRules.dialog}
           <ManagedGitHubPrsDialogs
             controller={githubPrs}
             restoreFocusRef={

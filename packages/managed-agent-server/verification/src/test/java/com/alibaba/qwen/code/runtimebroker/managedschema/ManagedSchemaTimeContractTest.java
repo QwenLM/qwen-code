@@ -73,7 +73,9 @@ class ManagedSchemaTimeContractTest {
             "ma_ops_harness_drain=gmt_create,gmt_modified",
             "ma_ops_tenant_throttle=expires_at,gmt_create,gmt_modified",
             "ma_workspace_git_journal=gmt_create,gmt_modified",
-            "ma_model_catalog=gmt_create,gmt_modified");
+            "ma_model_catalog=gmt_create,gmt_modified",
+            "ma_clone_gate=gmt_create,gmt_modified",
+            "ma_clone_claim=gmt_create,gmt_modified");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -99,7 +101,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(141, count);
+        assertEquals(145, count);
         assertAll(checks);
     }
 
