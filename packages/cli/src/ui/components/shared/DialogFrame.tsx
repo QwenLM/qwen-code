@@ -5,7 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
-import { Box, useIsScreenReaderEnabled } from 'ink';
+import { Box } from 'ink';
 import { theme } from '../../semantic-colors.js';
 
 export function DialogFrame({
@@ -15,12 +15,10 @@ export function DialogFrame({
   children: ReactNode;
   paddingY?: number;
 }) {
-  const screenReader = useIsScreenReaderEnabled();
   return (
     <Box
       borderStyle="round"
       borderColor={theme.border.default}
-      backgroundColor={screenReader ? undefined : theme.background.surface}
       flexDirection="column"
       paddingX={1}
       paddingY={paddingY}

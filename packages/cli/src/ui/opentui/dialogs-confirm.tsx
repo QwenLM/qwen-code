@@ -40,6 +40,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { offersSwitchToDefault } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationPayload,
@@ -316,13 +317,7 @@ export function buildConfirmationPrompt(
     (details.type === 'info' && details.permissionRules?.length === 0);
   const prompt = buildTypePrompt(details, isTrustedFolder && !hideAlways);
 
-  // An AUTO-mode call that fell back to manual confirmation because the
-  // classifier was unavailable offers to leave AUTO mode as part of approving.
-  const reason = details.autoModeFallback?.reason;
-  if (
-    reason === 'classifier_unavailable' ||
-    reason === 'consecutive_unavailable'
-  ) {
+  if (offersSwitchToDefault(details.autoModeFallback)) {
     const cancelIndex = prompt.options.findIndex(
       (option) => option.value === ToolConfirmationOutcome.Cancel,
     );
@@ -1440,6 +1435,7 @@ export function OpenTuiActionConfirmation(
             scrollOffset={select.scrollOffset}
             showNumbers={false}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
@@ -1549,6 +1545,7 @@ export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
@@ -1631,6 +1628,7 @@ export function OpenTuiProjectHooksApprovalDialog(
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>

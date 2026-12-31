@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.contracts.session;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 
@@ -37,48 +38,9 @@ public record SessionCreationCommand(
         SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
         String requestedToolProfile, String sessionId,
         String reasoningEffort, boolean reasoningEffortSupported,
-        boolean askUserQuestionEnabled, boolean hostModelCatalogSupported, Map<String, String> shellEnvironment) {
-    public SessionCreationCommand(
-            String tenantId, String actorId, String idempotencyKey,
-            String requestDigest, String agentId, String requestedRevision,
-            String title, List<Map<String, Object>> input, String payloadDigest,
-            WorkspaceSelection selection, String requestedApprovalMode,
-            boolean approvalSelectionSupported, Boolean requestedPlanMode,
-            boolean planModeSupported, List<Map<String, Object>> skills,
-            boolean publicChildrenSupported, boolean sessionSkillsSupported, String modelId,
-            List<ManagedExtensionPackages.Pin> extensionPins,
-            ExtensionPackages.Selection extensionSelection,
-            Set<String> extensionLifecycleProfiles,
-            SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
-            String requestedToolProfile, String sessionId,
-            String reasoningEffort, boolean reasoningEffortSupported) {
-        this(tenantId, actorId, idempotencyKey, requestDigest, agentId, requestedRevision, title,
-                input, payloadDigest, selection, requestedApprovalMode, approvalSelectionSupported,
-                requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
-                sessionSkillsSupported, modelId, extensionPins, extensionSelection,
-                extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null);
-    }
-    public SessionCreationCommand(
-            String tenantId, String actorId, String idempotencyKey,
-            String requestDigest, String agentId, String requestedRevision,
-            String title, List<Map<String, Object>> input, String payloadDigest,
-            WorkspaceSelection selection, String requestedApprovalMode,
-            boolean approvalSelectionSupported, Boolean requestedPlanMode,
-            boolean planModeSupported, List<Map<String, Object>> skills,
-            boolean publicChildrenSupported, boolean sessionSkillsSupported, String modelId,
-            List<ManagedExtensionPackages.Pin> extensionPins,
-            ExtensionPackages.Selection extensionSelection,
-            Set<String> extensionLifecycleProfiles,
-            SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
-            String requestedToolProfile, String sessionId) {
-        this(tenantId, actorId, idempotencyKey, requestDigest, agentId, requestedRevision, title,
-                input, payloadDigest, selection, requestedApprovalMode, approvalSelectionSupported,
-                requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
-                sessionSkillsSupported, modelId, extensionPins, extensionSelection,
-                extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, null, false, true, false, null);
-    }
+        boolean askUserQuestionEnabled, boolean hostModelCatalogSupported, Map<String, String> shellEnvironment,
+        String hostInstructions, DelegationOrigin delegation, List<String> disabledSkills,
+        DirectModelSelection directModel, boolean modelReasoningSupported) {
     public static Builder builder() {
         return new Builder();
     }
@@ -116,6 +78,11 @@ public record SessionCreationCommand(
         private boolean askUserQuestionEnabled = true;
         private boolean hostModelCatalogSupported;
         private Map<String, String> shellEnvironment;
+        private String hostInstructions;
+        private DelegationOrigin delegation;
+        private List<String> disabledSkills;
+        private DirectModelSelection directModel;
+        private boolean modelReasoningSupported;
 
         public Builder tenantId(String value) {
             this.tenantId = value;
@@ -279,6 +246,34 @@ public record SessionCreationCommand(
             return this;
         }
 
+        /** The initial text of the host; unset means that the Session does not use the feature. */
+        public Builder hostInstructions(String value) {
+            this.hostInstructions = value;
+            return this;
+        }
+
+        /** The delegation this creation answers; unset for a Session a person asks for directly. */
+        public Builder delegation(DelegationOrigin value) {
+            this.delegation = value;
+            return this;
+        }
+
+        public Builder disabledSkills(List<String> value) {
+            this.disabledSkills = value;
+            return this;
+        }
+
+        /** The host's own model selection; it excludes modelId, reasoningEffort and modelConfig. */
+        public Builder directModel(DirectModelSelection value) {
+            this.directModel = value;
+            return this;
+        }
+
+        public Builder modelReasoningSupported(boolean value) {
+            this.modelReasoningSupported = value;
+            return this;
+        }
+
         public SessionCreationCommand build() {
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
@@ -287,7 +282,8 @@ public record SessionCreationCommand(
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                     requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,
-                    askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment);
+                    askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment, hostInstructions, delegation,
+                    disabledSkills, directModel, modelReasoningSupported);
         }
     }
 }

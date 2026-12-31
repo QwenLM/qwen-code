@@ -53,8 +53,11 @@ the classifier.
    `git clean -f`, `git stash drop`, `terraform`/`pulumi`/`cdk destroy`) and
    `git commit --amend` on executable command heads (ignoring inert text in
    quotes, comments, and data heredocs when the shell can be resolved).
-   Recognized read-only commands can run in other local directories. Other
-   external working directories still require confirmation without a grant.
+   The default checks for Shell and Monitor allow recognized read-only
+   commands on paths that `read_file` allows by default. In Auto Mode, Shell
+   can also run recognized read-only commands in other local directories
+   after risk screening. Other external working directories still require
+   confirmation without a grant.
    In a trusted workspace, a specific allow rule can also cover a simple
    metadata lookup, help or status command, such as `Bash(catalog table get)`
    for `catalog table get orders`. A generic allow rule or a query-like name

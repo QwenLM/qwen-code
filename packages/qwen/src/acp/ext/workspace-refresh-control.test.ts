@@ -57,10 +57,20 @@ describe('handleWorkspaceSkillsRefresh', () => {
     };
 
     await expect(
-      handleWorkspaceSkillsRefresh({ includeUserSettings: 'yes' }, host),
+      handleWorkspaceSkillsRefresh(
+        { includeUserSettings: 'yes' } as unknown as Parameters<
+          typeof handleWorkspaceSkillsRefresh
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
-      handleWorkspaceSkillsRefresh({ reason: 'invalid' }, host),
+      handleWorkspaceSkillsRefresh(
+        { reason: 'invalid' } as unknown as Parameters<
+          typeof handleWorkspaceSkillsRefresh
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleWorkspaceSkillsRefresh(
@@ -142,10 +152,20 @@ describe('handleWorkspaceExtensionsRefresh', () => {
     };
 
     await expect(
-      handleWorkspaceExtensionsRefresh({ skillsOnly: 'true' }, host),
+      handleWorkspaceExtensionsRefresh(
+        { skillsOnly: 'true' } as unknown as Parameters<
+          typeof handleWorkspaceExtensionsRefresh
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
-      handleWorkspaceExtensionsRefresh({ refreshBootstrap: 1 }, host),
+      handleWorkspaceExtensionsRefresh(
+        { refreshBootstrap: 1 } as unknown as Parameters<
+          typeof handleWorkspaceExtensionsRefresh
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleWorkspaceExtensionsRefresh({ sessionId: '' }, host),
@@ -210,24 +230,23 @@ describe('handleWorkspaceExtensionsRefresh', () => {
     ).rejects.toThrow('plugin load failed');
   });
 
-  it('fans out across all live sessions and counts error_count > 0 as failed', async () => {
-    const reloadPlugins = vi.fn(async (id: string) => {
-      if (id === 's2') return { error_count: 2 };
-      return { error_count: 0 };
-    });
+  it('rejects requests without a sessionId', async () => {
+    const reloadPlugins = vi.fn(async () => ({ error_count: 0 }));
     const reloadSkills = vi.fn(async () => ({}));
     const host = {
-      getActiveSessionIds: () => ['s1', 's2'],
       isLive: () => true,
       reloadPlugins,
       reloadSkills,
     };
 
-    await expect(handleWorkspaceExtensionsRefresh({}, host)).resolves.toEqual({
-      ok: false,
-      sessionsRefreshed: 1,
-      sessionsFailed: 1,
-    });
+    await expect(
+      handleWorkspaceExtensionsRefresh(
+        {} as Parameters<typeof handleWorkspaceExtensionsRefresh>[0],
+        host,
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(reloadPlugins).not.toHaveBeenCalled();
+    expect(reloadSkills).not.toHaveBeenCalled();
   });
 });
 
@@ -309,10 +328,20 @@ describe('workspace hooks approve and reload', () => {
     };
 
     await expect(
-      handleProjectHooksApprove({ decision: 'maybe' }, host),
+      handleProjectHooksApprove(
+        { decision: 'maybe' } as unknown as Parameters<
+          typeof handleProjectHooksApprove
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
-      handleProjectHooksApprove({ decision: 'approve', hash: 123 }, host),
+      handleProjectHooksApprove(
+        { decision: 'approve', hash: 123 } as unknown as Parameters<
+          typeof handleProjectHooksApprove
+        >[0],
+        host,
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       handleProjectHooksApprove({ decision: 'approve', hash: '' }, host),

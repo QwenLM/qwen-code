@@ -1721,28 +1721,42 @@ describe('Session', () => {
     });
 
     it.each([
-      { policy: ApprovalMode.YOLO, block: false },
-      { policy: ApprovalMode.AUTO, block: false },
-      { policy: ApprovalMode.AUTO, block: true },
-    ])(
-      'inherits $policy in Plan for ACP Shell (block=$block)',
-      async ({ policy, block }) => {
+      [ApprovalMode.YOLO, core.ToolNames.SHELL, false, 0],
+      [ApprovalMode.AUTO, core.ToolNames.SHELL, false, 1],
+      [ApprovalMode.AUTO, core.ToolNames.SHELL, true, 2],
+      [ApprovalMode.AUTO, core.ToolNames.READ_FILE, false, 0],
+      [ApprovalMode.AUTO, core.ToolNames.WEB_SEARCH, false, 1],
+      [ApprovalMode.AUTO, core.ToolNames.WEB_SEARCH, true, 2],
+    ] as const)(
+      'inherits %s in Plan for ACP %s (block=%s)',
+      async (policy, name, block, reviews) => {
         const command = "python3 -c 'print(19035)'";
+        const shell = name === core.ToolNames.SHELL;
+        const read = name === core.ToolNames.READ_FILE;
+        const args = shell
+          ? { command }
+          : read
+            ? { file_path: '/other/report.csv' }
+            : { query: 'docs' };
+        if (read)
+          mockConfig.getWorkspaceContext = vi.fn().mockReturnValue({
+            isPathWithinWorkspace: () => false,
+          });
         const execute = vi
           .fn()
           .mockResolvedValue({ llmContent: 'ok', returnDisplay: 'ok' });
         const confirmation = vi.fn().mockResolvedValue({
-          type: 'exec',
-          title: 'Confirm shell',
-          command,
-          rootCommand: 'python3',
+          ...(shell
+            ? { type: 'exec', command, rootCommand: 'python3' }
+            : { type: 'info', prompt: name }),
+          title: `Confirm ${name}`,
           onConfirm: vi.fn(),
         });
         const invocation = {
-          params: { command },
+          params: args,
           getDefaultPermission: vi.fn().mockResolvedValue('ask'),
           getConfirmationDetails: confirmation,
-          getDescription: () => command,
+          getDescription: () => name,
           toolLocations: () => [],
           execute,
         };
@@ -1753,11 +1767,15 @@ describe('Session', () => {
           generateJson.mockResolvedValueOnce({
             shouldBlock: true,
             reason: 'not authorized',
-            thinking: 'The command is not authorized.',
+            thinking: 'The tool call is not authorized.',
           });
         mockToolRegistry.getTool.mockReturnValue({
-          name: core.ToolNames.SHELL,
-          kind: core.Kind.Execute,
+          name,
+          kind: shell
+            ? core.Kind.Execute
+            : read
+              ? core.Kind.Read
+              : core.Kind.Search,
           build: () => invocation,
         });
         let mode = ApprovalMode.PLAN;
@@ -1793,8 +1811,8 @@ describe('Session', () => {
                 functionCalls: [
                   {
                     id: 'plan-selected-policy',
-                    name: core.ToolNames.SHELL,
-                    args: { command },
+                    name,
+                    args,
                   },
                 ],
               },
@@ -1813,9 +1831,7 @@ describe('Session', () => {
         expect(mode).toBe(ApprovalMode.PLAN);
         expect(mockConfig.setApprovalMode).not.toHaveBeenCalled();
         expect(mockConfig.setPlanMode).not.toHaveBeenCalled();
-        expect(generateJson).toHaveBeenCalledTimes(
-          policy === ApprovalMode.YOLO ? 0 : block ? 2 : 1,
-        );
+        expect(generateJson).toHaveBeenCalledTimes(reviews);
       },
     );
 

@@ -1,3 +1,5 @@
+import { SCHEDULED_TASK_SECTION_ID_PREFIX } from './scheduled-task-session-groups';
+
 /**
  * Shared localStorage helpers for Web Shell session-organization collapse
  * state. Primary sidebar and per-workspace sections both write into one app
@@ -8,12 +10,37 @@
  *   `scheduled-task:<taskId>`, `channel-type:<type>`
  * - Workspace-scoped: `ws:<workspaceId>|group:<id>` (including automatic
  *   scheduled-task ids), `ws:<workspaceId>|ungrouped`
+ * - Scheduled-task sections start collapsed, so the ones the user opened are
+ *   recorded, as `expanded:scheduled-task:<taskId>` in the place of the id.
  */
 
 export const COLLAPSED_SESSION_SECTIONS_STORAGE_KEY =
   'qwen-code-web-shell-collapsed-session-groups';
 
 const WORKSPACE_SECTION_PREFIX = 'ws:';
+
+const EXPANDED_SECTION_PREFIX = 'expanded:';
+
+export function isSessionSectionExpanded(
+  storedIds: ReadonlySet<string>,
+  id: string,
+): boolean {
+  return id.startsWith(SCHEDULED_TASK_SECTION_ID_PREFIX)
+    ? storedIds.has(`${EXPANDED_SECTION_PREFIX}${id}`)
+    : !storedIds.has(id);
+}
+
+export function toggleSessionSectionId(
+  storedIds: ReadonlySet<string>,
+  id: string,
+): Set<string> {
+  const storedId = id.startsWith(SCHEDULED_TASK_SECTION_ID_PREFIX)
+    ? `${EXPANDED_SECTION_PREFIX}${id}`
+    : id;
+  const next = new Set(storedIds);
+  if (!next.delete(storedId)) next.add(storedId);
+  return next;
+}
 
 export function isPrimaryCollapsedSectionId(id: string): boolean {
   return !id.startsWith(WORKSPACE_SECTION_PREFIX);

@@ -27,6 +27,8 @@ export default {
     '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '自動模式無法判斷此操作是否安全{{detail}}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自動模式無法判斷此操作是否安全{{detail}}。請手動審核。',
   'Media upload failed. No video generation request was sent.':
     '媒體上傳失敗，未傳送影片生成請求。',
   'Video submission timed out.': '影片提交逾時。',
@@ -1506,12 +1508,12 @@ export default {
     '沒有匹配的託管自動記憶條目：{{query}}',
   'Bind a GitHub pull request to this session':
     '將 GitHub 提取請求綁定到本會話',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': '本會話尚未綁定 PR。',
   'Bound PRs: {{list}}': '已綁定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '無法透過 gh 解析 PR #{{number}}。請改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3045,5 +3047,7 @@ export default {
     'PR #{{number}} 符合多個綁定，無法選擇依賴目標。',
   'Failed to update PR dependency: {{message}}':
     '更新 PR 依賴失敗：{{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR 依賴衝突。請先用 /pr 重新整理，再重試。',
   'Failed to update PR dependency.': '更新 PR 依賴失敗。',
 };
