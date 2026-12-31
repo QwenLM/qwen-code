@@ -6,17 +6,14 @@
 
 import { GITHUB_PR_ERROR_MESSAGE_MAX } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 
-export function sanitizeMessage(message: string, workspaceCwd: string): string {
+function sanitizeMessage(message: string, workspaceCwd: string): string {
   return message.split(workspaceCwd).join('<workspace>');
 }
 
 // The resolved fallback binary can contain spaces (`/Users/John Smith/...`),
 // which a whitespace-bounded token sweep cannot own; redacting the exact value
 // the producer reported removes it whole.
-export function redactKnownValue(
-  message: string,
-  value: string | undefined,
-): string {
+function redactKnownValue(message: string, value: string | undefined): string {
   return value === undefined || value === ''
     ? message
     : message.split(value).join('<path>');
@@ -27,7 +24,7 @@ export function redactKnownValue(
 // from gh's own stderr, `` `/Users/…` `` from Node), while `:` and `/` stay
 // excluded so `https://…` and a mid-path slash are never re-matched, and `>`
 // stays excluded so the `<workspace>/sub` label survives.
-export function sweepAbsolutePaths(message: string): string {
+function sweepAbsolutePaths(message: string): string {
   return message.replace(
     /(?<![\w~.:/\\<>-])(?:\/|[A-Za-z]:[\\/]|\\\\)[^\s'"<>]*/g,
     '<path>',

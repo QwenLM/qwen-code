@@ -25,7 +25,6 @@ import {
   type FetchGitHubPullRequestViewedFilesResult,
 } from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
 import {
-  GITHUB_PR_ERROR_MESSAGE_MAX,
   GITHUB_PR_LIST_LIMIT,
   MAX_PR_LIST_LIMIT,
   createGitHubPullRequest,
@@ -51,12 +50,7 @@ import {
   type FetchGitHubPullRequestDiscussionSummaryResult,
 } from '@qwen-code/qwen-code-core/utils/github-pr-discussion-summary.js';
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import {
-  redactKnownValue,
-  sanitizeGitHubPrErrorMessage,
-  sanitizeMessage,
-  sweepAbsolutePaths,
-} from '../server/github-pr-error-message.js';
+import { sanitizeGitHubPrErrorMessage } from '../server/github-pr-error-message.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
@@ -2088,15 +2082,12 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               gitRoot: result.gitRoot,
               message: result.message,
             });
-            const error = sweepAbsolutePaths(
-              sanitizeMessage(
-                sanitizeMessage(
-                  redactKnownValue(result.message, result.binary),
-                  runtime.workspaceCwd,
-                ),
-                result.gitRoot,
-              ),
-            ).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
+            const error = sanitizeGitHubPrErrorMessage(
+              result.message,
+              runtime.workspaceCwd,
+              result.binary,
+              result.gitRoot,
+            );
             res.status(502).json({
               error,
               code: 'github_pr_discussion_failed',
