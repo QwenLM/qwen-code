@@ -128,6 +128,7 @@ export interface PersonalWorkspaceRecord {
 }
 
 export interface RuntimeLeaseRecord {
+  readonly filesDrain?: boolean;
   readonly leaseId: string;
   readonly leaseTokenHash: string;
   readonly leaseEpoch: number;

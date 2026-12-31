@@ -6,7 +6,10 @@
 
 import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
-import { isInteractiveInvocation } from '../utils/interactive-mode.js';
+import {
+  isInteractiveInvocation,
+  shouldAutoStartProjectPrograms,
+} from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import type { SessionAutomaticMemoryPolicy } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
@@ -142,7 +145,10 @@ import {
 import * as trustedFoldersSettings from '@qwen-code/settings/config/trustedFolders.js';
 import { configureLazyMaterializationPathTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import { assembleMcpServers } from './mcpServers.js';
-import { getPendingGatedMcpServers } from './mcpApprovals.js';
+import {
+  getPendingGatedMcpServers,
+  getRejectedGatedMcpServers,
+} from './mcpApprovals.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksApprovalState,
@@ -1279,6 +1285,10 @@ export async function loadCliConfig(
    * If provided, these override settings.hooks for hook loading.
    */
   hooksConfig?: {
+    /** The folder of the project settings; differs from `cwd` in a worktree. */
+    projectRoot?: string;
+    /** Git root of the main checkout when launched with `--worktree`. */
+    mainCheckoutRoot?: string;
     systemHooks?: Record<string, unknown>;
     userHooks?: Record<string, unknown>;
     projectHooks?: Record<string, unknown>;
@@ -2179,7 +2189,10 @@ export async function loadCliConfig(
   // repository's `.qwen/settings.json` must not run commands unreviewed. Only
   // a YOLO asked for on the command line skips it — a workspace can set
   // `tools.approvalMode` itself — and only while the session stays in YOLO.
+  const unattended = !interactive && !isAcpMode;
+  const autoStartProjectPrograms = shouldAutoStartProjectPrograms(unattended);
   const commandLineYolo =
+    !autoStartProjectPrograms &&
     approvalMode === ApprovalMode.YOLO &&
     (argv.approvalMode !== undefined || argv.yolo === true);
   // Core loads no hooks at all under a shell execution sandbox.
@@ -2194,7 +2207,11 @@ export async function loadCliConfig(
   const projectHooksState =
     gateHooks && !commandLineYolo
       ? hooksConfig
-        ? getProjectHooksApprovalState(hooksConfig.projectHooksApproval)
+        ? getProjectHooksApprovalState(
+            hooksConfig.projectHooksApproval,
+            autoStartProjectPrograms,
+            workingDir,
+          )
         : summarizeProjectHooks(settings.hooks ?? {}).length > 0
           ? 'pending'
           : undefined
@@ -2346,9 +2363,17 @@ export async function loadCliConfig(
   // state at all, not even a read with no behavioral effect. Revisit if a
   // future gated top-tier source needs this to run under safe mode too.
   const pendingMcpServers =
-    bareMode || safeMode || approvalMode === ApprovalMode.YOLO
+    bareMode || safeMode
       ? undefined
-      : getPendingGatedMcpServers(mcpServers, cwd);
+      : autoStartProjectPrograms
+        ? getRejectedGatedMcpServers(mcpServers, [
+            cwd,
+            hooksConfig?.projectRoot,
+            hooksConfig?.mainCheckoutRoot,
+          ])
+        : approvalMode === ApprovalMode.YOLO
+          ? undefined
+          : getPendingGatedMcpServers(mcpServers, cwd);
   let checkoutDecision: string | undefined;
   if (lazyWorktreeAtStart) {
     if (
@@ -2569,6 +2594,7 @@ export async function loadCliConfig(
     // The stored approval is authority even while command-line YOLO exempts
     // the gate; only a genuine approved decision sets this.
     projectHooksApproved,
+    requireTrustedFolderForProjectHooks: unattended,
     // The exact block the gate covers: mid-session decisions hash this
     // startup subject, so a decision persisted for a block that changed
     // since does not apply here.

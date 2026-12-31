@@ -580,12 +580,18 @@ public final class JdbcExternalWorkspaceOwnership {
     public static void releaseStopped(Connection connection, Owner owner, RuntimeBindingRecord current,
             RuntimeBindingRecord claim, RuntimeSessionRecord session) throws SQLException {
         requireStopped(connection, current, claim, session);
-        requireDrainMembers(connection, owner, current);
         var saved = JdbcRuntimeSessionRepository.selectSession(connection, current.getRequest().getScope(), session.getRuntimeSessionId(), true);
         if (saved == null || !saved.sameIdentity(session)
                 || saved.getState() != RuntimeSessionRecord.State.RELEASING && saved.getState() != RuntimeSessionRecord.State.RELEASED) {
             throw unavailable();
         }
+        if (IdleBindingCheck.stoppedExternalFileBinding(current) && !owner.empty()
+                && !current.getBindingId().equals(owner.bindingId())
+                && saved.getState() == RuntimeSessionRecord.State.RELEASED
+                && !member(connection, current, saved, owner.registration().ownerKey(), false)) {
+            return;
+        }
+        requireDrainMembers(connection, owner, current);
         if (!owner.empty() && !owner.matches(current, session)) {
             member(connection, current, session, owner.registration().ownerKey(), false);
             return;

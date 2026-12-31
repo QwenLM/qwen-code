@@ -1395,14 +1395,18 @@ class ManagedApprovalChangeTest {
         assertThat(extService.getPublicSession(tenant, "actor", extSession).capabilities().foregroundShell()).isFalse();
         transaction().execute(status -> extService.changeWebShellSessionApproval(
                 tenant, "actor", yoloCreated, "back-to-asking", "default", 0));
-        var caps = extService.getWebShellSession(tenant, "actor", yoloCreated).capabilities();
-        assertThat(caps.foregroundShell()).isFalse();
-        assertThat(caps.workspaceTurns()).isFalse();
+        var backToAsking = extService.getWebShellSession(tenant, "actor", yoloCreated);
+        assertThat(backToAsking.approvalMode()).isEqualTo("default");
+        assertThat(backToAsking.capabilities().foregroundShell()).isFalse();
+        assertThat(backToAsking.capabilities().workspaceTurns()).isFalse();
         var blocks = List.of(new ApiModels.InputBlock("input_text", "hello"));
         assertCode(() -> extService.submitTurn(tenant, "actor", "blocked", yoloCreated, blocks), "workspace_unavailable");
         assertThat(extStore.findCommand(tenant, "SUBMIT_TURN", "blocked")).isEmpty();
+        // Switching to default cannot remove the initial yolo mode's capability requirement.
+        assertCode(() -> extService.admitTerminalSession(tenant, "actor", yoloCreated), "workspace_unavailable");
         when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
         assertThat(extService.getWebShellSession(tenant, "actor", yoloCreated).capabilities().foregroundShell()).isTrue();
+        assertThat(extService.admitTerminalSession(tenant, "actor", yoloCreated).sessionId()).isEqualTo(yoloCreated);
         var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
         var turn = transaction().execute(status -> extStore.insertTurnCommand(tenant, "SUBMIT_TURN", "ext-shell-turn",
                 "ext-shell-digest", extSession, input, SubmitHarnessTurn.computePayloadDigest(input), "actor"));
@@ -1435,6 +1439,8 @@ class ManagedApprovalChangeTest {
         assertCode(() -> extService.submitTurn(tenant, "actor", "gate-blocked", gateSession, blocks),
                 "workspace_unavailable");
         assertThat(extStore.findCommand(tenant, "SUBMIT_TURN", "gate-blocked")).isEmpty();
+        // The initial default mode still passes server-side terminal admission despite the live yolo selection.
+        assertThat(extService.admitTerminalSession(tenant, "actor", gateSession).sessionId()).isEqualTo(gateSession);
     }
 
     @Test

@@ -322,6 +322,61 @@ class HostedDynamicModelCatalogProcessIT {
         assertThat(modelFailure.get()).isNull();
     }
 
+    @Test
+    @Timeout(180)
+    void turnsThatTheHarnessStartsRunOnTheSelectedModel() throws Exception {
+        boot();
+        Map<String, Object> modelA = Map.of("modelId", "model-a-128k", "label", "Model A (128K)",
+                "contextWindowSize", 128_000);
+        putCatalog(null, List.of(modelA, Map.of("modelId", "model-declared-32k", "label", "Declared Model (32K)",
+                "contextWindowSize", 32_768, "reasoning", Map.of("profile", "openai-effort",
+                        "efforts", List.of("low", "high"), "defaultEffort", "low"))));
+        String session = request("POST", "/api/agent/web-shell/v1/sessions/create", Map.of(
+                "agentId", "qwen-code",
+                "workspace", Map.of("workspaceId", WORKSPACE_ID, "cwdRelative", "child"),
+                "modelId", "model-declared-32k",
+                "reasoningEffort", "none",
+                "idempotencyKey", "wake-create"), null, 202).path("sessionId").asText();
+        String automation = request("POST", "/v1/agent-automations", Map.of(
+                "session_id", session, "goal", "report", "cron", "0 0 29 2 *", "timezone", "UTC",
+                "prompt", "MARKER_WAKE"), "wake-automation", 202).path("id").asText();
+
+        assertThat(runAutomation(automation, "wake-1")).isEqualTo("completed");
+        assertThat(modelRequests).hasSize(1);
+        assertThat(requestForMarker("MARKER_WAKE").path("model").asText()).isEqualTo("model-declared-32k");
+        assertThat(requestForMarker("MARKER_WAKE").path("reasoning_effort").asText()).isEqualTo("none");
+        assertThat(getSessionSummary(session).at("/modelContext/modelId").asText()).isEqualTo("model-declared-32k");
+        assertThat(getSessionSummary(session).at("/modelContext/contextWindowSize").asLong()).isEqualTo(32_768L);
+
+        // Without the model the run fails and sends nothing, and the Session stays usable.
+        putCatalog(1L, List.of(modelA));
+        assertThat(runAutomation(automation, "wake-2")).isEqualTo("failed");
+        assertThat(modelRequests).hasSize(1);
+        spring.getBean(ManagedAgentService.class).changeSessionModel(tenant, ACTOR, session, "wake-direct",
+                new DirectModelSelection("model-c-unlisted", 65_536L, null, null), 1);
+        assertThat(runAutomation(automation, "wake-3")).isEqualTo("completed");
+        assertThat(requestForMarker("MARKER_WAKE").path("model").asText()).isEqualTo("model-c-unlisted");
+        awaitTurnCompleted(session, submitTurn(session, "after-wake", "MARKER_AFTER_WAKE"));
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /** Runs the automation now and returns how the run ended. */
+    private String runAutomation(String automation, String key) throws Exception {
+        String run = request("POST", "/v1/agent-automations/" + automation + "/runs", null, key, 202)
+                .path("id").asText();
+        var state = new AtomicReference<String>();
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            for (JsonNode item : request("GET", "/v1/agent-automations/" + automation + "/runs", null, null, 200)
+                    .path("data")) {
+                if (item.path("id").asText().equals(run)) {
+                    state.set(item.path("state").asText());
+                }
+            }
+            assertThat(state.get()).isIn("completed", "failed");
+        });
+        return state.get();
+    }
+
     private String buildFortyThousandTokenSession(String prefix) throws Exception {
         String sessionId = request("POST", "/api/agent/web-shell/v1/sessions/create", Map.of(
                 "agentId", "qwen-code",
@@ -441,6 +496,7 @@ class HostedDynamicModelCatalogProcessIT {
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.events.poll-interval=25ms",
+                "--qwen.managed-agent.automation.enabled=true",
                 "--qwen.managed-agent.runtime-broker.enabled=true",
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -661,7 +717,7 @@ class HostedDynamicModelCatalogProcessIT {
                 }, response));
         filter.setOrder(Ordered.HIGHEST_PRECEDENCE);
         filter.setAsyncSupported(true);
-        filter.addUrlPatterns("/v1/agents/*", "/api/agent/web-shell/v1/*");
+        filter.addUrlPatterns("/v1/agents/*", "/v1/agent-automations/*", "/api/agent/web-shell/v1/*");
         return filter;
     }
 }

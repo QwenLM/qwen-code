@@ -13,6 +13,9 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { hashMcpServerConfig } from '@qwen-code/qwen-code-core/mcp/configHash.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { realpathNearestExistingAsync } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { readConfigFile } from '@qwen-code/settings/config/read-config-file.js';
+import lockfile from 'proper-lockfile';
 import stripJsonComments from 'strip-json-comments';
 import { normalizeProjectRoot } from './approval-project-root.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
@@ -91,11 +94,9 @@ function mergeApprovalRecords(
     existing,
   );
   for (const [name, record] of Object.entries(incoming)) {
-    // A stored record value can be `null` (corrupted sync / hand edit /
-    // format drift). Reading `record.status` would throw and condemn the
-    // whole approvals file — every project degrades to pending and the next
-    // save rewrites from a near-empty config — so skip non-record values.
     if (!isApprovalRecordMap(record)) {
+      // Preserve an unreadable decision when there is no other record for it.
+      if (!Object.hasOwn(merged, name)) merged[name] = record;
       continue;
     }
     const current = merged[name];
@@ -166,28 +167,93 @@ export class LoadedMcpApprovals {
     return record.status;
   }
 
-  /** Persist an approve/reject decision bound to the current config hash. */
+  /**
+   * Keeps recorded rejections in effect after edits, and withholds a server
+   * when its decision cannot be read.
+   */
+  isRejected(projectRoot: string, serverName: string): boolean {
+    if (this.errors.length > 0) return true;
+    const project = this.file.config[normalizeProjectRoot(projectRoot)];
+    if (project === undefined) return false;
+    if (!isApprovalRecordMap(project)) return true;
+    if (!Object.hasOwn(project, serverName)) return false;
+    const record = project[serverName];
+    return record?.status !== 'approved' || typeof record.hash !== 'string';
+  }
+
+  /**
+   * Persist an approve/reject decision bound to the current config hash.
+   * Returns false if saving the decision fails.
+   */
   async setState(
     projectRoot: string,
     serverName: string,
     config: MCPServerConfig,
     status: McpApprovalStatus,
-  ): Promise<void> {
-    const root = normalizeProjectRoot(projectRoot);
-    const existing = this.file.config[root];
-    const project: Record<string, McpApprovalRecord> = isApprovalRecordMap(
-      existing,
-    )
-      ? existing
-      : Object.create(null);
-    Object.defineProperty(project, serverName, {
-      value: { hash: hashMcpServerConfig(config), status },
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-    this.file.config[root] = project;
-    await saveMcpApprovals(this.file);
+  ): Promise<void | false> {
+    try {
+      const filePath = await realpathNearestExistingAsync(this.file.path);
+      await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+      let compromised: Error | undefined;
+      const release = await lockfile.lock(filePath, {
+        realpath: false,
+        stale: 10_000,
+        // Allow the next writer to recover a lock left by an interrupted save.
+        retries: {
+          retries: 120,
+          factor: 1.25,
+          minTimeout: 10,
+          maxTimeout: 100,
+        },
+        onCompromised: (error) => {
+          compromised = error;
+        },
+      });
+      try {
+        const latest = readMcpApprovals(filePath);
+        if (latest.errors.length > 0) {
+          writeStderrLine(
+            `Cannot save the MCP decision because the approvals file at ${filePath} could not be loaded.`,
+          );
+          return false;
+        }
+
+        const root = normalizeProjectRoot(projectRoot);
+        const existing = latest.file.config[root];
+        if (existing !== undefined && !isApprovalRecordMap(existing)) {
+          writeStderrLine(
+            `Cannot save the MCP decision because the project approval record is invalid. Restore the entry for ${root} in ${filePath} before changing it.`,
+          );
+          return false;
+        }
+        const project: Record<string, McpApprovalRecord> =
+          existing ?? Object.create(null);
+        Object.defineProperty(project, serverName, {
+          value: { hash: hashMcpServerConfig(config), status },
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+        latest.file.config[root] = project;
+        await atomicWriteFile(
+          filePath,
+          JSON.stringify(latest.file.config, null, 2),
+          {
+            mode: 0o600,
+            assertCanCommit: () => {
+              if (compromised) throw compromised;
+            },
+          },
+        );
+        this.file.config = latest.file.config;
+      } finally {
+        if (!compromised) await release();
+      }
+    } catch (error) {
+      writeStderrLine('Error saving MCP approvals file.');
+      writeStderrLine(getErrorMessage(error));
+      return false;
+    }
   }
 }
 
@@ -199,17 +265,19 @@ export function resetMcpApprovalsForTesting(): void {
 }
 
 export function loadMcpApprovals(): LoadedMcpApprovals {
-  if (loadedMcpApprovals) {
-    return loadedMcpApprovals;
-  }
+  loadedMcpApprovals ??= readMcpApprovals();
+  return loadedMcpApprovals;
+}
 
+function readMcpApprovals(
+  filePath = getMcpApprovalsPath(),
+): LoadedMcpApprovals {
   const errors: McpApprovalsError[] = [];
   let config: McpApprovalsConfig = {};
-  const filePath = getMcpApprovalsPath();
 
   try {
-    if (fs.existsSync(filePath)) {
-      const content = fs.readFileSync(filePath, 'utf-8');
+    const content = readConfigFile(filePath);
+    if (content !== undefined) {
       const parsed: unknown = JSON.parse(stripJsonComments(content));
       if (
         typeof parsed !== 'object' ||
@@ -228,14 +296,10 @@ export function loadMcpApprovals(): LoadedMcpApprovals {
     errors.push({ message: getErrorMessage(error), path: filePath });
   }
 
-  loadedMcpApprovals = new LoadedMcpApprovals(
-    { path: filePath, config },
-    errors,
-  );
   for (const error of errors) {
     writeStderrLine(`Warning: MCP approvals file error: ${error.message}`);
   }
-  return loadedMcpApprovals;
+  return new LoadedMcpApprovals({ path: filePath, config }, errors);
 }
 
 /**
@@ -261,6 +325,24 @@ export function getPendingGatedMcpServers(
     }
   }
   return pending;
+}
+
+/**
+ * Names of gated servers in `mcpServers` that an unattended session must not
+ * start: those the user rejected in one of `projectRoots`.
+ */
+export function getRejectedGatedMcpServers(
+  mcpServers: Record<string, MCPServerConfig>,
+  projectRoots: ReadonlyArray<string | undefined>,
+): string[] {
+  const approvals = readMcpApprovals();
+  return Object.keys(mcpServers).filter(
+    (name) =>
+      isGatedMcpScope(mcpServers[name].scope) &&
+      projectRoots.some(
+        (root) => root !== undefined && approvals.isRejected(root, name),
+      ),
+  );
 }
 
 /**
@@ -291,22 +373,4 @@ export function getPromptableMcpServers(
     }
   }
   return promptable;
-}
-
-export async function saveMcpApprovals(file: {
-  path: string;
-  config: McpApprovalsConfig;
-}): Promise<void> {
-  try {
-    const dirPath = path.dirname(file.path);
-    if (!fs.existsSync(dirPath)) {
-      fs.mkdirSync(dirPath, { recursive: true });
-    }
-    await atomicWriteFile(file.path, JSON.stringify(file.config, null, 2), {
-      mode: 0o600,
-    });
-  } catch (error) {
-    writeStderrLine('Error saving MCP approvals file.');
-    writeStderrLine(error instanceof Error ? error.message : String(error));
-  }
 }
