@@ -4,7 +4,7 @@
 
 ## Scope
 
-A [table chart](web-shell-table-chart.md) blocks the conversation while open. Keep Chart as the in-place viewer. Offer **Open in side panel** inside it only when the local shell can host the view. Do not add permanent chrome, statistics, a second composer or a new service.
+A [table chart](web-shell-table-chart.md) blocks the conversation while open. Keep Chart as the in-place viewer. Offer **Open in side panel** inside it only when the local shell can host the view. Do not add permanent chrome, always-visible statistics, a second composer or a new service. On-demand [column statistics and data quality](web-shell-column-profile.md) live inside the panel.
 
 ## Layout and ownership
 

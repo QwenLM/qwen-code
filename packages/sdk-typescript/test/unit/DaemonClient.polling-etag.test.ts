@@ -12,6 +12,10 @@ import {
   type DaemonSessionWorkflowTasksStatus,
   type DaemonStatusHealthReport,
 } from '../../src/daemon/index.js';
+import {
+  isSeedableDaemonCapabilities,
+  parseAttachmentChunkCapability,
+} from '../../src/daemon/capabilities-cache.js';
 import { daemonStatusQuerySuffix } from '../../src/daemon/query-suffixes.js';
 
 describe('daemonStatusQuerySuffix lightweight options', () => {
@@ -200,5 +204,47 @@ describe('DaemonClient daemonStatus health/metricsSince & conditionalGet for tas
         inm: 'W/"st-wf"',
       },
     ]);
+  });
+
+  it('normalizes standby-only boolean-map /capabilities features to string[] without mutating cached ETag payloads', async () => {
+    const raw = {
+      v: 1 as const,
+      mode: 'http-bridge' as const,
+      features: {
+        session_events: true,
+        session_attachment_chunk_upload: true,
+        standbyBind: true,
+        bootstrapAndPromptV1: false,
+      },
+      modelServices: [],
+      workspaceCwd: '/ws',
+    };
+    const h = { 'content-type': 'application/json', etag: 'W/"sb-1"' };
+    const f = vi.fn(async (_u: RequestInfo | URL, init?: RequestInit) =>
+      new Headers(init?.headers).get('if-none-match') === h.etag
+        ? new Response(null, { status: 304, headers: { etag: h.etag } })
+        : new Response(JSON.stringify(raw), { status: 200, headers: h }),
+    );
+    const client = new DaemonClient({
+      baseUrl: 'http://127.0.0.1:4170',
+      fetch: f as typeof fetch,
+    });
+    const want = [
+      'session_events',
+      'session_attachment_chunk_upload',
+      'standbyBind',
+    ];
+    expect((await client.capabilities()).features).toEqual(want);
+    expect((await client.capabilities()).features).toEqual(want);
+    expect((await client.sessionHistoryCapabilities()).features).toEqual(want);
+    await expect(
+      client.requireCapability('standbyBind'),
+    ).resolves.toBeUndefined();
+    const badCap = client.requireCapability('bootstrapAndPromptV1');
+    await expect(badCap).rejects.toThrow('bootstrapAndPromptV1');
+    expect(isSeedableDaemonCapabilities(raw)).toBe(true);
+    expect(parseAttachmentChunkCapability(raw).chunked).toBe(true);
+    const badRaw = { v: 1, features: { bad: 'yes' } };
+    expect(isSeedableDaemonCapabilities(badRaw)).toBe(false);
   });
 });

@@ -1,12 +1,13 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
+import com.alibaba.qwen.code.managedagent.HostedStreamGapSupport.Observer;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
-import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
-import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -16,14 +17,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.boot.builder.SpringApplicationBuilder;
-import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -42,15 +39,14 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.LongStream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachment;
-import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.evidenceEvents;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
 // FG12f (issue #14447): the Hosted MCP stream-gap gates. One MCP tool call is
 // parked inside the stdio fixture while a client reads the Session stream,
@@ -66,14 +62,21 @@ class HostedMcpStreamGapIT {
     // The only prompt sent after the Runtime replacement, so the only call
     // revision 2 answers.
     private static final String REPLACED = "EXT_REPLACED";
+    private static final String HTTP_SERVER = "fixture-http";
     private final ObjectMapper json = new ObjectMapper();
-    private final HttpClient http = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3)).build();
     private final String tenant = UUID.randomUUID().toString();
     private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> modelFailure =
             new AtomicReference<>();
-    private final List<Observer> observers = new CopyOnWriteArrayList<>();
+    private final List<Integer> httpHoldRevisions =
+            new CopyOnWriteArrayList<>();
+    private final List<String> httpEffects = new CopyOnWriteArrayList<>();
+    private final List<Integer> httpDeletes = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Throwable> httpMcpFailure =
+            new AtomicReference<>();
+    private final HostedStreamGapSupport driver = new HostedStreamGapSupport(
+            "fg12f", "HOSTED_MCP_STREAM_GAP_EVIDENCE", tenant, json,
+            modelRequests, modelFailure);
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
     private Path cli;
@@ -81,13 +84,15 @@ class HostedMcpStreamGapIT {
     private Path evidence;
     private String node;
     private String mcpDigest;
+    private String httpMcpDigest;
     private int port;
     private int brokerPort;
     private int boots;
     private HttpServer model;
     private ExecutorService modelExecutor;
-    private ServletWebServerApplicationContext spring;
-    private JdbcTemplate jdbc;
+    private HttpServer httpMcp;
+    private ExecutorService httpMcpExecutor;
+    private ExecutorService caseExecutor;
     private Process harness;
 
     @BeforeEach
@@ -117,6 +122,15 @@ class HostedMcpStreamGapIT {
             Files.copy(resource, program);
         }
         mcpDigest = DigestUtils.sha256Hex("mcp:" + Files.readString(program));
+        httpMcp = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        httpMcpExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        httpMcp.setExecutor(httpMcpExecutor);
+        httpMcp.createContext("/mcp/1", exchange -> httpMcpReply(exchange, 1));
+        httpMcp.createContext("/mcp/2", exchange -> httpMcpReply(exchange, 2));
+        httpMcp.start();
+        caseExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        httpMcpDigest = DigestUtils.sha256Hex("mcp-http:"
+                + httpMcp.getAddress().getPort());
         List<Map<String, Object>> servers = new ArrayList<>();
         for (int revision = 1; revision <= 2; revision++) {
             servers.add(Map.of("tenantId", tenant, "workspaceId", "workspace",
@@ -126,6 +140,13 @@ class HostedMcpStreamGapIT {
                     "stdio", "command", node, "args",
                     List.of(program.toString(), "mcp", evidence.toString(),
                             Integer.toString(revision))));
+            servers.add(Map.of("tenantId", tenant, "workspaceId", "workspace",
+                    "serverId", HTTP_SERVER, "serverRevision", revision,
+                    "definitionDigest",
+                    DigestUtils.sha256Hex(httpMcpDigest + revision),
+                    "transport", "streamable-http", "url",
+                    "http://127.0.0.1:" + httpMcp.getAddress().getPort()
+                            + "/mcp/" + revision));
         }
         json.writeValue(temporary.resolve("mcp.json").toFile(),
                 Map.of("version", 1, "servers", servers));
@@ -144,7 +165,8 @@ class HostedMcpStreamGapIT {
         model.setExecutor(modelExecutor);
         model.createContext("/v1/chat/completions", this::modelReply);
         model.start();
-        startSpring();
+        driver.startSpring(port, PROFILE, TOKEN, CAPABILITY, temporary,
+                workspace, node);
         startHarness();
     }
 
@@ -152,17 +174,18 @@ class HostedMcpStreamGapIT {
     @Timeout(240)
     void publicStreamResumesTheHeldToolCallWithLastEventIdOnMySql()
             throws Exception {
-        String agent = api("POST", "/v1/agents", definition(1), "definition",
-                202).path("id").asText();
-        String session = createSession(agent, "public");
-        Observer cut = new Observer("public", session, 0);
-        String turn = submit(session, "EXT_HOLD");
+        String agent = driver.api("POST", "/v1/agents", definition(1),
+                "definition", 202).path("id").asText();
+        String session = driver.createSession(agent, "public");
+        Observer cut = driver.openObserver("public", session, 0);
+        String turn = driver.submit(session, "EXT_HOLD");
         holdParked();
-        cut.awaitToolCall();
+        cut.awaitFrameType("item.tool_call.updated");
         cut.abort();
         release();
-        awaitCompleted(session, turn);
-        Observer resumed = new Observer("public", session, cut.lastSequence());
+        driver.awaitCompleted(session, turn);
+        Observer resumed = driver.openObserver("public", session,
+                cut.lastSequence());
         List<JsonNode> union = resumed.continueFrom(cut, session);
         assertOneToolResult(union);
         assertOneEffect();
@@ -173,17 +196,17 @@ class HostedMcpStreamGapIT {
     @Timeout(240)
     void webShellStreamResumesTheHeldToolCallWithAfterSequenceOnMySql()
             throws Exception {
-        String agent = api("POST", "/v1/agents", definition(1), "definition",
-                202).path("id").asText();
-        String session = createSession(agent, "webshell");
-        Observer cut = new Observer("webshell", session, 0);
-        String turn = submit(session, "EXT_HOLD");
+        String agent = driver.api("POST", "/v1/agents", definition(1),
+                "definition", 202).path("id").asText();
+        String session = driver.createSession(agent, "webshell");
+        Observer cut = driver.openObserver("webshell", session, 0);
+        String turn = driver.submit(session, "EXT_HOLD");
         holdParked();
-        cut.awaitToolCall();
+        cut.awaitFrameType("item.tool_call.updated");
         cut.abort();
         release();
-        awaitCompleted(session, turn);
-        Observer resumed = new Observer("webshell", session,
+        driver.awaitCompleted(session, turn);
+        Observer resumed = driver.openObserver("webshell", session,
                 cut.lastSequence());
         List<JsonNode> union = resumed.continueFrom(cut, session);
         assertOneToolResult(union);
@@ -195,38 +218,39 @@ class HostedMcpStreamGapIT {
     @Timeout(240)
     void configurationReplacementDuringTheHeldCallKeepsTheStreamOnMySql()
             throws Exception {
-        String agent = api("POST", "/v1/agents", definition(1), "definition",
-                202).path("id").asText();
-        String session = createSession(agent, "replace");
-        Observer cut = new Observer("public", session, 0);
-        String turn = submit(session, "EXT_HOLD");
+        String agent = driver.api("POST", "/v1/agents", definition(1),
+                "definition", 202).path("id").asText();
+        String session = driver.createSession(agent, "replace");
+        Observer cut = driver.openObserver("public", session, 0);
+        String turn = driver.submit(session, "EXT_HOLD");
         holdParked();
-        cut.awaitToolCall();
+        cut.awaitFrameType("item.tool_call.updated");
         cut.abort();
         // The replacement lands while the call is parked: a new MCP server
         // revision is committed to the Agent, while the running Session
         // stays pinned to revision 1 and the stream it is reading must not
         // gain, lose or reorder a frame.
-        assertThat(api("POST", "/v1/agents/" + agent, definition(2),
+        assertThat(driver.api("POST", "/v1/agents/" + agent, definition(2),
                 "revision-two", 202).path("revision").asText())
                 .isEqualTo("2");
         release();
-        awaitCompleted(session, turn);
-        Observer resumed = new Observer("public", session, cut.lastSequence());
+        driver.awaitCompleted(session, turn);
+        Observer resumed = driver.openObserver("public", session,
+                cut.lastSequence());
         List<JsonNode> union = resumed.continueFrom(cut, session);
         assertOneToolResult(union);
         assertOneEffect();
-        assertThat(jdbc.queryForObject("SELECT agent_revision FROM ma_session"
-                + " WHERE tenant_id = ? AND session_id = ?", String.class,
-                tenant, session))
+        assertThat(driver.jdbc().queryForObject("SELECT agent_revision FROM"
+                + " ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session))
                 .as("the running Session keeps the revision it started on")
                 .isEqualTo("1");
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM"
+        assertThat(driver.jdbc().queryForObject("SELECT COUNT(*) FROM"
                 + " ma_agent_definition WHERE tenant_id = ? AND agent_id = ?"
                 + " AND revision = 2", Integer.class, tenant, agent))
                 .as("the replacement is stored once")
                 .isEqualTo(1);
-        assertThat(events("mcp.start"))
+        assertThat(evidenceEvents(evidence, "mcp.start"))
                 .as("the held call keeps the server it started on")
                 .hasSize(1);
         assertThat(modelFailure.get()).isNull();
@@ -246,19 +270,20 @@ class HostedMcpStreamGapIT {
     @Timeout(240)
     void runtimeConnectionReplacementDuringTheHeldCallKeepsBothStreamsOnMySql()
             throws Exception {
-        String agent = api("POST", "/v1/agents", definition(1), "definition",
-                202).path("id").asText();
-        String session = createSession(agent, "connection");
-        Observer cutPublic = new Observer("public", session, 0);
-        Observer cutWebShell = new Observer("webshell", session, 0);
-        String turn = submit(session, "EXT_HOLD");
+        String agent = driver.api("POST", "/v1/agents", definition(1),
+                "definition", 202).path("id").asText();
+        String session = driver.createSession(agent, "connection");
+        Observer cutPublic = driver.openObserver("public", session, 0);
+        Observer cutWebShell = driver.openObserver("webshell", session, 0);
+        String turn = driver.submit(session, "EXT_HOLD");
         holdParked();
-        cutPublic.awaitToolCall();
-        cutWebShell.awaitToolCall();
+        cutPublic.awaitFrameType("item.tool_call.updated");
+        cutWebShell.awaitFrameType("item.tool_call.updated");
         cutPublic.abort();
         cutWebShell.abort();
-        JsonNode original = events("mcp.start").getFirst();
-        long held = events("mcp.hold").getFirst().path("pid").asLong();
+        JsonNode original = evidenceEvents(evidence, "mcp.start").getFirst();
+        long held = evidenceEvents(evidence, "mcp.hold").getFirst()
+                .path("pid").asLong();
         assertThat(held).as("the held call runs on revision 1")
                 .isEqualTo(original.path("pid").asLong());
 
@@ -270,7 +295,7 @@ class HostedMcpStreamGapIT {
                                 DigestUtils.sha256Hex(mcpDigest + 2))),
                 session, 202);
         assertThat(configured.path("state").asText()).isEqualTo("settled");
-        List<JsonNode> starts = events("mcp.start");
+        List<JsonNode> starts = evidenceEvents(evidence, "mcp.start");
         assertThat(starts.stream().map(start -> start.path("revision")
                 .asInt()).toList())
                 .as("the replacement starts its own server process")
@@ -290,35 +315,36 @@ class HostedMcpStreamGapIT {
                 .as("the replacement is a new connection generation")
                 .isGreaterThan(records.getFirst().path("connectionGeneration")
                         .asLong());
-        JsonNode catalog = api("GET", "/v1/agents/sessions/" + session
+        JsonNode catalog = driver.api("GET", "/v1/agents/sessions/" + session
                 + "/mcp-catalog", null, null, 200);
         assertThat(catalog.at("/servers/0/server_revision").asInt())
                 .as("the public catalog shows the committed replacement")
                 .isEqualTo(2);
-        assertThat(events("mcp.effect"))
+        assertThat(evidenceEvents(evidence, "mcp.effect"))
                 .as("the replacement neither resends nor settles the call")
                 .isEmpty();
 
         release();
-        awaitCompleted(session, turn);
-        Observer resumedPublic = new Observer("public", session,
+        driver.awaitCompleted(session, turn);
+        Observer resumedPublic = driver.openObserver("public", session,
                 cutPublic.lastSequence());
-        Observer resumedWebShell = new Observer("webshell", session,
+        Observer resumedWebShell = driver.openObserver("webshell", session,
                 cutWebShell.lastSequence());
         assertOneToolResult(resumedPublic.continueFrom(cutPublic, session));
         assertOneToolResult(resumedWebShell.continueFrom(cutWebShell,
                 session));
         assertOneEffect();
-        assertThat(events("mcp.effect").getFirst().path("pid").asLong())
+        assertThat(evidenceEvents(evidence, "mcp.effect").getFirst()
+                .path("pid").asLong())
                 .as("the connection the call started on answers it")
                 .isEqualTo(held);
-        waitFor(() -> assertThat(alive(held))
+        driver.waitFor(() -> assertThat(alive(held))
                 .as("revision 1 closes once its call drained").isFalse());
         assertThat(alive(replacement)).isTrue();
 
-        String next = submit(session, REPLACED);
-        awaitCompleted(session, next);
-        List<JsonNode> effects = events("mcp.effect");
+        String next = driver.submit(session, REPLACED);
+        driver.awaitCompleted(session, next);
+        List<JsonNode> effects = evidenceEvents(evidence, "mcp.effect");
         assertThat(effects.stream().map(effect -> effect.path("value")
                 .asText() + "@" + effect.path("pid").asLong()).toList())
                 .as("the next call runs on the replacement, the held one"
@@ -327,7 +353,501 @@ class HostedMcpStreamGapIT {
                         REPLACED + "@" + replacement);
         assertThat(Files.readAllLines(workspace.resolve("mcp-proof.jsonl")))
                 .hasSize(2);
-        assertThat(events("mcp.start")).as("no third server process")
+        assertThat(evidenceEvents(evidence, "mcp.start"))
+                .as("no third server process")
+                .hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * FG12e (issue #15750): replacement sent through Spring's Session MCP
+     * management route (#15119) is refused while a Turn is active — both at
+     * Spring's idle gate ({@code 409 turn_active}) and at the Harness
+     * management route ({@code 409 hosted_turn_active}) — leaving the held
+     * call on revision 1, and succeeds once the Session becomes idle.
+     */
+    @Test
+    @Timeout(240)
+    void sessionMcpManagementRouteRefusesDuringActiveTurnAndReplacesWhenIdleOnMySql()
+            throws Exception {
+        String agent = driver.api("POST", "/v1/agents", definition(1),
+                "definition", 202).path("id").asText();
+        String session = driver.createSession(agent, "mgmt-route");
+        String turn = driver.submit(session, "EXT_HOLD");
+        holdParked();
+        JsonNode original = evidenceEvents(evidence, "mcp.start").getFirst();
+        long held = evidenceEvents(evidence, "mcp.hold").getFirst()
+                .path("pid").asLong();
+        assertThat(held).isEqualTo(original.path("pid").asLong());
+
+        Map<String, Object> publicEdit = Map.of(
+                "action", "edit",
+                "serverId", "fixture",
+                "expectedRevision", 0,
+                "server", Map.of("serverId", "fixture", "serverRevision", 2,
+                        "definitionDigest",
+                        DigestUtils.sha256Hex(mcpDigest + 2)));
+        JsonNode springRefusal = driver.api("POST", "/v1/agents/sessions/"
+                + session + "/mcp-management/commands", publicEdit,
+                "mgmt-active-turn", 409);
+        assertThat(springRefusal.at("/error/code").asText())
+                .as("Spring refuses MCP management while a Turn is active: %s",
+                        springRefusal)
+                .isEqualTo("turn_active");
+
+        JsonNode harnessRefusal = harness("POST", "/session/" + session
+                + "/mcp/management", Map.of(
+                        "operationId", UUID.randomUUID().toString(),
+                        "actorKey", DigestUtils.sha256Hex("actor"),
+                        "action", "edit",
+                        "serverId", "fixture",
+                        "expectedRevision", 0,
+                        "server", Map.of("serverId", "fixture",
+                                "serverRevision", 2, "definitionDigest",
+                                DigestUtils.sha256Hex(mcpDigest + 2))),
+                session, 409);
+        assertThat(harnessRefusal.path("code").asText())
+                .as("Harness refuses MCP management while a Turn is active: %s",
+                        harnessRefusal)
+                .isEqualTo("hosted_turn_active");
+
+        assertThat(evidenceEvents(evidence, "mcp.start"))
+                .as("neither refusal starts revision 2")
+                .hasSize(1);
+        assertThat(configurations(session)).hasSize(1);
+        assertThat(driver.api("GET", "/v1/agents/sessions/" + session
+                + "/mcp-catalog", null, null, 200)
+                .at("/servers/0/server_revision").asInt())
+                .isEqualTo(1);
+
+        release();
+        driver.awaitCompleted(session, turn);
+        assertOneEffect();
+        assertThat(evidenceEvents(evidence, "mcp.effect").getFirst()
+                .path("pid").asLong()).isEqualTo(held);
+
+        JsonNode replaced = publicApi("POST", "/v1/agents/sessions/" + session
+                + "/mcp-management/commands", publicEdit, "mgmt-idle-edit",
+                Duration.ofSeconds(60), 200);
+        assertThat(replaced.path("revision").asInt()).isEqualTo(1);
+        assertThat(replaced.at("/operation/state").asText())
+                .as("idle management edit settles: %s", replaced)
+                .isEqualTo("settled");
+        List<JsonNode> starts = evidenceEvents(evidence, "mcp.start");
+        assertThat(starts.stream().map(start -> start.path("revision")
+                .asInt()).toList())
+                .containsExactly(1, 2);
+        long replacement = starts.getLast().path("pid").asLong();
+        assertThat(replacement).isNotEqualTo(held);
+        driver.waitFor(() -> assertThat(alive(held))
+                .as("management edit drains and retires revision 1")
+                .isFalse());
+        assertThat(driver.api("GET", "/v1/agents/sessions/" + session
+                + "/mcp-catalog", null, null, 200)
+                .at("/servers/0/server_revision").asInt())
+                .isEqualTo(2);
+
+        String next = driver.submit(session, REPLACED);
+        driver.awaitCompleted(session, next);
+        assertThat(evidenceEvents(evidence, "mcp.effect").stream()
+                .map(effect -> effect.path("value").asText() + "@"
+                        + effect.path("pid").asLong())
+                .toList())
+                .containsExactly("EXT_HOLD@" + held,
+                        REPLACED + "@" + replacement);
+        assertThat(Files.readAllLines(workspace.resolve("mcp-proof.jsonl")))
+                .hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * FG12e (issue #15750): a configuration replacement sent while a raw
+     * {@code mcp_operation} is parked in flight is refused with
+     * {@code 409 hosted_mcp_operation_active} while {@code mcpBusy} is set,
+     * leaves revision 1 untouched, and succeeds once the raw operation
+     * settles.
+     */
+    @Test
+    @Timeout(240)
+    void replacementRefusedWhileRawMcpOperationIsInFlightOnMySql()
+            throws Exception {
+        String agent = driver.api("POST", "/v1/agents", definition(1),
+                "definition", 202).path("id").asText();
+        String session = driver.createSession(agent, "raw-op-inflight");
+        String warmup = driver.submit(session, "EXT_WARMUP");
+        driver.awaitCompleted(session, warmup);
+        long originalPid = evidenceEvents(evidence, "mcp.start").getFirst()
+                .path("pid").asLong();
+        String rawOperationId = UUID.randomUUID().toString();
+        Future<JsonNode> rawOperation = caseExecutor.submit(() -> harness(
+                "POST", "/session/" + session + "/mcp/operations", Map.of(
+                        "operationId", rawOperationId,
+                        "serverId", "fixture",
+                        "request", Map.of("kind", "resource_read",
+                                "uri", "ext://hold")),
+                session, 202));
+        driver.waitFor(() -> {
+            if (rawOperation.isDone()) {
+                rawOperation.get();
+            }
+            assertThat(evidenceEvents(evidence, "mcp.raw.hold"))
+                    .as("raw resource_read is parked on revision 1")
+                    .hasSize(1);
+        });
+        assertThat(evidenceEvents(evidence, "mcp.raw.hold").getFirst()
+                .path("pid").asLong())
+                .isEqualTo(originalPid);
+
+        JsonNode refused = harness("POST", "/session/" + session
+                + "/mcp/configurations", Map.of(
+                        "operationId", UUID.randomUUID().toString(),
+                        "expectedRevision", 1,
+                        "server", Map.of("serverId", "fixture",
+                                "serverRevision", 2, "definitionDigest",
+                                DigestUtils.sha256Hex(mcpDigest + 2))),
+                session, 409);
+        assertThat(refused.path("code").asText())
+                .as("configure during raw mcp_operation: %s", refused)
+                .isEqualTo("hosted_mcp_operation_active");
+        assertThat(rawOperation.isDone()).isFalse();
+        assertThat(evidenceEvents(evidence, "mcp.start")).hasSize(1);
+        assertThat(configurations(session).stream()
+                .map(record -> record.path("configRevision").asInt() + "/"
+                        + record.path("serverRevision").asInt() + "/"
+                        + record.at("/run/state").asText())
+                .toList())
+                .containsExactly("1/1/settled");
+        assertThat(driver.api("GET", "/v1/agents/sessions/" + session
+                + "/mcp-catalog", null, null, 200)
+                .at("/servers/0/server_revision").asInt())
+                .isEqualTo(1);
+
+        Files.writeString(workspace.resolve("EXT_RAW_HOLD.release"), "release");
+        JsonNode rawSettled = rawOperation.get(60, TimeUnit.SECONDS);
+        assertThat(rawSettled.path("state").asText()).isEqualTo("settled");
+        assertThat(rawSettled.at("/response/contents/0/text").asText())
+                .isEqualTo("EXT_MCP_1_RAW_HOLD");
+        assertThat(evidenceEvents(evidence, "mcp.raw.effect")).hasSize(1);
+        assertThat(evidenceEvents(evidence, "mcp.raw.effect").getFirst()
+                .path("pid").asLong())
+                .isEqualTo(originalPid);
+
+        JsonNode configured = harness("POST", "/session/" + session
+                + "/mcp/configurations", Map.of(
+                        "operationId", UUID.randomUUID().toString(),
+                        "expectedRevision", 1,
+                        "server", Map.of("serverId", "fixture",
+                                "serverRevision", 2, "definitionDigest",
+                                DigestUtils.sha256Hex(mcpDigest + 2))),
+                session, 202);
+        assertThat(configured.path("state").asText()).isEqualTo("settled");
+        List<JsonNode> starts = evidenceEvents(evidence, "mcp.start");
+        assertThat(starts.stream().map(start -> start.path("revision")
+                .asInt()).toList())
+                .containsExactly(1, 2);
+        long replacement = starts.getLast().path("pid").asLong();
+        driver.waitFor(() -> assertThat(alive(originalPid))
+                .as("idle revision 1 closes after replacement")
+                .isFalse());
+        assertThat(driver.api("GET", "/v1/agents/sessions/" + session
+                + "/mcp-catalog", null, null, 200)
+                .at("/servers/0/server_revision").asInt())
+                .isEqualTo(2);
+
+        String next = driver.submit(session, REPLACED);
+        driver.awaitCompleted(session, next);
+        assertThat(evidenceEvents(evidence, "mcp.effect").stream()
+                .map(effect -> effect.path("value").asText() + "@"
+                        + effect.path("pid").asLong())
+                .toList())
+                .containsExactly("EXT_WARMUP@" + originalPid,
+                        REPLACED + "@" + replacement);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * FG12e (issue #15750): a retiring revision 1 connection whose detached
+     * descendant holds inherited stdout open past the 5 s drain timeout keeps
+     * replacement revision 2 healthy for subsequent tool calls while holding
+     * lifecycle close in {@code releasing} / HTTP 503 with the storage holder
+     * booked until physical stdout closure settles both configurations.
+     */
+    @Test
+    @Timeout(240)
+    void retiringConnectionFailingToDrainKeepsReplacementHealthyAndBlocksCloseOnMySql()
+            throws Exception {
+        long holderPid = -1L;
+        try {
+            String agent = driver.api("POST", "/v1/agents", definition(1),
+                    "definition", 202).path("id").asText();
+            String session = driver.createSession(agent, "retiring-drain-fail");
+            Files.writeString(workspace.resolve("EXT_HOLD.keep-stdout"),
+                    "hold");
+            String turn = driver.submit(session, "EXT_HOLD");
+            holdParked();
+            driver.waitFor(() -> assertThat(evidenceEvents(evidence,
+                    "mcp.stdout_holder_start"))
+                    .as("detached stdout holder started on revision 1")
+                    .hasSize(1));
+            holderPid = evidenceEvents(evidence, "mcp.stdout_holder_start")
+                    .getFirst().path("pid").asLong();
+            long held = evidenceEvents(evidence, "mcp.hold").getFirst()
+                    .path("pid").asLong();
+
+            JsonNode configured = harness("POST", "/session/" + session
+                    + "/mcp/configurations", Map.of(
+                            "operationId", UUID.randomUUID().toString(),
+                            "expectedRevision", 1,
+                            "server", Map.of("serverId", "fixture",
+                                    "serverRevision", 2, "definitionDigest",
+                                    DigestUtils.sha256Hex(mcpDigest + 2))),
+                    session, 202);
+            assertThat(configured.path("state").asText()).isEqualTo("settled");
+            long replacement = evidenceEvents(evidence, "mcp.start").getLast()
+                    .path("pid").asLong();
+            assertThat(replacement).isNotEqualTo(held);
+
+            release();
+            driver.awaitCompleted(session, turn);
+            assertOneEffect();
+            driver.waitFor(() -> assertThat(alive(held))
+                    .as("revision 1 server process exits on stdin close")
+                    .isFalse());
+            assertThat(alive(holderPid))
+                    .as("detached descendant still holds inherited stdout")
+                    .isTrue();
+            assertThat(alive(replacement)).isTrue();
+
+            String next = driver.submit(session, REPLACED);
+            driver.awaitCompleted(session, next);
+            assertThat(evidenceEvents(evidence, "mcp.effect").stream()
+                    .map(effect -> effect.path("value").asText() + "@"
+                            + effect.path("pid").asLong())
+                    .toList())
+                    .as("replacement stays healthy while predecessor fails"
+                            + " to drain")
+                    .containsExactly("EXT_HOLD@" + held,
+                            REPLACED + "@" + replacement);
+
+            OperationRecord close = admitClose(session);
+            String closeId = close.operationId();
+            long claimGeneration = close.claimGeneration();
+            driveLifecycle(session, closeId, claimGeneration, "effects");
+            driver.jdbc().update("UPDATE ma_session_head SET phase = 'DRAINING'"
+                    + " WHERE tenant_id = ? AND harness_session_id = ?"
+                    + " AND operation_id = ?", tenant, session, closeId);
+            driveLifecycle(session, closeId, claimGeneration,
+                    "prepare_resources");
+
+            HarnessRequestStore.Reply refused = rawHarness("POST", "/session/"
+                    + session + "/lifecycle", lifecycleBody(session, closeId,
+                            claimGeneration, "settle_resources"), session);
+            String refusedBody = bodyOf(refused);
+            assertThat(refused.status())
+                    .as("close must refuse while retiring stdout stays open:"
+                            + " %s", refusedBody)
+                    .isEqualTo(503);
+            assertThat(json.readTree(refusedBody).path("code").asText())
+                    .isEqualTo("workspace_lifecycle_resources_unsettled");
+            assertThat(alive(holderPid)).isTrue();
+            List<JsonNode> duringRefusal = configurations(session);
+            assertThat(duringRefusal.getFirst().path("releaseState").asText())
+                    .as("undrained retiring predecessor stays releasing")
+                    .isEqualTo("releasing");
+            assertThat(storageHolders(session))
+                    .as("storage holder stays booked while predecessor holds"
+                            + " stdout")
+                    .isEqualTo(1);
+            assertThat(runtimeSessionStates(session))
+                    .as("runtime binding stays READY before physical close")
+                    .containsExactly("READY");
+
+            Files.writeString(workspace.resolve("EXT_HOLD.release-stdout"),
+                    "release");
+            driver.waitFor(() -> assertThat(evidenceEvents(evidence,
+                    "mcp.stdout_holder_exit")).hasSize(1));
+            long exitedHolder = holderPid;
+            driver.waitFor(() -> assertThat(alive(exitedHolder)).isFalse());
+
+            HarnessRequestStore.Reply settled = null;
+            for (int attempt = 0; attempt < 40 && settled == null; attempt++) {
+                HarnessRequestStore.Reply reply = rawHarness("POST",
+                        "/session/" + session + "/lifecycle",
+                        lifecycleBody(session, closeId, claimGeneration,
+                                "settle_resources"), session);
+                if (reply.status() == 200) {
+                    settled = reply;
+                    break;
+                }
+                String body = bodyOf(reply);
+                assertThat(json.readTree(body).path("code").asText())
+                        .as("retry settle: %s", body)
+                        .isIn("workspace_lifecycle_resources_unsettled",
+                                "hosted_turn_active");
+                Thread.sleep(500);
+            }
+            assertThat(settled)
+                    .as("settle completes once retiring stdout closes")
+                    .isNotNull();
+            assertThat(configurations(session).stream()
+                    .map(record -> record.path("configRevision").asInt() + "/"
+                            + record.path("releaseState").asText())
+                    .toList())
+                    .containsExactly("1/released", "2/released");
+            assertThat(storageHolders(session)).isZero();
+            assertThat(runtimeSessionStates(session))
+                    .containsExactly("RELEASED");
+            assertThat(modelFailure.get()).isNull();
+        } finally {
+            try {
+                Files.writeString(workspace.resolve("EXT_HOLD.release-stdout"),
+                        "cleanup");
+            } catch (IOException ignored) {
+                // Workspace may already be cleaned up.
+            }
+            if (holderPid > 0) {
+                ProcessHandle.of(holderPid)
+                        .ifPresent(ProcessHandle::destroyForcibly);
+            }
+        }
+    }
+
+    /**
+     * FG12e (issue #15750): a non-stdio ({@code streamable-http}) MCP
+     * connection replaced during a held tool call preserves both public and
+     * WebShell streams without gap or duplicate, defers session termination
+     * ({@code DELETE}) on revision 1 until the held call settles, and routes
+     * the next call to revision 2 with zero stdio processes spawned.
+     */
+    @Test
+    @Timeout(240)
+    void streamableHttpReplacementDuringHeldCallKeepsBothStreamsOnMySql()
+            throws Exception {
+        String agent = driver.api("POST", "/v1/agents",
+                definition(HTTP_SERVER, httpMcpDigest, 1),
+                "http-definition", 202).path("id").asText();
+        String session = driver.createSession(agent, "http-connection");
+        Observer cutPublic = driver.openObserver("public", session, 0);
+        Observer cutWebShell = driver.openObserver("webshell", session, 0);
+        String turn = driver.submit(session, "EXT_HOLD");
+        driver.waitFor(() -> assertThat(httpHoldRevisions)
+                .as("streamable-http revision 1 parked the held call")
+                .containsExactly(1));
+        cutPublic.awaitFrameType("item.tool_call.updated");
+        cutWebShell.awaitFrameType("item.tool_call.updated");
+        cutPublic.abort();
+        cutWebShell.abort();
+
+        JsonNode configured = harness("POST", "/session/" + session
+                + "/mcp/configurations", Map.of(
+                        "operationId", UUID.randomUUID().toString(),
+                        "expectedRevision", 1,
+                        "server", Map.of("serverId", HTTP_SERVER,
+                                "serverRevision", 2, "definitionDigest",
+                                DigestUtils.sha256Hex(httpMcpDigest + 2))),
+                session, 202);
+        assertThat(configured.path("state").asText()).isEqualTo("settled");
+        assertThat(httpDeletes)
+                .as("revision 1 session is retiring, not terminated, while"
+                        + " its call holds")
+                .isEmpty();
+        List<JsonNode> records = configurations(session);
+        assertThat(records.stream().map(record -> record.path("configRevision")
+                .asInt() + "/" + record.path("serverRevision").asInt() + "/"
+                + record.at("/run/state").asText()).toList())
+                .containsExactly("1/1/settled", "2/2/settled");
+        assertThat(records.getLast().path("connectionGeneration").asLong())
+                .isGreaterThan(records.getFirst().path("connectionGeneration")
+                        .asLong());
+        assertThat(driver.api("GET", "/v1/agents/sessions/" + session
+                + "/mcp-catalog", null, null, 200)
+                .at("/servers/0/server_revision").asInt())
+                .isEqualTo(2);
+        assertThat(httpEffects).isEmpty();
+
+        release();
+        driver.awaitCompleted(session, turn);
+        Observer resumedPublic = driver.openObserver("public", session,
+                cutPublic.lastSequence());
+        Observer resumedWebShell = driver.openObserver("webshell", session,
+                cutWebShell.lastSequence());
+        assertOneToolResult(resumedPublic.continueFrom(cutPublic, session));
+        assertOneToolResult(resumedWebShell.continueFrom(cutWebShell,
+                session));
+        driver.waitFor(() -> assertThat(httpDeletes)
+                .as("revision 1 terminates its HTTP session after drain")
+                .containsExactly(1));
+
+        String next = driver.submit(session, REPLACED);
+        driver.awaitCompleted(session, next);
+        assertThat(httpEffects)
+                .containsExactly("EXT_HOLD@http-rev-1",
+                        REPLACED + "@http-rev-2");
+        assertThat(httpDeletes).containsExactly(1);
+        assertThat(evidenceEvents(evidence, "mcp.start"))
+                .as("no stdio server process for streamable-http transport")
+                .isEmpty();
+        assertThat(httpMcpFailure.get()).isNull();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * FG12e (issue #15750): a Harness SIGKILL and cold reload after a Runtime
+     * connection replacement reloads the committed replacement (revision 2),
+     * reuses the live connection on the durable worker without reverting to
+     * admission revision 1, and serves the post-restart call on revision 2.
+     */
+    @Test
+    @Timeout(240)
+    void harnessRestartAfterReplacementReloadsReplacementRevisionOnMySql()
+            throws Exception {
+        String agent = driver.api("POST", "/v1/agents", definition(1),
+                "definition", 202).path("id").asText();
+        String session = driver.createSession(agent, "restart-after-replace");
+        String turn = driver.submit(session, "EXT_HOLD");
+        holdParked();
+        long held = evidenceEvents(evidence, "mcp.hold").getFirst()
+                .path("pid").asLong();
+
+        JsonNode configured = harness("POST", "/session/" + session
+                + "/mcp/configurations", Map.of(
+                        "operationId", UUID.randomUUID().toString(),
+                        "expectedRevision", 1,
+                        "server", Map.of("serverId", "fixture",
+                                "serverRevision", 2, "definitionDigest",
+                                DigestUtils.sha256Hex(mcpDigest + 2))),
+                session, 202);
+        assertThat(configured.path("state").asText()).isEqualTo("settled");
+        long replacement = evidenceEvents(evidence, "mcp.start").getLast()
+                .path("pid").asLong();
+
+        release();
+        driver.awaitCompleted(session, turn);
+        assertOneEffect();
+        driver.waitFor(() -> assertThat(alive(held)).isFalse());
+        assertThat(alive(replacement)).isTrue();
+
+        harness.destroyForcibly();
+        assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
+        startHarness();
+
+        String next = submitAfterRestart(session, REPLACED);
+        driver.awaitCompleted(session, next);
+        assertThat(driver.api("GET", "/v1/agents/sessions/" + session
+                + "/mcp-catalog", null, null, 200)
+                .at("/servers/0/server_revision").asInt())
+                .as("cold reload preserves committed revision 2")
+                .isEqualTo(2);
+        List<JsonNode> effects = evidenceEvents(evidence, "mcp.effect");
+        assertThat(effects.stream().map(effect -> effect.path("value")
+                .asText() + "@" + effect.path("pid").asLong()).toList())
+                .as("post-restart call runs on revision 2, never revision 1")
+                .containsExactly("EXT_HOLD@" + held,
+                        REPLACED + "@" + replacement);
+        assertThat(evidenceEvents(evidence, "mcp.start"))
+                .as("reloaded Harness reuses live revision 2 connection")
+                .hasSize(2);
+        assertThat(Files.readAllLines(workspace.resolve("mcp-proof.jsonl")))
                 .hasSize(2);
         assertThat(modelFailure.get()).isNull();
     }
@@ -338,8 +858,8 @@ class HostedMcpStreamGapIT {
 
     /** The Session's MCP configuration records by revision. */
     private List<JsonNode> configurations(String session) {
-        return HostedGateTestSupport.extensionRecords(jdbc, tenant, session,
-                "mcp_configuration").stream()
+        return HostedGateTestSupport.extensionRecords(driver.jdbc(), tenant,
+                session, "mcp_configuration").stream()
                 .sorted(java.util.Comparator.comparingInt(record -> record
                         .path("configRevision").asInt()))
                 .toList();
@@ -351,28 +871,271 @@ class HostedMcpStreamGapIT {
      */
     private JsonNode harness(String method, String path, Object body,
             String session, int expected) throws Exception {
+        HarnessRequestStore.Reply reply = rawHarness(method, path, body,
+                session);
+        String responseBody = bodyOf(reply);
+        assertThat(reply.status()).as("%s %s: %s", method, path, responseBody)
+                .isEqualTo(expected);
+        return json.readTree(responseBody);
+    }
+
+    private HarnessRequestStore.Reply rawHarness(String method, String path,
+            Object body, String session) throws Exception {
         HarnessSessionRef attachment = attachment(
-                spring.getBean(HarnessConnector.class), session);
+                driver.spring().getBean(HarnessConnector.class), session);
         assertThat(attachment).as("Spring's attachment to %s", session)
                 .isNotNull();
-        var reply = HostedGateTestSupport.sendPullSessionRequest(spring, tenant,
-                session, null, method, path,
+        var reply = HostedGateTestSupport.sendPullSessionRequest(
+                driver.spring(), tenant, session, null, method, path,
                 Map.of("X-Qwen-Client-Id", attachment.getHarnessClientId(),
                         "X-Qwen-Harness-Protocol-Version", "1",
                         "X-Qwen-Harness-Boot-Id", attachment.getHarnessBootId(),
                         "Content-Type", "application/json"),
                 json.writeValueAsBytes(body), Duration.ofSeconds(60));
         assertThat(reply).as("%s %s reply", method, path).isNotNull();
-        String responseBody = reply.body() == null ? ""
+        return reply;
+    }
+
+    private static String bodyOf(HarnessRequestStore.Reply reply) {
+        return reply.body() == null ? ""
                 : new String(reply.body(), StandardCharsets.UTF_8);
-        assertThat(reply.status()).as("%s %s: %s", method, path, responseBody)
-                .isEqualTo(expected);
-        return json.readTree(responseBody);
+    }
+
+    private JsonNode publicApi(String method, String path, Object body,
+            String key, Duration timeout, int... expected) throws Exception {
+        try (HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(3)).build()) {
+            var request = HttpRequest.newBuilder(URI.create(
+                    "http://127.0.0.1:" + port + path))
+                    .timeout(timeout)
+                    .header("X-Qwen-Tenant-Id", tenant)
+                    .header("X-Qwen-Actor-Id", "actor")
+                    .header("Content-Type", "application/json")
+                    .method(method, body == null
+                            ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofString(
+                                    json.writeValueAsString(body)));
+            if (key != null) {
+                request.header("Idempotency-Key", key);
+            }
+            HttpResponse<String> response = client.send(request.build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode())
+                    .as("%s %s: %s", method, path, response.body())
+                    .isIn(java.util.Arrays.stream(expected).boxed().toList());
+            return json.readTree(response.body());
+        }
+    }
+
+    private String submitAfterRestart(String session, String prompt)
+            throws Exception {
+        Map<String, Object> payload = Map.of(
+                "type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", prompt)));
+        for (int attempt = 0; attempt < 60; attempt++) {
+            try (HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(3)).build()) {
+                var request = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + port + "/v1/agents/sessions/"
+                                + session + "/events"))
+                        .timeout(Duration.ofSeconds(30))
+                        .header("X-Qwen-Tenant-Id", tenant)
+                        .header("X-Qwen-Actor-Id", "actor")
+                        .header("Content-Type", "application/json")
+                        .header("Idempotency-Key", prompt)
+                        .POST(HttpRequest.BodyPublishers.ofString(
+                                json.writeValueAsString(payload)))
+                        .build();
+                HttpResponse<String> response = client.send(request,
+                        HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() == 202) {
+                    return json.readTree(response.body()).path("turn_id")
+                            .asText();
+                }
+                assertThat(response.statusCode())
+                        .as("restart submit retry %d: %s", attempt,
+                                response.body())
+                        .isIn(409, 503);
+            }
+            Thread.sleep(500);
+        }
+        throw new AssertionError("post-restart submit never reached 202");
+    }
+
+    private OperationRecord admitClose(String session) throws Exception {
+        var transactions = new TransactionTemplate(driver.spring().getBean(
+                PlatformTransactionManager.class));
+        var store = driver.spring().getBean(ManagedAgentStore.class);
+        String key = "close-" + UUID.randomUUID();
+        RuntimeException last = null;
+        for (int attempt = 0; attempt < 60; attempt++) {
+            try {
+                return HostedGateTestSupport.admitAndClaimClose(transactions,
+                        store, tenant, session, key, "fg12e-close");
+            } catch (RuntimeException failure) {
+                last = failure;
+                String message = String.valueOf(failure.getMessage());
+                if (!message.contains("turn_active")
+                        && !message.contains("journal_unverified")) {
+                    throw failure;
+                }
+                Thread.sleep(500);
+            }
+        }
+        throw new AssertionError("close admission never became idle", last);
+    }
+
+    private Map<String, Object> lifecycleBody(String session,
+            String operationId, long claimGeneration, String phase) {
+        return Map.of(
+                "protocolVersion", 2,
+                "phase", phase,
+                "kind", "close",
+                "toolProfile", PROFILE,
+                "sessionKey", Map.of("tenantId", tenant,
+                        "workspaceId", "workspace",
+                        "sessionId", session),
+                "authority", Map.of("operationId", operationId,
+                        "claimGeneration", claimGeneration));
+    }
+
+    private JsonNode driveLifecycle(String session, String operationId,
+            long claimGeneration, String phase) throws Exception {
+        return harness("POST", "/session/" + session + "/lifecycle",
+                lifecycleBody(session, operationId, claimGeneration, phase),
+                session, 200);
+    }
+
+    private int storageHolders(String session) {
+        Integer count = driver.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM ma_runtime_session s JOIN"
+                        + " ma_runtime_binding b ON s.binding_id = b.binding_id"
+                        + " AND s.runtime_generation = b.runtime_generation"
+                        + " WHERE s.tenant_id = ? AND b.tenant_id = ? AND"
+                        + " s.harness_session_id = ? AND"
+                        + " s.execution_storage_id IS NOT NULL",
+                Integer.class, tenant, tenant, session);
+        return count == null ? 0 : count;
+    }
+
+    private List<String> runtimeSessionStates(String session) {
+        return driver.jdbc().queryForList(
+                "SELECT session_state FROM ma_runtime_session"
+                        + " WHERE tenant_id = ? AND harness_session_id = ?"
+                        + " ORDER BY runtime_session_id", String.class,
+                tenant, session);
+    }
+
+    private void httpMcpReply(HttpExchange exchange, int revision)
+            throws IOException {
+        try {
+            String method = exchange.getRequestMethod();
+            if ("DELETE".equals(method)) {
+                httpDeletes.add(revision);
+                exchange.sendResponseHeaders(200, -1);
+                return;
+            }
+            if (!"POST".equals(method)) {
+                exchange.sendResponseHeaders(405, -1);
+                return;
+            }
+            JsonNode request = json.readTree(exchange.getRequestBody());
+            JsonNode id = request.get("id");
+            if (id == null || id.isNull()) {
+                exchange.sendResponseHeaders(202, -1);
+                return;
+            }
+            String rpcMethod = request.path("method").asText();
+            Object result;
+            switch (rpcMethod) {
+                case "initialize":
+                    result = Map.of(
+                            "protocolVersion", request.at(
+                                    "/params/protocolVersion").asText(
+                                            "2024-11-05"),
+                            "capabilities", Map.of("tools", Map.of()),
+                            "serverInfo", Map.of("name", "http-extension-proof",
+                                    "version", Integer.toString(revision)));
+                    break;
+                case "tools/list":
+                    result = Map.of("tools", List.of(Map.of(
+                            "name", "append",
+                            "description",
+                            "Append a durable process acceptance proof.",
+                            "inputSchema", Map.of(
+                                    "type", "object",
+                                    "properties", Map.of("value",
+                                            Map.of("type", "string")),
+                                    "required", List.of("value"),
+                                    "additionalProperties", false))));
+                    break;
+                case "resources/list":
+                    result = Map.of("resources", List.of());
+                    break;
+                case "prompts/list":
+                    result = Map.of("prompts", List.of());
+                    break;
+                case "tools/call": {
+                    String value = request.at("/params/arguments/value")
+                            .asText();
+                    if ("EXT_HOLD".equals(value)) {
+                        httpHoldRevisions.add(revision);
+                        long deadline = System.nanoTime()
+                                + Duration.ofSeconds(120).toNanos();
+                        while (!Files.exists(workspace.resolve(
+                                "EXT_HOLD.release"))
+                                && System.nanoTime() < deadline) {
+                            Thread.sleep(25);
+                        }
+                        assertThat(Files.exists(workspace.resolve(
+                                "EXT_HOLD.release")))
+                                .as("EXT_HOLD release marker for HTTP rev %d",
+                                        revision)
+                                .isTrue();
+                    }
+                    httpEffects.add(value + "@http-rev-" + revision);
+                    result = Map.of("content", List.of(Map.of("type", "text",
+                            "text", "EXT_MCP_" + revision + "_" + value)));
+                    break;
+                }
+                case "ping":
+                    result = Map.of();
+                    break;
+                default: {
+                    byte[] err = json.writeValueAsBytes(Map.of(
+                            "jsonrpc", "2.0",
+                            "id", id,
+                            "error", Map.of("code", -32601,
+                                    "message", "Method not found")));
+                    exchange.getResponseHeaders().set("Content-Type",
+                            "application/json");
+                    exchange.getResponseHeaders().set("Mcp-Session-Id",
+                            "http-mcp-rev-" + revision);
+                    exchange.sendResponseHeaders(200, err.length);
+                    exchange.getResponseBody().write(err);
+                    return;
+                }
+            }
+            byte[] response = json.writeValueAsBytes(Map.of(
+                    "jsonrpc", "2.0",
+                    "id", id,
+                    "result", result));
+            exchange.getResponseHeaders().set("Content-Type",
+                    "application/json");
+            exchange.getResponseHeaders().set("Mcp-Session-Id",
+                    "http-mcp-rev-" + revision);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+        } catch (Exception | AssertionError failure) {
+            httpMcpFailure.compareAndSet(null, failure);
+        } finally {
+            exchange.close();
+        }
     }
 
     /** All four cases pin the physical side effect, not only the frame. */
     private void assertOneEffect() throws Exception {
-        List<JsonNode> effects = events("mcp.effect");
+        List<JsonNode> effects = evidenceEvents(evidence, "mcp.effect");
         assertThat(effects).as("the held call appends exactly once")
                 .hasSize(1);
         assertThat(effects.getFirst().path("value").asText())
@@ -385,21 +1148,13 @@ class HostedMcpStreamGapIT {
     }
 
     private void holdParked() throws Exception {
-        waitFor(() -> assertThat(events("mcp.hold"))
+        driver.waitFor(() -> assertThat(evidenceEvents(evidence, "mcp.hold"))
                 .as("the fixture parked the call")
                 .hasSize(1));
     }
 
     private void release() throws IOException {
         Files.writeString(workspace.resolve("EXT_HOLD.release"), "release");
-    }
-
-    /** A Turn that fails reddens here at once instead of at the timeout. */
-    private void awaitCompleted(String session, String turn) {
-        waitFor(() -> assertThat(turnStatus(session, turn)).isIn("COMPLETED",
-                "FAILED", "CANCELLED"));
-        assertThat(turnStatus(session, turn)).as("Turn %s", turn)
-                .isEqualTo("COMPLETED");
     }
 
     /**
@@ -420,34 +1175,19 @@ class HostedMcpStreamGapIT {
     }
 
     private Map<String, Object> definition(int revision) {
+        return definition("fixture", mcpDigest, revision);
+    }
+
+    private Map<String, Object> definition(String serverId, String digestBase,
+            int revision) {
         return Map.of("model", Map.of(), "instructions",
                 "Call the published MCP proof tool.",
                 "tools", List.of(Map.of("type", "hosted_profile", "profile",
                         PROFILE)),
                 "permission_policy", Map.of("approval_mode", "yolo"),
-                "mcp_servers", List.of(Map.of("server_id", "fixture",
+                "mcp_servers", List.of(Map.of("server_id", serverId,
                         "server_revision", revision, "definition_digest",
-                        DigestUtils.sha256Hex(mcpDigest + revision))));
-    }
-
-    private String createSession(String agent, String key) throws Exception {
-        return api("POST", "/v1/agents/sessions", Map.of("agent_id", agent,
-                "input", List.of(), "workspace", Map.of("workspace_id",
-                        "workspace", "cwd_relative", "child")), key, 202)
-                .path("id").asText();
-    }
-
-    private String submit(String session, String prompt) throws Exception {
-        return api("POST", "/v1/agents/sessions/" + session + "/events",
-                Map.of("type", "agent.session.input.message", "input",
-                        List.of(Map.of("type", "input_text", "text", prompt))),
-                prompt, 202).path("turn_id").asText();
-    }
-
-    private String turnStatus(String session, String turn) {
-        return jdbc.queryForObject("SELECT status FROM ma_turn WHERE"
-                + " tenant_id = ? AND session_id = ? AND turn_id = ?",
-                String.class, tenant, session, turn);
+                        DigestUtils.sha256Hex(digestBase + revision))));
     }
 
     private void modelReply(HttpExchange exchange) throws IOException {
@@ -514,68 +1254,6 @@ class HostedMcpStreamGapIT {
         }
     }
 
-    private void startSpring() {
-        spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(
-                ManagedAgentServerApplication.class).run(
-                        "--server.address=127.0.0.1",
-                        "--server.port=" + port,
-                        "--spring.datasource.url="
-                                + System.getProperty("mysql.url"),
-                        "--spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
-                        "--spring.datasource.username="
-                                + System.getProperty("mysql.user"),
-                        "--spring.datasource.password="
-                                + System.getProperty("mysql.password", ""),
-                        "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
-                        "--qwen.managed-agent.definition-tool-profiles="
-                                + PROFILE,
-                        "--qwen.managed-agent.session-store.enabled=true",
-                        "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
-                                + port,
-                        "--qwen.managed-agent.session-store.binding-key="
-                                + HostedGateTestSupport.PULL_BINDING_KEY,
-                        "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
-                        "--qwen.managed-agent.session-store.writer-lease-duration=3s",
-                        "--qwen.managed-agent.harness.enabled=true",
-                        "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                        "--qwen.managed-agent.harness.token=" + TOKEN,
-                        "--qwen.managed-agent.harness.capability-digest="
-                                + CAPABILITY,
-                        "--qwen.managed-agent.runtime-broker.enabled=true",
-                        "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
-                        "--qwen.managed-agent.runtime-broker.durable-local-process=true",
-                        "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
-                        "--qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled=true",
-                        "--qwen.managed-agent.runtime-broker.workspace-cwd="
-                                + temporary.resolve("decoy"),
-                        "--qwen.managed-agent.runtime-broker.state-directory="
-                                + temporary.resolve("broker"),
-                        "--qwen.managed-agent.runtime-broker.credential-key-id=extensions",
-                        "--qwen.managed-agent.runtime-broker.credential-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                        "--qwen.managed-agent.runtime-broker.node-executable="
-                                + node,
-                        "--qwen.managed-agent.runtime-broker.worker-entry="
-                                + temporary.resolve("worker.mjs"),
-                        "--qwen.managed-agent.runtime-broker.workspace-mounts[0].tenant-id="
-                                + tenant,
-                        "--qwen.managed-agent.runtime-broker.workspace-mounts[0].storage-id=storage",
-                        "--qwen.managed-agent.runtime-broker.workspace-mounts[0].root="
-                                + workspace.getParent());
-        jdbc = spring.getBean(JdbcTemplate.class);
-        spring.getBean(WorkspaceStorageGuard.class).register(tenant, "storage",
-                UUID.randomUUID().toString());
-        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id,"
-                + " workspace_generation, storage_id, display_name, config_ref,"
-                + " policy_ref, state) VALUES (?, 'workspace', 1, 'storage',"
-                + " 'Stream gap', ?, ?, 'ACTIVE')", tenant,
-                WorkspaceExecutionProfile.CONFIG_REF,
-                WorkspaceExecutionProfile.POLICY_REF);
-        jdbc.update("INSERT INTO ma_workspace_access (tenant_id,"
-                + " workspace_id, actor_id, role) VALUES (?, 'workspace', ?,"
-                + " 'OPERATOR')", tenant,
-                "actor".getBytes(StandardCharsets.UTF_8));
-    }
-
     private void startHarness() throws Exception {
         Path home = Files.createDirectory(temporary.resolve("home-" + ++boots));
         Path config = Files.createDirectory(home.resolve(".qwen"));
@@ -622,303 +1300,25 @@ class HostedMcpStreamGapIT {
         }
         harness = builder.start();
         HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
-        HostedGateTestSupport.awaitHarnessContract(spring);
-    }
-
-    private List<JsonNode> events(String kind) throws Exception {
-        if (!Files.exists(evidence)) {
-            return List.of();
-        }
-        List<JsonNode> result = new ArrayList<>();
-        for (String line : Files.readAllLines(evidence)) {
-            JsonNode event = json.readTree(line);
-            if (kind.equals(event.path("event").asText())) {
-                result.add(event);
-            }
-        }
-        return result;
-    }
-
-    /** The Session stream's committed public events, in sequence. */
-    private List<Map<String, Object>> ledger(String session) {
-        return jdbc.queryForList("SELECT schema_version, projection_version,"
-                + " sequence_id, CAST(event_id AS CHAR) AS event_id,"
-                + " CAST(session_id AS CHAR) AS session_id,"
-                + " CAST(turn_id AS CHAR) AS turn_id,"
-                + " CAST(item_id AS CHAR) AS item_id,"
-                + " CAST(content_part_id AS CHAR) AS content_part_id,"
-                + " event_type, gmt_create, data_json, is_terminal"
-                + " FROM ma_public_event WHERE tenant_id = ? AND"
-                + " session_id = ? AND stream_kind = 'SESSION' AND"
-                + " stream_id = '' ORDER BY sequence_id", tenant, session);
-    }
-
-    /** One ledger row exactly as the surface serves it. */
-    private JsonNode served(Map<String, Object> row, String surface)
-            throws IOException {
-        boolean web = "webshell".equals(surface);
-        Object created = row.get("gmt_create");
-        long millis = created instanceof java.sql.Timestamp stamp
-                ? stamp.getTime()
-                : ((Number) created).longValue();
-        Map<String, Object> fields = new java.util.LinkedHashMap<>();
-        fields.put("schema_version", row.get("schema_version"));
-        fields.put("projection_version", row.get("projection_version"));
-        fields.put("sequence", row.get("sequence_id"));
-        fields.put("event_id", row.get("event_id"));
-        fields.put("session_id", row.get("session_id"));
-        fields.put("turn_id", row.get("turn_id"));
-        fields.put("item_id", row.get("item_id"));
-        fields.put("content_part_id", row.get("content_part_id"));
-        fields.put("type", row.get("event_type"));
-        fields.put("created_at", web ? millis : millis / 1000);
-        fields.put("data", json.readTree(row.get("data_json").toString()));
-        Object terminal = row.get("is_terminal");
-        fields.put("terminal", terminal instanceof Boolean flag ? flag
-                : ((Number) terminal).intValue() != 0);
-        ObjectNode node = json.createObjectNode();
-        fields.forEach((key, value) -> {
-            if (value != null) {
-                node.set(web ? camel(key) : key, json.valueToTree(value));
-            }
-        });
-        return json.readTree(json.writeValueAsString(node));
-    }
-
-    private JsonNode api(String method, String path, Object body, String key,
-            int... expected) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create(
-                "http://127.0.0.1:" + port + path))
-                .timeout(Duration.ofSeconds(10))
-                .header("X-Qwen-Tenant-Id", tenant)
-                .header("X-Qwen-Actor-Id", "actor")
-                .header("Content-Type", "application/json")
-                .method(method, body == null
-                        ? HttpRequest.BodyPublishers.noBody()
-                        : HttpRequest.BodyPublishers.ofString(
-                                json.writeValueAsString(body)));
-        if (key != null) {
-            request.header("Idempotency-Key", key);
-        }
-        var response = http.send(request.build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertThat(response.statusCode())
-                .as("%s %s: %s", method, path, response.body())
-                .isIn(java.util.Arrays.stream(expected).boxed().toList());
-        return json.readTree(response.body());
-    }
-
-    private void waitFor(org.junit.jupiter.api.function.Executable assertion) {
-        await().atMost(Duration.ofSeconds(60))
-                .ignoreException(java.net.ConnectException.class)
-                .failFast(() -> {
-                    if (modelFailure.get() != null) {
-                        throw new AssertionError("Model fixture: "
-                                + temporary, modelFailure.get());
-                    }
-                }).untilAsserted(assertion::execute);
-    }
-
-    /**
-     * One client of a Session's public or WebShell event stream. It owns its
-     * HttpClient, so {@link #abort} cuts the connection mid-stream the way a
-     * lost client does; {@link #frames} is everything it read.
-     */
-    private final class Observer {
-        private final List<JsonNode> frames = new CopyOnWriteArrayList<>();
-        private final AtomicReference<Throwable> failure =
-                new AtomicReference<>();
-        private final HttpClient client = HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1).build();
-        private final String surface;
-        private final Thread reader;
-        private volatile boolean aborted;
-
-        Observer(String surface, String session, long after) throws Exception {
-            this.surface = surface;
-            HttpRequest.Builder request;
-            if ("public".equals(surface)) {
-                request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                        + port + "/v1/agents/sessions/" + session
-                        + "/events?stream=true")).GET();
-                if (after > 0) {
-                    request.header("Last-Event-ID", Long.toString(after));
-                }
-            } else {
-                request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                        + port + "/api/agent/web-shell/v1/events/stream"))
-                        .header("Content-Type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofString(
-                                json.writeValueAsString(Map.of("sessionId",
-                                        session, "afterSequence", after))));
-            }
-            HttpResponse<InputStream> response = client.send(request
-                    .header("X-Qwen-Tenant-Id", tenant)
-                    .header("X-Qwen-Actor-Id", "actor")
-                    .header("Accept", "text/event-stream").build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
-            assertThat(response.statusCode()).as("%s stream of %s", surface,
-                    session).isEqualTo(200);
-            assertThat(response.headers().firstValue("content-type")
-                    .orElse("")).contains("text/event-stream");
-            reader = new Thread(() -> read(response.body()),
-                    "fg12f-" + surface + "-" + session);
-            reader.setDaemon(true);
-            reader.start();
-            observers.add(this);
-        }
-
-        private void read(InputStream body) {
-            try (BufferedReader lines = new BufferedReader(
-                    new InputStreamReader(body, StandardCharsets.UTF_8))) {
-                String id = null;
-                String event = null;
-                StringBuilder data = new StringBuilder();
-                for (String line = lines.readLine(); line != null;
-                        line = lines.readLine()) {
-                    if (line.startsWith("id:")) {
-                        id = line.substring(3).trim();
-                    } else if (line.startsWith("event:")) {
-                        event = line.substring(6).trim();
-                    } else if (line.startsWith("data:")) {
-                        data.append(data.length() == 0 ? "" : "\n")
-                                .append(line.substring(5).stripLeading());
-                    } else if (line.isEmpty() && data.length() > 0) {
-                        JsonNode frame = json.readTree(data.toString());
-                        if (!frame.path("sequence").asText().equals(id)
-                                || !frame.path("type").asText()
-                                        .equals(event)) {
-                            throw new IllegalStateException("SSE id/event "
-                                    + id + "/" + event + " do not name "
-                                    + frame);
-                        }
-                        frames.add(frame);
-                        id = null;
-                        event = null;
-                        data.setLength(0);
-                    }
-                }
-            } catch (IOException | RuntimeException error) {
-                if (!aborted) {
-                    failure.compareAndSet(null, error);
-                }
-            }
-        }
-
-        long lastSequence() {
-            return frames.isEmpty() ? 0
-                    : frames.get(frames.size() - 1).path("sequence").asLong();
-        }
-
-        /** The stream has delivered the frame that starts the tool call. */
-        void awaitToolCall() {
-            await().atMost(Duration.ofSeconds(60))
-                    .pollInterval(Duration.ofMillis(250)).untilAsserted(() -> {
-                        assertThat(failure.get()).isNull();
-                        assertThat(frames.stream().map(frame -> frame.path(
-                                "type").asText()).toList())
-                                .contains("item.tool_call.updated");
-                    });
-        }
-
-        void abort() throws InterruptedException {
-            aborted = true;
-            client.shutdownNow();
-            reader.join(10_000);
-            assertThat(reader.isAlive()).as("the cut stream stopped").isFalse();
-        }
-
-        /**
-         * The resumed client's frames after the cut one's, once it read the
-         * ledger's tail: one contiguous sequence from 1 with no gap and no
-         * duplicate, each frame exactly its committed row. A cursor the
-         * server ignores replays the cut client's frames and reddens this on
-         * the duplicate, not on a timeout.
-         */
-        List<JsonNode> continueFrom(Observer cut, String session)
-                throws Exception {
-            long tail = ledger(session).size();
-            await().atMost(Duration.ofSeconds(90))
-                    .pollInterval(Duration.ofMillis(250)).untilAsserted(() -> {
-                        assertThat(failure.get()).isNull();
-                        assertThat(lastSequence()).isGreaterThanOrEqualTo(tail);
-                    });
-            abort();
-            List<JsonNode> view = new ArrayList<>(cut.frames);
-            view.addAll(frames);
-            List<Long> sequences = view.stream()
-                    .map(frame -> frame.path("sequence").asLong()).toList();
-            assertThat(sequences).as("%s view of %s: no gap, no duplicate",
-                    surface, session).isEqualTo(LongStream
-                            .rangeClosed(1, sequences.size()).boxed().toList());
-            List<JsonNode> expected = new ArrayList<>();
-            for (Map<String, Object> row : ledger(session)
-                    .subList(0, view.size())) {
-                expected.add(served(row, surface));
-            }
-            assertThat(view).as("%s frames of %s are the ledger", surface,
-                    session).isEqualTo(expected);
-            return view;
-        }
+        HostedGateTestSupport.awaitHarnessContract(driver.spring());
     }
 
     @AfterEach
     void stop() {
-        for (Observer observer : observers) {
-            try {
-                observer.client.shutdownNow();
-            } catch (RuntimeException ignored) {
-                // The client is already closed.
-            }
+        if (caseExecutor != null) {
+            caseExecutor.shutdownNow();
         }
-        saveEvidence();
-        if (model != null) {
-            model.stop(0);
+        driver.stop(Path.of("target/fg12-cases", "fg12f", tenant), List.of(),
+                model, modelExecutor, harness);
+        if (httpMcp != null) {
+            httpMcp.stop(0);
         }
-        if (modelExecutor != null) {
-            modelExecutor.close();
+        if (httpMcpExecutor != null) {
+            httpMcpExecutor.shutdownNow();
+            httpMcpExecutor.close();
         }
-        if (harness != null) {
-            harness.destroyForcibly();
-            try {
-                assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        if (spring != null) {
-            spring.close();
-        }
-        try {
-            HostedDurableWorkers.stop(temporary.resolve("broker"), json);
-        } catch (Exception stopped) {
-            // The worker directory is already gone.
-        }
-        http.close();
-    }
-
-    private void saveEvidence() {
-        if (jdbc == null) {
-            return;
-        }
-        try {
-            Path destination = Files.createDirectories(
-                    Path.of("target/fg12-cases", "fg12f", tenant));
-            System.out.println("HOSTED_MCP_STREAM_GAP_EVIDENCE "
-                    + destination.toAbsolutePath());
-            json.writeValue(destination.resolve("frames.json").toFile(),
-                    observers.stream().map(observer -> Map.of("surface",
-                            observer.surface, "frames", observer.frames))
-                            .toList());
-            json.writeValue(destination.resolve("events.json").toFile(),
-                    jdbc.queryForList("SELECT session_id, turn_id,"
-                            + " event_type, is_terminal FROM ma_public_event"
-                            + " WHERE tenant_id = ? ORDER BY sequence_id",
-                            tenant));
-            json.writeValue(destination.resolve("model-requests.json")
-                    .toFile(), modelRequests);
-        } catch (IOException ignored) {
-            // Evidence is best effort; the assertions already reported.
+        if (caseExecutor != null) {
+            caseExecutor.close();
         }
     }
 }

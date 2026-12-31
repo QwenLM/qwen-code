@@ -42,7 +42,10 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 });
 
-const composerCoreState = vi.hoisted(() => ({ hasContent: false }));
+const composerCoreState = vi.hoisted(() => ({
+  hasContent: false,
+  submitBlocked: false,
+}));
 const voiceButtonState = vi.hoisted(() => ({
   onActiveChange: undefined as ((active: boolean) => void) | undefined,
 }));
@@ -70,14 +73,16 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
       containerRef: createRef<HTMLDivElement>(),
       viewRef: { current: null },
       workspaceActionsRef: { current: undefined },
-      mobileComposer: {
-        textareaRef: createRef<HTMLTextAreaElement>(),
-        expandedTextareaRef: createRef<HTMLTextAreaElement>(),
-        value: '',
-        onChange: vi.fn(),
-        onBlur: vi.fn(),
-        placeholder: 'Ask anything',
-      },
+      mobileComposer: mediaQueryState.coarse
+        ? {
+            textareaRef: createRef<HTMLTextAreaElement>(),
+            expandedTextareaRef: createRef<HTMLTextAreaElement>(),
+            value: '',
+            onChange: vi.fn(),
+            onBlur: vi.fn(),
+            placeholder: 'Ask anything',
+          }
+        : undefined,
       focus: vi.fn(),
       submitText: vi.fn(),
       clearText: vi.fn(),
@@ -86,7 +91,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
       hasAttachments: false,
       hasContent: composerCoreState.hasContent,
       canSubmit: composerCoreState.hasContent,
-      submitBlocked: false,
+      submitBlocked: composerCoreState.submitBlocked,
       submitPreparing: false,
       pendingImageBatchCount: 0,
       imageDragActive: false,
@@ -212,6 +217,7 @@ afterEach(() => {
   portalRoot?.remove();
   portalRoot = null;
   composerCoreState.hasContent = false;
+  composerCoreState.submitBlocked = false;
   liveVoiceState.supported = true;
   liveVoiceState.active = false;
 });
@@ -372,6 +378,169 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
       },
     };
   }
+
+  it.each([true, false])(
+    'swaps Live, Continue, Send and Stop (touch: %s)',
+    (touch) => {
+      mediaQueryState.coarse = touch;
+      const h = setupHarness(400);
+      const action = {
+        label: 'Continue execution',
+        pending: false,
+        onClick: vi.fn(),
+      };
+      const play = () =>
+        h.container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-continue]',
+        );
+      const submit = () =>
+        h.container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-submit]',
+        )!;
+      try {
+        h.renderProps();
+        expect(
+          Boolean(
+            h.container.querySelector('[data-web-shell-mobile-composer]'),
+          ),
+        ).toBe(touch);
+        expect(submit().hidden).toBe(true);
+        expect(h.getHideInactive()).toBe('false');
+        h.renderProps({ continueAction: action });
+        expect(h.getHideInactive()).toBe('true');
+        expect(play()?.getAttribute('aria-label')).toBe(action.label);
+        expect(play()?.querySelector('svg')?.getAttribute('fill')).toBe(
+          'currentColor',
+        );
+        const button = play()!;
+        button.focus();
+        button.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 1 }),
+        );
+        h.renderProps({ continueAction: { ...action, pending: true } });
+        expect(play()).toBe(button);
+        expect(play()?.disabled).toBe(false);
+        expect(play()?.getAttribute('aria-disabled')).toBe('true');
+        expect(document.activeElement).toBe(button);
+        play()!.click();
+        expect(action.onClick).toHaveBeenCalledTimes(1);
+        composerCoreState.hasContent = true;
+        h.renderProps({ continueAction: action });
+        expect(play()).toBeNull();
+        expect(submit().hidden).toBe(false);
+        expect(submit().disabled).toBe(false);
+        expect(h.getHideInactive()).toBe('true');
+        composerCoreState.hasContent = false;
+        h.renderProps({ continueAction: action });
+        expect(play()).not.toBeNull();
+        const cancel = vi.fn();
+        h.renderProps({ isRunning: true, onCancel: cancel });
+        expect(play()).toBeNull();
+        expect(submit().hidden).toBe(false);
+        expect(h.getHideInactive()).toBe('true');
+        const stop = submit();
+        const repeated = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        stop.dispatchEvent(repeated);
+        expect(repeated.defaultPrevented).toBe(true);
+        stop.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 2 }),
+        );
+        expect(cancel).not.toHaveBeenCalled();
+        stop.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 1 }),
+        );
+        expect(cancel).toHaveBeenCalledTimes(1);
+      } finally {
+        mediaQueryState.coarse = true;
+        h.cleanup();
+      }
+    },
+  );
+
+  it.each([
+    [1, 1],
+    [2, 1],
+    [2, 3],
+  ])(
+    'allows Stop after a double tap with click counts 1, %i, %i',
+    (second, third) => {
+      const h = setupHarness(400);
+      const resume = vi.fn();
+      const cancel = vi.fn();
+      try {
+        h.renderProps({
+          continueAction: {
+            label: 'Continue',
+            pending: false,
+            onClick: resume,
+          },
+        });
+        const button = h.container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-continue]',
+        )!;
+        const tap = (detail: number) => {
+          button.dispatchEvent(new Event('touchstart', { bubbles: true }));
+          button.dispatchEvent(
+            new MouseEvent('click', { bubbles: true, detail }),
+          );
+        };
+        tap(1);
+        expect(resume).toHaveBeenCalledOnce();
+        h.renderProps({ isRunning: true, onCancel: cancel });
+        tap(second);
+        expect(cancel).not.toHaveBeenCalled();
+        tap(third);
+        expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        h.cleanup();
+      }
+    },
+  );
+
+  it('keeps Stop actionable for a quick second click after Send', () => {
+    composerCoreState.hasContent = true;
+    const h = setupHarness(400);
+    const cancel = vi.fn();
+    try {
+      h.renderProps();
+      const send = h.container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-composer-submit]',
+      )!;
+      send.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      composerCoreState.hasContent = false;
+      h.renderProps({ isRunning: true, onCancel: cancel });
+      const stop = h.container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-composer-submit]',
+      )!;
+      stop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('keeps Continue enabled while draft submission is blocked', () => {
+    const h = setupHarness(400);
+    composerCoreState.submitBlocked = true;
+    try {
+      h.renderProps({
+        continueAction: { label: 'Continue', pending: false, onClick: vi.fn() },
+      });
+      const play = h.container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-composer-continue]',
+      );
+      expect(play).not.toBeNull();
+      expect(play?.disabled).toBe(false);
+      expect(play?.getAttribute('aria-disabled')).toBeNull();
+    } finally {
+      h.cleanup();
+    }
+  });
 
   it('shows the inline Live trigger on controls-row views and hides it during active voice dictation', () => {
     const h = setupHarness(309);
@@ -542,6 +711,7 @@ describe('measureMobileLiveToolbarBudget unwrapped-width floor', () => {
         showAddMenuAction: true,
         mobileVoiceActive: false,
         liveVoiceSupported: true,
+        liveInlineAllowed: true,
       });
       expect(wrappedLiveEnabled).toEqual({
         labelBudget: 38,
@@ -567,6 +737,7 @@ describe('measureMobileLiveToolbarBudget unwrapped-width floor', () => {
         showAddMenuAction: true,
         mobileVoiceActive: false,
         liveVoiceSupported: true,
+        liveInlineAllowed: true,
       });
       // effectiveRightWidth = 124 - (32 + 4) = 88 -> availableWidth = 92
       // (enabling the floor on desktop would measure unwrapped children >= 142
@@ -593,9 +764,32 @@ describe('measureMobileLiveToolbarBudget unwrapped-width floor', () => {
         showAddMenuAction: true,
         mobileVoiceActive: false,
         liveVoiceSupported: false,
+        liveInlineAllowed: false,
       });
       expect(liveDisabled).toEqual({
         labelBudget: 92,
+        mobileLiveTriggerFits: false,
+      });
+
+      // When a primary action hides the inline Live slot, keep the child-width
+      // floor for Live-capable mobile toolbars without reserving a Live slot.
+      rectMap.set(toolbarRight, 136);
+      const primaryActionVisible = measureMobileLiveToolbarBudget({
+        toolbarWidth: 320,
+        leadingWidth: 132,
+        currentExpansionWidth: 0,
+        gap: 8,
+        toolbarRight,
+        rightGap: 4,
+        toggle: null,
+        isMobile: true,
+        showAddMenuAction: true,
+        mobileVoiceActive: false,
+        liveVoiceSupported: true,
+        liveInlineAllowed: false,
+      });
+      expect(primaryActionVisible).toEqual({
+        labelBudget: 38,
         mobileLiveTriggerFits: false,
       });
     } finally {

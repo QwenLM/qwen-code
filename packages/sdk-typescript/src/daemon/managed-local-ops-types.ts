@@ -90,6 +90,17 @@ export interface ManagedLocalOpsControlPlane {
   dataSource?: ManagedLocalOpsControlPlaneDataSource;
 }
 
+export interface ManagedLocalOpsWorkerGatewayStatus {
+  enabled: boolean;
+  mode: 'disabled' | 'external' | 'spawn';
+  healthy: boolean;
+  externalShellEnabled?: boolean;
+  publicUrl?: string;
+  providerUrl?: string;
+  proxyOrigin?: string;
+  pid?: number;
+}
+
 export interface ManagedLocalOpsStatusResponse {
   schemaVersion: 1;
   generatedAt: string;
@@ -176,6 +187,7 @@ export interface ManagedLocalOpsStatusResponse {
       updatedAt: string | null;
     }>;
   };
+  workerGateway?: ManagedLocalOpsWorkerGatewayStatus;
 }
 
 export interface ManagedLocalOpsLogsResponse {

@@ -227,7 +227,13 @@ class ClaimDatabaseClockTest {
 
     private void shiftDatabaseClock(long seconds) {
         jdbc.execute("SET BUILTIN_ALIAS_OVERRIDE TRUE");
-        jdbc.execute("CREATE ALIAS UNIX_TIMESTAMP AS 'long now() { return System.currentTimeMillis() / 1000 + "
+        // Derive seconds from H2's statement timestamp (cast to scale 6 like CURRENT_TIMESTAMP(6))
+        // so SQL_NOW cannot tear across a whole-second boundary against System.currentTimeMillis().
+        jdbc.execute("CREATE ALIAS UNIX_TIMESTAMP AS 'long now(java.sql.Connection conn) {"
+                + " org.h2.jdbc.JdbcConnection h2 = (org.h2.jdbc.JdbcConnection) conn;"
+                + " org.h2.value.Value ts = h2.currentTimestamp().castTo("
+                + "org.h2.value.TypeInfo.getTypeInfo(org.h2.value.Value.TIMESTAMP_TZ, 0L, 6, null), h2);"
+                + " return org.h2.util.JSR310Utils.valueToInstant(ts, h2).getEpochSecond() + "
                 + seconds + "; }'");
     }
 

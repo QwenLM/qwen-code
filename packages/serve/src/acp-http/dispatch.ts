@@ -62,6 +62,10 @@ import {
   PermissionPolicyNotImplementedError,
   SessionArchivingError,
 } from '../acp-session-bridge.js';
+import {
+  acpMethodNotFoundPayload,
+  isAcpMethodNotFoundError,
+} from '../server/acp-method-not-found.js';
 import type * as BridgeErrors from '../acp-session-bridge.js';
 import { runWithAsyncTranscriptTailUuid } from '../prompt-terminal-ledger.js';
 import { FsError } from '../fs/errors.js';
@@ -125,6 +129,7 @@ import {
   parseOptionalPositiveInteger,
   parseOptionalSafeIntegerInRange,
 } from './parse-optional-integer.js';
+import { sessionNotFoundErrorData } from './session-error-data.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   MAX_READ_BYTES,
@@ -170,6 +175,7 @@ import {
 import { collectWorkspaceMemoryStatus } from '../workspace-memory.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import { createWorkspaceAgentsLoader } from '../workspace-agents-lazy.js';
+import { rejectFixedWorkspaceTrustRpc } from '../standby/fixed-trust.js';
 import {
   InvalidCursorError,
   listWorkspaceSessionsForResponse,
@@ -1206,7 +1212,18 @@ export function toRpcError(err: unknown): {
           field: (err as { field?: unknown }).field,
         },
       };
+    case 'SessionBusyError':
+      return {
+        code: RPC.INTERNAL_ERROR,
+        message: errMsg(err),
+        data: { errorKind: 'session_busy', httpStatus: 409 },
+      };
     case 'SessionNotFoundError':
+      return {
+        code: RPC.INVALID_PARAMS,
+        message: errMsg(err),
+        data: sessionNotFoundErrorData(err),
+      };
     case 'InvalidSessionScopeError':
     case 'WorkspaceMismatchError':
     case 'InvalidClientIdError':
@@ -1280,6 +1297,18 @@ export function toRpcError(err: unknown): {
       };
     }
     default:
+      if (isAcpMethodNotFoundError(err)) {
+        const payload = acpMethodNotFoundPayload(err);
+        return {
+          code: RPC.METHOD_NOT_FOUND,
+          message: payload.error,
+          data: {
+            errorKind: 'not_implemented',
+            httpStatus: 501,
+            ...(payload.method ? { method: payload.method } : {}),
+          },
+        };
+      }
       return {
         code: RPC.INTERNAL_ERROR,
         message: 'Internal error',
@@ -1365,8 +1394,24 @@ export class AcpDispatcher {
     private readonly workspaceRegistry?: WorkspaceRegistry,
     private readonly executionSandbox?: ExecutionSandboxSettings,
     private readonly isLiveSessionActive = liveSessionIsolation?.isSessionActive,
+    private readonly isStandbyBoundWorkspace?: (
+      workspaceCwd: string,
+    ) => boolean,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
+  }
+
+  private rejectIfFixedTrust(
+    conn: AcpConnection,
+    id: JsonRpcId | undefined,
+  ): boolean {
+    return rejectFixedWorkspaceTrustRpc({
+      workspaceRegistry: this.workspaceRegistry,
+      boundWorkspace: this.boundWorkspace,
+      isStandbyBoundWorkspace: this.isStandbyBoundWorkspace,
+      conn,
+      id,
+    });
   }
 
   private sessionListCache() {
@@ -2326,7 +2371,7 @@ export class AcpDispatcher {
               // the standard also expects top-level models/modes objects.
               const models = this.extractModelState(configOptions);
               const modes = this.extractModeState(configOptions);
-              this.replyOwnership(
+              void this.replyOwnership(
                 conn,
                 id,
                 {
@@ -2574,6 +2619,7 @@ export class AcpDispatcher {
                         workspaceCwd: cwd,
                         clientId: conn.clientId,
                         historyReplay: 'response',
+                        deferShellAck: true,
                         ...(approvalMode !== undefined ? { approvalMode } : {}),
                         ...restoreMetadata,
                       })
@@ -2713,7 +2759,7 @@ export class AcpDispatcher {
                 }
                 return;
               }
-              this.replyOwnership(
+              const delivery = this.replyOwnership(
                 conn,
                 id,
                 {
@@ -2762,6 +2808,22 @@ export class AcpDispatcher {
                 },
                 ownership,
               );
+              if (
+                method === 'session/load' &&
+                !initialReplayOnDelivery &&
+                conn.sessions.get(sessionId)?.stream !== undefined
+              ) {
+                void delivery.then(
+                  (outcome) => {
+                    if (outcome === 'delivered') {
+                      void sessionRuntime.bridge.ackRecoveredShells?.(
+                        restored.sessionId,
+                      );
+                    }
+                  },
+                  () => undefined,
+                );
+              }
             } catch (error) {
               ownership.discarded();
               throw error;
@@ -2921,6 +2983,7 @@ export class AcpDispatcher {
 
         case 'session/close': {
           const sessionId = String(params['sessionId'] ?? '');
+          const requireIdle = this.parseRequireIdle(params);
           if (!this.requireOwned(conn, sessionId, id)) return;
           if (this.rejectActiveLiveSessionMutation(conn, id, [sessionId])) {
             return;
@@ -2944,7 +3007,10 @@ export class AcpDispatcher {
             await this.bridge.closeSession(
               sessionId,
               this.sessionCtx(conn, sessionId, loopback),
-              { cancelReason: 'user' },
+              {
+                cancelReason: 'user',
+                ...(requireIdle ? { requireIdle: true } : {}),
+              },
             );
           };
           try {
@@ -3055,7 +3121,7 @@ export class AcpDispatcher {
               assertGenerationOpen?.();
               const models = this.extractModelState(configOptions);
               const modes = this.extractModeState(configOptions);
-              this.replyOwnership(
+              void this.replyOwnership(
                 conn,
                 id,
                 {
@@ -3929,6 +3995,7 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/trust/request`: {
+          if (this.rejectIfFixedTrust(conn, id)) return;
           const desiredState = params['desiredState'];
           if (desiredState !== 'trusted' && desiredState !== 'untrusted') {
             if (id !== undefined) {
@@ -3984,6 +4051,7 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/trust/grant`: {
+          if (this.rejectIfFixedTrust(conn, id)) return;
           const ctx = this.wsCtx(conn, method);
           const status = await this.workspace.getWorkspaceTrustStatus(ctx);
           if (!status.folderTrustEnabled) {
@@ -4912,6 +4980,10 @@ export class AcpDispatcher {
             });
             this.replyConn(conn, id, task);
           } catch (err) {
+            if (isAcpMethodNotFoundError(err)) {
+              if (id !== undefined) conn.sendConn(rpcErrorFrame(id, err));
+              return;
+            }
             const code = extractRememberErrorCode(err);
             if (id !== undefined) {
               conn.sendConn(
@@ -5087,6 +5159,10 @@ export class AcpDispatcher {
             });
             this.replyConn(conn, id, task);
           } catch (err) {
+            if (isAcpMethodNotFoundError(err)) {
+              if (id !== undefined) conn.sendConn(rpcErrorFrame(id, err));
+              return;
+            }
             const code = extractRememberErrorCode(err, 'dream_failed');
             if (id !== undefined) {
               conn.sendConn(
@@ -6201,6 +6277,7 @@ export class AcpDispatcher {
       // behind an unreachable watermark — the cascading-freeze fix.
       let sawEviction = false;
       let subscribeFromEventId = lastEventId;
+      let initialReplayAckPending = false;
       if (conn.hasInitialReplayPending(sessionId)) {
         const snapshot = this.bridge.getSessionReplaySnapshot(sessionId);
         if (snapshot) {
@@ -6234,6 +6311,7 @@ export class AcpDispatcher {
             subscribeFromEventId ?? 0,
             snapshot.lastEventId,
           );
+          initialReplayAckPending = true;
         } else {
           writeStderrLine(
             `qwen serve: /acp initial replay skipped (no snapshot) session=${logSafe(sessionId)}`,
@@ -6271,6 +6349,10 @@ export class AcpDispatcher {
         if (event.type === 'replay_complete') {
           conn.endReplayDeferral(sessionId, lastDeliveredId, sawEviction);
           conn.markInitialReplayComplete(sessionId);
+          if (initialReplayAckPending) {
+            initialReplayAckPending = false;
+            void this.bridge.ackRecoveredShells?.(sessionId);
+          }
           // Operator breadcrumb for "did resume recover the gap?": one line per
           // resumed stream stating the cursor it resumed from, how far delivery
           // reached, the bus-reported replayed count, and whether the ring had
@@ -6760,8 +6842,8 @@ export class AcpDispatcher {
     id: JsonRpcId,
     result: unknown,
     receipt: DeliveryReceipt,
-  ): void {
-    void this.replyConn(conn, id, result, receipt);
+  ): Promise<DeliveryResult> {
+    return this.replyConn(conn, id, result, receipt);
   }
 
   private replySession(

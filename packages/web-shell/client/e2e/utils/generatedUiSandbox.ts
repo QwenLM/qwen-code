@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -69,4 +70,68 @@ export async function startGeneratedUiSandbox() {
       }
     },
   };
+}
+
+export function installGeneratedUiPolicyStream(page: Page) {
+  return page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window);
+    const encoder = new TextEncoder();
+    const controllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+    (
+      window as Window & { __revokeGeneratedUiPolicy?: () => void }
+    ).__revokeGeneratedUiPolicy = () => {
+      for (const ctrl of controllers) {
+        try {
+          ctrl.enqueue(encoder.encode('event: revoked\ndata: {}\n\n'));
+          ctrl.close();
+        } catch {
+          // Stream already closed.
+        }
+      }
+      controllers.clear();
+    };
+    window.fetch = (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.includes('/generated-ui/events')) {
+        const body = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            controllers.add(ctrl);
+            ctrl.enqueue(encoder.encode('event: ready\ndata: {}\n\n'));
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                controllers.delete(ctrl);
+                try {
+                  ctrl.close();
+                } catch {
+                  // Stream already closed.
+                }
+              },
+              { once: true },
+            );
+          },
+        });
+        return Promise.resolve(
+          new Response(body, {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+          }),
+        );
+      }
+      return originalFetch(input, init);
+    };
+  });
+}
+
+export function revokeGeneratedUiPolicy(page: Page) {
+  return page.evaluate(() => {
+    (
+      window as Window & { __revokeGeneratedUiPolicy?: () => void }
+    ).__revokeGeneratedUiPolicy?.();
+  });
 }

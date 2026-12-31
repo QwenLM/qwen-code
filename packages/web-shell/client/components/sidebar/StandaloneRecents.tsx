@@ -48,6 +48,8 @@ import {
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
+import { WorkingSessionsFold } from './WorkingSessionsFold';
+import { partitionWorkingEntries } from './working-fold';
 import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
 
@@ -61,6 +63,9 @@ interface StandaloneRecentsProps {
   searchQuery?: string;
   hideWhenSearchEmpty?: boolean;
   groupCountLabel?: (count: number, hasMore: boolean) => string;
+  groupLabel?: string | false;
+  showCount?: boolean;
+  hideHeaderNewSessionAction?: boolean;
   onNewSession?: () => void;
   newSessionDisabled?: boolean;
   renderSession: (
@@ -99,6 +104,9 @@ interface StandaloneRecentsProps {
   }) => void;
   onError: (error: unknown, fallback: string) => void;
   onNotice: (message: string) => void;
+  /** Fold autonomously running sessions without attention needs into a collapsible Working section. */
+  foldWorking?: boolean;
+  isSessionUnread?: (session: DaemonSessionSummary) => boolean;
 }
 
 type StandaloneAdapter = (
@@ -157,6 +165,9 @@ export function StandaloneRecents({
   searchQuery = '',
   hideWhenSearchEmpty = false,
   groupCountLabel,
+  groupLabel,
+  showCount = false,
+  hideHeaderNewSessionAction = false,
   onNewSession,
   newSessionDisabled = false,
   renderSession,
@@ -169,6 +180,8 @@ export function StandaloneRecents({
   onStatusChange,
   onError,
   onNotice,
+  foldWorking = false,
+  isSessionUnread,
 }: StandaloneRecentsProps) {
   const workspace = useWorkspace();
   const connection = useConnection();
@@ -187,6 +200,35 @@ export function StandaloneRecents({
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const rawSessionsRef = useRef<DaemonStandaloneSessionSummary[]>([]);
+  const [familyChildrenByParentId, setFamilyChildrenByParentId] = useState<
+    ReadonlyMap<string, readonly DaemonSessionSummary[]>
+  >(() => new Map());
+  const syncRawFamilyChildren = useCallback(
+    (rawSessions: readonly DaemonStandaloneSessionSummary[]) => {
+      const byId = new Map<string, DaemonStandaloneSessionSummary>();
+      for (const session of rawSessions) byId.set(session.sessionId, session);
+      const next = new Map<string, DaemonSessionSummary[]>();
+      for (const session of rawSessions) {
+        let parentId = session.parentSessionId;
+        if (!parentId) continue;
+        const seen = new Set<string>([session.sessionId]);
+        let cursor = session;
+        while (parentId) {
+          if (seen.has(parentId)) break;
+          const parent = byId.get(parentId);
+          if (!parent) break;
+          seen.add(parentId);
+          const list = next.get(parentId) ?? [];
+          list.push(session);
+          next.set(parentId, list);
+          cursor = parent;
+          parentId = cursor.parentSessionId;
+        }
+      }
+      setFamilyChildrenByParentId(next);
+    },
+    [],
+  );
   const onSessionsChangeRef = useRef(onSessionsChange);
   onSessionsChangeRef.current = onSessionsChange;
   const [cursor, setCursor] = useState<string>();
@@ -255,6 +297,7 @@ export function StandaloneRecents({
         setLoadedSort(sortBy);
         rememberSessionDisplayNames(workspace.client, loaded);
         rawSessionsRef.current = rawLoaded;
+        syncRawFamilyChildren(rawLoaded);
         setSessions(loaded);
         onSessionsChangeRef.current?.(rawLoaded);
         setCursor(page.nextCursor);
@@ -267,7 +310,7 @@ export function StandaloneRecents({
         if (loadGenerationRef.current === generation) setLoading(false);
       }
     },
-    [archiveState, sortBy, supported, workspace.client],
+    [archiveState, sortBy, supported, syncRawFamilyChildren, workspace.client],
   );
 
   useEffect(() => {
@@ -374,6 +417,7 @@ export function StandaloneRecents({
         rawSessionsRef.current,
         page.sessions,
       );
+      syncRawFamilyChildren(rawSessionsRef.current);
       setSessions((current) => appendUnique(current, appended));
       onSessionsChangeRef.current?.(rawSessionsRef.current);
       // A fetched page must stay visible in full: reveal the already-loaded
@@ -398,7 +442,15 @@ export function StandaloneRecents({
     } finally {
       if (loadGenerationRef.current === generation) setLoadingMore(false);
     }
-  }, [archiveState, sortBy, cursor, loading, loadingMore, workspace.client]);
+  }, [
+    archiveState,
+    sortBy,
+    cursor,
+    loading,
+    loadingMore,
+    syncRawFamilyChildren,
+    workspace.client,
+  ]);
 
   const run = useCallback(
     async (
@@ -455,13 +507,14 @@ export function StandaloneRecents({
       rawSessionsRef.current = rawSessionsRef.current.filter(
         (entry) => entry.sessionId !== sessionId,
       );
+      syncRawFamilyChildren(rawSessionsRef.current);
       setSessions((current) =>
         current.filter((entry) => entry.sessionId !== sessionId),
       );
       onSessionsChangeRef.current?.(rawSessionsRef.current);
       onMutated?.();
     },
-    [onMutated],
+    [onMutated, syncRawFamilyChildren],
   );
 
   const archiveSession = useCallback(
@@ -619,6 +672,30 @@ export function StandaloneRecents({
     };
   }, [onSessionIdsChange]);
 
+  const partitionedSessions = useMemo(
+    () =>
+      partitionWorkingEntries(visibleSessions, (session) => session, {
+        enabled: archiveState === 'active' && foldWorking,
+        getExtraFamilyMembers: (session) =>
+          familyChildrenByParentId.get(session.sessionId),
+        isCurrentSession: (session) =>
+          currentSessionId !== undefined &&
+          session.sessionId === currentSessionId,
+        isSessionUnread,
+        isEditingSession: (session) =>
+          renameCandidate?.sessionId === session.sessionId,
+      }),
+    [
+      archiveState,
+      currentSessionId,
+      familyChildrenByParentId,
+      foldWorking,
+      isSessionUnread,
+      renameCandidate?.sessionId,
+      visibleSessions,
+    ],
+  );
+
   if (!supported) return renderRecent?.(undefined) ?? null;
   const groupSessionError =
     sessionError &&
@@ -632,13 +709,13 @@ export function StandaloneRecents({
     !hasMore &&
     (sessions.length === 0 ||
       (hideWhenSearchEmpty && Boolean(query) && visibleSessions.length === 0));
+  const activeSessions = partitionedSessions.active;
+  const workingSessions = partitionedSessions.working;
   const sessionsLimited =
-    archiveState === 'active' &&
-    !query &&
-    visibleSessions.length > visibleCount;
+    archiveState === 'active' && !query && activeSessions.length > visibleCount;
   const displayedSessions = sessionsLimited
-    ? visibleSessions.slice(0, visibleCount)
-    : visibleSessions;
+    ? activeSessions.slice(0, visibleCount)
+    : activeSessions;
 
   const adapter: StandaloneAdapter = (session) => ({
     busy: busySessionId === session.sessionId,
@@ -675,6 +752,18 @@ export function StandaloneRecents({
 
   function renderGroup() {
     if (hideGroup) return null;
+    const customLabel =
+      typeof groupLabel === 'string' ? groupLabel.trim() : undefined;
+    const resolvedGroupLabel =
+      groupLabel === undefined
+        ? t('sidebar.noWorkspaceSessions')
+        : customLabel || '';
+    const showActiveHeader =
+      archiveState !== 'active' || (groupLabel !== false && customLabel !== '');
+    const isSimpleLabelHeader =
+      archiveState === 'active' && Boolean(customLabel);
+    const showSessionsBody =
+      expanded || isSimpleLabelHeader || !showActiveHeader || Boolean(query);
     return (
       <section
         className={
@@ -684,86 +773,112 @@ export function StandaloneRecents({
         }
         aria-label={
           archiveState === 'active'
-            ? t('sidebar.noWorkspaceSessions')
-            : `${t('sidebar.archivedTitle')}: ${t('sidebar.noWorkspaceSessions')}`
+            ? resolvedGroupLabel || t('sidebar.noWorkspaceSessions')
+            : `${t('sidebar.archivedTitle')}: ${resolvedGroupLabel || t('sidebar.noWorkspaceSessions')}`
         }
         data-testid={`standalone-${archiveState}-group`}
       >
-        <div
-          className={
-            archiveState === 'active'
-              ? sidebarStyles.projectsHeader
-              : `${workspaceStyles.headerRow} group`
-          }
-          data-has-actions={
-            archiveState === 'active' && onNewSession ? 'true' : undefined
-          }
-        >
-          <button
-            type="button"
+        {showActiveHeader && (
+          <div
             className={
               archiveState === 'active'
-                ? sidebarStyles.projectsHeaderToggle
-                : workspaceStyles.header
+                ? sidebarStyles.projectsHeader
+                : `${workspaceStyles.headerRow} group`
             }
-            aria-expanded={expanded}
-            disabled={Boolean(query)}
-            onClick={(event) => {
-              const nextExpanded = !expanded;
-              writeWorkspaceExpanded(expansionId, nextExpanded);
-              setExpanded(nextExpanded);
-              if (event.detail > 0) event.currentTarget.blur();
-            }}
+            data-has-actions={
+              archiveState === 'active' &&
+              onNewSession &&
+              !hideHeaderNewSessionAction
+                ? 'true'
+                : undefined
+            }
           >
-            {archiveState === 'active' ? (
-              <>
-                <span>{t('sidebar.noWorkspaceSessions')}</span>
-                {expanded ? (
-                  <ChevronDownIcon size={14} aria-hidden="true" />
-                ) : (
-                  <ChevronRightIcon
-                    size={14}
-                    className="rtl:-scale-x-100"
-                    aria-hidden="true"
-                  />
-                )}
-              </>
-            ) : (
-              <>
-                <CircleDashedIcon
-                  className={workspaceStyles.folderIcon}
-                  size={14}
-                  strokeWidth={1.4}
-                  aria-hidden="true"
-                />
-                <span className={workspaceStyles.headerContent}>
-                  <span className={workspaceStyles.name}>
-                    {t('sidebar.noWorkspaceSessions')}
-                  </span>
-                </span>
-              </>
-            )}
-          </button>
-          {archiveState === 'archived' && groupCountLabel && (
-            <span className="ml-auto shrink-0 pr-1 text-xs tabular-nums text-muted-foreground">
-              {groupCountLabel(visibleSessions.length, Boolean(cursor))}
-            </span>
-          )}
-          {archiveState === 'active' && onNewSession && (
-            <div className={sidebarStyles.projectsHeaderActions}>
-              <button
-                className={sidebarStyles.workspaceHeaderAction}
-                type="button"
-                title={t('sidebar.newTask')}
-                aria-label={t('sidebar.newTask')}
-                disabled={newSessionDisabled}
-                onClick={onNewSession}
+            {isSimpleLabelHeader ? (
+              <span
+                className={`${sidebarStyles.projectsHeaderToggle} ${sidebarStyles.projectsHeaderStatic}`}
               >
-                <SquarePenIcon size={16} strokeWidth={1.2} />
+                <span>{resolvedGroupLabel}</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className={
+                  archiveState === 'active'
+                    ? sidebarStyles.projectsHeaderToggle
+                    : workspaceStyles.header
+                }
+                aria-expanded={expanded}
+                disabled={Boolean(query)}
+                onClick={(event) => {
+                  const nextExpanded = !expanded;
+                  writeWorkspaceExpanded(expansionId, nextExpanded);
+                  setExpanded(nextExpanded);
+                  if (event.detail > 0) event.currentTarget.blur();
+                }}
+              >
+                {archiveState === 'active' ? (
+                  <>
+                    <span>{resolvedGroupLabel}</span>
+                    {expanded ? (
+                      <ChevronDownIcon size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon
+                        size={14}
+                        className="rtl:-scale-x-100"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <CircleDashedIcon
+                      className={workspaceStyles.folderIcon}
+                      size={14}
+                      strokeWidth={1.4}
+                      aria-hidden="true"
+                    />
+                    <span className={workspaceStyles.headerContent}>
+                      <span className={workspaceStyles.name}>
+                        {resolvedGroupLabel}
+                      </span>
+                    </span>
+                  </>
+                )}
               </button>
-            </div>
-          )}
-        </div>
+            )}
+            {archiveState === 'active' &&
+              showCount &&
+              !loading &&
+              visibleSessions.length > 0 && (
+                <span className="ml-auto shrink-0 pr-1 text-xs tabular-nums text-muted-foreground">
+                  {cursor
+                    ? `${visibleSessions.length}+`
+                    : String(visibleSessions.length)}
+                </span>
+              )}
+            {archiveState === 'archived' && groupCountLabel && (
+              <span className="ml-auto shrink-0 pr-1 text-xs tabular-nums text-muted-foreground">
+                {groupCountLabel(visibleSessions.length, Boolean(cursor))}
+              </span>
+            )}
+            {archiveState === 'active' &&
+              onNewSession &&
+              !hideHeaderNewSessionAction && (
+                <div className={sidebarStyles.projectsHeaderActions}>
+                  <button
+                    className={sidebarStyles.workspaceHeaderAction}
+                    type="button"
+                    title={t('sidebar.newTask')}
+                    aria-label={t('sidebar.newTask')}
+                    disabled={newSessionDisabled}
+                    onClick={onNewSession}
+                  >
+                    <SquarePenIcon size={16} strokeWidth={1.2} />
+                  </button>
+                </div>
+              )}
+          </div>
+        )}
         {groupSessionError && (
           <div role="alert" className="px-2 py-1 text-xs text-muted-foreground">
             <span>
@@ -795,7 +910,7 @@ export function StandaloneRecents({
             </Button>
           </div>
         )}
-        {(expanded || Boolean(query)) && (
+        {showSessionsBody && (
           <SessionList
             scope={
               archiveState === 'active' && !query && loadedSort === sortBy
@@ -838,7 +953,7 @@ export function StandaloneRecents({
                 {t('sidebar.showMoreSessions', {
                   count: Math.min(
                     SIDEBAR_SESSION_EXPAND_STEP,
-                    visibleSessions.length - visibleCount,
+                    activeSessions.length - visibleCount,
                   ),
                 })}
               </button>
@@ -854,6 +969,19 @@ export function StandaloneRecents({
               >
                 {t('sidebar.showAllSessions')}
               </Button>
+            )}
+            {archiveState === 'active' && (
+              <WorkingSessionsFold
+                scopeId="standalone"
+                count={partitionedSessions.workingRootCount}
+                itemCount={workingSessions.length}
+                forceExpanded={Boolean(query)}
+                renderChildren={(limit) =>
+                  workingSessions
+                    .slice(0, limit)
+                    .map((session) => renderSession(session, adapter(session)))
+                }
+              />
             )}
           </SessionList>
         )}

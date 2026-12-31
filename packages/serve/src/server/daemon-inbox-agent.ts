@@ -11,6 +11,8 @@ import {
   type InboxAgentAdapters,
 } from '../inbox/daemon-agent.js';
 import { inboxRoutes } from '../inbox/conversation-model.js';
+import { InboxKnowledgePreferencesUnavailableError } from '../inbox/knowledge-preference-store.js';
+import type { InboxKnowledgePreferenceList } from '../inbox/model-pool-runtime.js';
 import {
   DEFAULT_INBOX_AGENT_SETTINGS,
   inboxAgentSettingsSchema,
@@ -22,9 +24,53 @@ type BootLayers = {
     serve?: { inboxAgent?: unknown };
   };
   user: {
-    originalSettings?: { serve?: { inboxAgent?: unknown } };
+    settings?: {
+      serve?: { inboxHttpModelBaseUrls?: string[] };
+    };
+    originalSettings?: {
+      serve?: { inboxAgent?: unknown };
+    };
   };
 };
+
+export function createInboxExecutorModelPoolBindings(args: {
+  modelRouteHealthTracker: NonNullable<AgentDeps['modelRouteHealthTracker']>;
+  getRoutesConfig: AgentDeps['config'];
+  loadDaemonSettings: () => {
+    user?: { originalSettings?: { serve?: { inboxAgent?: unknown } } };
+  };
+}) {
+  let readConfirmedPreferences:
+    | ((workspaceId: string) => InboxKnowledgePreferenceList)
+    | undefined;
+  return {
+    executorDeps: {
+      modelRouteHealthTracker: args.modelRouteHealthTracker,
+      listModelRoutes: () => inboxRoutes(args.getRoutesConfig()),
+      readInboxAgentSettings: () => {
+        const { user } = args.loadDaemonSettings();
+        return inboxAgentSettingsSchema.parse(
+          user?.originalSettings?.serve?.inboxAgent ??
+            DEFAULT_INBOX_AGENT_SETTINGS,
+        );
+      },
+      readConfirmedPreferences: (workspaceId: string) => {
+        if (!readConfirmedPreferences) {
+          throw new InboxKnowledgePreferencesUnavailableError();
+        }
+        return readConfirmedPreferences(workspaceId);
+      },
+    },
+    mountDeps: {
+      modelRouteHealthTracker: args.modelRouteHealthTracker,
+      onConfirmedPreferencesReady: (
+        reader: (workspaceId: string) => InboxKnowledgePreferenceList,
+      ) => {
+        readConfirmedPreferences = reader;
+      },
+    },
+  };
+}
 
 export function mountDaemonInboxAgent(args: {
   app: Application;
@@ -40,6 +86,8 @@ export function mountDaemonInboxAgent(args: {
   auditFilePath: string;
   executor: AgentDeps['executor'];
   adapters?: InboxAgentAdapters;
+  modelRouteHealthTracker?: AgentDeps['modelRouteHealthTracker'];
+  onConfirmedPreferencesReady?: AgentDeps['onConfirmedPreferencesReady'];
   isClosing(): boolean;
   requestedSessionIdAdmission?: AgentDeps['requestedSessionIdAdmission'];
   userSettings?: AgentDeps['userSettings'];
@@ -54,6 +102,8 @@ export function mountDaemonInboxAgent(args: {
     auditFilePath,
     executor,
     adapters,
+    modelRouteHealthTracker,
+    onConfirmedPreferencesReady,
     isClosing,
     requestedSessionIdAdmission,
     userSettings,
@@ -71,6 +121,8 @@ export function mountDaemonInboxAgent(args: {
       return {
         settings,
         routes: inboxRoutes({
+          inboxHttpModelBaseUrls:
+            bootLayers.user.settings?.serve?.inboxHttpModelBaseUrls,
           modelProviders: bootLayers.merged.modelProviders,
           providerProtocol: bootLayers.merged.providerProtocol,
           ...(typeof bootLayers.merged.fastModel === 'string'
@@ -93,6 +145,8 @@ export function mountDaemonInboxAgent(args: {
         auditFilePath,
         executor,
         adapters,
+        modelRouteHealthTracker,
+        onConfirmedPreferencesReady,
         requestedSessionIdAdmission,
         userSettings,
         boot,

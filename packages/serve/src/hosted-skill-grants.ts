@@ -501,6 +501,8 @@ export function createHostedSkillGrantRuntime(options: {
   readonly extensionPackages?: readonly HostedExtensionPackage[];
   readonly initialActivations: ManagedSkillActivationContent;
   readonly authorization: ManagedSessionSkillGrantAuthorization | undefined;
+  /** The Turn's catalog: a Skill it disables grants nothing in this Turn. */
+  readonly skills?: HostedSkillCatalog;
   readonly onUpdate?: (content: ManagedSkillActivationContent) => void;
 }): HostedSkillGrantRuntime {
   let state = options.initialActivations;
@@ -634,7 +636,9 @@ export function createHostedSkillGrantRuntime(options: {
       if (cached !== undefined) return cached;
       const computed = Object.freeze(
         effectiveSkillAllowRules(
-          state.activations,
+          state.activations.filter(
+            (entry) => !options.skills?.isDisabled(entry.skillName),
+          ),
           options.activePins,
           options.authorization,
           mode,
@@ -651,6 +655,7 @@ export function createHostedSkillGrantRuntime(options: {
 
 export async function refreshHostedSkillGrants(
   session: HostedSession,
+  skills = session.skills,
 ): Promise<HostedSkillGrantRuntime | undefined> {
   const activations = await readHostedSkillActivations(session.managed);
   session.skillActivations = activations;
@@ -676,6 +681,7 @@ export async function refreshHostedSkillGrants(
     extensionPackages: session.extensionPackages,
     initialActivations: activations,
     authorization,
+    ...(skills ? { skills } : {}),
     onUpdate: (next) => {
       session.skillActivations = next;
     },

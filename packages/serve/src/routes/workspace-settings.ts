@@ -6,6 +6,7 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import type { WorkspaceGeneratedUiReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
   boundActionTemplateEntries,
   validateBoundActionEntries,
@@ -24,6 +25,10 @@ import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
 } from '../support/config/mcp-server-secrets.js';
+import {
+  errorMessage,
+  isAcpMethodNotFoundError,
+} from '../server/acp-method-not-found.js';
 import {
   getSettingsSchema,
   type SettingDefinition,
@@ -1065,17 +1070,15 @@ async function reloadLiveGeneratedUi(
   const restart = await Promise.all(
     runtimes.map(async ({ bridge, workspaceCwd }) => {
       try {
-        const result = await bridge.invokeWorkspaceCommand<{
-          restartRequired?: unknown;
-        }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
-          cwd: workspaceCwd,
-          generatedUiOnly: true,
-        });
+        const result = (await bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceReload,
+          { cwd: workspaceCwd, generatedUiOnly: true },
+        )) as WorkspaceGeneratedUiReloadResult;
         return result?.restartRequired === true;
       } catch (err) {
         if (err instanceof SessionNotFoundError) return false;
         writeStderrLine(
-          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${errorMessage(err)}`,
         );
         return true;
       }
@@ -1138,7 +1141,9 @@ export interface WorkspaceSettingsRouteDeps {
    * would otherwise keep deriving the stale gate. Best-effort by contract:
    * implementations must not throw for an unreachable sibling.
    */
-  updateSiblingSessionWorkflows?: () => Promise<void>;
+  updateSiblingSessionWorkflows?: () => Promise<void | {
+    requiresRestart?: boolean;
+  }>;
   /** The runtimes a Generated UI setting write reaches; none over SSH. */
   generatedUiRuntimes?: (userScope: boolean) => readonly GeneratedUiRuntime[];
   broadcastSettingsChanged: (
@@ -1179,12 +1184,13 @@ async function updateLiveSessionWorkflow(
   enabled: boolean,
   workspace: string,
   res: Response,
-): Promise<boolean> {
+): Promise<'ok' | 'requires_restart' | 'failed'> {
   try {
     await update(enabled);
-    return true;
+    return 'ok';
   } catch (err) {
-    if (err instanceof SessionNotFoundError) return true;
+    if (err instanceof SessionNotFoundError) return 'ok';
+    if (isAcpMethodNotFoundError(err)) return 'requires_restart';
     writeStderrLine(
       `qwen serve: failed to update the live Session Workflow setting for ${workspace}: ${err instanceof Error ? err.message : String(err)}`,
     );
@@ -1192,7 +1198,7 @@ async function updateLiveSessionWorkflow(
       error: 'Failed to update the live Session Workflow setting',
       code: 'runtime_update_error',
     });
-    return false;
+    return 'failed';
   }
 }
 
@@ -1202,6 +1208,9 @@ async function updateLiveSessionWorkflow(
  * out:
  * - 'ok': persist (and the live push, when applicable) succeeded; the caller
  *   sends the 200 and the change notification.
+ * - 'ok_requires_restart': persist succeeded, and the live push rejected with
+ *   JSON-RPC -32601 (unsupported by the engine); the caller sends 200 with
+ *   `requiresRestart: true` and broadcasts the change notification.
  * - 'unchanged_failure': the request failed before the on-disk value changed
  *   (persist error, or the runtime generation closed around the persist); an
  *   error response was already sent and no change notification may go out.
@@ -1213,6 +1222,7 @@ async function updateLiveSessionWorkflow(
  */
 type SettingsWriteOutcome =
   | 'ok'
+  | 'ok_requires_restart'
   | 'unchanged_failure'
   | 'disk_changed_push_failed';
 
@@ -1514,7 +1524,7 @@ export function registerWorkspaceSettingsRoutes(
           throw err;
         }
         if (key === 'experimental.sessionWorkflow') {
-          const livePushSucceeded = await updateLiveSessionWorkflow(
+          const livePushOutcome = await updateLiveSessionWorkflow(
             deps.updateSessionWorkflow,
             readEffectiveSessionWorkflow(
               boundWorkspace,
@@ -1529,10 +1539,12 @@ export function registerWorkspaceSettingsRoutes(
           // the sibling runtimes (best-effort, non-throwing by contract).
           // A workspace-scope write only touched this workspace's file, so
           // siblings keep their own value and need no push.
+          let siblingRequiresRestart = false;
           if (settingScope === SettingScope.User) {
-            await deps.updateSiblingSessionWorkflows?.();
+            const siblingOutcome = await deps.updateSiblingSessionWorkflows?.();
+            siblingRequiresRestart = siblingOutcome?.requiresRestart === true;
           }
-          if (!livePushSucceeded) {
+          if (livePushOutcome === 'failed') {
             // The persist above already changed the file; only the live
             // push failed. The caller must still emit the change
             // notification so observers converge on the new disk value.
@@ -1543,6 +1555,12 @@ export function registerWorkspaceSettingsRoutes(
           } catch (err) {
             if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
             throw err;
+          }
+          if (
+            livePushOutcome === 'requires_restart' ||
+            siblingRequiresRestart
+          ) {
+            return 'ok_requires_restart';
           }
         }
         return 'ok';
@@ -1581,9 +1599,11 @@ export function registerWorkspaceSettingsRoutes(
         }`,
       );
     }
-    if (writeOutcome !== 'ok') return;
+    if (writeOutcome === 'disk_changed_push_failed') return;
 
-    let liveSyncFailed = key === 'general.outputLanguage';
+    let liveSyncFailed =
+      key === 'general.outputLanguage' ||
+      writeOutcome === 'ok_requires_restart';
     if (
       key === 'general.outputLanguage' ||
       (key === 'general.language' && effectiveMode === 'unset')
@@ -1983,22 +2003,21 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           key === 'experimental.sessionWorkflow' &&
           !runtime.routeFileSystemFactory?.sshWorkspace
         ) {
-          if (
-            !(await updateLiveSessionWorkflow(
-              (enabled) =>
-                runtime.bridge.invokeWorkspaceCommand(
-                  SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
-                  { enabled },
-                ),
-              // Push the post-write effective value, not the raw write: a
-              // system-scope (fleet) settings file shadows a workspace write in
-              // mergeSettings, so even on this workspace-only route the written
-              // value is not necessarily the effective one.
-              readEffectiveSessionWorkflow(runtime.workspaceCwd, true),
-              runtime.workspaceCwd,
-              res,
-            ))
-          ) {
+          const livePushOutcome = await updateLiveSessionWorkflow(
+            (enabled) =>
+              runtime.bridge.invokeWorkspaceCommand(
+                SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
+                { enabled },
+              ),
+            // Push the post-write effective value, not the raw write: a
+            // system-scope (fleet) settings file shadows a workspace write in
+            // mergeSettings, so even on this workspace-only route the written
+            // value is not necessarily the effective one.
+            readEffectiveSessionWorkflow(runtime.workspaceCwd, true),
+            runtime.workspaceCwd,
+            res,
+          );
+          if (livePushOutcome === 'failed') {
             // The persist above already changed the file; only the live
             // push failed. The caller must still emit the change
             // notification so observers converge on the new disk value.
@@ -2009,6 +2028,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           } catch (err) {
             if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
             throw err;
+          }
+          if (livePushOutcome === 'requires_restart') {
+            return 'ok_requires_restart';
           }
         }
         return 'ok';
@@ -2043,8 +2065,10 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       data: { key, value: publicValue, scope },
       ...(clientId ? { originatorClientId: clientId } : {}),
     });
-    if (writeOutcome !== 'ok') return;
-    let liveSyncFailed = key === 'general.outputLanguage';
+    if (writeOutcome === 'disk_changed_push_failed') return;
+    let liveSyncFailed =
+      key === 'general.outputLanguage' ||
+      writeOutcome === 'ok_requires_restart';
     if (
       key === 'general.outputLanguage' ||
       (key === 'general.language' && effectiveMode === 'unset')

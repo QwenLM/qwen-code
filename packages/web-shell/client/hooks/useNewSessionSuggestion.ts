@@ -79,7 +79,7 @@ export interface UseNewSessionSuggestionOptions {
 
 export interface UseNewSessionSuggestionReturn {
   suggestion: NewSessionSuggestionState | null;
-  updateInput: (inputText: string) => void;
+  updateInput: (inputText: string, suppressed?: boolean) => void;
   dismiss: () => void;
   suppress: () => void;
 }
@@ -398,9 +398,10 @@ export function useNewSessionSuggestion({
   );
 
   const updateInput = useCallback(
-    (inputText: string) => {
-      currentInputRef.current = inputText;
-      scheduleInput(inputText);
+    (inputText: string, suppressed = false) => {
+      // Clear pending work and keep effect-driven reschedules empty too.
+      currentInputRef.current = suppressed ? '' : inputText;
+      scheduleInput(currentInputRef.current);
     },
     [scheduleInput],
   );

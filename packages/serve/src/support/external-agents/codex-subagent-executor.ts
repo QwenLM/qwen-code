@@ -5,7 +5,9 @@
  */
 
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { CodexTurnItems } from '../../session-agents/adapters/codex-turn-items.js';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { getRequestOnlyMemoryCatalog } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
@@ -62,6 +64,7 @@ async function runCodex(
   prompt: string,
   sandbox: string,
   signal: AbortSignal,
+  items: CodexTurnItems,
 ): Promise<string> {
   if (signal.aborted) throw new CodexInterruption(AgentTerminateMode.CANCELLED);
   const env = sanitizeChildEnv(process.env);
@@ -91,13 +94,41 @@ async function runCodex(
   let sequence = 0;
   let threadId: string | undefined;
   let turnId: string | undefined;
-  let finalAnswer: string | undefined;
-  let unphasedAnswer: string | undefined;
+  const early: Array<{ method: string; parameters: JsonObject }> = [];
+  const notification = (method: string, parameters: JsonObject) => {
+    if (signal.aborted || failed) return;
+    if (method === 'turn/started' || method === 'turn/completed') {
+      const turn = object(parameters['turn']);
+      associateTurn(turn['id']);
+      if (method === 'turn/completed') {
+        terminal = true;
+        complete(turn);
+      }
+    } else if (
+      method === 'error' &&
+      parameters['willRetry'] !== true &&
+      parameters['turnId'] === turnId
+    ) {
+      throw new Error('Codex turn failed.');
+    } else if (method.startsWith('item/')) {
+      if (method === 'item/completed') {
+        associateTurn(parameters['turnId']);
+        const item = object(parameters['item']);
+        if (item['type'] === 'agentMessage' && typeof item['text'] !== 'string')
+          throw new Error('Codex returned an invalid message.');
+      }
+      if (parameters['turnId'] === turnId) items.handle(method, parameters);
+    }
+  };
   let terminal = false;
+  let failed = false;
   let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
   let fail!: (error: Error) => void;
   const failure = new Promise<never>((_resolve, reject) => {
-    fail = reject;
+    fail = (error) => {
+      failed = true;
+      reject(error);
+    };
   });
   let complete!: (turn: JsonObject) => void;
   const completed = new Promise<JsonObject>((resolve) => {
@@ -218,22 +249,12 @@ async function runCodex(
         return;
       }
       if (!threadId || parameters['threadId'] !== threadId) return;
-      if (method === 'turn/started' || method === 'turn/completed') {
-        const turn = object(parameters['turn']);
-        associateTurn(turn['id']);
-        if (method === 'turn/completed') {
-          terminal = true;
-          complete(turn);
-        }
-      } else if (method === 'item/completed') {
-        associateTurn(parameters['turnId']);
-        const item = object(parameters['item']);
-        if (item['type'] !== 'agentMessage') return;
-        if (typeof item['text'] !== 'string')
-          throw new Error('Codex returned an invalid message.');
-        if (item['phase'] === 'final_answer') finalAnswer = item['text'];
-        else if (item['phase'] == null) unphasedAnswer = item['text'];
+      if (!turnId) {
+        early.push({ method, parameters });
+        if (method === 'turn/completed') terminal = true;
+        return;
       }
+      notification(method, parameters);
     } catch (error) {
       fail(
         error instanceof Error
@@ -280,12 +301,14 @@ async function runCodex(
       input: [{ type: 'text', text: prompt, text_elements: [] }],
     });
     associateTurn(object(startedTurn['turn'])['id']);
+    for (const frame of early) notification(frame.method, frame.parameters);
+    early.length = 0;
     const turn = await completed;
     if (turn['status'] !== 'completed')
       throw new Error(
         `Codex turn ended with status ${String(turn['status'])}.`,
       );
-    const answer = finalAnswer ?? unphasedAnswer;
+    const answer = items.answer;
     if (!answer?.trim())
       throw new Error('Codex completed without a final answer.');
     return answer;
@@ -354,6 +377,11 @@ class CodexSubagentExecutor implements SubagentExecutor {
   private finalText = '';
   private terminateMode = AgentTerminateMode.ERROR;
   private durationMs = 0;
+  private readonly counts = {
+    totalToolCalls: 0,
+    successfulToolCalls: 0,
+    failedToolCalls: 0,
+  };
 
   constructor(private readonly params: ExternalAgentExecutorParams) {
     assertExternalAgentSpawnPlatformSupported();
@@ -410,6 +438,56 @@ class CodexSubagentExecutor implements SubagentExecutor {
   ): Promise<void> {
     const start = Date.now();
     const subagentId = this.params.subagentId ?? this.params.name;
+    const open = new Map<string, string>();
+    let thoughtText = '';
+    const items = new CodexTurnItems((event) => {
+      const base = { subagentId, round: 1, timestamp: Date.now() };
+      if (event.type !== 'step') {
+        const thought = event.type === 'thought_delta';
+        if (thought) thoughtText += event.text;
+        this.emitter.emit(AgentEventType.STREAM_TEXT, {
+          ...base,
+          thought,
+          text: event.text,
+        });
+        return;
+      }
+      const { id, status, title } = event.step;
+      let callId = open.get(id);
+      const name = 'codex';
+      if (!callId) {
+        callId = randomUUID();
+        open.set(id, callId);
+        this.counts.totalToolCalls++;
+        this.emitter.emit(AgentEventType.TOOL_CALL, {
+          ...base,
+          callId,
+          name,
+          args: { description: title },
+          description: title,
+        });
+      }
+      if (status === 'running') return;
+      open.delete(id);
+      const success = status === 'completed';
+      if (success) this.counts.successfulToolCalls++;
+      else this.counts.failedToolCalls++;
+      const responseParts = [
+        { functionResponse: { id: callId, name, response: { status } } },
+      ];
+      this.emitter.emit(AgentEventType.TOOL_RESULT, {
+        ...base,
+        callId,
+        name,
+        success,
+        responseParts,
+        resultDisplay: status,
+      });
+      this.emitter.emit(AgentEventType.TOOL_RESPONSES_FINALIZED, {
+        ...base,
+        responses: [{ callId, responseParts, success }],
+      });
+    });
     const abort = () => this.controller.abort(signal?.reason);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -448,6 +526,7 @@ class CodexSubagentExecutor implements SubagentExecutor {
           .join('\n\n'),
         this.sandbox,
         this.controller.signal,
+        items,
       );
       this.terminateMode = this.controller.signal.aborted
         ? AgentTerminateMode.CANCELLED
@@ -462,11 +541,12 @@ class CodexSubagentExecutor implements SubagentExecutor {
     } finally {
       signal?.removeEventListener('abort', abort);
       this.durationMs = Date.now() - start;
+      items.close();
       this.emitter.emit(AgentEventType.ROUND_TEXT, {
         subagentId,
         round: 1,
         text: this.finalText,
-        thoughtText: '',
+        thoughtText,
         timestamp: Date.now(),
       });
       this.emitter.emit(AgentEventType.FINISH, {
@@ -474,9 +554,7 @@ class CodexSubagentExecutor implements SubagentExecutor {
         terminateReason: this.terminateMode,
         rounds: 1,
         totalDurationMs: this.durationMs,
-        totalToolCalls: 0,
-        successfulToolCalls: 0,
-        failedToolCalls: 0,
+        ...this.counts,
         timestamp: Date.now(),
       });
     }
@@ -501,10 +579,10 @@ class CodexSubagentExecutor implements SubagentExecutor {
     return {
       rounds: this.execution ? 1 : 0,
       totalDurationMs: this.durationMs,
-      totalToolCalls: 0,
-      successfulToolCalls: 0,
-      failedToolCalls: 0,
-      successRate: 0,
+      ...this.counts,
+      successRate: this.counts.totalToolCalls
+        ? (100 * this.counts.successfulToolCalls) / this.counts.totalToolCalls
+        : 0,
       inputTokens: 0,
       outputTokens: 0,
       thoughtTokens: 0,

@@ -8,6 +8,26 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'Reads outside the workspace require manual approval in AUTO mode.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'Writes outside the workspace require manual approval in AUTO mode.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'Commands outside the workspace require manual approval in AUTO mode.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'Rewriting a commit requires manual approval in AUTO mode.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Auto mode previously blocked this exact action. Review it manually.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Auto mode reached its session denial limit{{detail}}. Review it manually.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Auto mode could not classify consecutive actions. Review this action manually.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.",
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually.",
   'Media upload failed. No video generation request was sent.':
     'Media upload failed. No video generation request was sent.',
   'Video submission timed out.': 'Video submission timed out.',
@@ -196,6 +216,8 @@ export default {
 
   'User level': 'User level',
   'Project level': 'Project level',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
@@ -237,6 +259,15 @@ export default {
   'Claude plugin marketplace': 'Claude plugin marketplace',
   Commands: 'Commands',
   'Components:': 'Components:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'not running: {{reason}}',
+  'Skipped:': 'Skipped:',
+  'hooks for {{events}}': 'hooks for {{events}}',
+  'Failures:': 'Failures:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} in this session, last: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'another Mod was disabled or removed; restart to run the rest',
   'Could not load this marketplace.': 'Could not load this marketplace.',
   'Current: {{scope}}': 'Current: {{scope}}',
   Disabled: 'Disabled',
@@ -399,6 +430,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',
   'toolDisplayName.WaitSubSessions': 'toolDisplayName.WaitSubSessions',
   'toolDisplayName.ListAgents': 'toolDisplayName.ListAgents',
+  'toolDisplayName.GetContextRemaining': 'toolDisplayName.GetContextRemaining',
   'toolDisplayName.TaskCreate': 'toolDisplayName.TaskCreate',
   'toolDisplayName.TaskUpdate': 'toolDisplayName.TaskUpdate',
   'toolDisplayName.TaskList': 'toolDisplayName.TaskList',
@@ -1233,6 +1265,9 @@ export default {
     'No extensions active in this workspace. Use --all to see all installed versions.',
   'Removes unreferenced versioned extensions.':
     'Removes unreferenced versioned extensions.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Checks the Mod in a local extension and lists what runs in Qwen Code.',
+  'The directory of the extension.': 'The directory of the extension.',
   'Show what would be pruned without modifying disk or store state.':
     'Show what would be pruned without modifying disk or store state.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1641,12 +1676,12 @@ export default {
     'No managed auto-memory entries matched: {{query}}',
   'Bind a GitHub pull request to this session':
     'Bind a GitHub pull request to this session',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'No PRs bound to this session.',
   'Bound PRs: {{list}}': 'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2460,6 +2495,9 @@ export default {
   'Background agent needs approval': 'Background agent needs approval',
   'Approve or deny the request above': 'Approve or deny the request above',
   'from nested agent': 'from nested agent',
+  'Requested by {{agent}}': 'Requested by {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" needs your approval. Send or clear your input to answer.',
   Running: 'Running',
   Pausing: 'Pausing',
   Paused: 'Paused',
@@ -3345,4 +3383,19 @@ export default {
     'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
   'advisory context only; use /permissions for enforced rules':
     'advisory context only; use /permissions for enforced rules',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR dependency set: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'PR dependency cleared: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+  'A PR cannot depend on itself.': 'A PR cannot depend on itself.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Cannot set a dependency on a review or verify PR.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Multiple bindings match PR #{{number}}; cannot choose a dependency target.',
+  'Failed to update PR dependency: {{message}}':
+    'Failed to update PR dependency: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR dependency conflict. Refresh with /pr before retrying.',
+  'Failed to update PR dependency.': 'Failed to update PR dependency.',
 };

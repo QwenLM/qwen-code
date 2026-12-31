@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
+import { z } from 'zod';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from './host.js';
 import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
@@ -174,8 +175,47 @@ function parseGitRefEntries(stdout: string): GitRefEntry[] {
   return entries;
 }
 
-export interface ManagedLocalState {
-  schemaVersion: 1;
+const localUser = z.strictObject({
+  actorId: z.uuidv4(),
+  username: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u),
+  role: z.enum(['ADMIN', 'MEMBER']),
+  enabled: z.boolean(),
+});
+
+const localTeam = z
+  .strictObject({
+    adminActorId: z.uuidv4(),
+    users: z.array(localUser),
+  })
+  .refine(
+    ({ adminActorId, users }) =>
+      new Set(users.map((user) => user.actorId)).size === users.length &&
+      new Set(users.map((user) => user.username)).size === users.length &&
+      users.some(
+        (user) =>
+          user.actorId === adminActorId &&
+          user.role === 'ADMIN' &&
+          user.enabled,
+      ),
+  );
+
+type LocalIdentity =
+  | { schemaVersion: 1; team?: never }
+  | { schemaVersion: 2; team: z.infer<typeof localTeam> };
+
+function initialIdentity(team: boolean): LocalIdentity {
+  if (!team) return { schemaVersion: 1 };
+  const actorId = randomUUID();
+  return {
+    schemaVersion: 2,
+    team: {
+      adminActorId: actorId,
+      users: [{ actorId, username: 'admin', role: 'ADMIN', enabled: true }],
+    },
+  };
+}
+
+export type ManagedLocalState = LocalIdentity & {
   installationId: string;
   publicToken: string;
   signingKey: string;
@@ -187,7 +227,7 @@ export interface ManagedLocalState {
   javaPort: number;
   harnessPort: number;
   internalPort?: number;
-}
+};
 
 const HEX_SECRETS = [
   'publicToken',
@@ -202,7 +242,11 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     throw new Error('Invalid local state');
   const state = value as Record<string, unknown>;
   if (
-    state['schemaVersion'] !== 1 ||
+    !(
+      (state['schemaVersion'] === 1 && state['team'] === undefined) ||
+      (state['schemaVersion'] === 2 &&
+        localTeam.safeParse(state['team']).success)
+    ) ||
     typeof state['installationId'] !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
       state['installationId'],
@@ -253,7 +297,16 @@ async function freePort(): Promise<number> {
   });
 }
 
+function assertLocalMode(state: ManagedLocalState, team = false): void {
+  if ((state.schemaVersion === 2) !== team) {
+    throw new Error(
+      'Managed directory mode mismatch. Use --team only with a team directory or choose a fresh --managed-data-dir.',
+    );
+  }
+}
+
 export interface OpenManagedLocalStateOptions {
+  team?: boolean;
   cliVersion?: string;
   serverJarPath?: string;
   runtimeFingerprint?: string;
@@ -276,9 +329,16 @@ export interface ManagedLocalStateHandle {
   release(): Promise<void>;
 }
 
-export function resolveManagedLocalStateDirectory(directory?: string): string {
+export function resolveManagedLocalStateDirectory(
+  directory?: string,
+  team = false,
+): string {
   return resolveManagedLocalDataDirectory(
-    directory ?? path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+    directory ??
+      path.join(
+        Storage.getGlobalQwenDir(),
+        team ? 'managed-local-team' : 'managed-local',
+      ),
   );
 }
 
@@ -786,7 +846,7 @@ async function assertUntrackedInGitAncestor(
   }
 }
 
-async function validateGitAncestors(canonical: string): Promise<string[]> {
+function assertManagedLocalGitPathShape(canonical: string): void {
   if (canonical.split(/[\\/]+/u).some((segment) => segment === '.git')) {
     throw new Error(
       `Managed data directory "${canonical}" cannot be inside a .git metadata directory. Use --managed-data-dir outside the repository metadata.`,
@@ -797,6 +857,10 @@ async function validateGitAncestors(canonical: string): Promise<string[]> {
       `Managed data directory "${canonical}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
     );
   }
+}
+
+async function validateGitAncestors(canonical: string): Promise<string[]> {
+  assertManagedLocalGitPathShape(canonical);
   const gitAncestors = await findGitAncestors(canonical);
   if (await isReservedDataRoot(canonical)) {
     throw new Error(
@@ -821,6 +885,48 @@ async function validateGitAncestors(canonical: string): Promise<string[]> {
     await assertUntrackedInGitAncestor(gitRoot, canonical);
   }
   return gitAncestors;
+}
+
+function assertValidH2DataPath(canonical: string): void {
+  if (canonical.includes(';')) {
+    throw new Error(
+      'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
+    );
+  }
+}
+
+function assertManagedLocalH2EdgeWhitespace(canonical: string): void {
+  if (canonical.trim() !== canonical) {
+    throw new Error(
+      `Managed data directory "${canonical}" must not have leading or trailing whitespace.`,
+    );
+  }
+}
+
+export function assertManagedLocalH2PathShape(canonical: string): void {
+  assertManagedLocalGitPathShape(canonical);
+  assertManagedLocalH2EdgeWhitespace(canonical);
+  assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestorePath(
+  canonical: string,
+): Promise<void> {
+  assertManagedLocalH2EdgeWhitespace(canonical);
+  // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
+  if ((await validateGitAncestors(canonical)).length > 0) {
+    throw new Error(
+      `Managed data directory "${canonical}" must be outside every Git worktree. Use a directory outside the project.`,
+    );
+  }
+  assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestoreTarget(
+  canonical: string,
+): Promise<void> {
+  await validateManagedLocalH2RestorePath(canonical);
+  await chmod(canonical, 0o700);
 }
 
 async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
@@ -949,7 +1055,13 @@ export async function resetManagedLocalStorageBeforeStartup(
       options?.reasonNote ?? 'Explicit --reset-local-storage archive and reset',
     now: options?.now,
     ...(hasStateFile
-      ? { validateStateBeforeReset: readValidatedManagedLocalStateFile }
+      ? {
+          validateStateBeforeReset: async (dir: string) => {
+            const state = await readValidatedManagedLocalStateFile(dir);
+            assertLocalMode(state);
+            return state;
+          },
+        }
       : {}),
   });
   return {
@@ -959,10 +1071,10 @@ export async function resetManagedLocalStorageBeforeStartup(
 }
 
 export async function openManagedLocalState(
-  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  directory?: string,
   options?: OpenManagedLocalStateOptions,
 ): Promise<ManagedLocalStateHandle> {
-  const requested = resolveManagedLocalDataDirectory(directory);
+  const requested = resolveManagedLocalStateDirectory(directory, options?.team);
   const preCreateCanonical = await canonicalizeBeforeCreate(requested);
   let ambientGitAncestors = await validateGitAncestors(preCreateCanonical);
   await mkdir(requested, { recursive: true, mode: 0o700 });
@@ -1001,6 +1113,7 @@ export async function openManagedLocalState(
     const entries = await readdir(canonical);
     if (entries.includes('state.json')) {
       state = await readValidatedManagedLocalStateFile(canonical);
+      assertLocalMode(state, options?.team);
       if (options?.requireInternalPort && state.internalPort === undefined) {
         let internalPort = await freePort();
         while (
@@ -1038,7 +1151,7 @@ export async function openManagedLocalState(
       ];
       const secret = () => randomBytes(32).toString('hex');
       state = {
-        schemaVersion: 1,
+        ...initialIdentity(options?.team ?? false),
         installationId: randomUUID(),
         publicToken: secret(),
         signingKey: secret(),
@@ -1069,10 +1182,8 @@ export async function openManagedLocalState(
     const database = options?.database ?? { engine: 'h2' as const };
     const databaseTarget =
       database.engine === 'mysql' ? database.displayTarget : undefined;
-    if (database.engine === 'h2' && canonical.includes(';')) {
-      throw new Error(
-        'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
-      );
+    if (database.engine === 'h2') {
+      assertValidH2DataPath(canonical);
     }
     const cliVersion =
       options?.cliVersion ?? (await getServeHost().getVersion());
@@ -1131,8 +1242,10 @@ export async function openManagedLocalState(
       ) =>
         diagnoseManagedLocalStartupFailure({
           dataDirectory: canonical,
+          team: state.schemaVersion === 2,
           logPath,
           logStartOffset,
+          runtimeFingerprint,
           backupPath:
             storageBackup.backupPath ?? storageBackup.latestBackupPath,
           originalError,

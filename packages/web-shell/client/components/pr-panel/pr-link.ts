@@ -8,13 +8,13 @@ import { createContext, useContext } from 'react';
 
 export const OPEN_PR_PANEL_EVENT = 'qwen:open-pr-panel';
 
-export type PrPanelSection = 'summary' | 'changes';
+export type PrPanelSection = 'summary' | 'changes' | 'guide';
 
 export interface ParsedGitHubPrLink {
   host: string;
   owner: string;
   repo: string;
-  /** 'owner/repo' for github.com, or 'host/owner/repo' for GHES hosts */
+  /** 'host/owner/repo', including github.com */
   repoSlug: string;
   number: number;
   section: PrPanelSection;
@@ -86,8 +86,10 @@ export function parseGitHubPrUrl(href: string): ParsedGitHubPrLink | null {
   }
 
   const [, owner, repo, resource, numberStr, subpage] = segments;
+  const lowerResource = resource?.toLowerCase();
+  const lowerSubpage = subpage?.toLowerCase();
   if (
-    resource !== 'pull' ||
+    lowerResource !== 'pull' ||
     !owner ||
     !repo ||
     !numberStr ||
@@ -99,9 +101,9 @@ export function parseGitHubPrUrl(href: string): ParsedGitHubPrLink | null {
   }
 
   let section: PrPanelSection;
-  if (subpage === undefined || subpage === 'commits') {
+  if (lowerSubpage === undefined || lowerSubpage === 'commits') {
     section = 'summary';
-  } else if (subpage === 'files') {
+  } else if (lowerSubpage === 'files') {
     section = 'changes';
   } else {
     return null;

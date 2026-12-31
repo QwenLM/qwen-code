@@ -36,6 +36,7 @@ import type {
   ChannelProactiveDeliveryError,
   ChannelOutputSegmentContext,
   ChannelOutputSegmentEndReason,
+  ChannelResponseOutcome,
   ChannelTaskLifecycleEvent,
   ChannelUserInputRequestContext,
   ObservedChannelContactGraph,
@@ -5740,42 +5741,63 @@ describe('FeishuChannel', () => {
       expect(cardSessions.has('inbound_1')).toBe(false);
     });
 
-    it('marks completed cards with the completed status label', async () => {
-      const channel = createChannel();
-      const sessionToInboundMsg = getPrivateMethod<Map<string, string>>(
-        channel,
-        'sessionToInboundMsg',
-      );
-      const cardSessions = getPrivateMethod<Map<string, unknown>>(
-        channel,
-        'cardSessions',
-      );
-      sessionToInboundMsg.set('session_1', 'inbound_1');
-      cardSessions.set('inbound_1', {
-        messageId: 'om_valid_message_id',
-        created: true,
-        creating: false,
-        stopped: false,
-        accumulatedText: 'answer',
-        lastUpdateAt: Date.now(),
-      });
+    it.each([
+      { cap: undefined, status: '已完成' },
+      { cap: true, status: '已失败，请重试' },
+    ] as const)(
+      'finalizes the answer card with $status',
+      async ({ cap, status }) => {
+        const text = cap
+          ? 'partial answer\n\nTool-call limit reached.'
+          : 'final answer';
+        const channel = createChannel();
+        const sessionToInboundMsg = getPrivateMethod<Map<string, string>>(
+          channel,
+          'sessionToInboundMsg',
+        );
+        const cardSessions = getPrivateMethod<Map<string, unknown>>(
+          channel,
+          'cardSessions',
+        );
+        sessionToInboundMsg.set('session_1', 'inbound_1');
+        cardSessions.set('inbound_1', {
+          messageId: 'om_valid_message_id',
+          created: true,
+          creating: false,
+          stopped: false,
+          accumulatedText: 'answer',
+          lastUpdateAt: Date.now(),
+        });
 
-      const updateCard = vi.fn().mockResolvedValue(true);
-      (channel as unknown as { updateCard: typeof updateCard }).updateCard =
-        updateCard;
+        const updateCard = vi.fn().mockResolvedValue(true);
+        (channel as unknown as { updateCard: typeof updateCard }).updateCard =
+          updateCard;
 
-      await getPrivateMethod<
-        (chatId: string, fullText: string, sessionId: string) => Promise<void>
-      >(channel, 'onResponseComplete').call(
-        channel,
-        'oc_chat_id',
-        'final answer',
-        'session_1',
-      );
+        await getPrivateMethod<
+          (
+            chatId: string,
+            fullText: string,
+            sessionId: string,
+            segment: ChannelOutputSegmentContext | undefined,
+            outcome: ChannelResponseOutcome,
+          ) => Promise<void>
+        >(channel, 'onResponseComplete').call(
+          channel,
+          'oc_chat_id',
+          text,
+          'session_1',
+          undefined,
+          cap
+            ? { type: 'failed', error: new Error('Tool-call limit reached.') }
+            : { type: 'completed' },
+        );
 
-      expect(updateCard.mock.calls[0]![1]).toContain('final answer');
-      expect(updateCard.mock.calls[0]![4]).toBe('已完成');
-    });
+        expect(updateCard).toHaveBeenCalledTimes(1);
+        expect(updateCard.mock.calls[0]![1]).toBe(text);
+        expect(updateCard.mock.calls[0]![4]).toBe(status);
+        expect(cardSessions.has('inbound_1')).toBe(false);
+      },
+    );
 
     it('awaits an in-flight throttled streaming PATCH before the completion patch', async () => {
       vi.useFakeTimers();

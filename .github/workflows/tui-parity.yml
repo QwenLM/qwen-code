@@ -10,8 +10,10 @@ on:
       - 'patches/**'
       - 'esbuild.config.js'
       - '.github/workflows/tui-parity.yml'
-      - '.github/actions/**'
-      - '.github/scripts/**'
+      - '.github/actions/pnpm-store-cache/**'
+      - '.github/actions/self-hosted-node/**'
+      - '.github/scripts/check-disk-floor.sh'
+      - '.github/scripts/tui-parity-acceptance.sh'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -44,6 +46,9 @@ on:
 concurrency:
   group: '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}'
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+env:
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
 jobs:
   changes:
@@ -109,10 +114,10 @@ jobs:
               /(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig[^/]*\.json)$/,
               /^(\.npmrc|\.nvmrc|esbuild\.config\.js)$/,
               /^patches\//,
-              /^\.github\/(actions\/|scripts\/|workflows\/tui-parity\.yml$)/,
+              /^\.github\/(actions\/(pnpm-store-cache|self-hosted-node)\/|scripts\/(check-disk-floor|tui-parity-acceptance)\.sh$|workflows\/tui-parity\.yml$)/,
               /^scripts\/(tui-parity\/|tests\/(e2e-workflow|tui-impact)\.test\.js$|build|prepare|copy_|generate-git|cli-entry)/,
               /^packages\/core\/src\/config\/config\./,
-              /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
+              /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime|opentui-assets)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
               /^packages\/settings\/src\/config\/settings\./,
               /^packages\/serve\/src\/support\/config\/config\./,
               /^integration-tests\/(test-helper|interactive\/interactive-session\.|vitest|installed\/)/,

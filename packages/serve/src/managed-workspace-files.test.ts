@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { closeSync, openSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   readWorkspaceFiles,
+  sessionWorkspaceFileScope,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
 
@@ -479,6 +481,207 @@ describe('Managed Workspace file snapshots', () => {
     await expect(request('read', { path: 'input' })).rejects.toThrow();
   });
 
+  it.each([0, 262144])(
+    'returns a complete editor snapshot of %i bytes without widening references',
+    async (length) => {
+      const text = length
+        ? '\uFEFF' +
+          '\u0001'.repeat(40956) +
+          '你好\r\n' +
+          'x'.repeat(length - 40967)
+        : '';
+      const bytes = Buffer.from(text);
+      expect(bytes.length).toBe(length);
+      await fs.writeFile(path.join(root, '文.txt'), bytes);
+      await expect(request('read', { path: '文.txt' })).rejects.toThrow();
+      const chunks: Buffer[] = [];
+      let offset = 0;
+      let snapshot: unknown;
+      do {
+        const files = await request('read-editor', {
+          path: '文.txt',
+          offset,
+          snapshot,
+        });
+        expect(files).toMatchObject({
+          protocolVersion: 1,
+          path: '文.txt',
+          byteLength: length,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          snapshot: snapshot ?? expect.stringMatching(/^[a-f0-9]{64}$/),
+          offset,
+        });
+        expect(files).not.toHaveProperty('text');
+        const frame = {
+          protocolVersion: 1,
+          ok: true,
+          result: { qwenVersion: '0.31.0', files },
+        };
+        expect(
+          Buffer.byteLength(JSON.stringify(frame)) + 1,
+        ).toBeLessThanOrEqual(65536);
+        snapshot = files['snapshot'];
+        const chunk = Buffer.from(files['data'] as string, 'base64');
+        expect(chunk.length).toBe(Math.min(40960, length - offset));
+        chunks.push(chunk);
+        offset += chunk.length;
+      } while (offset < length);
+      expect(Buffer.concat(chunks).equals(bytes)).toBe(true);
+    },
+  );
+
+  it('rejects changed and unpinned editor chunks, invalid bytes and links', async () => {
+    const file = path.join(root, 'input');
+    const fields = { path: 'input', offset: 0 };
+    await fs.writeFile(file, 'a'.repeat(50000));
+    const first = await request('read-editor', fields);
+    const next = { ...fields, offset: 40960, snapshot: first['snapshot'] };
+    await expect(
+      request('read-editor', { ...next, snapshot: undefined }),
+    ).rejects.toThrow();
+    await fs.writeFile(file, 'b'.repeat(40960) + 'a'.repeat(9040));
+    await expect(request('read-editor', next)).rejects.toMatchObject({
+      code: 'ssh_runtime_file_changed',
+    });
+    for (const [bytes, code] of [
+      [Buffer.from([0xff]), 'ssh_runtime_file_unsupported_content'],
+      [Buffer.from('a\0b'), 'ssh_runtime_file_unsupported_content'],
+      [Buffer.alloc(262145, 97), 'ssh_runtime_file_too_large'],
+    ] as const) {
+      await fs.writeFile(file, bytes);
+      await expect(request('read-editor', fields)).rejects.toMatchObject({
+        code,
+      });
+    }
+    await fs.writeFile(file, 'plain');
+    await fs.symlink(file, path.join(root, 'link'));
+    await fs.symlink(root, path.join(root, 'alias'));
+    for (const relative of [
+      'link',
+      'alias/input',
+      '../secret',
+      '.git/config',
+    ]) {
+      await expect(
+        request('read-editor', { ...fields, path: relative }),
+      ).rejects.toThrow();
+    }
+    await expect(request('query', { directory: 'alias' })).rejects.toThrow();
+  });
+
+  it('paginates a sorted directory by returned count, including byte-limited pages', async () => {
+    const directory = 'dir';
+    const dir = path.join(root, directory);
+    await fs.mkdir(dir);
+    const names = Array.from(
+      { length: 107 },
+      (_, i) => `${106 - i}-${'中'.repeat(80)}`,
+    );
+    await Promise.all(
+      names.map((name) => fs.writeFile(path.join(dir, name), '')),
+    );
+    await fs.mkdir(path.join(dir, '.git'));
+    await fs.symlink(root, path.join(dir, 'link'));
+    const seen: string[] = [];
+    let cursor: unknown;
+    do {
+      const page = await request('query', { directory, cursor });
+      expect(page['maxEditBytes']).toBe(262144);
+      expect(page['cursor']).toBe(cursor);
+      const entries = page['entries'] as Array<{ name: string }>;
+      expect(entries.length).toBeGreaterThan(0);
+      expect(entries.length).toBeLessThan(50);
+      expect(Buffer.byteLength(JSON.stringify(entries))).toBeLessThanOrEqual(
+        24 * 1024,
+      );
+      seen.push(...entries.map((entry) => entry.name));
+      expect(seen.length).toBeLessThanOrEqual(names.length);
+      cursor = page['nextCursor'];
+      expect(page['truncated']).toBe(cursor !== undefined);
+    } while (cursor);
+    expect(seen).toEqual(names.sort());
+  });
+
+  it('binds continuation to the same listing and scope and keeps searches unpaged', async () => {
+    const names = Array.from({ length: 100 }, (_, i) => `file-${i}`);
+    await Promise.all(
+      names.map((name) => fs.writeFile(path.join(root, name), '')),
+    );
+    const scope = { scopeRevision: 'a'.repeat(64) };
+    const first = await request('query', scope);
+    const cursor = first['nextCursor'] as string;
+    expect(cursor.length).toBeLessThanOrEqual(2048);
+    const second = await request('query', { ...scope, cursor });
+    expect(second['entries']).toHaveLength(50);
+    expect(second['truncated']).toBe(false);
+    expect(second).not.toHaveProperty('nextCursor');
+    expect(
+      [first, second].flatMap((page) =>
+        (page['entries'] as Array<{ name: string }>).map((entry) => entry.name),
+      ),
+    ).toEqual(names.sort());
+    const search = await request('query', { query: 'file-' });
+    expect(search['truncated']).toBe(true);
+    expect(search).not.toHaveProperty('nextCursor');
+    for (const fields of [
+      { cursor, query: 'file-' },
+      { cursor, scopeRevision: 'b'.repeat(64) },
+      { cursor: cursor.replace(/^50/, '51') },
+      { cursor: 'x'.repeat(2049) },
+    ]) {
+      await expect(request('query', { ...scope, ...fields })).rejects.toThrow();
+    }
+    await fs.rename(path.join(root, names[0]!), path.join(root, 'z'));
+    await expect(request('query', { ...scope, cursor })).rejects.toMatchObject({
+      code: 'ssh_runtime_file_changed',
+    });
+  });
+
+  it('refuses a directory opened through a temporarily replaced ancestor', async () => {
+    const parent = path.join(root, 'parent');
+    const privateDir = path.join(root, '.qwen-managed-private');
+    await fs.mkdir(path.join(parent, 'src'), { recursive: true });
+    await fs.mkdir(path.join(privateDir, 'src'), { recursive: true });
+    await fs.writeFile(path.join(privateDir, 'src', 'secret'), '');
+    await fs.utimes(root, 1, 1);
+    const opendir = fs.opendir;
+    const open = vi.spyOn(fs, 'opendir').mockImplementationOnce(async (dir) => {
+      await fs.rename(parent, `${parent}-old`);
+      await fs.symlink(privateDir, parent);
+      try {
+        return await opendir(dir);
+      } finally {
+        await fs.unlink(parent);
+        await fs.rename(`${parent}-old`, parent);
+      }
+    });
+    try {
+      await expect(
+        request('query', { directory: 'parent/src' }),
+      ).rejects.toMatchObject({ code: 'ssh_runtime_file_changed' });
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('reports terminal truncation when the scan budget expires', async () => {
+    await fs.writeFile(path.join(root, 'a'), '');
+    await fs.writeFile(path.join(root, 'b'), '');
+    const now = vi
+      .spyOn(Date, 'now')
+      .mockReturnValueOnce(0)
+      .mockReturnValueOnce(1)
+      .mockReturnValue(2001);
+    try {
+      const page = await request('query');
+      expect(page['entries']).toHaveLength(1);
+      expect(page['truncated']).toBe(true);
+      expect(page).not.toHaveProperty('nextCursor');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('bounds both directory results and escaped snapshot bytes', async () => {
     await Promise.all(
       Array.from({ length: 60 }, (_, n) =>
@@ -493,5 +696,80 @@ describe('Managed Workspace file snapshots', () => {
       'unavailable',
     );
     expect(await fs.readdir(root)).toHaveLength(61);
+  });
+
+  it('rejects case-folded reserved paths, trailing-slash worktree scopes, and same-tick symlink swaps', async () => {
+    for (const reserved of [
+      '.GIT',
+      '.Git/config',
+      '.QWEN-MANAGED-STORAGE.JSON',
+      '.QWEN-CHILD-WORKSPACES/a',
+    ]) {
+      await expect(request('read', { path: reserved })).rejects.toMatchObject({
+        code: 'ssh_runtime_file_invalid_path',
+      });
+    }
+    for (const badCwd of [
+      '.qwen-managed-worktrees/wt1/',
+      '.qwen-managed-worktrees/wt1/.',
+    ]) {
+      expect(() =>
+        sessionWorkspaceFileScope(
+          {
+            sessionId: 's1',
+            contextDigest: `sha256:${'a'.repeat(64)}`,
+            worktreeId: 'wt1',
+            worktreeRevision: 1,
+            cwdRelative: badCwd,
+            worktreeRootIdentity: { device: '1', inode: '2' },
+          },
+          badCwd,
+        ),
+      ).toThrow();
+    }
+    const parent = path.join(root, 'same-tick');
+    const outside = path.join(root, '.qwen-managed-outside');
+    await fs.mkdir(path.join(parent, 'sub'), { recursive: true });
+    await fs.mkdir(path.join(outside, 'sub'), { recursive: true });
+    await fs.writeFile(path.join(parent, 'sub', 'file.txt'), 'inside');
+    await fs.writeFile(path.join(outside, 'sub', 'file.txt'), 'outside');
+    const realOpen = fs.open.bind(fs);
+    for (const op of ['query', 'read'] as const) {
+      let swapped = false;
+      const spy = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (target, flags, mode) => {
+          if (!swapped && String(target).startsWith(path.join(parent, 'sub'))) {
+            swapped = true;
+            await fs.rename(parent, `${parent}-old`);
+            await fs.symlink(outside, parent);
+            try {
+              return await realOpen(target, flags, mode);
+            } finally {
+              await fs.unlink(parent);
+              await fs.rename(`${parent}-old`, parent);
+            }
+          }
+          return realOpen(target, flags, mode);
+        });
+      try {
+        if (op === 'query' && process.platform !== 'linux') {
+          await request('query', { directory: 'same-tick/sub' });
+          expect(swapped).toBe(false);
+        } else {
+          await expect(
+            request(
+              op,
+              op === 'query'
+                ? { directory: 'same-tick/sub' }
+                : { path: 'same-tick/sub/file.txt' },
+            ),
+          ).rejects.toMatchObject({ code: 'ssh_runtime_file_changed' });
+          expect(swapped).toBe(true);
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    }
   });
 });

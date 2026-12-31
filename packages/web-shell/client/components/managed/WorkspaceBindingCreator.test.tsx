@@ -2532,10 +2532,13 @@ describe('WorkspaceBindingCreator', () => {
     provider.workspaceBinding = {
       ...provider.workspaceBinding!,
       directories,
+      listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
+      restoreWorkspace: vi.fn(),
       list: vi.fn().mockResolvedValue({
         data: [],
         supported: true,
         canImportLocalDirectory: true,
+        canRestoreWorkspace: true,
       }),
     };
     await render();
@@ -2653,6 +2656,33 @@ describe('WorkspaceBindingCreator', () => {
       localPath: '/Users/local/project',
       idempotencyKey: 'local-import-pending',
     });
+  });
+
+  it('does not refocus the opener when closing into the directory picker', async () => {
+    workspaceCreation();
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const focusSpy = vi.spyOn(opener, 'focus');
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      directories: vi.fn().mockResolvedValue({
+        root: '/linux/projects',
+        cwdRelative: '.',
+        entries: [],
+      }),
+      list: vi.fn().mockResolvedValue({
+        data: [],
+        supported: true,
+        canImportLocalDirectory: true,
+      }),
+    };
+    await render(true, false, undefined, { workspaceCreationOpen: true });
+    await click('Choose existing directory');
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(document.querySelector('#add-workspace-path')).not.toBeNull();
+    expect(focusSpy).not.toHaveBeenCalled();
+    opener.remove();
   });
 
   it('selects an existing Linux project and restores its directory after reload', async () => {

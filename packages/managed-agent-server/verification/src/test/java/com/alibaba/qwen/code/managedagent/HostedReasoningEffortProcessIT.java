@@ -205,9 +205,7 @@ class HostedReasoningEffortProcessIT {
     }
 
     private String turnStatus(JdbcTemplate jdbc, String sessionId, String turnId) {
-        return jdbc.queryForObject(
-                "SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
-                String.class, tenant, sessionId, turnId);
+        return HostedGateTestSupport.turnStatus(jdbc, tenant, sessionId, turnId);
     }
 
     private JsonNode requestForMarker(String marker) {

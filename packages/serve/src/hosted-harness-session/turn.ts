@@ -19,12 +19,17 @@ import {
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { forceFlushTraces } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../support/utils/stdioHelpers.js';
+import {
+  sanitizeDaemonLogLine,
+  writeStderrLineSafe,
+} from '../support/utils/stdioHelpers.js';
 import {
   type HostedActionParkRegistration,
   registerHostedActionPark,
@@ -48,6 +53,7 @@ import {
   readHostedFileHistory,
 } from '../hosted-file-history.js';
 import type { HostedHarnessInstance } from '../hosted-harness-instance.js';
+import { isHostedPublicPlanProfile } from '../hosted-plan-mode.js';
 import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
@@ -93,6 +99,11 @@ import {
 } from '../hosted-tool-approval.js';
 import { oweHostedTurnCleanup } from '../hosted-turn-cleanup.js';
 import {
+  parseHostedTurnSettings,
+  readHostedHostInstructions,
+  readHostedTurnSettings,
+} from '../hosted-turn-settings.js';
+import {
   finishHostedTurnTiming,
   HOSTED_TURN_RECEIVED_HEADER,
   markHostedTurn,
@@ -107,6 +118,10 @@ import {
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
 import type { HostedTurnTokenCounts } from '../hosted-turn-token-counts.js';
+import {
+  HostedLoopDetectedError,
+  type HostedLoopStop,
+} from '../hosted-turn-tool-call-cap.js';
 import { readHostedQuestionDecision } from '../hosted-user-question.js';
 import { isHostedWakeContinuationId } from '../hosted-wake-continuation.js';
 import {
@@ -129,6 +144,7 @@ import {
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { extensionAgentsOf } from './configuration-routes.js';
 import { startHostedEventIngest } from './event-ingest.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
@@ -156,6 +172,7 @@ import {
   type HostedSession,
   type HostedSuspensionStats,
 } from './session-state.js';
+import type { HostedSessionSuspension } from './session-suspension.js';
 import {
   parkNeedsNoRuntimeSettlement,
   settleCancelledHarnessTurn,
@@ -203,7 +220,7 @@ function settledTurnOutcome(abort: AbortController): {
 }
 
 /** What the prompt route just committed, so its Turn need not read it back. */
-interface AdmittedHostedPrompt {
+interface AdmittedHostedPrompt extends ManagedTurnSettings {
   readonly input?: ReturnType<typeof parseHostedInput>;
   readonly modelSelection?: HostedModelSelection;
   readonly approvalSelection?: HostedApprovalSelection;
@@ -234,6 +251,26 @@ function isExternalShellNonAskingMode(
     toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
     mode !== 'default' &&
     mode !== 'auto-edit'
+  );
+}
+
+/** The pinned settings of a Turn that was not just admitted here. */
+export async function hostedTurnSettings(
+  session: HostedSession,
+  promptId: string,
+): Promise<ManagedTurnSettings> {
+  return await readHostedTurnSettings(session.managed, promptId, () =>
+    Promise.resolve(session.stores?.turnSettings(promptId)),
+  );
+}
+
+/** The Skills of a Turn that was not just admitted here. */
+export async function hostedTurnSkills(
+  session: HostedSession,
+  promptId: string,
+): Promise<HostedSession['skills']> {
+  return session.skills?.without(
+    (await hostedTurnSettings(session, promptId)).disabledSkills,
   );
 }
 
@@ -385,6 +422,31 @@ async function rememberRecoveredAdmission(
   } catch {
     // Let executeHostedTurn surface invalid admission records through its normal error path.
   }
+}
+
+// A draining Harness gives a running Turn away here instead of holding the
+// process until the Turn ends.
+export async function waitAtStepBoundary(
+  session: HostedSession,
+  promptId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (session.poolAccepting?.() !== false || session.childDepth) return;
+  let frozen = false;
+  try {
+    await session.handOverStep?.({
+      promptId,
+      held: () => !signal.aborted,
+      freeze: () => (frozen = !signal.aborted),
+    });
+  } catch (cause) {
+    // Only the reversible checks can throw: the Turn goes on here instead.
+    writeStderrLineSafe(
+      `qwen serve: Hosted Harness step hand-over failed for prompt ${promptId}: ${sanitizeDaemonLogLine(String(cause))}`,
+    );
+  }
+  // Another Harness owns the Turn now: this one must never continue it.
+  if (frozen) await new Promise<never>(() => {});
 }
 
 export async function startHostedRecoveredTurn(
@@ -597,6 +659,23 @@ export async function executeHostedTurn(
   const ephemeralDeltasEnabled =
     (admitted === undefined || admitted.eventDelivery === 'ingest') &&
     session.stores?.supportsEphemeralTextDeltas?.() === true;
+  const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
+  const deltaBuffer = () =>
+    ephemeralDeltasEnabled
+      ? ensureHostedPromptDeltaBuffer(session, promptId)
+      : undefined;
+  const onWorkspaceWait = (call: { callId: string; name: string }) =>
+    deltaBuffer()?.workspaceWait(
+      call,
+      () => authority.committedSequence,
+      wakeIngest,
+    );
+  const onWorkspaceWaitResolved = (call: { callId: string; name: string }) =>
+    deltaBuffer()?.workspaceWaitResolved(
+      call,
+      () => authority.committedSequence,
+      wakeIngest,
+    );
   if (resumeModel) {
     await harness.adoptPreparedContinuation(promptId, true);
     await new HostedTextDeltaStream(session.managed, promptId).retractOriginal(
@@ -718,11 +797,19 @@ export async function executeHostedTurn(
             promptId,
             questionRecoveryBroker,
           );
+          const call = {
+            callId: options.functionCallId,
+            name: options.toolName,
+          };
           const acquired = await acquireHostedQuestionRuntime(
             questionRecoveryBroker,
             plan.runtime,
             abort.signal,
-            options.expiresAt,
+            {
+              expiresAt: options.expiresAt,
+              onWait: () => onWorkspaceWait(call),
+              clearPersistedWait: () => onWorkspaceWaitResolved(call),
+            },
           );
           if (acquired)
             await waitForHostedQuestion({
@@ -971,15 +1058,13 @@ export async function executeHostedTurn(
               ))
           )
             inputRecord.uuid = `${initialQueued[0].id}:${initialQueued[0].revision}`;
-          // The model attempt follows with no effect in between, so the two
-          // commits share a transaction. A workflow runs before its next
-          // commit, and a Hook Session reads the Store first.
+          // The next pre-model commit (first Hook occurrence or model attempt)
+          // follows with no external effect in between, so they share a batch.
+          // A workflow runs before its next commit.
           await session.managed.sink.write(
             inputRecord,
             undefined,
-            workflowLaunch === undefined && !session.hooks
-              ? { batchWithNext: true }
-              : undefined,
+            workflowLaunch === undefined ? { batchWithNext: true } : undefined,
           );
           savedMessages.add(inputRecord);
           markHostedTurn('inputCommitted');
@@ -1000,14 +1085,11 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
-        const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
         const deltas = new HostedTextDeltaStream(
           session.managed,
           promptId,
           wakeIngest,
-          ephemeralDeltasEnabled
-            ? ensureHostedPromptDeltaBuffer(session, promptId)
-            : undefined,
+          deltaBuffer(),
           wakeIngest,
         );
         const commit = async (
@@ -1036,6 +1118,13 @@ export async function executeHostedTurn(
           return message.uuid;
         };
         const workspaceContext = { read: () => session.workspaceContext };
+        const turnSettings =
+          admitted ?? (await hostedTurnSettings(session, promptId));
+        const hostInstructions = await readHostedHostInstructions(
+          session,
+          turnSettings.hostInstructionsRef,
+        );
+        const skills = session.skills?.without(turnSettings.disabledSkills);
         // #13803: a workflow Turn owns no tool turn — its work is the
         // runner's own dispatch, and the Session's broker-backed tool
         // surface belongs to model turns.
@@ -1057,18 +1146,18 @@ export async function executeHostedTurn(
                 session.shell,
                 await hostedApprovalForTurn(session, promptId, admitted),
                 {
+                  onWorkspaceWait,
+                  onWorkspaceWaitResolved,
                   recoveryBroker: questionRecoveryBroker,
                   memory: session.memory,
                   memoryOnly: !session.toolProfile,
                   mcp: session.mcp,
                   clientFiles: session.clientFiles,
                   hooks: session.hooks,
-                  skills: session.skills,
-                  skillGrants: await refreshHostedSkillGrants(session),
+                  skills,
+                  skillGrants: await refreshHostedSkillGrants(session, skills),
                   restorePackages: async () =>
-                    session.extensions?.restoreRuntime(() =>
-                      session.hooks?.workerRestarted(),
-                    ),
+                    session.extensions?.restoreRuntime(),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
@@ -1086,6 +1175,7 @@ export async function executeHostedTurn(
                     : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
+                  askUserQuestionEnabled: session.askUserQuestionEnabled,
                   deliverables: session.stores?.deliverables,
                   deliverableTracking: (() => {
                     session.deliverableTracking?.untrackedWorkspacePaths.clear();
@@ -1111,6 +1201,9 @@ export async function executeHostedTurn(
                           promptId,
                         )
                     )?.planMode === true,
+                  shellEnvironment: turnSettings.shellEnvironment,
+                  hostInstructionsRef: turnSettings.hostInstructionsRef,
+                  disabledSkills: turnSettings.disabledSkills,
                 },
               )
             : undefined;
@@ -1156,6 +1249,7 @@ export async function executeHostedTurn(
         } else onResumeReady?.();
         let state: 'completed' | 'cancelled' | 'error' = 'completed';
         let stopReason = 'end_turn';
+        let loopStop: HostedLoopStop | undefined;
         const resumeTokenCounts = session.lastTurnTokenCounts;
         session.lastTurnTokenCounts = undefined;
         let finalTokenCounts: HostedTurnTokenCounts | undefined;
@@ -1198,6 +1292,7 @@ export async function executeHostedTurn(
                   modelConfig: session.modelConfig,
                   userInstructions: session.userInstructions,
                   workspaceInstructions: session.workspaceContext,
+                  hostInstructions,
                 })
               : await runHostedHarnessTextTurn({
                   sessionId,
@@ -1268,6 +1363,11 @@ export async function executeHostedTurn(
                             );
                           },
                         },
+                        registerSendNow: (trigger) => {
+                          if (session.active?.promptId === promptId) {
+                            session.active.sendQueuedUserMessagesNow = trigger;
+                          }
+                        },
                       }
                     : {}),
                   signal: abort.signal,
@@ -1294,9 +1394,12 @@ export async function executeHostedTurn(
                     session.managed.resources,
                   ),
                   userInstructions: session.userInstructions,
-                  skills: session.skills,
+                  hostInstructions,
+                  skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
+                  stepBoundary: () =>
+                    waitAtStepBoundary(session, promptId, abort.signal),
                   ...(resumeFromToolResults ? { resumeFromToolResults } : {}),
                   ...(resumeApproval
                     ? { initialRound: resumeApproval.plan.round + 1 }
@@ -1312,35 +1415,37 @@ export async function executeHostedTurn(
                     ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
-                  ...(!session.hooks
+                  ...(resumed
                     ? {
-                        prepareModel: async (
-                          prepared,
-                          round,
-                          pendingToolResults,
-                          context,
-                          captureUnsupported,
-                        ) => {
-                          if (captureUnsupported) return undefined;
-                          const snapshot = createHostedModelRequest(
-                            session.managed,
-                            promptId,
-                            prepared,
-                            round,
-                            pendingToolResults,
-                            context,
-                            session.streamOwner,
-                          );
-                          const ref = await publishHostedModelRequest(
-                            session.managed,
-                            snapshot,
-                            savedMessages,
-                          );
-                          deltas.bindMessageId(snapshot.messageId);
-                          return ref;
-                        },
+                        committedMessageSequence: (id: string) =>
+                          authority.committedEvent(`message:${id}`)?.sequence,
                       }
                     : {}),
+                  prepareModel: async (
+                    prepared,
+                    round,
+                    pendingToolResults,
+                    context,
+                    captureUnsupported,
+                  ) => {
+                    if (captureUnsupported) return undefined;
+                    const snapshot = createHostedModelRequest(
+                      session.managed,
+                      promptId,
+                      prepared,
+                      round,
+                      pendingToolResults,
+                      context,
+                      session.streamOwner,
+                    );
+                    const ref = await publishHostedModelRequest(
+                      session.managed,
+                      snapshot,
+                      savedMessages,
+                    );
+                    deltas.bindMessageId(snapshot.messageId);
+                    return ref;
+                  },
                   ...(deltas ? { textDeltas: deltas } : {}),
                   completeFinalOutput: async (attempt, usage, parts, model) => {
                     const message = messageRecord('assistant', parts, model);
@@ -1408,6 +1513,13 @@ export async function executeHostedTurn(
             stopReason = cause.code;
           if (
             stopReason === 'error' &&
+            cause instanceof HostedLoopDetectedError
+          ) {
+            stopReason = cause.code;
+            loopStop = cause.detail;
+          }
+          if (
+            stopReason === 'error' &&
             cause instanceof WorkflowStartCancelledError
           ) {
             // A registry-side cancel while the workflow start is held
@@ -1440,9 +1552,16 @@ export async function executeHostedTurn(
         if (toolTurn?.runtimeHeld) session.heldRuntimeTurns.add(promptId);
         turnResult = record(session, sessionId, 'system', null, {
           subtype: 'turn_result',
-          systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
+          systemPayload: {
+            promptId,
+            state,
+            stopReason,
+            endedAt: Date.now(),
+            ...(loopStop ? { loopStop } : {}),
+          },
         });
         onTurnResult?.(turnResult);
+        await forceFlushTraces(500).catch(() => undefined);
         await session.managed.sink.write(turnResult);
         session.eventIngests?.get(promptId)?.wake();
         try {
@@ -1524,6 +1643,7 @@ export async function executeHostedTurn(
     throw cause;
   }
   if (!turnResult) throw new Error('Hosted turn did not settle.');
+  await planHostedChannelReply(session, promptId);
   return turnResult;
 }
 
@@ -1536,6 +1656,7 @@ export function registerHostedPromptRoute({
   suspensionStats,
   cwd,
   releaseRecoveredRuntime,
+  evictSupersededResident,
 }: {
   app: Application;
   sessions: Map<string, HostedSession>;
@@ -1545,6 +1666,7 @@ export function registerHostedPromptRoute({
   suspensionStats: HostedSuspensionStats;
   cwd: string;
   releaseRecoveredRuntime: HostedRuntimeOwnership['releaseRecoveredRuntime'];
+  evictSupersededResident: HostedSessionSuspension['evictSupersededResident'];
 }): void {
   const admitPrompt = async (
     req: Request,
@@ -1593,15 +1715,8 @@ export function registerHostedPromptRoute({
         throw new Error('Approval selection is unavailable for this Session.');
       if (
         approvalSelection?.planMode &&
-        (![
-          'hosted-workspace-files/1',
-          'hosted-workspace-shell/1',
-          'hosted-workspace-shell/3',
-          'hosted-workspace-shell/4',
-        ].includes(session.toolProfile ?? '') ||
-          (session.childDepth ?? 0) !== 0 ||
-          session.mcp ||
-          session.hooks)
+        (!isHostedPublicPlanProfile(session.toolProfile) ||
+          (session.childDepth ?? 0) !== 0)
       )
         throw new Error('Public Plan mode is unavailable for this Session.');
     } catch {
@@ -1612,6 +1727,12 @@ export function registerHostedPromptRoute({
       modelSelection = parseHostedModelSelection(body?.['modelSelection']);
     } catch {
       return error(res, 400, 'invalid_hosted_model_selection');
+    }
+    let turnSettings: ManagedTurnSettings;
+    try {
+      turnSettings = parseHostedTurnSettings(body ?? {});
+    } catch {
+      return error(res, 400, 'invalid_hosted_turn_settings');
     }
     const workflowLaunch =
       Array.isArray(prompt) && prompt.length === 1
@@ -1724,6 +1845,10 @@ export function registerHostedPromptRoute({
           !isDeepStrictEqual(
             await readHostedTurnApprovalSelection(session.managed, promptId),
             approvalSelection,
+          ) ||
+          !isDeepStrictEqual(
+            await readHostedTurnSettings(session.managed, promptId),
+            turnSettings,
           )
         )
           return error(res, 409, 'hosted_prompt_conflict');
@@ -1752,6 +1877,18 @@ export function registerHostedPromptRoute({
       return admitPrompt(req, res, reconciled, true);
     }
     if (session.active) return error(res, 409, 'hosted_turn_active');
+    // A stopped writer admits no prompt. The control plane loads a Session that
+    // is gone again, and that load gets a new writer.
+    if (
+      session.managed.authority.writesStopped &&
+      unsettledInputs(session).size === 0 &&
+      (await evictSupersededResident(
+        req.params['id'],
+        session,
+        'writes-stopped',
+      )) === 'evicted'
+    )
+      return error(res, 404, 'hosted_session_not_found');
     // A Hook recovery fence is not terminal: reconcile the pending records
     // once — a non-cancelling poll, so no fenced occurrence re-dispatches —
     // and settle the turn the fence parked before the admission gate reads
@@ -1903,6 +2040,10 @@ export function registerHostedPromptRoute({
                     acceptedAdmission?.['approvalSelection'],
                   ),
                   approvalSelection,
+                ) ||
+                !isDeepStrictEqual(
+                  parseHostedTurnSettings(acceptedAdmission),
+                  turnSettings,
                 )
               ) {
                 if (!res.headersSent) error(res, 409, 'hosted_prompt_conflict');
@@ -2047,9 +2188,7 @@ export function registerHostedPromptRoute({
           systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
         });
       try {
-        await session.extensions?.restoreRuntime(() =>
-          session.hooks?.workerRestarted(),
-        );
+        await session.extensions?.restoreRuntime(true);
         // MCP connection and discovery are lazy: the first readiness of a
         // load is where the reinstall cost lands, so measure it once.
         const mcpReadyStart =
@@ -2075,6 +2214,7 @@ export function registerHostedPromptRoute({
               digest,
               ...(modelSelection ? { modelSelection } : {}),
               ...(approvalSelection ? { approvalSelection } : {}),
+              ...turnSettings,
             }),
           ),
         );
@@ -2137,6 +2277,7 @@ export function registerHostedPromptRoute({
                 input: promptInput,
                 modelSelection,
                 approvalSelection,
+                ...turnSettings,
                 ...(eventDelivery ? { eventDelivery: 'ingest' as const } : {}),
               },
             ),
@@ -2170,6 +2311,7 @@ export function registerHostedPromptRoute({
               ? namedStoreFailure(cause)
               : undefined;
           try {
+            await forceFlushTraces(500).catch(() => undefined);
             await session.managed.sink.write(
               turnResult ??
                 turnResultRecord(

@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.settings.SshSettings;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcExternalWorkspaceOwnership;
@@ -130,6 +131,30 @@ public class JdbcManagedWorkspaceRegistry
         return JdbcExternalWorkspaceOwnership.externalStorage(jdbc, binding);
     }
 
+    @Override
+    public Set<String> unsupportedFileStorageIds(String tenantId,
+            Collection<String> storageIds) {
+        Set<String> distinct = new HashSet<>();
+        for (String storageId : storageIds) {
+            if (storageId != null) {
+                distinct.add(storageId);
+            }
+        }
+        if (tenantId == null || distinct.isEmpty()) {
+            return Set.of();
+        }
+        String placeholders = String.join(", ",
+                Collections.nCopies(distinct.size(), "?"));
+        List<Object> arguments = new ArrayList<>(distinct.size() + 1);
+        arguments.add(tenantId);
+        arguments.addAll(distinct);
+        return Set.copyOf(jdbc.queryForList(
+                "SELECT storage_id FROM ma_storage WHERE tenant_id = ?"
+                        + " AND storage_kind NOT IN ('LOCAL', 'SSH_LOCAL')"
+                        + " AND storage_id IN (" + placeholders + ")",
+                String.class, arguments.toArray()));
+    }
+
     public boolean externalFilesAllowed(ContextBinding binding) {
         return externalFilesAvailable() && externalBindingCurrent(binding, WorkspaceToolProfiles.EXTERNAL_FILES);
     }
@@ -188,6 +213,10 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     public boolean isSessionOwner(String tenantId, String actorId, String sessionId) {
+        return isSessionOwner(tenantId, actorId, sessionId, false);
+    }
+
+    boolean isSessionOwner(String tenantId, String actorId, String sessionId, boolean lock) {
         if (actorId == null || actorId.isEmpty()) {
             return false;
         }
@@ -198,7 +227,7 @@ public class JdbcManagedWorkspaceRegistry
         }
         List<String> owners = jdbc.queryForList(
                 "SELECT COALESCE(owner_actor_key, creator_actor_key) FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_id = ?",
+                        + " WHERE tenant_id = ? AND session_id = ?" + (lock ? JdbcLockClauses.share(jdbc) : ""),
                 String.class, tenantId, sessionId);
         return owners.size() == 1 && actorId.equals(owners.getFirst());
     }
@@ -258,6 +287,11 @@ public class JdbcManagedWorkspaceRegistry
 
     public List<WorkspaceSummary> listReadable(String tenantId,
             String actorId, String afterId, int limit) {
+        return listReadable(tenantId, actorId, afterId, limit, true);
+    }
+
+    public List<WorkspaceSummary> listReadable(String tenantId,
+            String actorId, String afterId, int limit, boolean includeRemoved) {
         ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
         String after = afterId == null ? "" : afterId;
         List<Object> arguments = new ArrayList<>();
@@ -267,12 +301,13 @@ public class JdbcManagedWorkspaceRegistry
         String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
                 jdbc, tenantId, actorId, arguments, "r.storage_id");
         arguments.add(limit);
+        String removedClause = includeRemoved ? "" : " AND r.state <> 'REMOVED'";
         List<WorkspaceRow> rows = jdbc.query("SELECT r.workspace_id, r.display_name, r.state, r.workspace_kind, r.workspace_generation,"
                         + " r.storage_id, r.config_ref, r.policy_ref, s.storage_kind, a.role FROM ma_workspace r"
                         + " JOIN ma_workspace_access a ON a.tenant_id = r.tenant_id AND a.workspace_id = r.workspace_id"
                         + " LEFT JOIN ma_storage s ON s.tenant_id = r.tenant_id AND s.storage_id = r.storage_id"
                         + " WHERE r.tenant_id = ? AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
-                        + " AND r.workspace_id > ?" + privateClause + " ORDER BY r.workspace_id LIMIT ?",
+                        + " AND r.workspace_id > ?" + removedClause + privateClause + " ORDER BY r.workspace_id LIMIT ?",
                 (result, row) -> workspaceRow(result), arguments.toArray());
         return withDefaults(tenantId, summarize(tenantId, rows));
     }
@@ -449,11 +484,15 @@ public class JdbcManagedWorkspaceRegistry
 
     public ResolvedBinding resolveForCreation(String tenantId,
             String actorId, WorkspaceSelection selection) {
-        return resolve(tenantId, actorId, selection, true, false);
+        return resolve(tenantId, actorId, selection, true, false, true);
     }
 
     ResolvedBinding resolveForRead(String tenantId, String actorId, WorkspaceSelection selection) {
-        return resolve(tenantId, actorId, selection, false, false);
+        return resolve(tenantId, actorId, selection, false, false, true);
+    }
+
+    ResolvedBinding resolveForReader(String tenantId, String actorId, WorkspaceSelection selection) {
+        return resolve(tenantId, actorId, selection, false, false, false);
     }
 
     void lockSelectionForCreation(String tenantId, WorkspaceSelection selection) {
@@ -461,8 +500,9 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     private ResolvedBinding resolve(String tenantId, String actorId, WorkspaceSelection selection,
-            boolean lock, boolean requireOwner) {
-        return WorkspaceSelectionResolver.resolve(jdbc, this, tenantId, actorId, selection, lock, requireOwner);
+            boolean lock, boolean requireOwner, boolean requireCreate) {
+        return WorkspaceSelectionResolver.resolve(jdbc, this, tenantId, actorId, selection, lock, requireOwner,
+                requireCreate);
     }
 
     void requireSshNodeAccess(String tenantId, String actorId, String storageId) {
@@ -470,11 +510,11 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     ResolvedBinding resolveOwnedDirectory(String tenant, String actor, String workspace, String cwd) {
-        return resolve(tenant, actor, new WorkspaceSelection(workspace, cwd), true, true);
+        return resolve(tenant, actor, new WorkspaceSelection(workspace, cwd), true, true, true);
     }
 
     ResolvedBinding resolveOwnedDirectoryForRead(String tenant, String actor, String workspace, String cwd) {
-        return resolve(tenant, actor, new WorkspaceSelection(workspace, cwd), false, true);
+        return resolve(tenant, actor, new WorkspaceSelection(workspace, cwd), false, true, true);
     }
 
     static String descriptorRef(String configRef, String policyRef) {

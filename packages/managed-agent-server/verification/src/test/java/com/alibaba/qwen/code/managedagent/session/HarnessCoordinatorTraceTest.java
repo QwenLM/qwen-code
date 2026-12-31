@@ -224,7 +224,7 @@ class HarnessCoordinatorTraceTest {
         SessionRecord boundSession = new SessionRecord("tenant", "session", "agent", "1", "title", "ACTIVE",
                 "boot-old", "epoch-1", 1L, 1L, 0L, 1L, 1L, null, 1L, null, null, null, null, 0, null);
         HarnessRuntimeRecovery blockedRecovery = new HarnessRuntimeRecovery(
-                "ckpt-1", "act-1", "prompt-3", List.of(), true, false, false);
+                "ckpt-1", "act-1", "prompt-3", List.of(), true, false, false, null);
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn-3"), any(), any()))
                 .thenReturn(Optional.of(takeoverTurn));
         when(store.requireSession("tenant", "session")).thenReturn(boundSession);
@@ -269,8 +269,8 @@ class HarnessCoordinatorTraceTest {
                 .thenReturn(Optional.of(cancelling));
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn-blocked"), any(), any()))
                 .thenReturn(Optional.of(blocked));
-        when(store.markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn-blocked"), any(),
-                eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), any())).thenReturn(true);
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenThrow(new IllegalStateException("placement unavailable"));
 
         var recorder = new SpanRecorder();
         var executor = Executors.newSingleThreadExecutor();
@@ -294,12 +294,8 @@ class HarnessCoordinatorTraceTest {
         assertThat(SpanRecorder.booleanAttribute(cancelSpan, "managed_agent.terminal")).isTrue();
         assertThat(cancelSpan.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
 
-        SpanData parkedSpan = spans.get(1);
-        assertThat(SpanRecorder.attribute(parkedSpan, "managed_agent.outcome"))
-                .isEqualTo("parked_harness_recovery");
-        assertThat(SpanRecorder.attribute(parkedSpan, "managed_agent.error_code"))
-                .isEqualTo(AgentStateStore.HARNESS_RECOVERY_BLOCKED);
-        assertThat(SpanRecorder.booleanAttribute(parkedSpan, "managed_agent.terminal")).isFalse();
-        assertThat(parkedSpan.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+        SpanData blockedSpan = spans.get(1);
+        assertThat(SpanRecorder.attribute(blockedSpan, "managed_agent.outcome")).isEqualTo("retried");
+        assertThat(SpanRecorder.booleanAttribute(blockedSpan, "managed_agent.terminal")).isFalse();
     }
 }

@@ -70,6 +70,8 @@ export {
 } from './stream-registry.js';
 export type {
   AuthenticatedWorkerNode,
+  DirectoryListEntry,
+  DirectoryListResult,
   DirectoryProbeResult,
   JavaWorkspaceApiConfig,
   OperatorAuthConfig,
@@ -87,6 +89,7 @@ export type {
   WorkerNodeRecord,
   WorkerNodeStatus,
   WorkerOnlineState,
+  WorkerResourceSnapshot,
   WorkspaceIsolationClass,
 } from './types.js';
 export {

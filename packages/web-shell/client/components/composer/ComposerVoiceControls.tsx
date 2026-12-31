@@ -22,6 +22,7 @@ import type {
 } from '../../voice/voice-workspace-target';
 import type { CollapsedComposerVoiceBridge } from './CollapsedComposerBar';
 import type { ComposerIntegrations } from './composer-integrations';
+import { formatVoiceTranscript } from './voice-transcript-text';
 
 export interface UseComposerVoiceBridgeOptions {
   VoiceButtonComponent: ComposerIntegrations['VoiceButton'];
@@ -91,8 +92,7 @@ export function useComposerVoiceBridge({
   const insertVoiceText = useCallback(
     (text: string, focus = true) => {
       const existing = getComposerText();
-      const sep = existing && !/\s$/.test(existing) ? ' ' : '';
-      insertComposerText(`${sep}${text} `);
+      insertComposerText(formatVoiceTranscript(existing, text));
       if (focus) focusComposer();
     },
     [getComposerText, insertComposerText, focusComposer],
@@ -253,6 +253,7 @@ export interface ComposerVoiceControlsProps {
   voiceTarget: VoiceWorkspaceTarget | undefined;
   voiceStatusRevision?: VoiceStatusRevision;
   voicePortalContainer: HTMLElement | null;
+  composerScopeKey?: string;
   sessionKey?: string;
   onCollapsedVoiceSend?: () => void;
   onCollapsedVoiceSendTranscript?: (text: string) => void;
@@ -282,6 +283,7 @@ export function ComposerVoiceControls({
   voiceTarget,
   voiceStatusRevision,
   voicePortalContainer,
+  composerScopeKey,
   sessionKey,
   onCollapsedVoiceSend,
   onCollapsedVoiceSendTranscript,
@@ -291,19 +293,6 @@ export function ComposerVoiceControls({
 }: ComposerVoiceControlsProps): React.JSX.Element {
   return (
     <>
-      {LiveVoiceButtonComponent && (
-        <LiveVoiceButtonComponent
-          ref={liveVoiceRef}
-          portalContainer={liveVoicePortalContainer}
-          portalVariant={liveVoicePortalVariant}
-          hideInactiveTrigger={hideInactiveLiveTrigger}
-          open={liveVoiceOpen}
-          onOpenChange={onLiveVoiceOpenChange}
-          onSupportedChange={onLiveVoiceSupportedChange}
-          onActiveChange={onLiveVoiceActiveChange}
-          onRequestFocusFallback={onLiveRequestFocusFallback}
-        />
-      )}
       {VoiceButtonComponent && (
         <span
           data-web-shell-simple-voice={isSimple ? '' : undefined}
@@ -314,6 +303,7 @@ export function ComposerVoiceControls({
           }}
         >
           <VoiceButtonComponent
+            key={composerScopeKey}
             ref={voiceButtonRef}
             disabled={disabled}
             onActiveChange={onVoiceActiveChange}
@@ -332,6 +322,19 @@ export function ComposerVoiceControls({
             onInsert={onInsertVoice}
           />
         </span>
+      )}
+      {LiveVoiceButtonComponent && (
+        <LiveVoiceButtonComponent
+          ref={liveVoiceRef}
+          portalContainer={liveVoicePortalContainer}
+          portalVariant={liveVoicePortalVariant}
+          hideInactiveTrigger={hideInactiveLiveTrigger}
+          open={liveVoiceOpen}
+          onOpenChange={onLiveVoiceOpenChange}
+          onSupportedChange={onLiveVoiceSupportedChange}
+          onActiveChange={onLiveVoiceActiveChange}
+          onRequestFocusFallback={onLiveRequestFocusFallback}
+        />
       )}
     </>
   );

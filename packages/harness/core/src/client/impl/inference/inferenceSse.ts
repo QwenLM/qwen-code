@@ -75,7 +75,12 @@ async function* streamFrames<T>(
     const preview = text.slice(0, ERROR_BODY_PREVIEW_CHARS);
     throw new ClientError(
       `${operation}: HTTP ${raw.status}${preview ? `: ${preview}` : ''}`,
-      { operation, statusCode: raw.status, responseBody: text },
+      {
+        operation,
+        statusCode: raw.status,
+        responseBody: text,
+        responseHeaders: raw.headers,
+      },
     );
   }
   // 首个事件之前的等待归首包预算管，空闲间隔从流开始产出事件后才计。

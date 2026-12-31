@@ -191,6 +191,9 @@ describe('serve execution-sandbox guards', () => {
       ['cdpTunnelOverWs', { cdpTunnelOverWs: true }, {}],
       ['enableSessionShell', { enableSessionShell: true }, {}],
       ['channels', { channelSelection: { mode: 'all' as const } }, {}],
+      ['standbyOnly', { standbyOnly: true }, {}],
+      ['standbyPoolSize', { standbyPoolSize: 1 }, {}],
+      ['standbyReplenish', { standbyReplenish: 'idle' as const }, {}],
       ['managedLocalWeb', {}, { managedLocalWeb: true }],
       ['SSH workspace', {}, { sshWorkspace: true }],
       ['localControl', {}, { localControl: true }],
@@ -247,6 +250,7 @@ describe('serve execution-sandbox guards', () => {
       ['GET', '/workspaces/ws1/model-preferences'],
       ['GET', '/workspace/auth/providers'],
       ['GET', '/workspace/trust'],
+      ['GET', '/daemon/logs'],
       ['POST', '/session'],
       ['POST', '/session/sess-1/prompt'],
       ['POST', '/session/sess-1/permission/req-1'],
@@ -300,6 +304,8 @@ describe('serve execution-sandbox guards', () => {
       ['DELETE', '/workspaces/ws1'],
       ['POST', '/workspace-directory-picker'],
       ['GET', '/image-proxy'],
+      ['GET', '/daemon/logs-extra'],
+      ['GET', '/daemon/logs/extra'],
       ['POST', '/scheduled-tasks'],
       ['GET', '/autofix-pr/watches'],
     ])('blocks %s %s', (method, reqPath) => {
@@ -348,6 +354,17 @@ describe('serve execution-sandbox guards', () => {
       expect(
         getServeSandboxSessionRequestError({
           _meta: { 'qwen.initialWorkingDir': '/tmp' },
+        }),
+      ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({ workingDir: '/tmp/sub' }),
+      ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({ initialCwd: '/tmp/sub' }),
+      ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({
+          _meta: { 'qwen.session.initialCwd': { path: '/tmp/sub' } },
         }),
       ).toContain('working directories');
     });
@@ -619,9 +636,10 @@ describe('serve execution-sandbox guards', () => {
           localPathOpenAvailable: true,
           localTerminalOpenAvailable: true,
           nativeDirectoryPickerAvailable: true,
+          worktreeArtifactReleaseAvailable: true,
         },
         true,
-        true,
+        { executionSandboxEnabled: true },
       );
       for (const forbidden of [
         'session_shell_command',
@@ -633,6 +651,7 @@ describe('serve execution-sandbox guards', () => {
         'workspace_local_open',
         'workspace_local_file_open',
         'workspace_local_terminal',
+        'workspace_git_worktree_artifact_release',
         'voice_transcribe',
         'web_terminal',
         'session_pr_refresh',

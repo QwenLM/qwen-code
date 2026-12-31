@@ -14,7 +14,7 @@ const workspaceCwd = '/tmp/tree-touch-workspace';
  * the title. Taps on the title open its session; only the expander toggles the
  * descendants.
  */
-test('enlarges the sub-session expander tap target without covering the session title @smoke', async ({
+test('enlarges the sub-session expander tap target without covering the session title', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

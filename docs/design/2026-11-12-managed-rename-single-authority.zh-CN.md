@@ -100,9 +100,18 @@ revision 即刚提交的 `title_revision`，因此 journal watermark 对并发�
 完全一致。
 
 - 成功：journal 副本一致；无后续动作。
+- 没有存活 holder：跳过通知。标题已经持久化，因此 rename 从不为 Session 登记认领请求。没有
+  Turn 的 Session 没有可写入标题的 journal，其认领请求也不会被任何人消费，认领会反复占用
+  冷启动名额（#22638）。等待中的 Turn 已登记的请求保持原样。
+- 首次附着尚未完成：存活 holder 可能仍在为首个 Turn 打开 Session。Session 还没有绑定
+  Harness boot，且本副本没有自己的附着时，跳过通知。此时打开 Session 只会加载一个尚不存在的
+  journal；若发生在另一个副本上，这次加载可能使 Turn 自己的 create 失败（#23324）。首次附着
+  属于 Turn。
 - 失败（Harness 不可用、generation 不匹配、journal 已封口、传输错误）：debug 日志，
-  仍返回确认的 SQL 标题。journal 副本滞后，直到更晚的 rename 携带更高 revision。这与系统
-  已容忍的 auto 标题分叉相同，只是方向相反。
+  仍返回确认的 SQL 标题。
+
+通知被跳过或失败后，journal 副本滞后，直到更晚的 rename 携带更高 revision 送达 Harness。这与
+系统已容忍的 auto 标题分叉相同，只是方向相反。
 
 通知刻意不由后台 worker 重试，也不与回执耦合。晚到通知若到达已关闭 Session，会在已封口的
 journal 上失败；公共 SQL 标题已正确，因此该失败无害。
@@ -159,9 +168,9 @@ supportsFencedTitles()`——尽管变更在离线时也能成功。它报告的
 
 ## 风险
 
-- **通知失败后的 journal 标题滞后。** transcript/冷加载副本显示旧标题，直到更晚的 rename。
-  缓解：通知在请求内同步尝试，故滞后仅在 Harness 失败时发生；公共标题始终正确。鉴于系统已
-  容忍 auto 标题分叉，此风险可接受。
+- **通知失败或被跳过后的 journal 标题滞后。** transcript/冷加载副本显示旧标题，直到更晚的
+  rename 送达 Harness。通知在请求内同步尝试，故滞后仅在 Harness 失败、没有 Harness 持有该
+  Session 或其首次附着尚未完成时发生；公共标题始终正确。鉴于系统已容忍 auto 标题分叉，此风险可接受。
 - **升级时的在途投递。** 带有旧二进制 PENDING rename 投递的 catalog 不被本改动迁移。按当前
   fresh-schema alpha 政策，重建开发 catalog；携带活投递的部署须在切换前用旧二进制排空。
   发布说明中明示。
@@ -177,7 +186,9 @@ supportsFencedTitles()`——尽管变更在离线时也能成功。它报告的
 
 - 聚焦 Java 单测（H2）：同步 rename 返回确认标题；同键回放返回原结果；同键不同内容冲突；
   并发 rename 自增 `title_revision` 且 journal 通知携带已提交 revision；通知失败仍返回 SQL
-  标题且不创建投递或 parked operation；close/delete 不再被 rename 阻塞。
+  标题且不创建投递或 parked operation；没有存活 holder 时 rename 不改变 Session 的认领请求，
+  有存活 holder 时通知送达；另一个副本上首次附着期间的 rename 既不加载也不创建 Session，附着
+  完成后的 rename 仍送达 Harness；close/delete 不再被 rename 阻塞。
 - 契约：`ManagedAgentApiContractTest` 与 `SurfaceRegistryGateTest`（路由不变）。
 - 架构：删除协调器/证据类后的 ArchUnit 门。
 - 真实 MySQL（CI `mysql-integration`）：并发下的结算事务与回执回放。
@@ -193,6 +204,8 @@ supportsFencedTitles()`——尽管变更在离线时也能成功。它报告的
 - 同键回放返回原结果；同键不同内容或不同 Session 冲突。
 - 并发与晚到 journal 通知按已提交 revision 排序；更旧通知不能覆盖更新的 journal 标题。
 - 失败或跳过的 journal 通知不使 rename 失败，也不调度后台重投。
+- rename 既不登记也不改变 Session 的认领请求。
+- rename 从不执行 Session 的首次附着，因此不会使首个 Turn 失败。
 - close、archive、delete、cwd 变更、Workspace 迁移不被 rename 阻塞。
 - 不再存在后台 rename 协调器或 parked-rename 证据。
 - 公共 OpenAPI 契约、WebShell 类型、SurfaceRegistry 不变。

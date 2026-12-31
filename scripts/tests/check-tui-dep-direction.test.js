@@ -571,7 +571,7 @@ describe('end-to-end gate run (main wiring)', () => {
     const { code, out } = runGate(base);
     expect(code).toBe(0);
     expect(out).toContain('PASS — dependency direction holds.');
-  }, 40000);
+  });
 
   it('does not run main when the module is imported, not executed', () => {
     const base = makeFixtureCheckout();
@@ -587,7 +587,7 @@ describe('end-to-end gate run (main wiring)', () => {
       { encoding: 'utf8', timeout: 30000 },
     );
     expect(out).toBe('imported-only');
-  }, 40000);
+  });
 
   it('fails when a rule root is itself a symlink', () => {
     const base = makeFixtureCheckout();
@@ -605,7 +605,7 @@ describe('end-to-end gate run (main wiring)', () => {
     // The redirected target must be rejected before enumeration: its
     // witness file is never parsed, so no violation from it can appear.
     expect(out).not.toContain("import 'ink'");
-  }, 40000);
+  });
 
   it('fails a symlinked root even when the target is empty', () => {
     const base = makeFixtureCheckout();
@@ -617,7 +617,7 @@ describe('end-to-end gate run (main wiring)', () => {
     expect(code).toBe(1);
     expect(out).toContain('error: symlink in rule root path');
     expect(out).not.toContain('not found or has no source files');
-  }, 40000);
+  });
 
   it('fails when a rule-root ancestor is a symlink', () => {
     const base = makeFixtureCheckout();
@@ -627,7 +627,7 @@ describe('end-to-end gate run (main wiring)', () => {
     const { code, out } = runGate(base);
     expect(code).toBe(1);
     expect(out).toContain('error: symlink in rule root path');
-  }, 40000);
+  });
 
   it('fails on a banned import in the scanned tree', () => {
     const base = makeFixtureCheckout();
@@ -646,7 +646,7 @@ describe('end-to-end gate run (main wiring)', () => {
     expect(out).toContain("import 'ink'");
     expect(out).toContain("import 'react'");
     expect(out).toContain('FAIL — dependency-direction violations found.');
-  }, 40000);
+  });
 
   it('fails on a bare import of the cli package name', () => {
     const base = makeFixtureCheckout();
@@ -657,7 +657,7 @@ describe('end-to-end gate run (main wiring)', () => {
     const { code, out } = runGate(base);
     expect(code).toBe(1);
     expect(out).toContain('(bare import reaches into packages/cli)');
-  }, 40000);
+  });
 
   it('fails on a relative import that reaches into packages/cli', () => {
     const base = makeFixtureCheckout();
@@ -668,7 +668,7 @@ describe('end-to-end gate run (main wiring)', () => {
     const { code, out } = runGate(base);
     expect(code).toBe(1);
     expect(out).toContain('(relative import reaches into packages/cli)');
-  }, 40000);
+  });
 
   it('fails on violations in the ui/model rule arm', () => {
     const base = makeFixtureCheckout();
@@ -684,7 +684,7 @@ describe('end-to-end gate run (main wiring)', () => {
     expect(out).toContain(
       '(relative import escapes the framework-neutral directory)',
     );
-  }, 40000);
+  });
 
   it('fails when the core rule root is itself a symlink', () => {
     const base = makeFixtureCheckout();
@@ -699,7 +699,7 @@ describe('end-to-end gate run (main wiring)', () => {
     const { code, out } = runGate(base);
     expect(code).toBe(1);
     expect(out).toContain('error: symlink in rule root path');
-  }, 40000);
+  });
 
   it('fails when the ui/model rule root is empty', () => {
     const base = makeFixtureCheckout();
@@ -708,7 +708,7 @@ describe('end-to-end gate run (main wiring)', () => {
     expect(code).toBe(1);
     expect(out).toContain('packages/cli/src/ui/model');
     expect(out).toContain('not found or has no source files');
-  }, 40000);
+  });
 
   it.skipIf(!arePermissionBitsEnforced())(
     'fails on an unlistable directory inside the scanned tree',
@@ -723,7 +723,6 @@ describe('end-to-end gate run (main wiring)', () => {
       expect(code).toBe(1);
       expect(out).toContain('error: could not list directory');
     },
-    40000,
   );
 
   it('fails on a skippable directory name inside the scanned tree', () => {
@@ -732,7 +731,7 @@ describe('end-to-end gate run (main wiring)', () => {
     const { code, out } = runGate(base);
     expect(code).toBe(1);
     expect(out).toContain('error: skippable directory inside scanned tree');
-  }, 40000);
+  });
 
   it('fails on a symlink inside the scanned tree', () => {
     const base = makeFixtureCheckout();
@@ -744,7 +743,7 @@ describe('end-to-end gate run (main wiring)', () => {
     const { code, out } = runGate(base);
     expect(code).toBe(1);
     expect(out).toContain('error: symlink in scanned tree (not followed)');
-  }, 40000);
+  });
 
   it('fails when a rule root has no source files', () => {
     const base = makeFixtureCheckout();
@@ -755,5 +754,5 @@ describe('end-to-end gate run (main wiring)', () => {
     const { code, out } = runGate(base);
     expect(code).toBe(1);
     expect(out).toContain('not found or has no source files');
-  }, 40000);
+  });
 });

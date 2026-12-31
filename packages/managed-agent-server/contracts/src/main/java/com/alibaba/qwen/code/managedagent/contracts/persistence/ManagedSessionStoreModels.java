@@ -81,6 +81,7 @@ public final class ManagedSessionStoreModels {
             "managed_event_ingest_end_refused";
     public static final int MAX_INGEST_EVENTS = 64;
     public static final String INGEST_END_PARKED = "parked";
+    public static final String INGEST_END_HANDED_OVER = "handed_over";
     public static final String INGEST_END_RECOVERY_BLOCKED = "recovery_blocked";
     private static final String DIGEST_PATTERN = "^[0-9a-f]{64}$";
 
@@ -136,8 +137,8 @@ public final class ManagedSessionStoreModels {
         return switch (kind) {
             // Instructions may legitimately be empty; the publisher writes
             // whatever the definition carries, including no bytes at all.
-            case "managed-agent-instructions", "managed-workspace-instructions", "managed-user-instructions" ->
-                    MAX_AGENT_INSTRUCTIONS_BYTES;
+            case "managed-agent-instructions", "managed-workspace-instructions", "managed-user-instructions",
+                    "managed-host-instructions" -> MAX_AGENT_INSTRUCTIONS_BYTES;
             case "managed-agent-skills" -> MAX_AGENT_SKILLS_BYTES;
             default -> null;
         };
@@ -263,7 +264,9 @@ public final class ManagedSessionStoreModels {
             boolean backgroundActionParking, boolean wakeActionParking,
             boolean suspensionPlacementRelease, boolean ephemeralTextDeltas,
             Long actionParkIdleMs, boolean bootLease, boolean recoveryImages,
-            boolean sessionResourceObjects, boolean commitBatches) {
+            boolean sessionResourceObjects, boolean commitBatches,
+            boolean extendedCommitBatches, boolean stepHandOver, boolean shellEnvironment,
+            boolean turnSettings) {
         public WriterGrant(long writerGeneration, long leaseUntil,
                 long journalRevision, long committedSequence,
                 String lastCommitDigest, long activationEpoch,
@@ -274,7 +277,8 @@ public final class ManagedSessionStoreModels {
             this(writerGeneration, leaseUntil, journalRevision, committedSequence, lastCommitDigest,
                     activationEpoch, replayed, activationLeaseRenewal, activationLease, wakeDispatch,
                     runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
-                    suspensionPlacementRelease, ephemeralTextDeltas, null, false, false, false, false);
+                    suspensionPlacementRelease, ephemeralTextDeltas, null, false, false, false, false, false, false,
+                    false, false);
         }
         public WriterGrant(long writerGeneration, long leaseUntil,
                 long journalRevision, long committedSequence,
@@ -286,7 +290,7 @@ public final class ManagedSessionStoreModels {
             this(writerGeneration, leaseUntil, journalRevision, committedSequence, lastCommitDigest,
                     activationEpoch, replayed, activationLeaseRenewal, activationLease, wakeDispatch,
                     runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
-                    suspensionPlacementRelease, false, null, false, false, false, false);
+                    suspensionPlacementRelease, false, null, false, false, false, false, false, false, false, false);
         }
         public WriterGrant(long writerGeneration, long leaseUntil, long journalRevision,
                 long committedSequence, String lastCommitDigest, long activationEpoch, boolean replayed,
@@ -294,21 +298,23 @@ public final class ManagedSessionStoreModels {
                 boolean runtimeObservation) {
             this(writerGeneration, leaseUntil, journalRevision, committedSequence, lastCommitDigest,
                     activationEpoch, replayed, activationLeaseRenewal, activationLease, wakeDispatch,
-                    runtimeObservation, false, false, false, false, false, null, false, false, false, false);
+                    runtimeObservation, false, false, false, false, false, null, false, false, false, false, false,
+                    false, false, false);
         }
         public WriterGrant(long writerGeneration, long leaseUntil, long journalRevision,
                 long committedSequence, String lastCommitDigest, long activationEpoch, boolean replayed,
                 boolean activationLeaseRenewal, ActivationLease activationLease, boolean wakeDispatch) {
             this(writerGeneration, leaseUntil, journalRevision, committedSequence, lastCommitDigest,
                     activationEpoch, replayed, activationLeaseRenewal, activationLease, wakeDispatch,
-                    false, false, false, false, false, false, null, false, false, false, false);
+                    false, false, false, false, false, false, null, false, false, false, false, false, false, false,
+                    false);
         }
         public WriterGrant(long writerGeneration, long leaseUntil, long journalRevision,
                 long committedSequence, String lastCommitDigest, long activationEpoch, boolean replayed,
                 boolean activationLeaseRenewal, ActivationLease activationLease) {
             this(writerGeneration, leaseUntil, journalRevision, committedSequence, lastCommitDigest,
                     activationEpoch, replayed, activationLeaseRenewal, activationLease, false, false, false,
-                    false, false, false, false, null, false, false, false, false);
+                    false, false, false, false, null, false, false, false, false, false, false, false, false);
         }
         /** Advertises that this control plane consumes seal-time wake stamps. */
         public WriterGrant withWakeDispatch() {
@@ -316,7 +322,8 @@ public final class ManagedSessionStoreModels {
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     true, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
                     suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease,
-                    recoveryImages, sessionResourceObjects, commitBatches);
+                    recoveryImages, sessionResourceObjects, commitBatches, extendedCommitBatches, stepHandOver,
+                    shellEnvironment, turnSettings);
         }
         /** Advertises that a background Session may suspend behind the pull. */
         public WriterGrant withRuntimeObservation() {
@@ -324,7 +331,8 @@ public final class ManagedSessionStoreModels {
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     wakeDispatch, true, actionParking, backgroundActionParking, wakeActionParking,
                     suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease,
-                    recoveryImages, sessionResourceObjects, commitBatches);
+                    recoveryImages, sessionResourceObjects, commitBatches, extendedCommitBatches, stepHandOver,
+                    shellEnvironment, turnSettings);
         }
         /**
          * Advertises Action parking, including a park sealed beside a
@@ -342,7 +350,8 @@ public final class ManagedSessionStoreModels {
             return new WriterGrant(writerGeneration, leaseUntil, journalRevision, committedSequence,
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     wakeDispatch, runtimeObservation, true, true, true, suspensionPlacementRelease,
-                    ephemeralTextDeltas, parkIdleMs, bootLease, recoveryImages, sessionResourceObjects, commitBatches);
+                    ephemeralTextDeltas, parkIdleMs, bootLease, recoveryImages, sessionResourceObjects,
+                    commitBatches, extendedCommitBatches, stepHandOver, shellEnvironment, turnSettings);
         }
         /** Advertises that a wake-stamped sealed writer can release its placement. */
         public WriterGrant withSuspensionPlacementRelease() {
@@ -350,7 +359,8 @@ public final class ManagedSessionStoreModels {
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
                     true, ephemeralTextDeltas, actionParkIdleMs, bootLease, recoveryImages,
-                    sessionResourceObjects, commitBatches);
+                    sessionResourceObjects, commitBatches, extendedCommitBatches, stepHandOver, shellEnvironment,
+                    turnSettings);
         }
         /** Advertises that {@code events:ingest} accepts anchored ephemeral text deltas. */
         public WriterGrant withEphemeralTextDeltas() {
@@ -358,7 +368,8 @@ public final class ManagedSessionStoreModels {
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
                     suspensionPlacementRelease, true, actionParkIdleMs, bootLease, recoveryImages,
-                    sessionResourceObjects, commitBatches);
+                    sessionResourceObjects, commitBatches, extendedCommitBatches, stepHandOver, shellEnvironment,
+                    turnSettings);
         }
         /** Advertises that the writer's boot holds a live boot lease, so the writer may take long leases. */
         public WriterGrant withBootLease() {
@@ -366,7 +377,8 @@ public final class ManagedSessionStoreModels {
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
                     suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, true, recoveryImages,
-                    sessionResourceObjects, commitBatches);
+                    sessionResourceObjects, commitBatches, extendedCommitBatches, stepHandOver, shellEnvironment,
+                    turnSettings);
         }
         /** Advertises that the Store binds and serves Harness-published recovery images. */
         public WriterGrant withRecoveryImages() {
@@ -374,7 +386,8 @@ public final class ManagedSessionStoreModels {
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
                     suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease, true,
-                    sessionResourceObjects, commitBatches);
+                    sessionResourceObjects, commitBatches, extendedCommitBatches, stepHandOver, shellEnvironment,
+                    turnSettings);
         }
         /** Advertises that oversized private Session resources may be externalized to OSS. */
         public WriterGrant withSessionResourceObjects() {
@@ -382,7 +395,8 @@ public final class ManagedSessionStoreModels {
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
                     suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease,
-                    recoveryImages, true, commitBatches);
+                    recoveryImages, true, commitBatches, extendedCommitBatches, stepHandOver, shellEnvironment,
+                    turnSettings);
         }
         /** Advertises that the Store applies {@code transactions:commit-batch}. */
         public WriterGrant withCommitBatches() {
@@ -390,7 +404,44 @@ public final class ManagedSessionStoreModels {
                     lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
                     wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
                     suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease,
-                    recoveryImages, sessionResourceObjects, true);
+                    recoveryImages, sessionResourceObjects, true, extendedCommitBatches, stepHandOver,
+                    shellEnvironment, turnSettings);
+        }
+        /** Advertises that {@code transactions:commit-batch} accepts pre-model hook, MCP and extension commits. */
+        public WriterGrant withExtendedCommitBatches() {
+            return new WriterGrant(writerGeneration, leaseUntil, journalRevision, committedSequence,
+                    lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
+                    wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
+                    suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease,
+                    recoveryImages, sessionResourceObjects, commitBatches, true, stepHandOver, shellEnvironment,
+                    turnSettings);
+        }
+        /** Advertises that a sealed writer can hand a running Turn over after a step. */
+        public WriterGrant withStepHandOver() {
+            return new WriterGrant(writerGeneration, leaseUntil, journalRevision, committedSequence,
+                    lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
+                    wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
+                    suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease,
+                    recoveryImages, sessionResourceObjects, commitBatches, extendedCommitBatches, true,
+                    shellEnvironment, turnSettings);
+        }
+        /** Advertises that a Harness-started Turn must ask for its Shell environment. */
+        public WriterGrant withShellEnvironment() {
+            return new WriterGrant(writerGeneration, leaseUntil, journalRevision, committedSequence,
+                    lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
+                    wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
+                    suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease,
+                    recoveryImages, sessionResourceObjects, commitBatches, extendedCommitBatches, stepHandOver, true,
+                    turnSettings);
+        }
+        /** Advertises that a Harness-started Turn must ask for its host settings in one query. */
+        public WriterGrant withTurnSettings() {
+            return new WriterGrant(writerGeneration, leaseUntil, journalRevision, committedSequence,
+                    lastCommitDigest, activationEpoch, replayed, activationLeaseRenewal, activationLease,
+                    wakeDispatch, runtimeObservation, actionParking, backgroundActionParking, wakeActionParking,
+                    suspensionPlacementRelease, ephemeralTextDeltas, actionParkIdleMs, bootLease,
+                    recoveryImages, sessionResourceObjects, commitBatches, extendedCommitBatches, stepHandOver,
+                    shellEnvironment, true);
         }
         public WriterGrant(long writerGeneration, long leaseUntil, long journalRevision,
                 long committedSequence, String lastCommitDigest, long activationEpoch, boolean replayed) {
@@ -435,7 +486,8 @@ public final class ManagedSessionStoreModels {
             @Min(0) @Max(MAX_SAFE_COUNTER) long afterSequence,
             @Min(0) @Max(MAX_SAFE_COUNTER) long throughSequence,
             @NotNull @Size(max = MAX_INGEST_EVENTS) List<Map<String, Object>> events,
-            @Pattern(regexp = INGEST_END_PARKED + "|" + INGEST_END_RECOVERY_BLOCKED) String end) {
+            @Pattern(regexp = INGEST_END_PARKED + "|" + INGEST_END_HANDED_OVER + "|"
+                    + INGEST_END_RECOVERY_BLOCKED) String end) {
     }
 
     /** {@code terminal} means the request recorded the Turn's terminal event. */

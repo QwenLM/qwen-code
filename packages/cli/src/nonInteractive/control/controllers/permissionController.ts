@@ -285,41 +285,36 @@ export class PermissionController extends BaseController {
   }
 
   /**
-   * Build the confirmation payload for an approved (`allow`) tool call.
+   * Build the confirmation payload for an approved (`allow`) tool call, or
+   * `undefined` for a plain confirmation.
    *
-   * `updatedInput` carries the (possibly sanitised) tool args the host
-   * wants executed. For `ask_user_question` the host also delivers the
-   * user's answers on this channel as `updatedInput.answers`; those
-   * answers must reach the tool via `payload.answers` (the tool reads
-   * them from there, not from its args). Answers are promoted only for
-   * `ask_user_question`, so a same-named `answers` field on any other
-   * tool's input can never leak into the confirmation payload.
-   *
-   * Returns `undefined` when the host sent no usable `updatedInput`, so
-   * callers fall back to a plain single-argument confirmation.
+   * `updatedInput` replaces the whole input of the call. Hosts often send the
+   * input back as it was, or an empty object, when they change nothing. For
+   * `ask_user_question` only its `answers` count: the tool reads them from the
+   * payload and the questions stay. An approved plan stays as well.
    */
   private buildAllowConfirmationPayload(
     toolName: string,
+    input: Record<string, unknown>,
     updatedInput: unknown,
   ): ToolConfirmationPayload | undefined {
-    if (
-      !updatedInput ||
-      typeof updatedInput !== 'object' ||
-      Array.isArray(updatedInput)
-    ) {
-      return undefined;
+    if (updatedInput === undefined || updatedInput === null) return undefined;
+    if (typeof updatedInput !== 'object' || Array.isArray(updatedInput)) {
+      throw new Error('The host returned an updatedInput that is no object.');
     }
-    const updatedInputObj = updatedInput as Record<string, unknown>;
-    const answers =
-      toolName === ToolNames.ASK_USER_QUESTION
-        ? updatedInputObj['answers']
-        : undefined;
-    return {
-      updatedInput: updatedInputObj,
-      ...(answers && typeof answers === 'object' && !Array.isArray(answers)
+    const replacement = updatedInput as Record<string, unknown>;
+    if (toolName === ToolNames.EXIT_PLAN_MODE) return undefined;
+    if (toolName === ToolNames.ASK_USER_QUESTION) {
+      const answers = replacement['answers'];
+      return answers && typeof answers === 'object' && !Array.isArray(answers)
         ? { answers: answers as Record<string, string> }
-        : {}),
-    };
+        : undefined;
+    }
+    return Object.keys(replacement).length === 0 ||
+      // The host saw the input as JSON, which leaves out undefined fields.
+      isDeepStrictEqual(replacement, JSON.parse(JSON.stringify(input)))
+      ? undefined
+      : { updatedInput: replacement };
   }
 
   /**
@@ -411,28 +406,11 @@ export class PermissionController extends BaseController {
       const behavior = String(payload['behavior'] || '').toLowerCase();
 
       if (behavior === 'allow') {
-        const updatedInput = payload['updatedInput'];
         const respondPayload = this.buildAllowConfirmationPayload(
           toolName,
-          updatedInput,
+          input,
+          payload['updatedInput'],
         );
-        // The foreground scheduler reuses its existing invocation. User
-        // answers are confirmation data and can be applied without rebuilding it.
-        if (
-          isForegroundSubagent &&
-          updatedInput !== undefined &&
-          !isDeepStrictEqual(
-            updatedInput,
-            respondPayload?.answers
-              ? { ...input, answers: respondPayload.answers }
-              : input,
-          )
-        ) {
-          await event.respond(ToolConfirmationOutcome.Cancel, {
-            cancelMessage: `The host changed the input for "${toolName}". Foreground subagents cannot apply approval-time input changes.`,
-          });
-          return;
-        }
         await event.respond(
           ToolConfirmationOutcome.ProceedOnce,
           respondPayload,
@@ -520,6 +498,7 @@ export class PermissionController extends BaseController {
       const confirmationPayload = allowed
         ? this.buildAllowConfirmationPayload(
             approval.name,
+            rawArgs,
             payload['updatedInput'],
           )
         : typeof payload['message'] === 'string'
@@ -627,38 +606,13 @@ export class PermissionController extends BaseController {
       const behavior = String(payload['behavior'] || '').toLowerCase();
 
       if (behavior === 'allow') {
-        // exit_plan_mode approves through the dialog alone: its onConfirm
-        // takes no payload, and the approved plan must not be replaced by
-        // the host's updatedInput. Any other requiresUserInteraction tool
-        // (e.g. ask_user_question) must take the updatedInput path below —
-        // that channel carries the user's answers.
-        if (
-          requiresUserInteraction &&
-          toolCall.request.name === ToolNames.EXIT_PLAN_MODE &&
-          toolCall.invocation?.canAutoApproveOnAllow?.() !== false
-        ) {
-          await toolCall.confirmationDetails.onConfirm(
-            ToolConfirmationOutcome.ProceedOnce,
-          );
-          return;
-        }
-        // Handle updated input if provided. The SDK's `can_use_tool`
-        // callback returns `updatedInput` — the (possibly sanitised)
-        // tool args the host wants executed. For most tools this simply
-        // overrides `request.args`. For `ask_user_question` the host also
-        // uses this channel to deliver the user's answers: it returns
-        // `{ ...originalInput, answers }`, and those answers must reach the
-        // tool via the confirmation payload (`payload.answers`) — the tool
-        // reads answers from there, not from `request.args`.
         const confirmationPayload = this.buildAllowConfirmationPayload(
           toolCall.request.name,
+          toolCall.request.args,
           payload['updatedInput'],
         );
 
         if (confirmationPayload) {
-          // Override the tool's args in-process with the host's
-          // sanitised input before confirming.
-          toolCall.request.args = confirmationPayload.updatedInput ?? {};
           await toolCall.confirmationDetails.onConfirm(
             ToolConfirmationOutcome.ProceedOnce,
             confirmationPayload,

@@ -340,6 +340,48 @@ function parseSkillHooksForManifest(hooksRaw) {
   return hooks;
 }
 
+// Mirrors parseMcpServersField in packages/core/src/skills/types.ts, which this
+// script cannot import: it runs before that package is built.
+// scripts/tests/bundled-skills-manifest.test.ts holds the two equal.
+const SHORTHAND_MCP_SERVER_NAME = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * The `mcp` frontmatter field as MCP server names the skill depends on. A list
+ * is taken as written. A string is either a bracketed flow list — what the
+ * simple fallback parser hands over for one — or the comma-separated
+ * shorthand, and only when every element that is not empty is a name. Anything
+ * else yields no names, so a malformed field never drops the skill.
+ */
+export function parseMcpServersForManifest(raw) {
+  let values;
+  if (Array.isArray(raw)) {
+    values = raw;
+  } else if (typeof raw === 'string') {
+    if (raw.trim().startsWith('[')) {
+      let list;
+      try {
+        list = yaml.parse(raw, { schema: 'core' });
+      } catch {
+        // A bracketed value that is not a list is malformed; no names follow.
+      }
+      values = Array.isArray(list) ? list : [];
+    } else {
+      const elements = raw.split(',').map((element) => element.trim());
+      values = elements.every(
+        (element) => element === '' || SHORTHAND_MCP_SERVER_NAME.test(element),
+      )
+        ? elements
+        : [];
+    }
+  } else {
+    return undefined;
+  }
+  const names = values
+    .flatMap((value) => (typeof value === 'string' ? [value.trim()] : []))
+    .filter((name) => name.length > 0);
+  return names.length > 0 ? names : undefined;
+}
+
 function parseBundledSkillEntry(content, dirName) {
   const normalizedContent = content
     .replace(/^\uFEFF/, '')
@@ -376,6 +418,8 @@ function parseBundledSkillEntry(content, dirName) {
     }
     allowedTools = frontmatter['allowedTools'].map(String);
   }
+
+  const mcpServers = parseMcpServersForManifest(frontmatter['mcp']);
 
   let hooks;
   const hooksRaw = frontmatter['hooks'];
@@ -473,6 +517,7 @@ function parseBundledSkillEntry(content, dirName) {
     name,
     description,
     ...(allowedTools !== undefined ? { allowedTools } : {}),
+    ...(mcpServers !== undefined ? { mcpServers } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(hooks !== undefined ? { hooks } : {}),
     ...(userInvocable !== undefined ? { userInvocable } : {}),
@@ -874,7 +919,7 @@ function isForeignLibcPackage(entry, musl = hostUsesMusl()) {
  * In the esbuild single-file bundle @opentui/core's package-relative asset
  * fallback (`new URL('./assets/…', import.meta.url)`) points into `dist/`
  * and misses, so code-block syntax highlighting degrades to single color.
- * The runtime (`packages/cli/src/ui/opentui/opentui-assets.ts`) therefore
+ * The runtime (`packages/cli/src/ui/opentui/opentui-assets-init.ts`) therefore
  * points `OTUI_ASSET_ROOT` at `dist/opentui-assets/` — but only when the tree
  * there is complete, because @opentui/core throws on any missing key under a
  * configured root (including the native library). This copier writes the
@@ -1147,6 +1192,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   );
   if (existsSync(localesDir)) {
     const destLocalesDir = join(distDir, 'locales');
+    fs.rmSync(destLocalesDir, { recursive: true, force: true });
     copyRecursiveSync(localesDir, destLocalesDir);
     console.log('Copied builtin locales to dist/locales/');
   } else {
@@ -1172,6 +1218,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   );
   if (existsSync(extensionExamplesDir)) {
     const destExtensionExamplesDir = join(distDir, 'examples');
+    fs.rmSync(destExtensionExamplesDir, { recursive: true, force: true });
     copyRecursiveSync(extensionExamplesDir, destExtensionExamplesDir);
     console.log('Copied extension examples to dist/examples/');
   } else {

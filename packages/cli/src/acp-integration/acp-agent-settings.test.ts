@@ -1154,8 +1154,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const args = ['${HOOK_SCRIPT}', ' with spaces ', ''];
     const command = '${HOOK_INTERPRETER}';
     const hooks = [
-      { type: 'command', command, args },
-      { type: 'command', command: 'standalone', args: [] },
+      { type: 'command', command, args, requiresCheckout: false },
+      {
+        type: 'command',
+        command: 'standalone',
+        args: [],
+        requiresCheckout: true,
+      },
     ];
     const sibling = { type: 'command', command: 'node', args };
     (settings.user.originalSettings as Record<string, unknown>) = {
@@ -1168,6 +1173,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             {
               type: 'command',
               command: 'node',
+              requiresCheckout: false,
               args: ['resolved-script.js', ' with spaces ', ''],
               argsForDisplay: args,
             },

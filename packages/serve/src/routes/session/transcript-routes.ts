@@ -37,6 +37,7 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../../workspace-registry.js';
+import { isAcpMethodNotFoundError } from '../../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../../server/error-response.js';
 import {
   assertSessionArchived,
@@ -100,6 +101,12 @@ import {
 } from './transcript-response-cache.js';
 
 const WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES = 64 * 1024;
+
+function isIgnorableTranscriptFlushError(error: unknown): boolean {
+  return (
+    error instanceof SessionNotFoundError || isAcpMethodNotFoundError(error)
+  );
+}
 
 interface TranscriptLiveSummaryState {
   readonly live: boolean;
@@ -740,7 +747,7 @@ export function registerSessionTranscriptRoutes(
             },
           );
         } catch (error) {
-          if (!(error instanceof SessionNotFoundError)) throw error;
+          if (!isIgnorableTranscriptFlushError(error)) throw error;
         }
         signal?.throwIfAborted();
       }
@@ -902,7 +909,7 @@ export function registerSessionTranscriptRoutes(
                     },
                   );
                 } catch (error) {
-                  if (!(error instanceof SessionNotFoundError)) throw error;
+                  if (!isIgnorableTranscriptFlushError(error)) throw error;
                 }
                 signal.throwIfAborted();
                 liveStateAfterFlush = readLiveSummaryState(runtime, id);
@@ -1061,9 +1068,20 @@ export function registerSessionTranscriptRoutes(
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
       if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
+      const anchorMode =
+        cursor !== undefined
+          ? 'cursor'
+          : atRecordId !== undefined
+            ? 'at_record_id'
+            : beforeRecordId !== undefined
+              ? 'before_record_id'
+              : 'none';
       sendBridgeError(res, err, {
         route,
         sessionId,
+        anchorMode,
+        ...(direction ? { direction } : {}),
+        hasSnapshot: snapshot !== undefined,
       });
     }
   };
@@ -1131,7 +1149,7 @@ export function registerSessionTranscriptRoutes(
                       },
                     );
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (!isIgnorableTranscriptFlushError(error)) throw error;
                   }
                   signal.throwIfAborted();
                 }
@@ -1284,7 +1302,12 @@ export function registerSessionTranscriptRoutes(
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
       if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
-      sendBridgeError(res, err, { route, sessionId });
+      sendBridgeError(res, err, {
+        route,
+        sessionId,
+        hasSnapshot: snapshot !== undefined,
+        ...(start !== undefined ? { start } : {}),
+      });
     }
   };
 
@@ -1716,7 +1739,7 @@ export function registerSessionTranscriptRoutes(
                   });
                 }
               } catch (error) {
-                if (!(error instanceof SessionNotFoundError)) throw error;
+                if (!isIgnorableTranscriptFlushError(error)) throw error;
               }
               signal.throwIfAborted();
               const codec = await getTranscriptCursorCodec(runtime);
@@ -1887,7 +1910,7 @@ export function registerSessionTranscriptRoutes(
                         limit: 1,
                       });
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (!isIgnorableTranscriptFlushError(error)) throw error;
                   }
                   signal.throwIfAborted();
                   assertOpen?.();
@@ -2127,7 +2150,7 @@ export function registerSessionTranscriptRoutes(
                   try {
                     await runtime.bridge.flushSessionTranscript?.(sessionId);
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (!isIgnorableTranscriptFlushError(error)) throw error;
                   }
                 }
                 signal.throwIfAborted();

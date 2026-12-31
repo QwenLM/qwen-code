@@ -39,6 +39,7 @@ import {
 } from './path-mapping.js';
 import { ExternalProviderService } from './provider-service.js';
 import { RelayCoordinator } from './relay-coordinator.js';
+import { RunnerFleet } from './runner-fleet.js';
 import { SqliteGatewayStore, type GatewayStore } from './store.js';
 import {
   TERMINAL_LOST_CLOSE_CODE,
@@ -372,6 +373,23 @@ export async function createWorkerGateway(
   );
   streamRegistryRef = streamRegistry;
 
+  const fleet = new RunnerFleet(
+    store,
+    now,
+    config.monotonic ?? (config.now ? now : undefined),
+  );
+  const publicNode = (node: WorkerNodeRecord) => ({
+    ...toPublicWorkerNode(
+      node,
+      workerService.isNodeOnline(
+        node,
+        streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
+      ),
+      workerService.getResources(node),
+    ),
+    fleet: node.status === 'ACTIVE' ? fleet.describe(node) : undefined,
+  });
+
   const unsubRevoke = workerService.onRevoked((tenantId, nodeId) => {
     streamRegistry.evictRevoked(tenantId, nodeId);
   });
@@ -598,6 +616,26 @@ export async function createWorkerGateway(
       return;
     }
 
+    if (method === 'POST' && pathname === '/v1/worker/v1/runner-report') {
+      const worker = requireWorkerAuth(req);
+      const body = await readJsonObjectBody(req, 8192);
+      if (
+        !workerService.isActiveTokenGeneration(
+          worker.tenantId,
+          worker.nodeId,
+          worker.tokenGeneration,
+        )
+      ) {
+        throw new GatewayError(
+          401,
+          'worker_token_revoked',
+          'Worker credential is no longer active.',
+        );
+      }
+      writeJson(res, 200, fleet.report(worker, body));
+      return;
+    }
+
     if (method === 'POST' && pathname === '/v1/worker/v1/poll') {
       const worker = requireWorkerAuth(req);
       const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES, {
@@ -625,6 +663,7 @@ export async function createWorkerGateway(
         platform: asOptionalString(body['platform']),
         capabilities: asStringArray(body['capabilities']),
         allowedRoots: asStringArray(body['allowedRoots']),
+        resources: body['resources'],
       });
       const pollAbort = new AbortController();
       const onResClose = () => {
@@ -800,38 +839,50 @@ export async function createWorkerGateway(
       return;
     }
 
+    const pairingNodeMatch =
+      /^\/v1\/personal-workers\/pairings\/([^/]+)\/node$/.exec(pathname);
+    if (method === 'GET' && pairingNodeMatch) {
+      const { tenantId, actorId } = requireActorHeaders(req);
+      const node = workerService.getPairingNode(
+        tenantId,
+        actorId,
+        decodePathSegment(pairingNodeMatch[1]!),
+      );
+      writeJson(res, 200, { node: node ? publicNode(node) : null });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/v1/personal-workers/nodes') {
       const { tenantId, actorId } = requireActorHeaders(req);
       const includeRevoked = url.searchParams.get('includeRevoked') === 'true';
       const nodes = workerService.listNodes(tenantId, actorId, includeRevoked);
-      writeJson(res, 200, {
-        nodes: nodes.map((node) =>
-          toPublicWorkerNode(
-            node,
-            workerService.isNodeOnline(
-              node,
-              streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
-            ),
-          ),
-        ),
-      });
+      writeJson(res, 200, { nodes: nodes.map(publicNode) });
       return;
     }
 
     if (
       method === 'POST' &&
-      pathname === '/v1/personal-workers/probe-directory'
+      (pathname === '/v1/personal-workers/probe-directory' ||
+        pathname === '/v1/personal-workers/list-directory')
     ) {
       const { tenantId, actorId } = requireActorHeaders(req);
       const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES);
       const nodeId = asString(body['nodeId']).trim();
       const targetPath = asString(body['path']);
-      const result = await workerService.probeDirectory(
-        tenantId,
-        actorId,
-        nodeId,
-        targetPath,
-      );
+      const result =
+        pathname === '/v1/personal-workers/list-directory'
+          ? await workerService.listDirectory(
+              tenantId,
+              actorId,
+              nodeId,
+              targetPath,
+            )
+          : await workerService.probeDirectory(
+              tenantId,
+              actorId,
+              nodeId,
+              targetPath,
+            );
       writeJson(res, 200, result);
       return;
     }
@@ -884,17 +935,7 @@ export async function createWorkerGateway(
 
       if (action === '' && method === 'GET') {
         const node = workerService.requireOwnedNode(tenantId, actorId, nodeId);
-        writeJson(
-          res,
-          200,
-          toPublicWorkerNode(
-            node,
-            workerService.isNodeOnline(
-              node,
-              streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
-            ),
-          ),
-        );
+        writeJson(res, 200, publicNode(node));
         return;
       }
 
@@ -906,17 +947,7 @@ export async function createWorkerGateway(
           nodeId,
           asString(body['displayName']),
         );
-        writeJson(
-          res,
-          200,
-          toPublicWorkerNode(
-            updated,
-            workerService.isNodeOnline(
-              updated,
-              streamRegistry.hasActiveStream(updated.tenantId, updated.nodeId),
-            ),
-          ),
-        );
+        writeJson(res, 200, publicNode(updated));
         return;
       }
 
@@ -927,6 +958,16 @@ export async function createWorkerGateway(
         await readBoundedBody(req, CONTROL_BODY_LIMIT_BYTES);
         const revoked = workerService.revokeNode(tenantId, actorId, nodeId);
         writeJson(res, 200, toPublicWorkerNode(revoked, false));
+        return;
+      }
+
+      if (action === 'runner' && method === 'POST') {
+        const body = await readJsonObjectBody(req, 1024);
+        const node = workerService.requireOwnedNode(tenantId, actorId, nodeId);
+        if (node.status !== 'ACTIVE') {
+          throw new GatewayError(409, 'worker_revoked', 'Worker is revoked.');
+        }
+        writeJson(res, 200, fleet.update(node, body));
         return;
       }
 
@@ -941,14 +982,25 @@ export async function createWorkerGateway(
         return;
       }
 
-      if (action === 'probe-directory' && method === 'POST') {
+      if (
+        (action === 'probe-directory' || action === 'list-directory') &&
+        method === 'POST'
+      ) {
         const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES);
-        const result = await workerService.probeDirectory(
-          tenantId,
-          actorId,
-          nodeId,
-          asString(body['path']),
-        );
+        const result =
+          action === 'list-directory'
+            ? await workerService.listDirectory(
+                tenantId,
+                actorId,
+                nodeId,
+                asString(body['path']),
+              )
+            : await workerService.probeDirectory(
+                tenantId,
+                actorId,
+                nodeId,
+                asString(body['path']),
+              );
         writeJson(res, 200, result);
         return;
       }
@@ -1040,6 +1092,11 @@ export async function createWorkerGateway(
     }
     if (pathname === '/reattach') {
       const response = await providerService.reattach(body);
+      writeJson(res, 200, response);
+      return;
+    }
+    if (pathname === '/workspace-git') {
+      const response = await providerService.workspaceGit(body);
       writeJson(res, 200, response);
       return;
     }
@@ -1468,6 +1525,7 @@ export async function createWorkerGateway(
   if (sweepIntervalMs > 0) {
     sweepTimer = setInterval(() => {
       try {
+        fleet.sweep();
         workerService.sweepStaleState();
       } catch {
         // Ignore transient sweep errors.

@@ -39,6 +39,7 @@ import {
 import {
   sessionIdContext,
   sessionProjectDirContext,
+  sessionModelContext,
   getSessionProjectDir,
   getSessionModel,
   getSessionModelIdentity,
@@ -192,7 +193,9 @@ export function getShellContextEnvVars(): Record<string, string> {
   // single-session CLI. Omitted (not blanked) when absent, for the session ID's
   // reason — no value in this process means the spawn-site spread has nothing
   // stale to leak.
+  const modelBinding = sessionModelContext.getStore();
   const model =
+    modelBinding?.model ??
     (sessionId ? getSessionModel(sessionId) : undefined) ??
     process.env['QWEN_CODE_MODEL'];
   if (model) {
@@ -219,11 +222,12 @@ export function getShellContextEnvVars(): Record<string, string> {
   // THIS session's model qualifies the wrong one, so it is dropped rather
   // than passed down.
   const globalIdentity = process.env['QWEN_CODE_MODEL_IDENTITY'];
-  const modelIdentity =
-    (sessionId ? getSessionModelIdentity(sessionId) : undefined) ??
-    (globalIdentity && model && identityDescribes(globalIdentity, model)
-      ? globalIdentity
-      : undefined);
+  const modelIdentity = modelBinding
+    ? modelBinding.identity
+    : ((sessionId ? getSessionModelIdentity(sessionId) : undefined) ??
+      (globalIdentity && model && identityDescribes(globalIdentity, model)
+        ? globalIdentity
+        : undefined));
   env['QWEN_CODE_MODEL_IDENTITY'] = modelIdentity ?? '';
 
   // For agent/prompt IDs: explicitly set empty string when no ALS context

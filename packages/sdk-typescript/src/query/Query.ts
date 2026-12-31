@@ -353,6 +353,7 @@ export class Query implements AsyncIterable<SDKMessage> {
       const response = await this.sendControlRequest(
         ControlRequestType.INITIALIZE,
         {
+          askPermissionsByDefault: true,
           hooks: null,
           timeout: this.options.timeout?.canUseTool
             ? { canUseTool: this.options.timeout.canUseTool }

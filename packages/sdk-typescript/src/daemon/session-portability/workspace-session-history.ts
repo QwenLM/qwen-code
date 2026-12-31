@@ -13,6 +13,9 @@ import type {
   DaemonSessionImportItem,
   DaemonSessionImportOptions,
   DaemonSessionImportResult,
+  DaemonSessionTransferOptions,
+  DaemonSessionTransferResult,
+  DaemonSessionTransferTarget,
 } from './types.js';
 import {
   DaemonCapabilityMissingError,
@@ -22,6 +25,16 @@ import {
 
 function isOperationId(id: string) {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+}
+
+function isLinkName(name: string) {
+  return (
+    typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)
+  );
+}
+
+function nonempty(value: string) {
+  return typeof value === 'string' && value.length > 0;
 }
 
 function importFailure(
@@ -81,7 +94,7 @@ export class WorkspaceSessionHistory {
   private async requireCapability(
     capability: string,
     options: DaemonSessionBundleOptions,
-    filesCapability: string,
+    filesCapability?: string,
   ) {
     options.signal?.throwIfAborted();
     if (typeof options.includeArtifacts !== 'boolean')
@@ -89,7 +102,11 @@ export class WorkspaceSessionHistory {
     const { features, workspaces } =
       await this.client.sessionHistoryCapabilities(options.signal);
     options.signal?.throwIfAborted();
-    if (options.includeArtifacts && !features.includes(filesCapability)) {
+    if (
+      options.includeArtifacts &&
+      filesCapability &&
+      !features.includes(filesCapability)
+    ) {
       throw new DaemonCapabilityMissingError(
         filesCapability,
         'unsupported session file transfer',
@@ -259,5 +276,169 @@ export class WorkspaceSessionHistory {
         { mode: 'rest', signal },
       );
     return this.checkImport(operationId, result);
+  }
+
+  private readTransfer<T>(path: string, label: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (['', '.', '..'].includes(this.workspaceSelector))
+      throw new Error('Expected a workspace ID');
+    return this.client.workspaceJsonRequest<T>(
+      this.workspaceSelector,
+      path,
+      'GET /workspaces/:workspace' + label,
+      { mode: 'rest', signal },
+    );
+  }
+
+  async listSessionTransferLinks(signal?: AbortSignal): Promise<string[]> {
+    const result = await this.readTransfer<{ links: string[] }>(
+      '/session-transfer-targets',
+      '/session-transfer-targets',
+      signal,
+    );
+    if (!Array.isArray(result?.links) || !result.links.every(isLinkName))
+      throw new Error('Invalid session transfer links');
+    return result.links;
+  }
+
+  async discoverSessionTransferTarget(
+    linkName: string,
+    signal?: AbortSignal,
+  ): Promise<DaemonSessionTransferTarget> {
+    if (!isLinkName(linkName)) throw new Error('Expected a transfer link name');
+    const result = await this.readTransfer<DaemonSessionTransferTarget>(
+      '/session-transfer-targets/' + linkName,
+      '/session-transfer-targets/:link',
+      signal,
+    );
+    if (
+      !nonempty(result?.receiverId) ||
+      !Array.isArray(result.workspaces) ||
+      !result.workspaces.every(
+        (w) =>
+          nonempty(w?.workspaceId) &&
+          nonempty(w.workspaceCwd) &&
+          nonempty(w.workspaceGeneration),
+      )
+    ) {
+      throw new Error('Invalid session transfer target');
+    }
+    return result;
+  }
+
+  /** On connection loss query the operation first. Repeat the same move to resume pending cleanup. */
+  async moveSessionToDaemon(
+    sessionId: string,
+    {
+      operationId,
+      signal,
+      workspaceGeneration,
+      linkName,
+      receiverId,
+      targetWorkspaceId,
+      targetWorkspaceGeneration,
+      includeArtifacts,
+    }: DaemonSessionTransferOptions,
+  ): Promise<DaemonSessionTransferResult> {
+    if (!isOperationId(operationId))
+      throw new Error('Expected a session operation ID');
+    if (
+      !nonempty(sessionId) ||
+      !isLinkName(linkName) ||
+      !nonempty(receiverId) ||
+      !nonempty(targetWorkspaceId) ||
+      !nonempty(targetWorkspaceGeneration)
+    ) {
+      throw new Error('Expected a session and transfer destination');
+    }
+    await this.requireCapability('workspace_session_transfer_v1', {
+      workspaceGeneration,
+      includeArtifacts,
+      signal,
+    });
+    const result = await this.client.workspaceSessionRequest(
+      this.workspaceSelector,
+      '/session-transfers',
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': operationId,
+        },
+        body: JSON.stringify({
+          sessionId,
+          workspaceGeneration,
+          linkName,
+          receiverId,
+          targetWorkspaceId,
+          targetWorkspaceGeneration,
+          includeArtifacts,
+        }),
+        signal,
+      },
+      async (response) =>
+        (await response.json()) as DaemonSessionTransferResult,
+    );
+    if (
+      result?.sessionId !== sessionId ||
+      result.linkName !== linkName ||
+      result.receiverId !== receiverId ||
+      result.workspaceId !== targetWorkspaceId ||
+      result.includeArtifacts !== includeArtifacts
+    ) {
+      throw new Error('Invalid session transfer destination');
+    }
+    return this.checkTransfer(operationId, result);
+  }
+
+  /** Read the receipt without retrying the upload or removing source data. */
+  async getSessionTransferStatus(
+    operationId: string,
+    signal?: AbortSignal,
+  ): Promise<DaemonSessionTransferResult> {
+    if (!isOperationId(operationId))
+      throw new Error('Expected a session operation ID');
+    const result = await this.readTransfer<DaemonSessionTransferResult>(
+      '/session-transfers/' + operationId,
+      '/session-transfers/:operationId',
+      signal,
+    );
+    return this.checkTransfer(operationId, result);
+  }
+
+  private checkTransfer(
+    operationId: string,
+    result: DaemonSessionTransferResult,
+  ) {
+    if (
+      result?.operationId !== operationId ||
+      result.sourceWorkspaceId !== decodeURIComponent(this.workspaceSelector) ||
+      !nonempty(result.sessionId) ||
+      !nonempty(result.workspaceId) ||
+      !isLinkName(result.linkName) ||
+      !nonempty(result.receiverId) ||
+      typeof result.includeArtifacts !== 'boolean' ||
+      ![
+        'awaiting_confirmation',
+        'cleanup_pending',
+        'completed',
+        'source_changed',
+        'target_changed',
+        'failed',
+      ].includes(result.status) ||
+      !Array.isArray(result.artifacts) ||
+      !result.artifacts.every(
+        (a) =>
+          nonempty(a?.artifactId) &&
+          nonempty(a.status) &&
+          ['retained', 'released', 'pending'].includes(a.source) &&
+          (a.source !== 'released' ||
+            (result.includeArtifacts && a.status === 'restored')) &&
+          (a.source !== 'pending' || result.status !== 'completed') &&
+          (a.reason === undefined || typeof a.reason === 'string'),
+      )
+    ) {
+      throw new Error('Invalid session transfer receipt');
+    }
+    return result;
   }
 }

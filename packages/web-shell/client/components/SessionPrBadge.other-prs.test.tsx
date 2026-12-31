@@ -299,7 +299,7 @@ describe('SessionPrBadge other-PR summary', () => {
         .querySelector<HTMLAnchorElement>('a[data-web-shell-pr-badge]')!
         .focus();
     });
-    expect(openRow()?.textContent).not.toContain('CI failing');
+    expect(openRow()?.textContent).not.toContain('Checks failing');
 
     // The catalog, not an acknowledgement, produces the attention. Lazy body
     // mounting must still pick it up while the tooltip stays open.
@@ -312,7 +312,7 @@ describe('SessionPrBadge other-PR summary', () => {
         failingChecks: ['CI / unit'],
       },
     });
-    expect(openRow()?.textContent).toContain('CI failing (1)');
+    expect(openRow()?.textContent).toContain('Checks failing (1)');
   });
 
   it('draws each other-PR row its own lifecycle glyph, including a draft row', () => {

@@ -4,11 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express, {
-  type Application,
-  type Request,
-  type Response,
-} from 'express';
+import type { Application, NextFunction, Request, Response } from 'express';
 import {
   authorizeManagedRuntime,
   handleManagedRuntimeJsonError,
@@ -58,16 +54,16 @@ export function registerManagedCsiAckRoute(
     MANAGED_CSI_ACK_PATH,
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot.context),
-    express.json({
-      inflate: false,
-      limit: MANAGED_CSI_ACK_LIMIT_BYTES,
-      strict: true,
-      type: 'application/json',
+    managedRuntimeJsonBody(MANAGED_CSI_ACK_LIMIT_BYTES, {
       verify: (_req, _res, bytes) => {
         try {
           parseManagedCsiAckJson(bytes);
         } catch {
-          throw new ManagedCsiAckRequestError(400);
+          const error = new SyntaxError(
+            'Invalid CSI acknowledgement request.',
+          ) as SyntaxError & { type?: string };
+          error.type = 'entity.verify.failed';
+          throw error;
         }
       },
     }),
@@ -84,12 +80,7 @@ export function registerManagedCsiAckRoute(
         });
       }
     },
-    (
-      error: unknown,
-      req: Request,
-      res: Response,
-      next: express.NextFunction,
-    ) => {
+    (error: unknown, req: Request, res: Response, next: NextFunction) => {
       if (
         (error as { type?: string } | null)?.type === 'entity.verify.failed'
       ) {

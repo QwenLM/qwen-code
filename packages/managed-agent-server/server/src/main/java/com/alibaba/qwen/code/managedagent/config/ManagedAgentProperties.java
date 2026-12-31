@@ -21,6 +21,7 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.convert.DurationUnit;
 import org.springframework.boot.web.server.Ssl;
 import org.springframework.context.EnvironmentAware;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
 
 import java.io.IOException;
@@ -86,6 +87,7 @@ public class ManagedAgentProperties
     private final Events events = new Events();
     private final RuntimeBroker runtimeBroker = new RuntimeBroker();
     private final Auth auth = new Auth();
+    private final Security security = new Security();
     private final InternalServer internalServer = new InternalServer();
     private final Automation automation = new Automation();
     private final Channels channels = new Channels();
@@ -104,6 +106,9 @@ public class ManagedAgentProperties
     private List<String> definitionModels = List.of();
     private List<ModelOption> modelCatalog = List.of();
     private List<String> modelConfigBaseUrls = List.of();
+    private List<String> shellEnvironmentKeys = List.of();
+    private boolean hostInstructionsEnabled;
+    private boolean skillDisablingEnabled;
     private String trustedActorHeader = "";
     // The account the server runs as; preflight checks file access as it.
     private String serviceUser = "";
@@ -189,6 +194,7 @@ public class ManagedAgentProperties
                     .ModelOption {
         private String modelId;
         private String label;
+        private Long contextWindowSize;
         private List<String> reasoningEfforts = List.of();
 
         public void setReasoningEfforts(List<String> reasoningEfforts) {
@@ -386,8 +392,10 @@ public class ManagedAgentProperties
         if (clientFiles.getQueueDepth() < 1) {
             throw new IllegalStateException("client-files.queue-depth must be at least 1");
         }
-        if (clientFiles.getMaxPayloadBytes() < 1) {
-            throw new IllegalStateException("client-files.max-payload-bytes must be at least 1");
+        if (clientFiles.getMaxPayloadBytes() < 1
+                || clientFiles.getMaxPayloadBytes() > ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES) {
+            throw new IllegalStateException("client-files.max-payload-bytes must be between 1 and "
+                    + ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES);
         }
         if (clientFiles.getRequestTtl() == null || clientFiles.getRequestTtl().isNegative()
                 || clientFiles.getRequestTtl().isZero()) {
@@ -461,13 +469,6 @@ public class ManagedAgentProperties
         if (deltaDelay == null || deltaDelay.isNegative()) {
             throw new IllegalStateException(
                     "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
-        }
-        // Pull channels no longer forward this value to the SDK builder, so its
-        // refusal has to live here or a negative override would bind silently.
-        Duration harnessHeartbeat = harness.getHeartbeatInterval();
-        if (harnessHeartbeat == null || harnessHeartbeat.isNegative()) {
-            throw new IllegalStateException(
-                    "qwen.managed-agent.harness.heartbeat-interval must be zero or positive");
         }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
@@ -545,6 +546,13 @@ public class ManagedAgentProperties
             throw new IllegalStateException("Workspace creation requires Workspace files, durable"
                     + " local-process execution and verified Workspace recovery");
         }
+        if (runtimeBroker.isLocalGithubAuthEnabled()
+                && (!runtimeBroker.isEnabled()
+                        || !"local-process".equals(runtimeBroker.getProvisioner())
+                        || runtimeBroker.getSsh().isEnabled())) {
+            throw new IllegalStateException(
+                    "Local GitHub auth fallback requires an enabled local-process Runtime Broker without SSH provisioners");
+        }
         // A definition Session publishes its instructions through the
         // Session Store at Harness create, so the Harness implies the
         // Store even when Workspace files are off (D8c-2).
@@ -567,6 +575,14 @@ public class ManagedAgentProperties
             if (automation.getScannerThreads() < 1) {
                 throw new IllegalStateException(
                         "Automation scanner-threads must be a positive count.");
+            }
+            if (automation.getScannerQueueCapacity() < 1) {
+                throw new IllegalStateException(
+                        "Automation scanner-queue-capacity must be a positive count.");
+            }
+            if (automation.getScannerPagesPerScan() < 1) {
+                throw new IllegalStateException(
+                        "Automation scanner-pages-per-scan must be a positive count.");
             }
             if (!(automation.getScanDelay().toMillis() > 0)
                     || !(automation.getLease().toMillis() > 0)
@@ -818,6 +834,7 @@ public class ManagedAgentProperties
         private boolean externalWorkspaceShellEnabled;
         private boolean externalWorkspacePackageChildAgentsEnabled;
         private boolean workspaceChildAgentsEnabled = true;
+        private boolean crossWorkspaceDelegationEnabled;
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";
@@ -833,8 +850,6 @@ public class ManagedAgentProperties
         private Duration requestTimeout = Duration.ofSeconds(30);
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration loadTimeout = Duration.ofSeconds(120);
-        @DurationUnit(ChronoUnit.SECONDS)
-        private Duration heartbeatInterval = Duration.ZERO;
         /**
          * Turn-level deadline passed to the Harness at prompt admission. An
          * admitted Turn outliving it is settled by the Harness as a
@@ -880,6 +895,61 @@ public class ManagedAgentProperties
         // carries the default into the generated reference page.
         private int maxPayloadBytes = 61440;
         private String relayUrl = "";
+    }
+
+    @Getter
+    @Setter
+    public static class Security {
+        private String profile;
+    }
+
+    private String resolveSecurityProfile() {
+        String profile = security.getProfile();
+        String requested = environment == null ? null
+                : environment.getProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE");
+        if (profile == null) {
+            profile = requested;
+        }
+        if (profile != null && requested != null && !requested.equals(profile)) {
+            throw new IllegalStateException("Conflicting Managed security profiles.");
+        }
+        return profile;
+    }
+
+    private static void rejectSharedSecurityProfile(String profile) {
+        if ("enterprise".equals(profile) || "untrusted-saas".equals(profile)) {
+            throw new IllegalStateException("Shared Managed security profiles are not supported.");
+        }
+    }
+
+    void rejectSharedSecurityProfile() {
+        String profile = resolveSecurityProfile();
+        rejectSharedSecurityProfile(profile);
+        if (profile != null && !"trusted-local".equals(profile)) {
+            throw new IllegalStateException("Unknown Managed security profile.");
+        }
+    }
+
+    void validateSecurityProfile(boolean publicLoopback, String mode) {
+        String profile = resolveSecurityProfile();
+        if (profile == null) {
+            return;
+        }
+        rejectSharedSecurityProfile(profile);
+        switch (profile) {
+            case "trusted-local" -> {
+                if (!(environment instanceof ConfigurableEnvironment env) || !env.matchesProfiles("managed-local")
+                        || !"v1".equals(env.getSystemEnvironment().get("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION"))
+                        || environment.containsProperty("management.server.port")
+                        || !publicLoopback || internalServer.getPort() != 0
+                        || !"signed".equals(mode) || auth.isAllowInsecureBind()
+                        || StringUtils.isNotBlank(trustedActorHeader)) {
+                    throw new IllegalStateException("trusted-local requires launcher loopback admission,"
+                            + " managed-local, signed authentication and no additional listeners or overrides.");
+                }
+            }
+            default -> throw new IllegalStateException("Unknown Managed security profile.");
+        }
     }
 
     @Getter
@@ -1016,6 +1086,7 @@ public class ManagedAgentProperties
         private List<String> subagentApprovalModeAllowedActors = List.of();
         private List<String> subagentApprovalModeAllowedSources = List.of();
         private String subagentApprovalModeMax = "default";
+        private String platformPackagesFile = "";
 
         public void setAllowedActors(List<String> value) { allowedActors = List.copyOf(value); }
 
@@ -1059,6 +1130,10 @@ public class ManagedAgentProperties
                 throw new IllegalStateException(
                         "Invalid qwen.managed-agent.extensions.subagent-approval-mode-max: "
                                 + subagentApprovalModeMax);
+            }
+            if (!platformPackagesFile.isBlank() && !enabled) {
+                throw new IllegalStateException("qwen.managed-agent.extensions.platform-packages-file"
+                        + " requires qwen.managed-agent.extensions.enabled");
             }
         }
     }
@@ -1175,6 +1250,7 @@ public class ManagedAgentProperties
         private List<WorkspaceMount> workspaceMounts = List.of();
         private String workspaceCreationRoot = "";
         private boolean localDirectoryImportEnabled;
+        private boolean localGithubAuthEnabled;
         private String isolationClass = "session";
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
@@ -1186,6 +1262,7 @@ public class ManagedAgentProperties
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private int localWarmPoolSize;
+        private boolean physicalWorkerPoolEnabled;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;
@@ -1287,6 +1364,8 @@ public class ManagedAgentProperties
         private int maxSlotsPerTick = 1000;
         private int concurrency = 4;
         private int scannerThreads = 4;
+        private int scannerQueueCapacity = 100;
+        private int scannerPagesPerScan = 1;
     }
 
     /** H5b/H5c: the trusted channel adapter surface and its claim lease. */

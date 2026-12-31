@@ -46,6 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
@@ -491,13 +492,14 @@ class HostedProcessCrashIT {
             assertThat(store.failure()).isNull();
         }
 
-        private List<JsonNode> runRecoveryBlock() throws Exception {
+        private void runRecoveryBlock() throws Exception {
             startP4(false);
             int replicaPort = reservePort();
             Process replica = startReplica(replicaPort);
             store.backend(URI.create("http://127.0.0.1:" + replicaPort));
             awaitHealth(replicaPort);
             var marker = new CompletableFuture<JsonNode>();
+            var reports = new AtomicInteger();
             store.fault(new HostedLifecycleRelay.Fault() {
                 @Override
                 public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
@@ -506,6 +508,7 @@ class HostedProcessCrashIT {
                         if ("recovery_blocked".equals(batch.path("end").asText())) {
                             assertThat(status).as("recovery-block marker accepted by the Store").isEqualTo(200);
                             marker.complete(batch);
+                            reports.incrementAndGet();
                         }
                     }
                     return true;
@@ -544,9 +547,21 @@ class HostedProcessCrashIT {
                 assertThat(driverState().path("primaryRequests").asInt()).isEqualTo(1);
                 assertThat(replica.isAlive()).isTrue();
                 assertThat(store.failure()).isNull();
-                return HostedGateTestSupport.comparablePublicEvents(events.valueStream().toList());
-            } finally {
+                Predicate<JsonNode> block = event -> "turn.recovery_blocked".equals(event.path("type").asText());
+                JsonNode announced = publicSse(replicaPort, route, 0, block).getLast();
+                assertThat(announced.path("terminal").asBoolean()).isFalse();
+                assertThat(announced.path("turn_id").asText()).isEqualTo(turn);
+                assertThat(announced.at("/data/code").asText()).isEqualTo("hosted_harness_recovery_blocked");
+                // The automatic recheck finds the same block. The Harness reports it again, but clients hear of it once.
+                await(() -> reports.get() >= 2, 40, "a second report of the same block");
                 jdbc.execute("DROP TRIGGER " + trigger);
+                List<JsonNode> all = publicSse(replicaPort, route, 0, event -> event.path("terminal").asBoolean());
+                assertThat(all).filteredOn(block).containsExactly(announced);
+                assertThat(all.getLast().path("turn_id").asText()).isEqualTo(turn);
+                assertThat(api(replicaPort, "GET", route, null, null, 200).path("data").valueStream()
+                        .filter(event -> event.path("terminal").asBoolean())).hasSize(1);
+            } finally {
+                jdbc.execute("DROP TRIGGER IF EXISTS " + trigger);
             }
         }
 

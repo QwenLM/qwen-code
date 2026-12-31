@@ -40,7 +40,7 @@ const until = createUntil(15_000);
  * the plain ASCII this scenario types.
  */
 const sourceRow = (value: string, frame: string) => {
-  const border = /^[ \t]*┌(─+)┐[ \t]*$/m.exec(frame);
+  const border = /^[ \t]*[┌╭](─+)[┐╮][ \t]*$/m.exec(frame);
   expect(border, 'Sources dialog border must be visible').not.toBeNull();
   const padding = border![1].length - 3 - value.length;
   return new RegExp(`^[ \\t]*│ > ${value} {${padding}}│[ \\t]*$`, 'm');
@@ -275,11 +275,10 @@ it(`acquires a real source through Discover and cold reload on ${runtime}+${rend
       await submit('/model');
       await screen(`native-config-${sessions.length}`, [
         'Select Model',
-        'Modality:',
         'text-only',
       ]);
       expect(frames[`native-config-${sessions.length}`]).toMatch(
-        /›[^\n]*qwen-extension-e2e[^\n]*\(Runtime\)/,
+        /›[^\n]*qwen-extension-e2e[^\n]*·\s*Runtime/,
       );
       await key('\x1b');
     };

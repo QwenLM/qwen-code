@@ -223,6 +223,7 @@ describe('GitWorktreesDialog mobile touch and narrow layout', () => {
     expect(orderOf(cleanupRules, '.rowSelectCell')).toBe('1');
     expect(orderOf(dialogRules, '.name')).toBe('2');
     expect(orderOf(dialogRules, '.branch')).toBe('3');
+    expect(orderOf(dialogRules, '.releaseBtn')).toBe('4');
     expect(orderOf(dialogRules, '.removeBtn')).toBe('5');
     expect(narrowRule(dialogRules, '.spacer')?.decls.get('display')).toBe(
       'none',
@@ -259,6 +260,18 @@ describe('GitWorktreesDialog mobile touch and narrow layout', () => {
         minWidth: narrowRule(dialogRules, selector)?.decls.get('min-width'),
       }).toEqual({ selector, minWidth: '0' });
     }
+  });
+
+  it('keeps release controls usable at 320px touch width', () => {
+    expect(touchRule(dialogRules, '.releaseBtn')?.decls.get('min-height')).toBe(
+      '44px',
+    );
+    expect(
+      narrowRule(dialogRules, '.releaseActions .btn')?.decls.get('min-height'),
+    ).toBe('44px');
+    expect(
+      narrowRule(dialogRules, '.releasePanel')?.decls.get('max-width'),
+    ).toBe('100%');
   });
 
   it('stacks and wraps narrow confirm actions without horizontal overflow', () => {
