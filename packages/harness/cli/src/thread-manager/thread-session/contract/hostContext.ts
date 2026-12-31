@@ -16,6 +16,7 @@ import type { HookDiagnosticsSnapshot } from '@qwen-code/core';
 
 import type {
   Config,
+  InterTurnDrainScope,
   PermissionPolicySnapshot,
   SDKMessage,
 } from '@qwen-code/core';
@@ -249,6 +250,12 @@ export interface ThreadHostRequests {
    * 全部是宿主产品逻辑，缺省视为无需额外准备。
    */
   prepareInference?(input: ThreadInferencePreparation): Promise<void>;
+
+  /**
+   * 每批工具结束后、内核读取进程内排队消息之前等待一次，宿主可在此把外部队列里的消息
+   * 用 `submitMessage` 放进来。子 agent 也会触发，用 `scope.isSubagent` 区分；缺省不等待。
+   */
+  beforeInterTurnDrain?(scope: InterTurnDrainScope): Promise<void>;
 
   /**
    * 执行内核捕获的原始错误（诊断用，不产生 wire）。宿主可按自己的输出形态补充诊断，

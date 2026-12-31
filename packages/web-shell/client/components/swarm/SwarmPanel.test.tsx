@@ -25,6 +25,7 @@ import {
   buildSwarmTabId,
   extractSwarmToolInfo,
   isWorkItemVerifiedDone,
+  mergeSwarmSnapshot,
   projectMentionsGraph,
 } from './swarm-helpers';
 import {
@@ -36,11 +37,13 @@ import {
 } from './swarm-tab-persistence';
 import type {
   SwarmBoardMessage,
+  SwarmDreamConsolidationResult,
   SwarmMemberRecord,
   SwarmPlanFile,
   SwarmSnapshotDataResponse,
   SwarmSnapshotQuery,
   SwarmSnapshotResponse,
+  SwarmUsageLedger,
   SwarmWorkItem,
 } from './swarm-types';
 
@@ -960,5 +963,387 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       timeout: 400,
       interval: 20,
     });
+  });
+});
+
+describe('SwarmPanel Wave 1–3 UI (Budget, Open FAILs, Dream, Evidence Board, Member Badges)', () => {
+  afterEach(cleanup);
+
+  const makeWaveUsage = (
+    overrides: Partial<SwarmUsageLedger> = {},
+  ): SwarmUsageLedger => ({
+    schemaVersion: 1,
+    budgetTokens: 20_000,
+    totalOutputTokens: 17_200,
+    workflowOutputTokens: 5_200,
+    memberOutputTokens: 12_000,
+    memberTokensByName: {
+      coordinator: 3_500,
+      api: 8_500,
+      qa: 0,
+    },
+    workflowRuns: [
+      {
+        runId: 'wf-lint',
+        title: 'Batch lint sweep',
+        itemCount: 12,
+        dispatchedCount: 12,
+        outputTokens: 3_400,
+        status: 'completed',
+        startedAt: T0,
+        completedAt: T0 + 15_000,
+      },
+      {
+        runId: 'wf-audit',
+        title: 'Security audit',
+        itemCount: 8,
+        dispatchedCount: 5,
+        outputTokens: 1_800,
+        status: 'budget_exceeded',
+        startedAt: T0 + 20_000,
+        error: 'Team output budget exhausted',
+      },
+    ],
+    updatedAt: T0 + 25_000,
+    ...overrides,
+  });
+
+  const makeWavePosts = (): SwarmBoardMessage[] => [
+    mkPost(1, 'coordinator', '@api Investigate token pagination edge case', {
+      mentions: ['api'],
+      kind: 'brief',
+    }),
+    mkPost(2, 'qa', '@api Token cursor drops trailing item on empty page', {
+      mentions: ['api'],
+      messageType: 'fail',
+      scope: 'packages/api/cursor.ts',
+      basis: 'vitest cursor.test.ts:42 expected 3 items, received 2',
+    }),
+    mkPost(3, 'api', '@qa Confirmed off-by-one boundary in slice helper', {
+      mentions: ['qa'],
+      messageType: 'fact',
+      scope: 'packages/api/slice.ts',
+      basis: 'packages/api/slice.ts:18 uses <= instead of <',
+    }),
+    mkPost(4, 'api', '@qa Fixed slice boundary and added regression test', {
+      mentions: ['qa'],
+      refs: [2, 3],
+      messageType: 'patch_summary',
+      scope: 'packages/api/cursor.ts',
+      basis: 'vitest cursor.test.ts passed (14/14)',
+      resolvesFailSeqs: [2],
+      attachmentPath: '/repo/.qwen/swarms/swarm-alpha/attachments/post-4.txt',
+    }),
+    mkPost(5, 'qa', '@api Retry backoff overflows timeout under 429 burst', {
+      mentions: ['api'],
+      messageType: 'fail',
+      scope: 'packages/api/retry.ts',
+      basis: 'vitest retry.test.ts:88 timeout after 5000ms',
+    }),
+  ];
+
+  const makeDream = (
+    overrides: Partial<SwarmDreamConsolidationResult> = {},
+  ): SwarmDreamConsolidationResult => ({
+    schemaVersion: 1,
+    swarmId: 'swarm-alpha',
+    status: 'merged',
+    entryCount: 3,
+    writtenFiles: ['.qwen/team-memory/cursor-boundary.md'],
+    skippedDuplicateCount: 1,
+    rejectedInvalidCount: 0,
+    rejectedSecretCount: 0,
+    mergedCommitSha: 'abcdef1234567890',
+    startedAt: T0 + 100_000,
+    completedAt: T0 + 105_000,
+    ...overrides,
+  });
+
+  it('renders Overview Team Budget & Workflows, Open FAILs jump to Board, and Offline Dream states', async () => {
+    const initialSnap = makeSnapshot({
+      posts: makeWavePosts(),
+      usage: makeWaveUsage(),
+      dream: makeDream(),
+    });
+    const conflictSnap = makeSnapshot({
+      etag: 'etag-conflict',
+      revision: 6,
+      posts: makeWavePosts(),
+      usage: makeWaveUsage({
+        totalOutputTokens: 21_500,
+        budgetTokens: 20_000,
+      }),
+      dream: makeDream({
+        status: 'conflict',
+        entryCount: 2,
+        mergedCommitSha: undefined,
+        reason: 'Merge conflict in .qwen/team-memory/index.md',
+      }),
+    });
+
+    const getSwarm = vi
+      .fn<(q?: SwarmSnapshotQuery) => Promise<SwarmSnapshotResponse>>()
+      .mockResolvedValueOnce(initialSnap)
+      .mockResolvedValueOnce(conflictSnap);
+
+    renderPanel({ getSwarm });
+
+    const usageCard = await screen.findByTestId('swarm-usage-card');
+    expect(usageCard.textContent).toContain('17.2k / 20k tokens');
+    expect(usageCard.textContent).toContain('86%');
+    expect(usageCard.textContent).toContain('Members 12k');
+    expect(usageCard.textContent).toContain('Workflows 5.2k');
+    expect(screen.getByTestId('swarm-usage-progress').dataset.tone).toBe(
+      'attention',
+    );
+    expect(
+      screen.getByTestId('swarm-workflow-run-wf-lint').textContent,
+    ).toContain('12/12 items');
+    expect(
+      screen.getByTestId('swarm-workflow-run-wf-lint').textContent,
+    ).toContain('Completed');
+    expect(
+      screen.getByTestId('swarm-workflow-run-wf-audit').textContent,
+    ).toContain('5/8 items');
+    expect(
+      screen.getByTestId('swarm-workflow-run-wf-audit').textContent,
+    ).toContain('Budget exceeded');
+
+    // Only unresolved FAIL (#5) appears in Open FAILs; resolved #2 is excluded
+    const openFailsCard = screen.getByTestId('swarm-open-fails-card');
+    expect(openFailsCard.textContent).toContain('Open FAILs (1)');
+    expect(screen.queryByTestId('swarm-open-fail-2')).toBeNull();
+    const openFailRow = screen.getByTestId('swarm-open-fail-5');
+    expect(openFailRow.textContent).toContain('#5');
+    expect(openFailRow.textContent).toContain('packages/api/retry.ts');
+
+    // Merged Dream card shows short 8-char SHA and omits error detail
+    const dreamCard = screen.getByTestId('swarm-dream-card');
+    expect(dreamCard.textContent).toContain('3 entries distilled');
+    expect(screen.getByTestId('swarm-dream-status').textContent).toBe('Merged');
+    expect(screen.getByTestId('swarm-dream-sha').textContent).toBe('abcdef12');
+    expect(screen.queryByTestId('swarm-dream-detail')).toBeNull();
+
+    // Refresh to over-budget (>=100%) + conflict dream state
+    fireEvent.click(screen.getByTestId('swarm-refresh-button'));
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-dream-status').textContent).toBe(
+        'Conflict',
+      ),
+    );
+    expect(screen.getByTestId('swarm-usage-progress').dataset.tone).toBe(
+      'error',
+    );
+    expect(screen.queryByTestId('swarm-dream-sha')).toBeNull();
+    expect(screen.getByTestId('swarm-dream-detail').textContent).toContain(
+      'Merge conflict in .qwen/team-memory/index.md',
+    );
+
+    // Clicking Open FAIL jumps to Board tab and highlights post #5
+    fireEvent.click(screen.getByTestId('swarm-open-fail-5'));
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-board-post-5').dataset.highlighted).toBe(
+        'true',
+      ),
+    );
+  });
+
+  it('renders Board FACT/FAIL/RESOLVED/PATCH badges, scope, basis, attachment, resolves jump, and type/provenance filters', async () => {
+    renderPanel({
+      getSwarm: vi
+        .fn()
+        .mockResolvedValue(makeSnapshot({ posts: makeWavePosts() })),
+      navigation: { tab: 'board' },
+    });
+
+    await screen.findByTestId('swarm-board-post-5');
+
+    // Resolved FAIL (#2) vs open FAIL (#5) vs FACT (#3) vs PATCH (#4)
+    const fail2Type = screen.getByTestId('swarm-post-2-type');
+    expect(fail2Type.textContent).toBe('FAIL');
+    expect(fail2Type.dataset.messageType).toBe('fail');
+    expect(screen.getByTestId('swarm-post-2-resolved').textContent).toBe(
+      'RESOLVED',
+    );
+    expect(screen.getByTestId('swarm-board-post-2').dataset.failResolved).toBe(
+      'true',
+    );
+
+    const fact3Type = screen.getByTestId('swarm-post-3-type');
+    expect(fact3Type.textContent).toBe('FACT');
+    expect(fact3Type.dataset.messageType).toBe('fact');
+    expect(screen.getByTestId('swarm-post-3-scope').textContent).toBe(
+      'packages/api/slice.ts',
+    );
+    expect(screen.getByTestId('swarm-post-3-basis').textContent).toContain(
+      'packages/api/slice.ts:18 uses <= instead of <',
+    );
+
+    const patch4Type = screen.getByTestId('swarm-post-4-type');
+    expect(patch4Type.textContent).toBe('PATCH');
+    expect(patch4Type.dataset.messageType).toBe('patch_summary');
+    const attachment4 = screen.getByTestId('swarm-post-4-attachment');
+    expect(attachment4.textContent).toContain('post-4.txt');
+    expect(attachment4.getAttribute('title')).toBe(
+      '/repo/.qwen/swarms/swarm-alpha/attachments/post-4.txt',
+    );
+
+    const fail5Type = screen.getByTestId('swarm-post-5-type');
+    expect(fail5Type.textContent).toBe('FAIL');
+    expect(screen.queryByTestId('swarm-post-5-resolved')).toBeNull();
+    expect(
+      screen.getByTestId('swarm-board-post-5').dataset.failResolved,
+    ).toBeUndefined();
+
+    // Filter by message type: patch_summary shows only #4
+    const typeFilter = screen.getByTestId<HTMLSelectElement>(
+      'swarm-board-type-filter',
+    );
+    fireEvent.change(typeFilter, { target: { value: 'patch_summary' } });
+    expect(screen.queryByTestId('swarm-board-post-2')).toBeNull();
+    expect(screen.queryByTestId('swarm-board-post-3')).toBeNull();
+    expect(screen.getByTestId('swarm-board-post-4')).toBeTruthy();
+
+    // Clicking "Resolves #2" clears the type filter and jumps/highlights #2
+    fireEvent.click(screen.getByTestId('swarm-post-4-resolves-2'));
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-board-post-2').dataset.highlighted).toBe(
+        'true',
+      ),
+    );
+    expect(typeFilter.value).toBe('');
+
+    // Search matches post.scope and post.basis
+    const searchInput = screen.getByTestId('swarm-board-search');
+    fireEvent.change(searchInput, { target: { value: 'slice.ts' } });
+    expect(screen.getByTestId('swarm-board-post-3')).toBeTruthy();
+    expect(screen.queryByTestId('swarm-board-post-5')).toBeNull();
+
+    fireEvent.change(searchInput, { target: { value: 'retry.test.ts:88' } });
+    expect(screen.getByTestId('swarm-board-post-5')).toBeTruthy();
+    expect(screen.queryByTestId('swarm-board-post-3')).toBeNull();
+  });
+
+  it('bounds a long post basis with the same collapse gate as the body', async () => {
+    const longBasis = [
+      'vitest cursor.test.ts:42 expected 3 items',
+      'TRACE_LINE '.repeat(60),
+    ].join('\n');
+    renderPanel({
+      getSwarm: vi.fn().mockResolvedValue(
+        makeSnapshot({
+          posts: [mkPost(1, 'api', 'Short body', { basis: longBasis })],
+        }),
+      ),
+      navigation: { tab: 'board' },
+    });
+    await screen.findByTestId('swarm-board-post-1');
+
+    // The body is short, so the basis alone must offer the collapse control.
+    const basis = screen.getByTestId('swarm-post-1-basis');
+    expect(basis.textContent).toContain('vitest cursor.test.ts:42');
+    expect(basis.textContent).not.toContain('TRACE_LINE');
+
+    fireEvent.click(screen.getByText('Show more'));
+    expect(screen.getByTestId('swarm-post-1-basis').textContent).toContain(
+      'TRACE_LINE',
+    );
+  });
+
+  it('renders Members reasoningEffort, forkedFrom, resetCount, and per-member token badges', async () => {
+    const members = makeMembers().map((m) =>
+      m.name === 'api'
+        ? {
+            ...m,
+            reasoningEffort: 'high' as const,
+            forkedFrom: 'coordinator',
+            resetCount: 2,
+          }
+        : m.name === 'qa'
+          ? {
+              ...m,
+              reasoningEffort: 'medium' as const,
+              resetCount: 0,
+            }
+          : m,
+    );
+    renderPanel({
+      getSwarm: vi.fn().mockResolvedValue(
+        makeSnapshot({
+          members,
+          usage: makeWaveUsage(),
+        }),
+      ),
+      navigation: { tab: 'members' },
+    });
+
+    expect(
+      (await screen.findByTestId('swarm-member-api-effort')).textContent,
+    ).toBe('effort: High');
+    expect(screen.getByTestId('swarm-member-api-forked').textContent).toBe(
+      'forked from @coordinator',
+    );
+    expect(screen.getByTestId('swarm-member-api-resets').textContent).toBe(
+      '2 resets',
+    );
+    expect(screen.getByTestId('swarm-member-api-tokens').textContent).toBe(
+      '8.5k tok',
+    );
+    expect(
+      screen.getByTestId('swarm-member-coordinator-tokens').textContent,
+    ).toBe('3.5k tok');
+
+    // Zero resets / zero tokens / absent forkedFrom are cleanly omitted
+    expect(screen.getByTestId('swarm-member-qa-effort').textContent).toBe(
+      'effort: Medium',
+    );
+    expect(screen.queryByTestId('swarm-member-qa-forked')).toBeNull();
+    expect(screen.queryByTestId('swarm-member-qa-resets')).toBeNull();
+    expect(screen.queryByTestId('swarm-member-qa-tokens')).toBeNull();
+  });
+
+  it('preserves usage and dream across incremental snapshot merges and stays clean on legacy snapshots', async () => {
+    const full = mergeSwarmSnapshot(
+      null,
+      makeSnapshot({
+        usage: makeWaveUsage(),
+        dream: makeDream(),
+      }),
+    );
+    expect(full?.usage?.totalOutputTokens).toBe(17_200);
+    expect(full?.dream?.mergedCommitSha).toBe('abcdef1234567890');
+
+    const incrementalMerged = mergeSwarmSnapshot(
+      full,
+      makeSnapshot({
+        etag: 'etag-2',
+        revision: 6,
+        head: 6,
+        incremental: true,
+        posts: [mkPost(6, 'qa', '@coordinator Done')],
+      }),
+    );
+    expect(incrementalMerged?.usage?.totalOutputTokens).toBe(17_200);
+    expect(incrementalMerged?.dream?.mergedCommitSha).toBe('abcdef1234567890');
+
+    // Legacy snapshot without Wave 1-3 fields renders zero new empty cards/filters/badges
+    renderPanel({ getSwarm: vi.fn().mockResolvedValue(makeSnapshot()) });
+    await screen.findByTestId('swarm-goal-card');
+    expect(screen.queryByTestId('swarm-open-fails-card')).toBeNull();
+    expect(screen.queryByTestId('swarm-usage-card')).toBeNull();
+    expect(screen.queryByTestId('swarm-dream-card')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('swarm-tab-board'));
+    await screen.findByTestId('swarm-board-list');
+    expect(screen.queryByTestId('swarm-board-type-filter')).toBeNull();
+    expect(screen.queryByTestId('swarm-post-1-type')).toBeNull();
+    expect(screen.queryByTestId('swarm-post-1-attachment')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('swarm-tab-members'));
+    await screen.findByTestId('swarm-member-api');
+    expect(screen.queryByTestId('swarm-member-api-effort')).toBeNull();
+    expect(screen.queryByTestId('swarm-member-api-forked')).toBeNull();
+    expect(screen.queryByTestId('swarm-member-api-resets')).toBeNull();
+    expect(screen.queryByTestId('swarm-member-api-tokens')).toBeNull();
   });
 });
