@@ -198,6 +198,67 @@ it('scrubs query parameters without a URL or leading-slash prefix', () => {
   expect(sanitized.message).toContain('[redacted]');
 });
 
+it('masks prose credentials, path tokens, bare key assignments and emails', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  for (const [message, secret] of [
+    ['login failed with password: hunter and user bob', 'hunter'],
+    ['auth failed password: swordfish for user bob', 'swordfish'],
+    ['vault read failed secret: abcdefgh while signing', 'abcdefgh'],
+    ['rejected token: opensesame by gateway', 'opensesame'],
+    ['login failed with password: hunter', 'hunter'],
+    ['Uncaught Error: password: hunter and user bob', 'hunter'],
+    ['login failed (password: hunter and more)', 'hunter'],
+    ['Error: token: opensesame by gateway', 'opensesame'],
+    ['GET /share/SECRET_PATH_TOKEN failed', 'SECRET_PATH_TOKEN'],
+    ['GET /reset/0123456789abcdef failed', '0123456789abcdef'],
+    ['GET /share/secret_token failed', 'secret_token'],
+    ['GET /share/AbCdEf1234 failed', 'AbCdEf1234'],
+    ['key=abcd1234 rejected', 'abcd1234'],
+    ['contact alice@example.test for access', 'alice@example.test'],
+  ]) {
+    const sanitized = record(message).message;
+    expect(sanitized).toContain('[redacted]');
+    expect(sanitized).not.toContain(secret);
+  }
+});
+
+it('masks credential-shaped prose values and standalone Basic tokens', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  for (const [message, secret] of [
+    ['token: 918273 and more', '918273'],
+    ['password: my-secret and more', 'my-secret'],
+    ['Basic abcdef', 'abcdef'],
+    ['Basic auth', 'auth'],
+    ['Basic PRIVATE failed', 'PRIVATE'],
+    ['Basic hunter and more', 'hunter'],
+  ]) {
+    const sanitized = record(message).message;
+    expect(sanitized).toContain('[redacted]');
+    expect(sanitized).not.toContain(secret);
+  }
+});
+
+it('keeps benign diagnostic prose readable', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  for (const message of [
+    'Basic validation failed for field email',
+    'Basic authentication is disabled',
+    'Request #123 failed',
+    'What? Nothing happened',
+    'Invalid token: expired at 12:00',
+    'invalid token: expected string',
+    'the key: value and more',
+    'form password: must be at least 8 characters',
+    'secret: sauce recipe missing',
+    'Load failed at step 3? retrying soon',
+  ]) {
+    expect(record(message).message).toBe(message);
+  }
+});
+
 it('evicts least recent groups, bounds drafts and leaves the previous round unchanged', () => {
   const previous = recordDiagnostic({ current: [] }, event, proxy).current;
   let state: DiagnosticRounds = { current: [], previous };

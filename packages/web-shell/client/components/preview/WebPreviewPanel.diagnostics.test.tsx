@@ -341,4 +341,55 @@ describe('WebPreviewPanel diagnostics state', () => {
       container!.querySelectorAll('[data-web-shell-preview-diagnostics] li'),
     ).toHaveLength(0);
   });
+
+  it('sums error occurrences in the Console badge without counting warnings', async () => {
+    const { contentWindow } = await openBridge();
+    for (const [id, kind, message] of [
+      ['1', 'console-error', 'boom'],
+      ['2', 'console-error', 'boom'],
+      ['3', 'console-warn', 'slow'],
+      ['4', 'console-error', 'other'],
+    ] as const) {
+      await dispatchBridgeMessage(
+        contentWindow,
+        'diagnostic-event',
+        { id, kind, message },
+        1,
+      );
+    }
+    expect(findButton('Console')!.textContent).toContain('3');
+    expect(findButton('Console')!.textContent).not.toContain('4');
+  });
+
+  it('resets round and severity selection on refresh', async () => {
+    const { contentWindow } = await openBridge();
+    await dispatchBridgeMessage(
+      contentWindow,
+      'diagnostic-event',
+      { id: '1', kind: 'console-error', message: 'boom' },
+      1,
+    );
+    const secondWindow = await refreshPreview(2);
+    await dispatchBridgeMessage(
+      secondWindow,
+      'diagnostic-event',
+      { id: '2', kind: 'console-error', message: 'second' },
+      2,
+    );
+    act(() => findButton('Errors')!.click());
+    act(() => findButton('Before refresh')!.click());
+    expect(findButton('Errors')!.getAttribute('aria-pressed')).toBe('true');
+    expect(findButton('Before refresh')!.getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+
+    await refreshPreview(3);
+    expect(findButton('All')!.getAttribute('aria-pressed')).toBe('true');
+    expect(findButton('Current')!.getAttribute('aria-pressed')).toBe('true');
+    expect(findButton('Before refresh')!.getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(container!.textContent).toContain('No new logs');
+    expect(container!.textContent).not.toContain('second');
+  });
 });

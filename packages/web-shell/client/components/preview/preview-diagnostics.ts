@@ -19,9 +19,43 @@ export interface DiagnosticRounds {
   previous?: DiagnosticGroup[];
 }
 
-function secretShaped(value: string) {
-  return /[^A-Za-z]|[A-Z].*[A-Z]/.test(value);
-}
+const proseWords = new Set([
+  'expired',
+  'missing',
+  'invalid',
+  'expected',
+  'revoked',
+  'disabled',
+  'required',
+  'denied',
+  'rejected',
+  'failed',
+  'must',
+  'should',
+  'could',
+  'would',
+  'can',
+  'cannot',
+  'may',
+  'might',
+  'not',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'been',
+  'has',
+  'have',
+  'had',
+  'needs',
+  'requires',
+  'validation',
+  'parsing',
+  'auth',
+  'authentication',
+  'sauce',
+]);
 
 function sanitize(value: string, proxyOrigin: string) {
   return value
@@ -29,6 +63,11 @@ function sanitize(value: string, proxyOrigin: string) {
     .replace(/(https?:\/\/)[^\s/]*@/gi, '$1[redacted]@')
     .replace(/((?:https?:\/\/|\/)[^\s?#]*)[?#][^\s]*/gi, '$1[redacted]')
     .replace(/[?#][^\s]*=[^\s]*/g, '[redacted]')
+    .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, '[redacted]')
+    .replace(/\/[A-Za-z0-9_-]{8,}(?=[/?#\s]|$)/g, (segment) =>
+      /[A-Z0-9_]/.test(segment.slice(1)) ? '/[redacted]' : segment,
+    )
+    .replace(/\b(key)[ \t]*=[ \t]*[^\s,;}]+/gi, '$1=[redacted]')
     .replace(
       /(["']?(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|session[_-]?id)["']?[ \t]*[:=][ \t]*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/gi,
       '$1[redacted]',
@@ -36,28 +75,15 @@ function sanitize(value: string, proxyOrigin: string) {
     .replace(/\b(?:cookie|authorization)[ \t]*[:=][^\r\n]*/gi, '[redacted]')
     .replace(
       /(\b(?:password|passwd|secret|token|api[_-]?key|session[_-]?id)["']?[ \t]*([:=])[ \t]*)([^\s,;}]+)/gi,
-      (
-        match,
-        prefix: string,
-        separator: string,
-        raw: string,
-        offset: number,
-        input: string,
-      ) => {
-        const candidate = raw.replace(/^["']|["']$/g, '');
+      (match, prefix: string, separator: string, raw: string) => {
+        const candidate = raw
+          .replace(/^["']|["']$/g, '')
+          .replace(/[.,;:!?]+$/, '');
         if (candidate === '[redacted]') return match;
-        const lineStart = input.lastIndexOf('\n', offset - 1) + 1;
-        const before = input.slice(lineStart, offset);
-        const after = input.slice(offset + match.length);
-        const newline = after.indexOf('\n');
-        const tail = newline < 0 ? after : after.slice(0, newline);
-        const followedByWord = /^\s+[A-Za-z]/.test(tail);
-        const precededByWord = /[A-Za-z0-9_]\s+$/.test(before);
         return raw.startsWith('"') ||
           raw.startsWith("'") ||
           separator === '=' ||
-          secretShaped(candidate) ||
-          (!followedByWord && !precededByWord)
+          !proseWords.has(candidate.toLowerCase())
           ? `${prefix}[redacted]`
           : match;
       },
@@ -68,11 +94,12 @@ function sanitize(value: string, proxyOrigin: string) {
         const after = input.slice(offset + match.length);
         const newline = after.indexOf('\n');
         const tail = newline < 0 ? after : after.slice(0, newline);
-        return /^bearer$/i.test(scheme) ||
-          secretShaped(raw) ||
-          !/^\s+\S/.test(tail)
-          ? '[redacted]'
-          : match;
+        const candidate = raw.replace(/[.,;:!?]+$/, '').toLowerCase();
+        const keep =
+          /^basic$/i.test(scheme) &&
+          proseWords.has(candidate) &&
+          /^\s+\S/.test(tail);
+        return keep ? match : '[redacted]';
       },
     )
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
