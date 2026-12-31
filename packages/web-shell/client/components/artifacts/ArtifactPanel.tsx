@@ -83,6 +83,7 @@ import {
 } from 'react';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
+import { previewScope } from '../../utils/preview-selection-tag';
 import { DiffView } from '../messages/tools/DiffView';
 import { TurnCallsPanel } from './TurnCallsPanel';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
@@ -1582,10 +1583,7 @@ export function ArtifactPanel({
               hidden={tab.id !== activeTab?.id}
             >
               <WebPreviewPanel
-                selectionScope={JSON.stringify([
-                  workspaceCwd,
-                  currentSessionId,
-                ])}
+                selectionScope={previewScope(workspaceCwd, currentSessionId)}
                 onAddSelection={onAddPreviewSelection}
                 state={tab}
                 previewSources={

@@ -45,27 +45,17 @@ type OnPreviewChange = (state: {
 
 const addSelection = vi.fn<AddPreviewSelection>(() => true);
 
-type PanelRenderOptions = {
-  language?: 'en' | 'ar';
-  selectionScope?: string;
-  canAddSelection?: boolean;
-  onChange?: OnPreviewChange;
-};
-
 function renderPanel(
   url: string,
   onInsertContext?: (text: string) => void,
-  options: PanelRenderOptions = {},
+  onChange: OnPreviewChange = () => {},
 ) {
-  const canAddSelection = options.canAddSelection ?? Boolean(onInsertContext);
-  const onChange = options.onChange ?? (() => {});
   return (
-    <I18nProvider language={options.language ?? 'en'}>
+    <I18nProvider language="en">
       <WebPreviewPanel
         state={{ url, viewport: 'desktop' }}
         onChange={onChange}
-        selectionScope={options.selectionScope}
-        onAddSelection={canAddSelection ? addSelection : undefined}
+        onAddSelection={onInsertContext ? addSelection : undefined}
         onInsertContext={onInsertContext}
       />
     </I18nProvider>
@@ -124,13 +114,13 @@ function findButton(label: string) {
 async function mountPanel(
   url: string,
   onInsertContext?: (text: string) => void,
-  options?: PanelRenderOptions,
+  onChange?: OnPreviewChange,
 ) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(renderPanel(url, onInsertContext, options));
+    root!.render(renderPanel(url, onInsertContext, onChange));
   });
 }
 
@@ -149,11 +139,11 @@ function fakeBridgeWindow() {
 
 async function openBridge(
   button: 'Inspect' | 'Console',
-  options?: PanelRenderOptions,
+  onChange?: OnPreviewChange,
 ) {
   mockBridgeFetch();
   const onInsertContext = vi.fn();
-  await mountPanel('http://localhost:4000', onInsertContext, options);
+  await mountPanel('http://localhost:4000', onInsertContext, onChange);
   await act(async () => {
     findButton(button)!.click();
   });
@@ -200,25 +190,6 @@ function externalLinkHref() {
   return container!
     .querySelector<HTMLAnchorElement>('a[target="_blank"]')!
     .getAttribute('href');
-}
-
-function removeButtons() {
-  return Array.from(
-    container!.querySelectorAll<HTMLButtonElement>(
-      'button[aria-label^="Remove"]',
-    ),
-  );
-}
-
-async function typeRequest(value: string) {
-  const input = container!.querySelector<HTMLTextAreaElement>('textarea')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      'value',
-    )!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
 }
 
 describe('WebPreviewPanel', () => {
@@ -645,34 +616,6 @@ describe('WebPreviewPanel', () => {
     }
   });
 
-  it('restores focus to Console when the last pick is removed after the target disappears', async () => {
-    mockBridgeFetch();
-    const onInsertContext = vi.fn();
-    await mountPanel('http://localhost:4000', onInsertContext);
-    await act(async () => findButton('Inspect')!.click());
-    const contentWindow = fakeBridgeWindow();
-    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
-      href: 'http://localhost:55101/',
-    });
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    await act(async () =>
-      root!.render(
-        renderPanel('http://localhost:4000', onInsertContext, {
-          canAddSelection: false,
-        }),
-      ),
-    );
-    expect(findButton('Inspect')!.disabled).toBe(true);
-    removeButtons()[0]!.focus();
-    await act(async () => removeButtons()[0]!.click());
-    expect(container!.querySelector('summary')).toBeNull();
-    expect(document.activeElement).toBe(findButton('Console'));
-  });
-
   it('opens Console on the first retry after session creation fails without a composer callback', async () => {
     mockBridgeFetch().mockRejectedValueOnce(new Error('preview unavailable'));
     await mountPanel('http://localhost:4000');
@@ -690,36 +633,6 @@ describe('WebPreviewPanel', () => {
     expect(
       container!.querySelector('[data-web-shell-preview-diagnostics]'),
     ).not.toBeNull();
-  });
-
-  it('falls back to a working retry when the selection target disappears after a failure', async () => {
-    mockBridgeFetch().mockRejectedValueOnce(new Error('preview unavailable'));
-    const onInsertContext = vi.fn();
-    await mountPanel('http://localhost:4000', onInsertContext);
-    await act(async () => findButton('Inspect')!.click());
-    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
-      'Could not start',
-    );
-    await act(async () =>
-      root!.render(
-        renderPanel('http://localhost:4000', onInsertContext, {
-          canAddSelection: false,
-        }),
-      ),
-    );
-    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
-      'Could not start',
-    );
-    expect(findButton('Retry capture')).toBeDefined();
-    expect(findButton('Inspect')!.disabled).toBe(true);
-    await act(async () => findButton('Retry capture')!.click());
-    await dispatchBridgeMessage(fakeBridgeWindow(), 'bridge-ready', {
-      href: 'http://localhost:55101/',
-    });
-    expect(
-      container!.querySelector('[data-web-shell-preview-diagnostics]'),
-    ).not.toBeNull();
-    expect(findButton('Inspect')!.disabled).toBe(true);
   });
 
   it('revokes a session that never becomes ready and allows a retry', async () => {
@@ -825,271 +738,13 @@ describe('WebPreviewPanel', () => {
     });
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
 
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
+    await dispatchBridgeMessage(contentWindow, 'element-picked', {
+      ...PICKED_ELEMENT,
+      selector: '#ignored',
+      textPreview: 'Ignored',
+    });
     expect(container!.querySelectorAll('summary')).toHaveLength(1);
-    expect(onInsertContext).not.toHaveBeenCalled();
-  });
-
-  it('reviews Shift picks as text, removes one and appends only the retained item', async () => {
-    const { onInsertContext, contentWindow } = await openBridge('Inspect');
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    await dispatchBridgeMessage(contentWindow, 'element-picked', {
-      ...PICKED_ELEMENT,
-      selector: '#other',
-      textPreview: 'Other',
-    });
-    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
-    expect(findButton('Inspect')!.title).toContain('Shift + click');
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    });
-    const details = container!.querySelectorAll('details');
-    expect(details).toHaveLength(2);
-    expect(details[0]!.open).toBe(false);
-    details[0]!.querySelector('summary')!.click();
-    expect(details[0]!.open).toBe(true);
-    expect(details[0]!.textContent).toContain(PICKED_ELEMENT.outerHtmlSnippet);
-    expect(details[0]!.querySelector('button')).toBeNull();
-    await act(async () =>
-      container!
-        .querySelector<HTMLButtonElement>('[aria-label^="Remove"]')!
-        .click(),
-    );
-    expect(container!.querySelector('summary')!.textContent).toContain('Other');
-    expect(onInsertContext).not.toHaveBeenCalled();
-    expect(addSelection).not.toHaveBeenCalled();
-    const input = container!.querySelector('textarea')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )!.set!.call(input, 'Make it green');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    addSelection.mockReturnValueOnce(false);
-    await act(async () => findButton('Add to draft')!.click());
-    expect(container!.querySelector('textarea')!.value).toBe('Make it green');
-    expect(container!.querySelector('[role="alert"]')?.textContent).toBe(
-      'Preview elements require a regular message draft, not a slash command.',
-    );
-    await act(async () => findButton('Add to draft')!.click());
-    expect(addSelection).toHaveBeenLastCalledWith(
-      [expect.objectContaining({ value: '#other' })],
-      'Make it green',
-    );
-    expect(container!.querySelector('textarea')).toBeNull();
-    expect(container!.querySelector('[role="alert"]')).toBeNull();
-  });
-
-  it('deduplicates picking the same element twice', async () => {
-    const { contentWindow } = await openBridge('Inspect');
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    expect(container!.querySelectorAll('summary')).toHaveLength(1);
-    expect(container!.textContent).toContain('1/10');
-    expect(container!.querySelector('summary')?.textContent).toContain(
-      'Submit',
-    );
-    await act(async () => findButton('Add to draft')!.click());
-    expect(addSelection).toHaveBeenCalledTimes(1);
-    expect(addSelection.mock.calls[0]![0]).toHaveLength(1);
-    expect(addSelection.mock.calls[0]![0][0]!.serialized).toContain('Submit');
-  });
-
-  it('keeps picks with the same selector from different SPA routes', async () => {
-    const { contentWindow } = await openBridge('Inspect');
-    await dispatchBridgeMessage(contentWindow, 'element-picked', {
-      ...PICKED_ELEMENT,
-      url: 'http://localhost:55101/home',
-      textPreview: 'Home CTA',
-    });
-    await dispatchBridgeMessage(contentWindow, 'element-picked', {
-      ...PICKED_ELEMENT,
-      url: 'http://localhost:55101/about',
-      textPreview: 'About CTA',
-    });
-    expect(container!.querySelectorAll('summary')).toHaveLength(2);
-    expect(container!.textContent).toContain('2/10');
-    const summaries = Array.from(
-      container!.querySelectorAll('summary'),
-      (summary) => summary.textContent ?? '',
-    );
-    expect(summaries[0]).toContain('Home CTA');
-    expect(summaries[1]).toContain('About CTA');
-  });
-
-  it('keeps the request when removing the last pick and re-picking', async () => {
-    const { contentWindow } = await openBridge('Inspect');
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    await typeRequest('Make it green');
-    await act(async () => removeButtons()[0]!.click());
-    expect(container!.querySelector('textarea')).toBeNull();
-    await dispatchBridgeMessage(contentWindow, 'element-picked', {
-      ...PICKED_ELEMENT,
-      selector: '#other',
-      textPreview: 'Other',
-    });
-    expect(container!.querySelector('textarea')!.value).toBe('Make it green');
-  });
-
-  it('clears pending picks, request and inspection when the selection scope changes', async () => {
-    mockBridgeFetch();
-    const onInsertContext = vi.fn();
-    await mountPanel('http://localhost:4000', onInsertContext, {
-      selectionScope: 'first',
-    });
-    await act(async () => findButton('Inspect')!.click());
-    const contentWindow = fakeBridgeWindow();
-    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
-      href: 'http://localhost:55101/',
-    });
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    await typeRequest('Make it green');
-    await act(async () =>
-      root!.render(
-        renderPanel('http://localhost:4000', onInsertContext, {
-          selectionScope: 'second',
-        }),
-      ),
-    );
-    expect(container!.querySelector('summary')).toBeNull();
-    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
-    await act(async () => findButton('Inspect')!.click());
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    expect(container!.querySelector('textarea')!.value).toBe('');
-  });
-
-  it('keeps pending picks and disarms inspection when the selection target disappears', async () => {
-    mockBridgeFetch();
-    const onInsertContext = vi.fn();
-    await mountPanel('http://localhost:4000', onInsertContext);
-    await act(async () => findButton('Inspect')!.click());
-    const contentWindow = fakeBridgeWindow();
-    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
-      href: 'http://localhost:55101/',
-    });
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    expect(container!.querySelector('summary')?.textContent).toContain(
-      'Submit',
-    );
-    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
-    await act(async () =>
-      root!.render(
-        renderPanel('http://localhost:4000', onInsertContext, {
-          canAddSelection: false,
-        }),
-      ),
-    );
-    expect(container!.querySelector('summary')?.textContent).toContain(
-      'Submit',
-    );
-    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
-    expect(findButton('Inspect')!.disabled).toBe(true);
-    expect(findButton('Add to draft')!.disabled).toBe(true);
-  });
-
-  it('restores focus to the next remove button and then Inspect after removing picks', async () => {
-    const { contentWindow } = await openBridge('Inspect');
-    await dispatchBridgeMessage(
-      contentWindow,
-      'element-picked',
-      PICKED_ELEMENT,
-    );
-    await dispatchBridgeMessage(contentWindow, 'element-picked', {
-      ...PICKED_ELEMENT,
-      selector: '#other',
-      textPreview: 'Other',
-    });
-    expect(removeButtons()).toHaveLength(2);
-    removeButtons()[0]!.focus();
-    await act(async () => removeButtons()[0]!.click());
-    expect(removeButtons()).toHaveLength(1);
-    expect(document.activeElement).toBe(removeButtons()[0]);
-    removeButtons()[0]!.focus();
-    await act(async () => removeButtons()[0]!.click());
-    expect(removeButtons()).toHaveLength(0);
-    expect(document.activeElement).toBe(findButton('Inspect'));
-  });
-
-  it('renders the picked selector with LTR bidi isolation', async () => {
-    mockBridgeFetch();
-    const onInsertContext = vi.fn();
-    await mountPanel('http://localhost:4000', onInsertContext, {
-      language: 'ar',
-    });
-    await act(async () => findButton('فحص')!.click());
-    const contentWindow = fakeBridgeWindow();
-    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
-      href: 'http://localhost:55101/',
-    });
-    const selector = '#زر-cta';
-    await dispatchBridgeMessage(contentWindow, 'element-picked', {
-      ...PICKED_ELEMENT,
-      selector,
-      textPreview: '',
-    });
-    const label = container!.querySelector(
-      '[data-web-shell-preview-selection] summary bdi[dir="auto"]',
-    );
-    expect(label?.textContent).toBe('<button>');
-    expect(label?.textContent).not.toContain(selector);
-    expect(
-      container!.querySelector(
-        '[data-web-shell-preview-selection] bdi[dir="ltr"]',
-      )?.textContent,
-    ).toBe(selector);
-  });
-
-  it('stops at capacity and drops pending picks on refresh', async () => {
-    const { onInsertContext, contentWindow } = await openBridge('Inspect');
-    for (let i = 0; i < 11; i++) {
-      await dispatchBridgeMessage(contentWindow, 'element-picked', {
-        ...PICKED_ELEMENT,
-        selector: `#cta-${i}`,
-        textPreview: `Submit ${i}`,
-      });
-    }
-    expect(container!.querySelectorAll('summary')).toHaveLength(10);
-    expect(findButton('Inspect')!.disabled).toBe(true);
-    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
-    await act(async () =>
-      container!
-        .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
-        .click(),
-    );
-    expect(container!.querySelector('summary')).toBeNull();
+    expect(container!.textContent).not.toContain('Ignored');
     expect(onInsertContext).not.toHaveBeenCalled();
   });
 
@@ -1373,7 +1028,7 @@ describe('WebPreviewPanel', () => {
 
   it('reloads the current route on an unedited submit without retiring capture', async () => {
     const onChange = vi.fn();
-    const { contentWindow } = await openBridge('Inspect', { onChange });
+    const { contentWindow } = await openBridge('Inspect', onChange);
     await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
       href: 'http://localhost:55101/settings',
     });

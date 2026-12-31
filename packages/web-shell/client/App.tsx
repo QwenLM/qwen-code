@@ -1,6 +1,7 @@
 import './styles/globals.css';
 import './care-mode/care-mode.css';
 import { randomUUID } from './utils/random-uuid.js';
+import { addPreviewSelectionTags } from './utils/preview-selection-tag';
 import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
@@ -28404,7 +28405,7 @@ export function App({
               (!draftText.trimStart() && isCommandPrefix(request))
             )
               return false;
-            editor.addTags(tags, { placement: 'top' });
+            if (!addPreviewSelectionTags(editor, tags)) return false;
             if (request) appendPreviewText(editor, request);
             revealPanelComposer();
             requestAnimationFrame(() => editor.focus());

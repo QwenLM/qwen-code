@@ -2944,6 +2944,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'Inspect is available for local loopback development servers (localhost / 127.0.0.1)',
         'webPreview.commandBlocked':
           'Preview elements require a regular message draft, not a slash command.',
+        'webPreview.addBlocked':
+          'Preview elements cannot be added to this draft right now.',
         'webPreview.diagnostics': 'Console',
         'webPreview.diagnosticsHint':
           'Capture console errors and runtime exceptions from this preview',

@@ -70,10 +70,7 @@ import {
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
 import * as codexDraft from './composer-codex-draft.js';
-import {
-  hasPreviewTag,
-  keepPreviewSelectionTags,
-} from './composer-preview-selection.js';
+import { mergeHistoryTags } from '../utils/preview-selection-tag.js';
 import {
   followupCursorAtEnd,
   getFollowupCompletion,
@@ -2725,7 +2722,7 @@ export function useComposerCore(
       !suppressSessionSuggestion &&
       !valueIndices &&
       !codexDraft.hasCodexReference({ tags, inlineTags }) &&
-      !hasPreviewTag(tags)
+      !codexDraft.hasPreviewTag(tags)
     )
       return undefined;
     const pending =
@@ -2779,21 +2776,20 @@ export function useComposerCore(
   const rememberHistoryDraftTags = useCallback(() => {
     const kind = shellModeRef.current ? 'shell' : 'prompt';
     if (historyDraftComposerTagsRef.current[kind] !== null) return;
-    historyDraftComposerTagsRef.current[kind] = [...composerTagsRef.current];
+    const remaining = codexDraft.withoutPreviewTags(composerTagsRef.current);
+    historyDraftComposerTagsRef.current[kind] = remaining;
   }, []);
   const restoreHistoryDraftTags = useCallback(() => {
     const kind = shellModeRef.current ? 'shell' : 'prompt';
     const tags = historyDraftComposerTagsRef.current[kind];
     if (tags === null) return;
     historyDraftComposerTagsRef.current[kind] = null;
-    const restoredTags = [...tags];
+    const restoredTags = mergeHistoryTags(tags, composerTagsRef.current);
     composerTagsRef.current = restoredTags;
     setComposerTags(restoredTags);
   }, [setComposerTags]);
   const clearRestoredComposerTags = useCallback(() => {
-    const previewTags = keepPreviewSelectionTags(composerTagsRef.current);
-    composerTagsRef.current = previewTags;
-    setComposerTags(previewTags);
+    setComposerTags(codexDraft.keepPreviewTags(composerTagsRef.current));
   }, [setComposerTags]);
   const restoreRawHistoryEntry = useCallback(
     (view: EditorView, text: string) => {
@@ -3089,15 +3085,14 @@ export function useComposerCore(
 
   useEffect(() => {
     const hasCodex = composerTags.some(codexDraft.isCodexTag);
-    const hasPreviewSelection = hasPreviewTag(composerTags);
-    if (
+    const hasPreviewSelection = codexDraft.hasPreviewTag(composerTags);
+    const shouldSave =
       persistFileReferences ||
       hasCodex ||
       hasPreviewSelection ||
       hadPersistedCodexTagRef.current ||
-      hadPersistedPreviewSelectionRef.current
-    )
-      scheduleDraftSaveRef.current();
+      hadPersistedPreviewSelectionRef.current;
+    if (shouldSave) scheduleDraftSaveRef.current();
     hadPersistedCodexTagRef.current = hasCodex;
     hadPersistedPreviewSelectionRef.current = hasPreviewSelection;
   }, [composerTags, persistFileReferences]);
@@ -4156,7 +4151,7 @@ export function useComposerCore(
     const command =
       shellModeRef.current || shellModeInput.isCommandPrefix(rawText);
     const hasSnapshot = hasTableSnapshot(tags, restored, rawText);
-    const hasPreviewSelection = hasPreviewTag(tags);
+    const hasPreviewSelection = codexDraft.hasPreviewSource(tags, restored);
     if (command && (hasSnapshot || hasPreviewSelection)) {
       emitImageIngestionNotice(
         'warning',
@@ -4244,8 +4239,8 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
-    const localHistoryOnly = Boolean(asset) || hasSnapshot;
-    const historyText = localHistoryOnly
+    const historyOnly = Boolean(asset) || hasSnapshot || hasPreviewSelection;
+    const historyText = historyOnly
       ? quoteState.encodeHistory(
           withoutRestoredSnapshots(
             text,
@@ -4413,7 +4408,7 @@ export function useComposerCore(
           submissionIdentity.promptHistoryStorageKey
         ) {
           historyActionsRef.current.push(historyText, {
-            keepLocalOnRemoteMiss: localHistoryOnly,
+            keepLocalOnRemoteMiss: historyOnly,
           });
         } else {
           pushInputHistoryEntry(
@@ -6681,7 +6676,7 @@ export function useComposerCore(
         forgetDraftAttachments(draftIdentityRef.current.storageKey);
       }
       if (clearTags) {
-        const hadPreview = hasPreviewTag(composerTagsRef.current);
+        const hadPreview = codexDraft.hasPreviewTag(composerTagsRef.current);
         composerTagsRef.current = [];
         setComposerTags([]);
         qRef.current.clearReplyQuotes();
@@ -7198,7 +7193,11 @@ export function useComposerCore(
     (match: string) => {
       if (submitGuardsBlock() || pastedFilesRef.current.some(isPastedTable))
         return;
-      if (shellModeRef.current && hasPreviewTag(composerTagsRef.current)) {
+      const annotations = restoredInputAnnotationsRef.current;
+      if (
+        shellModeRef.current &&
+        codexDraft.hasPreviewSource(composerTagsRef.current, annotations)
+      ) {
         emitImageIngestionNotice('warning', t('webPreview.commandBlocked'));
         return;
       }

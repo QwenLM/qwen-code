@@ -2878,6 +2878,7 @@ export const ZH: Messages = {
           '点选元素仅支持本地回环开发服务器（localhost / 127.0.0.1）',
         'webPreview.commandBlocked':
           '预览元素需要普通消息草稿，不能用于斜杠命令。',
+        'webPreview.addBlocked': '暂时无法将预览元素加入此草稿。',
         'webPreview.diagnostics': '控制台',
         'webPreview.diagnosticsHint': '捕获此预览页面的控制台错误与运行时异常',
         'webPreview.diagnosticsEmpty': '暂未捕获到控制台警告或运行时错误。',

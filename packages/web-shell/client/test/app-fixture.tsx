@@ -99,6 +99,7 @@ vi.mock('../hooks/useApprovalModes', async () => {
 });
 
 const editorAddTags = vi.hoisted(() => vi.fn());
+const editorGetTags = vi.hoisted(() => vi.fn<() => unknown[]>(() => []));
 const editorCarryDraft = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
@@ -521,6 +522,7 @@ type MockComposerHandle = {
   clear: () => void;
   carryDraftToWorkspace: (nextScopeKey: string | undefined) => Promise<void>;
   addTags: (tags: unknown, options?: unknown) => void;
+  getTags: () => unknown[];
   hasAttachments: () => boolean;
   hasInput: () => boolean;
   insertText: (text: string) => void;
@@ -2123,6 +2125,7 @@ vi.mock('../components/ChatEditor', async () => {
               ),
             hasInput: () => testState.prompt.trim().length > 0,
             addTags: editorAddTags,
+            getTags: editorGetTags,
             carryDraftToWorkspace: editorCarryDraft,
             insertText: editorInsertText,
             selectFollowupChip: (text, commitAccepted) => {
@@ -5468,6 +5471,7 @@ export {
   messageListScrollToMessage,
   approvalModesProbe,
   editorAddTags,
+  editorGetTags,
   editorCarryDraft,
   mcpAppMessageHost,
   activeGoalSnapshot,

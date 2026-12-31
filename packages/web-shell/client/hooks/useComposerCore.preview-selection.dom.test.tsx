@@ -143,3 +143,70 @@ it('blocks shell history search matches when preview-selection tags are pending'
     ),
   ).toBe(true);
 });
+
+it('does not resurrect a preview chip removed while browsing history', async () => {
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspace),
+    JSON.stringify(['Older prompt']),
+  );
+  const { container } = await mount();
+  act(() => {
+    latest.setText('Make it green');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => pressHistoryKey(container, 'ArrowUp'));
+  expect(latest.getText()).toBe('Older prompt');
+  act(() => latest.removeTopTag(previewTag.id));
+  expect(latest.composerTags).toEqual([]);
+  act(() => pressHistoryKey(container, 'ArrowDown'));
+  expect(latest.getText()).toBe('Make it green');
+  expect(latest.composerTags).toEqual([]);
+});
+
+it('keeps serialized preview blocks out of prompt history', async () => {
+  const { onSubmit } = await mount();
+  act(() => {
+    latest.setText('Make it green');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  const stored = JSON.parse(
+    localStorage.getItem(getPromptHistoryStorageKey(workspace)) ?? '[]',
+  );
+  expect(stored).toContain('Make it green');
+  expect(stored.join('\n')).not.toContain('[Web Preview Element]');
+});
+
+it('blocks shell commands when a preview selection is restored as an annotation', async () => {
+  const { onSubmit, notices } = await mount({ shellModeEnabled: true });
+  const block = '[Web Preview Element]\n#save\n';
+  act(() => {
+    latest.setText(block);
+    latest.handle.restoreInputAnnotations?.([
+      {
+        type: 'reference',
+        start: 0,
+        end: block.length,
+        text: block,
+        reference: {
+          id: 'preview:cta',
+          kind: 'preview-selection',
+          label: '<button> Save changes',
+          value: '#save',
+          serialized: block,
+          removable: true,
+        },
+      } as never,
+    ]);
+    latest.setShellMode(true);
+  });
+  act(() => latest.submitText());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(latest.getText()).toContain('[Web Preview Element]');
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});

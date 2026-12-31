@@ -10,6 +10,7 @@ import { act } from 'react';
 import type { WebShellComposerTag } from './customization';
 import {
   editorAddTags,
+  editorGetTags,
   editorInsertText,
   flush,
   mockWorkspace,
@@ -23,6 +24,7 @@ const previewTag: WebShellComposerTag = {
   kind: 'preview-selection',
   label: '<button> Submit',
   value: '#cta-btn',
+  metadata: { previewUrl: 'http://localhost:4000/' },
   serialized: '[Web Preview Element]\n#cta-btn',
   removable: true,
 };
@@ -110,5 +112,67 @@ describe('App web preview selection handoff', () => {
     expect(accepted).toBe(false);
     expect(editorAddTags).not.toHaveBeenCalled();
     expect(editorInsertText).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates preview tags in the draft and enforces the ten-tag bound', async () => {
+    seedWorkspace();
+    editorAddTags.mockClear();
+    editorInsertText.mockClear();
+    rawEnqueuePrompt.mockClear();
+    editorGetTags.mockReturnValue([]);
+    testState.prompt = 'Existing draft';
+    await openPreviewPanel();
+    const add = testState.latestArtifactPanelProps?.onAddPreviewSelection;
+    expect(add).toBeTypeOf('function');
+    let accepted: boolean | undefined;
+    act(() => {
+      accepted = add!([previewTag], 'Make it green');
+    });
+    expect(accepted).toBe(true);
+    expect(editorAddTags).toHaveBeenCalledWith([previewTag], {
+      placement: 'top',
+    });
+
+    const refreshedTag = {
+      ...previewTag,
+      id: 'preview:cta-refreshed',
+      serialized: '[Web Preview Element]\n#cta-btn\nbounds=9,9 80x32',
+    };
+    editorGetTags.mockReturnValue([previewTag]);
+    editorAddTags.mockClear();
+    act(() => {
+      accepted = add!([refreshedTag], '');
+    });
+    expect(accepted).toBe(true);
+    expect(editorAddTags).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: previewTag.id })],
+      { placement: 'top' },
+    );
+
+    editorAddTags.mockClear();
+    act(() => {
+      accepted = add!([{ ...previewTag, id: 'preview:cta-again' }], '');
+    });
+    expect(accepted).toBe(true);
+    expect(editorAddTags).not.toHaveBeenCalled();
+
+    editorGetTags.mockReturnValue(
+      Array.from({ length: 10 }, (_, index) => ({
+        ...previewTag,
+        id: `preview:${index}`,
+        value: `#element-${index}`,
+        serialized: `[Web Preview Element]\n#element-${index}`,
+      })),
+    );
+    editorAddTags.mockClear();
+    act(() => {
+      accepted = add!(
+        [{ ...previewTag, id: 'preview:new', value: '#new' }],
+        '',
+      );
+    });
+    expect(accepted).toBe(false);
+    expect(editorAddTags).not.toHaveBeenCalled();
+    editorGetTags.mockReturnValue([]);
   });
 });

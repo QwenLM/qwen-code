@@ -22,13 +22,23 @@ import {
   restorableDraftTags,
   type StoredComposerReferenceDraft,
 } from './composer-draft-storage';
+import {
+  hasPreviewSource,
+  hasPreviewTag,
+  keepPreviewTags,
+  withoutPreviewTags,
+} from '../utils/preview-selection-tag';
 
 export {
   hasCodexReference,
+  hasPreviewSource,
+  hasPreviewTag,
   isCodexTag,
   isPreviewSelectionTag,
+  keepPreviewTags,
   normalizeDraftTags,
   restorableDraftTags,
+  withoutPreviewTags,
 };
 
 export function draftFileReferences(draft: ComposerReferenceDraft) {

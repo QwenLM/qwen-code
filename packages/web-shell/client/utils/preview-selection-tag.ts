@@ -1,0 +1,152 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  WebShellComposerTag,
+  WebShellComposerTagOptions,
+} from '../customization';
+
+export const MAX_PREVIEW_SELECTION_TAGS = 10;
+
+export function keepPreviewTags(
+  tags: readonly WebShellComposerTag[],
+): WebShellComposerTag[] {
+  return tags.filter(isPreviewSelectionTag);
+}
+
+export function hasPreviewTag(tags: readonly WebShellComposerTag[]): boolean {
+  return tags.some(isPreviewSelectionTag);
+}
+
+export function isPreviewSelectionTag(tag: WebShellComposerTag): boolean {
+  return tag.kind === 'preview-selection';
+}
+
+export function previewSelectionMetadata(url: string) {
+  return { previewUrl: url };
+}
+
+export function previewScope(
+  workspaceCwd: string | undefined,
+  currentSessionId: string | undefined,
+): string {
+  return JSON.stringify([workspaceCwd, currentSessionId]);
+}
+
+export function previewSelectionUrl(
+  tag: WebShellComposerTag,
+): string | undefined {
+  const metadata = tag.metadata;
+  if (metadata && typeof metadata === 'object' && 'previewUrl' in metadata) {
+    const url = (metadata as { previewUrl?: unknown }).previewUrl;
+    if (typeof url === 'string') return url;
+  }
+  const match = /^- URL: (.*)$/m.exec(tag.serialized ?? '');
+  return match?.[1]?.trim();
+}
+
+export function samePreviewSelection(
+  left: WebShellComposerTag,
+  right: WebShellComposerTag,
+): boolean {
+  return (
+    (left.value ?? '') === (right.value ?? '') &&
+    previewSelectionUrl(left) === previewSelectionUrl(right)
+  );
+}
+
+export function hasPreviewSource(
+  tags: readonly WebShellComposerTag[],
+  annotations: readonly { reference?: { kind?: string } }[] = [],
+): boolean {
+  return (
+    tags.some(isPreviewSelectionTag) ||
+    annotations.some(({ reference }) => reference?.kind === 'preview-selection')
+  );
+}
+
+export function withoutPreviewTags(
+  tags: readonly WebShellComposerTag[],
+): WebShellComposerTag[] {
+  return tags.filter((tag) => !isPreviewSelectionTag(tag));
+}
+
+export function mergeHistoryTags(
+  parkedTags: readonly WebShellComposerTag[],
+  currentTags: readonly WebShellComposerTag[],
+): WebShellComposerTag[] {
+  return [...parkedTags, ...keepPreviewTags(currentTags)];
+}
+
+function previewSelectionKey(tag: WebShellComposerTag): string {
+  return `${previewSelectionUrl(tag) ?? ''}\u0000${tag.value ?? ''}`;
+}
+
+export function planPreviewSelectionAdd(
+  existingTags: readonly WebShellComposerTag[],
+  incomingTags: readonly WebShellComposerTag[],
+): WebShellComposerTag[] | null {
+  const existingPreviews = existingTags.filter(isPreviewSelectionTag);
+  const existingByKey = new Map(
+    existingPreviews.map((tag) => [previewSelectionKey(tag), tag]),
+  );
+  const addedByKey = new Map<string, WebShellComposerTag>();
+  const addedKeys: string[] = [];
+  const passThrough: WebShellComposerTag[] = [];
+  for (const tag of incomingTags) {
+    if (!isPreviewSelectionTag(tag)) {
+      passThrough.push(tag);
+      continue;
+    }
+    const key = previewSelectionKey(tag);
+    const existing = existingByKey.get(key);
+    if (existing) {
+      if (existing.serialized === tag.serialized) continue;
+      const replacement = { ...tag, id: existing.id };
+      existingByKey.set(key, replacement);
+      if (!addedByKey.has(key)) addedKeys.push(key);
+      addedByKey.set(key, replacement);
+      continue;
+    }
+    const staged = addedByKey.get(key);
+    if (staged) {
+      if (staged.serialized !== tag.serialized) {
+        addedByKey.set(key, { ...tag, id: staged.id });
+      }
+      continue;
+    }
+    if (
+      existingPreviews.length + addedByKey.size >=
+      MAX_PREVIEW_SELECTION_TAGS
+    ) {
+      return null;
+    }
+    addedKeys.push(key);
+    addedByKey.set(key, tag);
+  }
+  return [
+    ...passThrough,
+    ...addedKeys
+      .map((key) => addedByKey.get(key))
+      .filter((tag): tag is WebShellComposerTag => tag !== undefined),
+  ];
+}
+
+export function addPreviewSelectionTags(
+  editor: {
+    getTags?: () => readonly WebShellComposerTag[];
+    addTags: (
+      tags: readonly WebShellComposerTag[],
+      options?: WebShellComposerTagOptions,
+    ) => void;
+  },
+  tags: readonly WebShellComposerTag[],
+): boolean {
+  const additions = planPreviewSelectionAdd(editor.getTags?.() ?? [], tags);
+  if (additions === null) return false;
+  if (additions.length > 0) editor.addTags(additions, { placement: 'top' });
+  return true;
+}

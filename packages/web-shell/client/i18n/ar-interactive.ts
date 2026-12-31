@@ -2237,6 +2237,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'يتوفر الفحص لخوادم التطوير المحلية فقط (localhost / 127.0.0.1)',
   'webPreview.commandBlocked':
     'تتطلب عناصر المعاينة مسودة رسالة عادية، وليس أمر شرطة مائلة.',
+  'webPreview.addBlocked': 'يتعذر إضافة عناصر المعاينة إلى هذه المسودة الآن.',
   'webPreview.diagnostics': 'وحدة التحكم',
   'webPreview.diagnosticsHint':
     'التقاط أخطاء وحدة التحكم واستثناءات وقت التشغيل من هذه المعاينة',

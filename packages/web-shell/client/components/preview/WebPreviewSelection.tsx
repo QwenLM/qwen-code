@@ -10,6 +10,10 @@ import type { WebShellComposerTag } from '../../customization';
 import { useI18n } from '../../i18n';
 import { selectionLabels } from '../../i18n/web-preview-selection';
 import { randomUUID } from '../../utils/random-uuid';
+import {
+  MAX_PREVIEW_SELECTION_TAGS,
+  previewSelectionMetadata,
+} from '../../utils/preview-selection-tag';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
 import {
@@ -17,7 +21,7 @@ import {
   type PickedElementPayload,
 } from './preview-bridge';
 
-export const MAX_SELECTION = 10;
+export const MAX_SELECTION = MAX_PREVIEW_SELECTION_TAGS;
 
 export type AddPreviewSelection = (
   tags: WebShellComposerTag[],
@@ -34,6 +38,7 @@ export function previewElementTag(element: PickedElementPayload, url: string) {
       .replace(/\s+/g, ' ')
       .slice(0, 80),
     value: element.selector,
+    metadata: previewSelectionMetadata(url),
     serialized: formatPickedElementForComposer(element, url),
     removable: true,
   };
@@ -46,6 +51,7 @@ export function WebPreviewSelection({
   onRemove,
   onAdd,
   error,
+  errorKey,
 }: {
   items: Array<ReturnType<typeof previewElementTag>>;
   request: string;
@@ -53,6 +59,7 @@ export function WebPreviewSelection({
   onRemove: (id: string) => void;
   onAdd?: (request: string) => void;
   error?: string;
+  errorKey?: number;
 }) {
   const { language } = useI18n();
   const text = selectionLabels[language];
@@ -119,7 +126,7 @@ export function WebPreviewSelection({
         onChange={(event) => onRequestChange(event.target.value)}
       />
       {error && (
-        <p role="alert" className="text-destructive">
+        <p key={errorKey} role="alert" className="text-destructive">
           {error}
         </p>
       )}

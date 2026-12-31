@@ -2506,6 +2506,25 @@ describe('ChatEditor composer tag icons', () => {
     ).not.toBeNull();
   });
 
+  it('isolates preview-selection selector values as LTR in composer tags', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: [],
+      composerTags: [
+        {
+          id: 'preview:cta',
+          kind: 'preview-selection',
+          label: '<button> Save changes',
+          value: '#cta-btn',
+          serialized: '[Web Preview Element]\n#cta-btn',
+        },
+      ],
+    });
+    const value = container.querySelector(
+      '[data-web-shell-composer-tag] span[dir="ltr"]',
+    );
+    expect(value?.textContent).toBe('#cta-btn');
+  });
+
   it('rejects unsafe custom icon URLs for top composer tags', () => {
     const container = renderChatEditor({
       visibleToolbarActions: [],

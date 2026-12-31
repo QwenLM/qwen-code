@@ -7,13 +7,12 @@
 import type { InlineTagPlacement } from '../utils/composerTag';
 import type { WebShellComposerTag } from '../customization';
 import type { ComposerSubmitMetadata } from './composer-submission';
+import { isPreviewSelectionTag } from '../utils/preview-selection-tag';
+
+export { isPreviewSelectionTag };
 
 export function isCodexTag(tag: WebShellComposerTag): boolean {
   return tag.id === 'builtin:codex';
-}
-
-export function isPreviewSelectionTag(tag: WebShellComposerTag): boolean {
-  return tag.kind === 'preview-selection';
 }
 
 /** Strip just the selected chip, keeping literal command arguments and other attachments. */

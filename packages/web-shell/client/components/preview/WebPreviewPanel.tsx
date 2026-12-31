@@ -19,6 +19,7 @@ import {
 } from './WebPreviewSelection';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
+import { samePreviewSelection } from '../../utils/preview-selection-tag';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
@@ -91,6 +92,8 @@ function recordRoute(history: typeof emptyHistory, href: string) {
   return { routes, index: routes.length - 1 };
 }
 
+const ADD_BLOCKED_NOTICE_MS = 4000;
+
 export function WebPreviewPanel({
   state,
   previewSources,
@@ -111,7 +114,7 @@ export function WebPreviewPanel({
     Array<ReturnType<typeof previewElementTag>>
   >([]);
   const [request, setRequest] = useState('');
-  const [addBlocked, setAddBlocked] = useState(false);
+  const [addBlockAttempt, setAddBlockAttempt] = useState(0);
   const full = selection.length >= MAX_SELECTION;
   const { baseUrl, token } = useWorkspace();
   const openExternal = useExternalLinkOpener();
@@ -410,13 +413,12 @@ export function WebPreviewPanel({
           displayUrl(parsed.payload.url),
         );
         setSelection((items) => {
-          const existing = items.findIndex(
-            (item) =>
-              item.value === tag.value && item.serialized === tag.serialized,
+          const existing = items.findIndex((item) =>
+            samePreviewSelection(item, tag),
           );
           if (existing >= 0) {
             return items.map((item, index) =>
-              index === existing ? tag : item,
+              index === existing ? { ...tag, id: item.id } : item,
             );
           }
           return items.length < MAX_SELECTION ? [...items, tag] : items;
@@ -439,16 +441,25 @@ export function WebPreviewPanel({
   useEffect(() => {
     setSelection([]);
     setRequest('');
-    setAddBlocked(false);
+    setAddBlockAttempt(0);
   }, [bridgeSession]);
 
   useEffect(() => {
     setSelection([]);
     setRequest('');
-    setAddBlocked(false);
+    setAddBlockAttempt(0);
     setInspecting(false);
     focusInspectAfterRemoveRef.current = false;
   }, [selectionScope]);
+
+  useEffect(() => {
+    if (addBlockAttempt === 0) return undefined;
+    const timer = window.setTimeout(
+      () => setAddBlockAttempt(0),
+      ADD_BLOCKED_NOTICE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [addBlockAttempt]);
 
   useEffect(() => {
     if (selection.length > 0 || !focusInspectAfterRemoveRef.current) return;
@@ -460,7 +471,7 @@ export function WebPreviewPanel({
 
   useEffect(() => {
     if (full || !onAddSelection) setInspecting(false);
-    if (!onAddSelection) setAddBlocked(false);
+    if (!onAddSelection) setAddBlockAttempt(0);
   }, [full, onAddSelection]);
 
   const errorCount = diagnostics.current.reduce(
@@ -699,25 +710,26 @@ export function WebPreviewPanel({
           request={request}
           onRequestChange={(value) => {
             setRequest(value);
-            setAddBlocked(false);
+            setAddBlockAttempt(0);
           }}
           onRemove={(id) => {
-            setAddBlocked(false);
+            setAddBlockAttempt(0);
             const next = selection.filter((item) => item.id !== id);
             if (next.length === 0 && selection.length > 0) {
               focusInspectAfterRemoveRef.current = true;
             }
             setSelection(next);
           }}
-          error={addBlocked ? t('webPreview.commandBlocked') : undefined}
+          error={addBlockAttempt > 0 ? t('webPreview.addBlocked') : undefined}
+          errorKey={addBlockAttempt}
           onAdd={
             onAddSelection &&
             ((requestText) => {
               if (!onAddSelection(selection, requestText)) {
-                setAddBlocked(true);
+                setAddBlockAttempt((attempt) => attempt + 1);
                 return;
               }
-              setAddBlocked(false);
+              setAddBlockAttempt(0);
               setInspecting(false);
               setSelection([]);
               setRequest('');
