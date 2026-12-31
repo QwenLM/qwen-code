@@ -4,11 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 import {
   afterAll,
@@ -18,6 +25,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 
 import {
@@ -121,8 +129,9 @@ describe('runWithinLatencyBudget', () => {
         'export function catastrophicRegex() {',
         '  return /^(a+)+$/.test("a".repeat(40) + "!");',
         '}',
-        'export function nativeBlock() {',
-        '  spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: "ignore" });',
+        'export function nativeBlock(pidFile) {',
+        '  const childScript = "import(\'node:fs\').then(fs=>{fs.writeFileSync(process.argv[1],String(process.pid));setTimeout(()=>{},1000);});";',
+        '  spawnSync(process.execPath, ["-e", childScript, pidFile], { stdio: "ignore" });',
         '}',
         'export function exitEarly() {',
         '  process.exit(2);',
@@ -130,6 +139,12 @@ describe('runWithinLatencyBudget', () => {
         'export function throwBoom() {',
         '  const err = new RangeError("boom");',
         '  throw err;',
+        '}',
+        'export function throwWithCause() {',
+        '  const inner = new TypeError("inner");',
+        '  const outer = new Error("outer", { cause: inner });',
+        '  outer.code = "E_OUTER";',
+        '  throw outer;',
         '}',
         'export const notAFunction = 42;',
       ].join('\n'),
@@ -207,22 +222,38 @@ describe('runWithinLatencyBudget', () => {
     ).rejects.toThrow(/did not finish within 500ms/);
   });
 
-  it('skips worker isolation on the pool when neither poolMultiplier nor timeoutMs is set', async () => {
+  it('keeps the default startup floor above small call budgets', async () => {
+    // Omitting both timeoutMs and startupTimeoutMs must still allow a 250ms
+    // top-level import to finish under the 10s default startup floor.
+    const result = await runWithinLatencyBudget<number, [number, number]>(
+      { moduleUrl: slowImportPath, exportName: 'add', args: [20, 22] },
+      50,
+    );
+    expect(result).toBe(42);
+  });
+
+  it('skips worker isolation on the pool and returns live values when neither poolMultiplier nor timeoutMs is set', async () => {
     process.env['QWEN_SKIP_LATENCY_BUDGETS'] = '1';
     const result = await runWithinLatencyBudget<number, [number, number]>(
       { moduleUrl: fixturePath, exportName: 'add', args: [3, 4] },
       1,
     );
     expect(result).toBe(7);
+
+    const liveFn = await runWithinLatencyBudget<() => number>(
+      { moduleUrl: fixturePath, exportName: 'returnUncloneable' },
+      1,
+    );
+    expect(typeof liveFn).toBe('function');
+    expect(liveFn()).toBe(7);
   });
 
-  it('terminates a synchronous infinite loop in bounded time', async () => {
+  it('terminates a synchronous infinite loop in bounded time using the budget as default deadline', async () => {
     const startedAt = performance.now();
     await expect(
       runWithinLatencyBudget(
         { moduleUrl: fixturePath, exportName: 'spinForever' },
         150,
-        { timeoutMs: 150 },
       ),
     ).rejects.toThrow(/did not finish within 150ms \(worker terminated\)/);
     expect(performance.now() - startedAt).toBeLessThan(2_000);
@@ -241,17 +272,39 @@ describe('runWithinLatencyBudget', () => {
   });
 
   it('settles in bounded time and unrefs the worker on an uninterruptible native block', async () => {
+    const pidFile = join(fixtureDir, 'native-block.pid');
+    const unrefSpy = vi.spyOn(Worker.prototype, 'unref');
     const startedAt = performance.now();
-    await expect(
-      runWithinLatencyBudget(
-        { moduleUrl: fixturePath, exportName: 'nativeBlock' },
-        150,
-        { timeoutMs: 150 },
-      ),
-    ).rejects.toThrow(
-      /did not finish within 150ms \(worker termination pending; unref'd\)/,
-    );
-    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    try {
+      await expect(
+        runWithinLatencyBudget(
+          {
+            moduleUrl: fixturePath,
+            exportName: 'nativeBlock',
+            args: [pidFile],
+          },
+          150,
+          { timeoutMs: 150 },
+        ),
+      ).rejects.toThrow(
+        /did not finish within 150ms \(worker termination pending; unref'd\)/,
+      );
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
+      expect(unrefSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unrefSpy.mockRestore();
+      if (existsSync(pidFile)) {
+        const childPid = Number(readFileSync(pidFile, 'utf8').trim());
+        if (Number.isInteger(childPid) && childPid > 0) {
+          try {
+            process.kill(childPid);
+          } catch {
+            // Already exited.
+          }
+        }
+        rmSync(pidFile, { force: true });
+      }
+    }
   });
 
   it('terminates a worker whose top-level import hangs past startupTimeoutMs', async () => {
@@ -316,22 +369,63 @@ describe('runWithinLatencyBudget', () => {
     ).toBe(3);
   });
 
-  it('rejects relative non-URL module paths with TypeError', async () => {
+  it('rejects relative non-URL module paths and bare drive-relative paths with TypeError', async () => {
+    for (const badPath of ['./relative-fixture.mjs', 'C:relative.mjs']) {
+      await expect(
+        runWithinLatencyBudget(
+          { moduleUrl: badPath, exportName: 'add' },
+          1_000,
+        ),
+      ).rejects.toThrow(TypeError);
+    }
+    process.env['QWEN_SKIP_LATENCY_BUDGETS'] = '1';
     await expect(
       runWithinLatencyBudget(
-        { moduleUrl: './relative-fixture.mjs', exportName: 'add' },
+        { moduleUrl: 'C:relative.mjs', exportName: 'add' },
         1_000,
       ),
     ).rejects.toThrow(TypeError);
+    if (process.platform !== 'win32') {
+      for (const winPath of ['C:\\repo\\x.mjs', 'C:/repo/x.mjs']) {
+        await expect(
+          runWithinLatencyBudget(
+            { moduleUrl: winPath, exportName: 'add' },
+            1_000,
+          ),
+        ).rejects.toThrow(TypeError);
+      }
+    }
   });
 
-  it('propagates errors thrown inside the worker with name and message intact', async () => {
-    await expect(
-      runWithinLatencyBudget(
-        { moduleUrl: fixturePath, exportName: 'throwBoom' },
-        1_000,
-      ),
-    ).rejects.toMatchObject({ name: 'RangeError', message: 'boom' });
+  it('propagates errors thrown inside the worker with class, code, cause, name, and message intact', async () => {
+    const boomError = await runWithinLatencyBudget(
+      { moduleUrl: fixturePath, exportName: 'throwBoom' },
+      1_000,
+    ).catch((err: unknown) => err);
+    expect(boomError).toBeInstanceOf(RangeError);
+    expect(boomError).toMatchObject({ name: 'RangeError', message: 'boom' });
+
+    const causeError = await runWithinLatencyBudget(
+      { moduleUrl: fixturePath, exportName: 'throwWithCause' },
+      1_000,
+    ).catch((err: unknown) => err);
+    expect(causeError).toBeInstanceOf(Error);
+    expect(causeError).toMatchObject({ message: 'outer', code: 'E_OUTER' });
+    expect((causeError as Error & { cause?: unknown }).cause).toBeInstanceOf(
+      TypeError,
+    );
+    expect((causeError as Error & { cause?: Error }).cause?.message).toBe(
+      'inner',
+    );
+
+    const missingError = await runWithinLatencyBudget(
+      {
+        moduleUrl: join(fixtureDir, 'does-not-exist.mjs'),
+        exportName: 'add',
+      },
+      1_000,
+    ).catch((err: unknown) => err);
+    expect(missingError).toMatchObject({ code: 'ERR_MODULE_NOT_FOUND' });
   });
 
   it('clones plain return values and rejects uncloneable args or returns in worker mode', async () => {
@@ -365,7 +459,7 @@ describe('runWithinLatencyBudget', () => {
         { moduleUrl: fixturePath, exportName: 'notAFunction' },
         1_000,
       ),
-    ).rejects.toThrow(/is not a function/);
+    ).rejects.toThrow(TypeError);
 
     process.env['QWEN_SKIP_LATENCY_BUDGETS'] = '1';
     await expect(
@@ -385,8 +479,14 @@ describe('runWithinLatencyBudget', () => {
     ).rejects.toThrow(/exited unexpectedly with code 2/);
   });
 
-  it('rejects non-positive or non-finite budgets, deadlines, and startupTimeoutMs', async () => {
-    for (const badValue of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+  it('rejects non-positive, non-finite, or overflowing budgets, deadlines, and startupTimeoutMs in both lanes', async () => {
+    for (const badValue of [
+      0,
+      -10,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      2 ** 31,
+    ]) {
       await expect(
         runWithinLatencyBudget(
           { moduleUrl: fixturePath, exportName: 'add', args: [1, 2] },
@@ -423,5 +523,22 @@ describe('runWithinLatencyBudget', () => {
         { poolMultiplier: 0 },
       ),
     ).rejects.toThrow(RangeError);
+    for (const badPoolBudget of [0, -10, Number.NaN, 2 ** 31]) {
+      await expect(
+        runWithinLatencyBudget(
+          { moduleUrl: fixturePath, exportName: 'add', args: [1, 2] },
+          badPoolBudget,
+        ),
+      ).rejects.toThrow(RangeError);
+    }
+    for (const badPoolStartup of [0, -1, 2 ** 31]) {
+      await expect(
+        runWithinLatencyBudget(
+          { moduleUrl: fixturePath, exportName: 'add', args: [1, 2] },
+          1_000,
+          { startupTimeoutMs: badPoolStartup },
+        ),
+      ).rejects.toThrow(RangeError);
+    }
   });
 });

@@ -37,7 +37,8 @@ export interface BoundedLatencyBudgetOptions extends LatencyBudgetOptions {
   /**
    * Maximum time (ms) allowed for the worker to import the module and report
    * ready before being terminated. Defaults to
-   * `Math.max(deadlineMs, 10_000)`.
+   * `Math.max(deadlineMs, 10_000)`. Validated even on the shared-pool
+   * in-process fallback, though not enforced there because no worker spawns.
    */
   startupTimeoutMs?: number;
 }
@@ -48,8 +49,12 @@ export interface IsolatedCall<
 > {
   /**
    * Module `URL`, scheme-prefixed URL string (e.g. `file://`, `data:`,
-   * `node:`), or absolute filesystem path (including Windows drive paths).
-   * Relative non-URL strings throw `TypeError`.
+   * `node:`), or absolute filesystem path (Windows drive paths are accepted
+   * only on `win32`). Loaded via Node's raw ESM loader (outside vitest's
+   * transform pipeline), so only `.mjs`, built `.js`, `node:`, and `data:`
+   * modules are supported — repo `.ts` source files with `.js` internal
+   * specifiers cannot be imported directly. Relative non-URL strings and bare
+   * drive-relative strings (e.g. `C:foo.mjs`) throw `TypeError`.
    */
   moduleUrl: string | URL;
   /** Exported function name on that module (defaults to `'default'`). */
@@ -65,16 +70,24 @@ export interface IsolatedCall<
 
 const DEFAULT_WORKER_STARTUP_TIMEOUT_MS = 10_000;
 const WORKER_TERMINATE_GRACE_MS = 250;
+// Node treats setTimeout delays above 2^31 - 1 as 1ms (TimeoutOverflowWarning).
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
+const WINDOWS_DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/])/;
 
-interface WorkerReply {
-  type: 'ready' | 'started' | 'result' | 'error';
-  value?: unknown;
-  elapsedMs?: number;
+interface SerializedError {
   name?: string;
   message?: string;
   stack?: string;
+  code?: unknown;
+  cause?: unknown;
+}
+
+interface WorkerReply extends SerializedError {
+  type: 'ready' | 'started' | 'result' | 'error';
+  value?: unknown;
+  elapsedMs?: number;
 }
 
 // Executed with eval: true so the helper needs no companion runtime file in
@@ -84,6 +97,37 @@ interface WorkerReply {
 const WORKER_SCRIPT = `
 const { parentPort, workerData } = require('node:worker_threads');
 const { performance } = require('node:perf_hooks');
+
+function serializeError(err, depth = 0) {
+  const out = {
+    name: err?.name ?? 'Error',
+    message: err?.message ?? String(err),
+    stack: err?.stack,
+  };
+  if (err && typeof err === 'object' && 'code' in err && err.code !== undefined) {
+    out.code = err.code;
+  }
+  if (err && typeof err === 'object' && 'cause' in err && err.cause !== undefined && depth < 3) {
+    const c = err.cause;
+    out.cause = c instanceof Error
+      ? { __qwenSerializedError: true, ...serializeError(c, depth + 1) }
+      : c;
+  }
+  return out;
+}
+
+function postSerializedError(err) {
+  try {
+    parentPort.postMessage({ type: 'error', ...serializeError(err) });
+  } catch {
+    parentPort.postMessage({
+      type: 'error',
+      name: err?.name ?? 'Error',
+      message: err?.message ?? String(err),
+      stack: err?.stack,
+    });
+  }
+}
 
 let fn;
 (async () => {
@@ -95,14 +139,7 @@ let fn;
     );
   }
   parentPort.postMessage({ type: 'ready' });
-})().catch((err) => {
-  parentPort.postMessage({
-    type: 'error',
-    name: err?.name ?? 'Error',
-    message: err?.message ?? String(err),
-    stack: err?.stack,
-  });
-});
+})().catch(postSerializedError);
 
 parentPort.on('message', async (msg) => {
   if (msg?.type !== 'run') return;
@@ -113,12 +150,7 @@ parentPort.on('message', async (msg) => {
     const elapsedMs = performance.now() - startedAt;
     parentPort.postMessage({ type: 'result', value, elapsedMs });
   } catch (err) {
-    parentPort.postMessage({
-      type: 'error',
-      name: err?.name ?? 'Error',
-      message: err?.message ?? String(err),
-      stack: err?.stack,
-    });
+    postSerializedError(err);
   }
 });
 `;
@@ -141,9 +173,9 @@ function resolveActiveBudgetMs(
 }
 
 function assertPositiveFinite(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
+  if (!Number.isFinite(value) || value <= 0 || value > MAX_TIMEOUT_MS) {
     throw new RangeError(
-      `Latency budget ${name} must be a positive finite number, got ${value}.`,
+      `Latency budget ${name} must be a positive finite number <= ${MAX_TIMEOUT_MS}, got ${value}.`,
     );
   }
 }
@@ -152,10 +184,23 @@ function toModuleHref(moduleUrl: string | URL): string {
   if (moduleUrl instanceof URL) {
     return moduleUrl.href;
   }
-  if (URL_SCHEME_RE.test(moduleUrl) && !WINDOWS_DRIVE_RE.test(moduleUrl)) {
+  if (WINDOWS_DRIVE_RELATIVE_RE.test(moduleUrl)) {
+    throw new TypeError(
+      `moduleUrl must be a URL, an absolute path, or a scheme-prefixed URL string (got "${moduleUrl}").`,
+    );
+  }
+  if (WINDOWS_DRIVE_RE.test(moduleUrl)) {
+    if (process.platform !== 'win32') {
+      throw new TypeError(
+        `moduleUrl must be a URL, an absolute path, or a scheme-prefixed URL string (got "${moduleUrl}").`,
+      );
+    }
+    return pathToFileURL(moduleUrl).href;
+  }
+  if (URL_SCHEME_RE.test(moduleUrl)) {
     return moduleUrl;
   }
-  if (!isAbsolute(moduleUrl) && !WINDOWS_DRIVE_RE.test(moduleUrl)) {
+  if (!isAbsolute(moduleUrl)) {
     throw new TypeError(
       `moduleUrl must be a URL, an absolute path, or a scheme-prefixed URL string (got "${moduleUrl}").`,
     );
@@ -163,11 +208,45 @@ function toModuleHref(moduleUrl: string | URL): string {
   return pathToFileURL(moduleUrl).href;
 }
 
-function reconstructWorkerError(reply: WorkerReply): Error {
-  const error = new Error(reply.message ?? 'Worker execution failed');
+const BUILTIN_ERROR_CONSTRUCTORS: Record<string, ErrorConstructor> = {
+  Error,
+  EvalError,
+  RangeError,
+  ReferenceError,
+  SyntaxError,
+  TypeError,
+  URIError,
+};
+
+function isSerializedErrorCause(
+  value: unknown,
+): value is SerializedError & { __qwenSerializedError: true } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    '__qwenSerializedError' in value &&
+    (value as { __qwenSerializedError?: unknown }).__qwenSerializedError ===
+      true
+  );
+}
+
+function reconstructWorkerError(reply: SerializedError): Error {
+  const Ctor =
+    (reply.name ? BUILTIN_ERROR_CONSTRUCTORS[reply.name] : undefined) ?? Error;
+  const error = new Ctor(reply.message ?? 'Worker execution failed');
   error.name = reply.name ?? 'Error';
   if (reply.stack) {
     error.stack = reply.stack;
+  }
+  if (reply.code !== undefined) {
+    (error as Error & { code?: unknown }).code = reply.code;
+  }
+  if (reply.cause !== undefined) {
+    (error as Error & { cause?: unknown }).cause = isSerializedErrorCause(
+      reply.cause,
+    )
+      ? reconstructWorkerError(reply.cause)
+      : reply.cause;
   }
   return error;
 }
@@ -209,10 +288,13 @@ export function expectWithinLatencyBudget(
  * timeout.
  *
  * Accepts a serializable module entrypoint rather than an arbitrary closure
- * because JavaScript closures cannot cross worker boundaries. In worker mode,
- * both `args` and the returned value cross a structured-clone boundary
- * (prototypes, methods, and symbols are lost; non-cloneable values reject with
- * `DataCloneError`).
+ * because JavaScript closures cannot cross worker boundaries. Modules are
+ * loaded by Node's raw ESM loader (outside vitest's transform pipeline), so
+ * only `.mjs`, built `.js`, `node:`, and `data:` modules are supported — repo
+ * `.ts` source files with `.js` internal specifiers cannot be imported
+ * directly. In worker mode, both `args` and the returned value cross a
+ * structured-clone boundary (prototypes, methods, and symbols are lost;
+ * non-cloneable values reject with `DataCloneError`).
  *
  * Worker spawn, module import, and dispatch IPC happen before the call timer
  * starts and are excluded from the asserted duration. Termination is initiated
@@ -224,8 +306,10 @@ export function expectWithinLatencyBudget(
  *
  * On the shared pool (`QWEN_SKIP_LATENCY_BUDGETS=1`) with neither
  * `poolMultiplier` nor `timeoutMs`, the call runs in-process without spawning
- * a worker, skips the latency assertion, and returns the live value without
- * structured cloning.
+ * a worker (so no preemptive kill deadline is active and `startupTimeoutMs` is
+ * validated but not enforced), skips the latency assertion, and returns the
+ * live value without structured cloning. Callers that require hang preemption
+ * on the shared pool must pass `poolMultiplier` or `timeoutMs`.
  */
 export async function runWithinLatencyBudget<
   T,
@@ -241,6 +325,17 @@ export async function runWithinLatencyBudget<
   const moduleHref = toModuleHref(call.moduleUrl);
   const args = call.args ?? ([] as unknown as Args);
 
+  assertPositiveFinite('budget', budgetMs);
+  if (activeBudgetMs !== undefined) {
+    assertPositiveFinite('budget', activeBudgetMs);
+  }
+  if (deadlineMs !== undefined) {
+    assertPositiveFinite('deadline', deadlineMs);
+  }
+  if (options?.startupTimeoutMs !== undefined) {
+    assertPositiveFinite('startupTimeoutMs', options.startupTimeoutMs);
+  }
+
   if (deadlineMs === undefined) {
     const mod = (await import(moduleHref)) as Record<string, unknown>;
     const fn = mod[exportName];
@@ -250,14 +345,6 @@ export async function runWithinLatencyBudget<
       );
     }
     return (await (fn as (...callArgs: unknown[]) => unknown)(...args)) as T;
-  }
-
-  if (activeBudgetMs !== undefined) {
-    assertPositiveFinite('budget', activeBudgetMs);
-  }
-  assertPositiveFinite('deadline', deadlineMs);
-  if (options?.startupTimeoutMs !== undefined) {
-    assertPositiveFinite('startupTimeoutMs', options.startupTimeoutMs);
   }
 
   const worker = new Worker(WORKER_SCRIPT, {
