@@ -2201,7 +2201,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.copyFailed': 'تعذر نسخ العنوان',
   'webPreview.previousRoute': 'إعادة تحميل عنوان المعاينة السابق',
   'webPreview.nextRoute': 'إعادة تحميل عنوان المعاينة التالي',
-  'webPreview.entryAddress': 'العنوان الأولي · لا يتم تتبع التنقل داخل الصفحة.',
+  'webPreview.entryAddress':
+    'العنوان الأولي · لا يتم تتبع التنقل داخل الصفحة. إذا بقيت المعاينة فارغة، فقد تمنع الصفحة التضمين — افتحها في نافذة خارجية.',
   'webPreview.currentAddress':
     'العنوان الحالي · يؤدي التنقل إلى إعادة تحميل المعاينة.',
   'webPreview.services.heading': 'فتح معاينة من هذه الجلسة',

@@ -44,11 +44,11 @@ export function PreviewStatus({
       <p role="status">
         {capturing && !ready
           ? t('webPreview.waitingBridge')
-          : loading && !slow
-            ? t('webPreview.loadingFrame')
-            : !capturing && slow
+          : loading
+            ? slow
               ? t('webPreview.checkFrame')
-              : null}
+              : t('webPreview.loadingFrame')
+            : null}
       </p>
       <p>
         {t(

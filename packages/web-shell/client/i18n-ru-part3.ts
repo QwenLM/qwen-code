@@ -703,7 +703,8 @@ export const RU_PART3: Record<
   'webPreview.copyFailed': 'Не удалось скопировать адрес',
   'webPreview.previousRoute': 'Загрузить предыдущий адрес предпросмотра',
   'webPreview.nextRoute': 'Загрузить следующий адрес предпросмотра',
-  'webPreview.entryAddress': 'Начальный адрес · Переходы не отслеживаются.',
+  'webPreview.entryAddress':
+    'Начальный адрес · Переходы не отслеживаются. Если предпросмотр остаётся пустым, страница может запрещать встраивание — откройте её во внешнем окне.',
   'webPreview.currentAddress': 'Текущий адрес · Переход перезагрузит страницу.',
   'webPreview.services.heading': 'Открыть предпросмотр из этого сеанса',
   'webPreview.services.monitor': 'Вывод задачи',
