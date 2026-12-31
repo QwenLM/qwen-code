@@ -15,6 +15,30 @@ function recordingFetch(reply: (req: { url: string }) => Response) {
 }
 
 describe('caller-supplied prompt IDs', () => {
+  it('replays the original cursor on a low-level blocking retry', async () => {
+    const promptId = 'b6d907a6-f0ab-44e0-8f45-86ddfa28ba68';
+    const { fetch, calls } = recordingFetch(({ url }) => {
+      if (url.endsWith('/capabilities'))
+        return Response.json({ features: ['caller_prompt_id'] });
+      if (url.endsWith('/prompt'))
+        return Response.json(
+          { promptId, lastEventId: 5, deduplicated: true },
+          { status: 202 },
+        );
+      return new Response(
+        `id: 6\nevent: turn_complete\ndata: {"id":6,"v":1,"type":"turn_complete","data":{"promptId":"${promptId}","stopReason":"end_turn"}}\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      );
+    });
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    onTestFinished(() => client.dispose());
+    await expect(client.prompt('s', { promptId, prompt: [] })).resolves.toEqual(
+      { stopReason: 'end_turn' },
+    );
+    expect(JSON.parse(String(calls[1]?.[1]?.body)).promptId).toBe(promptId);
+    expect(new Headers(calls[2]?.[1]?.headers).get('Last-Event-ID')).toBe('5');
+  });
+
   it.each(['prompt', 'promptNonBlocking'] as const)(
     'checks support before %s and verifies the receipt',
     async (method) => {

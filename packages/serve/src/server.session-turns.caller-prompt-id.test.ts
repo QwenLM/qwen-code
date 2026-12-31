@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect } from 'vitest';
+import * as cwdInit from './routes/session/initial-working-dir.js';
+import * as admission from './routes/session-prompt-admission.js';
+import { describe, it, expect, vi } from 'vitest';
 import {
   request,
   createServeApp,
@@ -24,6 +26,34 @@ describe('caller-supplied promptId', () => {
         .send({ prompt, ...fields });
     return { bridge, post };
   }
+
+  it('advertises caller IDs on the live capabilities endpoint', async () => {
+    const app = createServeApp(baseOpts, undefined, { bridge: fakeBridge() });
+    const response = await request(app)
+      .get('/capabilities')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .expect(200);
+    expect(response.body.features).toContain('caller_prompt_id');
+  });
+
+  it('never re-enqueues a replay if its receipt disappears during preparation', async () => {
+    const { bridge, post } = setup('caller-evicted');
+    await post({ promptId }).expect(202);
+    const prepare = vi.spyOn(cwdInit, 'resolvePromptPrimedTailUuid');
+    const receipt = vi.spyOn(admission, 'findPromptReceipt');
+    try {
+      prepare.mockImplementationOnce(async () => {
+        receipt.mockReturnValue(undefined);
+        return undefined;
+      });
+      const response = await post({ promptId }).expect(409);
+      expect(response.body.code).toBe('prompt_id_conflict');
+      expect(bridge.promptCalls).toHaveLength(1);
+    } finally {
+      prepare.mockRestore();
+      receipt.mockRestore();
+    }
+  });
 
   it('uses one ID and the original cursor for concurrent retries', async () => {
     let cursor = 0;
@@ -48,10 +78,11 @@ describe('caller-supplied promptId', () => {
     expect(bridge.promptCalls).toHaveLength(1);
     expect(bridge.promptCalls[0]?.context?.promptId).toBe(promptId);
     expect(bridge.promptCalls[0]?.req).not.toHaveProperty('promptId');
-    await post({
+    const changed = await post({
       promptId,
       prompt: [{ type: 'text', text: 'different' }],
     }).expect(409);
+    expect(changed.body.code).toBe('prompt_id_conflict');
     expect(bridge.promptCalls).toHaveLength(1);
   });
 
@@ -69,7 +100,10 @@ describe('caller-supplied promptId', () => {
       const response = await post({ promptId: value }).expect(400);
       expect(response.body.code).toBe('invalid_prompt_id');
     }
-    await post({ promptId, idempotencyKey: 'other' }).expect(400);
+    const mismatch = await post({ promptId, idempotencyKey: 'other' }).expect(
+      400,
+    );
+    expect(mismatch.body.code).toBe('invalid_idempotency_key');
     expect(bridge.promptCalls).toHaveLength(0);
   });
 
@@ -112,7 +146,8 @@ describe('caller-supplied promptId', () => {
     );
     await post({ promptId }).expect(202);
     epoch = 'second';
-    await post({ promptId }).expect(409);
+    const replay = await post({ promptId }).expect(409);
+    expect(replay.body.code).toBe('prompt_id_conflict');
     expect(bridge.promptCalls).toHaveLength(1);
   });
 
@@ -147,6 +182,9 @@ describe('caller-supplied promptId', () => {
       }),
     );
     const res = await post({ promptId }).expect(409);
+    expect(bridge.getSessionTurnStatusCalls).toEqual([
+      { sessionId: 'caller-history', promptId },
+    ]);
     expect(res.body.code).toBe('prompt_id_conflict');
     expect(bridge.promptCalls).toHaveLength(0);
   });

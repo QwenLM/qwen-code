@@ -4985,12 +4985,19 @@ an identical retry returns the original cursor and `deduplicated: true`.
 Changing the serialized prompt, switching between explicit ID and key-only
 requests on the same key, or replaying an explicit ID across event epochs
 returns `409 prompt_id_conflict`. Keep all other options unchanged.
-On a cache miss, the daemon checks live and persisted turn status before
-enqueueing. A known turn without a matching receipt also returns
-`409 prompt_id_conflict`. Query `GET /session/:id/turns/:promptId` to
-reconcile it. This check can incur a transcript read. An interrupted or
-removed turn may leave no visible record, so callers that require durable
-deduplication must retain their own admission state across daemon restarts.
+A replay does not publish a second terminal event. Use the original cursor
+or query `GET /session/:id/turns/:promptId` to reconcile. In the TypeScript
+session client use `DaemonSessionClient.submitPrompt()` for explicit IDs.
+`DaemonSessionClient.prompt()` rejects them before dispatch because its
+shared live subscription cannot replay an earlier terminal event.
+
+On a receipt miss, a turn visible to the runtime status lookup returns
+`409 prompt_id_conflict`. Visibility depends on the runtime. The CLI checks
+the live queue, a 64-entry terminal overlay and up to 10 backward pages
+of up to 500 records each on the active branch. This read can be expensive.
+Older, interrupted or removed turns can be invisible. A lookup miss does
+not establish non-execution. Keep durable admission state where required
+and do not automatically resubmit uncertain work after a restart.
 
 For requests without `promptId`, `idempotencyKey` is an optional non-empty string of at most 200 characters
 (invalid values return `400 invalid_idempotency_key`). It identifies the
@@ -5099,6 +5106,8 @@ active generation and artifacts, then submit a nonblocking prompt.
 Verify `extensionGeneration` in the HTTP 202 response. A matching retry
 returns the original receipt and replay cursor. Reusing a key for a different
 generation or prompt returns HTTP 409 `turn_extension_receipt_conflict`.
+With an explicit `promptId`, a prompt mismatch takes precedence and returns
+`409 prompt_id_conflict` even when extensions are pinned.
 If the generation cannot be acquired, HTTP 409
 `turn_extension_generation_unavailable` includes the session ID and
 `definitivelyNotStarted: true`. Refresh the catalog before resubmitting.
