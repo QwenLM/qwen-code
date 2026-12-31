@@ -308,6 +308,7 @@ export function WebShellNavigationBoundary({
   const replayingHistory = useRef(false);
   const externalKey = JSON.stringify(externalTarget);
   const previousExternalKey = useRef(externalKey);
+  const observedExternalKeyRef = useRef(externalKey);
   const externalRequestIdRef = useRef(0);
   const latestExternalRequestRef = useRef({
     key: externalKey,
@@ -396,38 +397,39 @@ export function WebShellNavigationBoundary({
 
   useEffect(() => {
     if (!enabled) return;
-    if (previousExternalKey.current !== externalKey) {
-      const target = externalTarget;
-      const requestKey = externalKey;
-      latestExternalRequestRef.current = { key: requestKey, target };
-      const requestId = ++externalRequestIdRef.current;
-      if (
-        JSON.stringify(sessionRoute(externalTarget)) ===
-          JSON.stringify(sessionRoute(current.current.target)) &&
-        (externalTarget.workspaceCwd === undefined ||
-          externalTarget.workspaceCwd === current.current.target.workspaceCwd)
-      ) {
-        previousExternalKey.current = externalKey;
-        return;
-      }
-      runNavigationWithGuard(
-        () => {
-          if (externalRequestIdRef.current !== requestId) {
-            const latest = latestExternalRequestRef.current;
-            previousExternalKey.current = latest.key;
-            pendingSession.current = { sessionId: latest.target.sessionId };
-            commit(sessionRoute(latest.target), latest.target, 'replace');
-            return;
-          }
-          previousExternalKey.current = requestKey;
-          pendingSession.current = { sessionId: target.sessionId };
-          commit(sessionRoute(target), target, 'replace');
-        },
-        () => {
-          previousExternalKey.current = latestExternalRequestRef.current.key;
-        },
-      );
+    if (observedExternalKeyRef.current === externalKey) return;
+    observedExternalKeyRef.current = externalKey;
+    const target = externalTarget;
+    const requestKey = externalKey;
+    latestExternalRequestRef.current = { key: requestKey, target };
+    const requestId = ++externalRequestIdRef.current;
+    if (previousExternalKey.current === externalKey) return;
+    if (
+      JSON.stringify(sessionRoute(externalTarget)) ===
+        JSON.stringify(sessionRoute(current.current.target)) &&
+      (externalTarget.workspaceCwd === undefined ||
+        externalTarget.workspaceCwd === current.current.target.workspaceCwd)
+    ) {
+      previousExternalKey.current = externalKey;
+      return;
     }
+    runNavigationWithGuard(
+      () => {
+        if (externalRequestIdRef.current !== requestId) {
+          const latest = latestExternalRequestRef.current;
+          previousExternalKey.current = latest.key;
+          pendingSession.current = { sessionId: latest.target.sessionId };
+          commit(sessionRoute(latest.target), latest.target, 'replace');
+          return;
+        }
+        previousExternalKey.current = requestKey;
+        pendingSession.current = { sessionId: target.sessionId };
+        commit(sessionRoute(target), target, 'replace');
+      },
+      () => {
+        previousExternalKey.current = latestExternalRequestRef.current.key;
+      },
+    );
   }, [commit, enabled, externalKey, externalTarget]);
 
   const popStateHandlerRef = useRef<(event: PopStateEvent) => void>(
