@@ -39,7 +39,7 @@ Step 1 定案了伴生 `external-workspace` SPI（`ExternalRuntimeClient`、`pri
 
 - **Device Flow 与注册令牌**：支持 `POST /v1/worker/v1/pairing/start`（8 位无偏 `userCode` 与高熵 `deviceCode`）、归属者通过 `POST /v1/personal-workers/pairings/{approve,deny}`（同时兼容别名 `POST /v1/personal-workers/device-codes/{approve,deny}`）审批/拒绝、设备通过 `POST /v1/worker/v1/pairing/poll` 认领凭据，以及通过 `POST /v1/personal-workers/enrollment-tokens` + `POST /v1/worker/v1/enroll` 直接签发一次性注册令牌。所有敏感凭据（`deviceCode`、`userCode`、`enrollmentToken`、`deviceToken`、`leaseToken`）仅以 SHA-256 哈希落盘，并采用常量时间比较校验。
 - **配额与一次性消费原子事务**：`SqliteGatewayStore.runInTransaction` 使用 `BEGIN IMMEDIATE` 事务包裹 `startPairing` 待审批配额检查以及 `pollPairing` / `enrollWithToken`（`enforceQuotas` + `consumeApprovedPairing` + `insertNode`）。若 Actor 或租户配额超限，消费操作完整回滚，既不误烧令牌也不残留半完成节点。
-- **单连接挤占与吊销围栏**：`WorkerStreamRegistry` 保证每个 `(tenantId, nodeId)` 最多仅有一条活跃 WSS 连接，旧连接以 `4409`（`CONNECTION_REPLACED_CLOSE_CODE`）关闭；令牌轮换或设备吊销时立即以 `4401`（`TOKEN_REVOKED_CLOSE_CODE`）驱逐现存连接并中止在途请求与终端通道。
+- **单连接挤占、活性边界与吊销围栏**：`WorkerStreamRegistry` 保证每个 `(tenantId, nodeId)` 最多仅有一条活跃 WSS 连接，旧连接以 `4409`（`CONNECTION_REPLACED_CLOSE_CODE`）关闭；令牌轮换或设备吊销时立即以 `4401`（`TOKEN_REVOKED_CLOSE_CODE`）驱逐现存连接并中止在途请求与终端通道。`WorkerStreamRegistry`（`hasActiveStream`、请求下发与终端准入）和 `WorkerService.isNodeOnline` 统一以最近一次被接受的心跳在 `offlineGraceMs`（默认 `45_000` ms，并与 `markStaleNodesOffline` 的 `< staleBefore` 边界对齐）内为活性前提，防止半开 WSS 套接字在超期后仍上报在线或抢占派发。在途请求归属与终端通道同时绑定单流所有权令牌而不只依赖 `connectionId`，使同一 Worker 重连或回退 HTTPS 长轮询（无论在超期后还是提前以相同 `connectionId` 回退）时可安全驱逐已被取代的旧流，旧连接既不能抢占、回复或误杀新请求，也不会在未超期/未被取代前阻断原连接凭新鲜心跳恢复。
 
 ### 3. 外部存储注册与确定性恢复（`HttpJavaWorkspaceClient`）
 
