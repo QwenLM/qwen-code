@@ -7,31 +7,29 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { CalendarClockIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { getScheduledTaskSessionGroup } from './scheduled-task-session-groups';
+import { scheduledRunTaskId } from './scheduled-task-session-groups';
 import { deriveSidebarRowStatus } from './SessionStatusIcon';
 import styles from './WebShellSidebar.module.css';
 
-/** The rows' own "needs you" tags, counted: the group is usually folded. */
-function ScheduledTaskWaiting({
-  sessions,
-}: {
-  sessions: readonly DaemonSessionSummary[];
-}) {
-  const { t } = useI18n();
+type Translate = ReturnType<typeof useI18n>['t'];
+
+function summarizeWaiting(
+  sessions: readonly DaemonSessionSummary[],
+  t: Translate,
+) {
   let approvals = 0;
   let questions = 0;
-  let continuations = 0;
+  const continuations: DaemonSessionSummary[] = [];
   for (const session of sessions) {
-    if (!getScheduledTaskSessionGroup(session)) continue;
     const status = deriveSidebarRowStatus(session, false, false, t);
     if (status.needsUserInput) questions += 1;
     else if (status.attention) approvals += 1;
-    else if (status.needsContinuation) continuations += 1;
+    else if (status.needsContinuation) continuations.push(session);
   }
-  const count = approvals + questions + continuations;
-  if (count === 0) return null;
+  const count = approvals + questions + continuations.length;
+  if (count === 0) return { hint: null, continuations };
   const label = t('sidebar.sessionsAttention', { count });
-  return (
+  const hint = (
     <span
       className={styles.sessionGroupWaiting}
       role="img"
@@ -49,13 +47,49 @@ function ScheduledTaskWaiting({
           {questions} {t('sidebar.userInputNeededShort')}
         </span>
       )}
-      {continuations > 0 && (
+      {continuations.length > 0 && (
         <span>
-          {continuations} {t('sidebar.continuationNeededShort')}
+          {continuations.length} {t('sidebar.continuationNeededShort')}
         </span>
       )}
     </span>
   );
+  return { hint, continuations };
+}
+
+function ScheduledTaskWaiting({
+  sessions,
+}: {
+  sessions: readonly DaemonSessionSummary[];
+}) {
+  const { t } = useI18n();
+  return summarizeWaiting(sessions, t).hint;
+}
+
+export function groupedScheduledTaskWaiting(
+  sessions: readonly DaemonSessionSummary[],
+  t: Translate,
+) {
+  const runIds = new Set(
+    sessions
+      .filter((session) => scheduledRunTaskId(session))
+      .map((run) => run.sessionId),
+  );
+  const children = sessions.filter(
+    ({ sessionId, parentSessionId }) =>
+      parentSessionId && runIds.has(parentSessionId) && !runIds.has(sessionId),
+  );
+  const { hint, continuations } = summarizeWaiting(children, t);
+  const continuationByRun = new Map<string, number>();
+  for (const { parentSessionId } of continuations) {
+    if (parentSessionId) {
+      continuationByRun.set(
+        parentSessionId,
+        (continuationByRun.get(parentSessionId) ?? 0) + 1,
+      );
+    }
+  }
+  return { hint, continuationByRun };
 }
 
 export function scheduledTaskGroupHeader(
