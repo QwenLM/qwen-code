@@ -87,6 +87,89 @@ const startSpawnedSession = async (
 };
 
 describe('timeline divider metadata on a spawned session', () => {
+  it('marks startup selections but not changes after the first prompt', async () => {
+    const handle = makeChannel({
+      newSessionImpl: () => ({ sessionId: 'fresh', models }),
+    });
+    vi.spyOn(handle.agent, 'setSessionConfigOption')
+      .mockResolvedValueOnce({
+        configOptions: [modelOption('model-b'), effortOption('medium')],
+      })
+      .mockResolvedValueOnce({
+        configOptions: [modelOption('model-b'), effortOption('high')],
+      })
+      .mockResolvedValueOnce({ configOptions: [effortOption('low')] })
+      .mockResolvedValueOnce({ configOptions: [modelOption('model-a')] });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        startupConfig: { modelServiceId: 'model-b', reasoningEffort: 'high' },
+      });
+      const journal = () =>
+        bridge.getSessionReplaySnapshot(sessionId)!.liveJournal;
+      const [model, effort] = journal();
+      expect(model?.type).toBe('model_switched');
+      expect(model?.data).toMatchObject({
+        previousModelId: 'model-a',
+        modelId: 'model-b',
+        initialSelection: true,
+      });
+      expect(effort?.data).toHaveProperty(
+        'update._meta.qwenInitialSelection',
+        true,
+      );
+      expect(effortChanges(journal())).toEqual([
+        { previous: 'medium', next: 'high' },
+      ]);
+      await handle.agentConnection.sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [effortOption('medium')],
+          _meta: {
+            qwenReasoningEffortChange: { previous: 'high', next: 'medium' },
+          },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(journal().at(-1)?.data).toHaveProperty('update._meta', {
+          qwenInitialSelection: true,
+          qwenReasoningEffortChange: { previous: 'high', next: 'medium' },
+        });
+      });
+
+      await bridge.sendPrompt(sessionId, {
+        sessionId,
+        prompt: [{ type: 'text', text: 'hello' }],
+      });
+      await bridge.setSessionConfigOption(sessionId, {
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'low',
+      });
+      await bridge.setSessionConfigOption(sessionId, {
+        sessionId,
+        configId: 'model',
+        value: 'model-a',
+      });
+      const changes = journal();
+      expect(effortChanges(changes)).toEqual([
+        { previous: 'medium', next: 'low' },
+      ]);
+      expect(changes[0]?.data).not.toHaveProperty(
+        'update._meta.qwenInitialSelection',
+      );
+      expect(changes[1]?.data).toMatchObject({
+        previousModelId: 'model-b',
+        modelId: 'model-a',
+      });
+      expect(changes[1]?.data).not.toHaveProperty('initialSelection');
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('carries the effort the agent advertised at create time as previous', async () => {
     const { handle, bridge, sessionId, events } = await startSpawnedSession();
     try {
@@ -156,6 +239,7 @@ describe('timeline divider metadata on a spawned session', () => {
           sessionId,
           modelId: 'model-b',
           previousModelId: 'model-a',
+          initialSelection: true,
           modelLabel: 'Model B',
           previousModelLabel: 'Model A',
         },
@@ -255,6 +339,7 @@ describe('timeline divider metadata on a spawned session', () => {
           sessionId,
           modelId: 'model-b',
           previousModelId: 'model-a',
+          initialSelection: true,
           modelLabel: 'Model B',
           previousModelLabel: 'Model A',
         },

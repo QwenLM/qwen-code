@@ -7645,6 +7645,7 @@ export function createSessionControlPlane(
         modelId,
         previousModelId,
         modelsState: entry.advertisedModels,
+        initialSelection: !entry.hasAdmittedPrompt,
         reconciled: opts?.reconciled,
         subscriptionSignedOut,
       }),
