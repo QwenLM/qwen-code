@@ -3800,7 +3800,7 @@ function ManagedSessionsContent({
             </div>
           )}
           {summary && (
-            <div className="shrink-0">
+            <div className={pageStyles.sessionHeaderWrap}>
               <ChatContextHeader
                 content={
                   showManagedSessionHeader ? (

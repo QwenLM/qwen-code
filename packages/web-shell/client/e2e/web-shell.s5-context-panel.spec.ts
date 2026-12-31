@@ -196,7 +196,10 @@ test('without the diagnostics capability the context contribution stays hidden',
     });
   });
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.locator('button[aria-label="Toggle right panel"]').click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await page.locator('button[aria-label="Add panel"]').click();
   await expect(page.getByRole('menuitem', { name: 'Outputs' })).toBeVisible();
   await expect(

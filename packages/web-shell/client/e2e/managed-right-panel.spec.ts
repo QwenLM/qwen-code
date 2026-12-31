@@ -10,7 +10,10 @@ test('Managed tool results open in the shared docked right panel @smoke', async 
 }, testInfo) => {
   await mockManagedRightPanelRoutes(page);
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.locator('button[aria-label="Toggle right panel"]').click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   const aside = page.locator('aside[aria-label="Right panel"]');
   await expect(aside).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Outputs' })).toBeVisible();
@@ -49,7 +52,10 @@ test('Managed tool results open in the shared docked right panel @smoke', async 
   await expect(page.getByRole('tab', { name: 'Outputs' })).toBeVisible();
 
   // Header toggle closes the panel.
-  await page.locator('button[aria-label="Toggle right panel"]').click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await expect(aside).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -60,7 +66,10 @@ test('floating-to-docked hand-over keeps focus on the task toggle (StrictMode ro
   await page.setViewportSize({ width: 1400, height: 900 });
   await mockManagedRightPanelRoutes(page);
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.locator('button[aria-label="Toggle right panel"]').click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   const aside = page.locator('aside[aria-label="Right panel"]');
   await expect(aside).toBeVisible();
 
@@ -96,13 +105,19 @@ test('Managed right panel never carries tabs across sessions', async ({
 }) => {
   await mockManagedRightPanelRoutes(page);
   const errors = await openManagedSession(page, RP_SESSION_1);
-  await page.locator('button[aria-label="Toggle right panel"]').click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await expect(page.locator('[data-managed-output-bytes="5"]')).toContainText(
     'hello',
   );
   await page.getByText('Second conversation').click();
   await expect(page.locator('aside[aria-label="Right panel"]')).toHaveCount(0);
-  await page.locator('button[aria-label="Toggle right panel"]').click();
+  await page
+    .getByTestId('chat-context-header')
+    .getByRole('button', { name: 'Toggle right panel' })
+    .click();
   await expect(page.locator('[data-managed-output-bytes="7"]')).toContainText(
     'world!!',
   );

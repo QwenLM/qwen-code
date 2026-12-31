@@ -18,6 +18,10 @@
   flex-shrink: 0;
 }
 
+.sessionHeaderWrap {
+  flex-shrink: 0;
+}
+
 .sessionNoticeBand {
   width: min(100%, var(--chat-shell-width, 100%));
   margin-inline: auto;
@@ -164,6 +168,19 @@
     gap: 0.25rem;
   }
 
+  .sessionHeaderWrap :global([data-testid='chat-context-header']) {
+    min-height: 28px;
+    padding-block: 0;
+  }
+
+  .sessionHeaderWrap :global([data-testid='chat-context-header']) button,
+  .sessionHeaderWrap
+    :global([data-testid='chat-context-header'])
+    :global([data-testid='chat-header-workspace']) {
+    min-height: 28px;
+    height: 28px;
+  }
+
   .standaloneSecondaryChrome,
   .composerFixedHint {
     display: none;
@@ -184,6 +201,25 @@
 
 :global([data-visual-viewport-occluded]) .standalonePane {
   gap: 0.25rem;
+}
+
+:global([data-visual-viewport-occluded])
+  .sessionHeaderWrap
+  :global([data-testid='chat-context-header']) {
+  min-height: 28px;
+  padding-block: 0;
+}
+
+:global([data-visual-viewport-occluded])
+  .sessionHeaderWrap
+  :global([data-testid='chat-context-header'])
+  button,
+:global([data-visual-viewport-occluded])
+  .sessionHeaderWrap
+  :global([data-testid='chat-context-header'])
+  :global([data-testid='chat-header-workspace']) {
+  min-height: 28px;
+  height: 28px;
 }
 
 :global([data-visual-viewport-occluded]) .standaloneSecondaryChrome,
@@ -269,6 +305,19 @@
 }
 
 @container managed-reattach (max-height: 600px) {
+  .sessionHeaderWrap :global([data-testid='chat-context-header']) {
+    min-height: 28px;
+    padding-block: 0;
+  }
+
+  .sessionHeaderWrap :global([data-testid='chat-context-header']) button,
+  .sessionHeaderWrap
+    :global([data-testid='chat-context-header'])
+    :global([data-testid='chat-header-workspace']) {
+    min-height: 28px;
+    height: 28px;
+  }
+
   .standaloneSecondaryChrome,
   .composerFixedHint {
     display: none;

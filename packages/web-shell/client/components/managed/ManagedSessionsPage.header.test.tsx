@@ -212,6 +212,9 @@ describe('ManagedSessionsPage unified ChatContextHeader & more actions consolida
         '[data-testid="chat-context-header"]',
       );
       expect(header).not.toBeNull();
+      expect(header?.parentElement?.className).toContain(
+        pageStyles.sessionHeaderWrap,
+      );
       // No standalone workspace binding card or top capabilities text bar.
       expect(
         container.querySelector('[data-managed-workspace-binding]'),
