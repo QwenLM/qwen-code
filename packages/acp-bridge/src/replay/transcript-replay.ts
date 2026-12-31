@@ -35,6 +35,10 @@ import {
 } from '@qwen-code/qwen-code-core/transcriptRecords';
 // Pure enum module so the browser replay bundle stays Node-free.
 import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import {
+  resolveBuiltinToolName,
+  ToolNames,
+} from '@qwen-code/qwen-code-core/tools/tool-names.js';
 // Telemetry event names, matched against the `ui_telemetry` records this
 // module projects. Its own Node-free subpath: `constants.ts` imports nothing,
 // and core's `utils/` layer may not re-export a value from outside itself.
@@ -2163,7 +2167,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           pending.resolvedToolName?.toLowerCase() ?? pending.toolName;
         return (
           (pending.rawCallId ?? pending.callId) === payload['callId'] &&
-          (name === 'agent' || name === 'task')
+          resolveBuiltinToolName(name) === ToolNames.AGENT
         );
       });
       if (agents.length > 1) {
@@ -2495,7 +2499,8 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     toolName: string | undefined,
     forTiming = false,
   ): PendingTranscriptToolCall | undefined {
-    // Match in allocation order. A literal recorded id can look like a dedup suffix.
+    // Prefer exact spellings over legacy aliases when calls share a recorded ID.
+    let alias: PendingTranscriptToolCall | undefined;
     for (const pending of this.pendingToolCalls.values()) {
       if ((pending.rawCallId ?? pending.callId) !== recordedId) continue;
       if (forTiming && pending.timingMatched) continue;
@@ -2505,8 +2510,16 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         pending.resolvedToolName === toolName
       )
         return pending;
+      const builtin = resolveBuiltinToolName(toolName);
+      if (
+        builtin &&
+        resolveBuiltinToolName(pending.resolvedToolName ?? pending.toolName) ===
+          builtin
+      ) {
+        alias ??= pending;
+      }
     }
-    return undefined;
+    return alias;
   }
 
   private allocateToolCallId(candidate: string): string {

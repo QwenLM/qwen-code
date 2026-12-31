@@ -202,6 +202,23 @@ describe('recorded call id reuse', () => {
     expect(page.diagnostics).toEqual([]);
   });
 
+  it.each(['Agent', 'task', 'Task'])(
+    'pairs a recorded %s with its canonical Agent result',
+    (name) => {
+      const page = replay();
+      page.start('X', name);
+      expect(
+        page.project({
+          subtype: 'agent_session_ready',
+          systemPayload: { callId: 'X', subagentSessionReady: true },
+        }),
+      ).toMatchObject({ toolCallId: 'X' });
+      expect(page.result('X', 'agent')).toMatchObject({ toolCallId: 'X' });
+      expect(page.finish()).toEqual([]);
+      expect(page.diagnostics).toEqual([]);
+    },
+  );
+
   it('does not guess between concurrent Agents sharing a recorded id', () => {
     const page = replay();
     page.start('X', 'task');
