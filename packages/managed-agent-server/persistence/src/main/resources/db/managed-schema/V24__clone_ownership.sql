@@ -5,6 +5,7 @@ CREATE TABLE ma_clone_gate (
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last transition in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_clone_gate_business_key UNIQUE (domain_id),
+    CONSTRAINT ck_ma_clone_gate_domain CHECK (domain_id = 1),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_clone_gate_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Dedicated catalog Clone startup gate.';

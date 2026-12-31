@@ -10,7 +10,7 @@
 
 V22 retains Batch 4 text narrowing (#23351) and V23 retains session import (#22497). Non-compatible V24 and ManagedSchemaContract add one fixed gate (domain 1) per dedicated authoritative catalog and append-only claims. Older writers must not ignore the gate. Migration seeds generation 0 with no approval. Never recreate a missing gate. Changing tenant, actor, boot, host, policy or disk does not change the lock.
 
-CloneOwnership locks the gate in a standalone managed transaction, checks the history maximum and exact one-shot approval, inserts a strictly higher positive generation and unique instance (1–256 UTF-8 bytes, nonblank), advances the gate and clears approval together. Success is visible only after commit. Any uncertainty including a lost reply denies ownership; never resume or release a consumed claim.
+CloneOwnership locks the gate in a standalone managed transaction (explicit READ COMMITTED, 30-second timeout, rejecting ambient transactions), checks the history maximum and exact one-shot approval, inserts a strictly higher positive generation and unique instance (1–256 UTF-8 bytes, nonblank), advances the gate and clears approval together. A CHECK constraint pins `domain_id` to 1; `CloneInventoryDigest` rejects null or invalid tuples with `IllegalArgumentException`. Success is visible only after commit. Any uncertainty including a lost reply denies ownership; never resume or release a consumed claim.
 
 ## D52 boundary
 

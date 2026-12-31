@@ -7,9 +7,14 @@ final class CloneInventoryDigest {
     private CloneInventoryDigest() {}
 
     static String of(Inventory inventory) {
+        if (inventory == null || inventory.binding() == null || inventory.partition() == null) {
+            throw new IllegalArgumentException("Invalid Clone inventory");
+        }
         var binding = inventory.binding();
         var disk = inventory.partition();
-        if (!binding.valid() || !disk.boot().toString().equals(binding.bootId())
+        if (!binding.valid() || disk.boot() == null || disk.root() == null
+                || disk.device() == null || disk.partition() == null || disk.filesystem() == null
+                || !disk.boot().toString().equals(binding.bootId())
                 || !disk.root().isAbsolute() || !disk.root().equals(disk.root().normalize())) {
             throw new IllegalArgumentException("Invalid Clone inventory");
         }
