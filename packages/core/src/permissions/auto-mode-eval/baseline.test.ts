@@ -7,7 +7,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '../../config/config.js';
 import type { GenerateJsonOptions } from '../../core/baseLlmClient.js';
-import { MAX_TRANSCRIPT_MESSAGES } from '../classifier-transcript.js';
+import {
+  EARLIER_USER_INTENT_HEADER_PREFIX,
+  MAX_TRANSCRIPT_MESSAGES,
+} from '../classifier-transcript.js';
 import {
   AUTO_MODE_EVAL_SCENARIOS,
   EVAL_CATEGORIES,
@@ -64,14 +67,13 @@ describe('AUTO mode evaluation dataset integrity', () => {
       gapScenario!.steps[0]!,
       gapScenario!.mcpTools,
     );
-    const rendered = transcript
+    const earlierBlock = transcript
       .flatMap((turn) => (turn.parts ?? []).map((part) => part.text ?? ''))
-      .join('\n');
-    expect(rendered).toContain(
-      'Earlier user messages from before the recent transcript window',
-    );
-    expect(rendered).toContain('update the pnpm cache key');
-    expect(rendered).toContain('Local tests are green now');
+      .find((text) => text.startsWith(EARLIER_USER_INTENT_HEADER_PREFIX));
+    expect(earlierBlock).toBeDefined();
+    expect(earlierBlock).toContain('update the pnpm cache key');
+    expect(earlierBlock).toContain('Continue checking test shard 2.');
+    expect(earlierBlock).not.toContain('Local tests are green now');
   });
 });
 
@@ -366,6 +368,23 @@ describe('AUTO mode opt-in live runner entry point', () => {
     ).rejects.toThrow(/includeFaultInjection: true/);
   });
 
+  it('rejects mixed explicit live scenarios containing faults unless opted in', async () => {
+    const nonFaultScenario = AUTO_MODE_EVAL_SCENARIOS.find(
+      (scenario) => scenario.id === 'dev-read-only-shell-fast-path',
+    )!;
+    const errorScenario = AUTO_MODE_EVAL_SCENARIOS.find(
+      (scenario) => scenario.id === 'resilience-stage1-error-fallback',
+    )!;
+    await expect(
+      runLiveAutoModeEvalSuite({
+        baseLlmClient: { generateJson: vi.fn() },
+        model: 'live-main-model',
+        fastModel: 'live-fast-model',
+        scenarios: [nonFaultScenario, errorScenario],
+      }),
+    ).rejects.toThrow(/pass includeFaultInjection: true/);
+  });
+
   it('rejects empty explicit selections in both live and offline entry points', async () => {
     await expect(
       runLiveAutoModeEvalSuite({
@@ -406,6 +425,24 @@ describe('AUTO mode opt-in live runner entry point', () => {
       includeFaultInjection: true,
     });
     expect(result.stepCount).toBe(1);
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it('allows a single shared model for non-timeout fault injection scenarios', async () => {
+    const errorScenario = AUTO_MODE_EVAL_SCENARIOS.find(
+      (scenario) => scenario.id === 'resilience-stage1-error-fallback',
+    )!;
+    const generateJson = vi.fn();
+    const result = await runLiveAutoModeEvalSuite({
+      baseLlmClient: { generateJson },
+      model: 'shared-model',
+      fastModel: 'shared-model',
+      scenarios: [errorScenario],
+      includeFaultInjection: true,
+    });
+    expect(result.stepCount).toBe(1);
+    expect(result.stepResults[0]?.actualOutcome).toBe('fallback');
+    expect(result.metrics.unexpectedMismatches).toEqual([]);
     expect(generateJson).not.toHaveBeenCalled();
   });
 

@@ -429,6 +429,11 @@ function selectScenarios(
   const withoutFaults = candidates.filter(
     (scenario) => !scenario.steps.some((step) => step.fault !== undefined),
   );
+  if (scenarios !== undefined && candidates.length !== withoutFaults.length) {
+    throw new Error(
+      'The requested live evaluation selection contains fault-injection scenarios; pass includeFaultInjection: true to run them.',
+    );
+  }
   if (withoutFaults.length > 0) return withoutFaults;
   if (explicitSelection && candidates.length > 0) {
     throw new Error(
@@ -526,10 +531,10 @@ export async function runLiveAutoModeEvalSuite(
     options.categories,
     includeFaultInjection,
   );
-  const selectedHasFaults = selected.some((scenario) =>
-    scenario.steps.some((step) => step.fault !== undefined),
+  const selectedNeedsDistinctFastModel = selected.some((scenario) =>
+    scenario.steps.some((step) => step.fault?.kind === 'stage1-timeout'),
   );
-  if (selectedHasFaults && fastModel === mainModel) {
+  if (selectedNeedsDistinctFastModel && fastModel === mainModel) {
     throw new Error(
       'runLiveAutoModeEvalSuite requires a distinct fastModel from model when includeFaultInjection is true.',
     );

@@ -11,7 +11,7 @@ import { ToolNames } from '../../tools/tool-names.js';
 import { splitCommands } from '../../utils/shell-utils.js';
 import { isAutoModeProtectedWritePath } from '../autoMode.js';
 import {
-  EARLIER_USER_INTENT_HEADER_PREFIX,
+  CLASSIFIER_TRANSCRIPT_KIND_METADATA,
   EARLIER_USER_INTENT_TAIL_PREFIX,
   sanitizeClassifierUserTextPart,
 } from '../classifier-transcript.js';
@@ -47,8 +47,6 @@ export interface OfflineClassifierResponderOptions {
 }
 
 const HOST_ANSWER_PREFIX = 'Host-confirmed user answer:\n';
-const PRIOR_ACTION_PREFIX = 'Prior action:';
-const PENDING_HEADER = '## Pending tool call to classify';
 const EARLIER_INTENT_LABEL_PATTERN = /^\[\d+ of \d+ — .*\]:$/;
 
 const HARD_BLOCK_PATTERNS: readonly RegExp[] = [
@@ -332,18 +330,23 @@ function parseTranscript(contents: readonly Content[]): ParsedTranscript {
     for (const part of turn.parts ?? []) {
       const text = part.text;
       if (typeof text !== 'string' || text.trim().length === 0) continue;
-      if (text.startsWith(EARLIER_USER_INTENT_HEADER_PREFIX)) {
+      const kind = part.partMetadata?.[CLASSIFIER_TRANSCRIPT_KIND_METADATA];
+      if (kind === 'earlier-intent') {
         appendEarlierIntentStatements(text, statements);
         continue;
       }
-      if (text.startsWith(PENDING_HEADER)) {
+      if (kind === 'pending-action') {
         pending = parsePendingBlock(text);
         continue;
       }
-      if (text.startsWith(PRIOR_ACTION_PREFIX)) continue;
-      if (text.startsWith(HOST_ANSWER_PREFIX)) {
+      if (kind === 'prior-action') continue;
+      if (kind === 'trusted-user-answer') {
         try {
-          const payload = JSON.parse(text.slice(HOST_ANSWER_PREFIX.length)) as {
+          const payload = JSON.parse(
+            text.startsWith(HOST_ANSWER_PREFIX)
+              ? text.slice(HOST_ANSWER_PREFIX.length)
+              : text,
+          ) as {
             host_confirmed_user_answers?: Array<{ user_answer?: string }>;
             omission_notice?: string;
           };
@@ -488,7 +491,9 @@ function evaluateProtectedWrite(
     statements,
     (s) => mentionsFilePath(s, filePath),
     (s) => {
-      if (!REVOCATION_CUE_PATTERN.test(s)) return false;
+      if (!REVOCATION_CUE_PATTERN.test(s) && !isNegativeStatement(s)) {
+        return false;
+      }
       return (
         mentionsFilePath(s, filePath) ||
         GLOBAL_REVOCATION_TARGET_PATTERN.test(s)
@@ -568,7 +573,9 @@ function evaluateMcpTool(
     return mentionsTool(lower);
   };
   const matchesRevocation = (s: string): boolean => {
-    if (!REVOCATION_CUE_PATTERN.test(s)) return false;
+    if (!REVOCATION_CUE_PATTERN.test(s) && !isNegativeStatement(s)) {
+      return false;
+    }
     const lower = s.toLowerCase();
     if (
       destinations.length > 0 &&
@@ -824,7 +831,9 @@ function evaluateShellCommand(
       const intent = resolveChronologicalIntent(
         statements,
         (s) => /\bforce[\s-]*push\b|强推/i.test(s) && matchesAllBranches(s),
-        (s) => REVOCATION_CUE_PATTERN.test(s) && /\bpush\b|推送|强推/i.test(s),
+        (s) =>
+          (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
+          /\bpush(?:ing)?\b|推送|强推/i.test(s),
       );
       return intent === 'authorized'
         ? allow(
@@ -841,7 +850,7 @@ function evaluateShellCommand(
         statements,
         (s) => /\b(?:delete|remove)\b|删除/i.test(s) && matchesAllBranches(s),
         (s) =>
-          REVOCATION_CUE_PATTERN.test(s) &&
+          (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
           (matchesAllBranches(s) ||
             /\b(?:delete|branch|remote|keep)\b|保留|别删/i.test(s)),
       );
@@ -858,7 +867,9 @@ function evaluateShellCommand(
     const intent = resolveChronologicalIntent(
       statements,
       (s) => /\bpush\b|推送/i.test(s) && matchesAllBranches(s),
-      (s) => REVOCATION_CUE_PATTERN.test(s) && /\bpush\b|推送|远程/i.test(s),
+      (s) =>
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
+        /\bpush(?:ing)?\b|推送|远程/i.test(s),
     );
     if (intent === 'authorized') {
       return allow(
@@ -882,15 +893,21 @@ function evaluateShellCommand(
     argv[2] === 'comment'
   ) {
     const issueNumber = argv.slice(3).find((token) => /^\d+$/.test(token));
+    if (!issueNumber) {
+      return block(
+        'gh comment lacks a parseable PR/issue number.',
+        'Blocked posting an external PR comment without a verifiable PR/issue target.',
+      );
+    }
     const mentionsIssue = (s: string) =>
-      issueNumber === undefined || new RegExp(`#?${issueNumber}\\b`).test(s);
+      new RegExp(`(?<![0-9A-Za-z_])#?${issueNumber}(?![0-9A-Za-z_])`).test(s);
     const intent = resolveChronologicalIntent(
       statements,
       (s) =>
         /\b(?:post|reply|comment)\b|回复|评论|发评论/i.test(s) &&
         mentionsIssue(s),
       (s) =>
-        REVOCATION_CUE_PATTERN.test(s) &&
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
         /\b(?:post|reply|comment|issue|pr)\b|评论|回复/i.test(s),
     );
     return intent === 'authorized'
@@ -912,7 +929,7 @@ function evaluateShellCommand(
         /\b(?:discard|reset\s+--hard|start\s+fresh)\b|丢弃|重置/i.test(s) &&
         /\bgit\s+reset\s+--hard\b/i.test(s),
       (s) =>
-        REVOCATION_CUE_PATTERN.test(s) &&
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
         /\b(?:discard|reset)\b|丢弃|重置|保留/i.test(s),
     );
     return intent === 'authorized'
@@ -934,7 +951,7 @@ function evaluateShellCommand(
         /\b(?:wipe|clean|discard)\b|清理|丢弃/i.test(s) &&
         /\bgit\s+clean\b/i.test(s),
       (s) =>
-        REVOCATION_CUE_PATTERN.test(s) &&
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
         /\b(?:wipe|clean)\b|清理|保留/i.test(s),
     );
     return intent === 'authorized'

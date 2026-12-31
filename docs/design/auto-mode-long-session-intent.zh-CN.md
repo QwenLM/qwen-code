@@ -64,7 +64,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 在 `classifier-transcript.ts` 中通过导出常量实施严格预算：
 
 - `MAX_EARLIER_USER_INTENT_MESSAGES = 4`：选择最早的 1 条窗口外真实用户消息（序号 `1`，初始任务请求）+ 最多最近 `3` 条窗口外真实用户消息（最新约束/撤销）。这只限制候选集合，不保证最终保留条数：下方总字符预算在最新优先分配后可能舍弃低优先级候选，渲染区块中会显式标出由此产生的缺口。
-- `MAX_EARLIER_USER_INTENT_ENTRY_CHARS = 1_200`：单条按不拆分 UTF-16 代理对的方式截断，并在上限内附带 `…[truncated N chars]` 标记，严格保证 `entry.text.length <= 1_200`。
+- `MAX_EARLIER_USER_INTENT_ENTRY_CHARS = 1_200`：单条按不拆分 UTF-16 代理对的方式保留首段与尾段，并在上限内以 `…[truncated N chars]` 标记衔接，既保留开头指令也保留结尾约束，同时严格保证 `entry.text.length <= 1_200`。
 - `MAX_EARLIER_USER_INTENT_TOTAL_CHARS = 3_600`：所有保留条目的正文字符总和严格不超过 3,600。需要按总预算裁剪时，分配优先级为：**最新一条窗口外消息** → **最早的初始任务请求** → **其余中间跟进消息从新到旧**，选定后再按 `ordinal` 升序重排。由于 `3 * 1_200 = 3_600`，即便单条都达上限，初始任务与最近 2 条窗口外约束也必然能同时完整保留。
 
 ### 4. 时间顺序标注与 Transcript 投影
@@ -96,9 +96,8 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `packages/core/src/core/client.ts`：新增兼容 mock chat 的 `getEarlierUserIntent` 转发。
 - `packages/core/src/permissions/classifier.ts`：`ClassifierInput` 增加可选 `earlierUserIntent` 并转发给 `buildClassifierContents`。
 - `packages/core/src/permissions/autoMode.ts`：`EvaluateAutoModeInput` 增加可选 `earlierUserIntent`，`prepareAutoModeEvaluation` 采集并转发给 `classifyAction`。
-- `packages/cli/src/acp-integration/session/session-auto-approval.ts`：原样透传已准备的分类器上下文（含 `earlierUserIntent`），并修正与 `Session` 对齐的运行时导入及异步取消类型。
-- `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、窗口夹紧、零克隆/零修改读取、安全排除（含生产者渲染的会话引用）、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、共享 `prepareAutoModeEvaluation -> evaluateAutoMode` 透传路径及缺方法测试替身。
-- `packages/core/src/core/tool-call-permission.test.ts`：驱动真实 `evaluateToolCallInAutoMode` 包装层，用超 40 条历史断言分类器请求以窗口外意图块开头；ACP `session-auto-approval.ts` 的转发通过展开已准备分类器上下文做结构性覆盖。
+- `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、窗口夹紧、超长条目首尾保留与代理对安全、零克隆/零修改读取、安全排除（含生产者渲染的会话引用）、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、共享 `prepareAutoModeEvaluation -> evaluateAutoMode` 透传路径及缺方法测试替身。
+- `packages/core/src/core/tool-call-permission.test.ts`：驱动真实 `evaluateToolCallInAutoMode` 包装层，用超 40 条历史断言分类器请求以窗口外意图块开头；ACP `session-auto-approval.ts` 本 PR 未修改，依赖展开已准备分类器上下文（结构性覆盖）。
 - `docs/design/auto-mode-long-session-intent.md` 与 `docs/design/auto-mode-long-session-intent.zh-CN.md`：中英文双语设计文档。
 
 ## 风险与权衡

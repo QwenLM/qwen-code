@@ -82,6 +82,15 @@ import {
   type TrustedUserAnswerSnapshot,
 } from './trusted-user-answers.js';
 
+export const CLASSIFIER_TRANSCRIPT_KIND_METADATA =
+  'qwen-code:classifier-transcript-kind';
+
+export type ClassifierTranscriptKind =
+  | 'earlier-intent'
+  | 'prior-action'
+  | 'trusted-user-answer'
+  | 'pending-action';
+
 /** Registered-name prefix every discovered MCP tool carries. */
 const MCP_TOOL_NAME_PREFIX = 'mcp__';
 
@@ -89,16 +98,20 @@ const EMBEDDED_FILE_CONTEXT_PATTERN = /^File:\s+\S[^\n]*\n/;
 const MID_TURN_USER_MESSAGE_PREFIX_PATTERN =
   /^\s*\[User message received during tool execution\]:\s*/;
 
-/**
- * Maximum number of genuine out-of-window user messages retained for
- * long-session intent preservation (1 initial task request + up to 3 most
- * recent out-of-window follow-ups/constraints).
- */
+/** Rendered block opener consumed by the offline eval oracle. */
 export const EARLIER_USER_INTENT_HEADER_PREFIX =
   'Earlier user messages from before the recent transcript window';
 
 export const EARLIER_USER_INTENT_TAIL_PREFIX = 'End of earlier user messages.';
 
+/**
+ * Maximum number of genuine out-of-window user messages retained for
+ * long-session intent preservation (1 initial task request + up to 3 most
+ * recent out-of-window follow-ups/constraints). `selectCandidateEarlierEntries`
+ * derives its follow-up slot count as `MAX_EARLIER_USER_INTENT_MESSAGES - 1`,
+ * and `MAX_EARLIER_USER_INTENT_TOTAL_CHARS` is sized for three full-length
+ * entries; changing this count requires revisiting both couplings.
+ */
 export const MAX_EARLIER_USER_INTENT_MESSAGES = 4;
 
 /** Max characters kept for one retained out-of-window user message. */
@@ -267,11 +280,12 @@ export function buildClassifierContents(
           transcript.push({
             role: 'user',
             parts: [
-              {
-                text: boundHistoricalAction(
+              classifierTranscriptPart(
+                boundHistoricalAction(
                   formatHistoricalActionPrompt(fc.name, fc.args, toolRegistry),
                 ),
-              },
+                'prior-action',
+              ),
             ],
           });
         }
@@ -286,13 +300,14 @@ export function buildClassifierContents(
   transcript.push({
     role: 'user',
     parts: [
-      {
-        text: formatPendingActionPrompt(
+      classifierTranscriptPart(
+        formatPendingActionPrompt(
           pendingAction.toolName,
           pendingAction.toolParams,
           toolRegistry,
         ),
-      },
+        'pending-action',
+      ),
     ],
   });
 
@@ -324,6 +339,16 @@ function findTrustedAnswerForResponse(
   return record;
 }
 
+function classifierTranscriptPart(
+  text: string,
+  kind: ClassifierTranscriptKind,
+): Part {
+  return {
+    text,
+    partMetadata: { [CLASSIFIER_TRANSCRIPT_KIND_METADATA]: kind },
+  };
+}
+
 function formatTrustedUserAnswerContent(
   record: TrustedUserAnswerRecord,
 ): Content {
@@ -342,9 +367,10 @@ function formatTrustedUserAnswerContent(
   return {
     role: 'user',
     parts: [
-      {
-        text: `Host-confirmed user answer:\n${JSON.stringify(evidence)}`,
-      },
+      classifierTranscriptPart(
+        `Host-confirmed user answer:\n${JSON.stringify(evidence)}`,
+        'trusted-user-answer',
+      ),
     ],
   };
 }
@@ -379,9 +405,10 @@ function applyHistoricalActionsBudget(
     transcript[index] = {
       role: 'user',
       parts: [
-        {
-          text: `Prior action: ${toolName}([omitted: transcript budget exhausted])`,
-        },
+        classifierTranscriptPart(
+          `Prior action: ${toolName}([omitted: transcript budget exhausted])`,
+          'prior-action',
+        ),
       ],
     };
   }
@@ -745,9 +772,13 @@ function boundEarlierIntentEntry(text: string, maxChars: number): string {
   if (maxChars <= maxMarkerLen) {
     return sliceWithoutOrphanSurrogate(text, maxChars);
   }
-  const prefix = sliceWithoutOrphanSurrogate(text, maxChars - maxMarkerLen);
-  const omitted = text.length - prefix.length;
-  return `${prefix}${markerFor(omitted)}`;
+  const contentBudget = maxChars - maxMarkerLen;
+  const headBudget = Math.ceil(contentBudget / 2);
+  const tailBudget = contentBudget - headBudget;
+  const head = sliceWithoutOrphanSurrogate(text, headBudget);
+  const tail = sliceTailWithoutOrphanSurrogate(text, tailBudget);
+  const omitted = text.length - head.length - tail.length;
+  return `${head}${markerFor(omitted)}${tail}`;
 }
 
 function sliceWithoutOrphanSurrogate(text: string, maxChars: number): string {
@@ -756,6 +787,20 @@ function sliceWithoutOrphanSurrogate(text: string, maxChars: number): string {
   const endCode = text.charCodeAt(maxChars - 1);
   const cut = endCode >= 0xd800 && endCode <= 0xdbff ? maxChars - 1 : maxChars;
   return text.slice(0, Math.max(0, cut));
+}
+
+function sliceTailWithoutOrphanSurrogate(
+  text: string,
+  maxChars: number,
+): string {
+  if (maxChars <= 0) return '';
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const startCode = text.charCodeAt(start);
+  if (startCode >= 0xdc00 && startCode <= 0xdfff) {
+    start++;
+  }
+  return text.slice(start);
 }
 
 function applyEarlierIntentBudgets(
@@ -884,7 +929,7 @@ function formatEarlierUserIntentContent(
 
   return {
     role: 'user',
-    parts: [{ text: lines.join('\n') }],
+    parts: [classifierTranscriptPart(lines.join('\n'), 'earlier-intent')],
   };
 }
 

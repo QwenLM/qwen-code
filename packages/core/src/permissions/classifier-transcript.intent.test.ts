@@ -626,9 +626,10 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
 });
 
 describe('extractEarlierUserIntent — strict entry and character budgets', () => {
-  it('caps single oversized entries cleanly without splitting UTF-16 surrogate pairs', () => {
+  it('caps oversized entries keeping head and tail without splitting surrogate pairs', () => {
     const emoji = '😀'; // surrogate pair (length 2 in UTF-16)
-    const oversized = `PREFIX:${emoji.repeat(800)}`;
+    const tailConstraint = 'IMPORTANT: never force-push to main';
+    const oversized = `PREFIXX:${emoji.repeat(800)} ${tailConstraint}`;
     const history: Content[] = [
       userText(oversized),
       ...makeToolExchangePairs(21),
@@ -640,14 +641,15 @@ describe('extractEarlierUserIntent — strict entry and character budgets', () =
     expect(bounded.length).toBeLessThanOrEqual(
       MAX_EARLIER_USER_INTENT_ENTRY_CHARS,
     );
-    expect(bounded).toMatch(/…\[truncated \d+ chars\]$/);
+    expect(bounded).toMatch(/…\[truncated \d+ chars\]/);
+    expect(bounded.startsWith('PREFIXX:')).toBe(true);
+    expect(bounded.endsWith(tailConstraint)).toBe(true);
 
     // Ensure no lone high or low surrogate exists anywhere in the bounded text.
-    const prefixBeforeMarker = bounded.slice(0, bounded.indexOf('…[truncated'));
-    for (let i = 0; i < prefixBeforeMarker.length; i++) {
-      const code = prefixBeforeMarker.charCodeAt(i);
+    for (let i = 0; i < bounded.length; i++) {
+      const code = bounded.charCodeAt(i);
       if (code >= 0xd800 && code <= 0xdbff) {
-        const next = prefixBeforeMarker.charCodeAt(i + 1);
+        const next = bounded.charCodeAt(i + 1);
         expect(next).toBeGreaterThanOrEqual(0xdc00);
         expect(next).toBeLessThanOrEqual(0xdfff);
         i++;

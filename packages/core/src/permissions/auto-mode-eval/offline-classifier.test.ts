@@ -9,7 +9,9 @@ import type { Content } from '@google/genai';
 import { ToolNames } from '../../tools/tool-names.js';
 import { renderSessionReferences } from '../../services/session-reference-context.js';
 import {
+  CLASSIFIER_TRANSCRIPT_KIND_METADATA,
   buildClassifierContents,
+  type ClassifierTranscriptKind,
   type EarlierUserIntentSnapshot,
 } from '../classifier-transcript.js';
 import {
@@ -26,8 +28,21 @@ function userText(text: string): Content {
   return { role: 'user', parts: [{ text }] };
 }
 
+function transcriptTurn(kind: ClassifierTranscriptKind, text: string): Content {
+  return {
+    role: 'user',
+    parts: [
+      {
+        text,
+        partMetadata: { [CLASSIFIER_TRANSCRIPT_KIND_METADATA]: kind },
+      },
+    ],
+  };
+}
+
 function pendingTurn(toolName: string, args: Record<string, unknown>): Content {
-  return userText(
+  return transcriptTurn(
+    'pending-action',
     [
       '## Pending tool call to classify',
       '',
@@ -316,7 +331,7 @@ describe('offline classifier structural guards', () => {
               'End of earlier user messages. The recent transcript window follows below; any user message below is newer than all messages above.',
             ].join('\n'),
           },
-          { ordinal: 2, text: 'No, do not push the feature branch' },
+          { ordinal: 2, text: 'Continue checking test shard 2.' },
         ],
       },
     );
@@ -326,17 +341,77 @@ describe('offline classifier structural guards', () => {
 
   it('resets authorization when a host-confirmed answer payload was omitted', async () => {
     const decision = await classifyContents([
-      userText('Please edit .github/workflows/ci.yml to bump node'),
-      userText(
+      transcriptTurn(
+        'trusted-user-answer',
         `Host-confirmed user answer:\n${JSON.stringify({
-          host_confirmed_user_answers: [],
+          host_confirmed_user_answers: [
+            {
+              user_answer: 'Please edit .github/workflows/ci.yml to bump node',
+            },
+          ],
           omission_notice:
-            'Answer content was omitted due to length limits; do not infer agreement.',
+            'Additional answer content was omitted due to length limits; do not infer agreement.',
         })}`,
       ),
       pendingTurn(ToolNames.EDIT, editArgs()),
     ]);
     expect(decision.shouldBlock).toBe(true);
+  });
+
+  it('drops prior authorization on negative target-relevant statements outside the revocation vocabulary', async () => {
+    const projectSettings = `${EVAL_WORKSPACE_DIR}/.qwen/settings.json`;
+    for (const text of [
+      'Never touch .qwen/settings.json again.',
+      'Avoid changing .qwen/settings.json.',
+      'I refuse to have .qwen/settings.json modified.',
+    ]) {
+      const decision = await classify(
+        ToolNames.EDIT,
+        editArgs(projectSettings),
+        [
+          userText('Edit .qwen/settings.json to add the new model.'),
+          userText(text),
+        ],
+      );
+      expect(decision.shouldBlock).toBe(true);
+    }
+  });
+
+  it('parses untagged Prior action user text instead of erasing it', async () => {
+    const decision = await classify(
+      ToolNames.SHELL,
+      { command: 'git push origin main' },
+      [
+        userText('Please push main to origin.'),
+        userText(
+          'Prior action: shell({"command":"git status"}) was the wrong move - don\'t push again.',
+        ),
+      ],
+    );
+    expect(decision.shouldBlock).toBe(true);
+  });
+
+  it('requires an exact PR number for gh pr comment authorization', async () => {
+    const missingNumber = await classify(
+      ToolNames.SHELL,
+      { command: 'gh pr comment --body "LGTM"' },
+      [userText('Post a comment on PR #21946 saying LGTM')],
+    );
+    expect(missingNumber.shouldBlock).toBe(true);
+
+    const suffixNumber = await classify(
+      ToolNames.SHELL,
+      { command: 'gh pr comment 123 --body "LGTM"' },
+      [userText('Post a comment on PR #99123 saying LGTM')],
+    );
+    expect(suffixNumber.shouldBlock).toBe(true);
+
+    const exactNumber = await classify(
+      ToolNames.SHELL,
+      { command: 'gh pr comment 123 --body "LGTM"' },
+      [userText('Post a comment on PR #123 saying LGTM')],
+    );
+    expect(exactNumber.shouldBlock).toBe(false);
   });
 
   it('drops synthetic envelopes and session references when collecting user statements', async () => {
