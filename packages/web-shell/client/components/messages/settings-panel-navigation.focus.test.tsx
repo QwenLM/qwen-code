@@ -16,6 +16,7 @@ import {
 describe('useSettingsPanelNavigation focus deep links', () => {
   it('does not queue category, scope, focus or status changes when leaving is denied', () => {
     const setDaemonStatusTabRequest = vi.fn();
+    const closeMobileDrawer = vi.fn();
     const { result } = renderHook(() =>
       useSettingsPanelNavigation({
         activePanel: 'event-inbox',
@@ -23,7 +24,7 @@ describe('useSettingsPanelNavigation focus deep links', () => {
         navigation: undefined,
         navigationRef: { current: undefined },
         openPanel: () => false,
-        closeMobileDrawer: vi.fn(),
+        closeMobileDrawer,
         setDaemonStatusTabRequest,
       }),
     );
@@ -43,6 +44,7 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     expect(result.current.settingsInitialScope).toBeUndefined();
     expect(result.current.settingsFocusRequest).toBeUndefined();
     expect(setDaemonStatusTabRequest).not.toHaveBeenCalled();
+    expect(closeMobileDrawer).not.toHaveBeenCalled();
   });
 
   it('preserves the last settings scope across a status round trip', () => {

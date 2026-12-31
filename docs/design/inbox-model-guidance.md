@@ -8,9 +8,9 @@ The picker conflates empty and filtered lists. Pool order and maintenance routin
 
 ## Decisions
 
-- S1: `InboxSchedulerSettings` should guide users to model setup and preserve leave confirmation. `InboxModelPicker` should distinguish an empty catalog from a missed search and keep stale selections recognizable.
+- S1: `InboxSchedulerSettings` should guide users to model setup and preserve leave confirmation. Only apply the destination workspace after the user confirms leaving. `InboxModelPicker` should distinguish an empty catalog from a missed search and keep stale selections recognizable.
 - S2–S3: `InboxModelPools` should explain matching confirmed preferences, the default Flash tier and no automatic escalation. Mark the first enabled candidate in draft order, not a guaranteed winner. Runtime health can change.
-- S4: `InboxScheduler` should distinguish invalid input, temporary unavailability and uncertain save outcomes. Preserve the draft and existing 409 checks. Never retry automatically or expose raw errors.
+- S4: `InboxScheduler` should distinguish invalid input, temporary unavailability and uncertain save outcomes. A lost response can follow a successful write. Keep the warning and label the last confirmed mode through edits and discard until a fresh read or confirmed write replaces the snapshot. Preserve the draft and existing 409 checks. Never retry automatically or expose raw errors.
 - S6: Show optional case `modelRouting` data including fallback or pause reasons. Selection precedes admission, so never claim usage. Omit absent records.
 
 ## Acceptance and limits

@@ -40,6 +40,7 @@ import { Textarea } from '../ui/textarea';
 type Ref = { id: string; version: string; workspaceId?: string };
 type Props = {
   view: DaemonInboxAgentSettingsView;
+  saveUnconfirmed?: boolean;
   models?: DaemonInboxAgentState['models'];
   workspaces?: readonly DaemonWorkspaceCapability[];
   currentCwd?: string;
@@ -145,6 +146,7 @@ export function InboxSchedulerSettings(props: Props) {
 
 function Editor({
   view,
+  saveUnconfirmed,
   models,
   workspaces = [],
   currentCwd,
@@ -521,7 +523,7 @@ function Editor({
         <h3 className="text-sm font-medium">
           {schedulerLabel('modelSettings')}
         </h3>
-        <InboxModelSummary view={view} models={models} />
+        {!saveUnconfirmed && <InboxModelSummary view={view} models={models} />}
         <div className="min-w-0 space-y-1">
           {model('modelServiceId')}
           <p className="text-muted-foreground">{label('decisionHint')}</p>

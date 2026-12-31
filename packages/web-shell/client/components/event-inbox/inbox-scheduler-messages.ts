@@ -447,6 +447,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'الخدمة غير متاحة مؤقتًا. المسودة ما زالت هنا. اختر «حفظ الإعدادات» لإعادة المحاولة.',
       'サービスを一時的に利用できません。下書きは残っています。「設定を保存」で再試行してください。',
     ],
+    lastConfirmedMode: [
+      'Last confirmed mode',
+      '上次确认的模式',
+      '上次確認的模式',
+      'Последний подтверждённый режим',
+      'آخر وضع مؤكّد',
+      '前回確認したモード',
+    ],
     saveUnconfirmed: [
       'Save not confirmed. Check the current settings before saving again.',
       '无法确认是否保存成功，请先核实当前设置再决定是否重新保存。',

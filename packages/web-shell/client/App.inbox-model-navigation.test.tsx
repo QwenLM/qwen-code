@@ -87,22 +87,35 @@ it.each([
   }
 });
 
-it.each([false, true])(
-  'only switches the settings workspace after confirming Inbox departure (confirm: %s)',
-  async (accept) => {
-    const primary = '/work/primary';
-    const secondary = '/work/secondary';
-    mockWorkspace.workspaceCwd = primary;
-    mockConnection.workspaceCwd = primary;
-    mockConnection.sessionContext = { kind: 'workspace', cwd: primary };
-    mockWorkspace.capabilities = {
-      workspaceCwd: primary,
-      features: ['workspace_settings', 'workspace_qualified_rest_core'],
-      workspaces: [
-        { id: 'primary', cwd: primary, primary: true, trusted: true },
-        { id: 'secondary', cwd: secondary, primary: false, trusted: true },
-      ],
-    } as typeof mockWorkspace.capabilities;
+function setupWorkspaces() {
+  const primary = '/work/primary';
+  const secondary = '/work/secondary';
+  mockWorkspace.workspaceCwd = primary;
+  mockConnection.workspaceCwd = primary;
+  mockConnection.sessionContext = { kind: 'workspace', cwd: primary };
+  mockWorkspace.capabilities = {
+    workspaceCwd: primary,
+    features: [
+      'workspace_settings',
+      'workspace_qualified_rest_core',
+      'channel_management',
+    ],
+    workspaces: [
+      { id: 'primary', cwd: primary, primary: true, trusted: true },
+      { id: 'secondary', cwd: secondary, primary: false, trusted: true },
+    ],
+  } as typeof mockWorkspace.capabilities;
+  return { primary, secondary };
+}
+
+it.each([
+  ['settings', false],
+  ['settings', true],
+  ['picker', false],
+] as const)(
+  'only switches the settings workspace after confirming Inbox departure via %s (confirm: %s)',
+  async (entry, accept) => {
+    const { primary, secondary } = setupWorkspaces();
     const loadSecondary = vi.fn().mockResolvedValue({ models: [] });
     const byCwd = mockWorkspace.client.workspaceByCwd;
     const original = byCwd.getMockImplementation();
@@ -116,7 +129,18 @@ it.each([false, true])(
       .mockReturnValueOnce(accept)
       .mockReturnValue(true);
     act(() => inbox.mock.lastCall![0].onSettingsDirtyChange!(true));
-    act(() => actions().onOpenWorkspaceManagement!('settings', secondary));
+    act(() => {
+      if (entry === 'picker') {
+        testState.latestModelPicker!.onManageModels!({
+          composerId: 'main',
+          language: 'en',
+          theme: 'light',
+          workspaceCwd: secondary,
+        });
+      } else {
+        actions().onOpenWorkspaceManagement!('settings', secondary);
+      }
+    });
     expect(confirm).toHaveBeenCalledTimes(1);
     if (!accept) {
       expect(
@@ -132,6 +156,34 @@ it.each([false, true])(
     }>;
     expect(control.props.value).toBe(accept ? secondary : primary);
     expect(loadSecondary).toHaveBeenCalledTimes(accept ? 1 : 0);
+  },
+);
+
+it.each(['channels', 'mcp'] as const)(
+  'does not carry a cancelled %s workspace into a later sidebar visit',
+  async (target) => {
+    const { secondary } = setupWorkspaces();
+    const { inbox, actions } = await openInbox();
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    act(() => inbox.mock.lastCall![0].onSettingsDirtyChange!(true));
+    act(() => actions().onOpenWorkspaceManagement!(target, secondary));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    act(() => {
+      if (target === 'channels') actions().onOpenChannels!();
+      else actions().onOpenPlugins!();
+    });
+    await flush();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    const page =
+      target === 'channels'
+        ? testState.latestChannelsManagerProps
+        : testState.latestPluginManagerProps;
+    expect(page).toBeTruthy();
+    expect(page!.initialWorkspaceCwd).toBeUndefined();
+    expect(page!.navigationRequest).toBeUndefined();
   },
 );
 

@@ -29867,8 +29867,7 @@ export function App({
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
                   onOpenSettings={() => {
-                    closeMobileDrawer();
-                    openPanel('settings');
+                    if (openPanel('settings')) closeMobileDrawer();
                   }}
                   commandPalette={appCommandPalette}
                   onOpenLive={
@@ -29901,13 +29900,13 @@ export function App({
                       : undefined
                   }
                   onOpenPlugins={() => {
+                    if (!openPanel('plugins')) return;
                     setPluginInitialTab('extensions');
                     closeMobileDrawer();
-                    openPanel('plugins');
                   }}
                   onOpenChannels={() => {
+                    if (!openPanel('channels')) return;
                     closeMobileDrawer();
-                    openPanel('channels');
                     if (
                       splitFoldedSidebarRef.current &&
                       channelSidebarEnabled
@@ -30245,38 +30244,29 @@ export function App({
                   lockedWorkspace={sidebarOptions.lockedWorkspace}
                   workspaceOverview={sidebarOptions.workspaceOverview}
                   onOpenWorkspaceManagement={(target, workspaceCwd) => {
-                    closeMobileDrawer();
                     if (
                       target === 'mcp' ||
                       target === 'skills' ||
                       target === 'extensions'
                     ) {
+                      if (!openPanel('plugins')) return;
                       setPluginInitialTab(target);
                       setPluginWorkspaceCwd(workspaceCwd);
                       setPluginNavigationRequest((n) => (n ?? 0) + 1);
-                      openPanel('plugins');
-                      return;
-                    }
-                    if (target === 'channels') {
+                    } else if (target === 'channels') {
+                      if (!openPanel('channels')) return;
                       channelNav.setChannelsWorkspaceCwd(workspaceCwd);
                       channelNav.setChannelsNavigationRequest((n) => (n ?? 0) + 1);
-                      openPanel('channels');
-                      return;
-                    }
-                    if (target === 'settings') {
-                      if (openPanel('settings')) {
-                        setSettingsWorkspaceCwd(workspaceCwd);
-                      }
-                      return;
-                    }
-                    if (target === 'context') {
+                    } else if (target === 'settings') {
+                      if (!openPanel('settings')) return;
+                      setSettingsWorkspaceCwd(workspaceCwd);
+                    } else if (target === 'context') {
                       setMemoryDialogWorkspaceCwd(workspaceCwd);
                       setShowMemoryDialog(true);
-                      return;
-                    }
-                    if (target === 'hooks') {
+                    } else if (target === 'hooks') {
                       setHooksDialogWorkspaceCwd(workspaceCwd);
                     }
+                    closeMobileDrawer();
                   }}
                   onOpenWorkspacesOverview={() => {
                     closeMobileDrawer();

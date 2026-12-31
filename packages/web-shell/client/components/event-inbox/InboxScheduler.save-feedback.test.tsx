@@ -9,6 +9,7 @@ import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   button,
+  chooseModel,
   makeClient,
   makeSettingsDirty,
   renderScheduler,
@@ -64,7 +65,6 @@ describe('InboxScheduler settings save feedback', () => {
         fireEvent.change(draft, { target: { value: 'corrected' } });
         expect(screen.queryByText(message)).toBeNull();
       }
-      if (status === undefined) return;
       fireEvent.click(button('Save settings'));
       await screen.findByText('Settings saved');
       expect(updateInboxAgentSettings).toHaveBeenCalledTimes(2);
@@ -75,6 +75,54 @@ describe('InboxScheduler settings save feedback', () => {
       expect(screen.queryByText(message)).toBeNull();
     },
   );
+
+  it('keeps an unconfirmed save visible through edits, discard and a failed refresh', async () => {
+    const { client, getInboxAgentSettings, updateInboxAgentSettings } =
+      makeClient([]);
+    updateInboxAgentSettings.mockRejectedValueOnce(new TypeError('offline'));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderScheduler(client);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    chooseModel('Decision model', 'model1');
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Automatic within grants' }),
+    );
+    fireEvent.click(button('Save settings'));
+    const warning = /Save not confirmed/;
+    await screen.findByText(warning);
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Require confirmation' }),
+    );
+    screen.getByText(warning);
+    fireEvent.click(button('Discard changes'));
+    screen.getByText(warning);
+    expect(screen.getByTestId('inbox-scheduler-status').textContent).toContain(
+      'Last confirmed mode: Off',
+    );
+    expect(screen.queryByText('Saved mode')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Needs my decision/ }));
+    screen.getByText(warning);
+    fireEvent.click(button('Settings'));
+    screen.getByText(warning);
+    expect(getInboxAgentSettings).toHaveBeenCalledOnce();
+    getInboxAgentSettings.mockRejectedValueOnce(new TypeError('offline'));
+    fireEvent.click(button('Refresh'));
+    await screen.findByText(/Request failed/);
+    screen.getByText(warning);
+    getInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: view.revision + 1,
+      settings: { ...settings, mode: 'automatic', modelServiceId: 'model1' },
+    });
+    fireEvent.click(button('Refresh'));
+    const saved = await screen.findByText('Saved mode');
+    expect(saved.nextElementSibling?.textContent).toBe(
+      'Automatic within grants',
+    );
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(updateInboxAgentSettings).toHaveBeenCalledOnce();
+  });
 
   it('does not suggest saving a draft when Pause fails', async () => {
     const { client, getInboxAgentSettings, updateInboxAgentSettings } =

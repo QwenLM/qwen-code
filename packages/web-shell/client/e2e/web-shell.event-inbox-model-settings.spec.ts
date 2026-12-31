@@ -59,12 +59,14 @@ async function setupInbox(
     height,
     displayName,
     failCasesAfterSave = false,
+    dropSaveResponse,
     holdSave,
   }: {
     width: number;
     height: number;
     displayName?: string;
     failCasesAfterSave?: boolean;
+    dropSaveResponse?: boolean;
     holdSave?: Promise<void>;
   },
 ) {
@@ -140,6 +142,7 @@ async function setupInbox(
         saved = structuredClone(payload.settings);
         revision += 1;
         patches += 1;
+        if (dropSaveResponse) return await route.abort('connectionreset');
         return await route.fulfill({ json: view() });
       } catch {
         return;
@@ -226,6 +229,34 @@ test('retries a temporary settings failure only on request @smoke', async ({
   await inbox.patchDone;
   await expect(page.getByText('Settings saved', { exact: true })).toBeVisible();
   expect(attempts).toBe(2);
+  expect(inbox.patchCount()).toBe(1);
+});
+
+test('discarding a draft after a lost save response keeps the mode unconfirmed until refresh @smoke', async ({
+  page,
+}, testInfo) => {
+  const inbox = await setupInbox(page, testInfo, {
+    width: 390,
+    height: 844,
+    dropSaveResponse: true,
+  });
+  await openModelSettings(page);
+  await chooseModel(page, 'Decision model', 'Model 1');
+  await page.getByRole('radio', { name: 'Automatic within grants' }).click();
+  await page
+    .getByRole('button', { name: 'Save settings', exact: true })
+    .click();
+  const warning = page.getByText(/Save not confirmed/);
+  await expect(warning).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(warning).toBeVisible();
+  const status = page.getByTestId('inbox-scheduler-status');
+  await expect(status).toContainText('Last confirmed mode: Off');
+  await expect(page.getByText('Saved mode', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(status).toContainText('Automatic within grants');
+  await expect(warning).toHaveCount(0);
   expect(inbox.patchCount()).toBe(1);
 });
 

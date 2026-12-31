@@ -339,7 +339,10 @@ export function InboxScheduler({
   const daemonWorkspace = useOptionalDaemonWorkspace();
   const daemonOrigin = daemonTarget?.activeOrigin ?? daemonWorkspace?.baseUrl;
   const preferenceState = usePreferenceStoreState(open, daemonOrigin);
-  const [view, setView] = useState<DaemonInboxAgentSettingsView>();
+  const [{ view, saveUnconfirmed }, setSettings] = useState<{
+    view?: DaemonInboxAgentSettingsView;
+    saveUnconfirmed?: boolean;
+  }>({});
   const configuredMode = view?.unavailableModels?.mode ?? view?.settings.mode;
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
@@ -365,8 +368,7 @@ export function InboxScheduler({
   const saveError =
     notice === 'saveInvalid' ||
     notice === 'saveForbidden' ||
-    notice === 'saveUnavailable' ||
-    notice === 'saveUnconfirmed';
+    notice === 'saveUnavailable';
   const [listError, setListError] = useState<ListError | null>(null);
   const preferenceSettings = useMemo(() => {
     const viewSettings = view?.settings;
@@ -725,7 +727,7 @@ export function InboxScheduler({
       const applySettings = () => {
         preferenceTrackingEnabledRef.current =
           isPreferenceTrackingEnabled(snapshot);
-        setView(snapshot);
+        setSettings({ view: snapshot });
       };
       if (!discardDraft) applySettings();
       const savedMode =
@@ -815,7 +817,7 @@ export function InboxScheduler({
     const hasSnapshot = Boolean(decisionsRef.current?.available);
     const discover = !hasSnapshot && !openRef.current;
     preferenceTrackingEnabledRef.current = false;
-    setView(undefined);
+    setSettings({});
     setPage(undefined);
     setStatus(undefined);
     closeDetail();
@@ -836,7 +838,7 @@ export function InboxScheduler({
       entry === 'settings'
         ? client.getInboxAgentSettings(signal).then((settings) => {
             if (signal.aborted) return;
-            setView(settings);
+            setSettings({ view: settings });
             void probeLearning(signal);
           })
         : load(signal, start, undefined, discover);
@@ -891,7 +893,7 @@ export function InboxScheduler({
       if (reloadOnError || (conflict && reloadOnConflict)) {
         setPendingDraftPolicy(undefined);
         preferenceTrackingEnabledRef.current = false;
-        setView(undefined);
+        setSettings({ saveUnconfirmed });
         try {
           await load(signal, filter, item);
         } catch {
@@ -949,7 +951,7 @@ export function InboxScheduler({
             if (code === 400) setNotice('saveInvalid');
             else if (code === 401 || code === 403) setNotice('saveForbidden');
             else if (code === 503) setNotice('saveUnavailable');
-            else setNotice('saveUnconfirmed');
+            else setSettings({ view, saveUnconfirmed: true });
             return;
           }
           if (window.confirm(label('confirmConflict'))) {
@@ -1166,7 +1168,7 @@ export function InboxScheduler({
         if (!dirtyRef.current) {
           preferenceTrackingEnabledRef.current =
             isPreferenceTrackingEnabled(snapshot);
-          setView(snapshot);
+          setSettings({ view: snapshot });
         }
         decisionsRef.current?.refresh();
       }
@@ -1180,7 +1182,7 @@ export function InboxScheduler({
       if (dirtyRef.current) return;
       preferenceTrackingEnabledRef.current =
         isPreferenceTrackingEnabled(updated);
-      setView(updated);
+      setSettings({ view: updated });
       decisionsRef.current?.refresh();
     },
     [],
@@ -1513,6 +1515,7 @@ export function InboxScheduler({
           <div className={`${row} shrink-0 text-xs text-muted-foreground`}>
             {(view || status) && (
               <span data-testid="inbox-scheduler-status">
+                {saveUnconfirmed && <>{label('lastConfirmedMode')}: </>}
                 {view?.unavailableModels && configuredMode !== 'off' && (
                   <>{label('modelUnavailable')} · </>
                 )}
@@ -1572,6 +1575,11 @@ export function InboxScheduler({
               {status.lastError}
             </p>
           )}
+          {saveUnconfirmed && (
+            <p className="shrink-0" role="status">
+              {label('saveUnconfirmed')}
+            </p>
+          )}
           {notice && (!saveError || (tab === 'settings' && dirty)) && (
             <p className="shrink-0" role="status">
               {label(notice)}
@@ -1604,6 +1612,7 @@ export function InboxScheduler({
                 <InboxSchedulerSettings
                   resetKey={editorKey}
                   view={view}
+                  saveUnconfirmed={saveUnconfirmed}
                   models={models}
                   workspaces={workspaces}
                   currentCwd={currentCwd}
