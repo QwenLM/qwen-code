@@ -445,6 +445,26 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       expect(service).not.toHaveBeenCalled();
     },
   );
+  it('refuses a launcher which cannot be inspected on later root changes', async () => {
+    const wrapper = join(dir, 'local-wrapper');
+    await writeFile(wrapper, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_CODE_CLI', wrapper);
+    await expect(parse('enable', ...args)).rejects.toThrow(
+      /installed qwen launcher/,
+    );
+    expect(service).not.toHaveBeenCalled();
+  });
+
+  it('checks the default directories added to the service PATH', async () => {
+    vi.stubEnv('PATH', '/opt/commands');
+    await writeFile(
+      worker,
+      JSON.stringify({ ...pairing, allowedRoots: ['/usr/local/bin'] }),
+    );
+    await expect(parse('enable', ...args)).rejects.toThrow(/PATH entries/);
+    expect(service).not.toHaveBeenCalled();
+  });
+
   it('keeps the unit and drop-ins out of worker roots before installing', async () => {
     const config = join(dir, 'config');
     vi.stubEnv('XDG_CONFIG_HOME', config);
@@ -454,10 +474,12 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
         worker,
         JSON.stringify({ ...pairing, allowedRoots: [root] }),
       );
-      await expect(parse('enable', ...args)).rejects.toThrow(
-        /outside worker roots/,
-      );
+      for (const action of ['start', 'enable'])
+        await expect(parse(action, ...args)).rejects.toThrow(
+          /outside worker roots/,
+        );
     }
+    expect(runFleet).not.toHaveBeenCalled();
     expect(service).not.toHaveBeenCalled();
   });
   it('checks the selected launcher runtime before installing', async () => {

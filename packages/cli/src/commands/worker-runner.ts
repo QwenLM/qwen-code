@@ -126,6 +126,7 @@ async function prepare(options: Options) {
 
   const runtime = runnerRuntimeDir();
   assertRunnerRuntime(runtime, worker.allowedRoots);
+  assertRunnerUnitPaths(worker.allowedRoots);
   if (process.env['PATH'] !== undefined) {
     assertRunnerSearchPath(process.env['PATH'], worker.allowedRoots);
   }
@@ -185,7 +186,6 @@ export function runnerCommand(
                   config: manager,
                   worker,
                 } = await prepare({ ...argv, config });
-                assertRunnerUnitPaths(worker.allowedRoots);
                 const launcher = resolveWorkerLauncher(
                   'qwen worker runner enable',
                 );

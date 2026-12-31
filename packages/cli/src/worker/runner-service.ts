@@ -108,7 +108,7 @@ async function readOwned(file: string, mode: 'manage' | 'inspect' = 'manage') {
 async function serviceState() {
   const output = await systemctl(
     'show',
-    '--property=FragmentPath,DropInPaths,ActiveState,UnitFileState,LoadState,Result',
+    '--property=FragmentPath,DropInPaths,ActiveState,UnitFileState,LoadState,Result,NeedDaemonReload',
     unit,
   );
   const fields: Record<string, string> = {};
@@ -130,8 +130,16 @@ async function matchesFragment(fragment: string, files: Set<string>) {
   return false;
 }
 
+function requireCurrentUnit(fields?: Record<string, string>) {
+  if (fields?.['NeedDaemonReload'] === 'yes')
+    throw new Error(
+      `The on-disk definition of ${unit} has changed. Review it and run "systemctl --user daemon-reload" before retrying.`,
+    );
+}
+
 async function state(file: string) {
   const fields = await serviceState();
+  requireCurrentUnit(fields);
   if (
     fields['LoadState'] !== 'loaded' ||
     !(await matchesFragment(fields['FragmentPath'], new Set([file]))) ||
@@ -305,6 +313,12 @@ function runnerArguments(
       refuseAmbiguousConfig();
     }
   } else {
+    // These systemd prefixes affect invocation, not the executable path.
+    // A custom argv[0] or a shell changes how we must interpret the arguments.
+    if (args.length) {
+      args[0] = args[0].replace(/^[-+!:]+/, '');
+      if (/^[@|]/.test(args[0])) refuseAmbiguousConfig();
+    }
     // Only a direct invocation has runner arguments we can interpret.
     // Arbitrary wrappers can select a pairing without naming it here.
     if (
@@ -447,12 +461,11 @@ export function assertRunnerLauncher(
 }
 
 function checkLauncherPaths(launcher: string[], roots: readonly string[]) {
-  assertPrivatePaths(
-    launcher.filter((arg) => path.isAbsolute(arg)),
-    roots,
-  );
-  const entry = launcher[launcher.length - 1];
-  if (!entry || !path.isAbsolute(entry)) return;
+  const paths = launcher.filter((arg) => !/^[A-Za-z_]\w*=/.test(arg));
+  if (!paths.length || paths.some((arg) => !path.isAbsolute(arg)))
+    refuseAmbiguousConfig();
+  assertPrivatePaths(paths, roots);
+  const entry = paths[paths.length - 1];
   const dir = path.dirname(resolvePhysicalConfigPath(entry));
   assertRunnerRuntime(path.join(dir, 'ephemeral-runner'), roots);
 }
@@ -509,6 +522,7 @@ function checkInstalledSearchPath(
       assertRunnerSearchPath(searchPath, roots);
     }
   }
+  return seen;
 }
 
 export function assertRunnerDisconnected(configPath: string) {
@@ -648,6 +662,7 @@ export async function checkRunnerPairing(
       inspected.add(file);
   }
   const manager = await serviceState().catch(() => undefined);
+  requireCurrentUnit(manager);
   if (manager?.['DropInPaths']) refuseDropIn();
   if (
     manager?.['LoadState'] === 'loaded' &&
@@ -710,7 +725,8 @@ async function inspectUnit(
     .join('\n')
     .replace(/\\\n/g, ' ');
   const lines = definition.split('\n');
-  if (addedRoots?.length) checkInstalledSearchPath(lines, addedRoots, file);
+  const hasPath =
+    addedRoots?.length && checkInstalledSearchPath(lines, addedRoots, file);
   for (const line of lines) {
     const command =
       /^\s*Exec(?:Condition|Start(?:Pre|Post)?|Reload|Stop(?:Post)?)\s*=(.*)$/s.exec(
@@ -744,7 +760,17 @@ async function inspectUnit(
     // A stable QWEN_CODE_CLI launcher can be a shell shim in a separate
     // bin directory. Protect the actual runtime used by prepare() as well.
     assertRunnerRuntime(runnerRuntimeDir(), addedRoots);
-    checkLauncherPaths(args.slice(0, args.indexOf('worker')), addedRoots);
+    const launcher = args.slice(0, args.indexOf('worker'));
+    checkLauncherPaths(launcher, addedRoots);
+    if (
+      addedRoots.length &&
+      !hasPath &&
+      !launcher.some((arg) => arg.startsWith('PATH='))
+    ) {
+      throw new Error(
+        `Cannot determine the executable search path in ${file}. Set a literal absolute PATH before adding worker roots.`,
+      );
+    }
   }
 
   return true;

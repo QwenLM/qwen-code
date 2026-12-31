@@ -29,6 +29,9 @@ vi.mock('node:child_process', async (original) => ({
     done: (error: unknown, result?: { stdout: string }) => void,
   ) => {
     expect(options.env?.['PATH']).toBe('/usr/bin:/bin');
+    expect(options.env?.['DBUS_SESSION_BUS_ADDRESS']).toBe(
+      'unix:path=/test/user-bus',
+    );
     timeouts.set(args[1], options.timeout);
     void run(command, ...args).then((stdout) => done(null, { stdout }), done);
   },
@@ -62,6 +65,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     manager = path.join(root, 'manager.json');
     vi.stubEnv('XDG_CONFIG_HOME', root);
     vi.stubEnv('GH_TOKEN', 'secret-value');
+    vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/test/user-bus');
     timeouts.clear();
     failures = [];
     properties = {};
@@ -281,6 +285,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   it('bounds user-bus queries and keeps the full stop deadline for long drains', async () => {
     await manageRunnerService('enable', args, 7200);
     expect(timeouts.get('show')).toBe(5000);
+    expect(timeouts.get('enable')).toBe(30_000);
     failures.push('show');
     await assertRunnerDisconnected('/tmp/unrelated.json');
     for (const action of ['status', 'drain', 'disable', 'resume'] as const) {
@@ -716,6 +721,17 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       '/etc/systemd/user/qwen-worker-runner.service.d/custom.conf';
     await expect(assertRunnerDisconnected('/tmp/second.json')).rejects.toThrow(
       /drop-in/,
+    );
+  });
+
+  it('rejects a loaded service whose definition needs a reload', async () => {
+    await manageRunnerService('enable', args);
+    properties['NeedDaemonReload'] = 'yes';
+    await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
+      /daemon-reload/,
+    );
+    await expect(manageRunnerService('resume')).rejects.toThrow(
+      /daemon-reload/,
     );
   });
 

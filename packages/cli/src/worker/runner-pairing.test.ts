@@ -45,7 +45,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     vi.unstubAllEnvs();
     await fs.rm(root, { recursive: true, force: true });
   });
-  const install = (settings = '') =>
+  const install = (settings = 'Environment=PATH=/usr/bin:/bin') =>
     fs.writeFile(
       file,
       `[Service]\n${settings}\nExecStart=/bin/qwen worker runner start --config ${configPath} --manager-config "${manager}"\n`,
@@ -101,6 +101,8 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       path.join(dir, 'x.requires'),
       path.join(root, 'environment.d', 'nested'),
       path.join(root, 'systemd', 'user.conf.d'),
+      path.join(root, 'systemd', 'user.conf'),
+      path.join(root, 'systemd', 'user-environment-generators'),
     ]) {
       await expect(add(target)).rejects.toThrow(/outside worker roots/);
     }
@@ -140,7 +142,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       const workspace = path.join(root, 'workspace');
       await fs.writeFile(
         file,
-        `[Service]\nExecStart="${workspace}/${program}" /opt/cli.js worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart="${workspace}/${program}" /opt/cli.js worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
       );
       await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
       await expect(assertRunnerDisconnected(configPath)).rejects.toThrow(
@@ -150,13 +152,63 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
+  it('requires an explicit service search path before widening roots', async () => {
+    await install('');
+    await expect(add('/usr/local/bin')).rejects.toThrow(/search path.*PATH/);
+    await assertRunnerDisconnected('/tmp/other.json');
+  });
+
+  it.each(['-', '+', '!', ':', '-:'])(
+    'checks an absolute launcher with the %s prefix',
+    async (prefix) => {
+      const workspace = path.join(root, 'workspace');
+      await fs.writeFile(
+        file,
+        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=${prefix}${workspace}/bin/qwen worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+      );
+      await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+      await add(path.join(root, 'other'));
+    },
+  );
+
+  it.each([
+    'node cli.js',
+    '/bin/node cli.js',
+    '-/bin/node -/opt/cli.js',
+    './bin/qwen',
+    '@/bin/qwen',
+    '|/bin/qwen',
+  ])('does not guess launcher paths for %s', async (launcher) => {
+    await fs.writeFile(
+      file,
+      `[Service]\nEnvironment=PATH=/usr/bin:/bin\nWorkingDirectory=${root}\nExecStart=${launcher} worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+    );
+    await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+      /cannot determine/i,
+    );
+  });
+
+  it('allows a parked service with an ignored true command', async () => {
+    await fs.writeFile(file, '[Service]\nExecStart=-/bin/true\n');
+    await assertRunnerDisconnected(configPath);
+    await add(path.join(root, 'workspace'));
+  });
+
   it('protects transient units in the user runtime directory', async () => {
     const runtime = path.join(root, 'runtime');
     vi.stubEnv('XDG_RUNTIME_DIR', runtime);
     await install();
-    await expect(
-      add(path.join(runtime, 'systemd', 'transient')),
-    ).rejects.toThrow(/outside worker roots/);
+    for (const name of [
+      'transient',
+      'generator',
+      'generator.early',
+      'generator.late',
+      'user.control',
+    ]) {
+      await expect(add(path.join(runtime, 'systemd', name))).rejects.toThrow(
+        /outside worker roots/,
+      );
+    }
     await add(path.join(runtime, 'other'));
   });
 

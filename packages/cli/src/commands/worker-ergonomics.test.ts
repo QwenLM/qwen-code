@@ -179,7 +179,7 @@ describe('worker roots subcommands', () => {
       const install = () =>
         fs.writeFile(
           unit,
-          `[Service]\nExecStart=/bin/qwen worker runner start --config "${configPath}" --manager-config "${manager}"\n`,
+          `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/bin/qwen worker runner start --config "${configPath}" --manager-config "${manager}"\n`,
         );
       const fetchImpl = vi.fn(async () => {
         await install();
@@ -254,7 +254,7 @@ describe('worker roots subcommands', () => {
       );
       await fs.writeFile(
         await runnerUnitPath(base),
-        `[Service]\nExecStart=/bin/qwen worker runner start --config "${owner}" --manager-config "${manager}"\n`,
+        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/bin/qwen worker runner start --config "${owner}" --manager-config "${manager}"\n`,
       );
       const add = (dir: string) =>
         runWorkerCli(['roots', 'add', dir, '--config', configPath]);
@@ -781,7 +781,7 @@ describe('worker service subcommands and connect --install-service', () => {
       const unit = await runnerUnitPath(base);
       await fs.writeFile(
         unit,
-        `[Service]\nExecStart=/bin/qwen worker runner start --config ${configPath}\nEnvironment=EXTRA=1\n`,
+        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/bin/qwen worker runner start --config ${configPath}\nEnvironment=EXTRA=1\n`,
       );
       const disconnect = () =>
         runWorkerCli(['disconnect', '--config', configPath]);
@@ -817,7 +817,7 @@ describe('worker service subcommands and connect --install-service', () => {
         await fs.mkdir(dir, { recursive: true });
         await fs.writeFile(
           path.join(dir, 'qwen-worker-runner.service'),
-          `[Service]\nExecStart=/bin/qwen worker runner start --config "${configPath}"\n`,
+          `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/bin/qwen worker runner start --config "${configPath}"\n`,
         );
         await expect(
           runWorkerCli(['disconnect', '--config', configPath]),
