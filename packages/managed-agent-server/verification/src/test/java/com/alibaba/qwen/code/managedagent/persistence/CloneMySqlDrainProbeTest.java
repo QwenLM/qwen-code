@@ -5,7 +5,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -13,7 +16,9 @@ import java.sql.SQLWarning;
 import java.sql.Statement;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
@@ -74,12 +79,50 @@ class CloneMySqlDrainProbeTest {
     }
 
     @Test
+    void missingConfigurationHoldsAndExitsWithCodeTwo() throws Exception {
+        Class<?> probe = CloneMySqlDrainProbe.class;
+        Path classes = Path.of(probe.getProtectionDomain().getCodeSource().getLocation().toURI());
+        ProcessBuilder command = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", classes.toString(), probe.getName());
+        command.environment().remove("D64_DATABASE");
+        Process process = command.redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        assertEquals(2, process.waitFor());
+        assertEquals("HOLD UNKNOWN" + System.lineSeparator(),
+                new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    @Test
     void emptyScansNeverAuthorize() throws SQLException {
         assertEquals(QUIET, observe());
-        verify(query, times(2)).execute(contains("NAME='thread/sql/one_connection' AND PROCESSLIST_ID<>" + OBSERVER
-                + " AND PROCESSLIST_ID<>" + SENTINEL));
         verify(connection, times(2)).prepareStatement(contains("account_locked = 'Y'"));
         verify(connection).getWarnings();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ordinary", "event_scheduler", "system user"})
+    void clientNameCannotHideAnIdleSession(String login) throws SQLException {
+        try (Connection db = DriverManager.getConnection("jdbc:h2:mem:;MODE=MySQL");
+                Statement sql = db.createStatement()) {
+            sql.execute("CREATE SCHEMA performance_schema");
+            sql.execute("""
+                    CREATE TABLE performance_schema.threads (
+                        TYPE VARCHAR, NAME VARCHAR, PROCESSLIST_ID BIGINT, PROCESSLIST_USER VARCHAR)
+                    """);
+            sql.execute("""
+                    INSERT INTO performance_schema.threads VALUES
+                    ('FOREGROUND', 'thread/sql/one_connection', 10, 'obs'),
+                    ('FOREGROUND', 'thread/sql/one_connection', 11, 'obs'),
+                    ('FOREGROUND', 'thread/sql/event_scheduler', 5, 'event_scheduler'),
+                    ('FOREGROUND', 'thread/sql/compress_gtid_table', 6, NULL)
+                    """);
+            assertFalse(CloneMySqlDrainProbe.hasOtherSessions(sql, OBSERVER, SENTINEL));
+            try (PreparedStatement client = db.prepareStatement(
+                    "INSERT INTO performance_schema.threads VALUES ('FOREGROUND', 'thread/sql/one_connection', 12, ?)")) {
+                client.setString(1, login);
+                client.executeUpdate();
+            }
+            assertTrue(CloneMySqlDrainProbe.hasOtherSessions(sql, OBSERVER, SENTINEL));
+        }
     }
 
     @ParameterizedTest

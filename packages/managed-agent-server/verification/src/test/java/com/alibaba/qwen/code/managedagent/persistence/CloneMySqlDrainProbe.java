@@ -9,8 +9,6 @@ import java.sql.Statement;
 import java.util.UUID;
 
 public final class CloneMySqlDrainProbe {
-    private static final String CLIENT_THREAD = "thread/sql/one_connection";
-
     private CloneMySqlDrainProbe() {}
 
     record Identity(long connection, long generation, long modified) {}
@@ -141,12 +139,19 @@ public final class CloneMySqlDrainProbe {
 
     private static Signals signals(Statement query, long connection, long sentinel) throws SQLException {
         return new Signals(
-                present(query, "SELECT 1 FROM performance_schema.threads WHERE TYPE='FOREGROUND' AND NAME='"
-                        + CLIENT_THREAD + "' AND PROCESSLIST_ID<>" + connection + " AND PROCESSLIST_ID<>" + sentinel
-                        + " LIMIT 1"),
+                hasOtherSessions(query, connection, sentinel),
                 present(query, "SELECT 1 FROM information_schema.innodb_trx LIMIT 1"),
                 present(query, "SELECT 1 FROM performance_schema.data_locks LIMIT 1"),
                 present(query, "XA RECOVER"));
+    }
+
+    static boolean hasOtherSessions(Statement query, long connection, long sentinel) throws SQLException {
+        return present(query, """
+                SELECT 1 FROM performance_schema.threads
+                WHERE TYPE='FOREGROUND' AND PROCESSLIST_ID NOT IN (%s, %s)
+                  AND NAME NOT IN ('thread/sql/event_scheduler', 'thread/sql/compress_gtid_table')
+                LIMIT 1
+                """.formatted(connection, sentinel));
     }
 
     private static Identity identity(Statement query, String server, String database) throws SQLException {
