@@ -9,7 +9,19 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Config } from '../config/config.js';
-import { SkillManager } from './skill-manager.js';
+import {
+  SkillManager,
+  resolveProjectSkillsAnchorRoot,
+} from './skill-manager.js';
+import { getProjectSkillsRoot } from './skill-paths.js';
+import {
+  stageSkillDirs,
+  acceptPendingSkill,
+} from '../memory/pending-skills.js';
+import {
+  getAutoSkillCuratorStatus,
+  recordAutoSkillUsage,
+} from './skill-curator.js';
 
 function writeSkill(
   rootDir: string,
@@ -231,5 +243,60 @@ describe('SkillManager workspace anchor for subdirectory workingDir', () => {
     );
     const projectSkills = await skillManager.listSkills({ level: 'project' });
     expect(projectSkills.map((s) => s.name)).toEqual(['stub-skill']);
+  });
+
+  it('keeps auto-skill writers, staging, and curator aligned with SkillManager in subdirectory sessions', async () => {
+    const wsRoot = createTempDir('qwen-skill-writer-consistency-');
+    const sessionSubdir = path.join(wsRoot, 'sessions', 'sess-1');
+    fs.mkdirSync(sessionSubdir, { recursive: true });
+
+    const config = new Config({
+      sessionId: 'writer-consistency-test',
+      targetDir: sessionSubdir,
+      cwd: sessionSubdir,
+      storageTargetDir: wsRoot,
+      debugMode: false,
+      model: 'test-model',
+      trustedFolder: true,
+    });
+
+    const anchorRoot = resolveProjectSkillsAnchorRoot(config);
+    expect(anchorRoot).toBe(wsRoot);
+
+    // Simulate an auto-skill written under the canonical anchor root, then
+    // staged for confirmation and accepted — the exact same subdirectory
+    // session must discover it and track curator usage against the same root.
+    const writtenDir = path.join(
+      getProjectSkillsRoot(anchorRoot),
+      'auto-skill-curated',
+    );
+    fs.mkdirSync(writtenDir, { recursive: true });
+    const writtenFile = path.join(writtenDir, 'SKILL.md');
+    fs.writeFileSync(
+      writtenFile,
+      '---\nname: auto-skill-curated\ndescription: Auto curated\nsource: auto-skill\n---\n\nBody.\n',
+      'utf8',
+    );
+
+    const pending = await stageSkillDirs(
+      [writtenFile],
+      anchorRoot,
+      new Set(),
+      'task-1',
+    );
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.name).toBe('auto-skill-curated');
+
+    await acceptPendingSkill(pending[0]!);
+
+    const skillManager = new SkillManager(config);
+    const discovered = await skillManager.listSkills({ level: 'project' });
+    expect(discovered.map((s) => s.name)).toEqual(['auto-skill-curated']);
+
+    await recordAutoSkillUsage(anchorRoot, discovered[0]!);
+    const curatorStatus = await getAutoSkillCuratorStatus(anchorRoot);
+    expect(curatorStatus.active.map((e) => e.directoryName)).toContain(
+      'auto-skill-curated',
+    );
   });
 });

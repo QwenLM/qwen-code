@@ -104,6 +104,88 @@ export function watcherIgnored(
  * Manages skill configurations stored as directories containing SKILL.md files.
  * Provides discovery, parsing, validation, and caching for skills.
  */
+export interface ProjectSkillsAnchorConfig {
+  getProjectRoot(): string;
+  storage?: {
+    getProjectRoot?: () => string;
+  };
+  getWorktreeRoot?: () => string | undefined;
+}
+
+function isStrictAncestorOfWorkspace(
+  candidate: string,
+  workspaceRoot: string,
+): boolean {
+  const resolvedCandidate = path.resolve(candidate);
+  const resolvedWorkspace = path.resolve(workspaceRoot);
+  return (
+    resolvedCandidate !== resolvedWorkspace &&
+    isSubpath(resolvedCandidate, resolvedWorkspace)
+  );
+}
+
+/**
+ * Resolve the canonical root for project-level skills (both discovery/activation
+ * readers and auto-skill writers/curators): the bound workspace storage root,
+ * except inside a worktree-isolated session where skills stay working-tree state
+ * without ever climbing to a strict ancestor above the bound workspace.
+ */
+export function resolveProjectSkillsAnchorRoot(
+  config: ProjectSkillsAnchorConfig,
+): string {
+  const sessionRoot = config.getProjectRoot();
+  const workspaceRoot = config.storage?.getProjectRoot?.() ?? sessionRoot;
+  // Worktrees are created under the repository top level, which is an
+  // ancestor of the bound workspace when a session binds a subdirectory.
+  const repoRoot = findGitRoot(workspaceRoot) ?? workspaceRoot;
+  try {
+    // A session can be rooted in a subdirectory of the checkout, so the
+    // enclosing worktree has to be located by walking up from `sessionRoot`
+    // instead of testing `sessionRoot` alone.
+    let cursor = sessionRoot;
+    for (;;) {
+      // A registered worktree may be checked out anywhere inside the
+      // repository, so the configured `worktree.root` shape alone cannot
+      // identify one; the `.git` file git marks a linked checkout with can.
+      // Never climb to a strict ancestor above `workspaceRoot` (e.g. a planted
+      // `.git` above a bound workspace that happens to sit inside a
+      // `.qwen/worktrees/<slug>` path), while preserving sibling worktrees
+      // created under `repoRoot` for a subdirectory workspace.
+      if (
+        isLinkedWorktreeOfBase(cursor, repoRoot) &&
+        !isStrictAncestorOfWorkspace(cursor, workspaceRoot)
+      ) {
+        return cursor;
+      }
+      const configured = extractWorktreeFromPath(
+        cursor,
+        config.getWorktreeRoot?.(),
+        repoRoot,
+      );
+      if (
+        configured &&
+        !isStrictAncestorOfWorkspace(configured.worktreePath, workspaceRoot)
+      ) {
+        return configured.worktreePath;
+      }
+      const parent = path.dirname(cursor);
+      // Stop at the bound workspace: `repoRoot` comes from the same untrusted
+      // ancestor probe, so it must not define where the walk may reach.
+      if (parent === cursor || !isSubpath(workspaceRoot, parent)) {
+        return workspaceRoot;
+      }
+      cursor = parent;
+    }
+  } catch (error) {
+    // `worktree.root` reaches Config unvalidated, so a malformed value must
+    // not turn skill discovery into a startup failure.
+    debugLogger.debug(
+      `Invalid worktree.root, anchoring project skills at ${workspaceRoot}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return workspaceRoot;
+  }
+}
+
 export class SkillManager {
   private skillsCache: Map<SkillLevel, SkillConfig[]> | null = null;
   // Listeners may be sync or async; the type matches `addChangeListener`
@@ -1150,49 +1232,8 @@ export class SkillManager {
    * working-tree state so the checkout's own `.qwen/skills` is discovered and
    * `paths:` globs keep resolving against the files that session edits.
    */
-  private getProjectSkillsAnchorRoot(): string {
-    const sessionRoot = this.config.getProjectRoot();
-    const workspaceRoot =
-      this.config.storage?.getProjectRoot?.() ?? sessionRoot;
-    // Worktrees are created under the repository top level, which is an
-    // ancestor of the bound workspace when a session binds a subdirectory.
-    const repoRoot = findGitRoot(workspaceRoot) ?? workspaceRoot;
-    try {
-      // A session can be rooted in a subdirectory of the checkout, so the
-      // enclosing worktree has to be located by walking up from `sessionRoot`
-      // instead of testing `sessionRoot` alone.
-      let cursor = sessionRoot;
-      for (;;) {
-        // A registered worktree may be checked out anywhere inside the
-        // repository, so the configured `worktree.root` shape alone cannot
-        // identify one; the `.git` file git marks a linked checkout with can.
-        if (isLinkedWorktreeOfBase(cursor, repoRoot)) {
-          return cursor;
-        }
-        const configured = extractWorktreeFromPath(
-          cursor,
-          this.config.getWorktreeRoot?.(),
-          repoRoot,
-        );
-        if (configured) {
-          return configured.worktreePath;
-        }
-        const parent = path.dirname(cursor);
-        // Stop at the bound workspace: `repoRoot` comes from the same untrusted
-        // ancestor probe, so it must not define where the walk may reach.
-        if (parent === cursor || !isSubpath(workspaceRoot, parent)) {
-          return workspaceRoot;
-        }
-        cursor = parent;
-      }
-    } catch (error) {
-      // `worktree.root` reaches Config unvalidated, so a malformed value must
-      // not turn skill discovery into a startup failure.
-      debugLogger.debug(
-        `Invalid worktree.root, anchoring project skills at ${workspaceRoot}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return workspaceRoot;
-    }
+  getProjectSkillsAnchorRoot(): string {
+    return resolveProjectSkillsAnchorRoot(this.config);
   }
 
   /**

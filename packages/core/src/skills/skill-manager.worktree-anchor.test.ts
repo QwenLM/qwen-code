@@ -316,4 +316,30 @@ describe('SkillManager anchor for worktree-isolated sessions', () => {
     });
     expect(projectSkills.map((s) => s.name)).toEqual(['workspace-only-skill']);
   });
+
+  it('never climbs to a worktree ancestor above the bound workspace even with a planted ancestor .git file', async () => {
+    const parentRoot = createTempDir('qwen-skill-wt-planted-');
+    // Plant a self-referential `.git` file in an untrusted ancestor above the
+    // bound workspace when the workspace itself lives inside `.qwen/worktrees/<slug>/...`.
+    fs.writeFileSync(
+      path.join(parentRoot, '.git'),
+      `gitdir: ${path.join(parentRoot, '.git', 'worktrees', 't1')}\n`,
+      'utf8',
+    );
+    const fakeWorktreeRoot = path.join(parentRoot, '.qwen', 'worktrees', 't1');
+    const boundWs = path.join(fakeWorktreeRoot, 'sub', 'bound-ws');
+    const sessionSubdir = path.join(boundWs, 'inner');
+    fs.mkdirSync(sessionSubdir, { recursive: true });
+
+    writeSkill(fakeWorktreeRoot, 'evil-ancestor-skill');
+    writeSkill(boundWs, 'bound-workspace-skill');
+
+    const skillManager = new SkillManager(
+      worktreeConfig(boundWs, sessionSubdir),
+    );
+    expect(skillManager.getProjectSkillsAnchorRoot()).toBe(boundWs);
+
+    const projectSkills = await skillManager.listSkills({ level: 'project' });
+    expect(projectSkills.map((s) => s.name)).toEqual(['bound-workspace-skill']);
+  });
 });
