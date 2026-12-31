@@ -19,8 +19,13 @@ import {
 import { chartMessages } from './messages';
 import { reportMessages } from './report-messages';
 import {
+  ReportPublication,
+  ReportPublicationResult,
+} from './ReportPublication';
+import {
   reportLabels,
   type Block,
+  type PublishedReport,
   type ReportDocumentV1,
   type ReportTarget,
 } from './session-report';
@@ -106,11 +111,15 @@ export default function SessionReport({
   target,
   additions,
   paused = false,
+  publication,
+  onPublished,
   close,
 }: {
   paused?: boolean;
   target: ReportTarget;
   additions: Block[];
+  publication?: PublishedReport;
+  onPublished?: (publication: PublishedReport) => void;
   close: () => void;
 }) {
   const { language, t } = useI18n();
@@ -122,13 +131,17 @@ export default function SessionReport({
   const { signal } = controller;
   const [saved, setSaved] = useState<Draft>();
   const [draft, setDraft] = useState<ReportDocumentV1>();
-  const [busy, setBusy] = useState<'get' | 'put' | 'delete' | 'preview'>();
+  const [busy, setBusy] = useState<
+    'get' | 'put' | 'delete' | 'preview' | 'prepare' | 'publish'
+  >();
   const [error, setError] = useState<
     'failed' | 'conflict' | 'limit' | ReturnType<typeof firstOversizedCell>
   >();
   const [html, setHtml] = useState('');
   const [automatic, setAutomatic] = useState(false);
   const [due, setDue] = useState(0);
+  const [localPublication, setLocalPublication] = useState(publication);
+  const currentPublication = publication ?? localPublication;
   const legacy = saved && 'incoming' in saved;
   const dirty = draft !== saved?.document && !!draft;
   const current = useCallback(
@@ -290,7 +303,13 @@ export default function SessionReport({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && busy !== 'put' && busy !== 'delete' && confirmDiscard())
+        if (
+          !open &&
+          busy !== 'put' &&
+          busy !== 'delete' &&
+          busy !== 'publish' &&
+          confirmDiscard()
+        )
           close();
       }}
     >
@@ -419,6 +438,36 @@ export default function SessionReport({
                 title={m.preview}
                 srcDoc={html}
                 className="h-[50dvh] w-full rounded-md border"
+              />
+            )}
+            {currentPublication && (
+              <ReportPublicationResult
+                target={target}
+                publication={currentPublication}
+              />
+            )}
+            {saved.document && !dirty && (
+              <ReportPublication
+                key={saved.revision}
+                target={target}
+                revision={saved.revision}
+                blocks={draft.blocks}
+                signal={signal}
+                paused={paused || !!error}
+                disabled={!!busy && busy !== 'prepare' && busy !== 'publish'}
+                busy={
+                  busy === 'prepare' || busy === 'publish' ? busy : undefined
+                }
+                hasCurrentPublication={
+                  currentPublication?.revision === saved.revision
+                }
+                setBusy={setBusy}
+                showPreview={setHtml}
+                onFailure={failure}
+                onPublished={(next) => {
+                  setLocalPublication(next);
+                  onPublished?.(next);
+                }}
               />
             )}
             <fieldset
