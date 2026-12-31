@@ -14,7 +14,6 @@ import {
   listHistoryAttachments,
   readHistoryAttachment,
   readHistoryAttachmentWithPath,
-  SESSION_ATTACHMENT_MAX_ITEM_BYTES,
   SessionAttachmentStore,
 } from './sessionAttachments.js';
 
@@ -266,15 +265,25 @@ describe('read-only history attachments', () => {
     await rejectsBoth();
   });
 
-  it('accepts exactly 8 MiB and rejects larger files before reading', async () => {
-    await put(directory, '');
-    await fs.truncate(file, SESSION_ATTACHMENT_MAX_ITEM_BYTES);
-    expect((await read())?.data.length).toBe(SESSION_ATTACHMENT_MAX_ITEM_BYTES);
-    await fs.appendFile(file, 'x');
-    const spy = vi.spyOn(noFollow, 'readRangeAsync');
-    await rejectsBoth();
-    expect(spy).not.toHaveBeenCalled();
-  });
+  it.each([
+    [name, 50],
+    ['photo.png', 8],
+  ] as const)(
+    'checks the %s limit of %i MiB before reading',
+    async (id, mib) => {
+      await put(directory, '', id);
+      const target = path.join(directory, id);
+      const size = mib * 1024 * 1024;
+      await fs.truncate(target, size);
+      expect(await list()).toMatchObject([{ attachmentId: id, size }]);
+      expect((await read(id))?.data.length).toBe(size);
+      await fs.appendFile(target, 'x');
+      const spy = vi.spyOn(noFollow, 'readRangeAsync');
+      await expect(list()).rejects.toThrow(HistoryAttachmentUnsafeError);
+      await expect(read(id)).rejects.toThrow(HistoryAttachmentUnsafeError);
+      expect(spy).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['grow', 'replace', 'session', 'root'])(
     'rejects a change during the read (%s)',

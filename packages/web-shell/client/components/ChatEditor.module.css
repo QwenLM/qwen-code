@@ -3336,6 +3336,14 @@
   vector-effect: non-scaling-stroke;
 }
 
+.editorShell[data-web-shell-compact-composer]
+  .toolbarRight
+  .sendBtnRunning
+  .stopIconRing {
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+}
+
 .sendBtnArmed .stopIconRing,
 .editorShell[data-web-shell-cancel-armed] .stopIconRing {
   display: none;

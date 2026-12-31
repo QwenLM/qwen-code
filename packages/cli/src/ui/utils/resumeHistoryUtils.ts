@@ -526,11 +526,10 @@ function convertToHistoryItems(
       case 'assistant': {
         const parts = record.message?.parts as Part[] | undefined;
 
-        // The interactive TUI treats thinking as transient live state, so
-        // resumed history should not reintroduce thought rows into scrollback.
-        // With no config (standalone picker preview), keep showing thoughts
-        // verbatim because there is no live loading area in that view.
-        const thoughtText = !config ? extractThoughtTextFromParts(parts) : '';
+        // Restore recorded reasoning as collapsible thinking rows so resumed
+        // sessions match live chat (collapsed to one line by default,
+        // expandable via click or Ctrl+O).
+        const thoughtText = extractThoughtTextFromParts(parts);
 
         const displayRuns = extractInlineContentRuns(parts, '\n');
 
@@ -706,9 +705,8 @@ function convertToHistoryItems(
  *
  * @param sessionData The resumed session data from SessionService
  * @param config The config object for accessing tool registry. Pass `null`
- *   to render in "preview" mode (no tool metadata lookup, thoughts shown
- *   verbatim) — used by the standalone resume picker that runs before
- *   `loadCliConfig`.
+ *   to render in "preview" mode (no tool metadata lookup) — used by the
+ *   standalone resume picker that runs before `loadCliConfig`.
  * @param baseTimestamp Base timestamp for generating unique IDs
  * @returns Array of HistoryItem with proper IDs
  */
