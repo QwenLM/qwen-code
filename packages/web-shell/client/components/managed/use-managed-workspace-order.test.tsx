@@ -1,0 +1,175 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushReact } from '../../test/reactHarness';
+import type { ManagedAgentProvider } from './managed-agent-provider';
+import {
+  readManagedWorkspaceOrder,
+  useManagedWorkspaceOrder,
+  writeManagedWorkspaceOrder,
+} from './use-managed-workspace-order';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('useManagedWorkspaceOrder', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let current: ReturnType<typeof useManagedWorkspaceOrder>;
+  let getOrder: ReturnType<typeof vi.fn>;
+  let setOrder: ReturnType<typeof vi.fn>;
+  let onError: ReturnType<typeof vi.fn>;
+
+  function renderHook(
+    options: {
+      scope?: string;
+      serverSupported?: boolean;
+      withBinding?: boolean;
+    } = {},
+  ) {
+    const workspaceBinding =
+      options.withBinding === false
+        ? undefined
+        : ({
+            getOrder,
+            setOrder,
+          } as unknown as ManagedAgentProvider['workspaceBinding']);
+    function Harness() {
+      current = useManagedWorkspaceOrder({
+        workspaceBinding,
+        clientId: 'client-1',
+        scope: options.scope ?? 'managed:default',
+        serverSupported: options.serverSupported ?? true,
+        onError,
+      });
+      return null;
+    }
+    act(() => root.render(<Harness />));
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    getOrder = vi.fn().mockResolvedValue(['ws-b', 'ws-a']);
+    setOrder = vi
+      .fn()
+      .mockImplementation((ids: readonly string[]) =>
+        Promise.resolve([...ids]),
+      );
+    onError = vi.fn();
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('loads and persists server-backed order without writing localStorage', async () => {
+    writeManagedWorkspaceOrder('managed:default', ['ws-stale']);
+    renderHook({ serverSupported: true });
+    expect(current.canReorder).toBe(false);
+    await flushReact();
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+    expect(current.canReorder).toBe(true);
+    expect(current.serverEnabled).toBe(true);
+
+    await act(async () => {
+      await current.saveOrder(['ws-a', 'ws-b']);
+    });
+    expect(setOrder).toHaveBeenCalledWith(['ws-a', 'ws-b'], {
+      clientId: 'client-1',
+      signal: expect.any(AbortSignal),
+    });
+    expect(current.order).toEqual(['ws-a', 'ws-b']);
+    expect(readManagedWorkspaceOrder('managed:default')).toEqual(['ws-stale']);
+  });
+
+  it('serializes rapid writes and does not flash back on earlier responses', async () => {
+    const first = deferred<string[]>();
+    const second = deferred<string[]>();
+    setOrder
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    renderHook({ serverSupported: true });
+    await flushReact();
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = current.saveOrder(['ws-a', 'ws-b']);
+      p2 = current.saveOrder(['ws-c', 'ws-a', 'ws-b']);
+    });
+    expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
+    await act(async () => {
+      first.resolve(['ws-a', 'ws-b']);
+      await p1;
+    });
+    // Earlier response must not overwrite the newer optimistic order.
+    expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
+    await act(async () => {
+      second.resolve(['ws-c', 'ws-a', 'ws-b']);
+      await p2;
+    });
+    expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
+  });
+
+  it('rolls back and reports error when server save fails', async () => {
+    setOrder.mockRejectedValueOnce(new Error('network error'));
+    renderHook({ serverSupported: true });
+    await flushReact();
+
+    await act(async () => {
+      await expect(current.saveOrder(['ws-a', 'ws-b'])).rejects.toThrow(
+        'network error',
+      );
+    });
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('blocks reordering after an initial server read failure', async () => {
+    getOrder.mockRejectedValueOnce(new Error('offline'));
+    renderHook({ serverSupported: true });
+    await flushReact();
+    expect(current.canReorder).toBe(false);
+    expect(onError).toHaveBeenCalledOnce();
+    await act(async () => {
+      await current.saveOrder(['ws-a']);
+    });
+    expect(setOrder).not.toHaveBeenCalled();
+  });
+
+  it('falls back to localStorage when the server does not advertise workspaceOrder', async () => {
+    writeManagedWorkspaceOrder('managed:legacy', ['ws-z', 'ws-a']);
+    renderHook({ scope: 'managed:legacy', serverSupported: false });
+    expect(getOrder).not.toHaveBeenCalled();
+    expect(current.serverEnabled).toBe(false);
+    expect(current.canReorder).toBe(true);
+    expect(current.order).toEqual(['ws-z', 'ws-a']);
+
+    await act(async () => {
+      await current.saveOrder(['ws-a', 'ws-z']);
+    });
+    expect(setOrder).not.toHaveBeenCalled();
+    expect(readManagedWorkspaceOrder('managed:legacy')).toEqual([
+      'ws-a',
+      'ws-z',
+    ]);
+  });
+});

@@ -130,3 +130,64 @@ describe('workspaceMoveActions', () => {
     expect(workspaceMoveActions('/a', false, 1, 3, move)).toEqual({});
   });
 });
+
+describe('unified mixed workspace ordering and reconciliation', () => {
+  const zuluLocal = local('/tmp/zulu');
+  const middleLocal = local('/tmp/middle');
+  const alphaManaged: ManagedSidebarWorkspaceOption = {
+    workspaceId: 'm-alpha',
+    label: 'alpha',
+  };
+  const betaManaged: ManagedSidebarWorkspaceOption = {
+    workspaceId: 'm-beta',
+    label: 'beta',
+  };
+
+  it('allows free cross-type interleaving when explicit mixed keys are present', () => {
+    const { rows, ordered } = mixedWorkspaceRows(
+      [zuluLocal, middleLocal],
+      [alphaManaged, betaManaged],
+      [zuluLocal.cwd, middleLocal.cwd],
+      [betaManaged.workspaceId, alphaManaged.workspaceId],
+      ['managed', 'local', 'managed', 'local'],
+    );
+    expect(names(rows)).toEqual([
+      'managed:m-beta',
+      '/tmp/zulu',
+      'managed:m-alpha',
+      '/tmp/middle',
+    ]);
+    expect(ordered).toEqual([zuluLocal, middleLocal]);
+  });
+
+  it('applies authoritative managed server order even before any browser mixed order exists', () => {
+    const { rows } = mixedWorkspaceRows(
+      [zuluLocal, middleLocal],
+      [alphaManaged, betaManaged],
+      [zuluLocal.cwd, middleLocal.cwd],
+      [betaManaged.workspaceId, alphaManaged.workspaceId],
+    );
+    expect(names(rows)).toEqual([
+      'managed:m-beta',
+      'managed:m-alpha',
+      '/tmp/zulu',
+      '/tmp/middle',
+    ]);
+  });
+
+  it('honors empty ranks and skips surplus slots while appending new rows', () => {
+    const { rows } = mixedWorkspaceRows(
+      [zuluLocal, middleLocal],
+      [betaManaged, alphaManaged],
+      [],
+      [],
+      ['local', 'managed', 'managed', 'managed'],
+    );
+    expect(names(rows)).toEqual([
+      '/tmp/middle',
+      'managed:m-alpha',
+      'managed:m-beta',
+      '/tmp/zulu',
+    ]);
+  });
+});

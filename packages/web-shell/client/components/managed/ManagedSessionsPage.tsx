@@ -131,6 +131,7 @@ import {
   type ManagedSessionListScope,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
+  type ManagedSidebarWorkspaceOrder,
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
@@ -3121,6 +3122,8 @@ function ManagedSessionsContent({
   const retrySearch = useCallback(() => {
     setListRevision((current) => current + 1);
   }, []);
+  const [managedWorkspaceOrder, setManagedWorkspaceOrder] =
+    useState<ManagedSidebarWorkspaceOrder>();
   const grouped = (home || gateway) && provider.workspaceBinding;
   const {
     navigationSessions,
@@ -3145,6 +3148,10 @@ function ManagedSessionsContent({
     onRetrySearch: retrySearch,
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
+    workspaceOrder:
+      grouped && managedWorkspaceOrder?.scope === provider.storageKey
+        ? managedWorkspaceOrder
+        : undefined,
   });
   const recordWorkspaces = useCallback(
     (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
@@ -3333,6 +3340,10 @@ function ManagedSessionsContent({
           mixed={home && sidebarHostFilters?.mixed === true}
           workspaceTargets={
             home ? sidebarHostFilters?.workspaceTargets : undefined
+          }
+          hostReorder={home ? sidebarHostFilters?.workspaceReorder : undefined}
+          onWorkspaceOrderChange={
+            onSidebarSnapshotChange ? setManagedWorkspaceOrder : undefined
           }
           active={navigationActive}
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}

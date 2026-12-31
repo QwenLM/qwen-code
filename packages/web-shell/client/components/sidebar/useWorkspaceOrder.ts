@@ -60,20 +60,22 @@ export function useWorkspaceOrder({
 
   const canReorder = state.owner === owner && state.ready && !state.saving;
   const order = state.owner === owner ? state.order : [];
-  const saveOrder = useCallback(
-    async (next: string[]) => {
-      if (!canReorder || pendingOwner.current === owner) return;
+  const saveOrderChecked = useCallback(
+    async (next: string[]): Promise<boolean> => {
+      if (!canReorder || pendingOwner.current === owner) return false;
       pendingOwner.current = owner;
       const previous = state.order;
       setState({ owner, order: next, ready: true, saving: true });
       try {
         if (serverEnabled) await client.setWorkspaceOrder(next);
         else writeWorkspaceOrder(scope, next);
+        return true;
       } catch (error) {
         if (activeOwner.current === owner) {
           setState({ owner, order: previous, ready: true, saving: false });
           reportError.current(error);
         }
+        return false;
       } finally {
         if (pendingOwner.current === owner) pendingOwner.current = undefined;
         if (activeOwner.current === owner)
@@ -82,6 +84,12 @@ export function useWorkspaceOrder({
     },
     [canReorder, owner, state.order, serverEnabled, client, scope],
   );
+  const saveOrder = useCallback(
+    async (next: string[]): Promise<void> => {
+      await saveOrderChecked(next);
+    },
+    [saveOrderChecked],
+  );
 
-  return { order, canReorder, saveOrder };
+  return { order, canReorder, saveOrder, saveOrderChecked };
 }

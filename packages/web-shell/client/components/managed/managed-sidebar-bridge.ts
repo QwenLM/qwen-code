@@ -11,6 +11,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
+  type HTMLAttributes,
 } from 'react';
 import { valuesEqual } from './use-managed-user-messages';
 import type {
@@ -109,9 +111,19 @@ export interface ManagedSidebarSearchCandidate {
   readonly onSelect: () => void;
 }
 
+export interface ManagedSidebarWorkspaceOrder {
+  readonly scope: string;
+  readonly order: readonly string[];
+  readonly ready: boolean;
+  readonly canReorder: boolean;
+  readonly serverEnabled: boolean;
+  readonly saveOrder: (next: readonly string[]) => Promise<void>;
+}
+
 export interface ManagedSidebarSnapshot {
   readonly workspaces: readonly ManagedSidebarWorkspaceOption[];
   readonly canCreateWorkspace?: boolean;
+  readonly workspaceOrder?: ManagedSidebarWorkspaceOrder;
   readonly searchCandidates: readonly ManagedSidebarSearchCandidate[];
   readonly searchLoading?: boolean;
   readonly searchFailed?: boolean;
@@ -303,6 +315,27 @@ export function syncManagedSessionSummary(
   return rows.map((row) => (row === previous ? next : row));
 }
 
+export interface ManagedSidebarHostReorder {
+  readonly canReorder: boolean;
+  readonly dragging: boolean;
+  readonly orderSignature: string;
+  readonly onDragStart: (
+    workspaceId: string,
+    event: DragEvent<HTMLElement>,
+  ) => void;
+  readonly onDragEnd: () => void;
+  readonly getDropTargetProps: (
+    workspaceId: string,
+  ) => Pick<
+    HTMLAttributes<HTMLElement>,
+    'onDragOver' | 'onDragLeave' | 'onDrop'
+  >;
+  readonly getMoveActions: (workspaceId: string) => {
+    moveUp?: () => void;
+    moveDown?: () => void;
+  };
+}
+
 export interface ManagedSidebarHostFilters {
   readonly onWorkspaceRemoved?: (workspaceId: string) => void;
   readonly workspaceTargets?: ReadonlyMap<string, HTMLElement>;
@@ -312,6 +345,7 @@ export interface ManagedSidebarHostFilters {
   readonly archivedSearchQuery: string;
   readonly archivedWorkspaceFilter: string;
   readonly useActionSheet: boolean;
+  readonly workspaceReorder?: ManagedSidebarHostReorder;
 }
 
 /** Both sources carry rows, which is what the source labels describe. */
@@ -563,6 +597,7 @@ export function useManagedSidebarBridge({
   onRetrySearch,
   onSearchScopeChange,
   activeWorkspaceId,
+  workspaceOrder,
 }: {
   sessions: readonly ManagedAgentSessionSummary[];
   unfilteredSessions: readonly ManagedAgentSessionSummary[];
@@ -580,6 +615,7 @@ export function useManagedSidebarBridge({
   onRetrySearch?: () => void;
   onSearchScopeChange?: (scope: ManagedNavigationSearchScope) => void;
   activeWorkspaceId?: string;
+  workspaceOrder?: ManagedSidebarWorkspaceOrder;
 }) {
   const [knownWorkspaces, setKnownWorkspaces] = useState<
     ManagedAgentWorkspace[]
@@ -757,6 +793,7 @@ export function useManagedSidebarBridge({
     callbackRef.current?.({
       workspaces,
       canCreateWorkspace,
+      ...(workspaceOrder !== undefined ? { workspaceOrder } : {}),
       searchCandidates,
       ...(searchLoading !== undefined ? { searchLoading } : {}),
       ...(searchFailed !== undefined ? { searchFailed } : {}),
@@ -771,6 +808,7 @@ export function useManagedSidebarBridge({
     hasCallback,
     workspaces,
     canCreateWorkspace,
+    workspaceOrder,
     searchCandidates,
     searchLoading,
     searchFailed,
@@ -869,6 +907,7 @@ export function useManagedSidebarHostSync({
     archivedSearchQuery,
     archivedWorkspaceFilter,
     useActionSheet,
+    workspaceReorder,
     onWorkspaceRemoved,
   } = filters;
   const onWorkspaceRemovedRef = useRef(onWorkspaceRemoved);
@@ -878,6 +917,30 @@ export function useManagedSidebarHostSync({
     (id: string) => onWorkspaceRemovedRef.current?.(id),
     [],
   );
+  const reorderRef = useRef(workspaceReorder);
+  reorderRef.current = workspaceReorder;
+  const stableDragStart = useCallback(
+    (workspaceId: string, event: DragEvent<HTMLElement>) => {
+      reorderRef.current?.onDragStart(workspaceId, event);
+    },
+    [],
+  );
+  const stableDragEnd = useCallback(() => {
+    reorderRef.current?.onDragEnd();
+  }, []);
+  const stableGetDropTargetProps = useCallback(
+    (workspaceId: string) =>
+      reorderRef.current?.getDropTargetProps(workspaceId) ?? {},
+    [],
+  );
+  const stableGetMoveActions = useCallback(
+    (workspaceId: string) =>
+      reorderRef.current?.getMoveActions(workspaceId) ?? {},
+    [],
+  );
+  const reorderCanReorder = workspaceReorder?.canReorder;
+  const reorderDragging = workspaceReorder?.dragging;
+  const reorderSignature = workspaceReorder?.orderSignature;
   useEffect(() => {
     onFiltersRef.current?.({
       ...(hasWorkspaceRemoved
@@ -889,6 +952,21 @@ export function useManagedSidebarHostSync({
       archivedSearchQuery,
       archivedWorkspaceFilter,
       useActionSheet,
+      ...(reorderCanReorder !== undefined &&
+      reorderDragging !== undefined &&
+      reorderSignature !== undefined
+        ? {
+            workspaceReorder: {
+              canReorder: reorderCanReorder,
+              dragging: reorderDragging,
+              orderSignature: reorderSignature,
+              onDragStart: stableDragStart,
+              onDragEnd: stableDragEnd,
+              getDropTargetProps: stableGetDropTargetProps,
+              getMoveActions: stableGetMoveActions,
+            },
+          }
+        : {}),
     });
   }, [
     hasFiltersCallback,
@@ -900,6 +978,13 @@ export function useManagedSidebarHostSync({
     archivedSearchQuery,
     archivedWorkspaceFilter,
     useActionSheet,
+    reorderCanReorder,
+    reorderDragging,
+    reorderSignature,
+    stableDragStart,
+    stableDragEnd,
+    stableGetDropTargetProps,
+    stableGetMoveActions,
   ]);
 
   useLayoutEffect(() => {

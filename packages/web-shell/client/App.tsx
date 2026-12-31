@@ -30138,7 +30138,7 @@ export function App({
                   }
                   managedWorkspaceImport={managedImport.sidebarActions}
                   managedSidebarSnapshot={
-                    managedAgentProvider ? managedSidebarSnapshot : undefined
+                    managedAgentProvider && (!managedSidebarSnapshot?.workspaceOrder || managedSidebarSnapshot.workspaceOrder.scope === managedProviderKey) ? managedSidebarSnapshot : undefined
                   }
                   onManagedHostFiltersChange={
                     managedAgentProvider

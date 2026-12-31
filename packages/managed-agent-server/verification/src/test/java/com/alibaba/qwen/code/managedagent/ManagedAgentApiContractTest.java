@@ -238,6 +238,12 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.WebShellToolDetailsBatchRequest.class, List.of("WebShellToolDetailsBatchRequest")),
                     entry(SshWorkspaceController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryRequest")),
                     entry(WorkspaceDiscoveryController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryQueryRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.QueryRequest.class,
+                            List.of("WebShellWorkspaceOrderQueryRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.SetRequest.class,
+                            List.of("WebShellWorkspaceOrderSetRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.WorkspaceOrderResponse.class,
+                            List.of("WebShellWorkspaceOrder")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.QueryRequest.class,
                             List.of("WebShellWorkspaceFileQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.ReadRequest.class,
@@ -1993,10 +1999,36 @@ class ManagedAgentApiContractTest {
         exchange(drift, "setUserInstructions", 200,
                 post("/v1/agents/me/instructions").header(TENANT, workspaceTenant).principal(actor),
                 "{\"expectedRevision\":null,\"text\":\"Answer briefly.\"}");
-        exchange(drift, "webShellQueryWorkspaces", 200,
+        String webShellWorkspacesBody = exchange(drift, "webShellQueryWorkspaces", 200,
                 post(WEB_SHELL + "/workspaces/query")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"limit\":1}");
+        assertThat(json(webShellWorkspacesBody).at("/capabilities/workspaceOrder").asBoolean()).isTrue();
+        String emptyOrderBody = exchange(drift, "webShellQueryWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{}");
+        assertThat(json(emptyOrderBody).path("workspaceIds")).isEmpty();
+        String savedOrderBody = exchange(drift, "webShellSetWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/set")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceIds\":[\"ws-default\",\"ws-unreadable\",\"ws-default\"]}");
+        assertThat(json(savedOrderBody).path("workspaceIds"))
+                .isEqualTo(objectMapper.valueToTree(List.of("ws-default")));
+        String reloadedOrderBody = exchange(drift, "webShellQueryWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{}");
+        assertThat(json(reloadedOrderBody).path("workspaceIds"))
+                .isEqualTo(objectMapper.valueToTree(List.of("ws-default")));
+        exchange(drift, "webShellSetWorkspaceOrder", 400,
+                post(WEB_SHELL + "/workspaces/order/set")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceIds\":[\"ws-default\"],\"unknown\":true}");
+        exchange(drift, "webShellQueryWorkspaceOrder", 401,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant),
+                "{}");
         exchange(drift, "webShellGetWorkspace", 200,
                 post(WEB_SHELL + "/workspaces/get")
                         .header(TENANT, workspaceTenant).principal(actor),

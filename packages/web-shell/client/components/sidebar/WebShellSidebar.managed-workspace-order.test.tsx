@@ -1,0 +1,420 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, useCallback, useMemo, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentWorkspace,
+} from '../managed/managed-agent-provider';
+import {
+  type ManagedSidebarHostFilters,
+  type ManagedSidebarSnapshot,
+  type ManagedSidebarWorkspaceOrder,
+} from '../managed/managed-sidebar-bridge';
+import { ManagedSheetContext } from '../managed/ManagedStandaloneSidebar';
+import { ManagedWorkspaceNavigation } from '../managed/ManagedWorkspaceNavigation';
+import { flushReact } from '../../test/reactHarness';
+import {
+  createSidebarMocks,
+  DAEMON_APPROVAL_MODES,
+  installSidebarDomShims,
+  sidebarSessionPage,
+  useResolvedWebShellSessions,
+  useSidebarSessionCatalogQuery,
+} from '../../test/sidebarHarness';
+
+const mocks = createSidebarMocks({
+  connection: { capabilities: undefined },
+});
+const { connection, workspace, refreshSessionCatalogQueries } = mocks;
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  DAEMON_APPROVAL_MODES,
+  useConnection: () => mocks.connection,
+  useActions: () => mocks.actions,
+  useWorkspace: () => mocks.workspace,
+  useWorkspaceActions: () => mocks.workspaceActions,
+  useChannels: () => mocks.channels,
+  useStreamingState: () => 'idle',
+  useSessions: (options?: { archiveState?: string; group?: string }) =>
+    sidebarSessionPage(mocks, options),
+}));
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useWebShellSessions: (options?: {
+    enabled?: boolean;
+    archiveState?: string;
+    group?: string;
+  }) => useResolvedWebShellSessions(mocks, options),
+  useSessionCatalogController: () => ({
+    refreshQueries: refreshSessionCatalogQueries,
+    invalidateWorkspace: vi.fn(),
+    refreshWorkspace: vi.fn(),
+    renamed: vi.fn(),
+    toggleSessionPinned: vi.fn(),
+  }),
+  useSessionCatalogPolling: () => undefined,
+  useSessionCatalogQuery: (
+    client: typeof mocks.workspace.client,
+    query: { workspaceCwd: string; options?: Record<string, unknown> },
+    options: { autoLoad?: boolean; enabled?: boolean },
+  ) => useSidebarSessionCatalogQuery(client, query, options),
+  useSessionCatalogQueries: () => [],
+}));
+
+vi.mock('../../live/live-presence', () => ({
+  useLivePresence: () => null,
+}));
+
+const { I18nProvider } = await import('../../i18n');
+const { WebShellSidebar } = await import('./WebShellSidebar');
+const { default: styles } = await import('./WebShellSidebar.module.css');
+
+installSidebarDomShims();
+
+function slotsKey(provider: ManagedAgentProvider) {
+  return `qwen.web-shell.sidebar.mixed-workspace-slots:${JSON.stringify([window.location.origin, provider.storageKey])}`;
+}
+
+function managedWs(id: string, displayName: string): ManagedAgentWorkspace {
+  return {
+    workspaceId: id,
+    displayName,
+    state: 'active',
+    canCreateSession: true,
+    sessionCount: 0,
+  };
+}
+
+function dispatchDrag(
+  element: Element,
+  type: string,
+  transfer: {
+    effectAllowed: string;
+    dropEffect: string;
+    setData: ReturnType<typeof vi.fn>;
+  },
+  clientY = 0,
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'dataTransfer', { value: transfer });
+  Object.defineProperty(event, 'clientY', { value: clientY });
+  act(() => {
+    element.dispatchEvent(event);
+  });
+}
+
+describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let onError: ReturnType<typeof vi.fn>;
+  let daemonGetOrder: ReturnType<typeof vi.fn>;
+  let daemonSetOrder: ReturnType<typeof vi.fn>;
+  let managedGetOrder: ReturnType<typeof vi.fn>;
+  let managedSetOrder: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    localStorage.clear();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    onError = vi.fn();
+    daemonGetOrder = vi.fn().mockResolvedValue({ cwds: [] });
+    daemonSetOrder = vi.fn(async (cwds: string[]) => ({ cwds }));
+    managedGetOrder = vi.fn().mockResolvedValue([]);
+    managedSetOrder = vi.fn(async (ids: readonly string[]) => [...ids]);
+
+    const capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'multi_workspace_sessions',
+        'workspace_order',
+        'session_archive',
+      ],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/alpha-local',
+          displayName: 'Alpha Local',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'second',
+          cwd: '/tmp/zulu-local',
+          displayName: 'Zulu Local',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } satisfies NonNullable<typeof workspace.capabilities>;
+
+    workspace.capabilities = capabilities;
+    connection.capabilities = capabilities;
+    connection.workspaceCwd = '/tmp/alpha-local';
+    workspace.client.getWorkspaceOrder = daemonGetOrder;
+    workspace.client.setWorkspaceOrder = daemonSetOrder;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  function combinedOrderInDom(): string[] {
+    return [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-sidebar-workspace], [data-sidebar-managed-workspace]',
+      ),
+    ].map((node) => {
+      const local = node.getAttribute('data-sidebar-workspace');
+      return local
+        ? `local:${local}`
+        : `managed:${node.getAttribute('data-sidebar-managed-workspace')}`;
+    });
+  }
+
+  function makeManagedProvider(
+    items: ManagedAgentWorkspace[] = [
+      managedWs('ws-beta', 'Beta Cloud'),
+      managedWs('ws-delta', 'Delta Cloud'),
+    ],
+  ): ManagedAgentProvider {
+    return {
+      storageKey: 'managed:hybrid-test',
+      workspaceBinding: {
+        list: vi.fn().mockResolvedValue({
+          data: items,
+          supported: true,
+          workspaceOrder: true,
+        }),
+        get: vi.fn(),
+        getOrder: managedGetOrder,
+        setOrder: managedSetOrder,
+      },
+    } as unknown as ManagedAgentProvider;
+  }
+
+  async function renderHybrid(
+    provider: ManagedAgentProvider,
+    options: { touch?: boolean } = {},
+  ) {
+    function HybridHarness() {
+      const [hostFilters, setHostFilters] =
+        useState<ManagedSidebarHostFilters>();
+      const [knownWorkspaces, setKnownWorkspaces] = useState<
+        ManagedAgentWorkspace[]
+      >([]);
+      const [managedOrder, setManagedOrder] =
+        useState<ManagedSidebarWorkspaceOrder>();
+      const onWorkspacesChange = useCallback(
+        (items: ManagedAgentWorkspace[]) => setKnownWorkspaces(items),
+        [],
+      );
+      const snapshot = useMemo<ManagedSidebarSnapshot>(
+        () => ({
+          workspaces: knownWorkspaces.map((ws) => ({
+            workspaceId: ws.workspaceId,
+            label: ws.displayName || ws.workspaceId,
+          })),
+          workspaceOrder: managedOrder,
+          searchCandidates: [],
+        }),
+        [knownWorkspaces, managedOrder],
+      );
+      return (
+        <I18nProvider language="en">
+          <ManagedSheetContext.Provider value={options.touch === true}>
+            <WebShellSidebar
+              collapsed={false}
+              mobileOpen={false}
+              onToggleCollapse={vi.fn()}
+              onMobileClose={vi.fn()}
+              onError={onError}
+              managedSidebarSnapshot={snapshot}
+              onManagedHostFiltersChange={setHostFilters}
+              managedWorkspaces={
+                <ManagedWorkspaceNavigation
+                  provider={provider}
+                  clientId="client-1"
+                  sessions={[]}
+                  active
+                  search=""
+                  revision={0}
+                  mixed={hostFilters?.mixed === true}
+                  workspaceTargets={hostFilters?.workspaceTargets}
+                  hostReorder={hostFilters?.workspaceReorder}
+                  onWorkspaceOrderChange={setManagedOrder}
+                  onWorkspacesChange={onWorkspacesChange}
+                  onSelectWorkspace={vi.fn()}
+                  onSelectSession={vi.fn()}
+                />
+              }
+            />
+          </ManagedSheetContext.Provider>
+        </I18nProvider>
+      );
+    }
+    act(() => root.render(<HybridHarness />));
+    await flushReact();
+    await flushReact();
+  }
+
+  const alpha = 'local:/tmp/alpha-local';
+  const zulu = 'local:/tmp/zulu-local';
+  const beta = 'managed:ws-beta';
+  const delta = 'managed:ws-delta';
+
+  function slot(key: string) {
+    const [kind, id] = key.split(':');
+    const attr = kind === 'local' ? 'workspace' : 'managed-workspace';
+    return container.querySelector<HTMLElement>(
+      `[data-sidebar-${attr}="${id}"]`,
+    )!;
+  }
+
+  function title(key: string) {
+    return slot(key).querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  }
+
+  async function dragBefore(from: string, to: string) {
+    const transfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+    const source = slot(from).querySelector('[draggable="true"]')!;
+    dispatchDrag(source, 'dragstart', transfer);
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    expect(title(alpha).getAttribute('aria-expanded')).toBe('false');
+    expect(title(beta).getAttribute('aria-expanded')).toBe('false');
+
+    const target = slot(to);
+    const dropZone = to.startsWith('managed:')
+      ? target.firstElementChild!
+      : target;
+    dropZone.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
+    dispatchDrag(title(to), 'dragover', transfer, 3);
+    expect(target.classList.contains(styles.workspaceDropBefore)).toBe(true);
+    dispatchDrag(title(to), 'drop', transfer, 3);
+    await flushReact();
+  }
+
+  it('collapses both sources and saves only the changed managed order and browser slots', async () => {
+    const provider = makeManagedProvider();
+    await renderHybrid(provider);
+    expect(combinedOrderInDom()).toEqual([alpha, beta, delta, zulu]);
+    await dragBefore(delta, alpha);
+    expect(combinedOrderInDom()).toEqual([delta, alpha, beta, zulu]);
+    expect(daemonSetOrder).not.toHaveBeenCalled();
+    expect(managedSetOrder).toHaveBeenCalledWith(['ws-delta', 'ws-beta'], {
+      clientId: 'client-1',
+      signal: expect.any(AbortSignal),
+    });
+    expect(localStorage.getItem(slotsKey(provider))).toBe(
+      JSON.stringify(['managed', 'local', 'managed', 'local']),
+    );
+  });
+
+  it('accepts a local drop on the managed portal title without writing either server order', async () => {
+    const provider = makeManagedProvider();
+    await renderHybrid(provider);
+    await dragBefore(zulu, beta);
+    expect(combinedOrderInDom()).toEqual([alpha, zulu, beta, delta]);
+    expect(daemonSetOrder).not.toHaveBeenCalled();
+    expect(managedSetOrder).not.toHaveBeenCalled();
+    expect(localStorage.getItem(slotsKey(provider))).toBe(
+      JSON.stringify(['local', 'local', 'managed', 'managed']),
+    );
+  });
+
+  it('preserves unloaded IDs when dropping a managed row on another portal title', async () => {
+    managedGetOrder.mockResolvedValue(['ws-beta', 'ws-delta', 'ws-page2']);
+    await renderHybrid(makeManagedProvider());
+    await dragBefore(delta, beta);
+    expect(combinedOrderInDom()).toEqual([alpha, delta, beta, zulu]);
+    expect(daemonSetOrder).not.toHaveBeenCalled();
+    expect(managedSetOrder).toHaveBeenCalledWith(
+      ['ws-delta', 'ws-beta', 'ws-page2'],
+      { clientId: 'client-1', signal: expect.any(AbortSignal) },
+    );
+  });
+
+  it('still saves local reorders when loading managed order fails', async () => {
+    managedGetOrder.mockRejectedValueOnce(new Error('order unavailable'));
+    await renderHybrid(makeManagedProvider());
+    await dragBefore(zulu, alpha);
+    expect(combinedOrderInDom()).toEqual([zulu, alpha, beta, delta]);
+    expect(daemonSetOrder).toHaveBeenCalledWith([
+      '/tmp/zulu-local',
+      '/tmp/alpha-local',
+    ]);
+    expect(managedSetOrder).not.toHaveBeenCalled();
+  });
+
+  async function moveUp(label: string) {
+    const actions = container.querySelector<HTMLButtonElement>(
+      `button[aria-label="Workspace actions: ${label}"]`,
+    )!;
+    act(() => {
+      actions.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flushReact();
+    const move = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((button) => button.textContent?.trim() === 'Move up')!;
+    act(() => move.click());
+    await flushReact();
+  }
+
+  it('moves across sources without RPCs and rolls back a rejected managed reorder', async () => {
+    const failure = new Error('server down');
+    managedSetOrder.mockRejectedValueOnce(failure);
+    const provider = makeManagedProvider();
+    await renderHybrid(provider, { touch: true });
+    await moveUp('Beta Cloud');
+    expect(combinedOrderInDom()).toEqual([beta, alpha, delta, zulu]);
+    await moveUp('Delta Cloud');
+    expect(combinedOrderInDom()).toEqual([beta, delta, alpha, zulu]);
+    expect(daemonSetOrder).not.toHaveBeenCalled();
+    expect(managedSetOrder).not.toHaveBeenCalled();
+
+    await moveUp('Delta Cloud');
+    expect(managedSetOrder).toHaveBeenCalledTimes(1);
+    expect(managedSetOrder).toHaveBeenCalledWith(['ws-delta', 'ws-beta'], {
+      clientId: 'client-1',
+      signal: expect.any(AbortSignal),
+    });
+    expect(daemonSetOrder).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ cause: failure }),
+      expect.stringContaining('workspace order'),
+    );
+    expect(combinedOrderInDom()).toEqual([beta, delta, alpha, zulu]);
+    expect(localStorage.getItem(slotsKey(provider))).toBe(
+      JSON.stringify(['managed', 'managed', 'local', 'local']),
+    );
+  });
+
+  it('reconciles server-side managed workspace reorder on reload while preserving mixed slot layout', async () => {
+    const provider = makeManagedProvider();
+    localStorage.setItem(
+      slotsKey(provider),
+      JSON.stringify(['managed', 'local', 'managed', 'local']),
+    );
+    managedGetOrder.mockResolvedValue(['ws-delta', 'ws-beta']);
+    daemonGetOrder.mockResolvedValue({
+      cwds: ['/tmp/zulu-local', '/tmp/alpha-local'],
+    });
+
+    await renderHybrid(provider);
+
+    expect(combinedOrderInDom()).toEqual([delta, zulu, beta, alpha]);
+  });
+});
