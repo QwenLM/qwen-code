@@ -22,7 +22,7 @@ public class WorkspaceOrderController {
         this.store = store;
     }
 
-    public static final class QueryRequest {
+    public record QueryRequest() {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw invalid("Unsupported field: " + name);

@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import javax.sql.DataSource;
@@ -171,6 +172,112 @@ class ManagedWorkspaceOrderStoreTest {
         }
         assertThat(store.get("tenant-a", "actor-a"))
                 .isIn(List.of("ws-1", "ws-2"), List.of("ws-2", "ws-1"));
+    }
+
+    @Test
+    void filtersReadableWorkspacesAcrossBatchBoundaries() {
+        List<String> ids = new ArrayList<>();
+        for (int index = 0; index < 250; index++) {
+            String id = "ws-batch-" + index;
+            seedWorkspace("tenant-a", id, "actor-a", "READER");
+            ids.add(id);
+        }
+        // The first ID of the second 200-ID readable batch: a per-batch reset
+        // or a broken offset would truncate or resurrect it.
+        jdbc.update("UPDATE ma_workspace SET state = 'REMOVED' WHERE tenant_id = ? AND workspace_id = ?",
+                "tenant-a", "ws-batch-200");
+        List<String> expected = new ArrayList<>(ids);
+        expected.remove("ws-batch-200");
+
+        assertThat(store.set("tenant-a", "actor-a", ids)).containsExactlyElementsOf(expected);
+        assertThat(store.get("tenant-a", "actor-a")).containsExactlyElementsOf(expected);
+    }
+
+    @Test
+    void readingFiltersRemovedWorkspacesWithoutRewritingTheSavedOrder() {
+        seedWorkspace("tenant-a", "ws-1", "actor-a", "OPERATOR");
+        seedWorkspace("tenant-a", "ws-2", "actor-a", "OPERATOR");
+        seedWorkspace("tenant-a", "ws-3", "actor-a", "OPERATOR");
+        store.set("tenant-a", "actor-a", List.of("ws-3", "ws-2", "ws-1"));
+
+        jdbc.update("UPDATE ma_workspace SET state = 'REMOVED' WHERE tenant_id = ? AND workspace_id = ?",
+                "tenant-a", "ws-2");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-3", "ws-1");
+        // A read filters for the caller only; the stored order keeps the ID, so
+        // restoring the Workspace before the next save restores its rank.
+        assertThat(jdbc.queryForObject(
+                "SELECT workspace_ids_json FROM ma_actor_workspace_order WHERE tenant_id = ? AND actor_key = ?",
+                String.class, "tenant-a", "actor-a"))
+                .isEqualTo("[\"ws-3\",\"ws-2\",\"ws-1\"]");
+
+        jdbc.update("UPDATE ma_workspace SET state = 'ACTIVE' WHERE tenant_id = ? AND workspace_id = ?",
+                "tenant-a", "ws-2");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-3", "ws-2", "ws-1");
+    }
+
+    @Test
+    void sanitizesCorruptOrInvalidStoredOrdersOnRead() {
+        seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        jdbc.update("INSERT INTO ma_actor_workspace_order"
+                + " (tenant_id, actor_key, workspace_ids_json, gmt_create, gmt_modified)"
+                + " VALUES ('tenant-a', 'actor-a', '[]', 1, 1)");
+        String update = "UPDATE ma_actor_workspace_order SET workspace_ids_json = ?"
+                + " WHERE tenant_id = 'tenant-a' AND actor_key = 'actor-a'";
+
+        jdbc.update(update, "{not-json");
+        assertThat(store.get("tenant-a", "actor-a")).isEmpty();
+
+        jdbc.update(update, "   ");
+        assertThat(store.get("tenant-a", "actor-a")).isEmpty();
+
+        String oversized = "w".repeat(ManagedWorkspaceOrderStore.MAX_WORKSPACE_ID_LENGTH + 1);
+        jdbc.update(update, "[\"ws-1\",null,\"\",\" ws-1\",\"" + oversized + "\",\"ws-1\"]");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-1");
+    }
+
+    @Test
+    void rejectsAMalformedActorAsAnInvalidRequest() {
+        for (String actorId : List.of("a".repeat(37), "actor-a ")) {
+            assertThatThrownBy(() -> store.get("tenant-a", actorId))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .extracting(e -> ((ManagedAgentException) e).getStatus(),
+                            e -> ((ManagedAgentException) e).getCode())
+                    .containsExactly(400, "invalid_request");
+        }
+    }
+
+    @Test
+    void acceptsTheExactWorkspaceIdLengthAndCountBoundaries() {
+        String longest = "w".repeat(ManagedWorkspaceOrderStore.MAX_WORKSPACE_ID_LENGTH);
+        seedWorkspace("tenant-a", longest, "actor-a", "READER");
+        assertThat(store.set("tenant-a", "actor-a", List.of(longest))).containsExactly(longest);
+
+        List<String> full = new ArrayList<>();
+        for (int index = 0; index < ManagedWorkspaceOrderStore.MAX_WORKSPACE_IDS; index++) {
+            full.add("ws-unknown-" + index);
+        }
+        assertThat(store.set("tenant-a", "actor-a", full)).isEmpty();
+    }
+
+    @Test
+    void reportsAConflictWhenEveryInsertLosesTheFirstWriteRace() {
+        seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        var losingRace = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public int update(String sql, Object... arguments) {
+                if (sql.startsWith("INSERT INTO ma_actor_workspace_order")) {
+                    throw new DuplicateKeyException("another writer inserted first");
+                }
+                return 0;
+            }
+        };
+        var racing = new ManagedWorkspaceOrderStore(losingRace, new JdbcManagedWorkspaceRegistry(losingRace));
+
+        assertThatThrownBy(() -> racing.set("tenant-a", "actor-a", List.of("ws-1")))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(e -> ((ManagedAgentException) e).getStatus(),
+                        e -> ((ManagedAgentException) e).getCode())
+                .containsExactly(409, "workspace_order_conflict");
     }
 
     private void seedWorkspace(String tenantId, String workspaceId, String actorId, String role) {

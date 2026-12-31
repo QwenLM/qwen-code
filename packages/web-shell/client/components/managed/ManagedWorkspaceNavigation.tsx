@@ -8,6 +8,7 @@ import {
   type ComponentProps,
   type DragEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -98,6 +99,7 @@ export function ManagedWorkspaceNavigation({
   mixed = false,
   workspaceTargets,
   hostReorder,
+  scrollContainerRef,
   onWorkspaceOrderChange,
   active,
   search,
@@ -128,6 +130,8 @@ export function ManagedWorkspaceNavigation({
   mixed?: boolean;
   workspaceTargets?: ReadonlyMap<string, HTMLElement>;
   hostReorder?: ManagedSidebarHostReorder;
+  /** Scrolls the list back to where the drag started once bodies re-expand. */
+  scrollContainerRef?: RefObject<HTMLElement | null>;
   onWorkspaceOrderChange?: (order: ManagedSidebarWorkspaceOrder) => void;
   active: boolean;
   search: string;
@@ -497,7 +501,12 @@ export function ManagedWorkspaceNavigation({
     (next: string[] | null) => {
       if (!next) return;
       setOrderError(false);
-      void managedOrder.saveOrder(next).catch(() => {});
+      void managedOrder.saveOrder(next).then(
+        (saved) => {
+          if (saved) setOrderError(false);
+        },
+        () => {},
+      );
     },
     [managedOrder],
   );
@@ -506,6 +515,7 @@ export function ManagedWorkspaceNavigation({
     visibleKeys: standaloneOrderedIds,
     resetKey: provider.storageKey,
     dataTransferType: 'application/x-qwen-managed-workspace-id',
+    scrollContainerRef,
     onReorder: (movedId, targetId, after) => {
       saveStandaloneOrder(
         reorderOrderKeys(

@@ -191,4 +191,34 @@ describe('unified mixed workspace ordering and reconciliation', () => {
       '/tmp/zulu',
     ]);
   });
+
+  it('appends new rows at their label slots instead of counting label hits', () => {
+    // The saved slots placed delta, alpha and zulu; charlie and beta arrived
+    // later, so they keep the label positions between the placed rows.
+    const delta = local('/tmp/delta');
+    const alpha = local('/tmp/alpha');
+    const charlie = local('/tmp/charlie');
+    const zulu: ManagedSidebarWorkspaceOption = {
+      workspaceId: 'ws-zulu',
+      label: 'zulu',
+    };
+    const beta: ManagedSidebarWorkspaceOption = {
+      workspaceId: 'ws-beta',
+      label: 'beta',
+    };
+    const { rows } = mixedWorkspaceRows(
+      [charlie, alpha, delta],
+      [beta, zulu],
+      [delta.cwd, alpha.cwd],
+      [zulu.workspaceId, beta.workspaceId],
+      ['local', 'local', 'managed'],
+    );
+    expect(names(rows)).toEqual([
+      '/tmp/delta',
+      '/tmp/alpha',
+      'managed:ws-zulu',
+      'managed:ws-beta',
+      '/tmp/charlie',
+    ]);
+  });
 });

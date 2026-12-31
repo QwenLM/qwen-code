@@ -2149,7 +2149,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Returns the authenticated actor's saved Managed Workspace presentation order, filtered in order to Workspaces the actor can currently read. Returns an empty list when no order has been saved; unreadable or revoked Workspace IDs are silently omitted. */
+        /** @description Returns the authenticated actor's saved Managed Workspace presentation order, filtered in order to Workspaces the actor can currently read. Returns an empty list when no order has been saved. Unreadable, revoked and removed Workspace IDs are silently omitted from the answer; reading only filters, so it never rewrites the saved order and a Workspace restored before the next save keeps its rank. */
         post: operations["webShellQueryWorkspaceOrder"];
         delete?: never;
         options?: never;
@@ -2166,7 +2166,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Replaces the authenticated actor's saved Managed Workspace presentation order. Deduplicates IDs preserving first occurrence and silently omits Workspaces the actor cannot read without disclosing existence. Submitting an empty array clears the saved order. */
+        /** @description Replaces the authenticated actor's saved Managed Workspace presentation order with up to 1000 Workspace IDs of at most 128 characters each. Deduplicates IDs preserving first occurrence and silently omits Workspaces the actor cannot read or that are removed, without disclosing existence. Submitting an empty array clears the saved order. */
         post: operations["webShellSetWorkspaceOrder"];
         delete?: never;
         options?: never;
@@ -10612,6 +10612,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            /** @description workspace_order_conflict when a concurrent save by the same actor won the race; this request persists nothing and can be retried. */
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
         };

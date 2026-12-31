@@ -9,6 +9,7 @@ import {
   moveOrderKey,
   normalizeOrderKeys,
   reorderOrderKeys,
+  replaceVisibleOrder,
 } from './workspace-order-utils';
 
 describe('workspace-order-utils', () => {
@@ -17,6 +18,28 @@ describe('workspace-order-utils', () => {
       'a',
       'b',
       'c',
+    ]);
+  });
+
+  it('appends visible keys the saved order does not mention', () => {
+    expect(replaceVisibleOrder(['b', 'a'], [])).toEqual(['b', 'a']);
+    expect(replaceVisibleOrder(['c', 'a', 'b'], ['a', 'b'])).toEqual([
+      'c',
+      'a',
+      'b',
+    ]);
+    // An unloaded key keeps its saved index; the visible row that replaced the
+    // saved rank shifts into the trailing append.
+    expect(replaceVisibleOrder(['c', 'a', 'd', 'b'], ['a', 'x', 'b'])).toEqual([
+      'c',
+      'x',
+      'a',
+      'd',
+      'b',
+    ]);
+    expect(reorderOrderKeys(['a', 'b'], [], 'b', 'a', false)).toEqual([
+      'b',
+      'a',
     ]);
   });
 

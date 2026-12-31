@@ -899,8 +899,11 @@ class ManagedAgentApiContractTest {
             for (String schema : schemas) {
                 Map<String, Boolean> planned =
                         CONTRACT.plannedByProperty(schema);
-                assertThat(planned).as("properties of %s", schema)
-                        .isNotEmpty();
+                // A property-less record (an empty request that only rejects
+                // unknown fields) compares against an empty property set, so
+                // the schema's existence is what this loop must establish.
+                assertThat(CONTRACT.hasSchema(schema)).as("schema %s", schema)
+                        .isTrue();
                 String prefix = "record " + type.getSimpleName() + " -> "
                         + schema + ": ";
                 planned.forEach((name, isPlanned) -> {
@@ -1971,6 +1974,18 @@ class ManagedAgentApiContractTest {
                     workspaceId, actor.actorId().getBytes(StandardCharsets.UTF_8));
         }
         jdbc.update("UPDATE ma_workspace SET is_default=TRUE WHERE tenant_id=? AND workspace_id=?", workspaceTenant, "ws-default");
+        // Exists but is granted to another actor, so the order endpoints must
+        // omit it as unreadable rather than as an unknown ID.
+        jdbc.update("INSERT INTO ma_workspace (tenant_id,"
+                        + " workspace_id, workspace_generation, storage_id,"
+                        + " display_name, config_ref, policy_ref, state)"
+                        + " VALUES (?, ?, 1, 'storage', ?, 'config', 'policy',"
+                        + " 'ACTIVE')", workspaceTenant, "ws-unreadable",
+                "ws-unreadable");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id,"
+                        + " workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, ?, 'OPERATOR')", workspaceTenant,
+                "ws-unreadable", "other-actor".getBytes(StandardCharsets.UTF_8));
         exchange(drift, "listWorkspaces", 200,
                 get("/v1/agents/workspaces").header(TENANT, workspaceTenant)
                         .principal(actor).param("limit", "1"), null);

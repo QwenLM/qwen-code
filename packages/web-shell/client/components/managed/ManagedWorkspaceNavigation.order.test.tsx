@@ -5,7 +5,7 @@
  */
 
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, type RefObject } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -119,6 +119,7 @@ describe('ManagedWorkspaceNavigation standalone workspace ordering', () => {
       search?: string;
       hostReorder?: ManagedSidebarHostReorder;
       workspaceTargets?: Map<string, HTMLElement>;
+      scrollContainerRef?: RefObject<HTMLElement | null>;
       onWorkspaceOrderChange?: (handle: ManagedSidebarWorkspaceOrder) => void;
     } = {},
   ) {
@@ -130,6 +131,7 @@ describe('ManagedWorkspaceNavigation standalone workspace ordering', () => {
               provider={provider}
               hostReorder={options.hostReorder}
               workspaceTargets={options.workspaceTargets}
+              scrollContainerRef={options.scrollContainerRef}
               onWorkspaceOrderChange={options.onWorkspaceOrderChange}
               clientId="client-1"
               sessions={[
@@ -159,7 +161,7 @@ describe('ManagedWorkspaceNavigation standalone workspace ordering', () => {
     return {
       canReorder: true,
       dragging: false,
-      orderSignature: 'host',
+      orderKeys: [],
       onDragStart: vi.fn(),
       onDragEnd: vi.fn(),
       getMoveActions: () => ({}),
@@ -302,7 +304,7 @@ describe('ManagedWorkspaceNavigation standalone workspace ordering', () => {
     );
   });
 
-  async function moveBeta(label: 'Move up' | 'Move down') {
+  async function openBetaMenu() {
     const triggers = container.querySelectorAll<HTMLButtonElement>(
       'button[aria-label="Workspace actions: Beta"]',
     );
@@ -312,6 +314,10 @@ describe('ManagedWorkspaceNavigation standalone workspace ordering', () => {
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
       );
     });
+  }
+
+  async function moveBeta(label: 'Move up' | 'Move down') {
+    await openBetaMenu();
     const item = [
       ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ].find((el) => el.textContent?.trim() === label);
@@ -361,5 +367,89 @@ describe('ManagedWorkspaceNavigation standalone workspace ordering', () => {
       'ws-alpha',
       'ws-gamma',
     ]);
+  });
+
+  it('drops the order error once a chained save succeeds', async () => {
+    const setOrder = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('save failed'))
+      .mockImplementationOnce((ids: readonly string[]) =>
+        Promise.resolve([...ids]),
+      );
+    const { provider } = makeProvider({ setOrder });
+    let current!: ManagedSidebarWorkspaceOrder;
+    await renderNav(provider, {
+      onWorkspaceOrderChange: (handle) => {
+        current = handle;
+      },
+    });
+    let failed!: Promise<boolean>;
+    let saved!: Promise<boolean>;
+    act(() => {
+      failed = current.saveOrder(['ws-beta', 'ws-alpha', 'ws-gamma']);
+      saved = current.saveOrder(['ws-beta', 'ws-gamma', 'ws-alpha']);
+    });
+    await act(async () => {
+      await expect(failed).rejects.toThrow('save failed');
+      expect(await saved).toBe(true);
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('restores the scroll container after a drag collapses managed bodies', async () => {
+    const { provider } = makeProvider();
+    const scroll = document.createElement('div');
+    document.body.append(scroll);
+    try {
+      scroll.scrollTop = 150;
+      await renderNav(provider, { scrollContainerRef: { current: scroll } });
+      const transfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+      const source = container
+        .querySelector('[data-sidebar-managed-workspace="ws-beta"]')!
+        .querySelector<HTMLElement>('[draggable="true"]')!;
+      dispatchDrag(source, 'dragstart', transfer);
+      await act(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+      });
+      // Collapsing the bodies clamps the container while the drag runs.
+      scroll.scrollTop = 0;
+
+      const target = container.querySelector<HTMLElement>(
+        '[data-sidebar-managed-workspace="ws-gamma"]',
+      )!;
+      target.getBoundingClientRect = () => ({
+        top: 0,
+        height: 20,
+        bottom: 20,
+        left: 0,
+        right: 100,
+        width: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      dispatchDrag(target, 'dragover', transfer, 4);
+      dispatchDrag(target, 'drop', transfer, 4);
+      await flushReact();
+
+      expect(scroll.scrollTop).toBe(150);
+    } finally {
+      scroll.remove();
+    }
+  });
+
+  it('disables reordering while a search query is active', async () => {
+    // "a" matches every group label, so the query guard alone decides.
+    const { provider } = makeProvider();
+    await renderNav(provider, { search: 'a' });
+    expect(managedOrderInDom()).toEqual(['ws-alpha', 'ws-beta', 'ws-gamma']);
+    expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(0);
+    await openBetaMenu();
+    const labels = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].map((item) => item.textContent?.trim());
+    expect(labels.length).toBeGreaterThan(0);
+    expect(labels).not.toContain('Move up');
+    expect(labels).not.toContain('Move down');
   });
 });

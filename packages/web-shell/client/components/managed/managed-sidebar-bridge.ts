@@ -116,7 +116,6 @@ export interface ManagedSidebarWorkspaceOrder {
   readonly order: readonly string[];
   readonly ready: boolean;
   readonly canReorder: boolean;
-  readonly serverEnabled: boolean;
   readonly saveOrder: (next: readonly string[]) => Promise<boolean>;
 }
 
@@ -318,7 +317,11 @@ export function syncManagedSessionSummary(
 export interface ManagedSidebarHostReorder {
   readonly canReorder: boolean;
   readonly dragging: boolean;
-  readonly orderSignature: string;
+  /**
+   * Rows in render order. Move items are rendered from `getMoveActions`, so a
+   * new array is what tells the host to re-render them.
+   */
+  readonly orderKeys: readonly string[];
   readonly onDragStart: (
     workspaceId: string,
     event: DragEvent<HTMLElement>,
@@ -940,7 +943,7 @@ export function useManagedSidebarHostSync({
   );
   const reorderCanReorder = workspaceReorder?.canReorder;
   const reorderDragging = workspaceReorder?.dragging;
-  const reorderSignature = workspaceReorder?.orderSignature;
+  const reorderOrderKeys = workspaceReorder?.orderKeys;
   useEffect(() => {
     onFiltersRef.current?.({
       ...(hasWorkspaceRemoved
@@ -954,12 +957,12 @@ export function useManagedSidebarHostSync({
       useActionSheet,
       ...(reorderCanReorder !== undefined &&
       reorderDragging !== undefined &&
-      reorderSignature !== undefined
+      reorderOrderKeys !== undefined
         ? {
             workspaceReorder: {
               canReorder: reorderCanReorder,
               dragging: reorderDragging,
-              orderSignature: reorderSignature,
+              orderKeys: reorderOrderKeys,
               onDragStart: stableDragStart,
               onDragEnd: stableDragEnd,
               getDropTargetProps: stableGetDropTargetProps,
@@ -980,7 +983,7 @@ export function useManagedSidebarHostSync({
     useActionSheet,
     reorderCanReorder,
     reorderDragging,
-    reorderSignature,
+    reorderOrderKeys,
     stableDragStart,
     stableDragEnd,
     stableGetDropTargetProps,

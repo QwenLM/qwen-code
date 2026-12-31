@@ -76,8 +76,8 @@ export function useMixedWorkspaceOrder({
       const nextSlots = next.map(source);
       const movedSlot = nextSlots.some((tag, i) => tag !== source(before[i]!));
       // A layout only needs a provider scope: the source pattern is independent
-      // of the managed order, so a failed order read can still store the layout.
-      const canStoreLayout = movedSlot && managed?.ready === true;
+      // of the managed order, so a read still in flight must not drop it.
+      const canStoreLayout = movedSlot && managed !== undefined;
       pending.current = owner;
       setLayout({
         owner,

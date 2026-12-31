@@ -82,6 +82,8 @@ export function useManagedWorkspaceOrder({
     order: string[];
     loaded: boolean;
   }>();
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const committedRef = useRef<string[]>([]);
   const saveChainRef = useRef(Promise.resolve(true));
   const saveSeqRef = useRef(0);
@@ -89,13 +91,25 @@ export function useManagedWorkspaceOrder({
   onErrorRef.current = onError;
 
   useLayoutEffect(() => {
-    setState(undefined);
-    if (source.serverSupported === undefined) return;
+    if (source.serverSupported === undefined) {
+      setState(undefined);
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
+    const saveSeq = saveSeqRef.current;
     saveChainRef.current = Promise.resolve(true);
+    const previous = stateRef.current;
+    // A revision retries the read. Keep the order already on screen so the
+    // list neither blanks nor loses drag while the retry is in flight.
+    const retained =
+      previous?.source === source && previous.loaded
+        ? previous.order
+        : undefined;
+    if (retained) setState({ source, signal, order: retained, loaded: true });
     const finish = (order: string[], loaded: boolean) => {
-      if (signal.aborted) return;
+      // A save issued after this read started owns the order now.
+      if (signal.aborted || saveSeqRef.current !== saveSeq) return;
       committedRef.current = order;
       setState({ source, signal, order, loaded });
     };
@@ -105,8 +119,8 @@ export function useManagedWorkspaceOrder({
         .then((ids) => finish(normalizeOrderKeys(ids), true))
         .catch((error) => {
           if (signal.aborted) return;
-          finish([], false);
-          onErrorRef.current?.(error);
+          finish(retained ?? [], retained !== undefined);
+          if (saveSeqRef.current === saveSeq) onErrorRef.current?.(error);
         });
     } else {
       finish(readManagedWorkspaceOrder(source.scope), true);
@@ -149,7 +163,8 @@ export function useManagedWorkspaceOrder({
         } catch (error) {
           if (signal.aborted) return false;
           publish(committedRef.current);
-          onErrorRef.current?.(error);
+          // Only the newest save reports; a superseded failure is stale.
+          if (saveSeqRef.current === saveSeq) onErrorRef.current?.(error);
           throw error;
         }
       });
@@ -165,9 +180,8 @@ export function useManagedWorkspaceOrder({
       order,
       ready,
       canReorder: signal !== undefined,
-      serverEnabled,
       saveOrder,
     }),
-    [scope, order, ready, signal, saveOrder, serverEnabled],
+    [scope, order, ready, signal, saveOrder],
   );
 }

@@ -16,6 +16,16 @@ const LOCAL_B = 'local:/b';
 const MANAGED_1 = 'managed:m1';
 const MANAGED_2 = 'managed:m2';
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
 describe('useMixedWorkspaceOrder', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -24,22 +34,30 @@ describe('useMixedWorkspaceOrder', () => {
   let managedHandle: ManagedSidebarWorkspaceOrder;
 
   function render(
-    options: { withManaged?: boolean; withHandle?: boolean } = {},
+    options: {
+      withManaged?: boolean;
+      withHandle?: boolean;
+      localCanReorder?: boolean;
+      scope?: string;
+    } = {},
   ) {
     const hasManaged = options.withManaged ?? true;
-    function Harness() {
+    const hasHandle = options.withHandle ?? hasManaged;
+    function Harness({ scope }: { scope: string }) {
       current = useMixedWorkspaceOrder({
-        scope: 'https://daemon.example',
+        scope,
         hasManagedSource: hasManaged,
-        localCanReorder: true,
+        localCanReorder: options.localCanReorder ?? true,
         saveLocalOrder: saveLocal,
-        managedOrderHandle:
-          (options.withHandle ?? hasManaged) ? managedHandle : undefined,
+        managedOrderHandle: hasHandle ? managedHandle : undefined,
         onError,
       });
       return null;
     }
-    act(() => root.render(<Harness />));
+    const rerender = (scope: string) =>
+      act(() => root.render(<Harness scope={scope} />));
+    rerender(options.scope ?? 'https://daemon.example');
+    return { rerender };
   }
 
   const onError = vi.fn();
@@ -56,7 +74,6 @@ describe('useMixedWorkspaceOrder', () => {
       order: ['m2', 'm1'],
       ready: true,
       canReorder: true,
-      serverEnabled: true,
       saveOrder: vi.fn(async () => true),
     };
     vi.spyOn(Storage.prototype, 'setItem');
@@ -67,6 +84,13 @@ describe('useMixedWorkspaceOrder', () => {
     container.remove();
     vi.restoreAllMocks();
   });
+
+  function storedSlots(): string[] {
+    const keys = Object.keys(localStorage).filter((key) =>
+      key.includes('mixed-workspace-slots'),
+    );
+    return keys.map((key) => localStorage.getItem(key)!);
+  }
 
   it('writes no server order when a move only changes source interleaving', async () => {
     render();
@@ -183,7 +207,7 @@ describe('useMixedWorkspaceOrder', () => {
     expect(keys[0]).toContain('managed:product');
   });
 
-  it('saves the local order but skips the layout while the provider is not loaded', async () => {
+  it('saves the local order and the layout while the provider order loads', async () => {
     managedHandle = { ...managedHandle, ready: false, canReorder: false };
     render();
     const before = [LOCAL_A, MANAGED_1, LOCAL_B];
@@ -194,12 +218,165 @@ describe('useMixedWorkspaceOrder', () => {
     });
 
     expect(saveLocal).toHaveBeenCalledWith(['/b', '/a']);
+    expect(current.slots).toEqual(['managed', 'local', 'local']);
+    expect(storedSlots()).toEqual([
+      JSON.stringify(['managed', 'local', 'local']),
+    ]);
+  });
+
+  it('stores a layout-only move while the provider order is not ready', async () => {
+    managedHandle = { ...managedHandle, ready: false, canReorder: false };
+    render();
     expect(current.slots).toEqual([]);
-    expect(
-      Object.keys(localStorage).filter((key) =>
-        key.includes('mixed-workspace-slots'),
-      ),
-    ).toEqual([]);
+
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_A, MANAGED_1],
+        [MANAGED_1, LOCAL_A],
+        LOCAL_A,
+      );
+    });
+
+    expect(saveLocal).not.toHaveBeenCalled();
+    expect(managedHandle.saveOrder).not.toHaveBeenCalled();
+    expect(current.slots).toEqual(['managed', 'local']);
+    expect(storedSlots()).toEqual([JSON.stringify(['managed', 'local'])]);
+  });
+
+  it('saves bare cwds when there is no managed source', async () => {
+    render({ withManaged: false });
+
+    await act(async () => {
+      await current.saveOrder(['/a', '/b'], ['/b', '/a'], '/b');
+    });
+
+    expect(saveLocal).toHaveBeenCalledExactlyOnceWith(['/b', '/a']);
+    expect(managedHandle.saveOrder).not.toHaveBeenCalled();
+    expect(current.slots).toEqual([]);
+    expect(storedSlots()).toEqual([]);
+  });
+
+  it('refuses a local move while local reordering is off', async () => {
+    render({ localCanReorder: false });
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_A, LOCAL_B, MANAGED_1],
+        [LOCAL_B, LOCAL_A, MANAGED_1],
+        LOCAL_B,
+      );
+    });
+    expect(saveLocal).not.toHaveBeenCalled();
+    expect(managedHandle.saveOrder).not.toHaveBeenCalled();
+    expect(current.slots).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('refuses a managed move while the provider cannot reorder', async () => {
+    managedHandle = { ...managedHandle, canReorder: false };
+    render();
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_A, MANAGED_2, MANAGED_1],
+        [LOCAL_A, MANAGED_1, MANAGED_2],
+        MANAGED_1,
+      );
+    });
+    expect(managedHandle.saveOrder).not.toHaveBeenCalled();
+    expect(saveLocal).not.toHaveBeenCalled();
+    expect(current.slots).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('reports busy and drops a reorder while a save is pending', async () => {
+    const pending = deferred<boolean>();
+    saveLocal.mockReturnValueOnce(pending.promise);
+    render();
+
+    let first!: Promise<void>;
+    act(() => {
+      first = current.saveOrder(
+        [LOCAL_A, LOCAL_B, MANAGED_1],
+        [LOCAL_B, LOCAL_A, MANAGED_1],
+        LOCAL_B,
+      );
+    });
+    expect(current.busy).toBe(true);
+    expect(saveLocal).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_B, LOCAL_A, MANAGED_1],
+        [LOCAL_A, LOCAL_B, MANAGED_1],
+        LOCAL_A,
+      );
+    });
+    expect(saveLocal).toHaveBeenCalledTimes(1);
+    expect(current.busy).toBe(true);
+
+    await act(async () => {
+      pending.resolve(true);
+      await first;
+    });
+    expect(current.busy).toBe(false);
+    expect(current.slots).toEqual([]);
+  });
+
+  it('rolls the slots back when a layout-changing local save is rejected', async () => {
+    saveLocal.mockResolvedValueOnce(false);
+    render();
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_A, MANAGED_1, LOCAL_B],
+        [MANAGED_1, LOCAL_B, LOCAL_A],
+        LOCAL_A,
+      );
+    });
+
+    expect(saveLocal).toHaveBeenCalledWith(['/b', '/a']);
+    expect(current.slots).toEqual([]);
+    expect(storedSlots()).toEqual([]);
+  });
+
+  it('rolls the slots back when a layout-changing managed save fails', async () => {
+    const failure = new Error('server down');
+    vi.mocked(managedHandle.saveOrder).mockRejectedValueOnce(failure);
+    render();
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_A, MANAGED_2, MANAGED_1],
+        [MANAGED_1, LOCAL_A, MANAGED_2],
+        MANAGED_1,
+      );
+    });
+
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(current.slots).toEqual([]);
+    expect(storedSlots()).toEqual([]);
+  });
+
+  it('ignores a save that settles after the scope switches', async () => {
+    const pending = deferred<boolean>();
+    saveLocal.mockReturnValueOnce(pending.promise);
+    localStorage.setItem(
+      `qwen.web-shell.sidebar.mixed-workspace-slots:${JSON.stringify(['https://b.example', 'managed:product'])}`,
+      JSON.stringify(['managed', 'local']),
+    );
+    const { rerender } = render({ scope: 'https://a.example' });
+
+    let save!: Promise<void>;
+    act(() => {
+      save = current.saveOrder([LOCAL_A, LOCAL_B], [LOCAL_B, LOCAL_A], LOCAL_B);
+    });
+    rerender('https://b.example');
+    expect(current.slots).toEqual(['managed', 'local']);
+
+    await act(async () => {
+      pending.reject(new Error('scope a failed'));
+      await save;
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(current.slots).toEqual(['managed', 'local']);
+    expect(storedSlots()).toEqual([JSON.stringify(['managed', 'local'])]);
   });
 
   it('keeps the saved order successful when the browser store rejects the layout', async () => {

@@ -92,7 +92,6 @@ describe('useManagedWorkspaceOrder', () => {
     await flushReact();
     expect(current.order).toEqual(['ws-b', 'ws-a']);
     expect(current.canReorder).toBe(true);
-    expect(current.serverEnabled).toBe(true);
 
     await act(async () => {
       await current.saveOrder(['ws-a', 'ws-b']);
@@ -174,11 +173,59 @@ describe('useManagedWorkspaceOrder', () => {
     expect(current.canReorder).toBe(true);
   });
 
+  it('keeps the loaded order and drag enabled while a revision retry reads', async () => {
+    const retry = deferred<string[]>();
+    const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+
+    getOrder.mockReturnValueOnce(retry.promise);
+    rerender(1);
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+    expect(current.canReorder).toBe(true);
+
+    await act(async () => {
+      retry.resolve(['ws-a', 'ws-b']);
+    });
+    expect(current.order).toEqual(['ws-a', 'ws-b']);
+    expect(current.canReorder).toBe(true);
+  });
+
+  it('keeps the loaded order when a revision retry fails', async () => {
+    const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+
+    getOrder.mockRejectedValueOnce(new Error('offline again'));
+    rerender(1);
+    await flushReact();
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+    expect(current.canReorder).toBe(true);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('does not let a retry read overwrite a save issued while it was pending', async () => {
+    const retry = deferred<string[]>();
+    const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+
+    getOrder.mockReturnValueOnce(retry.promise);
+    rerender(1);
+    await act(async () => {
+      await current.saveOrder(['ws-a', 'ws-b']);
+    });
+    expect(current.order).toEqual(['ws-a', 'ws-b']);
+
+    await act(async () => {
+      retry.resolve(['ws-b', 'ws-a']);
+    });
+    expect(current.order).toEqual(['ws-a', 'ws-b']);
+  });
+
   it('falls back to localStorage when the server does not advertise workspaceOrder', async () => {
     writeManagedWorkspaceOrder('managed:legacy', ['ws-z', 'ws-a']);
     renderHook({ scope: 'managed:legacy', serverSupported: false });
     expect(getOrder).not.toHaveBeenCalled();
-    expect(current.serverEnabled).toBe(false);
     expect(current.canReorder).toBe(true);
     expect(current.order).toEqual(['ws-z', 'ws-a']);
 

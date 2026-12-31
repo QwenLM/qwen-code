@@ -3342,6 +3342,7 @@ function ManagedSessionsContent({
             home ? sidebarHostFilters?.workspaceTargets : undefined
           }
           hostReorder={home ? sidebarHostFilters?.workspaceReorder : undefined}
+          scrollContainerRef={sessionsNavRef}
           onWorkspaceOrderChange={
             onSidebarSnapshotChange ? setManagedWorkspaceOrder : undefined
           }

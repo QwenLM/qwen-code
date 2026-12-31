@@ -234,9 +234,22 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
             <WebShellSidebar
               collapsed={false}
               mobileOpen={false}
-              onToggleCollapse={vi.fn()}
+              onCollapsedChange={vi.fn()}
               onMobileClose={vi.fn()}
               onError={onError}
+              onOpenSettings={vi.fn()}
+              onOpenPlugins={vi.fn()}
+              onOpenChannels={vi.fn()}
+              onOpenDaemonStatus={vi.fn()}
+              onOpenScheduledTasks={vi.fn()}
+              onOpenWorkflows={vi.fn()}
+              onOpenGoals={vi.fn()}
+              onOpenSessions={vi.fn()}
+              onOpenSplitView={vi.fn()}
+              onNewSession={vi.fn()}
+              onLoadSession={vi.fn()}
+              theme="dark"
+              onThemeChange={vi.fn()}
               managedSidebarSnapshot={snapshot}
               onManagedHostFiltersChange={setHostFilters}
               managedWorkspaces={
@@ -283,7 +296,11 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
     return slot(key).querySelector<HTMLButtonElement>('button[aria-expanded]')!;
   }
 
-  async function dragBefore(from: string, to: string) {
+  async function dragOnto(
+    from: string,
+    to: string,
+    half: 'before' | 'after' = 'before',
+  ) {
     const transfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
     const source = slot(from).querySelector('[draggable="true"]')!;
     dispatchDrag(source, 'dragstart', transfer);
@@ -298,9 +315,16 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
       ? target.firstElementChild!
       : target;
     dropZone.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
-    dispatchDrag(title(to), 'dragover', transfer, 3);
-    expect(target.classList.contains(styles.workspaceDropBefore)).toBe(true);
-    dispatchDrag(title(to), 'drop', transfer, 3);
+    const clientY = half === 'before' ? 3 : 17;
+    dispatchDrag(title(to), 'dragover', transfer, clientY);
+    expect(
+      target.classList.contains(
+        half === 'before'
+          ? styles.workspaceDropBefore
+          : styles.workspaceDropAfter,
+      ),
+    ).toBe(true);
+    dispatchDrag(title(to), 'drop', transfer, clientY);
     await flushReact();
   }
 
@@ -308,7 +332,7 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
     const provider = makeManagedProvider();
     await renderHybrid(provider);
     expect(combinedOrderInDom()).toEqual([alpha, beta, delta, zulu]);
-    await dragBefore(delta, alpha);
+    await dragOnto(delta, alpha);
     expect(combinedOrderInDom()).toEqual([delta, alpha, beta, zulu]);
     expect(daemonSetOrder).not.toHaveBeenCalled();
     expect(managedSetOrder).toHaveBeenCalledWith(['ws-delta', 'ws-beta'], {
@@ -323,7 +347,7 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
   it('accepts a local drop on the managed portal title without writing either server order', async () => {
     const provider = makeManagedProvider();
     await renderHybrid(provider);
-    await dragBefore(zulu, beta);
+    await dragOnto(zulu, beta);
     expect(combinedOrderInDom()).toEqual([alpha, zulu, beta, delta]);
     expect(daemonSetOrder).not.toHaveBeenCalled();
     expect(managedSetOrder).not.toHaveBeenCalled();
@@ -335,7 +359,7 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
   it('preserves unloaded IDs when dropping a managed row on another portal title', async () => {
     managedGetOrder.mockResolvedValue(['ws-beta', 'ws-delta', 'ws-page2']);
     await renderHybrid(makeManagedProvider());
-    await dragBefore(delta, beta);
+    await dragOnto(delta, beta);
     expect(combinedOrderInDom()).toEqual([alpha, delta, beta, zulu]);
     expect(daemonSetOrder).not.toHaveBeenCalled();
     expect(managedSetOrder).toHaveBeenCalledWith(
@@ -349,7 +373,7 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
       cwds: ['/tmp/alpha-local', '/tmp/removed', '/tmp/zulu-local'],
     });
     await renderHybrid(makeManagedProvider());
-    await dragBefore(zulu, alpha);
+    await dragOnto(zulu, alpha);
     expect(daemonSetOrder).toHaveBeenCalledExactlyOnceWith([
       '/tmp/zulu-local',
       '/tmp/alpha-local',
@@ -370,7 +394,7 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
         ),
     );
     await renderHybrid(provider);
-    await dragBefore(delta, alpha);
+    await dragOnto(delta, alpha);
     expect(combinedOrderInDom()).toEqual([delta, alpha, beta, zulu]);
     expect(managedSetOrder).toHaveBeenCalledOnce();
     await act(async () => root.render(null));
@@ -384,7 +408,7 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
   it('still saves local reorders when loading managed order fails', async () => {
     managedGetOrder.mockRejectedValueOnce(new Error('order unavailable'));
     await renderHybrid(makeManagedProvider());
-    await dragBefore(zulu, alpha);
+    await dragOnto(zulu, alpha);
     expect(combinedOrderInDom()).toEqual([zulu, alpha, beta, delta]);
     expect(daemonSetOrder).toHaveBeenCalledWith([
       '/tmp/zulu-local',
@@ -393,7 +417,7 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
     expect(managedSetOrder).not.toHaveBeenCalled();
   });
 
-  async function moveUp(label: string) {
+  async function moveItem(label: string, item: 'Move up' | 'Move down') {
     const actions = container.querySelector<HTMLButtonElement>(
       `button[aria-label="Workspace actions: ${label}"]`,
     )!;
@@ -405,7 +429,7 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
     await flushReact();
     const move = [
       ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ].find((button) => button.textContent?.trim() === 'Move up')!;
+    ].find((button) => button.textContent?.trim() === item)!;
     act(() => move.click());
     await flushReact();
   }
@@ -415,14 +439,14 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
     managedSetOrder.mockRejectedValueOnce(failure);
     const provider = makeManagedProvider();
     await renderHybrid(provider, { touch: true });
-    await moveUp('Beta Cloud');
+    await moveItem('Beta Cloud', 'Move up');
     expect(combinedOrderInDom()).toEqual([beta, alpha, delta, zulu]);
-    await moveUp('Delta Cloud');
+    await moveItem('Delta Cloud', 'Move up');
     expect(combinedOrderInDom()).toEqual([beta, delta, alpha, zulu]);
     expect(daemonSetOrder).not.toHaveBeenCalled();
     expect(managedSetOrder).not.toHaveBeenCalled();
 
-    await moveUp('Delta Cloud');
+    await moveItem('Delta Cloud', 'Move up');
     expect(managedSetOrder).toHaveBeenCalledTimes(1);
     expect(managedSetOrder).toHaveBeenCalledWith(['ws-delta', 'ws-beta'], {
       clientId: 'client-1',
@@ -453,5 +477,70 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
     await renderHybrid(provider);
 
     expect(combinedOrderInDom()).toEqual([delta, zulu, beta, alpha]);
+  });
+
+  it('drops below the target half and moves a row down', async () => {
+    const provider = makeManagedProvider();
+    await renderHybrid(provider);
+    await dragOnto(alpha, beta, 'after');
+    expect(combinedOrderInDom()).toEqual([beta, alpha, delta, zulu]);
+    expect(daemonSetOrder).not.toHaveBeenCalled();
+    expect(managedSetOrder).not.toHaveBeenCalled();
+    expect(localStorage.getItem(slotsKey(provider))).toBe(
+      JSON.stringify(['managed', 'local', 'managed', 'local']),
+    );
+
+    await moveItem('Beta Cloud', 'Move down');
+    expect(combinedOrderInDom()).toEqual([alpha, beta, delta, zulu]);
+    expect(managedSetOrder).not.toHaveBeenCalled();
+
+    await moveItem('Beta Cloud', 'Move down');
+    expect(combinedOrderInDom()).toEqual([alpha, delta, beta, zulu]);
+    expect(managedSetOrder).toHaveBeenCalledExactlyOnceWith(
+      ['ws-delta', 'ws-beta'],
+      { clientId: 'client-1', signal: expect.any(AbortSignal) },
+    );
+    expect(daemonSetOrder).not.toHaveBeenCalled();
+  });
+
+  it('disables workspace reordering while search is open', async () => {
+    const provider = makeManagedProvider();
+    await renderHybrid(provider);
+    expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(4);
+
+    const search = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search sessions"]',
+    )!;
+    act(() => search.click());
+    await flushReact();
+    expect(combinedOrderInDom()).toEqual([alpha, beta, delta, zulu]);
+    expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(0);
+    const localMenu = container
+      .querySelector('[data-sidebar-workspace="/tmp/alpha-local"]')!
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Workspace actions"]',
+      )!;
+    act(() => {
+      localMenu.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flushReact();
+    const labels = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].map((item) => item.textContent?.trim());
+    expect(labels.length).toBeGreaterThan(0);
+    expect(labels).not.toContain('Move up');
+    expect(labels).not.toContain('Move down');
+  });
+
+  it('offers no reordering under a workspace filter', async () => {
+    window.localStorage.setItem(
+      `web-shell:workspace-filter:${window.location.origin}`,
+      'workspace:/tmp/alpha-local',
+    );
+    await renderHybrid(makeManagedProvider());
+    expect(combinedOrderInDom()).toEqual([alpha]);
+    expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(0);
   });
 });

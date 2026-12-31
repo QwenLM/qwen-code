@@ -2898,17 +2898,39 @@ export function WebShellSidebar({
     managedOrderHandle: managedOrder,
     onError: reportWorkspaceOrderError,
   });
-  const workspaceView = mixedWorkspaceView(
-    projectWorkspaces,
-    dualSource ? (managedOptions ?? []) : undefined,
-    workspaceOrder,
-    workspaceFilter,
-    managedOrder?.order,
-    workspaceSlots,
+  const workspaceView = useMemo(
+    () =>
+      mixedWorkspaceView(
+        projectWorkspaces,
+        dualSource ? (managedOptions ?? []) : undefined,
+        workspaceOrder,
+        workspaceFilter,
+        managedOrder?.order,
+        workspaceSlots,
+      ),
+    [
+      dualSource,
+      managedOptions,
+      managedOrder?.order,
+      projectWorkspaces,
+      workspaceFilter,
+      workspaceOrder,
+      workspaceSlots,
+    ],
   );
-  const reorderKeys = dualSource
-    ? workspaceView.visibleKeys
-    : workspaceView.ordered.map((entry) => entry.cwd);
+  const reorderKeys = useMemo(
+    () =>
+      dualSource
+        ? workspaceView.visibleKeys
+        : workspaceView.ordered.map((entry) => entry.cwd),
+    [dualSource, workspaceView],
+  );
+  // One rank map per order change keeps every row lookup O(1) at the
+  // thousand-workspace scale the managed contract allows.
+  const reorderRanks = useMemo(
+    () => new Map(reorderKeys.map((key, index) => [key, index])),
+    [reorderKeys],
+  );
   const reorderEnabled =
     !selectionMode &&
     !searchOpen &&
@@ -8903,7 +8925,7 @@ export function WebShellSidebar({
               getDropTargetProps: (id) =>
                 workspaceDrag.getDropTargetProps(managedWorkspaceOrderKey(id)),
               dragging: workspaceDrag.isDragging,
-              orderSignature: reorderKeys.join('\0'),
+              orderKeys: reorderKeys,
               onDragStart: (workspaceId, event) =>
                 workspaceDrag.startDrag(
                   managedWorkspaceOrderKey(workspaceId),
@@ -8915,7 +8937,7 @@ export function WebShellSidebar({
                 return workspaceMoveActions(
                   key,
                   allowManaged,
-                  reorderKeys.indexOf(key),
+                  reorderRanks.get(key) ?? -1,
                   reorderKeys.length,
                   moveWorkspaceInList,
                 );
@@ -11297,7 +11319,7 @@ export function WebShellSidebar({
                                         },
                                       );
                                     const workspaceIndex =
-                                      reorderKeys.indexOf(rowKey);
+                                      reorderRanks.get(rowKey) ?? -1;
                                     const canMoveWorkspace =
                                       allowLocal &&
                                       ws.trusted &&

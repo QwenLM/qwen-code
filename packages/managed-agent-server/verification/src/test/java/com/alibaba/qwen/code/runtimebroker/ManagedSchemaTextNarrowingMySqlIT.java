@@ -474,10 +474,11 @@ class ManagedSchemaTextNarrowingMySqlIT {
                     + " AND approved_digest IS NULL", Long.class)).containsExactly(0L);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_clone_claim", Long.class)).isZero();
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_actor_workspace_order", Long.class)).isZero();
-            var v27Chain = scriptsUpTo("27");
-            // V28 is not a compatibility migration, so a V27 distribution must reject this catalog.
-            assertThatThrownBy(() -> ManagedSchema.validate(source, v27Chain,
-                    ManagedSchema.canonicalTargetTables(v27Chain))).isInstanceOf(IllegalStateException.class);
+            // V29 is marked compatible, so a V28 distribution validates this catalog instead of
+            // refusing it and reports the applied history, which still ends at V29.
+            var v28Chain = scriptsUpTo("28");
+            assertThat(ManagedSchema.schemaVersion(source, v28Chain,
+                    ManagedSchema.canonicalTargetTables(v28Chain))).isEqualTo(29);
 
             for (String[] pair : new String[][] {
                     {"17", "18"}, {"18", "19"}, {"19", "20"}, {"21", "22"},

@@ -49,13 +49,15 @@ export function mixedWorkspaceRows<T extends DaemonWorkspaceCapability>(
     if (source === 'local' && l < ordered.length) rows.push(ordered[l++]!);
     if (source === 'managed' && m < remote.length) rows.push(remote[m++]!);
   }
-  // With no saved layout all slots follow labels. Otherwise fill only new slots.
-  let skippedLocal = l;
-  let skippedManaged = m;
+  // Saved slots already placed these rows by identity. Without a saved layout
+  // every row is new, so all of them keep their label positions.
+  const placed = new Set<T | ManagedSidebarWorkspaceOption>([
+    ...ordered.slice(0, l),
+    ...remote.slice(0, m),
+  ]);
   for (const row of merged) {
-    if ('cwd' in row) {
-      if (skippedLocal-- <= 0) rows.push(ordered[l++]!);
-    } else if (skippedManaged-- <= 0) rows.push(remote[m++]!);
+    if (placed.has(row)) continue;
+    rows.push('cwd' in row ? ordered[l++]! : remote[m++]!);
   }
   return { ordered, rows };
 }
