@@ -157,6 +157,10 @@ describe('report publication preflight', () => {
     'input_token: 1920',
     'Output token: 1.2M',
     'password: rotate quarterly in the admin console',
+    'password: change every 90 days',
+    'password: reset in the admin console',
+    'password: requires at least 12 characters',
+    'password: must use a password manager.',
     'password: never reuse across sites',
     'password: requires twelve characters',
     'password: cannot be recovered',
@@ -266,6 +270,12 @@ describe('report publication preflight', () => {
     { description: 'password: correct horse battery staple' },
     { description: 'passphrase: correct horse battery staple' },
     { description: 'password: hunter two' },
+    { description: 'password: use hunter two' },
+    { description: 'password: use 123456' },
+    { description: 'password: must use hunter two' },
+    { description: 'password: use correct horse battery staple' },
+    { description: 'password: never reuse hunter two' },
+    { description: 'pin: at least 1234' },
     { description: 'Authorization: Bearer fixture' },
     { description: 'access_token: 123456' },
     { description: '输出 Token：128, password=fixture' },
@@ -329,6 +339,7 @@ describe('report publication preflight', () => {
     'password\\U0000003Afixture',
     'password\\x{3a}fixture',
     'password&amp;#58;fixture',
+    'password&amp;amp;amp;#58;fixture',
     'password%3Afixture',
     'password\\x3dfixture',
     '<b>password</b>: fixture',
@@ -389,28 +400,49 @@ describe('report publication preflight', () => {
     ).toThrow(/^report-credential$/);
   });
 
-  it('rejects embedded PNG text at publication without changing draft previews', () => {
+  it('rejects text that still needs decoding after eight passes', () => {
+    const title = (depth: number) => '&' + 'amp;'.repeat(depth);
+    const service = new ReportPublicationPreflight();
+    const doc = { ...report, title: title(8) };
+    expect(service.prepare(local, doc).html).toBe(renderReportHtml(doc));
+    expect(() => service.prepare(local, { ...doc, title: title(9) })).toThrow(
+      new ReportValidationError('invalid-field', 'nested text encoding'),
+    );
+  });
+
+  function chartReportWithChunk(metadata: Buffer) {
     const png = Buffer.from(chart.image.dataUri.split(',')[1], 'base64');
-    const metadata = Buffer.from('tEXtComment\0password=fixture');
     const chunk = Buffer.alloc(metadata.length + 8);
     chunk.writeUInt32BE(metadata.length - 4);
     metadata.copy(chunk, 4);
     chunk.writeUInt32BE(crc32(metadata), chunk.length - 4);
-    const data = Buffer.concat([
-      png.subarray(0, -12),
-      chunk,
-      png.subarray(-12),
-    ]);
+    const data = Buffer.concat([png.subarray(0, 33), chunk, png.subarray(33)]);
     const dataUri = 'data:image/png;base64,' + data.toString('base64');
-    const doc = {
+    return {
       ...report,
       blocks: [{ ...chart, image: { ...chart.image, dataUri } }],
     };
-    expect(renderReportHtml(doc)).toContain(dataUri);
-    expect(() => new ReportPublicationPreflight().prepare(local, doc)).toThrow(
-      /^report-image-metadata$/,
+  }
+
+  it('preserves a chart with a PNG rendering intent', () => {
+    const doc = chartReportWithChunk(Buffer.from('sRGB\0'));
+    expect(new ReportPublicationPreflight().prepare(local, doc).html).toBe(
+      renderReportHtml(doc),
     );
   });
+
+  it.each(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'iCCP'])(
+    'rejects PNG %s at publication without changing draft previews',
+    (type) => {
+      const doc = chartReportWithChunk(
+        Buffer.from(type + 'Comment\0password=fixture'),
+      );
+      expect(renderReportHtml(doc)).toContain(doc.blocks[0].image.dataUri);
+      expect(() =>
+        new ReportPublicationPreflight().prepare(local, doc),
+      ).toThrow(new ReportValidationError('invalid-image', 'PNG metadata'));
+    },
+  );
 
   it('passes invalid snapshots through R1 validation', () => {
     expect(() =>

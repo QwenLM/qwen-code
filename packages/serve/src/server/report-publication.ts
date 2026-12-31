@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { scanForSecrets } from '@qwen-code/qwen-code-core/memory/secret-scanner.js';
 import {
   renderReportHtml,
+  ReportValidationError,
   type ReportBlock,
   type ReportDocumentV1,
 } from '@qwen-code/web-templates';
@@ -70,8 +71,19 @@ const assignment = new RegExp(
 );
 const encodedCharacter =
   /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|(?:\\x|%)[\da-fA-F]{2}/g;
-const policyLanguage =
-  /^(?:rotate|change|reset|update|see|refer to|use|do not|never|always|only|must|should|cannot|can|may|require[sd]?|(?:set|[a-z]+ed) by|at (?:least|most))\b/i;
+// Match the entire instruction. A verb alone can introduce a literal password.
+const policyInstructions = [
+  /^(?:rotate|change|reset|update) (?:regularly|daily|weekly|monthly|quarterly|annually|every \d+ (?:days?|weeks?|months?))(?: in the (?:admin console|settings))?$/,
+  /^(?:rotate|change|reset|update) in the (?:admin console|settings)$/,
+  /^(?:see|refer to) the (?:settings page|admin console|documentation)$/,
+  /^(?:never|do not) reuse(?: across (?:sites|accounts|services))?$/,
+  /^(?:must |should )?use a (?:password )?manager$/,
+  /^(?:requires? (?:at (?:least|most) )?|at (?:least|most) )(?:\d+|[a-z]+) (?:characters|digits)$/,
+  /^cannot be (?:recovered|reset|changed)$/,
+  /^(?:only )?sent over https$/,
+  /^(?:set|assigned) by the (?:server|client)$/,
+  /^required for (?:(?:each|every) request|all (?:endpoints|requests))$/,
+];
 const credentialValue =
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer\s+(?!tokens?\b\s+[a-z])[\w+/.-]+|:\/\/[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|LTAI\w{12,}|pypi-[\w-]{16,}|xox[baprs]-[\w-]{10,})/i;
 const sensitive =
@@ -79,7 +91,8 @@ const sensitive =
 
 // Bound decoding of nested log and HTML escapes. Render and bind the original.
 function matchingText(value: string): string {
-  for (let pass = 0; pass < 3; pass++) {
+  // One extra comparison verifies that the eighth pass finished decoding.
+  for (let pass = 0; pass <= 8; pass++) {
     const decoded = decodeHTML(value)
       .replace(encodedCharacter, (encoded) => {
         const code = Number.parseInt(encoded.replace(/^[^\da-f]+/i, ''), 16);
@@ -89,10 +102,10 @@ function matchingText(value: string): string {
       .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
       .replace(/<\/[a-z][\w:-]*\s*>/gi, '')
       .replace(/\\+(['"])/g, '$1');
-    if (decoded === value) break;
+    if (decoded === value) return value;
     value = decoded;
   }
-  return value;
+  throw new ReportValidationError('invalid-field', 'nested text encoding');
 }
 
 function inspectText(input: string): boolean {
@@ -105,12 +118,15 @@ function inspectText(input: string): boolean {
     const rest = value.slice(match.index + prefix.length);
     if (separator.trim() === ':') {
       if (tokenMetric.test(name) && metricValue.test(rest)) continue;
-      // A multi-word password can look like prose. Only exempt instructions
-      // or ambiguous headings, never arbitrary phrases after credential fields.
+      const sentence = rest
+        .split('\n', 1)[0]
+        .trim()
+        .toLowerCase()
+        .replace(/[.!?]$/, '')
+        .replace(/[ \t]+/g, ' ');
       if (
-        (/^(?:token|secret|authorization)$/i.test(name) ||
-          policyLanguage.test(rest)) &&
-        /^[a-z]+(?:[ \t]+(?:[a-z]+|\d+))+[.!?]?(?:$|\r?\n)/i.test(rest)
+        policyInstructions.some((pattern) => pattern.test(sentence)) ||
+        (/^secret$/i.test(name) && /^sauce(?: recipe)?$/.test(sentence))
       )
         continue;
     }
@@ -129,6 +145,23 @@ function inspectText(input: string): boolean {
   return sensitive.test(value) || credentialName.test(value);
 }
 
+// Only accept known image and non-text chunks without rewriting the preview.
+const chartChunks = new Set([
+  'IHDR',
+  'PLTE',
+  'IDAT',
+  'IEND',
+  'tRNS',
+  'cHRM',
+  'gAMA',
+  'sBIT',
+  'sRGB',
+  'bKGD',
+  'hIST',
+  'pHYs',
+  'tIME',
+]);
+
 function rejectChartMetadata(dataUri: string) {
   // The renderer has already validated PNG chunk boundaries and CRCs.
   const png = Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64');
@@ -138,8 +171,8 @@ function rejectChartMetadata(dataUri: string) {
     offset += 12 + png.readUInt32BE(offset)
   ) {
     const type = png.toString('ascii', offset + 4, offset + 8);
-    if (['tEXt', 'zTXt', 'iTXt', 'eXIf'].includes(type)) {
-      throw new Error('report-image-metadata');
+    if (!chartChunks.has(type)) {
+      throw new ReportValidationError('invalid-image', 'PNG metadata');
     }
   }
 }
