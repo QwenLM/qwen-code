@@ -164,7 +164,13 @@ for (const theme of ['light', 'dark']) {
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     await expect(percentage).toBeVisible();
     await expect(percentage).toHaveCSS('color', secondaryColor);
+    const model = surface.locator('[data-web-shell-model-button]');
+    const idleModel = (await model.boundingBox())!;
     await editor.fill('Draft');
+    await expect(
+      surface.locator('[data-web-shell-composer-submit]'),
+    ).toBeVisible();
+    expect((await model.boundingBox())!.x).toBeCloseTo(idleModel.x, 0);
     for (const width of [520, 521]) {
       await surface.evaluate((element, width) => {
         (element as HTMLElement).style.width = `${width}px`;
@@ -189,7 +195,10 @@ for (const theme of ['light', 'dark']) {
           ),
         )
         .toBe(true);
-      const model = surface.locator('[data-web-shell-model-button]');
+      const modelBox = (await model.boundingBox())!;
+      const usageBox = (await usage.boundingBox())!;
+      expect(modelBox.x).toBeGreaterThanOrEqual(usageBox.x + usageBox.width);
+      expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(sendBox!.x);
       await expect
         .poll(() =>
           model.evaluate((element) => {
@@ -236,6 +245,10 @@ for (const theme of ['light', 'dark']) {
     expect(contextRequests).toEqual([]);
     await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0);
+    await page.keyboard.press('Tab');
+    await expect(
+      surface.locator('[data-web-shell-model-button]'),
+    ).toBeFocused();
     await page.getByRole('button', { name: 'Ultra wide', exact: true }).focus();
     await page.getByRole('button', { name: 'Ultra wide', exact: true }).hover();
     await usage.hover();

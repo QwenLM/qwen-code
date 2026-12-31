@@ -128,6 +128,42 @@ test('changes desktop effort from the hover card without sending a model change 
   await expect.poll(() => reloads).toBe(2);
 });
 
+test('keeps a long model name ahead of effort in a narrow desktop pane', async ({
+  page,
+}, testInfo) => {
+  const name =
+    'Qwen Test with a very long display name for the desktop composer';
+  const scenario = createWebShellDaemonScenario({
+    currentModel: 'qwen3.8-max',
+    state: {
+      configOptions: qwen38ReasoningConfigOptions('medium'),
+      models: {
+        currentModelId: 'qwen3.8-max',
+        availableModels: [{ modelId: 'qwen3.8-max', name }],
+      },
+    },
+  });
+  scenario.providers.providers[0]!.models![0]!.name = name;
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+  const surface = page.locator('[data-web-shell-composer-surface]');
+  const model = surface.locator('[data-web-shell-model-button]');
+  await expect(model).toHaveText(`${name} · Medium`);
+  await surface.evaluate((el) => {
+    el.style.width = '300px';
+  });
+  await expect(model).toHaveText(name);
+  await expect(model).toHaveAccessibleName(/desktop composer · Medium/);
+  const label = model.getByText(name, { exact: true });
+  await expect(label).toBeVisible();
+  await expect(label).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  await surface.evaluate((el) => el.style.removeProperty('width'));
+  await expect(model).toHaveText(`${name} · Medium`);
+});
+
 test('keeps model and approval mode popovers mutually exclusive', async ({
   page,
 }, testInfo) => {
@@ -375,9 +411,9 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
   expect(layout.maxColumnGap).toBeLessThanOrEqual(6);
   expect(layout.extraHighHeight).toBeLessThan(28);
   expect(layout.scrollOverflowX).toBe(false);
-  expect(layout.cardRect.left).toBeGreaterThanOrEqual(
-    layout.pickerRect.right - 1,
-  );
+  const gap = layout.pickerRect.left - layout.cardRect.right;
+  expect(gap).toBeGreaterThanOrEqual(-1);
+  expect(gap).toBeLessThanOrEqual(10);
 
   // Resize while the hover card stays mounted: the popover and composer keep
   // transitioning after the resize event, so the card must keep re-syncing
