@@ -27,9 +27,13 @@ import type { Appearance, WebShellPresetId, ThemeEdits } from './presets';
 const migratedKey = MODE_KEY + '-migrated';
 export const APPEARANCE_CHANGE_EVENT = 'qwen-web-shell-appearance-change';
 
-function notifyAppearanceChange() {
+type AppearanceChange = { mode: ModeChoice } | { appearance: Appearance };
+
+function notifyAppearanceChange(detail: AppearanceChange) {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(APPEARANCE_CHANGE_EVENT));
+    window.dispatchEvent(
+      new CustomEvent<AppearanceChange>(APPEARANCE_CHANGE_EVENT, { detail }),
+    );
   }
 }
 
@@ -71,11 +75,23 @@ export function useBrowserAppearance() {
         sync();
       }
     };
+    const onAppearanceChange = (event: Event) => {
+      const detail = (event as CustomEvent<AppearanceChange>).detail;
+      if (!detail) {
+        sync();
+        return;
+      }
+      if ('mode' in detail) {
+        setMode(detail.mode);
+        setTheme(resolveMode(detail.mode));
+      }
+      if ('appearance' in detail) setAppearance(detail.appearance);
+    };
     window.addEventListener('storage', onStorage);
-    window.addEventListener(APPEARANCE_CHANGE_EVENT, sync);
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, onAppearanceChange);
     return () => {
       window.removeEventListener('storage', onStorage);
-      window.removeEventListener(APPEARANCE_CHANGE_EVENT, sync);
+      window.removeEventListener(APPEARANCE_CHANGE_EVENT, onAppearanceChange);
     };
   }, []);
 
@@ -86,7 +102,7 @@ export function useBrowserAppearance() {
     setTheme(resolveMode(choice));
     store(MODE_KEY, choice);
     store(migratedKey, '1');
-    notifyAppearanceChange();
+    notifyAppearanceChange({ mode: choice });
   }, []);
   // Import the old shared choice once. Clearing the browser preference
   // must not re-import a later CLI change on reload.
@@ -106,7 +122,7 @@ export function useBrowserAppearance() {
   const save = useCallback((next: Appearance) => {
     setAppearance(next);
     store(APPEARANCE_KEY, JSON.stringify(next));
-    notifyAppearanceChange();
+    notifyAppearanceChange({ appearance: next });
   }, []);
   const choosePreset = useCallback(
     (key: WebShellTheme, id: WebShellPresetId) => {

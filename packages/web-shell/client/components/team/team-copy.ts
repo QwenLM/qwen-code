@@ -25,6 +25,8 @@ export interface TeamCopy {
     newPassword: string;
     confirmPassword: string;
     passwordHint: string;
+    passwordRule: string;
+    passwordMismatch: string;
     setupSubmit: string;
     signInSubmit: string;
     busy: string;
@@ -45,6 +47,8 @@ export interface TeamCopy {
     newPassword: string;
     confirmPassword: string;
     passwordHint: string;
+    passwordRule: string;
+    passwordMismatch: string;
     failed: string;
     wrongPassword: string;
     rateLimited: string;
@@ -100,6 +104,8 @@ const EN: TeamCopy = {
     newPassword: 'New password',
     confirmPassword: 'Confirm password',
     passwordHint: '12–128 characters',
+    passwordRule: 'Password must be 12–128 characters.',
+    passwordMismatch: 'Passwords do not match.',
     setupSubmit: 'Set password and sign in',
     signInSubmit: 'Sign in',
     busy: 'Please wait…',
@@ -121,6 +127,8 @@ const EN: TeamCopy = {
     newPassword: 'New password',
     confirmPassword: 'Confirm password',
     passwordHint: '12–128 characters',
+    passwordRule: 'Password must be 12–128 characters.',
+    passwordMismatch: 'Passwords do not match.',
     failed: 'Request failed. Check your account details and try again.',
     wrongPassword: 'Current password is incorrect.',
     rateLimited: 'Too many attempts. Wait a minute and try again.',
@@ -177,6 +185,8 @@ const ZH_CN: TeamCopy = {
     newPassword: '新密码',
     confirmPassword: '确认密码',
     passwordHint: '12–128 个字符',
+    passwordRule: '密码应为 12–128 个字符。',
+    passwordMismatch: '两次输入的密码不一致。',
     setupSubmit: '设置并登录',
     signInSubmit: '登录',
     busy: '请稍候…',
@@ -197,6 +207,8 @@ const ZH_CN: TeamCopy = {
     newPassword: '新密码',
     confirmPassword: '确认密码',
     passwordHint: '12–128 个字符',
+    passwordRule: '密码应为 12–128 个字符。',
+    passwordMismatch: '两次输入的密码不一致。',
     failed: '操作失败，请检查账户信息后重试。',
     wrongPassword: '当前密码不正确。',
     rateLimited: '尝试次数过多，请稍后再试。',
@@ -251,6 +263,8 @@ const ZH_TW: TeamCopy = {
     newPassword: '新密碼',
     confirmPassword: '確認密碼',
     passwordHint: '12–128 個字元',
+    passwordRule: '密碼應為 12–128 個字元。',
+    passwordMismatch: '兩次密碼不一致。',
     setupSubmit: '設定並登入',
     signInSubmit: '登入',
     busy: '請稍候…',
@@ -271,6 +285,8 @@ const ZH_TW: TeamCopy = {
     newPassword: '新密碼',
     confirmPassword: '確認密碼',
     passwordHint: '12–128 個字元',
+    passwordRule: '密碼應為 12–128 個字元。',
+    passwordMismatch: '兩次密碼不一致。',
     failed: '操作失敗，請檢查帳號資訊後重試。',
     wrongPassword: '目前密碼不正確。',
     rateLimited: '嘗試次數過多，請稍後再試。',
@@ -326,6 +342,8 @@ const JA: TeamCopy = {
     newPassword: '新しいパスワード',
     confirmPassword: 'パスワードの確認',
     passwordHint: '12～128 文字',
+    passwordRule: 'パスワードは 12～128 文字にしてください。',
+    passwordMismatch: 'パスワードが一致しません。',
     setupSubmit: '設定してサインイン',
     signInSubmit: 'サインイン',
     busy: 'お待ちください…',
@@ -349,6 +367,8 @@ const JA: TeamCopy = {
     newPassword: '新しいパスワード',
     confirmPassword: 'パスワードの確認',
     passwordHint: '12～128 文字',
+    passwordRule: 'パスワードは 12～128 文字にしてください。',
+    passwordMismatch: 'パスワードが一致しません。',
     failed: '操作に失敗しました。アカウント情報を確認して再試行してください。',
     wrongPassword: '現在のパスワードが正しくありません。',
     rateLimited: '試行回数が多すぎます。しばらくしてから再試行してください。',
@@ -408,6 +428,8 @@ const RU: TeamCopy = {
     newPassword: 'Новый пароль',
     confirmPassword: 'Подтвердите пароль',
     passwordHint: '12–128 символов',
+    passwordRule: 'Пароль должен содержать 12–128 символов.',
+    passwordMismatch: 'Пароли не совпадают.',
     setupSubmit: 'Задать пароль и войти',
     signInSubmit: 'Войти',
     busy: 'Подождите…',
@@ -429,6 +451,8 @@ const RU: TeamCopy = {
     newPassword: 'Новый пароль',
     confirmPassword: 'Подтвердите пароль',
     passwordHint: '12–128 символов',
+    passwordRule: 'Пароль должен содержать 12–128 символов.',
+    passwordMismatch: 'Пароли не совпадают.',
     failed: 'Ошибка запроса. Проверьте данные учётной записи и повторите.',
     wrongPassword: 'Неверный текущий пароль.',
     rateLimited: 'Слишком много попыток. Повторите через минуту.',
@@ -488,6 +512,8 @@ const AR: TeamCopy = {
     newPassword: 'كلمة المرور الجديدة',
     confirmPassword: 'تأكيد كلمة المرور',
     passwordHint: '12–128 حرفًا',
+    passwordRule: 'يجب أن تتكون كلمة المرور من 12–128 حرفًا.',
+    passwordMismatch: 'كلمتا المرور غير متطابقتين.',
     setupSubmit: 'تعيين كلمة المرور وتسجيل الدخول',
     signInSubmit: 'تسجيل الدخول',
     busy: 'يرجى الانتظار…',
@@ -509,6 +535,8 @@ const AR: TeamCopy = {
     newPassword: 'كلمة المرور الجديدة',
     confirmPassword: 'تأكيد كلمة المرور',
     passwordHint: '12–128 حرفًا',
+    passwordRule: 'يجب أن تتكون كلمة المرور من 12–128 حرفًا.',
+    passwordMismatch: 'كلمتا المرور غير متطابقتين.',
     failed: 'فشل الطلب. تحقق من بيانات الحساب ثم أعد المحاولة.',
     wrongPassword: 'كلمة المرور الحالية غير صحيحة.',
     rateLimited: 'محاولات كثيرة جدًا. انتظر دقيقة ثم أعد المحاولة.',

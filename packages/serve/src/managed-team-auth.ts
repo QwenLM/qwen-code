@@ -5,11 +5,7 @@
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import express, {
-  type Request,
-  type RequestHandler,
-  type Response,
-} from 'express';
+import express, { type Request, type Response } from 'express';
 import type { TeamUser, TeamUsers } from './managed-team-users.js';
 
 const statuses = new Map([
@@ -37,10 +33,13 @@ function publicUser({ actorId, username, role, enabled }: TeamUser) {
   return { actorId, username, role, enabled };
 }
 
+const MAX_CONCURRENT_LOGINS_PER_ADDRESS = 4;
+
 export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
   const router: express.Router = express.Router();
   const sessions = new Map<string, { actorId: string; expires: number }>();
   const failures = new Map<string, { count: number; expires: number }>();
+  const activeLogins = new Map<string, number>();
   const bootstrap = Buffer.from(bootstrapToken);
 
   function failureKey(req: Request, scope: string, account?: string) {
@@ -143,7 +142,7 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
   let pending = 0;
   function serial(
     handler: (req: Request, res: Response) => Promise<void>,
-  ): RequestHandler {
+  ): (req: Request, res: Response) => Promise<void> {
     return async (req, res) => {
       if (pending >= 32) throw new Error('rate_limited');
       pending++;
@@ -184,21 +183,42 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
       issue(res, user);
     }),
   );
-  router.post(
-    '/auth/login',
-    serial(async (req, res) => {
-      if (users.needsSetup()) throw new Error('invalid_credentials');
-      const username = field(req, 'username');
-      const password = field(req, 'password');
-      const now = Date.now();
-      const key = failureKey(req, 'login', username);
-      assertAllowed(key, now);
-      recordFailure(key, now);
-      const user = await users.authenticate(username, password);
-      if (user) clearFailure(key);
-      issue(res, user);
-    }),
-  );
+  const login = serial(async (req, res) => {
+    if (users.needsSetup()) throw new Error('invalid_credentials');
+    const username = field(req, 'username');
+    const password = field(req, 'password');
+    const now = Date.now();
+    const key = failureKey(req, 'login', username);
+    assertAllowed(key, now);
+    recordFailure(key, now);
+    const user = await users.authenticate(username, password);
+    if (user) clearFailure(key);
+    issue(res, user);
+  });
+  router.post('/auth/login', (req, res, next) => {
+    // Reject an address flood before it can occupy the shared serial queue.
+    const address = req.ip ?? req.socket.remoteAddress ?? '';
+    const active = activeLogins.get(address) ?? 0;
+    if (active >= MAX_CONCURRENT_LOGINS_PER_ADDRESS) {
+      next(new Error('rate_limited'));
+      return;
+    }
+    activeLogins.set(address, active + 1);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const remaining = (activeLogins.get(address) ?? 1) - 1;
+      if (remaining > 0) activeLogins.set(address, remaining);
+      else activeLogins.delete(address);
+    };
+    void login(req, res)
+      .catch((error: unknown) => {
+        release();
+        next(error);
+      })
+      .finally(release);
+  });
 
   function authenticated(
     handler: (

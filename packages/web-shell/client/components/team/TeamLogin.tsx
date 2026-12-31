@@ -32,9 +32,22 @@ type AuthFailure =
   | 'invalid'
   | 'password'
   | 'rate'
-  | 'conflict'
+  | 'complete'
   | 'origin'
-  | 'generic';
+  | 'generic'
+  | 'rule'
+  | 'mismatch';
+
+type PasswordFieldName = 'currentPassword' | 'password' | 'confirmPassword';
+
+class TeamValidationError extends Error {
+  constructor(
+    readonly failure: 'rule' | 'mismatch',
+    readonly field: PasswordFieldName,
+  ) {
+    super(failure);
+  }
+}
 
 async function request(
   action: 'status' | 'login' | 'setup' | 'password' | 'logout',
@@ -68,6 +81,7 @@ function useAuthAction() {
   const language = useI18n().language;
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<AuthFailure>();
+  const [invalidField, setInvalidField] = useState<PasswordFieldName>();
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -76,12 +90,16 @@ function useAuthAction() {
     pending.current = new AbortController();
     setBusy(true);
     setFailure(undefined);
+    setInvalidField(undefined);
     try {
       await action(pending.current.signal);
     } catch (error) {
-      if (error instanceof TeamRequestError) {
+      if (error instanceof TeamValidationError) {
+        setFailure(error.failure);
+        setInvalidField(error.field);
+      } else if (error instanceof TeamRequestError) {
         if (error.status === 429) setFailure('rate');
-        else if (error.status === 409) setFailure('conflict');
+        else if (error.status === 409) setFailure('complete');
         else if (error.status === 403) setFailure('origin');
         else if (error.status === 401) setFailure('invalid');
         else if (error.message === 'invalid_password') setFailure('password');
@@ -94,7 +112,11 @@ function useAuthAction() {
       setBusy(false);
     }
   }
-  return { language, busy, failure, run };
+  const clearFailure = () => {
+    setFailure(undefined);
+    setInvalidField(undefined);
+  };
+  return { language, busy, failure, invalidField, clearFailure, run };
 }
 
 function loginFailureMessage(
@@ -104,7 +126,9 @@ function loginFailureMessage(
 ) {
   if (failure === 'rate') return copy.login.rateLimited;
   if (failure === 'origin') return copy.login.originBlocked;
-  if (failure === 'conflict' && setup) return copy.login.setupComplete;
+  if (failure === 'complete') return copy.login.setupComplete;
+  if (failure === 'rule') return copy.login.passwordRule;
+  if (failure === 'mismatch') return copy.login.passwordMismatch;
   return setup ? copy.login.setupFailed : copy.login.signInFailed;
 }
 
@@ -115,17 +139,23 @@ function accountFailureMessage(
   if (failure === 'password') return copy.account.wrongPassword;
   if (failure === 'rate') return copy.account.rateLimited;
   if (failure === 'origin') return copy.account.originBlocked;
+  if (failure === 'rule') return copy.account.passwordRule;
+  if (failure === 'mismatch') return copy.account.passwordMismatch;
   return copy.account.failed;
 }
 
 function PasswordField({
   current = false,
   confirm = false,
+  invalid = false,
   variant = 'login',
+  onEdit,
 }: {
   current?: boolean;
   confirm?: boolean;
+  invalid?: boolean;
   variant?: 'login' | 'account';
+  onEdit?: () => void;
 }) {
   const copy = getTeamCopy(useI18n().language);
   const id = useId();
@@ -158,6 +188,8 @@ function PasswordField({
         autoComplete={current ? 'current-password' : 'new-password'}
         required
         aria-describedby={current ? undefined : hint}
+        aria-invalid={invalid || undefined}
+        onChange={onEdit}
       />
       {!current && (
         <small id={hint} className="text-muted-foreground">
@@ -175,7 +207,8 @@ export function TeamLogin({
   bootstrapToken?: string;
   onLogin: (user: TeamUser, token: string) => void;
 }) {
-  const { language, busy, failure, run } = useAuthAction();
+  const { language, busy, failure, invalidField, clearFailure, run } =
+    useAuthAction();
   const copy = getTeamCopy(language);
   const [setup, setSetup] = useState<boolean>();
   const [retry, setRetry] = useState(0);
@@ -222,24 +255,34 @@ export function TeamLogin({
         event.preventDefault();
         const form = event.currentTarget;
         const data = new FormData(form);
-        const password = readTeamPassword(form);
-        const confirmPassword = setup
-          ? readTeamPassword(form, 'confirmPassword')
-          : undefined;
         const username = String(data.get('username') ?? '').trim();
         const key =
           bootstrap || String(data.get('bootstrapToken') ?? '').trim();
         void run(async (signal) => {
-          if (
-            !(setup ? key : username) ||
-            !password ||
-            (setup && confirmPassword !== password)
-          ) {
-            throw new Error();
+          if (!(setup ? key : username)) throw new Error();
+          const password = readTeamPassword(form);
+          if (!password) throw new TeamValidationError('rule', 'password');
+          if (setup) {
+            const confirmPassword = readTeamPassword(form, 'confirmPassword');
+            if (confirmPassword !== password) {
+              throw new TeamValidationError('mismatch', 'confirmPassword');
+            }
           }
-          const response = setup
-            ? await request('setup', signal, { password }, key)
-            : await request('login', signal, { username, password });
+          let response: Response;
+          try {
+            response = setup
+              ? await request('setup', signal, { password }, key)
+              : await request('login', signal, { username, password });
+          } catch (error) {
+            if (
+              setup &&
+              error instanceof TeamRequestError &&
+              error.status === 409
+            ) {
+              setSetup(false);
+            }
+            throw error;
+          }
           const { user, token } = await response.json();
           if (!user?.actorId || !token) throw new Error();
           if (!signal.aborted) onLogin(user, token);
@@ -259,6 +302,7 @@ export function TeamLogin({
               autoComplete="off"
               name="bootstrapToken"
               required
+              onChange={clearFailure}
             />
           </div>
         )
@@ -270,13 +314,21 @@ export function TeamLogin({
             name="username"
             autoComplete="username"
             required
+            onChange={clearFailure}
           />
         </div>
       )}
       {setup ? (
         <>
-          <PasswordField />
-          <PasswordField confirm />
+          <PasswordField
+            invalid={invalidField === 'password'}
+            onEdit={clearFailure}
+          />
+          <PasswordField
+            confirm
+            invalid={invalidField === 'confirmPassword'}
+            onEdit={clearFailure}
+          />
         </>
       ) : (
         <div className={styles.field}>
@@ -287,6 +339,8 @@ export function TeamLogin({
             type="password"
             autoComplete="current-password"
             required
+            aria-invalid={invalidField === 'password' || undefined}
+            onChange={clearFailure}
           />
         </div>
       )}
@@ -315,7 +369,8 @@ export function TeamAccount({
   onLogout: () => void;
   children?: ReactNode;
 }) {
-  const { language, busy, failure, run } = useAuthAction();
+  const { language, busy, failure, invalidField, clearFailure, run } =
+    useAuthAction();
   const copy = getTeamCopy(language);
   const [editing, setEditing] = useState(false);
   const role = user.role === 'ADMIN' ? copy.account.admin : copy.account.member;
@@ -331,7 +386,10 @@ export function TeamAccount({
         variant="outline"
         disabled={busy}
         aria-expanded={editing}
-        onClick={() => setEditing(!editing)}
+        onClick={() => {
+          clearFailure();
+          setEditing(!editing);
+        }}
       >
         {copy.account.changePassword}
       </Button>
@@ -360,16 +418,18 @@ export function TeamAccount({
           onSubmit={(event) => {
             event.preventDefault();
             const form = event.currentTarget;
-            const currentPassword = readTeamPassword(form, 'currentPassword');
-            const password = readTeamPassword(form);
-            const confirmPassword = readTeamPassword(form, 'confirmPassword');
             void run(async (signal) => {
-              if (
-                !currentPassword ||
-                !password ||
-                confirmPassword !== password
-              ) {
-                throw new Error();
+              const currentPassword = readTeamPassword(form, 'currentPassword');
+              if (!currentPassword) {
+                throw new TeamValidationError('rule', 'currentPassword');
+              }
+              const password = readTeamPassword(form);
+              if (!password) {
+                throw new TeamValidationError('rule', 'password');
+              }
+              const confirmPassword = readTeamPassword(form, 'confirmPassword');
+              if (confirmPassword !== password) {
+                throw new TeamValidationError('mismatch', 'confirmPassword');
               }
               try {
                 const response = await request(
@@ -390,15 +450,31 @@ export function TeamAccount({
             });
           }}
         >
-          <PasswordField current variant="account" />
-          <PasswordField variant="account" />
-          <PasswordField confirm variant="account" />
+          <PasswordField
+            current
+            invalid={invalidField === 'currentPassword'}
+            variant="account"
+            onEdit={clearFailure}
+          />
+          <PasswordField
+            invalid={invalidField === 'password'}
+            variant="account"
+            onEdit={clearFailure}
+          />
+          <PasswordField
+            confirm
+            invalid={invalidField === 'confirmPassword'}
+            variant="account"
+            onEdit={clearFailure}
+          />
           <Button type="submit" disabled={busy}>
             {copy.account.saveAndSignOut}
           </Button>
         </form>
       )}
-      {failure && <p role="alert">{accountFailureMessage(failure, copy)}</p>}
+      {editing && failure && (
+        <p role="alert">{accountFailureMessage(failure, copy)}</p>
+      )}
     </section>
   );
 }

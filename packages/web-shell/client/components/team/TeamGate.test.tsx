@@ -18,6 +18,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TeamGate } from './TeamGate';
 import type { WebShellLanguage } from '../../i18n';
 import { useBrowserAppearance } from '../../themes/useBrowserAppearance';
+import { MODE_KEY } from '../../themes/browser-theme';
 import {
   getDaemonAuthHeaders,
   getDaemonToken,
@@ -96,7 +97,12 @@ vi.mock('./TeamLogin', () => ({
 }));
 
 vi.mock('./TeamMembers', () => ({
-  TeamMembers: () => <div>members</div>,
+  TeamMembers: () => (
+    <div>
+      members
+      <input aria-label="member draft" />
+    </div>
+  ),
 }));
 
 beforeEach(() => {
@@ -136,18 +142,23 @@ it('never mounts workspaces or the member directory for a member session', () =>
   expect(getDaemonToken()).toBeUndefined();
 });
 
-it('lets an administrator switch between workspaces and account management without remounting the workspace', () => {
+it('lets an administrator switch between workspaces and account management without remounting either pane', () => {
   const children = renderGate();
   fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
   expect(children).not.toHaveBeenCalled();
   expect(screen.queryByText('workspace:admin-token')).toBeNull();
+  const draft = screen.getByLabelText<HTMLInputElement>('member draft');
+  fireEvent.change(draft, { target: { value: 'draft_user' } });
   fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
   expect(screen.getByText('workspace:admin-token')).toBeTruthy();
   expect(getDaemonToken()).toBe('admin-token');
+  expect(draft.closest('[hidden]')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Team & account' }));
   const workspace = screen.getByText('workspace:admin-token');
   expect(workspace.closest('[hidden]')).toBeTruthy();
   expect(screen.getByText('members')).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>('member draft')).toBe(draft);
+  expect(draft.value).toBe('draft_user');
   expect(children).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
   expect(workspace.closest('[hidden]')).toBeNull();
@@ -251,21 +262,58 @@ it.each([
 );
 
 function AppearanceSwitch() {
-  const { chooseMode } = useBrowserAppearance();
+  const { chooseMode, choosePreset } = useBrowserAppearance();
   return (
-    <button type="button" onClick={() => chooseMode('light')}>
-      Switch light
-    </button>
+    <>
+      <button type="button" onClick={() => chooseMode('light')}>
+        Switch light
+      </button>
+      <button
+        type="button"
+        onClick={() => choosePreset('light', 'classic-light')}
+      >
+        Classic light
+      </button>
+    </>
   );
 }
 
 it('updates the gate preset when the workspace changes appearance in the same window', async () => {
+  localStorage.setItem(MODE_KEY, 'dark');
   render(<TeamGate language="en">{() => <AppearanceSwitch />}</TeamGate>);
   fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
   fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
   const root = document.querySelector('[data-web-shell-gate]');
+  expect(root?.getAttribute('data-web-shell-preset')).toBe('qwen-dark');
   fireEvent.click(screen.getByRole('button', { name: 'Switch light' }));
   await waitFor(() => {
     expect(root?.getAttribute('data-web-shell-preset')).toBe('graphite-light');
+  });
+});
+
+it('updates the gate preset when the workspace changes a preset in the same window', async () => {
+  render(<TeamGate language="en">{() => <AppearanceSwitch />}</TeamGate>);
+  fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+  const root = document.querySelector('[data-web-shell-gate]');
+  expect(root?.getAttribute('data-web-shell-preset')).toBe('graphite-light');
+  fireEvent.click(screen.getByRole('button', { name: 'Classic light' }));
+  await waitFor(() => {
+    expect(root?.getAttribute('data-web-shell-preset')).toBe('classic-light');
+  });
+});
+
+it('resynchronizes the gate preset on a cross-tab mode change', async () => {
+  render(<TeamGate language="en">{() => null}</TeamGate>);
+  const root = document.querySelector('[data-web-shell-gate]');
+  expect(root?.getAttribute('data-web-shell-preset')).toBe('graphite-light');
+  localStorage.setItem(MODE_KEY, 'dark');
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: MODE_KEY, newValue: 'dark' }),
+    );
+  });
+  await waitFor(() => {
+    expect(root?.getAttribute('data-web-shell-preset')).toBe('qwen-dark');
   });
 });

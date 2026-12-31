@@ -268,6 +268,54 @@ it('limits failed logins per account and recovers after the window', async () =>
   await login();
 });
 
+it('caps concurrent logins per address without denying an active session', async () => {
+  const { api, login, users } = fixture();
+  const token = await login();
+  users.authenticate.mockReset();
+  let unblock: () => void = () => {};
+  const blocked = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  users.authenticate.mockImplementation(async () => {
+    await blocked;
+    return undefined;
+  });
+  let rejected = 0;
+  let onRejected: () => void = () => {};
+  const allRejected = new Promise<void>((resolve) => {
+    onRejected = resolve;
+  });
+  const logins = Array.from({ length: 32 }, (_, index) =>
+    api
+      .post('/team/auth/login')
+      .send({ username: `nobody-${index}`, password })
+      .then((response) => {
+        if (response.status === 429) {
+          rejected++;
+          if (rejected === 28) onRejected();
+        }
+        return response.status;
+      }),
+  );
+  await allRejected;
+  let meStatus: number | undefined;
+  const me = api
+    .get('/team/auth/me')
+    .auth(token, { type: 'bearer' })
+    .then((response) => {
+      meStatus = response.status;
+      return response;
+    });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(meStatus).toBeUndefined();
+  unblock();
+  expect((await me).status).toBe(200);
+  const statuses = await Promise.all(logins);
+  expect(statuses.filter((status) => status === 401)).toHaveLength(4);
+  expect(rejected).toBe(28);
+  expect(users.authenticate).toHaveBeenCalledTimes(4);
+});
+
 it('limits bootstrap setup attempts and keeps constant-time rejection', async () => {
   const { api, users } = fixture(true);
   const attempt = (token: string) =>

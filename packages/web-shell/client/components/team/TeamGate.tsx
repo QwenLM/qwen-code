@@ -146,14 +146,16 @@ function TeamSession({ bootstrapToken, children, language }: TeamGateProps) {
           {workspaceNode.node}
         </div>
       )}
-      {(!admin || !showWorkspace) && (
-        <div className={styles.account}>
-          <TeamAccount user={user} token={token} onLogout={logout}>
-            {!admin && <p>{copy.gate.memberNotice}</p>}
-          </TeamAccount>
-          {admin && <TeamMembers token={token} onUnauthorized={logout} />}
-        </div>
-      )}
+      <div
+        className={styles.account}
+        hidden={showWorkspace}
+        style={showWorkspace ? { display: 'none' } : undefined}
+      >
+        <TeamAccount user={user} token={token} onLogout={logout}>
+          {!admin && <p>{copy.gate.memberNotice}</p>}
+        </TeamAccount>
+        {admin && <TeamMembers token={token} onUnauthorized={logout} />}
+      </div>
     </div>
   );
 }

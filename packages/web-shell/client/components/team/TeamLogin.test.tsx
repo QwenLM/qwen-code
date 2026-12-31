@@ -124,7 +124,8 @@ it.each([true, false])(
         });
       }
       click(submit);
-      await screen.findByRole('alert');
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe('Password must be 12–128 characters.');
       expect(fetchMock).toHaveBeenCalledTimes(1);
     }
     fireEvent.change(input, { target: { value: unicodePassword } });
@@ -164,10 +165,18 @@ it('requires matching confirmation before setup and exposes the hint by descript
   fill('Confirm password', 'different-12345');
   click('Set password and sign in');
   expect((await screen.findByRole('alert')).textContent).toBe(
-    'Setup failed. Check your bootstrap token and password.',
+    'Passwords do not match.',
   );
+  expect(
+    screen.getByLabelText('Confirm password').getAttribute('aria-invalid'),
+  ).toBe('true');
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(onLogin).not.toHaveBeenCalled();
+  fill('Confirm password', 'password-12345');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(
+    screen.getByLabelText('Confirm password').getAttribute('aria-invalid'),
+  ).toBeNull();
 });
 
 it('retries status and never sends the bootstrap token on login', async () => {
@@ -256,6 +265,9 @@ it('shows setup completion distinctly from a generic setup failure', async () =>
   expect((await screen.findByRole('alert')).textContent).toBe(
     'Setup is already complete. Sign in instead.',
   );
+  expect(screen.getByRole('heading', { name: 'Team sign in' })).toBeTruthy();
+  expect(screen.getByLabelText('Username')).toBeTruthy();
+  expect(screen.queryByLabelText('New password')).toBeNull();
 });
 
 it.each([
@@ -360,6 +372,10 @@ it('shows an alert instead of signing out when the current password is wrong', a
   );
   expect(onLogout).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledTimes(1);
+  click('Change password');
+  expect(screen.queryByRole('alert')).toBeNull();
+  click('Change password');
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('requires matching confirmation before changing the password', async () => {
@@ -374,7 +390,12 @@ it('requires matching confirmation before changing the password', async () => {
   fill('New password', 'b'.repeat(12));
   fill('Confirm password', 'c'.repeat(12));
   click('Save and sign out');
-  await screen.findByRole('alert');
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Passwords do not match.',
+  );
+  expect(
+    screen.getByLabelText('Confirm password').getAttribute('aria-invalid'),
+  ).toBe('true');
   expect(fetchMock).not.toHaveBeenCalled();
   expect(onLogout).not.toHaveBeenCalled();
 });
@@ -435,7 +456,12 @@ it('checks all password fields by code point without truncating either', async (
   fill('New password', password);
   fill('Confirm password', password);
   click('Save and sign out');
-  await screen.findByRole('alert');
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Password must be 12–128 characters.',
+  );
+  expect(
+    screen.getByLabelText('Current password').getAttribute('aria-invalid'),
+  ).toBe('true');
   expect(fetchMock).not.toHaveBeenCalled();
   fill('Current password', unicodePassword);
   fill('New password', next);
@@ -471,7 +497,12 @@ it('validates password length and signs out only after a successful password cha
     fill('New password', 'a'.repeat(length));
     fill('Confirm password', 'a'.repeat(length));
     click('Save and sign out');
-    await screen.findByRole('alert');
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Password must be 12–128 characters.',
+    );
+    expect(
+      screen.getByLabelText('New password').getAttribute('aria-invalid'),
+    ).toBe('true');
     expect(fetchMock).not.toHaveBeenCalled();
   }
   const next = 'b'.repeat(128);
