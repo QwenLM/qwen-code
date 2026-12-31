@@ -1542,23 +1542,6 @@ export function SessionDetailsTooltip({
     return subscribeSessionDetailsHoverDismiss(dismissForNavigation);
   }, [openOnClick, dismissForNavigation]);
 
-  useEffect(() => {
-    if (openOnClick) return undefined;
-    return subscribeSessionDetailsHoverPreempt(() => {
-      cancelOpenTimer();
-      if (keyboardOwnedRef.current) return;
-      dismissForNavigation();
-    });
-  }, [cancelOpenTimer, dismissForNavigation, openOnClick]);
-
-  useEffect(() => {
-    if (hoverSuppressionActive) {
-      cancelOpenTimer();
-    }
-    if (!hoverSuppressionActive || openOnClick || !open) return;
-    close();
-  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
-
   const hasOpenPrActionOverlay = useCallback(
     () =>
       Boolean(
@@ -1577,6 +1560,33 @@ export function SessionDetailsTooltip({
       ),
     [],
   );
+
+  useEffect(() => {
+    if (openOnClick) return undefined;
+    return subscribeSessionDetailsHoverPreempt(() => {
+      cancelOpenTimer();
+      if (keyboardOwnedRef.current) return;
+      if (hasActiveSubOverlay()) return;
+      if (sidebarRow && contentRef.current?.querySelector(':focus-visible'))
+        return;
+      dismissForNavigation();
+    });
+  }, [
+    cancelOpenTimer,
+    dismissForNavigation,
+    hasActiveSubOverlay,
+    openOnClick,
+    sidebarRow,
+  ]);
+
+  useEffect(() => {
+    if (hoverSuppressionActive) {
+      cancelOpenTimer();
+    }
+    if (!hoverSuppressionActive || openOnClick || !open) return;
+    close();
+  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
+
   const closeAfterDelay = useCallback(() => {
     cancelOpenTimer();
     cancelClose();

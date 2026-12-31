@@ -104,6 +104,85 @@ describe('SessionDetailsTooltip desktop rows', () => {
     }
   });
 
+  it.each([
+    [
+      'an active PR action overlay',
+      (dialog: HTMLElement) => {
+        const node = document.createElement('span');
+        node.setAttribute('data-web-shell-session-pr-action-open', 'true');
+        dialog.appendChild(node);
+      },
+    ],
+    [
+      'focus-visible inside the card',
+      (dialog: HTMLElement) => {
+        const button = dialog.querySelector('button')!;
+        const original = dialog.querySelector.bind(dialog);
+        vi.spyOn(dialog, 'querySelector').mockImplementation((selector) =>
+          selector === ':focus-visible' ? button : original(selector),
+        );
+      },
+    ],
+  ])(
+    'keeps an open card with %s when another row is hovered',
+    async (_name, protect) => {
+      vi.useFakeTimers();
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        act(() => {
+          root.render(
+            <I18nProvider language="en">
+              {['First', 'Second'].map((label) => (
+                <SessionDetailsTooltip
+                  key={label}
+                  sidebarRow
+                  session={{ sessionId: label, workspaceCwd: '/work/repo' }}
+                  label={label}
+                  time=""
+                  completedUnread={false}
+                >
+                  <div role="button" tabIndex={0}>
+                    <span data-desktop-title="">{label}</span>
+                    <button type="button" aria-haspopup="menu">
+                      More actions
+                    </button>
+                  </div>
+                </SessionDetailsTooltip>
+              ))}
+            </I18nProvider>,
+          );
+        });
+        const [first, second] = Array.from(
+          container.querySelectorAll<HTMLElement>('[role="button"]'),
+        );
+        const hover = async (row: HTMLElement) => {
+          await act(async () => {
+            row.dispatchEvent(new Event('pointerover', { bubbles: true }));
+            vi.advanceTimersByTime(300);
+            await Promise.resolve();
+          });
+        };
+        await hover(first!);
+        const firstDialog = document.querySelector<HTMLElement>(
+          '[role="dialog"][aria-label="First"]',
+        )!;
+        expect(firstDialog).not.toBeNull();
+        protect(firstDialog);
+        await hover(second!);
+        expect(
+          document.querySelector('[role="dialog"][aria-label="First"]'),
+        ).toBe(firstDialog);
+        expect(
+          document.querySelector('[role="dialog"][aria-label="Second"]'),
+        ).not.toBeNull();
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
+
   it('measures the side gap when keyboard focus opens a PR badge preview', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
