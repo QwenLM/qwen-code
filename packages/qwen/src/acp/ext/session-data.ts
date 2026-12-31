@@ -126,6 +126,8 @@ export interface SessionDataHost {
   tokenSecret?: Buffer;
   /** Optional override for bulk loadUpdates byte ceiling in tests. */
   maxLoadUpdatesBytes?: number;
+  /** Whether inherited (`forkedFrom`) records should be hidden for replay routes. */
+  shouldHideInheritedHistory?: (sessionId: string) => boolean;
 }
 
 interface ActiveStreamTiming {
@@ -2937,19 +2939,6 @@ export function selectVisibleHistoryRecords(
   records: readonly ProjectedChatRecord[],
   hideInheritedHistory: boolean,
 ): ProjectedChatRecord[] {
-  const sourceBoundary = records.findIndex(
-    (record) =>
-      record.type === 'system' &&
-      (record as { subtype?: string }).subtype === 'session_source' &&
-      record.systemPayload?.['sourceType'] === 'side_task',
-  );
-  // A persisted side-task source boundary is authoritative for every replay;
-  // callers cannot opt inherited parent history back into that child session.
-  if (sourceBoundary >= 0) {
-    return records
-      .slice(sourceBoundary)
-      .filter((record) => record.forkedFrom === undefined);
-  }
   return hideInheritedHistory
     ? records.filter((record) => record.forkedFrom === undefined)
     : [...records];
@@ -3145,9 +3134,13 @@ export async function handleSessionLoadUpdates(
     loaded.projected.complete &&
     !busyBeforeRead &&
     !isSessionBusy(host, sessionId);
+  const visibleRecords = selectVisibleHistoryRecords(
+    loaded.projected.records,
+    host.shouldHideInheritedHistory?.(sessionId) === true,
+  );
   const updates =
-    loaded.projected.records.length > 0
-      ? projectRecordsToSessionUpdates(loaded.projected.records, {
+    visibleRecords.length > 0
+      ? projectRecordsToSessionUpdates(visibleRecords, {
           finalizeDangling,
         })
       : [];

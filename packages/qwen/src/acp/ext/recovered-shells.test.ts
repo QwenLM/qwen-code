@@ -418,7 +418,7 @@ describe('sidecar persistence and collection', () => {
     expect(notices.map((n) => n.taskId)).toEqual(['b-res-anchored']);
   });
 
-  it('omits truncated toolUseId from recovered notice backgroundTask', async () => {
+  it('omits truncated toolUseId and fails open on rewind check when identity fields were truncated', async () => {
     const temp = await makeTempDir();
     const shellDir = path.join(temp, 'background-shells', SID);
     await mkdir(shellDir, { recursive: true });
@@ -437,12 +437,53 @@ describe('sidecar persistence and collection', () => {
         truncatedIds: ['toolUseId'],
       }),
     );
+    await writeFile(
+      path.join(shellDir, 'shell-b-trunc-owner.status'),
+      JSON.stringify({
+        id: 'b-trunc-owner',
+        status: 'cancelled',
+        interruptedBy: 'daemon_shutdown',
+        command: 'sleep 60',
+        description: 'sleep',
+        cwd: '/work',
+        startTime: 100,
+        endTime: 200,
+        ownerAgentId: 'agent-1',
+        ownerCallId: 'call-owner-trunc...',
+        truncatedIds: ['ownerCallId'],
+      }),
+    );
+
+    const unrelatedActiveRecords: ProjectedChatRecord[] = [
+      {
+        uuid: 'u-unrelated',
+        parentUuid: null,
+        sessionId: SID,
+        version: '1.0.0',
+        timestamp: '2026-12-30T00:00:00.000Z',
+        type: 'assistant',
+        cwd: '/work',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: 'call-unrelated',
+                name: 'Bash',
+                args: { command: 'echo ok' },
+              },
+            },
+          ],
+        },
+      },
+    ];
 
     const notices = await collectInterruptedShells({
       projectTempDir: temp,
       sessionId: SID,
+      activeTranscriptRecords: unrelatedActiveRecords,
     });
-    expect(notices).toHaveLength(1);
+    expect(notices.map((n) => n.taskId)).toEqual(['b-trunc', 'b-trunc-owner']);
     expect(notices[0]!.backgroundTask).toEqual({
       taskId: 'b-trunc',
       kind: 'shell',

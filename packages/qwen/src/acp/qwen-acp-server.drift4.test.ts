@@ -16,6 +16,7 @@ import {
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_META_KEY,
   LOAD_REPLAY_MODE_META_KEY,
+  LOAD_REPLAY_PAGE_SIZE_META_KEY,
   META_KEYS,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
   RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY,
@@ -23,6 +24,7 @@ import {
 import {
   PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_CONTROL_EXT_METHODS,
+  SESSION_LOAD_UPDATES_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { AcpServer } from '@qwen-code/cli/acp';
 import {
@@ -521,7 +523,7 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
       .spyOn(AcpServer.prototype, 'loadSession')
       .mockResolvedValue({});
 
-    const { server, live, manager, persistSessionCheckpoint } =
+    const { server, live, manager, persistSessionCheckpoint, sessionUpdate } =
       setupQwenAcpServer({
         parentCapability: CAP,
       });
@@ -574,6 +576,16 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
         (u) => u.content?.text === 'INHERITED-PARENT-QUESTION',
       ),
     ).toBe(false);
+    // Subsequent qwen/session/loadUpdates for the hidden session also omits inherited records.
+    const hiddenLoadUpdates = (await server.extMethod(
+      SESSION_LOAD_UPDATES_METHOD,
+      { sessionId: SID, cwd: temp },
+    )) as { updates: Array<{ content?: { text?: string } }> };
+    expect(
+      hiddenLoadUpdates.updates.some(
+        (u) => u.content?.text === 'INHERITED-PARENT-QUESTION',
+      ),
+    ).toBe(false);
 
     const loaded = await server.loadSession({
       sessionId: SID,
@@ -583,6 +595,8 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     });
     expect(resumeSpy).toHaveBeenCalledTimes(2);
     expect(loadSpy).not.toHaveBeenCalled();
+    // Bulk load delivers recovered shells inside the envelope, never twice via live sessionUpdate.
+    expect(sessionUpdate).not.toHaveBeenCalled();
 
     const replay = loaded._meta?.[LOAD_REPLAY_META_KEY] as {
       v: number;
@@ -867,5 +881,118 @@ describe('QwenAcpServer Drift-4: prepare_shutdown and recovered shell ack', () =
     });
     await server.resumeSession({ sessionId: SID, cwd: temp, mcpServers: [] });
     expect(persistSessionCheckpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors loadReplayPageSize maxUpdates/32 MiB cap and reserves response head bytes under 64 MiB', async () => {
+    const temp = await makeTempDir();
+    vi.spyOn(Storage, 'getGlobalConfigDir').mockReturnValue(temp);
+    const transcriptFile = getSessionTranscriptPath(temp, SID);
+    await mkdir(path.dirname(transcriptFile), { recursive: true });
+    const chunkText = 'z'.repeat(2 * 1024 * 1024);
+    const makeLines = (count: number) =>
+      Array.from({ length: count }, (_, idx) =>
+        JSON.stringify({
+          sessionId: SID,
+          cwd: temp,
+          version: '1.0.0',
+          userType: 'external',
+          type: 'user',
+          uuid: `u-${idx}`,
+          parentUuid: idx === 0 ? null : `u-${idx - 1}`,
+          timestamp: '2026-12-30T00:00:00.000Z',
+          message: { role: 'user', content: chunkText },
+        }),
+      ).join('\n') + '\n';
+
+    // 18 x 2 MiB (~36 MiB): fits 64 MiB unpaged cap, trims under 32 MiB paged cap,
+    // and respects page size maxUpdates=2.
+    await writeFile(transcriptFile, makeLines(18), 'utf8');
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockResolvedValue({});
+
+    const { server, live, manager, persistSessionCheckpoint } =
+      setupQwenAcpServer({ parentCapability: CAP });
+    live.add(SID);
+    const config = {
+      getSessionId: () => SID,
+      getWorkingDir: () => temp,
+      getTargetDir: () => temp,
+      getSessionArtifactProjectRoot: () => temp,
+      storage: { getProjectTempDir: () => temp },
+      getPermissionMode: () => 'default',
+      isPlanMode: () => false,
+    };
+    manager['get'] = (id: string) =>
+      id === SID
+        ? {
+            sessionId: SID,
+            requireConfig: () => config,
+            persistSessionCheckpoint,
+            peekQueryRunner: () => ({ getMessages: () => [] }),
+          }
+        : undefined;
+    manager['requireSession'] = () => ({
+      persistSessionCheckpoint,
+      requireConfig: () => config,
+    });
+
+    const pagedSmall = await server.loadSession({
+      sessionId: SID,
+      cwd: temp,
+      mcpServers: [],
+      _meta: {
+        [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE,
+        [LOAD_REPLAY_PAGE_SIZE_META_KEY]: 2,
+      },
+    });
+    const pagedSmallReplay = pagedSmall._meta?.[LOAD_REPLAY_META_KEY] as {
+      updates: unknown[];
+      hasMore?: boolean;
+    };
+    expect(pagedSmallReplay.updates.length).toBeLessThanOrEqual(2);
+    expect(pagedSmallReplay.hasMore).toBe(true);
+
+    const pagedByBytes = await server.loadSession({
+      sessionId: SID,
+      cwd: temp,
+      mcpServers: [],
+      _meta: {
+        [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE,
+        [LOAD_REPLAY_PAGE_SIZE_META_KEY]: 100,
+      },
+    });
+    expect(
+      (pagedByBytes._meta?.[LOAD_REPLAY_META_KEY] as { hasMore?: boolean })
+        .hasMore,
+    ).toBe(true);
+
+    const unpaged = await server.loadSession({
+      sessionId: SID,
+      cwd: temp,
+      mcpServers: [],
+      _meta: { [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE },
+    });
+    expect(
+      (unpaged._meta?.[LOAD_REPLAY_META_KEY] as { hasMore?: boolean }).hasMore,
+    ).toBeUndefined();
+
+    // 31 x 2 MiB (~62 MiB) + ~4 MiB response head would exceed 64 MiB without
+    // subtracting the response shell before budgeting.
+    await writeFile(transcriptFile, makeLines(31), 'utf8');
+    clearDiskTranscriptCacheForTest();
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockResolvedValue({
+      _meta: { largeHead: 'h'.repeat(4 * 1024 * 1024) },
+    });
+    const framed = await server.loadSession({
+      sessionId: SID,
+      cwd: temp,
+      mcpServers: [],
+      _meta: { [LOAD_REPLAY_MODE_META_KEY]: LOAD_REPLAY_BULK_MODE },
+    });
+    expect(
+      Buffer.byteLength(JSON.stringify(framed), 'utf8'),
+    ).toBeLessThanOrEqual(64 * 1024 * 1024);
+    expect(
+      (framed._meta?.[LOAD_REPLAY_META_KEY] as { hasMore?: boolean }).hasMore,
+    ).toBe(true);
   });
 });

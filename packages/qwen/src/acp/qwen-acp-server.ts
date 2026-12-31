@@ -140,6 +140,7 @@ import {
   buildBulkLoadReplayEnvelope,
   createSessionDataHandlers,
   LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
   loadSessionReplayRecords,
   loadSessionTranscriptRecords,
   SessionRuntimeStatsTracker,
@@ -278,6 +279,7 @@ export class QwenAcpServer extends AcpServer {
   private activeWorkReporter: ActiveWorkReporter | undefined;
   private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
   private readonly executingPromptIds = new Map<string, string>();
+  private readonly hiddenInheritedSessions = new Set<string>();
   private readonly pendingSessionReferenceBlocks = new Map<string, string>();
   private readonly pendingBackgroundNotifications = new Map<
     string,
@@ -1053,6 +1055,8 @@ export class QwenAcpServer extends AcpServer {
           .get?.(sessionId)
           ?.requireConfig?.()
           ?.getFileHistoryManager?.(),
+      shouldHideInheritedHistory: (sessionId) =>
+        this.hiddenInheritedSessions.has(normalizeSessionId(sessionId)),
       getSessionRuntimeStats: (sessionId) =>
         this.sessionStats.snapshot(sessionId),
     };
@@ -1665,6 +1669,8 @@ export class QwenAcpServer extends AcpServer {
     this.assertNotShuttingDown();
     const bulkReplay =
       params._meta?.[LOAD_REPLAY_MODE_META_KEY] === LOAD_REPLAY_BULK_MODE;
+    const hideInheritedHistory =
+      params._meta?.[LOAD_REPLAY_HIDE_INHERITED_META_KEY] === true;
     let normalized: LoadSessionResponse;
     try {
       const response = bulkReplay
@@ -1676,6 +1682,14 @@ export class QwenAcpServer extends AcpServer {
       );
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
+    }
+    const sessionKey = normalizeSessionId(
+      this.getLiveSessionCanonicalId(params.sessionId),
+    );
+    if (hideInheritedHistory) {
+      this.hiddenInheritedSessions.add(sessionKey);
+    } else {
+      this.hiddenInheritedSessions.delete(sessionKey);
     }
     if (bulkReplay) {
       try {
@@ -2295,6 +2309,26 @@ export class QwenAcpServer extends AcpServer {
       typeof rawPageSize === 'number' &&
       Number.isFinite(rawPageSize) &&
       rawPageSize > 0;
+    const maxUpdates = hasPageSize
+      ? Math.min(Math.max(1, Math.trunc(rawPageSize)), LOAD_REPLAY_MAX_UPDATES)
+      : LOAD_REPLAY_MAX_UPDATES;
+    const baseCap = hasPageSize
+      ? LOAD_REPLAY_MAX_BYTES
+      : UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES;
+    // Subtract the serialized response shell (modes, models, configOptions,
+    // artifactSnapshot, _meta wrapper) so the full session/load frame fits
+    // within the 64 MiB NDJSON transport ceiling.
+    const shellBytes = Buffer.byteLength(
+      JSON.stringify({
+        ...response,
+        _meta: {
+          ...response._meta,
+          [LOAD_REPLAY_META_KEY]: null,
+        },
+      }),
+      'utf8',
+    );
+    const maxBytes = Math.max(0, baseCap - shellBytes);
     let loaded: LoadedSessionReplay | undefined;
     let replayReadError: string | undefined;
     try {
@@ -2317,9 +2351,8 @@ export class QwenAcpServer extends AcpServer {
     const { envelope, includedNotices, overflowNotices } =
       buildBulkLoadReplayEnvelope(loaded, notices, {
         replayReadError,
-        maxBytes: hasPageSize
-          ? LOAD_REPLAY_MAX_BYTES
-          : UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
+        maxBytes,
+        maxUpdates,
       });
     if (projectTempDir) {
       for (const notice of includedNotices) {
@@ -3017,6 +3050,7 @@ export class QwenAcpServer extends AcpServer {
     this.titleSources.delete(key);
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
+    this.hiddenInheritedSessions.delete(key);
     this.pendingBackgroundNotifications.delete(key);
     this.turnLedger.clearSession(key);
     this.turnLifecycle.clearSession(sessionId);
