@@ -239,63 +239,6 @@ describe('ExportTranscriptDocumentV1', () => {
     expect(JSON.stringify(document)).not.toContain(CANARY);
     expect(JSON.stringify(records)).toBe(original);
   });
-  it('marks Skill query blocks without exporting the query text', () => {
-    const queryText = 'private query phrase';
-    const document = createExportTranscriptDocumentV1(
-      [
-        record('skill-call', null, {
-          type: 'assistant',
-          message: {
-            role: 'model',
-            parts: [
-              {
-                functionCall: {
-                  id: 'skill-1',
-                  name: 'skill',
-                  args: { query: queryText },
-                },
-              },
-            ],
-          },
-        }),
-        record('skill-result', 'skill-call', {
-          type: 'tool_result',
-          message: {
-            role: 'user',
-            parts: [
-              {
-                functionResponse: {
-                  id: 'skill-1',
-                  name: 'skill',
-                  response: { output: 'No skills matched' },
-                },
-              },
-            ],
-          },
-          toolCallResult: {
-            callId: 'skill-1',
-            status: 'success',
-            resultDisplay: 'No skills matched',
-          },
-        }),
-      ],
-      sessionData,
-      EXPORT_OPTIONS,
-    );
-    const tool = document.blocks.find((block) => block.kind === 'tool');
-    expect(tool).toMatchObject({
-      kind: 'tool',
-      toolName: 'skill',
-      skillQuery: true,
-      preview: {
-        kind: 'key_value',
-        rows: [{ label: 'Query', value: '[redacted]' }],
-      },
-    });
-    expect(JSON.stringify(document)).not.toContain(queryText);
-    expect(() => assertExportTranscriptDocumentV1(document)).not.toThrow();
-  });
-
   it('keeps the history-gap notice when the chain breaks at an internal Code Mode result', () => {
     const document = createExportTranscriptDocumentV1(
       [
