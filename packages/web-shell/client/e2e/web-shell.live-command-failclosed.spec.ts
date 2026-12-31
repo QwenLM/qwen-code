@@ -147,3 +147,44 @@ test('collapsed live command rows never render terminal output or a line count @
     page.locator('[class*="shellDetails"] > pre').first(),
   ).toContainText('supersecret');
 });
+
+test('a restored wait resolves a completed shell outside the transcript window @smoke', async ({
+  page,
+}) => {
+  const now = Date.now();
+  const sessionId = 'test-session';
+  await page.clock.setFixedTime(now);
+  const scenario = createWebShellDaemonScenario({
+    sessionId,
+    events: [
+      call('wait', 'Wait for bg_1a2b3c4d', 'sleep 30', '', now - 5_000, 1),
+      { ...replayCompleteEvent({ sessionId }), id: 2 },
+    ],
+    workflowTasks: [
+      {
+        kind: 'shell',
+        id: 'bg_1a2b3c4d',
+        isBackgrounded: true,
+        command: 'npm run build',
+        label: 'Build',
+        description: 'Build',
+        cwd: '/workspace',
+        status: 'completed',
+        startTime: now - 20_000,
+        endTime: now - 1_000,
+        runtimeMs: 19_000,
+      },
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario);
+  await page.route(`**/session/${sessionId}/status`, (route) =>
+    route.fulfill({
+      json: { ...scenario.sessions[0], hasRunningBackgroundTasks: false },
+    }),
+  );
+  await page.goto(`/session/${sessionId}?language=en&theme=light`);
+  await daemon.sse.waitForConnection(sessionId);
+  const wait = page.locator('button [data-waiting]');
+  await expect(wait).toContainText('0:25 left in wait');
+  await expect(wait).toContainText('npm run build · Completed');
+});
