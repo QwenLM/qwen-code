@@ -219,8 +219,9 @@ export function WebPreviewPanel({
   const effectiveHref =
     bridgeEnabled && bridgeSession ? bridgeSession.proxyUrl : urlHref;
   const iframeReady =
-    !desktop ||
-    (effectiveHref !== undefined && allowedDesktopHref === effectiveHref);
+    (!bridgeEnabled || !!bridgeSession) &&
+    (!desktop ||
+      (effectiveHref !== undefined && allowedDesktopHref === effectiveHref));
 
   useEffect(() => {
     setDiagnostics(({ current }) =>
@@ -355,7 +356,9 @@ export function WebPreviewPanel({
         event.target instanceof HTMLTextAreaElement ||
         (event.target instanceof Element &&
           event.target.closest('[data-slot="popover-content"]')) ||
-        document.querySelector('[data-slot="popover-content"]')
+        document.querySelector(
+          '[data-slot="popover-content"], [data-slot="dialog-content"][data-state="open"]',
+        )
       ) {
         return;
       }
@@ -594,13 +597,19 @@ export function WebPreviewPanel({
                 {t('webPreview.stopCapture')}
               </Button>
             )}
-            {iframeReady && (!bridgeEnabled || bridgeSession) && (
-              <WebPreviewCapture
-                active={active}
-                key={`${targetKey}:${revision}:${bridgeEnabled}`}
-                frame={iframeRef}
-              />
-            )}
+            <WebPreviewCapture
+              key={JSON.stringify([
+                targetKey,
+                activeDisplayUrl,
+                selectionScope,
+                bridgeEnabled,
+              ])}
+              active={active && iframeReady}
+              frame={iframeRef}
+              viewport={layout.ref}
+              geometry={JSON.stringify([layout.label, layout.style])}
+              revision={revision}
+            />
             <Button asChild variant="ghost" size="sm" className="ms-auto">
               <a
                 href={activeDisplayUrl}
@@ -664,7 +673,7 @@ export function WebPreviewPanel({
             className="mx-auto h-full overflow-clip"
             style={layout.footprint}
           >
-            {iframeReady && (!bridgeEnabled || bridgeSession) && (
+            {iframeReady && (
               <iframe
                 key={
                   bridgeEnabled

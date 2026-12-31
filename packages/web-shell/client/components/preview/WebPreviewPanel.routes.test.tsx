@@ -10,6 +10,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { PREVIEW_BRIDGE_CHANNEL } from './preview-bridge';
+import { PreviewDraftContext } from './WebPreviewCapture';
 import { WebPreviewPanel } from './WebPreviewPanel';
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -152,6 +153,184 @@ async function finishReplay(contentWindow: unknown, route: string) {
     session,
   );
 }
+
+describe('WebPreviewPanel comparison lifetime', () => {
+  const trigger = () =>
+    container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Capture preview"]',
+    );
+  const before = () => document.querySelector('img[alt="Before"]');
+  const refresh = () =>
+    container!
+      .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+      .click();
+
+  async function renderPreview(
+    selectionScope = 'one',
+    url = 'http://localhost:4000/',
+  ) {
+    if (!root) {
+      container = document.body.appendChild(document.createElement('div'));
+      root = createRoot(container);
+    }
+    await act(async () =>
+      root!.render(
+        <I18nProvider language="en">
+          <PreviewDraftContext.Provider
+            value={{ sessionKey: 'session', attach: vi.fn() }}
+          >
+            <WebPreviewPanel
+              state={{ url, viewport: 'desktop' }}
+              selectionScope={selectionScope}
+              onAddSelection={() => true}
+              onChange={() => {}}
+            />
+          </PreviewDraftContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+  }
+
+  function mockCapture() {
+    const track = Object.assign(new EventTarget(), {
+      getSettings: () => ({ displaySurface: 'browser' }),
+      stop: vi.fn(),
+      cropTo: vi.fn().mockResolvedValue(undefined),
+    });
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getDisplayMedia: async () => ({
+          getVideoTracks: () => [track],
+          getTracks: () => [track],
+        }),
+      },
+    });
+    const fromElement = vi.fn().mockResolvedValue('region');
+    vi.stubGlobal('CropTarget', { fromElement });
+    vi.stubGlobal(
+      'ImageCapture',
+      class {
+        async grabFrame() {
+          return { width: 100, height: 100, close: vi.fn() };
+        }
+      },
+    );
+    vi.spyOn(
+      HTMLIFrameElement.prototype,
+      'getBoundingClientRect',
+    ).mockReturnValue(new DOMRect(0, 0, 100, 100));
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
+      'data:image/png;base64,AAAA',
+    );
+    return fromElement;
+  }
+
+  async function clickDialog(label: string) {
+    await act(async () =>
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+      )
+        .find((button) => button.textContent === label)!
+        .click(),
+    );
+  }
+
+  async function saveBefore() {
+    await act(async () => trigger()!.click());
+    await clickDialog('Share this tab for one frame');
+    const fields = document.querySelectorAll<HTMLInputElement>(
+      '[role=dialog] input[type=number]',
+    );
+    act(() => {
+      for (const input of [fields[2], fields[3]]) {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, '80');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+    await clickDialog('Crop');
+    await clickDialog('Set as before');
+    expect(before()).not.toBeNull();
+    await clickDialog('cancel');
+  }
+
+  it('crops the direct preview iframe and keeps Before across refresh only within its URL and scope', async () => {
+    const fromElement = mockCapture();
+    await renderPreview();
+    const frame = container!.querySelector('iframe')!;
+    expect(frame.srcdoc).toContain('http://localhost:4000/');
+    await saveBefore();
+    expect(fromElement.mock.calls[0][0]).toBe(frame);
+    await act(async () => refresh());
+    expect(container!.querySelector('iframe')).not.toBe(frame);
+    await act(async () => trigger()!.click());
+    expect(before()).not.toBeNull();
+    await renderPreview('two');
+    await act(async () => trigger()!.click());
+    expect(before()).toBeNull();
+    await clickDialog('cancel');
+    await saveBefore();
+    await renderPreview('two', 'http://localhost:4000/other');
+    await act(async () => trigger()!.click());
+    expect(before()).toBeNull();
+  });
+
+  it('dismisses the capture dialog before cancelling inspection', async () => {
+    mockBridgeFetch();
+    await renderPreview();
+    await act(async () => findButton('Inspect')!.click());
+    await finishReplay(fakeBridgeWindow(), 'http://localhost:4000/');
+    await act(async () => trigger()!.click());
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    const dialog = document.querySelector('[role=dialog]')!;
+    await act(async () => {
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps Before through bridge recreation but clears it across modes and reported routes', async () => {
+    mockCapture();
+    mockBridgeFetch();
+    await renderPreview();
+    await saveBefore();
+    await act(async () => findButton('Console')!.click());
+    await finishReplay(fakeBridgeWindow(), 'http://localhost:4000/');
+    await act(async () => trigger()!.click());
+    expect(before()).toBeNull();
+    await clickDialog('cancel');
+    await saveBefore();
+    act(refresh);
+    expect(container!.querySelector('iframe')).toBeNull();
+    expect(trigger()).toBeNull();
+    await act(async () => {});
+    const source = fakeBridgeWindow();
+    await finishReplay(source, 'http://localhost:4000/');
+    await act(async () => trigger()!.click());
+    expect(before()).not.toBeNull();
+    await dispatchBridgeMessage(
+      source,
+      'navigation-changed',
+      { href: 'http://localhost:55102/settings' },
+      sessionFor(2),
+    );
+    await act(async () => trigger()!.click());
+    expect(before()).toBeNull();
+  });
+});
 
 describe('WebPreviewPanel route recovery', () => {
   it('keeps tracked routes across capture failure for retry but resets on Stop', async () => {

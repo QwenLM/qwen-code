@@ -10,11 +10,54 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { PreviewDraftContext, WebPreviewCapture } from './WebPreviewCapture';
+import { WebPreviewComparison } from './WebPreviewComparison';
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+it.each([undefined, true])(
+  'distinguishes the mode toggle from the divider with initialSlider=%s',
+  (initialSlider) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const before = { src: 'before.png', width: 10, height: 10 };
+    const after = { ...before, src: 'after.png' };
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebPreviewComparison
+              images={{ before, after }}
+              clear={vi.fn()}
+              initialSlider={initialSlider}
+            />
+          </I18nProvider>,
+        );
+      });
+      const toggle = container.querySelector<HTMLInputElement>(
+        'input[type=checkbox]',
+      )!;
+      expect(toggle.labels?.[0]?.textContent).toBe('Comparison slider');
+      expect(toggle.checked).toBe(initialSlider ?? false);
+      if (!initialSlider) {
+        expect(container.querySelector('input[type=range]')).toBeNull();
+        act(() => toggle.click());
+      }
+      expect(
+        container
+          .querySelector('input[type=range]')
+          ?.getAttribute('aria-label'),
+      ).toBe('Comparison divider position');
+      act(() => toggle.click());
+      expect(container.querySelector('input[type=range]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);
 
 it.each(['session', 'workspace', 'target', 'unmount'])(
   'drops a reviewed capture on %s change',

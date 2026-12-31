@@ -29223,7 +29223,7 @@ export function App({
         >
           <PreviewDraftContext.Provider value={
             workspaceContextActive && mainView === 'chat' &&
-            !showMissingSessionState && composerAttachmentsEnabled
+            !showMissingSessionState
               ? {
                   sessionKey: logicalSessionKey ?? activeWorkspaceCwd,
                   blocked: dialogOpen,

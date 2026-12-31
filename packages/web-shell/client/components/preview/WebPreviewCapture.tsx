@@ -51,6 +51,8 @@ const platform = globalThis as typeof globalThis & {
   };
 };
 
+class PickerDenied extends DOMException {}
+
 export async function capturePreviewFrame(
   frame: HTMLIFrameElement,
   signal: AbortSignal,
@@ -58,7 +60,13 @@ export async function capturePreviewFrame(
   const { CropTarget, ImageCapture } = platform;
   if (!CropTarget || !ImageCapture) throw new Error();
   const options = { video: true, audio: false, preferCurrentTab: true };
-  const stream = await navigator.mediaDevices.getDisplayMedia(options);
+  const stream = await navigator.mediaDevices
+    .getDisplayMedia(options)
+    .catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === 'NotAllowedError')
+        throw new PickerDenied(error.message, error.name);
+      throw error;
+    });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancel: (() => void) | undefined;
   try {
@@ -98,57 +106,72 @@ export async function capturePreviewFrame(
   }
 }
 
-type Frame = RefObject<HTMLIFrameElement | null>;
-export function WebPreviewCapture({
-  frame,
-  active = true,
-}: {
-  frame: Frame;
+type CaptureProps = {
+  frame: RefObject<HTMLIFrameElement | null>;
   active?: boolean;
-}) {
+  geometry?: string;
+  viewport?: RefObject<HTMLDivElement | null>;
+  revision?: number;
+};
+type Pair = Comparison & { region?: { crop: Rect; geometry: string } };
+
+function encode(canvas: HTMLCanvasElement) {
+  const src = canvas.toDataURL('image/png');
+  const data = src.split(',')[1];
+  if (!data || data.length * 0.75 > MAX_IMAGE_ATTACHMENT_DATA_BYTES)
+    throw new Error();
+  return { src, data };
+}
+
+export function WebPreviewCapture(props: CaptureProps) {
   const draft = useContext(PreviewDraftContext);
   return draft ? (
-    <Capture
-      key={draft.sessionKey}
-      draft={draft}
-      frame={frame}
-      active={active && !draft.blocked}
-    />
+    <Capture key={draft.sessionKey} {...props} draft={draft} />
   ) : null;
 }
 
-function Capture({
-  draft,
-  frame,
-  active,
-}: {
-  draft: Draft;
-  frame: Frame;
-  active: boolean;
-}) {
-  const [images, setImages] = useState<Comparison>({});
-  return active ? (
+function Capture(props: CaptureProps & { draft: Draft }) {
+  const [images, setImages] = useState<Pair>({});
+  return (
     <CaptureDialog
-      draft={draft}
-      frame={frame}
+      key={props.revision}
+      {...props}
       images={images}
       setImages={setImages}
     />
-  ) : null;
+  );
 }
 
 function CaptureDialog({
   draft,
   frame,
+  geometry,
+  viewport,
+  active = true,
   images,
   setImages,
-}: {
+}: CaptureProps & {
   draft: Draft;
-  frame: Frame;
-  images: Comparison;
-  setImages: (images: Comparison) => void;
+  images: Pair;
+  setImages: (images: Pair) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const copy = comparisonMessages[language];
+  const visible = active && !draft.blocked;
+  const [sourceGeometry, setSourceGeometry] = useState<string>();
+  const [slider, setSlider] = useState(false);
+  const [reselect, setReselect] = useState(false);
+  const [crop, setCrop] = useState<Rect>();
+  const [boxes, setBoxes] = useState<Rect[]>([]);
+  const [rect, setRect] = useState(empty);
+  const currentGeometry = useRef(geometry);
+  useLayoutEffect(() => {
+    currentGeometry.current = geometry;
+  }, [geometry]);
+  const supported =
+    platform.CropTarget &&
+    platform.ImageCapture &&
+    typeof navigator.mediaDevices?.getDisplayMedia === 'function';
   const file = useRef<HTMLInputElement>(null);
   const pending = useRef<AbortController | undefined>(undefined);
   const bitmap = useRef<ImageBitmap | undefined>(undefined);
@@ -169,7 +192,35 @@ function CaptureDialog({
     setImage(undefined);
     setFailed(false);
   }
-  async function load(source: File | HTMLIFrameElement) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const wasBusy = useRef(false);
+  useLayoutEffect(() => {
+    if (!visible && busy) close();
+    if (wasBusy.current && !busy && !open) trigger.current?.focus();
+    wasBusy.current = visible && busy;
+  });
+  async function load(
+    source: File | HTMLIFrameElement,
+    region?: Pair['region'],
+  ) {
+    const measure = () => {
+      if (source instanceof File) return undefined;
+      const { width, height } = source.getBoundingClientRect();
+      return JSON.stringify([
+        currentGeometry.current,
+        viewport?.current?.scrollLeft,
+        viewport?.current?.scrollTop,
+        width,
+        height,
+        window.devicePixelRatio,
+      ]);
+    };
+    const start = measure();
+    setCrop(undefined);
+    setBoxes([]);
+    setRect(empty);
+    setReselect(false);
+    setSlider(false);
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
@@ -184,20 +235,48 @@ function CaptureDialog({
         result.close();
         throw new Error();
       }
+      const signature =
+        start && start === measure() && source === frame.current
+          ? JSON.stringify([start, result.width, result.height])
+          : undefined;
+      if (region && signature === region.geometry) {
+        const { x, y, w, h } = region.crop;
+        if (x + w <= result.width && y + h <= result.height) {
+          try {
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error();
+            ctx.drawImage(result, x, y, w, h, 0, 0, w, h);
+            setImages({
+              ...images,
+              after: { src: encode(canvas).src, width: w, height: h },
+            });
+            setSlider(true);
+            return;
+          } finally {
+            result.close();
+          }
+        }
+      }
+      setReselect(!!region);
+      setSourceGeometry(signature);
       bitmap.current = result;
       setImage(result);
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof DOMException && error.name === 'NotAllowedError')
-        return close();
+      if (error instanceof PickerDenied) return close();
       setFailed(true);
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
   }
+  if (!visible) return null;
   if (busy)
     return (
       <Button
+        autoFocus
         type="button"
         size="icon"
         variant="outline"
@@ -215,6 +294,7 @@ function CaptureDialog({
     >
       <DialogTrigger asChild>
         <Button
+          ref={trigger}
           type="button"
           size="icon"
           variant="ghost"
@@ -229,12 +309,25 @@ function CaptureDialog({
         onKeyDown={(event) => event.stopPropagation()}
       >
         <DialogTitle>{t('previewCapture.title')}</DialogTitle>
+        {image && reselect && !crop && <p role="status">{copy.reselect}</p>}
         {image ? (
           <Editor
             image={image}
             images={images}
+            crop={crop}
+            setCrop={setCrop}
+            boxes={boxes}
+            setBoxes={setBoxes}
+            rect={rect}
+            setRect={setRect}
             compare={(side, snapshot) => {
-              setImages({ ...images, [side]: snapshot });
+              const region =
+                side === 'after'
+                  ? images.region
+                  : crop && sourceGeometry
+                    ? { crop, geometry: sourceGeometry }
+                    : undefined;
+              setImages({ ...images, [side]: snapshot, region });
               release();
               setImage(undefined);
               setFailed(false);
@@ -247,15 +340,20 @@ function CaptureDialog({
         ) : (
           <>
             <DialogDescription>{t('previewCapture.crop')}</DialogDescription>
-            {platform.CropTarget &&
-              platform.ImageCapture &&
-              typeof navigator.mediaDevices?.getDisplayMedia === 'function' && (
-                <Button
-                  onClick={() => frame.current && void load(frame.current)}
-                >
-                  {t('previewCapture.tab')}
-                </Button>
-              )}
+            {supported && images.region && (
+              <Button
+                onClick={() =>
+                  frame.current && void load(frame.current, images.region)
+                }
+              >
+                {copy.current}
+              </Button>
+            )}
+            {supported && (
+              <Button onClick={() => frame.current && void load(frame.current)}>
+                {t('previewCapture.tab')}
+              </Button>
+            )}
             <Button variant="outline" onClick={() => file.current?.click()}>
               {t('previewCapture.file')}
             </Button>
@@ -278,7 +376,14 @@ function CaptureDialog({
             />
             <WebPreviewComparison
               images={images}
-              clear={(side) => setImages({ ...images, [side]: undefined })}
+              initialSlider={slider}
+              clear={(side) =>
+                setImages(
+                  side === 'before'
+                    ? { after: images.after }
+                    : { ...images, after: undefined },
+                )
+              }
             />
           </>
         )}
@@ -296,9 +401,21 @@ type Rect = typeof empty;
 function Editor({
   image,
   images,
+  crop,
+  setCrop,
+  boxes,
+  setBoxes,
+  rect,
+  setRect,
   compare,
   save,
 }: {
+  crop?: Rect;
+  setCrop: (value?: Rect) => void;
+  boxes: Rect[];
+  setBoxes: (value: Rect[]) => void;
+  rect: Rect;
+  setRect: (value: Rect) => void;
   image: ImageBitmap;
   images: Comparison;
   compare: (side: Side, snapshot: NonNullable<Comparison[Side]>) => void;
@@ -308,9 +425,6 @@ function Editor({
   const copy = comparisonMessages[language];
   const canvas = useRef<HTMLCanvasElement>(null);
   const start = useRef<{ x: number; y: number } | undefined>(undefined);
-  const [crop, setCrop] = useState<Rect>();
-  const [boxes, setBoxes] = useState<Rect[]>([]);
-  const [rect, setRect] = useState(empty);
   const [failed, setFailed] = useState(false);
   const width = crop?.w ?? image.width;
   const height = crop?.h ?? image.height;
@@ -383,16 +497,14 @@ function Editor({
     try {
       const target = canvas.current!;
       const ctx = valid ? target.getContext('2d') : null;
-      let src: string;
+      let encoded;
       try {
         ctx?.strokeRect(rect.x, rect.y, rect.w, rect.h);
-        src = target.toDataURL('image/png');
+        encoded = encode(target);
       } finally {
         if (ctx) drawBase(ctx);
       }
-      const data = src.split(',')[1];
-      if (!data || data.length * 0.75 > MAX_IMAGE_ATTACHMENT_DATA_BYTES)
-        throw new Error();
+      const { src, data } = encoded;
       if (side) compare(side, { src, width, height });
       else save({ data, media_type: 'image/png' });
     } catch {
@@ -459,12 +571,17 @@ function Editor({
               min={0}
               value={rect[key] || ''}
               placeholder="0"
-              onChange={(event) =>
-                setRect({
+              onChange={(event) => {
+                const next = {
                   ...rect,
                   [key]: Math.max(0, Math.floor(Number(event.target.value))),
-                })
-              }
+                };
+                next.x = Math.min(next.x, width - 1);
+                next.y = Math.min(next.y, height - 1);
+                next.w = Math.min(next.w, width - next.x);
+                next.h = Math.min(next.h, height - next.y);
+                setRect(next);
+              }}
             />
           </label>
         ))}

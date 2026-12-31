@@ -5,6 +5,7 @@
  */
 // @vitest-environment jsdom
 
+import { fireEvent, screen } from '@testing-library/dom';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -53,7 +54,168 @@ function setup(surface = 'browser') {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
+
+function dialog() {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const media = setup();
+  const drawImage = vi.fn();
+  const strokeRect = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage,
+    strokeRect,
+    clearRect: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
+    'data:image/png;base64,AAAA',
+  );
+  const bitmap = { width: 100, height: 80, close: vi.fn() };
+  media.grabFrame.mockResolvedValue(bitmap);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const viewport = document.createElement('div');
+  const attach = vi.fn();
+  const render = (active = true, geometry = '100%', revision = 0) =>
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <PreviewDraftContext.Provider value={{ sessionKey: 'a', attach }}>
+            <WebPreviewCapture
+              frame={{ current: iframe }}
+              active={active}
+              geometry={geometry}
+              viewport={{ current: viewport }}
+              revision={revision}
+            />
+          </PreviewDraftContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+  render();
+  const click = async (name: RegExp | string) => {
+    await act(async () => screen.getByRole('button', { name }).click());
+  };
+  const region = (...values: number[]) =>
+    act(() => {
+      values.forEach((value, i) =>
+        fireEvent.change(screen.getAllByRole('spinbutton')[i]!, {
+          target: { value: String(value) },
+        }),
+      );
+    });
+  return {
+    ...media,
+    viewport,
+    bitmap,
+    attach,
+    render,
+    drawImage,
+    strokeRect,
+    click,
+    region,
+    dispose() {
+      act(() => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+it('reports isolation denial but quietly closes on picker denial', async () => {
+  const d = dialog();
+  try {
+    const denied = new DOMException('wrong tab', 'NotAllowedError');
+    d.track.cropTo.mockRejectedValue(denied);
+    await d.click('Capture preview');
+    await d.click(/Share this tab/);
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(d.grabFrame).not.toHaveBeenCalled();
+    d.getDisplayMedia.mockRejectedValue(denied);
+    await d.click(/Share this tab/);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Capture preview' }),
+    );
+  } finally {
+    d.dispose();
+  }
+});
+
+it('restores crop-local annotations and clamps typed bounds on the current canvas', async () => {
+  const d = dialog();
+  try {
+    await d.click('Capture preview');
+    await d.click(/Share this tab/);
+    d.region(10, 20, 200, 40);
+    expect(
+      document.querySelector('svg rect[stroke]')?.getAttribute('width'),
+    ).toBe('90');
+    await d.click('Crop');
+    d.region(2, 3, 95, 70);
+    await d.click('Add box');
+    d.render(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(d.bitmap.close).not.toHaveBeenCalled();
+    d.strokeRect.mockClear();
+    d.render();
+    expect(d.strokeRect).toHaveBeenCalledWith(2, 3, 88, 37);
+    expect(document.querySelector('canvas')?.width).toBe(90);
+  } finally {
+    d.dispose();
+  }
+});
+
+it.each(['same', 'zoom', 'pixels', 'scroll'])(
+  'recaptures a reviewed region after reload: %s',
+  async (change) => {
+    const d = dialog();
+    try {
+      await d.click('Capture preview');
+      await d.click(/Share this tab/);
+      d.region(12, 15, 41, 33);
+      await d.click('Crop');
+      await d.click('Set as before');
+      if (change === 'scroll') d.viewport.scrollLeft = 400;
+      d.render(true, change === 'zoom' ? '75%' : '100%', 1);
+      await d.click('Capture preview');
+      const next = {
+        width: change === 'pixels' ? 101 : 100,
+        height: 80,
+        close: vi.fn(),
+      };
+      d.grabFrame.mockResolvedValue(next);
+      expect(d.getDisplayMedia).toHaveBeenCalledOnce();
+      await d.click('Compare current result');
+      expect(d.getDisplayMedia).toHaveBeenCalledTimes(2);
+      expect(d.attach).not.toHaveBeenCalled();
+      if (change === 'same') {
+        expect(d.drawImage).toHaveBeenLastCalledWith(
+          next,
+          12,
+          15,
+          41,
+          33,
+          0,
+          0,
+          41,
+          33,
+        );
+        expect(screen.getByRole('slider')).toBeTruthy();
+        expect(next.close).toHaveBeenCalledOnce();
+        await d.click('Clear Before');
+        expect(screen.queryByText('Compare current result')).toBeNull();
+      } else {
+        expect(screen.getByRole('status').textContent).toContain(
+          'Select the region again',
+        );
+        expect(screen.getAllByRole('spinbutton')).toHaveLength(4);
+        expect(screen.queryByRole('slider')).toBeNull();
+      }
+    } finally {
+      d.dispose();
+    }
+  },
+);
 
 it('only samples the target after successful isolation, then releases all tracks', async () => {
   const { capture, getDisplayMedia, fromElement, track, grabFrame, other } =
@@ -185,6 +347,9 @@ it.each(['session', 'tab', 'dialog'])(
           .click(),
       );
       expect(getDisplayMedia).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: 'cancel' }),
+      );
       render('two');
       render('one');
       await act(async () => grant.resolve(stream));

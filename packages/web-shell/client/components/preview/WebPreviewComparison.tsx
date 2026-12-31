@@ -17,12 +17,14 @@ export type Comparison = Partial<
 export function WebPreviewComparison({
   images,
   clear,
+  initialSlider = false,
 }: {
   images: Comparison;
   clear: (side: Side) => void;
+  initialSlider?: boolean;
 }) {
   const copy = comparisonMessages[useI18n().language];
-  const [slider, setSlider] = useState(false);
+  const [slider, setSlider] = useState(initialSlider);
   const [split, setSplit] = useState(50);
   const { before, after } = images;
   if (!before && !after) return null;
@@ -110,7 +112,7 @@ export function WebPreviewComparison({
           </div>
           <input
             type="range"
-            aria-label={copy.slider}
+            aria-label={copy.position}
             value={split}
             onChange={(event) => setSplit(event.target.valueAsNumber)}
             className="h-8 w-full"
