@@ -704,19 +704,34 @@ export async function runAcpToolBatch(
         true,
       );
     }
+    const cancellableToolName = canonicalToolName(request.name);
+    const cancelled =
+      status === 'cancelled' &&
+      (cancellableToolName === ToolNames.SKILL ||
+        cancellableToolName.startsWith('mcp__'));
     const executed = response.executionStatus !== 'not_started';
     if (!executed && !isTodoWrite) {
+      const error =
+        response.error ??
+        new Error(
+          state.cancelMessage ?? responseErrorText(response.responseParts),
+        );
       emit(
         () =>
-          host.toolCallEmitter.emitError(
-            request.callId,
-            request.name,
-            response.error ??
-              new Error(
-                state.cancelMessage ??
-                  responseErrorText(response.responseParts),
+          cancelled
+            ? host.toolCallEmitter.emitError(
+                request.callId,
+                request.name,
+                error,
+                undefined,
+                undefined,
+                { wasCancelled: true },
+              )
+            : host.toolCallEmitter.emitError(
+                request.callId,
+                request.name,
+                error,
               ),
-          ),
         'tool error update',
         true,
       );
@@ -736,6 +751,7 @@ export async function runAcpToolBatch(
           resultDisplay: response.resultDisplay,
           error: response.error,
           success: status === 'success',
+          ...(cancelled ? { wasCancelled: true } : {}),
           artifacts: response.artifacts,
           persistedOutputFiles: response.persistedOutputFiles,
         }),

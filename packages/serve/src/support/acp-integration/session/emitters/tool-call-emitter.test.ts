@@ -92,6 +92,30 @@ describe('ToolCallEmitter', () => {
     );
   });
 
+  it('stamps wasCancelled on emitError only when requested', async () => {
+    await emitter.emitError(
+      'call-1',
+      'skill',
+      new Error('cancelled'),
+      undefined,
+      undefined,
+      { wasCancelled: true },
+    );
+    await emitter.emitError('call-2', 'run_shell_command', new Error('failed'));
+    expect(sendUpdateSpy.mock.calls[0]?.[0]).toMatchObject({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-1',
+      status: 'failed',
+      _meta: expect.objectContaining({
+        toolName: 'skill',
+        wasCancelled: true,
+      }),
+    });
+    expect(sendUpdateSpy.mock.calls[1]?.[0]?._meta).not.toHaveProperty(
+      'wasCancelled',
+    );
+  });
+
   it('emits lifecycle without overwriting card content or status', async () => {
     await emitter.emitLifecycle({
       v: 1,

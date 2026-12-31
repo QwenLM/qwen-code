@@ -323,6 +323,7 @@ export class ToolCallEmitter extends BaseEmitter {
     error: Error,
     subagentMeta?: SubagentMeta,
     timing?: { startedAt: number; durationMs: number },
+    options?: { wasCancelled?: boolean },
   ): Promise<void> {
     this.preparedCallIds.delete(callId);
     this.preparedLifecycles.delete(callId);
@@ -337,6 +338,7 @@ export class ToolCallEmitter extends BaseEmitter {
         success: false,
         errorMessage: error.message,
         extra: {
+          ...(options?.wasCancelled ? { wasCancelled: true } : {}),
           ...timing,
           ...subagentMeta,
           provenance: provenance.provenance,
