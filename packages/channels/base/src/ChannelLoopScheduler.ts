@@ -3,6 +3,7 @@ import type {
   ChannelLoopPatch,
   ChannelLoopStore,
 } from './ChannelLoopStore.js';
+import { sanitizeLogText } from './sanitize.js';
 
 const MAX_RESULT_PREVIEW_LENGTH = 500;
 const MAX_CONCURRENT_LOOP_FIRES = 5;
@@ -129,9 +130,6 @@ export class ChannelLoopScheduler {
     if (this.generation !== generation) {
       return;
     }
-    const availableSlots = MAX_CONCURRENT_LOOP_FIRES - this.inFlightJobs.size;
-    if (availableSlots <= 0) return;
-
     const dueJobs: Array<{ job: ChannelLoop; dueAt: number }> = [];
     for (const job of jobs) {
       if (
@@ -155,8 +153,16 @@ export class ChannelLoopScheduler {
       }
     }
 
+    const availableSlots = MAX_CONCURRENT_LOOP_FIRES - this.inFlightJobs.size;
     if (dueJobs.length > availableSlots) {
-      dueJobs.sort((a, b) => a.dueAt - b.dueAt);
+      if (availableSlots > 0) {
+        dueJobs.sort((a, b) => a.dueAt - b.dueAt);
+      }
+      const deferred = dueJobs.slice(availableSlots);
+      const ids = deferred.map(({ job }) => sanitizeLogText(job.id, 128));
+      process.stderr.write(
+        `[scheduler] deferring ${deferred.length} of ${dueJobs.length} due loops (free slots ${availableSlots}/${MAX_CONCURRENT_LOOP_FIRES}): ${ids.join(', ')}\n`,
+      );
     }
     for (const { job } of dueJobs.slice(0, availableSlots)) {
       void this.fireOnce(job, now, generation);

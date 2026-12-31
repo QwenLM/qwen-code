@@ -551,7 +551,7 @@ describe('ChannelLoopScheduler', () => {
     });
   });
 
-  it('starts at most five due jobs per tick', async () => {
+  it('starts the first five tied jobs and keeps reporting diagnostics when full', async () => {
     jobs = Array.from({ length: 6 }, (_, index) => ({
       ...baseJob,
       id: `job-${index + 1}`,
@@ -561,17 +561,41 @@ describe('ChannelLoopScheduler', () => {
       store,
       channels: new Map([['feishu-main', { runLoopPrompt }]]),
       now: () => new Date(nowMs),
-      nextFireTime: () => new Date(nowMs - 60_000),
+      nextFireTime: (cron) => {
+        if (cron === 'invalid') throw new Error('bad cron');
+        return new Date(nowMs - 60_000);
+      },
     });
+    const writeSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
 
-    await scheduler.tick();
+    try {
+      await scheduler.tick();
+      await vi.waitFor(() => {
+        expect(runLoopPrompt).toHaveBeenCalledTimes(5);
+      });
+      expect(writeSpy).toHaveBeenCalledExactlyOnceWith(
+        '[scheduler] deferring 1 of 6 due loops (free slots 5/5): job-6\n',
+      );
 
-    await vi.waitFor(() => {
+      writeSpy.mockClear();
+      jobs.push({ ...baseJob, id: 'broken', cron: 'invalid' });
+      await scheduler.tick();
+
       expect(runLoopPrompt).toHaveBeenCalledTimes(5);
-    });
+      expect(writeSpy).toHaveBeenCalledWith(
+        expect.stringContaining('invalid cron for loop broken'),
+      );
+      expect(writeSpy).toHaveBeenCalledWith(
+        '[scheduler] deferring 1 of 1 due loops (free slots 0/5): job-6\n',
+      );
+    } finally {
+      writeSpy.mockRestore();
+    }
   });
 
-  it('prioritizes an overdue report over newly due recurring jobs', async () => {
+  it('prioritizes a report deferred by a tie over newly due checks on the next tick', async () => {
     const reportAt = new Date('2026-06-30T09:00:00.000Z');
     nowMs = reportAt.getTime();
     jobs = Array.from({ length: 5 }, (_, index) => ({
@@ -590,11 +614,19 @@ describe('ChannelLoopScheduler', () => {
     const counts = () => jobs.map((job) => job.runCount);
 
     await scheduler.tick();
-    await vi.waitFor(() => expect(counts()).toEqual([1, 1, 1, 1, 1, 0]));
+    await vi.waitFor(() => {
+      expect(counts(), '09:00 tie keeps store order').toEqual([
+        1, 1, 1, 1, 1, 0,
+      ]);
+    });
 
     nowMs += 60_000;
     await scheduler.tick();
-    await vi.waitFor(() => expect(counts()).toEqual([2, 2, 2, 2, 1, 1]));
+    await vi.waitFor(() => {
+      expect(counts(), '09:01 overdue report takes a slot').toEqual([
+        2, 2, 2, 2, 1, 1,
+      ]);
+    });
   });
 
   it('does not block later ticks behind a hung job', async () => {
