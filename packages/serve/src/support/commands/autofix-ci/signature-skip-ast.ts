@@ -1539,6 +1539,33 @@ class SkipDetector {
       case 'OptionalCallExpression': {
         const callee = this.unwrap(node.callee);
         if (!callee) return;
+        if (
+          callee.type === 'MemberExpression' ||
+          callee.type === 'OptionalMemberExpression'
+        ) {
+          const defineTarget = this.unwrap(callee.object);
+          const defineKey = this.staticKeyName(
+            callee.property,
+            callee.computed,
+          );
+          if (
+            defineTarget?.type === 'Identifier' &&
+            defineKey === 'defineProperty'
+          ) {
+            const property = node.arguments[1];
+            const descriptor = node.arguments[2];
+            const propKey = property
+              ? this.staticKeyName(property, true)
+              : null;
+            if (
+              propKey &&
+              SKIP_KEYS.has(propKey) &&
+              this.descriptorValueTruth(descriptor).truthy
+            ) {
+              this.mark(node);
+            }
+          }
+        }
         const classification = this.classifyCallee(callee);
         if (classification.kind === 'skipCall') {
           this.mark(callee);

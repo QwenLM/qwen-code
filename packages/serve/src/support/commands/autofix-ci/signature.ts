@@ -848,7 +848,7 @@ const JS_SKIP_BARE_ASSIGN_RE =
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*\s*\??\.?\s*$/;
 const PENDING_TEST_CONTEXT_RE =
-  /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context|this)\s*$/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context)\s*$/;
 const PENDING_ROOT_SKIP_RE =
   /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])/;
 const PENDING_CONTEXT_SKIP_RE =
@@ -856,7 +856,7 @@ const PENDING_CONTEXT_SKIP_RE =
 const PENDING_CALLBACK_CONTEXT_SKIP_RE =
   /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\(|`|<|\.\s*(?:each|for)\b)/;
 const PENDING_CONTEXT_DOT_RE =
-  /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context|this)\s*(?:\?\.|\.)\s*$/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context)\s*(?:\?\.|\.)\s*$/;
 const PENDING_LONE_DOT_RE = /^\s*(?:\?\.|\.)\s*$/;
 const PENDING_BARE_SKIP_LINE_RE =
   /^\s*(?:\?\.|\.)?\s*(?:skip|todo|skipIf|runIf|fixme)\b(?:\s*\?\.\s*)?\s*$/;
@@ -867,7 +867,7 @@ const PENDING_CALLBACK_BARE_CONTEXT_SKIP_RE =
 const PENDING_CONTEXT_SKIP_KEY_RE =
   /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf|fixme)\b(?:\s*\?\.\s*)?\s*$/;
 const PENDING_TEST_SKIP_ACCESS_RE =
-  /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*|(?:t|ctx|context|this))\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])\s*$/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*|(?:t|ctx|context))\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])\s*$/;
 const PENDING_CALL_OPEN_RE =
   /^\s*(?:(?:\?\.|\.)\s*(?:each|for)\b|(?:\?\.\s*)?(?:`|\(|<))/;
 const TEST_OR_HOOK_CALL_RE =
