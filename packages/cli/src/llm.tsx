@@ -1307,12 +1307,17 @@ export async function main() {
         registerCleanup(disposeDisableAllHooksHotReload);
       }
     };
-    if (settingsWatcher && (config.isInteractive() || isAcpMode)) {
+    const isLongLivedSession =
+      config.isInteractive() ||
+      isAcpMode ||
+      config.getInputFormat?.() === InputFormat.STREAM_JSON ||
+      argv.inputFormat === InputFormat.STREAM_JSON;
+    if (settingsWatcher && isLongLivedSession) {
       settingsWatcher.startWatching();
       attachSettingsWatcherHotReload(settingsWatcher);
     }
 
-    if (!lightweightStandbyBootstrap && (config.isInteractive() || isAcpMode)) {
+    if (!lightweightStandbyBootstrap && isLongLivedSession) {
       registerLspHotReload(config, registerCleanup);
     }
 
