@@ -2,8 +2,8 @@
 
 [English](2026-12-30-managed-schema-large-text-audit.md) | [简体中文](2026-12-30-managed-schema-large-text-audit.zh-CN.md)
 
-状态：已提议并完成第 1 批（`V18`）、第 2 批（`V19`）与第 3 批（`V20`）实现。
-日期：2026-12-30。Issue：
+状态：已提议并完成第 1 批（`V18`）、第 2 批（`V19`）、第 3 批（`V20`）与第
+4 批（`V22`）实现。日期：2026-12-30。Issue：
 [#23252](https://github.com/QwenLM/qwen-code/issues/23252)。
 
 ## 问题与现状
@@ -63,16 +63,25 @@
   组中 10 个已证受限字段（跨 6 张表，编码后 UTF-8 上限均 `<= 8 MiB`）由
   `LONGTEXT` 收窄为 `MEDIUMTEXT`（上限 `16,777,215` 字节），不改动任何应用层
   契约或校验逻辑。
+- 新增增量迁移 `V22__narrow_hardened_large_text_columns.sql`（承接未引入
+  `LONGTEXT` 列的 `V21__managed_host_instructions.sql`），在 PR
+  [#23343](https://github.com/QwenLM/qwen-code/pull/23343) 完成全部 15 个写入方
+  与配置边界加固后，作为第 4 批将 B/C/E 组中 15 个加固字段（跨 12 张表）由
+  `LONGTEXT` 分别收窄为 `TEXT`（6 列，上限 `65,535` 字节）与 `MEDIUMTEXT`
+  （9 列，上限 `16,777,215` 字节），累计完成 56 列中的 47 列收窄。
 - 文档化运维预检 SQL、旧版本二进制行为、升级顺序与回滚步骤。
 
 ### 范围外
 
-- 在第 1–3 批中同时缩容其余 24 个字段（16 个需在第 4 批+ 先补校验/配置上限的字
-  段，以及 8 个保留 `LONGTEXT` 的字段）。经核准的第 4 批+ 改动将在补齐显式应用/
-  配置上限并完成存量 `OCTET_LENGTH` 核验后推进。
-- 在第 1–3 批中收紧既有的 65,536 字节应用契约（如 `ProjectedMessageParts` 或
+- 收窄剩余 9 个 `LONGTEXT` 字段：8 个在现有契约下合法载荷可超 `16 MiB` 的长期
+  保留列（`ma_turn.input_json`、`ma_user_message.input_json`、
+  `ma_public_event.data_json`、`ma_agent_definition.definition_json`、
+  `ma_side_query.private_history_json`、`ma_user_message_command.result_json`、
+  `ma_operation.request_json`、`ma_operation.result_json`），以及待对齐 SPI
+  回执上限的 `ma_request_receipt.result_json`。
+- 收紧既有的 65,536 字节应用契约（如 `ProjectedMessageParts` 或
   `RuntimeResourceHandle`）。
-- 原地修改 `V1__managed_schema.sql` 或任何已发布的 `V2`–`V19` 迁移脚本。
+- 原地修改 `V1__managed_schema.sql` 或任何已发布的 `V2`–`V21` 迁移脚本。
 - 为任何类型缩容迁移添加增量兼容标记 `compat_`。
 
 ## 方案设计
@@ -201,8 +210,60 @@ A 组剩余 18 个已证受限字段（跨 13 张表）由 `LONGTEXT` 收窄为 
 
 与 `V18`、`V19` 相同，`V20` 故意**不**以 `V20__compat_*` 命名，并自动走通
 `ManagedSchema.validateNarrowingPreflight` 的 `LONGTEXT -> MEDIUMTEXT`
-（`16,777,215` 字节上限）护栏路径。需先补齐配置或校验上限的列（以及加固后直接
-目标 `TEXT`、避免二次改表的列）统一留待第 4 批+。
+（`16,777,215` 字节上限）护栏路径。
+
+### 3c. 第 4 批迁移（`V22`）
+
+在未引入 `LONGTEXT` 列的 `V21__managed_host_instructions.sql` 以及完成写入方与配
+置边界加固的 PR [#23343](https://github.com/QwenLM/qwen-code/pull/23343) 之
+后，`V22__narrow_hardened_large_text_columns.sql` 使用 15 条独立的
+`ALTER TABLE ... MODIFY COLUMN ... [TEXT|MEDIUMTEXT] [NULL|NOT NULL] COMMENT ...`
+语句，将 B/C/E 组中 15 个加固字段（跨 12 张表）收窄为最终目标类型，完整保留各列
+原有可空性、注释与 CHECK 约束（`ma_storage` 上的 `ck_ma_storage_registered`、
+`ma_session_record` 上的 `ck_ma_record_role`）：
+
+- **6 列由 `LONGTEXT` 收窄为 `TEXT`（上限 `65,535` 字节）：**
+  - `ma_event_stream.output_ranges_json`（`NULL`，`JdbcManagedTaskEventStore` 强
+    制 `<= 65,535 B` UTF-8）
+  - `ma_operation.lifecycle_effects_receipt_json`（`NULL`，
+    `JdbcWorkspaceLifecycleStore` 强制 `<= 65,535 B` UTF-8）
+  - `ma_storage.registration_json`（`NULL`，SSH `identity` 键白名单 +
+    `ExternalStorageRegistrationStore` 与 `JdbcSshWorkspaceStore` 的
+    `<= 65,535 B` UTF-8 上限；保留 `ck_ma_storage_registered`）
+  - `ma_side_query.usage_json`（`NULL`，`SideQueryRequests` 强制 `<= 32,768 B`
+    UTF-8）
+  - `ma_session_worktree.plan_json`（`NOT NULL`，`JdbcSessionWorktreeStore` 强
+    制 `<= 65,535 B` UTF-8）
+  - `ma_session_worktree.identity_json`（`NULL`，`SshSessionWorktreeOperations`
+    封闭 `target` 键 + `JdbcSessionWorktreeStore` 强制 `<= 65,535 B` UTF-8）
+- **9 列由 `LONGTEXT` 收窄为 `MEDIUMTEXT`（上限 `16,777,215` 字节）：**
+  - `ma_session_record.options_json`（`NULL`，`ManagedActionJournalValidation`
+    与 `SideQueryConversation` 强制 `<= 16,777,215 B` UTF-8，且单 turn ID 不超
+    `512 B`；保留 `ck_ma_record_role`）
+  - `ma_workspace.conflict_paths`（`NULL`，`ChildWorkspaceService` 单路径截断与
+    `4 MiB` 预算 + `JdbcChildWorkspaceStore` `<= 16,777,215 B` 存储上限）
+  - `ma_extension_package.permission_declarations_json`（`NULL`，
+    `JdbcExtensionPackageRepository` 强制 `<= 16,777,215 B` UTF-8）
+  - `ma_tool_execution.reference_json`（`NOT NULL`，`ToolExecutionRecord` 与
+    `ToolExecutionRows` 强制含 `WriteBigDecimalAsPlain` 校验的 `<= 16,777,215 B`
+    UTF-8）
+  - `ma_tool_execution.result_json`（`NULL`，与 `reference_json` 共用
+    `<= 16,777,215 B` UTF-8 上限）
+  - `ma_runtime_stage.entry_json`（`NOT NULL`，`RuntimeStageStore` 与
+    `JdbcRuntimeStageStore` 强制 `<= 16,777,215 B` UTF-8）
+  - `ma_channel_instance.policy_json`（`NOT NULL`，`ChannelPolicy.allowedSenders`
+    单项 `@Size(max = 256)` + `JdbcChannelInstanceStore` `<= 16,777,215 B` UTF-8）
+  - `ma_client_files_request.payload_json`（`NOT NULL`，
+    `qwen.managed-agent.client-files.max-payload-bytes` 启动期 `<= 16,777,215`
+    上界 + `ClientFilesRelayStore` UTF-8 字节校验）
+  - `ma_client_files_request.response_json`（`NULL`，与 `payload_json` 共用
+    `<= 16,777,215 B` 配置与存储上界）
+
+与 `V18`–`V20` 相同，`V22` 故意**不**以 `V22__compat_*` 命名，并自动复用
+`ManagedSchema.validateNarrowingPreflight` 保护全部 12 张表（6 列 `TEXT` 按
+`65,535` B、9 列 `MEDIUMTEXT` 按 `16,777,215` B 检查）。执行 `V22` 前必须先合
+并并部署 PR [#23343](https://github.com/QwenLM/qwen-code/pull/23343)，避免线上
+写入方继续产生超限新行。
 
 ### 4. 运维纯聚合预检 SQL
 
@@ -312,6 +373,54 @@ SELECT COALESCE(MAX(OCTET_LENGTH(payload_json)), 0) AS max_bytes,
 FROM ma_operation_work;
 ```
 
+**第 4 批（`V22`，6 列目标 `TEXT` 上限 `65,535` 字节、9 列目标 `MEDIUMTEXT` 上
+限 `16,777,215` 字节，覆盖 12 张表）：**
+
+```sql
+SELECT COALESCE(MAX(OCTET_LENGTH(output_ranges_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(output_ranges_json) > 65535 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_event_stream;
+SELECT COALESCE(MAX(OCTET_LENGTH(lifecycle_effects_receipt_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(lifecycle_effects_receipt_json) > 65535 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_operation;
+SELECT COALESCE(MAX(OCTET_LENGTH(registration_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(registration_json) > 65535 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_storage;
+SELECT COALESCE(MAX(OCTET_LENGTH(usage_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(usage_json) > 65535 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_side_query;
+SELECT COALESCE(MAX(OCTET_LENGTH(plan_json)), 0) AS max_plan_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(plan_json) > 65535 THEN 1 ELSE 0 END), 0) AS oversized_plan_rows,
+       COALESCE(MAX(OCTET_LENGTH(identity_json)), 0) AS max_identity_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(identity_json) > 65535 THEN 1 ELSE 0 END), 0) AS oversized_identity_rows
+FROM ma_session_worktree;
+SELECT COALESCE(MAX(OCTET_LENGTH(options_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(options_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_session_record;
+SELECT COALESCE(MAX(OCTET_LENGTH(conflict_paths)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(conflict_paths) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_workspace;
+SELECT COALESCE(MAX(OCTET_LENGTH(permission_declarations_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(permission_declarations_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_extension_package;
+SELECT COALESCE(MAX(OCTET_LENGTH(reference_json)), 0) AS max_reference_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(reference_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_reference_rows,
+       COALESCE(MAX(OCTET_LENGTH(result_json)), 0) AS max_result_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(result_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_result_rows
+FROM ma_tool_execution;
+SELECT COALESCE(MAX(OCTET_LENGTH(entry_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(entry_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_runtime_stage;
+SELECT COALESCE(MAX(OCTET_LENGTH(policy_json)), 0) AS max_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(policy_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_rows
+FROM ma_channel_instance;
+SELECT COALESCE(MAX(OCTET_LENGTH(payload_json)), 0) AS max_payload_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(payload_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_payload_rows,
+       COALESCE(MAX(OCTET_LENGTH(response_json)), 0) AS max_response_bytes,
+       COALESCE(SUM(CASE WHEN OCTET_LENGTH(response_json) > 16777215 THEN 1 ELSE 0 END), 0) AS oversized_response_rows
+FROM ma_client_files_request;
+```
+
 **后续批次通用模板（`TEXT` 取 `65535`，`MEDIUMTEXT` 取 `16777215`）：**
 
 ```sql
@@ -332,14 +441,14 @@ FROM <table_name>;
 
 #### 审计结论汇总
 
-| 分组     | 字段数 | 审计选型结论                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| -------- | -----: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A        |     22 | 全部 **22 → `TEXT`**（第 1 批 `V18` 落 4 列；第 2 批 `V19` 落其余 18 列，已在 MySQL 8.4 与 H2 实测验证生成列兼容）。                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| B        |      6 | **4 → 第 3 批 `V20` 落 `MEDIUMTEXT`**（`ma_message.parts_json`、`ma_public_event.text`、`ma_runtime_binding.resource_handle_json`、`ma_session.external_package_child_proof_json`，原样保留 `65,536 B` 契约与 V2 CHECK）；**2 → 第 4 批+ 落 `MEDIUMTEXT`**（`ma_client_files_request.{payload_json, response_json}`，待补 `client-files.max-payload-bytes` 配置上界）。                                                                                                                                                                                                    |
-| C        |     14 | **4 → 第 3 批 `V20` 落 `MEDIUMTEXT`**（`ma_runtime_binding.{loss_evidence_json, stop_evidence_json, drain_receipt_json}`、`ma_side_query.answer_text`）；**6 → 第 4 批+ 校验加固后落 `MEDIUMTEXT`**；**4 → 保留 `LONGTEXT`**（`ma_turn.input_json`、`ma_user_message.input_json`、`ma_public_event.data_json`、`ma_agent_definition.definition_json` 在当前校验下可超 `16,777,215 B`）。                                                                                                                                                                                   |
-| D        |      2 | **2 → 保留 `LONGTEXT`**（聚合历史/队列快照已证可超 `16 MiB`）。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| E        |     12 | **2 → 第 3 批 `V20` 落 `MEDIUMTEXT`**（`ma_message.attributes_json`、`ma_operation_work.payload_json`）；**2 → 第 4 批+ 落 `TEXT`**（`ma_session_worktree.{plan_json, identity_json}`）；**3 → 校验加固后 `TEXT`（或现状 `MEDIUMTEXT`）**（`ma_operation.lifecycle_effects_receipt_json`、`ma_side_query.usage_json`、`ma_storage.registration_json`）；**3 → 第 4 批+ 落 `MEDIUMTEXT`**（`ma_event_stream.output_ranges_json`、`ma_runtime_stage.entry_json`、`ma_session_record.options_json`）；**2 → 保留 `LONGTEXT`**（`ma_operation.{request_json, result_json}`）。 |
-| **合计** | **56** | **`V18`–`V20` 已收窄 32 列**（A 组 22 列 `TEXT` + 10 列已证 `MEDIUMTEXT`）；**后续 `TEXT` 候选 2–5 列**；**后续 `MEDIUMTEXT` 候选 11–14 列**（待第 4 批+ 校验加固）；**保留 `LONGTEXT` 8 列**。                                                                                                                                                                                                                                                                                                                                                                            |
+| 分组     | 字段数 | 审计选型结论                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------- | -----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A        |     22 | 全部 **22 → `TEXT`**（第 1 批 `V18` 落 4 列；第 2 批 `V19` 落其余 18 列，已在 MySQL 8.4 与 H2 实测验证生成列兼容）。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| B        |      6 | 全部 **6 → `MEDIUMTEXT`**：**第 3 批 `V20` 落 4 列**（`ma_message.parts_json`、`ma_public_event.text`、`ma_runtime_binding.resource_handle_json`、`ma_session.external_package_child_proof_json`，原样保留 `65,536 B` 契约与 V2 CHECK）；**第 4 批 `V22` 落 2 列**（`ma_client_files_request.{payload_json, response_json}`，已于 PR #23343 补齐 `<= 16,777,215` 配置与存储上界）。                                                                                                                                                                                                                                                              |
+| C        |     14 | **第 3 批 `V20` 落 4 列 `MEDIUMTEXT`**（`ma_runtime_binding.{loss_evidence_json, stop_evidence_json, drain_receipt_json}`、`ma_side_query.answer_text`）；**第 4 批 `V22` 落 5 列 `MEDIUMTEXT`**（`ma_channel_instance.policy_json`、`ma_extension_package.permission_declarations_json`、`ma_workspace.conflict_paths`、`ma_tool_execution.{reference_json, result_json}`，已于 PR #23343 加固写入边界）；**1 列暂缓 `LONGTEXT`**（`ma_request_receipt.result_json`，待对齐 SPI 回执上限）；**4 列保留 `LONGTEXT`**（`ma_turn.input_json`、`ma_user_message.input_json`、`ma_public_event.data_json`、`ma_agent_definition.definition_json`）。 |
+| D        |      2 | **2 → 保留 `LONGTEXT`**（聚合历史/队列快照已证可超 `16 MiB`）。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| E        |     12 | **第 3 批 `V20` 落 2 列 `MEDIUMTEXT`**（`ma_message.attributes_json`、`ma_operation_work.payload_json`）；**第 4 批 `V22` 落 6 列 `TEXT`**（`ma_event_stream.output_ranges_json`、`ma_operation.lifecycle_effects_receipt_json`、`ma_storage.registration_json`、`ma_side_query.usage_json`、`ma_session_worktree.{plan_json, identity_json}`，已于 PR #23343 加固）；**第 4 批 `V22` 落 2 列 `MEDIUMTEXT`**（`ma_runtime_stage.entry_json`、`ma_session_record.options_json`，已于 PR #23343 加固）；**2 列保留 `LONGTEXT`**（`ma_operation.{request_json, result_json}`）。                                                                    |
+| **合计** | **56** | **`V18`–`V20` + `V22` 累计收窄 47 列**（28 列 `TEXT` + 19 列 `MEDIUMTEXT`）；**保留 `LONGTEXT` 9 列**（8 列长期保留 + 1 列暂缓 `ma_request_receipt.result_json`）。                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 #### A 组 — 22 列（`TEXT` 候选）
 
@@ -372,8 +481,8 @@ FROM <table_name>;
 
 | #   | 表.字段                                        | 生产写入方                                                                       | 编码后 UTF-8 字节上限 / 不确定性                                                                                                                                                             | 选型与依据                                                                                                |
 | --- | ---------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| 23  | `ma_client_files_request.payload_json`         | `ClientFilesRelayStore.enqueue`                                                  | 默认 **61,440 B**，但 `qwen.managed-agent.client-files.max-payload-bytes` 仅校验 `>= 1`（`ManagedAgentProperties.java:393-395`），无配置上界。                                               | `MEDIUMTEXT`（需同步补配置上界 `<= 16,777,215`；若目标 `TEXT` 须加 `<= 65,535` 硬上限）。                 |
-| 24  | `ma_client_files_request.response_json`        | `ClientFilesRelayStore.answer`                                                   | 同 #23（默认 `61,440 B`，配置无上界）。                                                                                                                                                      | `MEDIUMTEXT`（同 #23）。                                                                                  |
+| 23  | `ma_client_files_request.payload_json`         | `ClientFilesRelayStore.enqueue`                                                  | 默认 **61,440 B**；PR #23343 已为 `qwen.managed-agent.client-files.max-payload-bytes` 补齐 `<= 16,777,215` 上界并在 `ClientFilesRelayStore` 强制校验 UTF-8 字节数。                          | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                       |
+| 24  | `ma_client_files_request.response_json`        | `ClientFilesRelayStore.answer`                                                   | 同 #23（默认 `61,440 B`，PR #23343 已补齐 `<= 16,777,215` 配置与存储上界）。                                                                                                                 | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                       |
 | 25  | `ma_message.parts_json`                        | `ProjectedMessageParts.writeItem`、`AgentMessageProjection.upsertItem`（`'[]'`） | **精确 65,536 B（含边界）**——仅当 `bytes.length > 64 * 1024` 才转存 `ma_resource`（`ProjectedMessageParts.java:90`、`ProjectedMessageBatchPreparation.java:438`），**比 `TEXT` 多 1 字节**。 | `MEDIUMTEXT`（**第 3 批 / V20**；保留既有 65,536 B 内联契约，未来若改 `> 65535` 仍可继续缩容至 `TEXT`）。 |
 | 26  | `ma_public_event.text`                         | `JdbcManagedTaskEventStore.appendOutput`                                         | **精确 65,536 B**（`MAX_OUTPUT_CHARS = 16,384` 码点 × 4 字节 UTF-8 = 65,536 B，**比 `TEXT` 多 1 字节**）。                                                                                   | `MEDIUMTEXT`（**第 3 批 / V20**；保留合法 16,384 码点辅助平面文本）。                                     |
 | 27  | `ma_runtime_binding.resource_handle_json`      | `JdbcRuntimeBindingRepository.insertBinding`、`updateBinding`                    | **精确 65,536 B（含边界）**（`RuntimeResourceHandle.MAXIMUM_BYTES = 64 * 1024`，**比 `TEXT` 多 1 字节**）。                                                                                  | `MEDIUMTEXT`（**第 3 批 / V20**；保留合法 65,536 字节句柄契约）。                                         |
@@ -381,22 +490,22 @@ FROM <table_name>;
 
 #### C 组 — 14 列（超过 `TEXT` 上限）
 
-| #   | 表.字段                                             | 生产写入方                                                                                                                                                                                                                                                                                   | 编码后 UTF-8 字节上限 / 不确定性                                                                                                                                                                                               | 选型与依据                                                                                          |
-| --- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| 29  | `ma_agent_definition.definition_json`               | `JdbcManagedAgentDefinitionStore.insertRevision`                                                                                                                                                                                                                                             | **无界**：`instructions` 允许 100 万 UTF-16 字符（转义后达 6 MB），且含 7 个无界 `Map<String, Object>` 字段，创建时无总字节上限。                                                                                              | **保留 `LONGTEXT`**（在 `ManagedAgentDefinitionService` 增加 `<= 16 MiB` 显式总字节上限前不缩容）。 |
-| 30  | `ma_channel_instance.policy_json`                   | `JdbcChannelInstanceStore.register`                                                                                                                                                                                                                                                          | 常规上限 **~265 KiB–1.6 MiB**（最多 1,024 个 `allowedSenders`）；不确定性：`ChannelPolicy.allowedSenders` 单项缺少 `@Size(max = 256)`。                                                                                        | `MEDIUMTEXT`（缩容前补单项 `@Size` 限制）。                                                         |
-| 31  | `ma_extension_package.permission_declarations_json` | `JdbcExtensionPackageRepository.preparePublish`                                                                                                                                                                                                                                              | 推模式 **<= 8 MiB** / 拉模式 **<= ~16 MiB**（上游受 `HostedHarnessClient` 8 MiB 或 `ma_harness_request.reply_body MEDIUMBLOB` 16,777,215 B 约束）。                                                                            | `MEDIUMTEXT`（落在上游 16 MiB `MEDIUMBLOB` 边界内）。                                               |
-| 32  | `ma_public_event.data_json`                         | `AgentEventJournal.appendEvents`、`appendPublicEventsIfAbsent`、`appendEvent`、`TurnDeltaReconciliation`                                                                                                                                                                                     | **无界**：`turn.accepted` 内嵌完整 `ma_turn.input_json`（纯文本可达 `>= 24 MB`），且对账补发的助手文本增量无字节上限。                                                                                                         | **保留 `LONGTEXT`**（已证可超 `MEDIUMTEXT`）。                                                      |
-| 33  | `ma_request_receipt.result_json`                    | 10 个命名空间写入方（`JdbcManagedSessionSkills`、`JdbcAutomationLedgerStore`、`JdbcDefinitionPreparationStore`、`ManagedMemoryStore`、`AgentSessionPolicies`、`JdbcShellEnvironmentStore`、`WorkspaceCreationStore`、`ManagedReceipts`、`ManagedStatusQueryStore`、`ManagedSideQueryStore`） | 仓库内受限命名空间上限 **~2.11 MiB**（`SESSION_CREATE_ACTOR` 2 MiB skills + pins；`AUTOMATION` ~400 KiB）。不确定性：SPI `SOURCE_DEFINITION_PREPARATION`（`AgentDefinition.metadata`）与自定义 `MemoryProvider` 无存储层上限。 | `MEDIUMTEXT`（需在存储层明确或加固 SPI 回执 `<= 16 MiB` 上限；否则维持 `LONGTEXT`）。               |
-| 34  | `ma_runtime_binding.loss_evidence_json`             | `JdbcRuntimeBindingRepository.insertBinding`、`updateBinding`                                                                                                                                                                                                                                | 最坏 **~156,000 B**（`RuntimeRecoveryEvidence.toJson` 对 64 KiB `resourceHandle.toJson()` 做二次 JSON 编码）。                                                                                                                 | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                                 |
-| 35  | `ma_runtime_binding.stop_evidence_json`             | `JdbcRuntimeBindingRepository.insertBinding`、`updateBinding`                                                                                                                                                                                                                                | 最坏 **~156,000 B**（与 #34 相同）。                                                                                                                                                                                           | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                                 |
-| 36  | `ma_runtime_binding.drain_receipt_json`             | `JdbcRuntimeBindingRepository.insertBinding`、`updateBinding`                                                                                                                                                                                                                                | 最坏 **~138,200 B**（`RuntimeDrainReceipt.toJson` 对 64 KiB `resourceHandle.toJson()` 做二次 JSON 编码）。                                                                                                                     | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                                 |
-| 37  | `ma_side_query.answer_text`                         | `ManagedSideQueryStore.snapshot`、`terminal`                                                                                                                                                                                                                                                 | **精确 1,048,576 B（1 MiB）**（`ManagedSideQueryStore.java:470` 直接按 UTF-8 字节拦截）。                                                                                                                                      | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                                 |
-| 38  | `ma_turn.input_json`                                | `AgentSessionCommands.insertTurn`                                                                                                                                                                                                                                                            | **>= 24 MB**（经 `ma_user_message` 晋升时可达 **~128 MB**）：`ManagedUserMessagePolicy.input` 对纯文本跳过 8 MiB 字节校验，仅限制 `<= 4,000,000` 码点。                                                                        | **保留 `LONGTEXT`**（在为纯文本补齐 `<= 16 MiB` 字节上限前不可缩容）。                              |
-| 39  | `ma_user_message.input_json`                        | `JdbcManagedUserMessageStore.command`                                                                                                                                                                                                                                                        | **~24 MB – ~128 MB**（与 #38 相同纯文本缺口，且 `Command.input` 缺少 `@Size(max = 100)` 块数限制）。                                                                                                                           | **保留 `LONGTEXT`**。                                                                               |
-| 40  | `ma_workspace.conflict_paths`                       | `JdbcChildWorkspaceStore.transition`                                                                                                                                                                                                                                                         | POSIX `PATH_MAX = 4,096` 下为 **~410 KiB – 2.46 MiB**（最多 100 条路径）；理论不确定性：Git 树路径在 Java 层无单路径长度上限。                                                                                                 | `MEDIUMTEXT`（可顺带补单路径上限）。                                                                |
-| 41  | `ma_tool_execution.reference_json`                  | `ToolExecutionRows.insertExecution`                                                                                                                                                                                                                                                          | 直调 `POST /executions` 可达 **~8 MiB**（`MAXIMUM_REQUEST_BYTES = 8 MiB`）；理论存在 `WriteBigDecimalAsPlain` 膨胀边界。                                                                                                       | `MEDIUMTEXT`（缩容前建议增加编码后字节护栏以关闭 `WriteBigDecimalAsPlain` 膨胀）。                  |
-| 42  | `ma_tool_execution.result_json`                     | `ToolExecutionRows.updateExecution`（经 `JdbcToolExecutionRepository`、`JdbcToolExecutionObservations`）                                                                                                                                                                                     | 正常 Worker 响应 **<= ~1.005 MiB**（`TOOL_RESULT_LIMIT_BYTES + 4096` + 诊断信息）；同样存在理论 `WriteBigDecimalAsPlain` 膨胀边界。                                                                                            | `MEDIUMTEXT`（同 #41）。                                                                            |
+| #   | 表.字段                                             | 生产写入方                                                                                                                                                                                                                                                                                   | 编码后 UTF-8 字节上限 / 不确定性                                                                                                                                                                                                 | 选型与依据                                                                                          |
+| --- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| 29  | `ma_agent_definition.definition_json`               | `JdbcManagedAgentDefinitionStore.insertRevision`                                                                                                                                                                                                                                             | **无界**：`instructions` 允许 100 万 UTF-16 字符（转义后达 6 MB），且含 7 个无界 `Map<String, Object>` 字段，创建时无总字节上限。                                                                                                | **保留 `LONGTEXT`**（在 `ManagedAgentDefinitionService` 增加 `<= 16 MiB` 显式总字节上限前不缩容）。 |
+| 30  | `ma_channel_instance.policy_json`                   | `JdbcChannelInstanceStore.register`                                                                                                                                                                                                                                                          | 常规上限 **~265 KiB–1.6 MiB**（最多 1,024 个 `allowedSenders`）；PR #23343 已补齐 `allowedSenders` 单项 `@Size(max = 256)` 与 `JdbcChannelInstanceStore` `<= 16,777,215 B` UTF-8 校验。                                          | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 31  | `ma_extension_package.permission_declarations_json` | `JdbcExtensionPackageRepository.preparePublish`                                                                                                                                                                                                                                              | 推模式 **<= 8 MiB** / 拉模式 **<= ~16 MiB**（受上游 `HostedHarnessClient` 8 MiB 或 `ma_harness_request.reply_body MEDIUMBLOB` 16,777,215 B 约束）；PR #23343 已在 `JdbcExtensionPackageRepository` 补齐 `<= 16,777,215 B` 护栏。 | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 32  | `ma_public_event.data_json`                         | `AgentEventJournal.appendEvents`、`appendPublicEventsIfAbsent`、`appendEvent`、`TurnDeltaReconciliation`                                                                                                                                                                                     | **无界**：`turn.accepted` 内嵌完整 `ma_turn.input_json`（纯文本可达 `>= 24 MB`），且对账补发的助手文本增量无字节上限。                                                                                                           | **保留 `LONGTEXT`**（已证可超 `MEDIUMTEXT`）。                                                      |
+| 33  | `ma_request_receipt.result_json`                    | 10 个命名空间写入方（`JdbcManagedSessionSkills`、`JdbcAutomationLedgerStore`、`JdbcDefinitionPreparationStore`、`ManagedMemoryStore`、`AgentSessionPolicies`、`JdbcShellEnvironmentStore`、`WorkspaceCreationStore`、`ManagedReceipts`、`ManagedStatusQueryStore`、`ManagedSideQueryStore`） | 仓库内受限命名空间上限 **~2.11 MiB**（`SESSION_CREATE_ACTOR` 2 MiB skills + pins；`AUTOMATION` ~400 KiB）。不确定性：SPI `SOURCE_DEFINITION_PREPARATION`（`AgentDefinition.metadata`）与自定义 `MemoryProvider` 无存储层上限。   | `MEDIUMTEXT`（需在存储层明确或加固 SPI 回执 `<= 16 MiB` 上限；否则维持 `LONGTEXT`）。               |
+| 34  | `ma_runtime_binding.loss_evidence_json`             | `JdbcRuntimeBindingRepository.insertBinding`、`updateBinding`                                                                                                                                                                                                                                | 最坏 **~156,000 B**（`RuntimeRecoveryEvidence.toJson` 对 64 KiB `resourceHandle.toJson()` 做二次 JSON 编码）。                                                                                                                   | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                                 |
+| 35  | `ma_runtime_binding.stop_evidence_json`             | `JdbcRuntimeBindingRepository.insertBinding`、`updateBinding`                                                                                                                                                                                                                                | 最坏 **~156,000 B**（与 #34 相同）。                                                                                                                                                                                             | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                                 |
+| 36  | `ma_runtime_binding.drain_receipt_json`             | `JdbcRuntimeBindingRepository.insertBinding`、`updateBinding`                                                                                                                                                                                                                                | 最坏 **~138,200 B**（`RuntimeDrainReceipt.toJson` 对 64 KiB `resourceHandle.toJson()` 做二次 JSON 编码）。                                                                                                                       | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                                 |
+| 37  | `ma_side_query.answer_text`                         | `ManagedSideQueryStore.snapshot`、`terminal`                                                                                                                                                                                                                                                 | **精确 1,048,576 B（1 MiB）**（`ManagedSideQueryStore.java:470` 直接按 UTF-8 字节拦截）。                                                                                                                                        | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                                 |
+| 38  | `ma_turn.input_json`                                | `AgentSessionCommands.insertTurn`                                                                                                                                                                                                                                                            | **>= 24 MB**（经 `ma_user_message` 晋升时可达 **~128 MB**）：`ManagedUserMessagePolicy.input` 对纯文本跳过 8 MiB 字节校验，仅限制 `<= 4,000,000` 码点。                                                                          | **保留 `LONGTEXT`**（在为纯文本补齐 `<= 16 MiB` 字节上限前不可缩容）。                              |
+| 39  | `ma_user_message.input_json`                        | `JdbcManagedUserMessageStore.command`                                                                                                                                                                                                                                                        | **~24 MB – ~128 MB**（与 #38 相同纯文本缺口，且 `Command.input` 缺少 `@Size(max = 100)` 块数限制）。                                                                                                                             | **保留 `LONGTEXT`**。                                                                               |
+| 40  | `ma_workspace.conflict_paths`                       | `JdbcChildWorkspaceStore.transition`                                                                                                                                                                                                                                                         | POSIX `PATH_MAX = 4,096` 下为 **~410 KiB – 2.46 MiB**（最多 100 条路径）；PR #23343 已在 `ChildWorkspaceService` 补齐单路径截断与 `4 MiB` 预算，并在 `JdbcChildWorkspaceStore` 补 `<= 16,777,215 B` 护栏。                       | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 41  | `ma_tool_execution.reference_json`                  | `ToolExecutionRows.insertExecution`                                                                                                                                                                                                                                                          | 直调 `POST /executions` 可达 **~8 MiB**（`MAXIMUM_REQUEST_BYTES = 8 MiB`）；PR #23343 已在 `ToolExecutionRecord` 与 `ToolExecutionRows` 强制含 `WriteBigDecimalAsPlain` 校验的 `<= 16,777,215 B` UTF-8 护栏。                    | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 42  | `ma_tool_execution.result_json`                     | `ToolExecutionRows.updateExecution`（经 `JdbcToolExecutionRepository`、`JdbcToolExecutionObservations`）                                                                                                                                                                                     | 正常 Worker 响应 **<= ~1.005 MiB**（`TOOL_RESULT_LIMIT_BYTES + 4096` + 诊断信息）；PR #23343 已在 `ToolExecutionRecord` 与 `ToolExecutionRows` 强制同等 `<= 16,777,215 B` UTF-8 护栏。                                           | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
 
 #### D 组 — 2 列（聚合快照）
 
@@ -407,35 +516,36 @@ FROM <table_name>;
 
 #### E 组 — 12 列（补齐写入方边界后再决策）
 
-| #   | 表.字段                                       | 生产写入方                                                                                                                                                                      | 编码后 UTF-8 字节上限 / 不确定性                                                                                                                                                                   | 选型与依据                                                                                    |
-| --- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| 45  | `ma_event_stream.output_ranges_json`          | `JdbcManagedTaskEventStore.appendOutput`                                                                                                                                        | **键数无界**（`N` 个不同 `(captureId, streamId)` 对应 `2 + 88 × N` B；`BACKLOG_BOUND = 512` 不限制键数）。                                                                                         | `MEDIUMTEXT`（或补键数上限后评估 `TEXT`）。                                                   |
-| 46  | `ma_message.attributes_json`                  | `AgentMessageProjection.upsertItem`、`ProjectedMessageParts.writeItem`（`'{}'`）                                                                                                | `inputAttachments` 可达 **8,388,629 B（~8.00 MiB）**（受 `MAX_ATTACHMENT_INPUT_BYTES = 8 MiB` 限制）；其余形态 `<= ~1 MiB`。                                                                       | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                           |
-| 47  | `ma_operation.lifecycle_effects_receipt_json` | `JdbcWorkspaceLifecycleStore.saveLocked`、`AgentLifecycleOperations.beginLifecycle`                                                                                             | 规范形态 **~2.2 KiB**；未封闭键的 HTTP 传输上限为 **1 MiB**（`HttpSupport.MAXIMUM_JSON_BYTES`）。                                                                                                  | 在 `verifyEffects` 封闭键或加大小上限后选 `TEXT`，现状选 `MEDIUMTEXT`。                       |
-| 48  | `ma_operation.request_json`                   | 17 个生产写入类覆盖 30 种 `OperationKind`（重点：`WorkspaceIdentityReattestationStore`、`WorkspaceRecoveryStore`、`WorkspaceMigrationStore`、`JdbcPrWatchInjectionRepository`） | **无界**（`WorkspaceIdentityReattestationStore` 含无界 worktree 列表与 `1 MiB` Base64 文件；恢复/迁移请求允许 `<= 16 MiB`；`PR_WATCH_INJECT` 可达 ~65.9 KiB）。                                    | **保留 `LONGTEXT`**，待重认证与恢复请求限制远低于 16 MiB 后再评估。                           |
-| 49  | `ma_operation.result_json`                    | 13 个生产写入类（重点：`WorkspaceRecoveryStore.finish`、`JdbcSshWorkspaceStore.reserve`、`JdbcExternalOwnerRecoveryRepository.complete`）                                       | 可达 **~32 MiB+**（`WorkspaceRecoveryStore.finish` 对 `<= 16 MiB` Worker 消息中无大小限制的 `result` 做二次 JSON 编码）。                                                                          | 现状**保留 `LONGTEXT`**（为 `WorkspaceRecoveryStore.finish` 补结果上限后可转 `MEDIUMTEXT`）。 |
-| 50  | `ma_operation_work.payload_json`              | `WorkspaceOperations.insertWork`、`updateWork`、`RuntimeAdmissionFences.reserveControl`（`'{}'`）                                                                               | 最坏 **~520 KiB – 1.6 MiB**（`WorkspaceRecoveryStore.asset` 与 `sessionComplete` 对 `<= 256 KiB` 元数据/摘要做二次 JSON 编码）。                                                                   | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                           |
-| 51  | `ma_runtime_stage.entry_json`                 | `JdbcRuntimeStageStore.insertStageRow`                                                                                                                                          | **<= ~16 MiB**（受 `HttpRuntimeTransport.pullObservationsV3` 16 MiB 拉取上限约束；原始 `lines[]` 无单条上限，Fastjson2 `WriteNulls` 重编码接近 16,777,215 B 边界）。                               | `MEDIUMTEXT`（缩容前在 `stageBatch` 增加 `<= 15 MiB` 护栏）。                                 |
-| 52  | `ma_session_record.options_json`              | `JdbcManagedActionStore.apply`、`SideQueryConversation.save`                                                                                                                    | `ACTION` 可达 **~65,580 B**（`MAX_INLINE_RESOURCE_BYTES = 65,536 B` + Jackson 数字格式化，**超过 `TEXT` 65,535 B**）；`CONVERSATION` 约 5–35 KiB（`acceptedTurns` 键无单项长度上限）。             | `MEDIUMTEXT`（仅在显式限制 `<= 65,535 B` 后可改 `TEXT`）。                                    |
-| 53  | `ma_session_worktree.plan_json`               | `JdbcSessionWorktreeStore.admit`、`WorkspaceIdentityReattestationStore.complete`                                                                                                | 典型 **~1–2 KiB**；极端 OS `PATH_MAX` 路径下 **~41–50 KiB**（封闭 21 字段 `Plan` 记录）。                                                                                                          | `TEXT`（第 4 批+，可顺带为 `commonDirectory` 补显式长度校验）。                               |
-| 54  | `ma_session_worktree.identity_json`           | `JdbcSessionWorktreeStore.complete`、`WorkspaceIdentityReattestationStore.complete`                                                                                             | 典型 **~0.5–9 KiB**；极端路径 **~25–50 KiB**；理论恶意 SSH 未封闭 `target` 映射可达 ~65.5 KiB（`RECORD_LIMIT = 64 KiB`）。                                                                         | 在 `SshSessionWorktreeOperations.encodeIdentity` 封闭 `target` 键后选 `TEXT`。                |
-| 55  | `ma_side_query.usage_json`                    | `ManagedSideQueryStore.snapshot`、`terminal`                                                                                                                                    | 典型 **~200 B – 2 KiB**；Java 层**无上限校验**（`snapshot` 未对 `result.usage()` 做大小或结构限制）。                                                                                              | 在 `ManagedSideQueryStore.snapshot` 补 `<= 8–16 KiB` 上限后选 `TEXT`，现状选 `MEDIUMTEXT`。   |
-| 56  | `ma_storage.registration_json`                | `WorkspaceStorageGuard.prepareAlias`、`ExternalStorageRegistrationStore`、`JdbcSshWorkspaceStore.reserve`                                                                       | `LOCAL <= 168 B`、`EXTERNAL <= 5.5 KiB`、`EPHEMERAL <= 2.6 KiB`、`SSH_LOCAL` 正常 **~1.8–4 KiB**（因 `SshWorkspaceService.register` 未封闭 `identity` 且复制到 `marker`，理论最坏 **~128 KiB**）。 | 对 SSH `identity` 键做白名单过滤后选 `TEXT`，现状选 `MEDIUMTEXT`。                            |
+| #   | 表.字段                                       | 生产写入方                                                                                                                                                                      | 编码后 UTF-8 字节上限 / 不确定性                                                                                                                                                      | 选型与依据                                                                                    |
+| --- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| 45  | `ma_event_stream.output_ranges_json`          | `JdbcManagedTaskEventStore.appendOutput`                                                                                                                                        | PR #23343 已在 `JdbcManagedTaskEventStore` 强制 `<= 65,535 B` UTF-8 上限。                                                                                                            | `TEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 46  | `ma_message.attributes_json`                  | `AgentMessageProjection.upsertItem`、`ProjectedMessageParts.writeItem`（`'{}'`）                                                                                                | `inputAttachments` 可达 **8,388,629 B（~8.00 MiB）**（受 `MAX_ATTACHMENT_INPUT_BYTES = 8 MiB` 限制）；其余形态 `<= ~1 MiB`。                                                          | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                           |
+| 47  | `ma_operation.lifecycle_effects_receipt_json` | `JdbcWorkspaceLifecycleStore.saveLocked`、`AgentLifecycleOperations.beginLifecycle`                                                                                             | 规范形态 **~2.2 KiB**；PR #23343 已在 `JdbcWorkspaceLifecycleStore` 强制 `<= 65,535 B` UTF-8 上限。                                                                                   | `TEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 48  | `ma_operation.request_json`                   | 17 个生产写入类覆盖 30 种 `OperationKind`（重点：`WorkspaceIdentityReattestationStore`、`WorkspaceRecoveryStore`、`WorkspaceMigrationStore`、`JdbcPrWatchInjectionRepository`） | **无界**（`WorkspaceIdentityReattestationStore` 含无界 worktree 列表与 `1 MiB` Base64 文件；恢复/迁移请求允许 `<= 16 MiB`；`PR_WATCH_INJECT` 可达 ~65.9 KiB）。                       | **保留 `LONGTEXT`**，待重认证与恢复请求限制远低于 16 MiB 后再评估。                           |
+| 49  | `ma_operation.result_json`                    | 13 个生产写入类（重点：`WorkspaceRecoveryStore.finish`、`JdbcSshWorkspaceStore.reserve`、`JdbcExternalOwnerRecoveryRepository.complete`）                                       | 可达 **~32 MiB+**（`WorkspaceRecoveryStore.finish` 对 `<= 16 MiB` Worker 消息中无大小限制的 `result` 做二次 JSON 编码）。                                                             | 现状**保留 `LONGTEXT`**（为 `WorkspaceRecoveryStore.finish` 补结果上限后可转 `MEDIUMTEXT`）。 |
+| 50  | `ma_operation_work.payload_json`              | `WorkspaceOperations.insertWork`、`updateWork`、`RuntimeAdmissionFences.reserveControl`（`'{}'`）                                                                               | 最坏 **~520 KiB – 1.6 MiB**（`WorkspaceRecoveryStore.asset` 与 `sessionComplete` 对 `<= 256 KiB` 元数据/摘要做二次 JSON 编码）。                                                      | `MEDIUMTEXT`（**第 3 批 / V20**）。                                                           |
+| 51  | `ma_runtime_stage.entry_json`                 | `JdbcRuntimeStageStore.insertStageRow`                                                                                                                                          | **<= ~16 MiB**（受 `HttpRuntimeTransport.pullObservationsV3` 16 MiB 拉取上限约束）；PR #23343 已在 `RuntimeStageStore` 与 `JdbcRuntimeStageStore` 强制 `<= 16,777,215 B` UTF-8 护栏。 | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                           |
+| 52  | `ma_session_record.options_json`              | `JdbcManagedActionStore.apply`、`SideQueryConversation.save`                                                                                                                    | `ACTION` 可达 **~65,580 B**；PR #23343 已在 `ManagedActionJournalValidation` 与 `SideQueryConversation` 强制 `<= 16,777,215 B` UTF-8 上限并限制单 turn ID `<= 512 B`。                | `MEDIUMTEXT`（**第 4 批 / V22**；PR #23343 加固）。                                           |
+| 53  | `ma_session_worktree.plan_json`               | `JdbcSessionWorktreeStore.admit`、`WorkspaceIdentityReattestationStore.complete`                                                                                                | 典型 **~1–2 KiB**；封闭 21 字段 `Plan` 记录已由 PR #23343 在 `JdbcSessionWorktreeStore` 强制 `<= 65,535 B` UTF-8 上限。                                                               | `TEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 54  | `ma_session_worktree.identity_json`           | `JdbcSessionWorktreeStore.complete`、`WorkspaceIdentityReattestationStore.complete`                                                                                             | 典型 **~0.5–9 KiB**；PR #23343 已在 `SshSessionWorktreeOperations` 封闭 SSH `target` 键并在 `JdbcSessionWorktreeStore` 强制 `<= 65,535 B` UTF-8 上限。                                | `TEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 55  | `ma_side_query.usage_json`                    | `ManagedSideQueryStore.snapshot`、`terminal`                                                                                                                                    | 典型 **~200 B – 2 KiB**；PR #23343 已在 `SideQueryRequests` 强制编码后 `<= 32,768 B` UTF-8 上限。                                                                                     | `TEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
+| 56  | `ma_storage.registration_json`                | `WorkspaceStorageGuard.prepareAlias`、`ExternalStorageRegistrationStore`、`JdbcSshWorkspaceStore.reserve`                                                                       | `LOCAL <= 168 B`、`EXTERNAL <= 5.5 KiB`、`EPHEMERAL <= 2.6 KiB`、`SSH_LOCAL ~1.8–4 KiB`；PR #23343 已对 SSH `identity` 键做白名单过滤并强制 `<= 65,535 B` UTF-8 上限。                | `TEXT`（**第 4 批 / V22**；PR #23343 加固）。                                                 |
 
 ## 上线顺序、旧版本行为与回滚
 
 ### 旧版本二进制行为
 
 由于 `V18__narrow_session_turn_bounded_text_columns.sql`、
-`V19__narrow_remaining_group_a_bounded_text_columns.sql` 与
-`V20__narrow_bounded_mediumtext_columns.sql` 均**未**标记 `compat_`，旧版本
-（`V17`、`V18` 或 `V19`）二进制连接已升级至更新缩容版本（`V18`、`V19` 或 `V20`）
-的数据库时，三条启动与检查路径均会 fail-closed 拒绝：
+`V19__narrow_remaining_group_a_bounded_text_columns.sql`、
+`V20__narrow_bounded_mediumtext_columns.sql` 与
+`V22__narrow_hardened_large_text_columns.sql` 均**未**标记 `compat_`，旧版本
+（`V17`–`V21`）二进制连接已升级至更新缩容版本（`V18`–`V22`）的数据库时，三条启
+动与检查路径均会 fail-closed 拒绝：
 
 - **Server Flyway 启动（`ManagedSchemaConfiguration`）**：在 `flyway.migrate()`
-  之前拒绝，报错 `Database schema version 20 is newer than or unsupported by
-this server distribution (latest supported: 19)`（`V17`/`V18` 二进制则报首个不
-  受支持的新版本 `18`/`19`）。
+  之前拒绝，报错 `Database schema version 22 is newer than or unsupported by
+this server distribution (latest supported: 21)`（更旧二进制则报首个不受支持的
+  新版本）。
 - **Broker / 嵌入式启动（`ManagedSchema.initialize` / `validate`）**：在校验
   未标记兼容的未来迁移历史时拒绝；即使在无历史表的 MySQL 目录上，
   `ManagedSchemaCatalog` 也会因期望 `LONGTEXT` 而实为 `TEXT` 或 `MEDIUMTEXT`
@@ -446,45 +556,49 @@ this server distribution (latest supported: 19)`（`V17`/`V18` 二进制则报�
 
 ### 上线顺序
 
-1. 升级前执行一致性数据库备份。
-2. 对每个待执行批次（`V18`、`V19` 及/或 `V20`）运行只读聚合 `OCTET_LENGTH` 预
-   检 SQL；若任一 `oversized_*` 非零，立即中止并排查（禁止日志打印或截断原文）。
-3. 排空或停止旧版本（`V17`/`V18`/`V19`）副本，避免切流期间旧进程重启连到已升
-   级库。
-4. 启动 `V20` Server：`ManagedSchemaConfiguration` 会校验当前已应用结构、再次运
-   行纯聚合 `OCTET_LENGTH` 预检护栏、执行待迁移脚本（`V18`–`V20`）并校验目标
+1. 先部署第 4a 批写入方与配置边界加固版本
+   （[PR #23343](https://github.com/QwenLM/qwen-code/pull/23343)），再执行
+   `V22`，确保线上写入方不再产生新的超限行。
+2. 升级前执行一致性数据库备份。
+3. 对每个待执行批次（`V18`、`V19`、`V20` 及/或 `V22`）运行只读聚合
+   `OCTET_LENGTH` 预检 SQL；若任一 `oversized_*` 非零，立即中止并排查（禁止日
+   志打印或截断原文）。
+4. 排空或停止旧版本（`V17`–`V21`）副本，避免切流期间旧进程重启连到已升级库。
+5. 启动 `V22` Server：`ManagedSchemaConfiguration` 会校验当前已应用结构、再次运
+   行纯聚合 `OCTET_LENGTH` 预检护栏、执行待迁移脚本（`V18`–`V22`）并校验目标
    `TEXT` 与 `MEDIUMTEXT` 结构。
-5. 升级并启动 Broker / Worker 实例。
+6. 升级并启动 Broker / Worker 实例。
 
 ### 回滚方案
 
-类型缩容不属于纯增量 `compat` 策略，因此 `V17`、`V18` 与 `V19` 二进制无法直接
-在 `V20` 库上启动：
+类型缩容不属于纯增量 `compat` 策略，因此 `V17`–`V21` 二进制无法直接在 `V22` 库
+上启动：
 
-- **首选回滚**：停止 `V20` 写入，恢复升级前数据库备份，再启动旧版本二进制。
+- **首选回滚**：停止 `V22` 写入，恢复升级前数据库备份，再启动旧版本二进制。
 - **保留新数据的前向修复**：严禁手动删除 `flyway_schema_history` 记录或运行
-  `flyway repair`。应新增增量迁移（`V21+`）将受影响列重新扩宽为 `LONGTEXT`
+  `flyway repair`。应新增增量迁移（`V23+`）将受影响列重新扩宽为 `LONGTEXT`
   （或 `MEDIUMTEXT`）并发布修复版本。
 
 ## 设计决策与依据
 
 - **分批推进（第 1 批 `V18` 落 4 列 `TEXT` → 第 2 批 `V19` 落 A 组其余 18 列
-  `TEXT` → 第 3 批 `V20` 落 10 列已证 `MEDIUMTEXT`）**：第 1 批跑通共享 `TEXT`
-  工具链、聚合预检护栏、MySQL/H2 校验与发布流程；第 2 批完成 A 组全部 22 个已
-  证受限列；第 3 批在不改变任何应用层契约的前提下将 10 个已证 `<= 8 MiB` 的
-  B/C/E 组字段直接落到最终目标类型 `MEDIUMTEXT`，需先加固校验的字段留待第 4
-  批+。
+  `TEXT` → 第 3 批 `V20` 落 10 列已证 `MEDIUMTEXT` → 第 4a 批写入方加固 + 第
+  4b 批 `V22` 落 15 列加固 `TEXT`/`MEDIUMTEXT`）**：第 1 批跑通共享 `TEXT` 工
+  具链、聚合预检护栏、MySQL/H2 校验与发布流程；第 2 批完成 A 组全部 22 个已证
+  受限列；第 3 批在不改变任何应用层契约的前提下将 10 个已证 `<= 8 MiB` 的
+  B/C/E 组字段直接落到 `MEDIUMTEXT`；第 4 批将写入方/配置上限加固（PR #23343）
+  与 DDL 收窄（`V22`）解耦，使线上可先部署加固写入方再安全执行表结构收窄。
 - **由 `appliedPrefix` 与 `targetScripts` 自动推导缩容列的预检护栏**：只检查
   当前库中已存在且即将缩容的列（`LONGTEXT`/`MEDIUMTEXT -> TEXT` 上限 `65,535`
-  B；`LONGTEXT -> MEDIUMTEXT` 上限 `16,777,215` B），避免 `V1 -> V20` 跨版本
-  升级时查询尚未新增的列；同表列合并为单次聚合扫描；并天然复用至后续 `V21+`
+  B；`LONGTEXT -> MEDIUMTEXT` 上限 `16,777,215` B），避免 `V1 -> V22` 跨版本
+  升级时查询尚未新增的列；同表列合并为单次聚合扫描；并天然复用至后续 `V23+`
   缩容批次。
 - **`TEXT` 最小 `COLUMN_SIZE = 16,383` + MySQL 精确 `TYPE_NAME` 校验**：适配
   MySQL 8.4 `utf8mb4` 下 `CHARACTER_MAXIMUM_LENGTH = floor(65535 / 4) =
 16,383`，在 H2 上拦截 `TINYTEXT`（`63`/`255`）和窄 `VARCHAR`（`< 16,383`），
   并在 MySQL 上对 `TEXT`/`MEDIUMTEXT`/`LONGTEXT`/`TINYTEXT`/`VARCHAR` 保持精确
   fail-closed 类型漂移拒绝。
-- **`V18`、`V19` 与 `V20` 每列使用独立 `ALTER TABLE` 语句**：与
+- **`V18`、`V19`、`V20` 与 `V22` 每列使用独立 `ALTER TABLE` 语句**：与
   `V10`/`V16`/`V17` 保持一致，确保 H2 `MODE=MySQL` 与 MySQL 8.4 行为完全一致。
 
 ## 约束与风险
@@ -509,28 +623,33 @@ this server distribution (latest supported: 19)`（`V17`/`V18` 二进制则报�
     却为 `LONGTEXT`/`MEDIUMTEXT`/`TINYTEXT`/`VARCHAR`（以及期望 `LONGTEXT` 却
     为 `TEXT`）均失败。
   - `ManagedSchemaConfigurationTest`、`ManagedLocalH2MigrationTest` 与
-    `ManagedSchemaTextNarrowingTest`：`V20` 全新初始化、`V1..V19 -> V20` 升级、
-    `V19` 生成列与 `V19`/`V20` CHECK 约束保留、`V20` 下 `65,536` 字节内联契约保
-    留、存量行超过 `65,535` 字节（`TEXT`）或 `16,777,215` 字节（`MEDIUMTEXT`，
-    含多字节 UTF-8 与精确边界）时在 DDL 前中止且不泄露原文，以及
-    `V17`/`V18`/`V19` 旧版本在 Flyway 与 Broker 双路径拒绝 `V20` 数据库。
+    `ManagedSchemaTextNarrowingTest`：`V22` 全新初始化、`V1..V21 -> V22` 升级、
+    `V19`/`V20`/`V22` 生成列与 CHECK 约束保留（含 `ck_ma_storage_registered`、
+    `ck_ma_record_role`）、`V20` 下 `65,536` 字节内联契约保留、存量行超过
+    `65,535` 字节（`TEXT`）或 `16,777,215` 字节（`MEDIUMTEXT`，含多字节
+    UTF-8 与精确边界，覆盖 `V18`/`V19`/`V20`/`V22`）时在 DDL 前中止且不泄露原
+    文，以及 `V17`/`V18`/`V19`/`V21` 旧版本在 Flyway 与 Broker 双路径拒绝
+    `V22` 数据库。
   - Shell 环境变量与权限规则持久化测试：覆盖多字节 UTF-8、JSON 转义（`"`/`\`）、
     `null` 删除项、Session 更新、Turn 冻结快照与幂等重试。
   - `ClassSizeRatchetTest`、`ModuleArchitectureTest` 与两套 Checkstyle 规则。
-- **MySQL 8.4 集成测试（`ManagedSchemaMySqlIT` 与
-  `ManagedSchemaTextNarrowingMySqlIT`）**：
-  - 全新初始化（Flyway 与 Broker 一致性）及 `V10..V19 -> V20` 升级保留存量行、
+- **MySQL 8.4 集成测试（`ManagedSchemaMySqlIT`、
+  `ManagedSchemaTextNarrowingMySqlIT` 与
+  `ManagedSchemaBatch4TextNarrowingMySqlIT`）**：
+  - 全新初始化（Flyway 与 Broker 一致性）及 `V10..V21 -> V22` 升级保留存量行、
     生成列（`is_activation_record`、`is_provision_seeded`）与 CHECK 约束
-    （`ck_ma_session_model_config`、`ck_ma_session_external_package_child_proof`），
-    确认 A 组全部 22 列满足 `DATA_TYPE = 'text'`（`65,535` B）、第 3 批全部 10
-    列满足 `DATA_TYPE = 'mediumtext'`（`16,777,215` B）且可空性一致。
+    （`ck_ma_session_model_config`、`ck_ma_session_external_package_child_proof`、
+    `ck_ma_storage_registered`、`ck_ma_record_role`），确认全部 28 个收窄
+    `TEXT` 列满足 `DATA_TYPE = 'text'`（`65,535` B）、全部 19 个收窄
+    `MEDIUMTEXT` 列满足 `DATA_TYPE = 'mediumtext'`（`16,777,215` B）且可空性
+    一致。
   - 真实 MySQL `TEXT` 与 `MEDIUMTEXT` 元数据放行与精确类型漂移拒绝（`LONGTEXT`、
     `MEDIUMTEXT`、`TINYTEXT`、`VARCHAR(255)` vs `TEXT`；`LONGTEXT`、`TEXT` vs
-    `MEDIUMTEXT`；`TEXT` vs 保留 `LONGTEXT`）。
+    `MEDIUMTEXT`；`TEXT` vs 保留 `LONGTEXT`，含 `V22` 各列）。
   - 严格 SQL 模式下 `65,535` 字节（`TEXT`）与 `16,777,215` 字节（`MEDIUMTEXT`）
-    写入成功、`+1` 字节写入拒绝（MySQL 错误 1406）；`V17 -> V20`、`V18 -> V20`
-    与 `V19 -> V20` 存在超限存量行时在任何 `ALTER TABLE` 前中止（所有前序表均保
-    持升级前版本与类型不动）。
+    写入成功、`+1` 字节写入拒绝（MySQL 错误 1406）；`V17 -> V22`、`V18 -> V22`、
+    `V19 -> V22` 与 `V21 -> V22` 存在超限存量行时在任何 `ALTER TABLE` 前中止
+    （所有前序表均保持升级前版本与类型不动）。
 
 ## 验收标准
 
@@ -540,8 +659,9 @@ this server distribution (latest supported: 19)`（`V17`/`V18` 二进制则报�
   `TEXT`/`MEDIUMTEXT`/`LONGTEXT` 类型不匹配继续 fail-closed 拒绝，H2 元数据
   正确放行。
 - 存在超限存量行时迁移前护栏安全中止，不截断、不输出载荷原文。
-- 新增未标 `compat_` 的 `V18`（4 列 `TEXT`）、`V19`（18 列 `TEXT`）与 `V20`
-  （10 列 `MEDIUMTEXT`）迁移收窄 32 个已证受限列且不修改已发布 `V1`–`V19`，
-  在 H2 与真实 MySQL 8.4 上完成全新初始化、`V17`/`V18`/`V19 -> V20` 升级、生
-  成列兼容、`65,535`/`65,536` 与 `16,777,215`/`16,777,216` 边界、Shell/权限
-  业务流与 `V17`/`V18`/`V19` 旧版本拒绝验证。
+- 新增未标 `compat_` 的 `V18`（4 列 `TEXT`）、`V19`（18 列 `TEXT`）、`V20`
+  （10 列 `MEDIUMTEXT`）与 `V22`（6 列 `TEXT` + 9 列 `MEDIUMTEXT`）迁移收窄
+  47 个受限列且不修改已发布 `V1`–`V21`，在 H2 与真实 MySQL 8.4 上完成全新初
+  始化、`V17`/`V18`/`V19`/`V21 -> V22` 升级、生成列与 CHECK 约束兼容、
+  `65,535`/`65,536` 与 `16,777,215`/`16,777,216` 边界、Shell/权限业务流与
+  `V17`/`V18`/`V19`/`V21` 旧版本拒绝验证。

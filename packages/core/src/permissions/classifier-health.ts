@@ -31,12 +31,13 @@ export class ClassifierHealth {
         this.delay = this.retryAt = 0;
       } else if (result.serviceFailure) {
         if (this.failed) {
-          // Invalidate all outstanding reviews, not just the one that opened it.
+          // Outstanding reviews can no longer update state, not just the one
+          // that opened it.
           this.ignoreThrough = this.sequence;
           this.delay = Math.min(this.delay * 2 || 30_000, 300_000);
           this.retryAt = Date.now() + this.delay;
         }
-        this.failed = Math.max(id, this.failed);
+        this.failed = id;
       }
       return result;
     } finally {

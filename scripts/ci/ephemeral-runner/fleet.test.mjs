@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  link,
   readFile,
   readdir,
-  rename,
   rm,
   utimes,
   writeFile,
@@ -15,6 +15,10 @@ import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
 import { managerFixture } from './manager-test-fixture.mjs';
 import './runner-storage.test.mjs';
+import './fleet.lifecycle.test.mjs';
+import './fleet.r9.test.mjs';
+import './fleet.review2.test.mjs';
+import './fleet.compat.test.mjs';
 
 const config = {
   repo: 'owner/repo',
@@ -613,19 +617,25 @@ test('a malformed predecessor cannot select a standalone pool for cleanup or log
   const f = await managerFixture(t);
   const poolId = `fleet-${'a'.repeat(32)}`;
   for (const record of [
+    '{not json',
+    { repo: 42, poolId },
+    { poolId: 42 },
     { poolId: f.config.poolId },
     { poolId, retiredPools: [f.config.poolId] },
     { poolId, retiredPools: poolId },
   ]) {
-    await writeFile(
-      join(f.config.stateDir, 'fleet-pool.json'),
-      JSON.stringify({ repo: f.config.repo, ...record }),
-    );
+    const path = join(f.config.stateDir, 'fleet-pool.json');
+    const raw =
+      typeof record === 'string'
+        ? record
+        : JSON.stringify({ repo: f.config.repo, ...record });
+    await writeFile(path, raw);
     const manager = createManager(f.config, { ...f, fleetNodeId: 'a' });
     await assert.rejects(
       manager.start({ cleanupOnly: true }),
       /Invalid fleet pool state/,
     );
+    assert.equal(await readFile(path, 'utf8'), raw);
   }
   assert.deepEqual(f.calls, []);
 });
@@ -695,8 +705,8 @@ test(
     for (const replaced of [false, true]) {
       const manager = createManager(f.config, {
         ...f,
-        async rename(from, to) {
-          await rename(from, to);
+        async linkSlot(from, to) {
+          await link(from, to);
           await writeFile(lock, '99999999:foreign\n');
           if (replaced) {
             const state = JSON.parse(await readFile(slot, 'utf8'));
@@ -1611,18 +1621,24 @@ test('fleet refuses remote Docker before recovery', async () => {
 });
 
 test('rejects unsafe paired configurations before any report', async () => {
-  for (const serverUrl of [
-    'http://127.0.0.1.example',
-    'http://gateway.example',
-    'https://token@gateway.example',
-    'https://gateway.example/?token=foo',
-    'ftp://localhost',
+  for (const overrides of [
+    { version: 2 },
+    { nodeId: ' ' },
+    { deviceToken: 'device secret' },
+    { serverUrl: 'http://127.0.0.1.example' },
+    { serverUrl: 'http://gateway.example' },
+    { serverUrl: 'https://token@gateway.example' },
+    { serverUrl: 'https://gateway.example/?token=foo' },
+    { serverUrl: 'ftp://localhost' },
   ]) {
     await assert.rejects(
       runFleet(
         config,
-        { ...worker, serverUrl, allowInsecureHttp: true },
+        { ...worker, ...overrides, allowInsecureHttp: true },
         new AbortController().signal,
+        {
+          makeManager: () => assert.fail('invalid pairing reached the manager'),
+        },
       ),
       /Invalid paired worker/,
     );

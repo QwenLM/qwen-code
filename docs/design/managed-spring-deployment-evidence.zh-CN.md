@@ -8,7 +8,7 @@
 
 ## 装配
 
-`RuntimeBrokerConfiguration` 在发布内嵌 Broker 前拒绝共享安全等级，随后在其自身服务上一次性绑定范围，把初始关闭的准入对象交给宿主回调。标准 Spring Boot Starter 未导入 `BrokerSecurity` 时也执行此检查。宿主核验签发方、按时钟偏差调整期限、跨重启恢复版本下限、协调副本，并持续通过 `replace` 发布或撤销。缺省保持原行为。多义（即使指定主 Bean）、输入无效或接入失败均拒启；失败时关闭未发布的 Broker。不新增服务、轮询、逐请求 I/O，不改协议、schema 或 Provider SPI。
+`RuntimeBrokerConfiguration` 在发布内嵌 Broker 前拒绝共享安全等级，随后在其自身服务上一次性绑定范围，把初始关闭的准入对象交给宿主回调。标准 Spring Boot Starter 未导入 `BrokerSecurity` 时也执行此检查。宿主核验签发方、按时钟偏差调整期限、跨重启恢复版本下限、协调副本，并持续通过 `replace` 发布或撤销。缺省保持原行为。多义（即使指定主 Bean）、输入无效或接入失败均拒启；失败时关闭未发布的 Broker。此宿主装配不新增服务、轮询或逐请求 I/O，也不改 schema；外部 Shell 孤儿通道清理按[外部容器发布](2026-10-25-external-container-publication.zh-CN.md)扩展发布协议。
 
 ## 验收与限制
 
