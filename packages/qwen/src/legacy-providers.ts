@@ -460,14 +460,16 @@ export function findRecordedModel(
     normalizeRecordedEndpoint(baseUrl) === normalizedEndpoint;
   const isAvailable = (key: string) =>
     !protocol || (availableModelKeys?.has(key) ?? true);
+  // The Qwen account provider registers its models separately.
+  const isProviderAvailable = (id: string) =>
+    id === AuthType.QWEN_SUBSCRIPTION ||
+    isAvailable(`${id}/${endpointModelId}`);
   const providerAt = (matchesEndpoint: (baseUrl: string) => boolean) =>
     candidates.find(
       ([id, provider]) =>
         typeof provider['baseUrl'] === 'string' &&
         matchesEndpoint(provider['baseUrl']) &&
-        // The Qwen account provider registers its models separately.
-        (id === AuthType.QWEN_SUBSCRIPTION ||
-          isAvailable(`${id}/${endpointModelId}`)),
+        isProviderAvailable(id),
     );
   if (!recorded.authType) {
     const atAddress = endpoint
@@ -517,7 +519,9 @@ export function findRecordedModel(
   if (implicit) return implicit;
 
   const fallback = findRoutingProvider(
-    protocol ? Object.fromEntries(protocolProviders) : providers,
+    protocol
+      ? Object.fromEntries(candidates.filter(([id]) => isProviderAvailable(id)))
+      : providers,
     selector,
   );
   return fallback && `${fallback.id}/${fallback.modelId}`;

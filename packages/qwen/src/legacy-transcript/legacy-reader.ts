@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { AuthType } from '@qwen-code/resource';
 import {
   normalizeLegacyModelId,
   normalizeProtocol,
@@ -473,13 +474,18 @@ export function readLegacySession(
   }
 
   const { modelId: executionModelId, authType } = executionContext ?? {};
-  const inferredProtocol =
+  const inferredAuthType =
     typeof latestModel?.modelId === 'string' &&
     executionModelId !== undefined &&
     normalizeLegacyModelId(latestModel.modelId) ===
       normalizeLegacyModelId(executionModelId)
-      ? normalizeProtocol(authType)
+      ? authType
       : undefined;
+  const inferredProtocol = normalizeProtocol(inferredAuthType);
+  const inferredRoute =
+    inferredAuthType === AuthType.QWEN_SUBSCRIPTION
+      ? { authType: inferredAuthType }
+      : { ...(inferredProtocol && { inferredProtocol }) };
 
   if (!latestApprovalMode) {
     // A user snapshot can preserve Plan without importing execution permissions.
@@ -500,7 +506,7 @@ export function readLegacySession(
     title: resolvedTitle,
     model: latestModel && {
       ...latestModel,
-      ...(sessionModel ?? (inferredProtocol ? { inferredProtocol } : {})),
+      ...(sessionModel ?? inferredRoute),
     },
     approvalMode: latestApprovalMode,
     workflowMode: latestWorkflowMode,

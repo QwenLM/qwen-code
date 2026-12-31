@@ -8,6 +8,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { findRecordedModel } from '../legacy-providers.js';
+import { createModelLookup } from '../legacy-settings-keys.js';
 import {
   filterMergedSessions,
   listMergedSessions,
@@ -585,6 +587,35 @@ describe('prepareLegacyTranscripts & on-demand catalog', () => {
         );
       },
     );
+
+    it('restores the recorded Qwen account when a custom provider has the same model', () => {
+      const model = 'qwen3.8-max';
+      const { dstPath } = writeSession(projectCwd, [
+        {
+          ...turn[0]!,
+          executionContext: { modelId: model, authType: 'qwen-subscription' },
+        },
+        { ...turn[1]!, model },
+      ]);
+      const lookup = createModelLookup({
+        providers: {
+          'qwen-subscription': { models: [{ model }] },
+          alibaba: { models: [{ model }] },
+        },
+        model: { name: `alibaba/${model}` },
+      });
+
+      materializeLegacySessionById(id, {
+        cwd: projectCwd,
+        env: env(),
+        argv: [],
+        resolveModelId: (recorded) => findRecordedModel(lookup, recorded),
+      });
+
+      expect(fs.readFileSync(dstPath, 'utf8')).toMatch(
+        /"type":"runtime-config",.*"model":"qwen-subscription\/qwen3\.8-max"/,
+      );
+    });
 
     it('keeps the recorded id of a model no provider has', () => {
       const { dstPath } = writeSession(projectCwd, turn);

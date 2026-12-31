@@ -126,22 +126,25 @@ describe('findRecordedModel', () => {
     ).toBe('openai-2/shared');
   });
 
-  it('uses a registered provider when an unavailable provider matches the recorded address exactly', () => {
-    const baseUrl = 'http://shared/v1';
-    const lookup = createModelLookup({
-      providers: {
-        unavailable: { baseUrl, model: 'shared' },
-        gateway: { baseUrl: `${baseUrl}/`, model: 'shared' },
-      },
-    });
+  it.each(['http://shared/v1/', 'http://gateway/v1'])(
+    'uses a registered provider at %s when the recorded address is unavailable',
+    (gatewayUrl) => {
+      const baseUrl = 'http://shared/v1';
+      const lookup = createModelLookup({
+        providers: {
+          unavailable: { baseUrl, model: 'shared' },
+          gateway: { baseUrl: gatewayUrl, model: 'shared' },
+        },
+      });
 
-    expect(
-      findRecordedModel(
-        { ...lookup, availableModelKeys: new Set(['gateway/shared']) },
-        { modelId: 'shared', authType: 'openai', baseUrl },
-      ),
-    ).toBe('gateway/shared');
-  });
+      expect(
+        findRecordedModel(
+          { ...lookup, availableModelKeys: new Set(['gateway/shared']) },
+          { modelId: 'shared', authType: 'openai', baseUrl },
+        ),
+      ).toBe('gateway/shared');
+    },
+  );
 
   it('matches the account provider at the recorded address when custom providers have the same model', () => {
     const baseUrl = 'https://api.qwen.ai/compatible-mode/v1';
