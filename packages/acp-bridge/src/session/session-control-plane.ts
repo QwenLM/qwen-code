@@ -1752,6 +1752,7 @@ function broadcastTurnComplete(
         ...(meta?.[META_KEYS.promptBlocked] === true
           ? { promptBlocked: true }
           : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2048,6 +2049,7 @@ function broadcastTurnError(
         ...(toolCallCount !== undefined ? { toolCallCount } : {}),
         ...(toolCallLimit !== undefined ? { toolCallLimit } : {}),
         ...(promptId ? { promptId } : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
