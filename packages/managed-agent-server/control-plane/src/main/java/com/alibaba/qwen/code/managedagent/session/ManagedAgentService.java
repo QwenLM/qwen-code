@@ -2630,7 +2630,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                         visible && approvalSupported && mayChangeContext
                                 && (!Boolean.FALSE.equals(foregroundShell)
                                         // A withdrawn external-Shell mode must stay switchable
-                                        // so the owner can recover the Session.
+                                        // so Sessions created asking can recover by switching
+                                        // back to default; a Session created with yolo still
+                                        // needs the capability restored.
                                         || WorkspaceToolProfiles.isExternalShell(session.toolProfile())),
                         // Unbound Turns skip the Workspace admission conjuncts
                         // (requireSubmitterFacts only enforces them when bound),
