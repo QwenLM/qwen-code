@@ -51,7 +51,7 @@ it('shows devices independently from local records and refreshes both', async ()
   const root = createRoot(host);
   let failed = false;
   const request = async (path: string) => {
-    if (path === '/v1/personal-workers/nodes') {
+    if (path.startsWith('/v1/personal-workers/nodes')) {
       return failed
         ? new Response(null, { status: 503 })
         : Response.json({
@@ -113,8 +113,8 @@ it('shows devices independently from local records and refreshes both', async ()
     expect(row.textContent).toContain('ID: 123456789012');
     failed = true;
     await click(host, '刷新');
-    expect(host.textContent).toContain('加载远端计算节点失败');
-    expect(host.textContent).not.toContain('Orange');
+    expect(host.textContent).toContain('Orange');
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
     expect(host.textContent).toContain('已结束');
   } finally {
     act(() => root.unmount());
@@ -390,8 +390,13 @@ it('does not show a placeholder PID for records that never started', async () =>
     );
     expect(host.textContent).toContain('Pending starts · 1');
     expect(host.textContent).not.toContain('History');
-    expect(host.querySelector('details')?.textContent).toContain('LAUNCHING');
-    expect(host.querySelector('details')?.textContent).not.toContain('PID');
+    const groups = [...host.querySelectorAll('details details')];
+    const pending = groups.find((d) =>
+      d.querySelector('summary')?.textContent?.includes('Pending starts'),
+    );
+    expect(pending?.textContent).toContain('Starting');
+    expect(pending?.textContent).not.toContain('LAUNCHING');
+    expect(pending?.textContent).not.toContain('PID');
   } finally {
     act(() => root.unmount());
     host.remove();

@@ -7,8 +7,18 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon, ServerIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import { Button } from '../ui/button';
-import { useComputeNodesMessages } from './compute-nodes/compute-nodes-messages';
+import {
+  formatWorkerGatewayError,
+  useComputeNodesMessages,
+} from './compute-nodes/compute-nodes-messages';
+import {
+  formatPersonalWorkerNodeStateLabel,
+  formatWorkerPlatform,
+  resolvePersonalWorkerNodeState,
+} from './compute-nodes/personal-worker-workspace-meta';
+import { nodeStatusDotClass } from './compute-nodes/PersonalWorkerWorkspaceBadge';
 import { WorkerResourceSummary } from './compute-nodes/PersonalWorkerResources';
+import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 import {
   createWorkerGatewayClient,
   type WorkerGatewayNode,
@@ -23,82 +33,165 @@ export const LocalWorkersContext = createContext<
   ManagedOpsRequester | undefined
 >(undefined);
 
-const labels = {
-  en: [
-    'Worker management',
-    'Live processes shown',
-    'Runtime records',
-    'Started',
-    'History',
-    'Local Worker diagnostics',
-    'No paired devices',
-    'previous boot',
-    'My Workers',
-    'Pending starts',
-  ],
-  'zh-CN': [
-    'Worker 管理',
-    '运行中进程',
-    '运行记录',
-    '启动时间',
-    '历史记录',
-    '本机 Worker 诊断',
-    '暂无已配对的设备',
-    '上次启动',
-    '我的 Worker',
-    '待启动',
-  ],
-  'zh-TW': [
-    'Worker 管理',
-    '執行中程序',
-    '執行記錄',
-    '啟動時間',
-    '歷史記錄',
-    '本機 Worker 診斷',
-    '尚無已配對的裝置',
-    '上次啟動',
-    '我的 Worker',
-    '待啟動',
-  ],
-  ja: [
-    'ワーカー管理',
-    '表示中の稼働プロセス',
-    '実行記録',
-    '起動時刻',
-    '履歴',
-    'ローカルワーカーの診断',
-    'ペアリング済みの端末はありません',
-    '前回の起動',
-    'マイワーカー',
-    '起動待ち',
-  ],
-  ru: [
-    'Управление воркерами',
-    'Активные процессы в списке',
-    'Записи',
-    'Запуск',
-    'История',
-    'Диагностика локальных воркеров',
-    'Нет сопряжённых устройств',
-    'Предыдущая загрузка',
-    'Мои воркеры',
-    'Ожидают запуска',
-  ],
-  ar: [
-    'إدارة العمال',
-    'العمليات النشطة المعروضة',
-    'السجلات',
-    'وقت البدء',
-    'السجل',
-    'تشخيص العمال المحليين',
-    'لا توجد أجهزة مقترنة',
-    'التشغيل السابق',
-    'العمال لدي',
-    'بانتظار التشغيل',
-  ],
-} as const;
+interface Labels {
+  title: string;
+  processes: string;
+  records: string;
+  started: string;
+  history: string;
+  local: string;
+  empty: string;
+  previous: string;
+  mine: string;
+  pending: string;
+  unsupported: string;
+  loading: string;
+  loadFailed: string;
+  states: Record<string, string>;
+}
 
-export function workerLabels(language: WebShellLanguage) {
+const labels: Record<WebShellLanguage, Labels> = {
+  en: {
+    title: 'Worker management',
+    processes: 'Live processes shown',
+    records: 'Runtime records',
+    started: 'Started',
+    history: 'History',
+    local: 'Local Worker diagnostics',
+    empty: 'No paired devices',
+    previous: 'previous boot',
+    mine: 'My Workers',
+    pending: 'Pending starts',
+    unsupported: 'Device management is not enabled on this server',
+    loading: 'Loading devices…',
+    loadFailed: 'Failed to load Worker devices',
+    states: {
+      INTENT: 'Waiting to start',
+      LAUNCHING: 'Starting',
+      REGISTERED: 'Not running',
+      READY: 'Process exited',
+      RETIRING: 'Stopping',
+      RETIRED: 'Finished',
+    } as Record<string, string>,
+  },
+  'zh-CN': {
+    title: 'Worker 管理',
+    processes: '运行中进程',
+    records: '运行记录',
+    started: '启动时间',
+    history: '历史记录',
+    local: '本机 Worker 诊断',
+    empty: '暂无已配对的设备',
+    previous: '上次启动',
+    mine: '我的 Worker',
+    pending: '待启动',
+    unsupported: '当前服务端未开启设备管理',
+    loading: '正在加载设备…',
+    loadFailed: '加载 Worker 设备失败',
+    states: {
+      INTENT: '等待启动',
+      LAUNCHING: '启动中',
+      REGISTERED: '未在运行',
+      READY: '进程已退出',
+      RETIRING: '正在退出',
+      RETIRED: '已结束',
+    } as Record<string, string>,
+  },
+  'zh-TW': {
+    title: 'Worker 管理',
+    processes: '執行中程序',
+    records: '執行記錄',
+    started: '啟動時間',
+    history: '歷史記錄',
+    local: '本機 Worker 診斷',
+    empty: '尚無已配對的裝置',
+    previous: '上次啟動',
+    mine: '我的 Worker',
+    pending: '待啟動',
+    unsupported: '目前伺服器未啟用裝置管理',
+    loading: '正在載入裝置…',
+    loadFailed: '載入 Worker 裝置失敗',
+    states: {
+      INTENT: '等待啟動',
+      LAUNCHING: '啟動中',
+      REGISTERED: '未在執行',
+      READY: '程序已結束',
+      RETIRING: '正在結束',
+      RETIRED: '已結束',
+    } as Record<string, string>,
+  },
+  ja: {
+    title: 'ワーカー管理',
+    processes: '表示中の稼働プロセス',
+    records: '実行記録',
+    started: '起動時刻',
+    history: '履歴',
+    local: 'ローカルワーカーの診断',
+    empty: 'ペアリング済みの端末はありません',
+    previous: '前回の起動',
+    mine: 'マイワーカー',
+    pending: '起動待ち',
+    unsupported: 'このサーバーではデバイス管理が有効になっていません',
+    loading: 'デバイスを読み込み中…',
+    loadFailed: 'Worker デバイスの読み込みに失敗しました',
+    states: {
+      INTENT: '起動待ち',
+      LAUNCHING: '起動中',
+      REGISTERED: '未実行',
+      READY: 'プロセス終了済み',
+      RETIRING: '停止中',
+      RETIRED: '終了済み',
+    } as Record<string, string>,
+  },
+  ru: {
+    title: 'Управление воркерами',
+    processes: 'Активные процессы в списке',
+    records: 'Записи',
+    started: 'Запуск',
+    history: 'История',
+    local: 'Диагностика локальных воркеров',
+    empty: 'Нет сопряжённых устройств',
+    previous: 'Предыдущая загрузка',
+    mine: 'Мои воркеры',
+    pending: 'Ожидают запуска',
+    unsupported: 'Управление устройствами не включено на этом сервере',
+    loading: 'Загрузка устройств…',
+    loadFailed: 'Не удалось загрузить устройства Worker',
+    states: {
+      INTENT: 'Ожидает запуска',
+      LAUNCHING: 'Запускается',
+      REGISTERED: 'Не запущено',
+      READY: 'Процесс завершён',
+      RETIRING: 'Останавливается',
+      RETIRED: 'Завершено',
+    } as Record<string, string>,
+  },
+  ar: {
+    title: 'إدارة العمال',
+    processes: 'العمليات النشطة المعروضة',
+    records: 'السجلات',
+    started: 'وقت البدء',
+    history: 'السجل',
+    local: 'تشخيص العمال المحليين',
+    empty: 'لا توجد أجهزة مقترنة',
+    previous: 'التشغيل السابق',
+    mine: 'العمال لدي',
+    pending: 'بانتظار التشغيل',
+    unsupported: 'إدارة الأجهزة غير مفعّلة على هذا الخادم',
+    loading: 'جارٍ تحميل الأجهزة…',
+    loadFailed: 'فشل تحميل أجهزة Worker',
+    states: {
+      INTENT: 'بانتظار البدء',
+      LAUNCHING: 'قيد البدء',
+      REGISTERED: 'غير قيد التشغيل',
+      READY: 'توقفت العملية',
+      RETIRING: 'جارٍ الإيقاف',
+      RETIRED: 'انتهت',
+    },
+  },
+};
+
+export function workerLabels(language: WebShellLanguage): Labels {
   return labels[language] ?? labels.en;
 }
 
@@ -152,7 +245,7 @@ export function useLocalWorkersNavigation(
         }}
       >
         <ServerIcon aria-hidden="true" />
-        <span className="truncate">{workerLabels(language)[0]}</span>
+        <span className="truncate">{workerLabels(language).title}</span>
       </Button>
     ),
   };
@@ -171,81 +264,112 @@ function Workers({
   close: () => void;
 }) {
   const { t, language } = useI18n();
-  const [
-    title,
-    processes,
-    records,
-    started,
-    history,
-    local,
-    empty,
-    previous,
-    mine,
-    pending,
-  ] = workerLabels(language);
-  const copy = useComputeNodesMessages();
-  const [nodes, setNodes] = useState<
-    readonly WorkerGatewayNode[] | 'loading' | 'error'
-  >('loading');
+  const L = workerLabels(language);
+  const computeCopy = useComputeNodesMessages();
+  const workspaceCopy = useWorkerWorkspaceMessages();
+  const [nodes, setNodes] = useState<readonly WorkerGatewayNode[]>([]);
+  const [nodesLoaded, setNodesLoaded] = useState(false);
+  const [nodesLoading, setNodesLoading] = useState(true);
+  const [nodesError, setNodesError] = useState<string | null>(null);
+  const [nodesSupported, setNodesSupported] = useState(true);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    setNodes('loading');
+    setNodesLoading(true);
     void createWorkerGatewayClient({ request: requester })
-      .listNodes({ signal })
+      .listNodes({ signal, includeRevoked: true })
       .then(
         (result) => {
-          if (!signal.aborted)
-            setNodes(result.supported ? result.nodes : 'error');
+          if (signal.aborted) return;
+          setNodesLoading(false);
+          setNodesLoaded(true);
+          setNodesSupported(result.supported);
+          setNodes(result.supported ? result.nodes : []);
+          setNodesError(null);
         },
-        () => {
-          if (!signal.aborted) setNodes('error');
+        (err: unknown) => {
+          if (signal.aborted) return;
+          setNodesLoading(false);
+          setNodesError(
+            formatWorkerGatewayError(err, computeCopy, L.loadFailed),
+          );
         },
       );
     return () => controller.abort();
-  }, [requester, revision]);
-  const inactiveStates: Record<string, string> =
-    language === 'zh-CN'
-      ? {
-          INTENT: '等待启动',
-          LAUNCHING: '启动中',
-          READY: '进程已不在运行',
-          RETIRING: '正在退出',
-          RETIRED: '已结束',
-        }
-      : {};
+  }, [requester, revision, computeCopy, L.loadFailed]);
   const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => {
     sectionRef.current?.focus({ preventScroll: true });
   }, []);
-  const { status, refresh, loading, error, hidden } = useManagedLocalOps({
+  const { status, refresh, error, hidden } = useManagedLocalOps({
     enabled: true,
     requester,
   });
   const workers = status?.workers;
+  const diagnosticsFailed = Boolean(
+    error ||
+      hidden ||
+      workers?.error ||
+      (status && !Array.isArray(workers?.items)),
+  );
   const items = Array.isArray(workers?.items) ? workers.items : [];
   const live = new Map<number, typeof items>();
-  const inactive: Record<string, typeof items> = {
-    [pending]: [],
-    [history]: [],
-  };
+  const pendingItems: typeof items = [];
+  const historyItems: typeof items = [];
   for (const item of items) {
     if (!item.alive) {
-      const starting = item.state === 'INTENT' || item.state === 'LAUNCHING';
-      inactive[starting ? pending : history].push(item);
+      if (item.state === 'INTENT' || item.state === 'LAUNCHING') {
+        pendingItems.push(item);
+      } else {
+        historyItems.push(item);
+      }
       continue;
     }
     const group = live.get(item.pid);
     if (group) group.push(item);
     else live.set(item.pid, [item]);
   }
+  const renderRecords = (group: typeof items, showPid: boolean) => (
+    <ul className="divide-y divide-border">
+      {group.map((item, index) => (
+        <li
+          key={`${item.id}-${index}`}
+          className="flex flex-wrap justify-between gap-2 py-2"
+        >
+          {showPid ? (
+            <>
+              <span className="text-muted-foreground">
+                ID: <bdi className="font-mono">{item.id}</bdi>
+              </span>
+              <span>
+                {item.sameBoot === false ? `${L.previous} · ` : ''}
+                {item.state} · v{item.version}
+              </span>
+            </>
+          ) : (
+            <details className="w-full">
+              <summary className="cursor-pointer">
+                {L.states[item.state] ?? item.state}
+                {item.startedAt &&
+                  ` · ${L.started} ${new Date(item.startedAt).toLocaleString(language)}`}
+              </summary>
+              <p className="mt-1 text-xs text-muted-foreground">
+                ID: <bdi>{item.id}</bdi> ·{' '}
+                {item.pid > 0 ? `PID ${item.pid} · ` : ''}v{item.version}
+              </p>
+            </details>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <section
       ref={sectionRef}
       tabIndex={-1}
       className="h-full min-h-0 w-full min-w-0 overflow-y-auto bg-background text-foreground focus:outline-none"
-      aria-label={title}
+      aria-label={L.title}
     >
       <div className="mx-auto max-w-4xl space-y-5 p-4 text-sm tabular-nums sm:p-8 [overflow-wrap:anywhere]">
         <header className="flex flex-wrap items-center gap-2">
@@ -257,49 +381,30 @@ function Workers({
           >
             <ArrowLeftIcon className="rtl:rotate-180" />
           </Button>
-          <h1 className="flex-1 text-lg font-semibold">{title}</h1>
+          <h1 className="flex-1 text-lg font-semibold">{L.title}</h1>
           <Button
             variant="outline"
             size="sm"
-            onClick={
-              loading
-                ? undefined
-                : () => {
-                    setRevision((value) => value + 1);
-                    refresh();
-                  }
-            }
-            aria-disabled={loading}
+            onClick={() => {
+              setRevision((value) => value + 1);
+              refresh();
+            }}
+            aria-disabled={nodesLoading}
           >
             <RefreshCwIcon />
             {t(
-              loading
+              nodesLoading
                 ? 'managedLocalOps.refreshing'
                 : 'managedLocalOps.refresh',
             )}
           </Button>
         </header>
         <div className="space-y-2">
-          <h2 className="font-semibold">{mine}</h2>
-          {nodes === 'loading' ? (
-            <p role="status">{copy.loading}</p>
-          ) : nodes === 'error' ? (
-            <p role="alert">{copy.loadFailed}</p>
-          ) : !nodes.length ? (
-            <p role="status">{empty}</p>
-          ) : (
+          <h2 className="font-semibold">{L.mine}</h2>
+          {nodes.length > 0 && (
             <ul className="divide-y divide-border rounded-lg border border-border px-4">
               {nodes.map((node) => {
-                const online = node.online || node.onlineState === 'ONLINE';
-                const revoked = node.status === 'REVOKED';
-                const platform =
-                  node.platform === 'darwin'
-                    ? 'macOS'
-                    : node.platform === 'win32'
-                      ? 'Windows'
-                      : node.platform === 'linux'
-                        ? 'Linux'
-                        : node.platform;
+                const state = resolvePersonalWorkerNodeState(node);
                 return (
                   <li key={node.nodeId} className="space-y-1 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -307,20 +412,19 @@ function Workers({
                       <span className="inline-flex items-center gap-1.5">
                         <span
                           aria-hidden="true"
-                          className={`size-2 rounded-full ${online && !revoked ? 'bg-emerald-500' : 'bg-muted-foreground'}`}
+                          className={`size-2 rounded-full ${nodeStatusDotClass(state)}`}
                         />
-                        {revoked
-                          ? copy.statusRevoked
-                          : node.draining
-                            ? copy.statusDraining
-                            : online
-                              ? copy.statusOnline
-                              : copy.statusOffline}
+                        {formatPersonalWorkerNodeStateLabel(
+                          state,
+                          workspaceCopy,
+                        )}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-baseline gap-x-3 text-xs text-muted-foreground [&>span]:w-auto">
-                      {platform && <bdi>{platform}</bdi>}
-                      {!revoked && (
+                      {node.platform && (
+                        <bdi>{formatWorkerPlatform(node.platform)}</bdi>
+                      )}
+                      {state !== 'REVOKED' && (
                         <WorkerResourceSummary node={node} showRoot />
                       )}
                     </div>
@@ -329,139 +433,128 @@ function Workers({
               })}
             </ul>
           )}
+          {nodesLoading && !nodesLoaded ? (
+            <p role="status">{L.loading}</p>
+          ) : !nodesSupported ? (
+            <p role="status">{L.unsupported}</p>
+          ) : nodesError ? (
+            <p role="alert" className="text-destructive">
+              {L.loadFailed} · {nodesError}
+            </p>
+          ) : !nodes.length && nodesLoaded ? (
+            <p role="status">{L.empty}</p>
+          ) : null}
         </div>
+        {diagnosticsFailed && (
+          <p role="alert" className="text-destructive">
+            {t('managedLocalOps.loadFailed')}
+          </p>
+        )}
         <details className="space-y-4 border-t border-border pt-4">
-          <summary className="cursor-pointer font-semibold">{local}</summary>
-          {error ||
-          hidden ||
-          workers?.error ||
-          (status && !Array.isArray(workers?.items)) ? (
-            <p role="alert">{t('managedLocalOps.loadFailed')}</p>
-          ) : !workers ? (
-            <p role="status">{t('managedLocalOps.refreshing')}</p>
-          ) : (
-            <>
-              <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/30 p-4">
-                {[
-                  [processes, live.size],
-                  [records, workers.total],
-                  [
-                    t('managedLocalOps.workers.rss'),
-                    workers.totalRssBytes === undefined
-                      ? '—'
-                      : workers.rssSampled === undefined
-                        ? formatManagedBytes(workers.totalRssBytes)
-                        : t('managedLocalOps.workers.rssValue', {
-                            rss: formatManagedBytes(workers.totalRssBytes),
-                            sampled: workers.rssSampled,
-                          }),
-                  ],
-                ].map(([label, value]) => (
-                  <div key={label}>
-                    <dt className="text-xs text-muted-foreground">{label}</dt>
-                    <dd className="mt-1 text-lg font-semibold">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-              <div className="space-y-1 text-muted-foreground">
-                <p>
-                  {t('managedLocalOps.workers.summaryCounts', {
-                    alive: workers.alive,
-                    total: workers.total,
-                    ready: workers.ready,
-                    stale: workers.stale,
-                    retired: workers.retired,
-                  })}
-                </p>
-                {workers.truncated && (
-                  <p>{t('managedLocalOps.workers.truncated')}</p>
+          <summary className="cursor-pointer font-semibold">
+            {L.local}
+            {pendingItems.length > 0
+              ? ` · ${L.pending} ${pendingItems.length}`
+              : ''}
+          </summary>
+          {!diagnosticsFailed &&
+            (!workers ? (
+              <p role="status">{t('managedLocalOps.refreshing')}</p>
+            ) : (
+              <>
+                <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/30 p-4">
+                  {[
+                    [L.processes, live.size],
+                    [L.records, workers.total],
+                    [
+                      t('managedLocalOps.workers.rss'),
+                      workers.totalRssBytes === undefined
+                        ? '—'
+                        : workers.rssSampled === undefined
+                          ? formatManagedBytes(workers.totalRssBytes)
+                          : t('managedLocalOps.workers.rssValue', {
+                              rss: formatManagedBytes(workers.totalRssBytes),
+                              sampled: workers.rssSampled,
+                            }),
+                    ],
+                  ].map(([label, value]) => (
+                    <div key={label}>
+                      <dt className="text-xs text-muted-foreground">{label}</dt>
+                      <dd className="mt-1 text-lg font-semibold">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="space-y-1 text-muted-foreground">
+                  <p>
+                    {t('managedLocalOps.workers.summaryCounts', {
+                      alive: workers.alive,
+                      total: workers.total,
+                      ready: workers.ready,
+                      stale: workers.stale,
+                      retired: workers.retired,
+                    })}
+                  </p>
+                  {workers.truncated && (
+                    <p>{t('managedLocalOps.workers.truncated')}</p>
+                  )}
+                  {workers.itemsTruncated && (
+                    <p>{t('managedLocalOps.workers.itemsTruncated')}</p>
+                  )}
+                </div>
+                {!items.length && (
+                  <p role="status">{t('managedLocalOps.workers.none')}</p>
                 )}
-                {workers.itemsTruncated && (
-                  <p>{t('managedLocalOps.workers.itemsTruncated')}</p>
-                )}
-              </div>
-              {!items.length && (
-                <p role="status">{t('managedLocalOps.workers.none')}</p>
-              )}
-              {[...live].map(([pid, group]) => {
-                const head =
-                  group.find((i) => i.sameBoot !== false) ?? group[0];
-                return (
-                  <article
-                    key={pid}
-                    className="rounded-lg border border-border"
-                  >
-                    <details>
-                      <summary className="cursor-pointer p-3">
-                        <span className="font-semibold me-4">PID {pid}</span>
-                        <span>
-                          {records} · {group.length}
-                        </span>
-                        <span className="ms-4">
-                          {formatManagedBytes(head.rssBytes)}
-                        </span>
-                        {head.startedAt && (
-                          <span className="block text-xs text-muted-foreground">
-                            {started} ·{' '}
-                            {new Date(head.startedAt).toLocaleString(language)}
+                {[...live].map(([pid, group]) => {
+                  const head =
+                    group.find((i) => i.sameBoot !== false) ?? group[0];
+                  return (
+                    <article
+                      key={pid}
+                      className="rounded-lg border border-border"
+                    >
+                      <details>
+                        <summary className="cursor-pointer p-3">
+                          <h2 className="me-4 inline text-base font-semibold">
+                            PID {pid}
+                          </h2>
+                          <span>
+                            {L.records} · {group.length}
                           </span>
-                        )}
-                      </summary>
-                      <ul className="divide-y divide-border px-3">
-                        {group.map((item, index) => (
-                          <li
-                            key={`${item.id}-${index}`}
-                            className="flex flex-wrap justify-between gap-2 py-2"
-                          >
-                            <span className="text-muted-foreground">
-                              ID: <bdi className="font-mono">{item.id}</bdi>
+                          <span className="ms-4">
+                            {formatManagedBytes(head.rssBytes)}
+                          </span>
+                          {head.startedAt && (
+                            <span className="block text-xs text-muted-foreground">
+                              {L.started} ·{' '}
+                              {new Date(head.startedAt).toLocaleString(
+                                language,
+                              )}
                             </span>
-                            <span>
-                              {item.sameBoot === false ? `${previous} · ` : ''}
-                              {item.state} · v{item.version}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  </article>
-                );
-              })}
-              {Object.entries(inactive).map(
-                ([label, group]) =>
-                  !!group.length && (
-                    <details key={label}>
-                      <summary className="cursor-pointer font-medium">
-                        {label} · {group.length}
-                      </summary>
-                      <ul className="divide-y divide-border">
-                        {group.map((item, index) => (
-                          <li
-                            key={`${item.id}-${index}`}
-                            className="flex flex-wrap justify-between gap-2 py-2"
-                          >
-                            <details className="w-full">
-                              <summary className="cursor-pointer">
-                                {Object.hasOwn(inactiveStates, item.state)
-                                  ? inactiveStates[item.state]
-                                  : item.state}
-                                {item.startedAt &&
-                                  ` · ${started} ${new Date(item.startedAt).toLocaleString(language)}`}
-                              </summary>
-                              <p className="mt-1 text-xs text-muted-foreground">
-                                ID: <bdi>{item.id}</bdi> ·{' '}
-                                {item.pid > 0 ? `PID ${item.pid} · ` : ''}v
-                                {item.version}
-                              </p>
-                            </details>
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  ),
-              )}
-            </>
-          )}
+                          )}
+                        </summary>
+                        {renderRecords(group, true)}
+                      </details>
+                    </article>
+                  );
+                })}
+                {(
+                  [
+                    [L.pending, pendingItems],
+                    [L.history, historyItems],
+                  ] as const
+                ).map(
+                  ([label, group]) =>
+                    !!group.length && (
+                      <details key={label}>
+                        <summary className="cursor-pointer font-medium">
+                          {label} · {group.length}
+                        </summary>
+                        {renderRecords(group, false)}
+                      </details>
+                    ),
+                )}
+              </>
+            ))}
         </details>
       </div>
     </section>
