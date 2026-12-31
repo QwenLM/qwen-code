@@ -280,12 +280,24 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'Environment=NODE_PATH=/opt/modules',
     'Environment=BASH_ENV=/opt/startup',
     'Environment=ENV=/opt/startup',
+    'EnvironmentFile=-/etc/runner',
+    'ExecSearchPath=/opt/bin',
+    'PassEnvironment=HOME PATH',
+    'UnsetEnvironment=PATH',
+    'UnsetEnvironment=PATH=/opt/tools',
   ])('refuses %s even alongside a valid PATH', async (setting) => {
     await install(`Environment=PATH=/usr/bin:/bin\n${setting}`);
     await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
-      'Check the Environment directive',
+      `Check the ${setting.split('=', 1)[0]} directive`,
     );
     await assertRunnerDisconnected('/tmp/other.json');
+  });
+
+  it('allows unrelated manager variables alongside a literal PATH', async () => {
+    await install(
+      'Environment=PATH=/usr/bin:/bin\nPassEnvironment=LANG\nUnsetEnvironment=DEBUG',
+    );
+    await add(path.join(root, 'workspace'));
   });
 
   it.each([
@@ -295,14 +307,10 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'Environment=PATH=/bin:',
     'Environment=PATH=/bin PATH=/usr/bin',
     'Environment=PATH=/bin\nEnvironment=PATH=/usr/bin',
-    'EnvironmentFile=-/etc/runner',
-    'ExecSearchPath=/opt/bin',
-    'PassEnvironment=HOME PATH',
-    'UnsetEnvironment=PATH',
   ])('does not infer an installed PATH from %s', async (setting) => {
     await install(setting);
     await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
-      /search path/i,
+      'Check the Environment directive',
     );
     await assertRunnerDisconnected('/tmp/other.json');
   });
