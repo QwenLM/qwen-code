@@ -156,6 +156,7 @@ export interface DaemonConnectionState {
   followupScope?: string;
   /** Typed restore-integrity failure waiting for user intervention. */
   worktreeRestoreCode?: string;
+  retainedWorktree?: { sessionId: string; workspaceCwd: string };
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {

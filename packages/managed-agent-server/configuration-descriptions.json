@@ -279,9 +279,17 @@
       "en": "How long the automation scanner waits between the end of one tick and the start of the next. Startup refuses a non-positive value when automation is enabled. A plain number is milliseconds.",
       "zh": "自动化扫描器从一轮扫描结束到下一轮开始之间等待的时长。开启自动化时，非正值启动时拒绝。不带单位的数字按毫秒计。"
     },
+    "qwen.managed-agent.automation.scanner-pages-per-scan": {
+      "en": "Maximum candidate pages per scheduled scan, up to 100 definitions per page. A full queue stops paging. Must be positive when automation is enabled.",
+      "zh": "每轮定时扫描最多读取的候选页数，每页最多 100 条定义。扫描队列满时停止翻页。开启自动化时必须为正数。"
+    },
+    "qwen.managed-agent.automation.scanner-queue-capacity": {
+      "en": "Maximum waiting tasks in each of the scan and delivery pools. Rejected work remains eligible for a later scan. Must be positive when automation is enabled.",
+      "zh": "扫描池和投递池各自的最大排队任务数。被拒绝的工作留待后续扫描。开启自动化时必须为正数。"
+    },
     "qwen.managed-agent.automation.scanner-threads": {
-      "en": "How many definition rows one scanner tick works in parallel; the tick waits for all of them before the next tick starts. Because a lease is not counted from the tick's start (see `qwen.managed-agent.automation.lease`), a long tick hands out no already-expired lease. Startup refuses a value below 1 when `qwen.managed-agent.automation.enabled` is true.",
-      "zh": "单个扫描轮次并行处理的定义行数；该轮会等待所有行处理完毕，下一轮才开始。由于租约不是从本轮开始时起算（见 `qwen.managed-agent.automation.lease`），扫描轮次再长也不会发放已经过期的租约。`qwen.managed-agent.automation.enabled` 为 true 时，小于 1 的值启动时拒绝。"
+      "en": "Worker threads in each of the scan and delivery pools. Scheduled scans return after submission without waiting for delivery. Leases start at claim time. Must be positive when automation is enabled.",
+      "zh": "扫描池和投递池各自的工作线程数。定时扫描提交后即返回，不等待投递完成。租约从认领时开始计算。开启自动化时必须为正数。"
     },
     "qwen.managed-agent.channels.claim-lease": {
       "en": "How long a channel adapter's claim on an outbound delivery stays valid without a receipt. Once it lapses, the reconcile pass records the delivery's outcome as unknown and never resends it automatically. A plain number is seconds.",
@@ -593,6 +601,10 @@
     "qwen.managed-agent.harness.connect-timeout": {
       "en": "Reserved client timeout value for the Hosted Harness SDK configuration. Must be positive; a number without a unit is read as seconds.",
       "zh": "Hosted Harness SDK 配置保留的连接超时时长。必须为正值；不带单位的数字按秒解析。"
+    },
+    "qwen.managed-agent.harness.cross-workspace-delegation-enabled": {
+      "en": "Whether a Session of one Workspace may hand a task to another Workspace, to a new Session or to an existing one that it names by ID. It applies to active Sessions on a public Shell profile that are not owner-only, have no parent Session and were not created by a delegation themselves, and it also needs a Hosted Harness that advertises `cross-workspace-delegation/1`. Turn it on only after every server and Harness runs a version that supports it: an older Harness cannot open a Session that holds such a delegation. While it is on, upgrade the servers before the Harness. Turning it off refuses new delegations; the running ones still finish.",
+      "zh": "是否允许一个 Workspace 的 Session 把任务交给另一个 Workspace：可以新建 Session，也可以用 ID 指定一个已有的 Session。仅适用于使用公开 Shell profile 的活动 Session，且该 Session 不是仅限所有者访问、没有父 Session，自身也不是由委派创建；还要求 Hosted Harness 声明 `cross-workspace-delegation/1`。所有服务端和 Harness 都升级到支持该功能的版本之后才能开启：旧版 Harness 打不开包含此类委派的 Session。开启期间升级时，先升级服务端，再升级 Harness。关闭后拒绝新的委派，运行中的委派会继续完成。"
     },
     "qwen.managed-agent.harness.credentials-file": {
       "en": "Path to the Harness's own environment file, read instead of setting the shared credentials here: it must set `QWEN_SERVER_TOKEN` and `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST`, and may set `QWEN_HOSTED_HARNESS_INSTANCE_ID`, `QWEN_MANAGED_HARNESS_WORK_URL`, and `QWEN_MANAGED_RUNTIME_BROKER_URL` together with `QWEN_MANAGED_RUNTIME_BROKER_TOKEN`. Read only while `qwen.managed-agent.harness.enabled` is true. Startup refuses it beside `qwen.managed-agent.harness.token` or `qwen.managed-agent.harness.capability-digest`, a file Broker token beside `qwen.managed-agent.runtime-broker.token`, an unreadable file, and any line systemd and a shell would read differently.",
@@ -912,8 +924,8 @@
       "default": ""
     },
     "qwen.managed-agent.runtime-observation.enabled": {
-      "en": "Whether the Runtime Broker stages worker-owned background observations: it claims one puller per binding, pulls capture deliveries from the worker into `ma_runtime_stage`, settles background execution rows from the pulled terminal, and advertises `runtimeObservation` in writer grants so a Hosted Harness can certify suspension with live background work. Defaults off. Background Shell admission additionally requires `qwen.managed-agent.tool-publication.enabled` (the capture lane shares its object-store configuration), and stamping a suspension seal with a background hold additionally requires `qwen.managed-agent.wake-dispatch.enabled`. The worker process must separately inherit `QWEN_MANAGED_RUNTIME_OBSERVATION=1`: this Broker property alone does not enable the worker-owned capture lane, and without the worker switch publisher registrations never report `observation: true`, so suspension with live background work stays uncertified. With it off, background captures stay attached to the resident Harness and no staging rows are written.",
-      "zh": "Runtime Broker 是否暂存 worker 自有的后台观测：每个 binding 认领一个 puller，从 worker 拉取 capture 投递写入 `ma_runtime_stage`，由拉取到的 terminal 结算后台 execution 行，并在 writer grant 中公告 `runtimeObservation`，使 Hosted Harness 能够认证持活跃后台工作的挂起。默认关闭。后台 Shell 准入还要求 `qwen.managed-agent.tool-publication.enabled`（capture lane 复用其对象存储配置）；挂起 seal 盖后台持有戳还要求 `qwen.managed-agent.wake-dispatch.enabled`。worker 进程还须单独继承 `QWEN_MANAGED_RUNTIME_OBSERVATION=1`：仅凭该 Broker 属性不会启用 worker 自有 capture lane；缺少 worker 开关时，publisher 注册不会上报 `observation: true`，持活跃后台工作的挂起也就无法通过认证。关闭时后台 capture 保持附着在常驻 Harness 上，不写 staging 行。",
+      "en": "Whether the Runtime Broker stages worker-owned background observations: it claims one puller per binding, pulls capture deliveries from the worker into `ma_runtime_stage`, settles background execution rows from the pulled terminal, and advertises `runtimeObservation` in writer grants so a Hosted Harness can certify suspension with live background work. Defaults off. Background Shell admission additionally requires `qwen.managed-agent.tool-publication.enabled` (the capture lane shares its object-store configuration), and stamping a suspension seal with a background hold additionally requires `qwen.managed-agent.wake-dispatch.enabled`. The worker process must separately inherit `QWEN_MANAGED_RUNTIME_OBSERVATION=1`: this Broker property alone does not enable the worker-owned capture lane, and without the worker switch publisher registrations never report `observation: true`, so suspension with live background work stays uncertified. An external Worker that runs extension packages needs neither switch for background Shells and Monitors: the Broker always pulls and stages their output, and `QWEN_MANAGED_RUNTIME_OBSERVATION=0` on that Worker makes such calls be refused. On other Workers, with this property off, background captures stay attached to the resident Harness and no staging rows are written.",
+      "zh": "Runtime Broker 是否暂存 worker 自有的后台观测：每个 binding 认领一个 puller，从 worker 拉取 capture 投递写入 `ma_runtime_stage`，由拉取到的 terminal 结算后台 execution 行，并在 writer grant 中公告 `runtimeObservation`，使 Hosted Harness 能够认证持活跃后台工作的挂起。默认关闭。后台 Shell 准入还要求 `qwen.managed-agent.tool-publication.enabled`（capture lane 复用其对象存储配置）；挂起 seal 盖后台持有戳还要求 `qwen.managed-agent.wake-dispatch.enabled`。worker 进程还须单独继承 `QWEN_MANAGED_RUNTIME_OBSERVATION=1`：仅凭该 Broker 属性不会启用 worker 自有 capture lane；缺少 worker 开关时，publisher 注册不会上报 `observation: true`，持活跃后台工作的挂起也就无法通过认证。运行扩展包的 external Worker 启动后台 Shell 和 Monitor 不需要这两个开关：其输出始终由 Broker 拉取并暂存；在该 Worker 上设置 `QWEN_MANAGED_RUNTIME_OBSERVATION=0` 后，此类调用会被拒绝。在其他 Worker 上，本属性关闭时，后台 capture 保持附着在常驻 Harness 上，不写 staging 行。",
       "type": "boolean"
     },
     "qwen.managed-agent.service-user": {
@@ -956,6 +968,10 @@
     "qwen.managed-agent.side-queries-enabled": {
       "en": "Enables new actor-private BTW and recap generation for ACTIVE Sessions with explicit model_config, execution authority, the Session Store and a Harness advertising side-query/1. Defaults off. Disabling admission preserves authorized result reads and accepted work. Catalog/default-model Sessions are unsupported in this version.",
       "zh": "为具备显式 model_config、执行权限、Session Store 以及声明 side-query/1 的 Harness 的 ACTIVE Session 开启新的 actor 私有 BTW 与 recap 生成。默认关闭。关闭新请求受理后仍保留已授权结果读取和已受理任务。此版本不支持模型目录或默认模型 Session。"
+    },
+    "qwen.managed-agent.skill-disabling-enabled": {
+      "en": "Lets a host disable Skills for a Session or for one Turn with `disabled_skills`: at most 128 names, 8,192 UTF-8 bytes in total. The model does not see a disabled Skill, a call of it is refused, `/name` does not load it, and tools that a loaded Skill pre-approved ask for approval again. A name matches without regard to case; the name of an Extension Skill or Extension command also matches without its Extension prefix. Anyone who may send a message to a Session can set or replace its list, so when end users call the API directly they can change it too. This controls what the Agent may use; it does not protect the files of a Skill: a disabled Skill of an Extension stays readable through the file tools and Shell. When turned off, Turns admitted later get no list and stored lists stay. Requires the Harness capability `disabled-skills/1`. See the [disabled Skills design](../design/2026-12-30-managed-disabled-skills.md).",
+      "zh": "允许宿主通过 `disabled_skills` 为 Session 或单个 Turn 禁用 Skill：最多 128 个名称，总计不超过 8,192 个 UTF-8 字节。模型看不到被禁用的 Skill，调用会被拒绝，`/name` 不会加载它，已加载的 Skill 预先批准的工具会重新请求审批。名称匹配不区分大小写；Extension Skill 和 Extension 命令的名称去掉 Extension 前缀后也能匹配。凡是能向 Session 发送消息的调用方都能设置或替换该列表，因此终端用户若直接调用 API，也能修改它。它只控制 Agent 可以使用什么，不保护 Skill 的文件：Extension 中被禁用的 Skill 仍可通过文件工具和 Shell 读取。关闭后，之后受理的 Turn 不再带有列表，已存储的列表保留。要求 Harness 能力 `disabled-skills/1`。参见 [禁用 Skill 设计](../design/2026-12-30-managed-disabled-skills.zh-CN.md)。"
     },
     "qwen.managed-agent.tool-publication.active-captures": {
       "en": "How many tool output captures one tenant may have open at the same time; a further reservation is refused until one finishes. Required when `qwen.managed-agent.tool-publication.enabled` is true; must be at least 1 (startup refusal).",

@@ -80,36 +80,17 @@ vi.mock('./managed-local-models.js', () => ({
 vi.mock('./managed-local-gateway.js', () => ({
   startManagedLocalGateway: mocks.startWeb,
 }));
-vi.mock('./run-qwen-serve.js', async () => {
-  const { existsSync, realpathSync } = await import('node:fs');
-  const path = await import('node:path');
-  return {
-    prewarmServeRuntimeModules: vi.fn(),
-    runQwenServe: mocks.startWeb,
-    // Mirrors the real validator's boot-relevant contract (absolute path,
-    // existing directory, and realpath canonicalization); sandbox translation
-    // is covered by run-qwen-serve's own suite.
-    validateAndCanonicalizeWorkspaceInput: (raw: string) => {
-      if (!path.isAbsolute(raw)) {
-        throw new Error(
-          `Invalid --workspace "${raw}": must be an absolute path.`,
-        );
-      }
-      if (!existsSync(raw)) {
-        throw new Error(
-          `Invalid --workspace "${raw}": directory does not exist.`,
-        );
-      }
-      return realpathSync.native(path.resolve(raw));
-    },
-  };
-});
+vi.mock('./run-qwen-serve.js', () => ({
+  prewarmServeRuntimeModules: vi.fn(),
+  runQwenServe: mocks.startWeb,
+}));
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
 vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: vi.fn(),
+  writeStderrLineSafe: vi.fn(),
 }));
 
 function stubWorkerGatewayEnv(values: Record<string, string>): void {

@@ -102,7 +102,7 @@ test.describe('mixed workspace names on touch', () => {
       await expect(row.getByText('Managed', { exact: true })).toBeVisible();
       await expect(row.getByText('This machine')).toBeVisible();
       const actions = row.locator('[data-workspace-actions] button');
-      await expect(actions).toHaveCount(4);
+      await expect(actions).toHaveCount(3);
       await expectNameFits(row, name);
     }
   });
@@ -115,7 +115,7 @@ test('keeps Russian workspace labels clear of desktop actions @smoke', async ({
   const row = page.locator('aside [data-managed-workspace="alpha"]');
   const badge = row.getByTestId('managed-workspace-execution-badge');
   const actions = row.locator('[data-workspace-actions]');
-  await expect(actions.locator('button')).toHaveCount(4);
+  await expect(actions.locator('button')).toHaveCount(3);
   await expect(badge).toBeVisible();
   const height = await row.evaluate((el) => el.clientHeight);
   await row.getByText('alpha', { exact: true }).hover();
@@ -145,9 +145,15 @@ test('keeps mixed workspace names readable in the Russian filter @smoke', async 
 
 async function openManagedSession(
   page: Page,
-  { running = false, localOpsAvailable = true } = {},
+  {
+    running = false,
+    localOpsAvailable = true,
+    managedOnly = true,
+    withPrs = false,
+    entry = '/?managed=1&managedSession=one',
+  } = {},
 ) {
-  await installManagedBoot(page, true, localOpsAvailable);
+  await installManagedBoot(page, managedOnly, localOpsAvailable);
   const workspace = {
     workspaceId: 'project',
     displayName: 'Project',
@@ -160,6 +166,16 @@ async function openManagedSession(
     title: `Task ${sessionId}`,
     status: 'active',
     workspace: { workspaceId: 'project', cwdRelative: '.' },
+    prs: withPrs
+      ? [
+          {
+            number: 22,
+            state: 'merged',
+            url: 'https://github.com/o/r/pull/22',
+          },
+          { number: 23, state: 'open', url: 'https://github.com/o/r/pull/23' },
+        ]
+      : undefined,
     createdAt: 1700000000000,
     updatedAt: 1700000000000,
     lastSequence: 0,
@@ -211,8 +227,138 @@ async function openManagedSession(
       return route.fulfill({ json: { paused: false, messages: [] } });
     return route.fulfill({ json: { data: [], hasMore: false } });
   });
-  await page.goto('/?managed=1&managedSession=one');
+  await page.goto(entry);
 }
+
+for (const managedOnly of [true, false]) {
+  test(`keeps the entire Managed menu clickable in the ${managedOnly ? 'standalone' : 'unified'} sidebar @smoke`, async ({
+    page,
+  }) => {
+    await openManagedSession(page, { managedOnly });
+    const row = page.locator('aside [data-managed-session-id="two"]');
+    const title = row.locator('[data-web-shell-session-title]');
+    const menu = row.locator('button[aria-haspopup="menu"]');
+    await expect(title).toBeVisible();
+    const width = await title.evaluate((el) => el.clientWidth);
+    await title.hover();
+    await expect(page.getByRole('dialog', { name: 'Task two' })).toBeVisible();
+    expect(await title.evaluate((el) => el.clientWidth)).toBe(width);
+    const box = (await menu.boundingBox())!;
+    const bounds = (await row.boundingBox())!;
+    expect(box.x + box.width - (bounds.x + bounds.width)).toBeCloseTo(
+      managedOnly ? 0 : 8,
+    );
+    await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+    await expect(page.getByRole('menu')).toBeVisible();
+  });
+}
+
+const managedBadge = (id: string) =>
+  `[data-managed-session-id="${id}"] [data-web-shell-pr-badge]`;
+
+test.describe('Managed PR preview on touch', () => {
+  test.use({ hasTouch: true });
+
+  for (const [width, height, managedOnly] of [
+    [390, 844, true],
+    [390, 844, false],
+    [1280, 800, true],
+  ] as const) {
+    test(`opens history at ${width}px (managedOnly=${managedOnly})`, async ({
+      page,
+      context,
+    }) => {
+      await page.setViewportSize({ width, height });
+      await openManagedSession(page, {
+        withPrs: true,
+        managedOnly,
+        localOpsAvailable: false,
+      });
+      if (width === 390) {
+        if (managedOnly) {
+          await page
+            .locator('button[aria-controls][aria-label="Expand"]')
+            .tap();
+        } else {
+          await page.getByRole('button', { name: 'Toggle menu' }).tap();
+        }
+      }
+      const badge = page.locator(managedBadge('two'));
+      await badge.tap();
+      const active = page
+        .locator('[data-web-shell-session-pr-group="23"] a')
+        .first();
+      await expect(active).toBeInViewport({ ratio: 1 });
+      expect(
+        await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      await badge.tap();
+      await expect(active).toHaveCount(0);
+      await badge.tap();
+      const toggle = page.locator(
+        '[data-web-shell-session-pr-terminal-toggle]',
+      );
+      await toggle.tap();
+      // A touch pointer leaves the popover on release. Cross the hover close delay.
+      await page.waitForTimeout(350);
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      const history = page
+        .locator('[data-web-shell-session-pr-group="22"] a')
+        .first();
+      const url = 'https://github.com/o/r/pull/22';
+      await context.route('https://github.com/**', (route) => route.abort());
+      await Promise.all([
+        context.waitForEvent('request', (r) => r.url() === url),
+        history.tap(),
+      ]);
+      await expect(page).toHaveURL(/managedSession=one/);
+      await page
+        .locator(
+          '[data-managed-session-id="one"] [data-web-shell-session-title]',
+        )
+        .tap();
+      await expect(active).toHaveCount(0);
+    });
+  }
+});
+
+test('keeps a single keyboard-owned PR preview across a shadow portal', async ({
+  page,
+}) => {
+  await openManagedSession(page, {
+    withPrs: true,
+    entry: '/e2e/fixtures/sidebar-parity-managed.html?git&shadow',
+  });
+  const badge = page.locator(managedBadge('one'));
+  const preview = page.locator('[data-web-shell-session-details-content]');
+  await badge.hover();
+  await expect(preview).toBeVisible();
+  await badge.focus();
+  await page.keyboard.press('Tab');
+  const link = preview
+    .locator('[data-web-shell-session-pr-group="23"] a')
+    .first();
+  await expect(link).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(preview).toHaveCount(0);
+  await expect(badge).toBeFocused();
+
+  await page.mouse.move(800, 500);
+  await badge.hover();
+  await expect(preview).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(link).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(badge).toBeFocused();
+  await page.locator(managedBadge('two')).hover();
+  // Allow the adjacent row's delayed hover to run.
+  await page.waitForTimeout(450);
+  await expect(preview).toHaveCount(1);
+  await expect(preview).toHaveAttribute('aria-label', 'Task one');
+  await page.keyboard.press('Escape');
+  await expect(preview).toHaveCount(0);
+  await expect(badge).toBeFocused();
+});
 
 test('hides Worker management on a gateway without diagnostics @smoke', async ({
   page,

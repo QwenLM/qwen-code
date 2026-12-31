@@ -663,12 +663,14 @@ final class AgentSessionCommands {
                         + " turn_id, prompt_id, input_json, payload_digest,"
                         + " status, gmt_create, gmt_modified, traceparent, tracestate,"
                         + " model_id, model_revision, reasoning_effort, model_context_window, model_reasoning_efforts, is_host_catalog_model,"
+                        + " model_reasoning,"
                         + " approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
                         + " ?, ?, ?, ?, ?, ?, 'ACCEPTED', ?, ?, ?, ?, model_id,"
                         + " CASE WHEN model_id IS NULL THEN NULL ELSE model_revision END, CASE WHEN model_id IS NULL THEN NULL ELSE reasoning_effort END,"
                         + " CASE WHEN model_id IS NULL THEN NULL ELSE model_context_window END,"
                         + " CASE WHEN model_id IS NULL THEN NULL ELSE model_reasoning_efforts END,"
                         + " CASE WHEN model_id IS NULL THEN 0 ELSE is_host_catalog_model END,"
+                        + " CASE WHEN model_id IS NULL THEN NULL ELSE model_reasoning END,"
                         + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN COALESCE(selected_approval_mode, approval_mode) ELSE NULL END,"
                         + AgentTurnProjectionGuard.SESSION_GUARD

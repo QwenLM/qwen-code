@@ -196,6 +196,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private volatile Duration attestationCacheTtl = Duration.ZERO;
     private volatile ConcurrentHashMap<String, CachedAttestation> attestationCache = new ConcurrentHashMap<>();
     private static final int MAX_ATTESTATION_CACHE_ENTRIES = 1024;
+    private BackgroundWorkDeclarations backgroundWork = new BackgroundWorkDeclarations();
     private java.util.function.Supplier<Map<String, Object>> privateRoot =
             () -> { throw WorkspaceExecutionProfile.confinementUnavailable(); };
 
@@ -221,6 +222,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private void shareAttestationCacheFrom(HttpRuntimeTransport source) {
         this.attestationCacheTtl = source.attestationCacheTtl;
         this.attestationCache = source.attestationCache;
+        this.backgroundWork = source.backgroundWork;
+    }
+
+    @Override
+    public boolean supportsBackgroundWork(RuntimeLease lease) {
+        return backgroundWork.contains(lease.getLeaseId());
     }
 
     public void invalidateAttestationCache(String leaseId) {
@@ -2751,6 +2758,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 return;
             }
             outcome.compareAndSet(null, "ok");
+            if (ManagedContextProtocol.ATTEST_PATH.equals(path) || ManagedContextProtocol.CONTEXT_PATH.equals(path)) {
+                backgroundWork.record(lease.getLeaseId(), response.headers());
+            }
             result.complete(responseBody.bytes());
         }, inCaller);
         AtomicBoolean spanEnded = new AtomicBoolean();
