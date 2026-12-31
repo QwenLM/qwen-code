@@ -179,6 +179,9 @@ public class ManagedSessionModelConfigs {
         if (selection.hostCatalog()) {
             payload.put("hostCatalog", true);
         }
+        if (selection.reasoning() != null) {
+            payload.put("reasoning", selection.reasoning().wireValue());
+        }
         return Collections.unmodifiableMap(payload);
     }
 

@@ -2,8 +2,8 @@
 
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
-Status: Proposed design (Date: 2026-12-29). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
-Baseline: `main` at `5cfafb5fa2e5`. Nothing in this document is implemented yet.
+Status: Slice 1 implemented, off by default; Slice 2 proposed (Date: 2026-12-29). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
+Baseline of the problem statement: `main` at `5cfafb5fa2e5`.
 
 This document specifies Slice 1, delegation into a new Session, in full. It
 describes Slice 2, follow-ups to an existing Session, only as a direction.
@@ -359,6 +359,11 @@ here, because such a person can open the result in B. If either cannot, no text 
 B reaches A, and the delegation ends as `target_failed` with a message that says only
 that the result is not available.
 
+This check runs right before the copy and is not part of the transaction that
+commits the acceptance. If access is withdrawn between the two, the result still
+arrives, as it would have a moment earlier. A retried copy checks again. Once
+the copy is in A, only the acceptance is retried, without another check.
+
 Otherwise the relay copies the Turn's newest assistant message and a receipt into
 A. For `sent`, one journal transaction commits the acceptance and the notification
 input that wakes A. For `first-turn`, the waiting tool call reads the accepted
@@ -378,6 +383,14 @@ assumed chains of one level. Here A can wait for B while B waits for its own chi
 agent, which is still finite, because a delegated Session cannot delegate. The wait
 survives a Harness restart in the same way as the wait for a foreground child, and
 A's Turn deadline bounds it.
+
+An External Workspace has one holder at a time, and a Session keeps its mount while
+it waits. Two Sessions that wait for work in each other's External Workspaces would
+therefore never finish. On such a Workspace, a `first-turn` call is refused while A
+holds the mount or the same tool round needs it, and the answer advises `sent`.
+Every call of that round other than an agent, a workflow or another delegation
+counts as needing the mount, as it does for a waiting agent or workflow. This
+also refuses a round that could have waited, for example one with a message.
 
 ### 4.8 Cancel and Close
 

@@ -114,6 +114,8 @@ export interface PermissionCheckContext {
    * The shell command being executed (only for Bash / run_shell_command).
    */
   command?: string;
+  /** Original text for default read checks when rules match a fragment or normalized command. */
+  shellReadCommand?: string;
   /**
    * Effective working directory for shell-like tools when resolving
    * relative virtual file operations extracted from the command.
