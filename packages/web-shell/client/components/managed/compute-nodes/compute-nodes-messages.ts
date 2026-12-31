@@ -416,7 +416,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: 'Isolation class',
   workspaceIsolationSessionHint:
-    'Session isolation allows file operations. Foreground Shell requires worker support, server enablement and approval.',
+    'Session isolation allows file operations. Foreground Shell requires worker support and server enablement, then follows the session approval policy.',
   workspaceIsolationWorkspaceHint:
     'Workspace isolation supports file operations only, without foreground Shell.',
   workspaceCreateSummary: (nodeName, path, isolationLabel) =>
@@ -689,7 +689,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: '隔离级别',
   workspaceIsolationSessionHint:
-    '会话隔离支持文件操作。前台 Shell 需节点支持、服务端开启，并逐条审批命令。',
+    '会话隔离支持文件操作。前台 Shell 需节点支持、服务端开启，并按会话审批策略执行命令。',
   workspaceIsolationWorkspaceHint:
     '工作区隔离仅支持文件操作，不支持前台 Shell。',
   workspaceCreateSummary: (nodeName, path, isolationLabel) =>
@@ -957,7 +957,7 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: '隔離級別',
   workspaceIsolationSessionHint:
-    '會話隔離支援檔案操作。前臺 Shell 需節點支援、服務端開啟，並逐條審批命令。',
+    '會話隔離支援檔案操作。前臺 Shell 需節點支援、服務端開啟，並依會話審批策略執行命令。',
   workspaceIsolationWorkspaceHint:
     '工作區隔離僅支援檔案操作，不支援前臺 Shell。',
   workspaceCreateSummary: (nodeName, path, isolationLabel) =>

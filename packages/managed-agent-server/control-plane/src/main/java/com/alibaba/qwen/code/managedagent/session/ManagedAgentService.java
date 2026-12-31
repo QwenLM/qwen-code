@@ -2693,10 +2693,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         // The external Shell lane answers on its own negotiation and its own
         // registered-storage eligibility, never on the local Shell switch:
         // an operator that enabled local Shell must not thereby advertise it
-        // here, and vice versa. It is judged on the effective approval mode so
-        // a live override that the connected Harness can no longer run stops
-        // advertising Shell instead of failing the next Turn.
+        // here, and vice versa. Both the effective mode and the immutable
+        // initial mode participate: dispatch rebuilds the Harness Session from
+        // the initial mode, so a withdrawn capability still fails a Turn even
+        // after a live override back to an asking mode.
         if (session.workspace() != null && WorkspaceToolProfiles.isExternalShell(session.toolProfile())) {
+            boolean externalShellApproval = harness.supportsExternalShellApprovalSelection();
             return session.deletedAt() == null && ready(worktree)
                     && externalContextShapeAllowed(session)
                     && harness.supportsSavedLifecycle(session.toolProfile())
@@ -2704,7 +2706,10 @@ public class ManagedAgentService implements UserMessagePolicy {
                             session.toolProfile(), effectiveApprovalMode)
                     && (!WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
                             session.toolProfile(), effectiveApprovalMode)
-                            || harness.supportsExternalShellApprovalSelection());
+                            || externalShellApproval)
+                    && (!WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
+                            session.toolProfile(), session.approvalMode())
+                            || externalShellApproval);
         }
         if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {
             return null;

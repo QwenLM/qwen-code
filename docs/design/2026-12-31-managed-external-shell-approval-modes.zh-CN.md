@@ -13,7 +13,7 @@
 - 无论个人部署（`managed-local` / Personal Worker）还是企业外部工作区部署，使 `hosted-workspace-external-shell/1` 的审批模式能力与本地 `hosted-workspace-shell/1` 对齐：
   - **新建会话**（`session-options/query` 与 `createWorkspaceSession`）：当 Harness 宣告 `external-shell-approval-selection/1` 时，内置 `qwen-code` 允许 `default`、`auto-edit` 与 `yolo`。
   - **已有会话**（`session-approval/query`、`session-approval/change`、ACP `configOptions` 与回合中实时切换）：内置 `qwen-code` 与顶层已发布 `AgentDefinition` 均允许 `default`、`auto`（配合 `auto-approval/1`）、`auto-edit` 与 `yolo`。
-- 保持滚动升级安全：新版控制面对接尚未支持外部 Shell `yolo`/`auto` 的旧版 Hosted Harness 时，自动降级且 fail-closed，不触发运行时拒绝。
+- 保持滚动升级安全：新版控制面对接尚未支持外部 Shell `yolo`/`auto` 的旧版 Hosted Harness 时，自动降级并在派发前 fail-closed。
 
 ## 非目标
 

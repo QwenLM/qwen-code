@@ -46,7 +46,7 @@
 - **`packages/cli/src/serve/hosted-harness-session/turn.ts`**：
   - 在 `registerHostedPromptRoute` 的 `session.agentDefinition` 允许列表中加入 `HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE` 与 `HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE`。
   - 对 `HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE` 拒绝除 `'default'` 与 `'auto-edit'` 以外的任何 `approvalSelection.mode`（返回 `400 invalid_hosted_approval_selection`）。该拒绝已被[外部 Shell 审批模式](2026-12-31-managed-external-shell-approval-modes.zh-CN.md)设计取代：当 Harness 声明 `external-shell-approval-selection/1` 后允许 `yolo`/`auto`。
-  - 在 `hostedApprovalForTurn` 的实时审批轮询回调中补充同样的外部 Shell 询问模式防线，确保异常响应不会放宽模式。
+  - 在 `hostedApprovalForTurn` 的实时审批轮询回调中补充同样的外部 Shell 询问模式防线，确保异常响应不会放宽模式。该防线已被[外部 Shell 审批模式](2026-12-31-managed-external-shell-approval-modes.zh-CN.md)设计取代，改为由 `external-shell-approval-selection/1` 能力门控。
 - **`session-open.ts` 定义序列化**：保持 `hostedApprovalDefinition(approval, !agentDefinition && ...)` 不变，确保已有和新建绑定定义会话的 `managed-definition` JSON 与摘要完全兼容，且重连时 `agentDefinition` 绑定保持不变。
 
 ## 约束、上线与风险
