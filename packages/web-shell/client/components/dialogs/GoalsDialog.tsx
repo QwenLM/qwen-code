@@ -17,6 +17,7 @@ import {
   goalChangedSince,
   goalClearChangedSince,
 } from '../../utils/goalControlRequest';
+import { composeGoalBudgetReason } from '../../utils/goalBudgetReason';
 import { canResumeGoal, needsGoalAuthorization } from '../../utils/goalGate';
 import { focusIfFocusLost } from '../../utils/goalFocus';
 import { GoalActionConfirm } from '../GoalActionConfirm';
@@ -211,7 +212,7 @@ export function GoalsDialog({
   defaultWorkspaceCwd,
   onError,
 }: GoalsDialogProps) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const actions = useWorkspaceActions();
 
   // Multi-workspace aggregation, mirroring ScheduledTasksDialog. Memoized so
@@ -1020,7 +1021,8 @@ export function GoalsDialog({
                   <span className={styles.reasonLabel}>
                     {t('goal.lastCheck')}:
                   </span>{' '}
-                  {goal.lastReason}
+                  {composeGoalBudgetReason(goal, language, t) ??
+                    goal.lastReason}
                 </div>
               )}
 

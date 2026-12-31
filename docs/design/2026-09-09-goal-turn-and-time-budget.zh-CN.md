@@ -30,8 +30,8 @@ turns`），于是 `docs/users/features/goals.md` 只好补一句：这么写什
   wind-down 交接轮——交付后在记录上标为 `windDownTurnId`——随后由
   `stopForSpentBudget` 把 Goal 结算为 `usage_limited`，`limitKind` 为
   `'token_budget'`。
-- 所有界面都按 `status` 渲染 `usage_limited` 的 Goal，并把 `lastReason` 当散文
-  显示。没有任何界面把 `limitKind` 映射成展示文案。
+- CLI 和 Web Shell 根据 `limitKind` 和相应的预算数值生成本地化的停止原因。
+  缺少结构化数据或译文时，显示 `lastReason`。
 
 ## 目标与非目标
 
