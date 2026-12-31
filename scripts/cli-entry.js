@@ -354,9 +354,30 @@ if (engineError) {
   process.env['QWEN_ENGINE'] = resolvedEngine;
 }
 
+const isInternalWorker =
+  workerCommand === 'managed-runtime-bootstrap' ||
+  workerCommand === 'managed-runtime-bootstrap-worker' ||
+  workerCommand === 'managed-runtime-worker' ||
+  workerCommand === '--workspace-recovery-worker';
+if (
+  !engineError &&
+  nextCliPath &&
+  resolvedEngine === 'legacy' &&
+  !process.env['QWEN_LEGACY_ENGINE_WARNED'] &&
+  !isInternalWorker &&
+  !hasFlag('--version', '-v') &&
+  !hasFlag('--help', '-h') &&
+  !hasFlag('--acp', '--experimental-acp')
+) {
+  process.env['QWEN_LEGACY_ENGINE_WARNED'] = '1';
+  process.stderr.write(
+    'qwen: warning: --engine=legacy / QWEN_ENGINE=legacy is a temporary 1.x prerelease fallback and will be removed in 1.x. Do not depend on it long term.\n',
+  );
+}
+
 const managedRuntimeBootstrap =
-  cliCommandArgs()[0] === 'managed-runtime-bootstrap' ||
-  cliCommandArgs()[0] === 'managed-runtime-bootstrap-worker';
+  workerCommand === 'managed-runtime-bootstrap' ||
+  workerCommand === 'managed-runtime-bootstrap-worker';
 const managedNpmInstallation =
   engineError || managedRuntimeBootstrap || nextCliPath
     ? undefined

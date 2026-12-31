@@ -58,6 +58,7 @@ describe('scripts/cli-entry.js production entry', () => {
   const originalArgv = process.argv;
   const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
   const originalQwenEngine = process.env.QWEN_ENGINE;
+  const originalLegacyWarned = process.env.QWEN_LEGACY_ENGINE_WARNED;
   let exitSpy;
 
   beforeEach(() => {
@@ -77,6 +78,7 @@ describe('scripts/cli-entry.js production entry', () => {
     delete process.env.QWEN_CODE_MANAGED_NPM_ROOT;
     delete process.env.QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE;
     delete process.env.QWEN_ENGINE;
+    delete process.env.QWEN_LEGACY_ENGINE_WARNED;
     // A non-fast-path command on Windows, so the entry takes the spawnSync
     // branch (mocked) instead of importing the real dist/cli.js in-process.
     process.argv = ['node', 'scripts/cli-entry.js', 'review', 'check'];
@@ -93,6 +95,11 @@ describe('scripts/cli-entry.js production entry', () => {
       delete process.env.QWEN_ENGINE;
     } else {
       process.env.QWEN_ENGINE = originalQwenEngine;
+    }
+    if (originalLegacyWarned === undefined) {
+      delete process.env.QWEN_LEGACY_ENGINE_WARNED;
+    } else {
+      process.env.QWEN_LEGACY_ENGINE_WARNED = originalLegacyWarned;
     }
     exitSpy.mockRestore();
   });
@@ -1081,5 +1088,79 @@ describe('scripts/cli-entry.js production entry', () => {
         }
       },
     );
+
+    it.each([
+      { label: '--engine=legacy', argv: ['--engine=legacy', '-p', 'ping'] },
+      {
+        label: 'QWEN_ENGINE=legacy',
+        argv: ['-p', 'ping'],
+        envEngine: 'legacy',
+      },
+    ])(
+      'warns once on stderr when using $label in a dual-engine install and suppresses child duplicates',
+      async ({ argv, envEngine }) => {
+        existsSyncMock.mockImplementation(
+          (p) =>
+            normalizePath(p).endsWith('/dist/qwen-next.js') ||
+            normalizePath(p).endsWith('/dist/cli.js'),
+        );
+        if (envEngine !== undefined) {
+          process.env.QWEN_ENGINE = envEngine;
+        }
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+        const stderrSpy = vi
+          .spyOn(process.stderr, 'write')
+          .mockImplementation(() => true);
+        try {
+          await import('../cli-entry.js');
+
+          expect(stderrSpy).toHaveBeenCalledWith(
+            expect.stringContaining('will be removed in 1.x'),
+          );
+          expect(process.env.QWEN_LEGACY_ENGINE_WARNED).toBe('1');
+          const [, , spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+          expect(spawnOpts.env.QWEN_LEGACY_ENGINE_WARNED).toBe('1');
+
+          stderrSpy.mockClear();
+          vi.resetModules();
+          await import('../cli-entry.js');
+          expect(stderrSpy).not.toHaveBeenCalled();
+        } finally {
+          stderrSpy.mockRestore();
+        }
+      },
+    );
+
+    it.each([
+      { label: '--version', argv: ['--engine=legacy', '--version'] },
+      { label: '--help', argv: ['--engine=legacy', '--help'] },
+      { label: 'serve --help', argv: ['--engine=legacy', 'serve', '--help'] },
+      { label: '--acp', argv: ['--engine=legacy', '--acp'] },
+      {
+        label: 'internal managed-runtime-worker',
+        argv: ['--engine=legacy', 'managed-runtime-worker'],
+      },
+      { label: 'default next engine', argv: ['-p', 'ping'] },
+    ])('suppresses legacy deprecation warning for $label', async ({ argv }) => {
+      const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p) === normalizePath(cliPath),
+      );
+      vi.doMock(cliPath, () => ({}));
+      process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      try {
+        await import('../cli-entry.js');
+
+        expect(stderrSpy).not.toHaveBeenCalled();
+      } finally {
+        stderrSpy.mockRestore();
+        vi.doUnmock(cliPath);
+      }
+    });
   });
 });

@@ -43,7 +43,7 @@
 
 1. 扫描 `--` 之前的 `cliArgs`，提取 `--engine=<next|legacy>` 或 `--engine <next|legacy>`（多次出现取最后一个；缺失或非法取值以退出码 `1` 失败退出），并从 `cliArgs` 中剥离这些参数。`-p` 和 `--print` 后可直接指定引擎。要将选择器作为提示词传入，可使用 `--prompt=--engine=legacy`。
 2. 未传命令行标志时回退读取 `process.env.QWEN_ENGINE`（同样校验 `'next' | 'legacy'`）；均未指定时，若同目录存在 `qwen-next.js` 则默认 `'next'`，否则默认 `'legacy'`。未显式选择引擎时，`worker start` 调用固定走 `'legacy'`：`next` 没有个人 worker 命令，而已发布的 `0.x` 保存的服务定义在 npm 升级后不会被重写。
-3. 将 `cliPath` 指向 `dist/qwen-next.js`（`next`）或 `dist/cli.js`（`legacy`），在预览包的两种引擎下均跳过 `0.x` 后台自更新缓存查找，写入 `process.env.QWEN_ENGINE`，并在常规执行分支与 `isInProcessFastPath()`（`serve`、`mcp`、`memory`）分支中统一将 `[cliPath, ...cliArgs]` 写回 `process.argv`。
+3. 将 `cliPath` 指向 `dist/qwen-next.js`（`next`）或 `dist/cli.js`（`legacy`），在预览包的两种引擎下均跳过 `0.x` 后台自更新缓存查找，写入 `process.env.QWEN_ENGINE`，在双引擎安装切回 `legacy` 时通过 `stderr` 输出一次性废弃警告（跳过 `--version`、`--help`、`--acp`、内部 worker 及通过 `QWEN_LEGACY_ENGINE_WARNED` 去重的子进程），并在常规执行分支与 `isInProcessFastPath()`（`serve`、`mcp`、`memory`）分支中统一将 `[cliPath, ...cliArgs]` 写回 `process.argv`。
 
 双引擎启动器将 `QWEN_CLI_ENTRY` 设为选中的脚本。ACP、daemon 和托管运行时 worker 优先读取它，再读取 `process.argv[1]`。通过 legacy 安装个人 worker 时，`QWEN_ENGINE=legacy` 会写入 launchd 的 `EnvironmentVariables` 与 systemd 的 `Environment`，使服务在全新环境中重启时仍使用同一引擎；保存的启动参数保持 `worker start` 不变，因为已发布的 `0.x` 启动器会拒绝未知参数，引擎选择不能出现在需要兼容降级的启动参数里。
 
