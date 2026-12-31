@@ -315,7 +315,7 @@ export function resolveWorkerLauncher(
       DEV_LAUNCHER_RE.test(resolvedCli)
     ) {
       throw new Error(
-        `Refusing to install background service using dev launcher "${resolvedCli}". Use an installed "qwen" CLI.`,
+        `Refusing to install background service using dev launcher "${resolvedCli}". Use an installed "qwen" CLI to retry "${installCommand}" with the same options.`,
       );
     }
     if (TS_ENTRY_RE.test(rawCliEntry) || TS_ENTRY_RE.test(resolvedCli)) {

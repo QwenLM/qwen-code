@@ -1,0 +1,255 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { promises as fs, realpathSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isolateRunnerUnits } from '../test-utils/isolate-runner-units.js';
+import {
+  assertRunnerDisconnected,
+  checkRunnerPairing,
+} from './runner-service.js';
+
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  execFile: () => {
+    throw new Error('User bus unavailable');
+  },
+}));
+
+const unit = 'qwen-worker-runner.service';
+const configPath = '/tmp/paired.json';
+
+describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
+  let root: string;
+  let file: string;
+  let manager: string;
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-pairing-'));
+    isolateRunnerUnits([root]);
+    vi.stubEnv('XDG_CONFIG_HOME', root);
+    file = path.join(root, 'systemd', 'user', unit);
+    manager = path.join(root, 'manager.json');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(
+      manager,
+      JSON.stringify({ stateDir: root, logDir: root }),
+    );
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const install = (settings = '') =>
+    fs.writeFile(
+      file,
+      `[Service]\n${settings}\nExecStart=/bin/qwen worker runner start --config ${configPath} --manager-config "${manager}"\n`,
+    );
+  const add = (dir: string) => checkRunnerPairing('/tmp/other.json', [dir]);
+
+  it.each(['user.control', 'user'])(
+    'inspects XDG_CONFIG_HOME/systemd/%s',
+    async (name) => {
+      file = path.join(root, 'systemd', name, unit);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await install();
+      await expect(assertRunnerDisconnected(configPath)).rejects.toThrow(file);
+    },
+  );
+
+  it('protects unit and drop-in paths in all search directories even before they exist', async () => {
+    const shared = path.join(root, 'shared');
+    vi.stubEnv('XDG_CONFIG_DIRS', shared);
+    await install();
+    const dir = path.join(shared, 'systemd', 'user');
+    for (const override of [
+      dir,
+      path.join(dir, unit),
+      path.join(dir, unit + '.d'),
+      path.join(dir, 'qwen-.service.d'),
+      path.join(dir, 'qwen-worker-.service.d'),
+      path.join(dir, 'service.d'),
+      path.join(root, 'systemd', 'user.control'),
+    ]) {
+      await expect(add(override)).rejects.toThrow(/outside worker roots/);
+    }
+    const target = path.join(root, 'linked');
+    await fs.mkdir(target);
+    await fs.symlink(target, file + '.d');
+    await expect(add(target)).rejects.toThrow(/outside worker roots/);
+    await add(path.join(root, 'workspace'));
+  });
+
+  it.each([
+    'Environment=',
+    '  Environment = OTHER=v ',
+    'Environment=FOO=bar\n Environment=',
+  ])('checks literal PATH on edited units with %j', async (prefix) => {
+    const workspace = path.join(root, '100% mine');
+    await install(
+      `${prefix}"PATH=/usr/bin:${workspace.replace('%', '%%')}/bin" OTHER=two`,
+    );
+    await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+    await add(path.join(root, 'other'));
+  });
+
+  it.each([
+    'Environment=PATH=%h/bin',
+    'Environment=PATH=/opt/%u/bin',
+    'Environment=PATH=relative:/usr/bin',
+    'Environment=PATH=/bin:',
+    'Environment=PATH=/bin PATH=/usr/bin',
+    'Environment=PATH=/bin\nEnvironment=PATH=/usr/bin',
+    'EnvironmentFile=-/etc/runner',
+    'ExecSearchPath=/opt/bin',
+    'PassEnvironment=HOME PATH',
+    'UnsetEnvironment=PATH',
+  ])('does not infer an installed PATH from %s', async (setting) => {
+    await install(setting);
+    await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+      /search path/i,
+    );
+    await assertRunnerDisconnected('/tmp/other.json');
+  });
+
+  it('preserves a pairing selected by a local drop-in even without a user bus', async () => {
+    await install();
+    const override = `${file}.d/10-config.conf`;
+    await fs.mkdir(`${file}.d`);
+    const config = '/tmp/second.json';
+    const contents = `[Service]\nExecStart=\nExecStart=/bin/qwen worker runner start --config ${config}\n`;
+    await fs.writeFile(override, contents);
+    await expect(assertRunnerDisconnected(config)).rejects.toThrow(/drop-in/);
+    expect(await fs.readFile(override, 'utf8')).toBe(contents);
+    await fs.rename(override, `${override}.bak`);
+    await assertRunnerDisconnected(config);
+    await fs.rename(`${override}.bak`, override);
+    await fs.unlink(file);
+    await expect(assertRunnerDisconnected(config)).rejects.toThrow(/drop-in/);
+  });
+
+  it.each(['qwen-.service.d', 'qwen-worker-.service.d'])(
+    'protects a pairing overridden by %s while offline',
+    async (name) => {
+      await install();
+      const dir = path.join(path.dirname(file), name);
+      await fs.mkdir(dir);
+      const config = '/tmp/second.json';
+      await fs.writeFile(
+        path.join(dir, '10-config.conf'),
+        '[Service]\nExecStart=\nExecStart=/bin/qwen worker runner start --config ' +
+          config +
+          '\n',
+      );
+      await expect(assertRunnerDisconnected(config)).rejects.toThrow(/drop-in/);
+      await fs.writeFile(file, '');
+      await expect(checkRunnerPairing(config, [root])).rejects.toThrow(
+        /drop-in/,
+      );
+    },
+  );
+
+  it.each(['.config', '.local/share'])(
+    'checks the login home %s even when HOME and XDG settings diverge offline',
+    async (subdir) => {
+      const login = path.join(root, 'login');
+      vi.spyOn(os, 'userInfo').mockReturnValue({
+        ...os.userInfo(),
+        homedir: login,
+      });
+      vi.stubEnv('HOME', path.join(root, 'redirected'));
+      vi.stubEnv('XDG_DATA_HOME', path.join(root, 'data'));
+      const dir = path.join(login, subdir, 'systemd', 'user');
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, unit),
+        '[Service]\nExecStart=/bin/qwen worker runner start --config /tmp/paired.json\n',
+      );
+      await expect(
+        assertRunnerDisconnected('/tmp/paired.json'),
+      ).rejects.toThrow(/runner disable/);
+      await assertRunnerDisconnected('/tmp/other.json');
+    },
+  );
+
+  it('skips a different, inaccessible pairing without ignoring a direct match', async () => {
+    await install();
+    const realpath = realpathSync.native;
+    vi.spyOn(realpathSync, 'native').mockImplementation((value) => {
+      if (value === configPath)
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return realpath(value);
+    });
+    await assertRunnerDisconnected('/tmp/other.json');
+    await expect(assertRunnerDisconnected(configPath)).rejects.toThrow(
+      /runner disable/,
+    );
+  });
+
+  it('does not need a login home for an explicit configuration directory', async () => {
+    await install();
+    const userInfo = vi.spyOn(os, 'userInfo').mockImplementation(() => {
+      throw new Error('uv_os_get_passwd returned ENOENT');
+    });
+    await assertRunnerDisconnected('/tmp/unrelated.json');
+    expect(userInfo).toHaveBeenCalled();
+    await fs.writeFile(
+      file,
+      '[Service]\nExecStart=/bin/qwen worker runner start --manager-config /tmp/runner.json\n',
+    );
+    await expect(assertRunnerDisconnected('/tmp/worker.json')).rejects.toThrow(
+      /cannot determine the pairing.*stop and remove/i,
+    );
+  });
+
+  it.each(['EACCES', 'EPERM'])(
+    'skips a non-traversable inherited unit directory (%s)',
+    async (code) => {
+      const blocked = path.join(root, 'foreign');
+      vi.stubEnv('XDG_CONFIG_DIRS', blocked);
+      const failure = Object.assign(new Error('unreachable'), { code });
+      const { realpath, readdir, lstat } = fs;
+      const check = (file: unknown) => {
+        if (String(file).startsWith(blocked)) throw failure;
+      };
+      vi.spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
+        check(file);
+        return lstat(file, options);
+      });
+      vi.spyOn(fs, 'realpath').mockImplementation(async (file, options) => {
+        check(file);
+        return realpath(file, options);
+      });
+      vi.spyOn(fs, 'readdir').mockImplementation(async (file, options) => {
+        check(file);
+        return readdir(file, options);
+      });
+      await assertRunnerDisconnected('/tmp/other.json');
+    },
+  );
+
+  it('refuses a user drop-in that overrides a shared unit while offline', async () => {
+    const shared = path.join(root, 'shared');
+    vi.stubEnv('XDG_CONFIG_DIRS', shared);
+    const dir = path.join(shared, 'systemd', 'user');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, unit),
+      '[Service]\nExecStart=/bin/true\n',
+    );
+    const override = `${file}.d`;
+    await fs.mkdir(override, { recursive: true });
+    await fs.writeFile(
+      path.join(override, 'override.conf'),
+      '[Service]\nExecStart=/bin/qwen worker runner start --config /tmp/other.json\n',
+    );
+    await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
+      /drop-in/,
+    );
+  });
+});

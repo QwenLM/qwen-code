@@ -116,11 +116,23 @@ async function serviceState() {
   return fields;
 }
 
+// systemd may report a canonical FragmentPath even when XDG_CONFIG_HOME
+// contains a symlink. Management still opens the unit itself with O_NOFOLLOW.
+async function matchesFragment(fragment: string, files: Set<string>) {
+  if (files.has(fragment)) return true;
+  if (!fragment || !path.isAbsolute(fragment)) return false;
+  for (const file of files) {
+    if (fragment === (await fs.realpath(file).catch(() => undefined)))
+      return true;
+  }
+  return false;
+}
+
 async function state(file: string) {
   const fields = await serviceState();
   if (
     fields['LoadState'] !== 'loaded' ||
-    fields['FragmentPath'] !== file ||
+    !(await matchesFragment(fields['FragmentPath'], new Set([file]))) ||
     fields['DropInPaths']
   ) {
     throw new Error(
@@ -128,6 +140,22 @@ async function state(file: string) {
     );
   }
   return fields;
+}
+
+async function enableStartedService(file: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  await systemctl('enable', unit);
+  const status = await state(file);
+  signal.throwIfAborted();
+  if (
+    status['ActiveState'] !== 'active' ||
+    status['Result'] !== 'success' ||
+    status['UnitFileState'] !== 'enabled'
+  ) {
+    throw new Error(
+      `Runner startup not confirmed. Inspect journalctl --user -u ${unit} before retrying.`,
+    );
+  }
 }
 
 async function stopService(
@@ -223,6 +251,7 @@ function systemdArguments(command: string): string[] {
       word.push(Buffer.from(token));
     }
   }
+  if (quote) refuseAmbiguousConfig();
   return args;
 }
 
@@ -342,7 +371,7 @@ function assertPrivatePaths(
     })
   ) {
     throw new Error(
-      'Keep runner code, PATH entries, configuration, state, logs and the Docker socket outside worker roots.',
+      'Keep runner code, systemd units and drop-ins, PATH entries, configuration, state, logs and the Docker socket outside worker roots.',
     );
   }
 }
@@ -367,6 +396,12 @@ export function assertRunnerRuntime(runtime: string, roots: readonly string[]) {
   );
 }
 
+export function assertRunnerLauncher(entry: string, roots: readonly string[]) {
+  assertPrivatePaths([entry], roots);
+  const dir = path.dirname(resolvePhysicalConfigPath(entry));
+  assertRunnerRuntime(path.join(dir, 'ephemeral-runner'), roots);
+}
+
 export function assertRunnerSearchPath(
   value: string,
   roots: readonly string[],
@@ -377,6 +412,46 @@ export function assertRunnerSearchPath(
       .map((dir) => (path.isAbsolute(dir) ? dir : path.resolve(dir))),
     roots,
   );
+}
+
+// This applies to edited and shared units too. A checksum only establishes
+// whether we may manage the unit, not which PATH the service will use.
+function checkInstalledSearchPath(
+  lines: string[],
+  roots: readonly string[],
+  file: string,
+) {
+  const ambiguous = (): never => {
+    throw new Error(
+      `Cannot determine the executable search path in ${file}. Use a single literal absolute PATH before adding worker roots.`,
+    );
+  };
+  let seen = false;
+  for (const line of lines) {
+    const directive =
+      /^\s*(Environment|EnvironmentFile|ExecSearchPath|PassEnvironment|UnsetEnvironment)\s*=(.*)$/.exec(
+        line,
+      );
+    if (!directive) continue;
+    const [, name, value] = directive;
+    if (name === 'EnvironmentFile' || name === 'ExecSearchPath') ambiguous();
+    if (name === 'Environment' && !value.trim()) ambiguous();
+    for (const assignment of systemdArguments(value)) {
+      if (name !== 'Environment') {
+        if (assignment === 'PATH' || assignment.startsWith('PATH='))
+          ambiguous();
+        continue;
+      }
+      if (!assignment.startsWith('PATH=')) continue;
+      const raw = assignment.slice(5);
+      if (seen || raw.replaceAll('%%', '').includes('%')) ambiguous();
+      seen = true;
+      const searchPath = raw.replaceAll('%%', '%');
+      if (searchPath.split(':').some((dir) => !path.isAbsolute(dir)))
+        ambiguous();
+      assertRunnerSearchPath(searchPath, roots);
+    }
+  }
 }
 
 export function assertRunnerDisconnected(configPath: string) {
@@ -399,11 +474,28 @@ function userUnitPaths() {
     '/usr/local/lib',
     '/usr/lib',
   ];
+  const target = unitPath();
+  const files = new Set([target]);
+  const control = (dir: string) =>
+    files.add(path.join(dir, 'user.control', unit));
+  control(path.dirname(path.dirname(target)));
   for (const home of [os.homedir(), loginHome()]) {
-    if (home)
-      roots.push(path.join(home, '.config'), path.join(home, '.local/share'));
+    if (!home) continue;
+    roots.push(path.join(home, '.config'), path.join(home, '.local/share'));
+    control(path.join(home, '.config', 'systemd'));
   }
-  const files = new Set([unitPath()]);
+  const runtime = process.env['XDG_RUNTIME_DIR'];
+  if (runtime && path.isAbsolute(runtime)) {
+    control(path.join(runtime, 'systemd'));
+    for (const dir of [
+      'transient',
+      'generator.early',
+      'generator',
+      'generator.late',
+    ]) {
+      files.add(path.join(runtime, 'systemd', dir, unit));
+    }
+  }
   for (const root of roots) {
     if (root && path.isAbsolute(root))
       files.add(path.join(root, 'systemd', 'user', unit));
@@ -418,6 +510,23 @@ function dropInNames() {
     names.push(unit.slice(0, dash.index + 1) + '.service.d');
   }
   return names;
+}
+
+// Protect all potential overrides, including paths which do not exist yet.
+// A drop-in in the user's directory can change a unit installed elsewhere.
+export function assertRunnerUnitPaths(
+  roots: readonly string[],
+  files = userUnitPaths(),
+) {
+  if (!roots.length) return;
+  const overrides = [...dropInNames(), 'service.d'];
+  assertPrivatePaths(
+    [...files].flatMap((file) => {
+      const dir = path.dirname(file);
+      return [dir, file, ...overrides.map((name) => path.join(dir, name))];
+    }),
+    roots,
+  );
 }
 
 // A shell can inherit a foreign HOME or XDG path. A directory we cannot
@@ -456,11 +565,12 @@ export async function checkRunnerPairing(
     if (await inspectUnit(file, configPath, addedRoots, requireDisconnected))
       inspected.add(file);
   }
+  if (addedRoots && inspected.size) assertRunnerUnitPaths(addedRoots, files);
   const manager = await serviceState().catch(() => undefined);
   if (manager?.['DropInPaths']) refuseDropIn();
   if (
     manager?.['LoadState'] === 'loaded' &&
-    !inspected.has(manager['FragmentPath'])
+    !(await matchesFragment(manager['FragmentPath'], inspected))
   ) {
     refuseAmbiguousConfig(manager['FragmentPath'] || unit);
   }
@@ -515,14 +625,9 @@ async function inspectUnit(
     .filter((line) => !/^\s*[#;]/.test(line))
     .join('\n')
     .replace(/\\\n/g, ' ');
-  for (const line of definition.split('\n')) {
-    // render() writes a single quoted PATH assignment. A later roots add
-    // must protect the installed search path, even from a different shell.
-    if (managed && addedRoots && line.startsWith('Environment=')) {
-      const [env] = systemdArguments(line.slice('Environment='.length));
-      if (env?.startsWith('PATH='))
-        assertRunnerSearchPath(env.slice(5).replaceAll('%%', '%'), addedRoots);
-    }
+  const lines = definition.split('\n');
+  if (addedRoots?.length) checkInstalledSearchPath(lines, addedRoots, file);
+  for (const line of lines) {
     const command =
       /^\s*Exec(?:Condition|Start(?:Pre|Post)?|Reload|Stop(?:Post)?)\s*=(.*)$/.exec(
         line,
@@ -538,7 +643,7 @@ async function inspectUnit(
       usesPairing(absolute, configPath)
     ) {
       throw new Error(
-        'Run "qwen worker runner disable" before disconnecting or changing this worker to an incompatible pairing. For a modified or linked unit, stop and remove it manually.',
+        `The runner in ${file} uses this pairing. For the local managed unit, run "qwen worker runner disable" first. For a shared, modified or linked unit, ask its owner to stop and remove it before disconnecting or changing the pairing.`,
       );
     }
     if (!addedRoots) continue;
@@ -557,9 +662,7 @@ async function inspectUnit(
     assertRunnerRuntime(runnerRuntimeDir(), addedRoots);
     const entry = args[args.indexOf('worker') - 1];
     if (entry && path.isAbsolute(entry)) {
-      assertPrivatePaths([entry], addedRoots);
-      const dir = path.dirname(resolvePhysicalConfigPath(entry));
-      assertRunnerRuntime(path.join(dir, 'ephemeral-runner'), addedRoots);
+      assertRunnerLauncher(entry, addedRoots);
     }
   }
 
@@ -570,6 +673,7 @@ export async function manageRunnerService(
   action: 'status' | 'drain' | 'resume' | 'disable' | 'enable',
   startArgs?: string[],
   drainSeconds = 0,
+  pairingLock?: AbortSignal,
 ): Promise<string> {
   if (process.platform !== 'linux') {
     throw new Error('Runner services require Linux systemd --user.');
@@ -586,7 +690,7 @@ export async function manageRunnerService(
     const manager = await serviceState().catch(() => undefined);
     if (manager?.['LoadState'] === 'loaded') {
       throw new Error(
-        `systemd loaded ${manager['FragmentPath']} but ${file} is missing. Check HOME and XDG_CONFIG_HOME.`,
+        `systemd loaded ${manager['FragmentPath']} but ${file} is missing. Check HOME and XDG_CONFIG_HOME. For a shared unit, contact its owner to stop and remove it.`,
       );
     }
     if (action === 'resume') throw new Error(`Enable ${unit} first.`);
@@ -612,12 +716,15 @@ export async function manageRunnerService(
     if (action === 'enable') {
       if (!startArgs?.length)
         throw new Error('Missing runner start arguments.');
+      const installLock = pairingLock
+        ? AbortSignal.any([signal, pairingLock])
+        : signal;
       const text = render(startArgs, drainSeconds);
       const tmp = await fs.mkdtemp(`${file}.`);
       try {
         const source = path.join(tmp, unit);
         await fs.writeFile(source, text, { mode: 0o600 });
-        signal.throwIfAborted();
+        installLock.throwIfAborted();
         await fs.link(source, file).catch((error: NodeJS.ErrnoException) => {
           if (error.code === 'EEXIST') {
             error.message = `${unit} already exists. Run "qwen worker runner disable" before enabling with new settings.`;
@@ -631,10 +738,10 @@ export async function manageRunnerService(
       try {
         await systemctl('daemon-reload');
         await state(file);
-        signal.throwIfAborted();
+        installLock.throwIfAborted();
         started = true;
         await systemctl('start', unit);
-        await systemctl('enable', unit);
+        await enableStartedService(file, installLock);
         return `${unit}: enabled and started`;
       } catch (error) {
         if ((await readOwned(file)) !== text) throw error;
@@ -654,7 +761,7 @@ export async function manageRunnerService(
     if (action === 'resume') {
       await systemctl('start', unit);
       try {
-        await systemctl('enable', unit);
+        await enableStartedService(file, signal);
       } catch (error) {
         if ((await readOwned(file)) === text) {
           await stopService(file, await state(file), text);

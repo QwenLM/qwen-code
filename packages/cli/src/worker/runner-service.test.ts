@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { promises as fs, realpathSync } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
@@ -111,6 +111,42 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
+  it('reports missing services without starting or removing them', async () => {
+    for (const action of ['drain', 'disable'] as const)
+      expect(await manageRunnerService(action)).toContain('not installed');
+    await expect(manageRunnerService('resume')).rejects.toThrow(
+      'Enable ' + unit + ' first',
+    );
+    expect(run.mock.calls.map((call) => call[2])).toEqual([
+      'show',
+      'show',
+      'show',
+    ]);
+  });
+
+  it('matches a resolved FragmentPath when the config directory is a symlink', async () => {
+    const actual = path.join(root, 'actual');
+    await fs.mkdir(actual);
+    const link = path.join(root, 'linked');
+    await fs.symlink(actual, link);
+    vi.stubEnv('XDG_CONFIG_HOME', link);
+    file = path.join(actual, 'systemd', 'user', unit);
+    properties['FragmentPath'] = path.join(
+      await fs.realpath(actual),
+      'systemd',
+      'user',
+      unit,
+    );
+    await manageRunnerService('enable', args);
+    expect(await manageRunnerService('status')).toContain('active');
+    await assertRunnerDisconnected('/tmp/other.json');
+    await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
+      /runner disable/,
+    );
+    await manageRunnerService('disable');
+    await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('installs an isolated, escaped service and manages persistent drain/resume', async () => {
     expect(await manageRunnerService('status')).toContain('not installed');
     expect(run.mock.calls.map((call) => call[2])).toEqual(['show']);
@@ -150,11 +186,13 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       'enable',
       'show',
       'show',
+      'show',
       'disable',
       'show',
       'show',
       'start',
       'enable',
+      'show',
       'show',
       'disable',
       'show',
@@ -171,6 +209,10 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
         `${command} failed`,
       );
       await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(run.mock.calls.at(-1)?.[2]).toBe('daemon-reload');
+      expect(
+        run.mock.calls.filter((call) => call[2] === 'daemon-reload'),
+      ).toHaveLength(2);
       if (command !== 'daemon-reload')
         expect(run).toHaveBeenCalledWith(
           'systemctl',
@@ -212,6 +254,24 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
         await expect(fs.stat(file)).resolves.toBeDefined();
       else
         expect(run.mock.calls.map((call) => call[2])).not.toContain(forbidden);
+    },
+  );
+
+  it.each(['start', 'enable'])(
+    'rolls back when the pairing lock is lost during %s',
+    async (action) => {
+      const lock = new AbortController();
+      const systemctl = run.getMockImplementation()!;
+      run.mockImplementation(async (...command) => {
+        const output = await systemctl(...command);
+        if (command[2] === action) lock.abort(new Error('pairing lock lost'));
+        return output;
+      });
+      await expect(
+        manageRunnerService('enable', args, 0, lock.signal),
+      ).rejects.toThrow('pairing lock lost');
+      expect(activeState).toBe('inactive');
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
     },
   );
 
@@ -299,6 +359,56 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
         'daemon-reload',
       ]);
       await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it.each(['start', 'disable'])(
+    'preserves a replacement unit when %s races enable rollback',
+    async (step) => {
+      await manageRunnerService('enable', args, 7200);
+      const replacement = await fs.readFile(file, 'utf8');
+      await manageRunnerService('disable');
+      run.mockClear();
+      failures.push('enable');
+      const systemctl = run.getMockImplementation()!;
+      run.mockImplementation(async (...command) => {
+        const output = await systemctl(...command);
+        if (command[2] === step) await fs.writeFile(file, replacement);
+        return output;
+      });
+      await expect(manageRunnerService('enable', args)).rejects.toThrow(
+        'enable failed',
+      );
+      expect(await fs.readFile(file, 'utf8')).toBe(replacement);
+      expect(run.mock.calls.some((call) => call[2] === 'disable')).toBe(
+        step === 'disable',
+      );
+    },
+  );
+
+  it.each(['enable', 'resume'] as const)(
+    'does not report success on %s when the service exits immediately',
+    async (action) => {
+      if (action === 'resume') {
+        await manageRunnerService('enable', args);
+        await manageRunnerService('drain');
+      }
+      const systemctl = run.getMockImplementation()!;
+      run.mockImplementation(async (...command) => {
+        const output = await systemctl(...command);
+        if (command[2] === 'enable') {
+          activeState = 'failed';
+          result = 'exit-code';
+        }
+        return output;
+      });
+      await expect(manageRunnerService(action, args)).rejects.toThrow(
+        /startup not confirmed/,
+      );
+      expect(activeState).toBe('inactive');
+      expect(await manageRunnerService('status')).toContain(
+        action === 'resume' ? 'disabled' : 'not installed',
+      );
     },
   );
 
@@ -504,26 +614,13 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     vi.stubGlobal('process', { ...process, platform: 'darwin' });
     try {
       await assertRunnerDisconnected(args[6]);
+      await expect(manageRunnerService('status')).rejects.toThrow(
+        /Linux systemd/,
+      );
       expect(run).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-
-  it('does not need a login home for an explicit configuration directory', async () => {
-    await manageRunnerService('enable', args);
-    const userInfo = vi.spyOn(os, 'userInfo').mockImplementation(() => {
-      throw new Error('uv_os_get_passwd returned ENOENT');
-    });
-    await assertRunnerDisconnected('/tmp/unrelated.json');
-    expect(userInfo).toHaveBeenCalled();
-    await fs.writeFile(
-      file,
-      '[Service]\nExecStart=/bin/qwen worker runner start --manager-config /tmp/runner.json\n',
-    );
-    await expect(assertRunnerDisconnected('/tmp/worker.json')).rejects.toThrow(
-      /cannot determine the pairing.*stop and remove/i,
-    );
   });
 
   it('inspects a readable unit owned by a different user without managing it', async () => {
@@ -546,72 +643,12 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     }
   });
 
-  it('preserves a pairing selected by a local drop-in even without a user bus', async () => {
-    await manageRunnerService('enable', args);
-    failures.push('show');
-    const override = `${file}.d/10-config.conf`;
-    await fs.mkdir(`${file}.d`);
-    const config = '/tmp/second.json';
-    const contents = `[Service]\nExecStart=\nExecStart=/bin/qwen worker runner start --config ${config}\n`;
-    await fs.writeFile(override, contents);
-    await expect(assertRunnerDisconnected(config)).rejects.toThrow(/drop-in/);
-    expect(await fs.readFile(override, 'utf8')).toBe(contents);
-    await fs.rename(override, `${override}.bak`);
-    await assertRunnerDisconnected(config);
-    await fs.rename(`${override}.bak`, override);
-    await fs.unlink(file);
-    await expect(assertRunnerDisconnected(config)).rejects.toThrow(/drop-in/);
-  });
-
-  it.each(['qwen-.service.d', 'qwen-worker-.service.d'])(
-    'protects a pairing overridden by %s while offline',
-    async (name) => {
-      await manageRunnerService('enable', args);
-      failures.push('show');
-      const dir = path.join(path.dirname(file), name);
-      await fs.mkdir(dir);
-      const config = '/tmp/second.json';
-      await fs.writeFile(
-        path.join(dir, '10-config.conf'),
-        '[Service]\nExecStart=\nExecStart=/bin/qwen worker runner start --config ' +
-          config +
-          '\n',
-      );
-      await expect(assertRunnerDisconnected(config)).rejects.toThrow(/drop-in/);
-      await fs.writeFile(file, '');
-      await expect(checkRunnerPairing(config, [root])).rejects.toThrow(
-        /drop-in/,
-      );
-    },
-  );
-
-  it.each(['.config', '.local/share'])(
-    'checks the login home %s even when HOME and XDG settings diverge offline',
-    async (subdir) => {
-      failures.push('show');
-      const login = path.join(root, 'login');
-      vi.spyOn(os, 'userInfo').mockReturnValue({
-        ...os.userInfo(),
-        homedir: login,
-      });
-      vi.stubEnv('HOME', path.join(root, 'redirected'));
-      vi.stubEnv('XDG_DATA_HOME', path.join(root, 'data'));
-      const dir = path.join(login, subdir, 'systemd', 'user');
-      await fs.mkdir(dir, { recursive: true });
-      await fs.writeFile(
-        path.join(dir, unit),
-        '[Service]\nExecStart=/bin/qwen worker runner start --config /tmp/paired.json\n',
-      );
-      await expect(
-        assertRunnerDisconnected('/tmp/paired.json'),
-      ).rejects.toThrow(/runner disable/);
-      await assertRunnerDisconnected('/tmp/other.json');
-    },
-  );
-
   it('protects modules loaded by a CLI shim outside its bin directory', async () => {
     const shim = path.join(root, 'qwen');
-    await fs.writeFile(shim, '#!/bin/sh\nexec node /opt/cli.js "$@"\n', {
+    const target = path.join(root, 'dist', 'cli.js');
+    await fs.mkdir(path.dirname(target));
+    await fs.symlink(target, shim);
+    await fs.writeFile(target, '#!/bin/sh\nexec node /opt/cli.js "$@"\n', {
       mode: 0o755,
     });
     await fs.writeFile(
@@ -621,6 +658,11 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await manageRunnerService('enable', [shim, ...args.slice(2, -1), manager]);
     await expect(
       checkRunnerPairing(args[6], [runnerRuntimeDir()]),
+    ).rejects.toThrow(/outside worker roots/);
+    await expect(
+      checkRunnerPairing(args[6], [
+        path.join(root, 'dist', 'ephemeral-runner'),
+      ]),
     ).rejects.toThrow(/outside worker roots/);
     await checkRunnerPairing(args[6], [path.join(root, 'other')]);
   });
@@ -634,34 +676,22 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     vi.stubEnv('PATH', path.join(workspace, 'bin'));
     await manageRunnerService('enable', [...args.slice(0, -1), manager]);
     vi.stubEnv('PATH', '/usr/bin');
-    for (const dir of ['/opt/a b', '/opt/a b/ephemeral-runner', workspace]) {
+    for (const dir of [
+      '/opt/a b',
+      '/opt/a b/ephemeral-runner',
+      workspace,
+      path.dirname(file),
+      file + '.d',
+    ]) {
       await expect(checkRunnerPairing(args[6], [dir])).rejects.toThrow(
         /outside worker roots/,
       );
     }
+    await fs.appendFile(file, '# edited\n');
+    await expect(checkRunnerPairing(args[6], [workspace])).rejects.toThrow(
+      /outside worker roots/,
+    );
   });
-
-  it.each(['EACCES', 'EPERM'])(
-    'skips a non-traversable inherited unit directory (%s)',
-    async (code) => {
-      const blocked = path.join(root, 'foreign');
-      vi.stubEnv('XDG_CONFIG_DIRS', blocked);
-      const failure = Object.assign(new Error('unreachable'), { code });
-      const { realpath, readdir } = fs;
-      const check = (file: unknown) => {
-        if (String(file).startsWith(blocked)) throw failure;
-      };
-      vi.spyOn(fs, 'realpath').mockImplementation(async (file, options) => {
-        check(file);
-        return realpath(file, options);
-      });
-      vi.spyOn(fs, 'readdir').mockImplementation(async (file, options) => {
-        check(file);
-        return readdir(file, options);
-      });
-      await assertRunnerDisconnected('/tmp/other.json');
-    },
-  );
 
   it('names an existing but unreadable unit or drop-in directory', async () => {
     await manageRunnerService('enable', args);
@@ -676,41 +706,6 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     vi.spyOn(fs, 'readdir').mockRejectedValueOnce(failure);
     await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
       'Cannot inspect ' + file + '.d',
-    );
-  });
-
-  it('skips a different, inaccessible pairing without ignoring a direct match', async () => {
-    await manageRunnerService('enable', args);
-    const realpath = realpathSync.native;
-    vi.spyOn(realpathSync, 'native').mockImplementation((value) => {
-      if (value === args[6])
-        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
-      return realpath(value);
-    });
-    await assertRunnerDisconnected('/tmp/other.json');
-    await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
-      /runner disable/,
-    );
-  });
-
-  it('refuses a user drop-in that overrides a shared unit while offline', async () => {
-    failures.push('show');
-    const shared = path.join(root, 'shared');
-    vi.stubEnv('XDG_CONFIG_DIRS', shared);
-    const dir = path.join(shared, 'systemd', 'user');
-    await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(
-      path.join(dir, unit),
-      '[Service]\nExecStart=/bin/true\n',
-    );
-    const override = `${file}.d`;
-    await fs.mkdir(override, { recursive: true });
-    await fs.writeFile(
-      path.join(override, 'override.conf'),
-      '[Service]\nExecStart=/bin/qwen worker runner start --config /tmp/other.json\n',
-    );
-    await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
-      /drop-in/,
     );
   });
 

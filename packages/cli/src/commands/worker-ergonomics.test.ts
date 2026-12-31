@@ -192,6 +192,16 @@ describe('worker roots subcommands', () => {
         runWorkerCli(['start', '--config', configPath, '--shell']),
       ).rejects.toThrow(/runner disable/);
       await expect(
+        runWorkerCli([
+          'start',
+          '--config',
+          configPath,
+          '--root',
+          root,
+          '--shell',
+        ]),
+      ).rejects.toThrow(/runner disable/);
+      await expect(
         connect(false, 'http://gateway.example.com'),
       ).rejects.toThrow(/runner disable/);
       await expect(connect()).rejects.toThrow(/outside worker roots/);
@@ -200,6 +210,9 @@ describe('worker roots subcommands', () => {
       await fs.unlink(unit);
       await expect(connect()).rejects.toThrow(/outside worker roots/);
       expect(fetchImpl).toHaveBeenCalledOnce();
+      await fs.unlink(unit);
+      await expect(connect(true)).rejects.toThrow(/runner disable/);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
       expect(await fs.readFile(configPath, 'utf8')).toBe(original);
     },
   );

@@ -19,7 +19,8 @@ import { PersonalWorkerAgent } from '../worker/personal-worker-agent.js';
 import { connectPersonalWorker, workerCommand } from './worker.js';
 
 // Pairing tests exercise the gateway independently of the host's user units.
-vi.mock('../worker/runner-service.js', () => ({
+vi.mock('../worker/runner-service.js', async (original) => ({
+  ...(await original<typeof import('../worker/runner-service.js')>()),
   checkRunnerPairing: vi.fn().mockResolvedValue(undefined),
   assertRunnerDisconnected: vi.fn().mockResolvedValue(undefined),
 }));

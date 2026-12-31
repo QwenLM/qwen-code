@@ -131,6 +131,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       'enable',
       expect.arrayContaining(['--config', worker]),
       7230,
+      expect.any(AbortSignal),
     );
   });
   it('validates Fleet storage settings without starting a standalone manager', async () => {
@@ -219,6 +220,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
         '--labels=linux,x64',
       ],
       30,
+      expect.any(AbortSignal),
     );
   });
   it('replays dash-prefixed labels and canonical config paths on service start', async () => {
@@ -394,6 +396,61 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       expect(service).not.toHaveBeenCalled();
     },
   );
+  it('keeps the unit and drop-ins out of worker roots before installing', async () => {
+    const config = join(dir, 'config');
+    vi.stubEnv('XDG_CONFIG_HOME', config);
+    const units = join(config, 'systemd', 'user');
+    for (const root of [units, join(units, 'qwen-worker-runner.service.d')]) {
+      await writeFile(
+        worker,
+        JSON.stringify({ ...pairing, allowedRoots: [root] }),
+      );
+      await expect(parse('enable', ...args)).rejects.toThrow(
+        /outside worker roots/,
+      );
+    }
+    expect(service).not.toHaveBeenCalled();
+  });
+  it('checks the selected launcher runtime before installing', async () => {
+    const dist = join(dir, 'installed', 'dist');
+    await mkdir(dist, { recursive: true });
+    const cli = join(dist, 'cli.js');
+    await writeFile(cli, '#!/usr/bin/env node\n', { mode: 0o755 });
+    const launcher = join(dir, 'qwen');
+    await symlink(cli, launcher);
+    vi.stubEnv('QWEN_CODE_CLI', launcher);
+    await writeFile(
+      worker,
+      JSON.stringify({
+        ...pairing,
+        allowedRoots: [join(dist, 'ephemeral-runner')],
+      }),
+    );
+    await expect(parse('enable', ...args)).rejects.toThrow(
+      /outside worker roots/,
+    );
+    expect(service).not.toHaveBeenCalled();
+  });
+  it('checks only the sanitized PATH for enable, but the effective PATH for start', async () => {
+    vi.stubEnv('PATH', '/usr/bin:relative:');
+    const workspace = join(dir, 'workspace');
+    await mkdir(workspace);
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(workspace);
+    try {
+      await writeFile(
+        worker,
+        JSON.stringify({ ...pairing, allowedRoots: [workspace] }),
+      );
+      await parse('enable', ...args);
+      expect(service).toHaveBeenCalledOnce();
+      await expect(parse('start', ...args)).rejects.toThrow(
+        /PATH entries.*outside worker roots/,
+      );
+      expect(runFleet).not.toHaveBeenCalled();
+    } finally {
+      cwd.mockRestore();
+    }
+  });
   it('checks a state directory against both the root spelling and its symlink target', async () => {
     const workspace = join(dir, 'workspace');
     const outside = join(dir, 'outside');
