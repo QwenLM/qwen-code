@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceRow;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceView;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.ScheduleRow;
+import com.alibaba.qwen.code.managedagent.repository.AutomationShards;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -144,11 +145,18 @@ public class AutomationScanner {
     }
 
     private boolean initializeFirst;
+    // The due key is globally ordered. Resetting it on membership churn
+    // would replay a rejected first page forever; wrap within the new set.
     private AutomationLedgerStore.DueCursor afterDue;
 
     private void submit(long now) {
+        AutomationShards shards = settings.isShardingEnabled()
+                ? store.renewScheduler(owner, settings.getLease().toMillis()) : AutomationShards.ALL;
+        if (shards.isEmpty()) {
+            return;
+        }
         long capacity = (long) settings.getScannerThreads() + settings.getScannerQueueCapacity();
-        var backlog = store.deliveryBacklog(now, capacity);
+        var backlog = store.deliveryBacklog(now, capacity, shards);
         long remaining = Math.max(0, 2 * capacity - backlog.readyPressure());
         var counts = backlog.byTenant();
         Set<String> saturated = new HashSet<>();
@@ -162,13 +170,13 @@ public class AutomationScanner {
         LOG.debug("automation backlog pending={} oldestAgeMs={} remaining={}",
                 backlog.pending(), oldestAge, remaining);
         Set<String> submitted = new HashSet<>();
-        var retries = store.findFiringSchedules(now, SCAN_LIMIT);
+        var retries = store.findFiringSchedules(now, SCAN_LIMIT, shards);
         for (ScheduleRow row : retries) {
             submitted.add(row.tenantId() + '\0' + row.scheduleId());
         }
         int limit = (int) Math.min(SCAN_LIMIT, remaining);
         List<ScheduleRow> rows = limit == 0 ? List.of() : store.findArmed(now, limit,
-                submitted, saturated, initializeFirst, afterDue);
+                submitted, saturated, initializeFirst, afterDue, shards);
         long recoveryBudget = rows.isEmpty() ? SCAN_LIMIT : (capacity + 1) / 2;
         for (ScheduleRow row : retries) {
             int accepted = submitRow(row, now, false);
@@ -203,7 +211,7 @@ public class AutomationScanner {
                 return;
             }
             limit = (int) Math.min(SCAN_LIMIT, remaining);
-            rows = store.findArmed(now, limit, submitted, saturated, initializeFirst, afterDue);
+            rows = store.findArmed(now, limit, submitted, saturated, initializeFirst, afterDue, shards);
         }
     }
 

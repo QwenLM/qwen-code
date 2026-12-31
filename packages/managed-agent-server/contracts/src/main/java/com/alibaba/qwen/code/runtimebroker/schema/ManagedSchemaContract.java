@@ -90,7 +90,8 @@ public final class ManagedSchemaContract {
                                     "ma_workspace_git_journal",
                                     "ma_model_catalog",
                                     "ma_clone_gate",
-                                    "ma_clone_claim"))
+                                    "ma_clone_claim",
+                                    "ma_automation_scheduler"))
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}
