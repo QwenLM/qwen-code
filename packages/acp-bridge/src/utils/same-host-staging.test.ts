@@ -470,6 +470,43 @@ describe('same-host staging helpers', () => {
       );
     }
   });
+
+  it('scopes capture on anchorless responses and matches UUID owners', async () => {
+    const id = 'a5aa07cb-19b0-4d66-aa05-3153ce68066b';
+    const status = await resolveSessionTasksStatus({
+      includeWorkflows: true,
+      request: async () =>
+        ({
+          v: 1,
+          sessionId: id,
+          now: 1,
+          tasks: [
+            makeWf('wf-uuid', 1, {
+              parentSessionId: id.toUpperCase(),
+              workflowName: undefined,
+              captureAvailable: true,
+            }),
+            makeWf('wf-other', 2, {
+              parentSessionId: 'other',
+              workflowName: undefined,
+              captureAvailable: true,
+            }),
+            makeWf('wf-none', 3, {
+              workflowName: undefined,
+              captureAvailable: true,
+            }),
+          ],
+        }) as never,
+      readLocalWorkflowHistory: async () => [],
+      lookupEntry: () => undefined,
+      fallbackCwd: '/bound',
+    });
+    const at = (taskId: string) =>
+      status.tasks.find((task) => task.id === taskId)!;
+    expect(at('wf-uuid')).toMatchObject({ captureAvailable: true });
+    expect(at('wf-other')).not.toHaveProperty('captureAvailable');
+    expect(at('wf-none')).not.toHaveProperty('captureAvailable');
+  });
 });
 
 describe('same-host staging shutdown with a hung creation', () => {

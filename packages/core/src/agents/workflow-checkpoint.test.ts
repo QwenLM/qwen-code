@@ -21,11 +21,11 @@ import {
   runWithDebugLogSession,
 } from '../utils/debugLogger.js';
 import { WorkflowJournal } from './runtime/workflow-journal.js';
+import { INTERRUPTED_WORKFLOW_ERROR } from './workflow-constants.js';
 import {
   checkpointFromTask,
   claimInterruptedWorkflowRun,
   claimInterruptedWorkflowRuns,
-  INTERRUPTED_WORKFLOW_ERROR,
   readWorkflowCheckpoint,
   readWorkflowCheckpointDetailed,
   removeWorkflowCheckpoint,

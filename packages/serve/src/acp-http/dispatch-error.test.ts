@@ -26,6 +26,28 @@ import { WorkspaceTrustGrantIneffectiveError } from '../workspace-service/types.
 import { toRpcError } from './dispatch.js';
 import { RPC } from './json-rpc.js';
 
+describe('workflow action parameter errors', () => {
+  it.each(['request', 'wire'] as const)(
+    'keeps a client_id_required %s error out of the internal fallback',
+    (transport) => {
+      const source = RequestError.invalidParams(
+        { errorKind: 'client_id_required' },
+        'A session-bound client id is required',
+      );
+      const error: unknown =
+        transport === 'request'
+          ? source
+          : JSON.parse(JSON.stringify(source.toErrorResponse()));
+
+      expect(toRpcError(error)).toEqual({
+        code: RPC.INVALID_PARAMS,
+        message: source.message,
+        data: { errorKind: 'client_id_required', httpStatus: 403 },
+      });
+    },
+  );
+});
+
 describe('session close errors', () => {
   it('maps SessionBusyError to 409 session_busy', () => {
     expect(

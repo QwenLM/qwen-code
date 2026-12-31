@@ -486,7 +486,7 @@ export function createSameHostBridgeOptions(
       // Unresolved directory errors must not be re-armed by the healthy scan.
       if (!directoryReadFailed) clearDirectoryWarnings();
       const tasks = listing.snapshots.map((snapshot) =>
-        deps.serializeWorkflowSnapshot(snapshot),
+        deps.serializeWorkflowSnapshot(snapshot, snapshot.parentSessionId),
       );
       // Only a read failure can converge on retry, and a permission flip need
       // not move any stat field on coarse-timestamp filesystems, so those

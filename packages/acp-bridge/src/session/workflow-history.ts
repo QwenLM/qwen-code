@@ -94,7 +94,7 @@ export async function resolveSessionTasksStatus(params: {
   );
   const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(raw);
   if (!omitWorkflowHistory || !anchor || !params.readLocalWorkflowHistory) {
-    return clean;
+    return scopeWorkflowCaptureTasks(clean);
   }
   const entry = params.lookupEntry();
   const persisted = await params.readLocalWorkflowHistory({
@@ -139,14 +139,23 @@ export function mergeLocalWorkflowHistoryTasks(
   const retainedHistory = [...byRunId.values()]
     .sort((a, b) => b.startTime - a.startTime)
     .slice(0, MAX_RETAINED_SNAPSHOTS)
-    .filter((snapshot) => !liveWorkflowIds.has(snapshot.id))
-    .map((task) => scopeWorkflowCapture(task, status.sessionId));
+    .filter((snapshot) => !liveWorkflowIds.has(snapshot.id));
   const mergedTasks = [...nonHistoricalTasks, ...retainedHistory].sort(
     (a, b) => a.startTime - b.startTime,
   );
+  return scopeWorkflowCaptureTasks({ ...status, tasks: mergedTasks });
+}
+
+function scopeWorkflowCaptureTasks(
+  status: ServeSessionTasksStatus,
+): ServeSessionTasksStatus {
   return {
     ...status,
-    tasks: mergedTasks,
+    tasks: status.tasks.map((task) =>
+      task.kind === 'workflow'
+        ? scopeWorkflowCapture(task, status.sessionId)
+        : task,
+    ),
   };
 }
 
@@ -181,13 +190,14 @@ export function scopeWorkflowCapture(
 
 export function serializeWorkflowSnapshot(
   snapshot: WorkflowSnapshot,
+  sessionId?: string,
 ): ServeSessionWorkflowTaskStatus {
   const end = snapshot.endTime ?? snapshot.startTime;
   return {
     kind: 'workflow',
     id: snapshot.runId,
     ...(snapshot.status === 'completed' &&
-    snapshot.parentSessionId &&
+    sameSessionId(snapshot.parentSessionId, sessionId) &&
     !snapshot.workflowName &&
     snapshot.script?.trim()
       ? { captureAvailable: true as const }

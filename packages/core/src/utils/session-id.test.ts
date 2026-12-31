@@ -13,6 +13,8 @@ it('matches UUIDs case-insensitively without folding internal or legacy IDs', ()
   expect(sameSessionId(id.toUpperCase(), id)).toBe(true);
   expect(sameSessionId(id, id.toUpperCase())).toBe(true);
   expect(sameSessionId(undefined, id)).toBe(false);
+  expect(sameSessionId(id, undefined)).toBe(false);
+  expect(sameSessionId('', '')).toBe(false);
   expect(sameSessionId('legacy', 'legacy')).toBe(true);
   expect(sameSessionId('Legacy', 'legacy')).toBe(false);
   expect(sameSessionId(id + '-agent-A', id + '-agent-a')).toBe(false);

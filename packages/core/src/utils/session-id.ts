@@ -21,10 +21,11 @@ export function normalizeSessionIdForLookup(value: string): string {
 
 export function sameSessionId(
   owner: string | undefined,
-  sessionId: string,
+  sessionId: string | undefined,
 ): boolean {
   return (
     !!owner &&
+    !!sessionId &&
     normalizeSessionIdForLookup(owner) ===
       normalizeSessionIdForLookup(sessionId)
   );

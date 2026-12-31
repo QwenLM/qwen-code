@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
+import {
+  WORKFLOW_NAME_MAX_LENGTH,
+  WORKFLOW_NAME_PATTERN,
+} from '@qwen-code/qwen-code-core/agents/workflow-constants.js';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -151,6 +155,53 @@ it('skips large diffs without truncating the draft', async () => {
   expect(host.textContent).toContain('Diff omitted');
   expect(host.querySelector('[aria-label="diff.fileDiff"]')).toBeNull();
   expect(submit().disabled).toBe(false);
+});
+
+it('skips diffs above the character budget without truncating the draft', async () => {
+  await render();
+  const script = 'x'.repeat(100_001);
+  await fill('textarea', script);
+  expect(host.querySelector('textarea')?.value).toBe(script);
+  expect(host.textContent).toContain('Diff omitted');
+  expect(host.querySelector('[aria-label="diff.fileDiff"]')).toBeNull();
+});
+
+it('keeps the saved confirmation alone if the connection drops', async () => {
+  await render();
+  actions.readSavedWorkflow.mockResolvedValue(original);
+  actions.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+  await act(async () => submit().click());
+  connection.status = 'disconnected';
+  await act(async () =>
+    root.render(
+      <WorkflowScriptEditor
+        sessionId="s"
+        initialScript={original.script}
+        original={original}
+      />,
+    ),
+  );
+  expect(host.querySelectorAll('[role=status]')).toHaveLength(1);
+  expect(host.querySelector('[role=status][tabindex="-1"]')).not.toBeNull();
+});
+
+it('derives name validation from the shared workflow name pattern', async () => {
+  const names = [
+    'a',
+    'a'.repeat(WORKFLOW_NAME_MAX_LENGTH),
+    'a'.repeat(WORKFLOW_NAME_MAX_LENGTH + 1),
+    '../bad',
+    'Upper',
+    'a_b',
+    '1abc',
+    'a b',
+    'a--b',
+  ];
+  await render();
+  for (const name of names) {
+    await fill('input', name);
+    expect(submit().disabled).toBe(!WORKFLOW_NAME_PATTERN.test(name));
+  }
 });
 
 it('shows the name-taken hint when save-copy reports a collision', async () => {

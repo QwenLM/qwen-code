@@ -22,10 +22,8 @@ import {
   readAgentMetaAsync,
   sanitizeFilenameComponent,
 } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
-import {
-  scopeWorkflowCapture,
-  serializeWorkflowSnapshot,
-} from '@qwen-code/acp-bridge/workflowHistory';
+import { serializeWorkflowSnapshot } from '@qwen-code/acp-bridge/workflowHistory';
+import { sameSessionId } from '@qwen-code/qwen-code-core/utils/session-id.js';
 import {
   nextCronJobFireMs,
   type CronJob,
@@ -249,11 +247,13 @@ function plannedPhases(
 function serializeWorkflowTask(
   entry: WorkflowTask,
   now: number,
+  sessionId: string,
 ): ServeSessionWorkflowTaskStatus {
   return {
     kind: 'workflow',
     id: entry.runId,
-    ...(entry.status === 'completed' &&
+    ...(sameSessionId(entry.parentSessionId, sessionId) &&
+    entry.status === 'completed' &&
     !entry.workflowName &&
     entry.script?.trim()
       ? { captureAvailable: true as const }
@@ -362,18 +362,13 @@ export function buildSessionTasksStatus(
       .map((entry) => serializeMonitorTask(entry, now, includeMonitorEvents)),
     ...(includeWorkflows
       ? workflowTasks.map((entry) =>
-          scopeWorkflowCapture(serializeWorkflowTask(entry, now), sessionId),
+          serializeWorkflowTask(entry, now, sessionId),
         )
       : []),
     ...(includeWorkflows
       ? workflowHistory
           .filter((snapshot) => !inMemoryWorkflowIds.has(snapshot.runId))
-          .map((snapshot) =>
-            scopeWorkflowCapture(
-              serializeWorkflowSnapshot(snapshot),
-              sessionId,
-            ),
-          )
+          .map((snapshot) => serializeWorkflowSnapshot(snapshot, sessionId))
       : []),
   ].sort((a, b) => a.startTime - b.startTime);
 

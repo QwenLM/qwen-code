@@ -106,14 +106,22 @@ it('uses pending session history only while not persisted or deleted', async () 
 
 it('projects availability without publishing the script or inputs', () => {
   expect(
-    serializeWorkflowSnapshot({ ...run, parentSessionId: undefined }),
+    serializeWorkflowSnapshot({ ...run, parentSessionId: undefined }, 'owner'),
   ).not.toHaveProperty('captureAvailable');
-  const task = serializeWorkflowSnapshot(run);
+  const task = serializeWorkflowSnapshot(run, 'owner');
   expect(task.captureAvailable).toBe(true);
   expect(task).not.toHaveProperty('script');
   expect(task).not.toHaveProperty('args');
   expect(
-    serializeWorkflowSnapshot({ ...run, workflowName: 'saved' })
+    serializeWorkflowSnapshot({ ...run, workflowName: 'saved' }, 'owner')
+      .captureAvailable,
+  ).toBeUndefined();
+  expect(
+    serializeWorkflowSnapshot({ ...run, parentSessionId: 'other' }, 'owner')
+      .captureAvailable,
+  ).toBeUndefined();
+  expect(
+    serializeWorkflowSnapshot({ ...run, parentSessionId: 'other' })
       .captureAvailable,
   ).toBeUndefined();
 });

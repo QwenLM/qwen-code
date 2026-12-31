@@ -1202,6 +1202,11 @@ export function sendBridgeError(
     if (data && typeof data === 'object') {
       const kind = (data as { errorKind?: unknown }).errorKind;
       if (kind === 'client_id_required') {
+        recordExpectedBridgeError(
+          err instanceof Error ? err : new Error(errorMessage(err)),
+          ctx,
+          daemonLog,
+        );
         res
           .status(403)
           .json({ error: errorMessage(err), code: kind, errorKind: kind });

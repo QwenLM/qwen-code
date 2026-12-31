@@ -324,13 +324,14 @@ export function WorkflowScriptEditor({
           >
             {taken ? text.taken : text.rule} {text.newOnly}
           </div>
-          {!connected ? (
-            <div role="status">{t('status.disconnected')}</div>
-          ) : (
-            (!supported || state === 'unavailable') && (
-              <div role="status">{text.unsupported}</div>
-            )
-          )}
+          {state !== 'saved' &&
+            (!connected ? (
+              <div role="status">{t('status.disconnected')}</div>
+            ) : (
+              (!supported || state === 'unavailable') && (
+                <div role="status">{text.unsupported}</div>
+              )
+            ))}
           {state === 'stale' && <div role="alert">{text.stale}</div>}
           {state === 'failed' && <div role="alert">{text.failed}</div>}
           {state === 'saved' ? (
