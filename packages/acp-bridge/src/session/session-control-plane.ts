@@ -14985,7 +14985,6 @@ export function createSessionControlPlane(
       const warnings = [...(result.warnings ?? [])];
       return warnings.length > 0 ? { ...result, warnings } : result;
     },
-
     reportArtifactOwner(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry || isReservedStandaloneSessionSourceType(entry.sourceType))
@@ -15016,7 +15015,6 @@ export function createSessionControlPlane(
         },
       };
     },
-
     async removeSessionArtifactForWorkspaceOwner(sessionId, artifactId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
