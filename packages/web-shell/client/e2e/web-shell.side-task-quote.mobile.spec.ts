@@ -35,7 +35,7 @@ test('tap a side answer into the parent textarea at 390px', async ({
   expect(writes()).toEqual(before);
 });
 
-test('tap batch side answers, remove one, and append both into the parent textarea at 390px', async ({
+test('tap batch side answers, remove one, and append both into the parent textarea at 390px @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -83,7 +83,7 @@ test('tap batch side answers, remove one, and append both into the parent textar
   expect(writes()).toEqual(before);
 });
 
-test('caps the mobile selection list height and keeps the transcript visible', async ({
+test('caps the mobile selection list height and keeps the transcript visible @smoke', async ({
   page,
   baseURL,
 }) => {

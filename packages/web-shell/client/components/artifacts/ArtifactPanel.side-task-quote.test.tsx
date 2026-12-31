@@ -192,6 +192,7 @@ function setup(options: { shadowRoot?: boolean } = {}) {
       activeTabId?: string;
       tableComposer?: typeof target | null;
       open?: boolean;
+      currentSessionId?: string;
     } = {},
   ) => {
     const tabId = panelOptions.tabId ?? 'task';
@@ -203,7 +204,7 @@ function setup(options: { shadowRoot?: boolean } = {}) {
         <SideTaskQuotePanelHost
           artifacts={[]}
           tabs={tabs}
-          currentSessionId={parent}
+          currentSessionId={panelOptions.currentSessionId ?? parent}
           workspaceCwd={cwd}
           activeTabId={panelOptions.activeTabId ?? tabId}
           tableComposer={
@@ -585,6 +586,17 @@ it('clears a batch selection on parent, workspace, and scope changes and on retu
     panel('parent', '/work', false, {
       tabs: [sideTaskTab({ sessionId: 'child-2' })],
     }),
+  );
+  expect(selectionBar()).toBeNull();
+});
+
+it('clears selection when currentSessionId changes while tab identity stays fixed', () => {
+  const { container, panel, selectButtons, selectionBar } = setup();
+  act(() => selectButtons()[0]!.click());
+  expect(selectionBar()).not.toBeNull();
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, { currentSessionId: 'other-parent' }),
   );
   expect(selectionBar()).toBeNull();
 });
