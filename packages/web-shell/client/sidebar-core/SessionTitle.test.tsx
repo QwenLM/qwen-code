@@ -120,6 +120,14 @@ it('copies split title selections and title-to-snippet selections without flex b
     selection.addRange(snippetOnly);
     expect(copy()).toBe(false);
 
+    const titleEnd = inner.querySelector('bdi')!.firstChild!;
+    const boundaryFromTitleEnd = document.createRange();
+    boundaryFromTitleEnd.setStart(titleEnd, titleEnd.textContent!.length);
+    boundaryFromTitleEnd.setEnd(snippet.firstChild!, 3);
+    selection.removeAllRanges();
+    selection.addRange(boundaryFromTitleEnd);
+    expect(copy()).toBe(false);
+
     const extra = document.createElement('span');
     extra.textContent = 'outside';
     host.append(extra);

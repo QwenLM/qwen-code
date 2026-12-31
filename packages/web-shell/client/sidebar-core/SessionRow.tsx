@@ -102,7 +102,7 @@ function copyTitleSelection(event: ClipboardEvent<HTMLSpanElement>) {
     return;
   }
   const titleText = rangeTextWithin(outer.ownerDocument, range, title);
-  if (titleText === null) return;
+  if (!titleText) return;
   const snippet = Array.from(outer.children).find((child) => child !== title);
   const snippetText = snippet
     ? rangeTextWithin(outer.ownerDocument, range, snippet)

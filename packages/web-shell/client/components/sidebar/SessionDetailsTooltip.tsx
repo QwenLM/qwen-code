@@ -1681,6 +1681,12 @@ export function SessionDetailsTooltip({
     if (nextOpen) {
       restoreFocusRef.current = false;
       dismissPrBadgeTooltips();
+      const anchor = anchorRef.current;
+      setPopoverSideOffset(
+        anchor?.querySelector('[data-desktop-title]')
+          ? getTriggerSideOffset(anchor)
+          : 0,
+      );
       setOpen(true);
     } else if (!hasOpenPrActionOverlay()) {
       close();

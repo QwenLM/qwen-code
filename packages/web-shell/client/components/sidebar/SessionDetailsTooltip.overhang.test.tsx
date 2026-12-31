@@ -104,6 +104,59 @@ describe('SessionDetailsTooltip desktop rows', () => {
     }
   });
 
+  it('measures the side gap when keyboard focus opens a PR badge preview', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              sidebarRow
+              session={{ sessionId: 'badge', workspaceCwd: '/work/repo' }}
+              label="PR row"
+              time=""
+              completedUnread={false}
+            >
+              <div role="button" tabIndex={0} data-test-row>
+                <span data-desktop-title="">PR row</span>
+                <button type="button" data-web-shell-pr-badge="">
+                  PR
+                </button>
+                <button type="button" aria-haspopup="menu">
+                  More actions
+                </button>
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+      const row = container.querySelector<HTMLElement>('[data-test-row]')!;
+      const [badge, menu] = Array.from(
+        row.querySelectorAll<HTMLButtonElement>('button'),
+      );
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(mockRect(68, 333));
+      vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(
+        mockRect(317, 341),
+      );
+      vi.spyOn(badge, 'matches').mockImplementation((selector) =>
+        selector === ':focus-visible'
+          ? true
+          : Element.prototype.matches.call(badge, selector),
+      );
+      await act(async () => {
+        badge.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      });
+
+      expect(popoverContentProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({ side: 'right', sideOffset: 9 }),
+      );
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it.each([
     ['right overhang', [317, 341], 9],
     ['left overhang', [60, 84], 9],
