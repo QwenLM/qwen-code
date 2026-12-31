@@ -16,6 +16,7 @@ import { isLocalDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
+import { isImeComposingEscape } from '../overlays/overlay-stack';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
@@ -162,13 +163,8 @@ export function WebPreviewPanel({
     setDirectLoaded(false);
     if (bridgeEnabled) {
       const route = history.routes[index];
-      if (bridgeReady) {
-        setHistory({
-          ...history,
-          index: route !== undefined ? index : history.index,
-        });
-      }
       if (route !== undefined) {
+        setHistory({ ...history, index });
         setReplayHref(route);
         if (route !== currentRouteHref) {
           setDiagnostics([]);
@@ -302,16 +298,15 @@ export function WebPreviewPanel({
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement
+        isImeComposingEscape(event)
       ) {
         return;
       }
       event.preventDefault();
       setInspecting(false);
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [inspecting]);
 
   useEffect(() => {
@@ -407,7 +402,7 @@ export function WebPreviewPanel({
         }}
       />
       <div className="flex shrink-0 flex-wrap items-center gap-1">
-        {bridgeReady && history.routes.length > 1 && (
+        {bridgeEnabled && history.routes.length > 1 && (
           <PreviewHistory
             index={history.index}
             count={history.routes.length}
