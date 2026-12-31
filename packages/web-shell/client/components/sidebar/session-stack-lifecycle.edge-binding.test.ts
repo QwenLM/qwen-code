@@ -2116,4 +2116,69 @@ describe('explicit PR dependency', () => {
       expect(lifecycle?.upstreamPr?.number).toBe(11);
     }
   });
+
+  it('treats compatible abbreviated SHAs as one snapshot', () => {
+    const full = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const short = {
+      ...full,
+      activity: { ...full.activity!, headSha: EDGE_SHA.slice(0, 7) },
+    };
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+      ],
+    });
+    for (const prs of [
+      [full, short],
+      [short, full],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.upstreamPr?.number).toBe(11);
+    }
+  });
+
+  it('stays ambiguous for non-transitive abbreviated SHA prefixes', () => {
+    const make = (headSha: string) =>
+      pr(11, {
+        source: 'create',
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: { observedAt: OBSERVED_AT, headSha },
+      });
+    const a = make('abcdef1');
+    const b = make('abcdef12');
+    const c = make('abcdef13');
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+      ],
+    });
+    for (const prs of [
+      [a, b, c],
+      [c, b, a],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.upstreamPr).toBeUndefined();
+    }
+  });
 });

@@ -1064,28 +1064,33 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.linksByPrUrl.get(prUrl)).toBeUndefined();
   });
 
-  it('retains journal-only state during a verify-partial journal response', async () => {
-    const prUrl = 'https://github.com/org/repo/pull/78';
+  it('retains journal-only verify state and drops removed binding links on a partial response', async () => {
+    const verifyUrl = 'https://github.com/org/repo/pull/78';
+    const bindingUrl = 'https://github.com/org/repo/pull/79';
     const listPrLinks = vi
       .fn()
       .mockResolvedValueOnce({
         links: [
           {
-            url: prUrl,
-            sessionId: 'js',
+            url: verifyUrl,
+            sessionId: 'vs',
+            kind: 'verify',
             activity: {
               observedAt: '2026-12-29T00:00:00.000Z',
               mergeable: 'conflicting',
             },
           },
+          { url: bindingUrl, sessionId: 'bs', kind: 'binding' },
         ],
         partial: false,
         bindingsPartial: false,
+        linksPartial: false,
       })
       .mockResolvedValueOnce({
         links: [],
         partial: true,
         bindingsPartial: false,
+        linksPartial: true,
       });
     const listWorkspaceSessionsPage = vi
       .fn()
@@ -1104,18 +1109,22 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
-      { sessionId: 'js', label: 'js' },
+    expect(result.current.linksByPrUrl.get(verifyUrl)).toEqual([
+      { sessionId: 'vs', label: 'vs' },
+    ]);
+    expect(result.current.linksByPrUrl.get(bindingUrl)).toEqual([
+      { sessionId: 'bs', label: 'bs' },
     ]);
 
     rerender({ refreshNonce: 1 });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
-      { sessionId: 'js', label: 'js' },
+    expect(result.current.linksByPrUrl.get(verifyUrl)).toEqual([
+      { sessionId: 'vs', label: 'vs' },
     ]);
-    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+    expect(result.current.linksByPrUrl.get(bindingUrl)).toBeUndefined();
+    expect(result.current.activityByPrUrl.get(verifyUrl)).toMatchObject({
       mergeable: 'conflicting',
     });
   });

@@ -117,6 +117,15 @@ function mergePartialLinks(
   return [...merged.values()];
 }
 
+function linksArePartial(snapshot: RawSnapshot): boolean {
+  return (
+    snapshot.bindingsPartial === true ||
+    (typeof snapshot.linksPartial === 'boolean'
+      ? snapshot.linksPartial
+      : snapshot.partial === true)
+  );
+}
+
 function buildSnapshot(
   snapshot: RawSnapshot,
   cwd: string,
@@ -136,7 +145,7 @@ function buildSnapshot(
   return {
     ...snapshot,
     links:
-      snapshot.bindingsPartial === true && previous
+      linksArePartial(snapshot) && previous
         ? mergePartialLinks(previous.links, snapshot.links)
         : links,
     cwd,
@@ -222,7 +231,7 @@ export function usePrGroups(
           loading.delete(id);
           if (snapshot) {
             snapshots.set(id, buildSnapshot(snapshot, cwd, snapshots.get(id)));
-            if (snapshot.bindingsPartial === true) {
+            if (linksArePartial(snapshot)) {
               failed.add(id);
             } else {
               failed.delete(id);

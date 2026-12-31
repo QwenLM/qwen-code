@@ -320,7 +320,7 @@ function normalizedSnapshotBranch(value: unknown): string {
 function normalizedSnapshotSha(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim().toLowerCase();
-  return trimmed ? trimmed : undefined;
+  return /^[a-f0-9]{7,64}$/.test(trimmed) ? trimmed : undefined;
 }
 
 export function sameStackPrSnapshot(
@@ -345,13 +345,29 @@ export function sameStackPrSnapshot(
   const secondActivity = second.activity;
   if (!firstActivity && !secondActivity) return true;
   if (!firstActivity || !secondActivity) return false;
+  const firstSha = normalizedSnapshotSha(firstActivity.headSha);
+  const secondSha = normalizedSnapshotSha(secondActivity.headSha);
+  const sameHead =
+    firstSha && secondSha
+      ? firstSha.startsWith(secondSha) || secondSha.startsWith(firstSha)
+      : firstSha === secondSha;
   return (
-    normalizedSnapshotSha(firstActivity.headSha) ===
-      normalizedSnapshotSha(secondActivity.headSha) &&
+    sameHead &&
     firstActivity.checks === secondActivity.checks &&
     firstActivity.reviewDecision === secondActivity.reviewDecision &&
     firstActivity.mergeable === secondActivity.mergeable
   );
+}
+
+export function hasConflictingStackSnapshots(
+  snapshots: readonly DaemonSessionPrInfo[],
+): boolean {
+  for (let i = 0; i < snapshots.length; i += 1) {
+    for (let j = i + 1; j < snapshots.length; j += 1) {
+      if (!sameStackPrSnapshot(snapshots[i]!, snapshots[j]!)) return true;
+    }
+  }
+  return false;
 }
 
 function hasConflictingDeliverySnapshots(
@@ -365,8 +381,7 @@ function hasConflictingDeliverySnapshots(
     byIdentity.set(key, list);
   }
   for (const list of byIdentity.values()) {
-    const first = list[0]!;
-    if (list.some((pr) => !sameStackPrSnapshot(first, pr))) return true;
+    if (hasConflictingStackSnapshots(list)) return true;
   }
   return false;
 }

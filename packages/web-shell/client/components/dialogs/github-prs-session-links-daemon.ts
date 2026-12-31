@@ -90,6 +90,9 @@ export function useWorkspacePrSessionLinks(
   const journalActivityRef = useRef<
     ReadonlyMap<string, DaemonSessionPrActivity>
   >(new Map());
+  const journalLinkKindsRef = useRef<Map<string, 'binding' | 'verify'>>(
+    new Map(),
+  );
   const sessionLinksRef = useRef<
     ReadonlyMap<string, readonly LinkedPrSession[]>
   >(new Map());
@@ -119,6 +122,7 @@ export function useWorkspacePrSessionLinks(
       sessionTitlesRef.current = new Map();
       journalLinksRef.current = new Map();
       journalActivityRef.current = new Map();
+      journalLinkKindsRef.current = new Map();
       sessionLinksRef.current = new Map();
       sessionActivityRef.current = new Map();
       sessionCatalogRef.current = [];
@@ -365,26 +369,79 @@ export function useWorkspacePrSessionLinks(
         }
         const titles = sessionTitlesRef.current;
         if (prLinksUsable) {
-          const journalPartial =
-            (prLinksRes as { partial?: boolean } | null)?.partial === true;
+          const rawLinksPartial = (
+            prLinksRes as { linksPartial?: boolean } | null
+          )?.linksPartial;
+          const linksPartial =
+            typeof rawLinksPartial === 'boolean'
+              ? rawLinksPartial
+              : (prLinksRes as { partial?: boolean } | null)?.partial === true;
+          const nextKinds = new Map<string, 'binding' | 'verify'>();
+          if (prLinksRes?.links) {
+            for (const link of prLinksRes.links) {
+              if (
+                !link ||
+                typeof link.url !== 'string' ||
+                typeof link.sessionId !== 'string'
+              ) {
+                continue;
+              }
+              const key = canonicalSessionPrBindingUrl(link.url);
+              if (!key) continue;
+              nextKinds.set(
+                `${key}\u0000${link.sessionId}`,
+                link.kind === 'verify' ? 'verify' : 'binding',
+              );
+            }
+          }
           const nextJournalLinks = prLinksRes?.links
             ? indexPrSessionLinks(prLinksRes.links, titles)
             : new Map();
           const nextJournalActivities = prLinksRes?.links
             ? indexPrActivitiesFromLinks(prLinksRes.links)
             : new Map();
-          if (journalPartial) {
+          if (linksPartial) {
+            const previousVerifyLinks = new Map<
+              string,
+              readonly LinkedPrSession[]
+            >();
+            for (const [key, list] of journalLinksRef.current) {
+              const kept = list.filter(
+                (item) =>
+                  journalLinkKindsRef.current.get(
+                    `${key}\u0000${item.sessionId}`,
+                  ) === 'verify',
+              );
+              if (kept.length) previousVerifyLinks.set(key, kept);
+            }
             journalLinksRef.current = mergePrSessionLinkMaps(
               nextJournalLinks,
-              journalLinksRef.current,
+              previousVerifyLinks,
             );
+            const previousVerifyActivities = new Map<
+              string,
+              DaemonSessionPrActivity
+            >();
+            for (const [key, activity] of journalActivityRef.current) {
+              if (previousVerifyLinks.has(key)) {
+                previousVerifyActivities.set(key, activity);
+              }
+            }
             journalActivityRef.current = mergePrActivityMaps(
               nextJournalActivities,
-              journalActivityRef.current,
+              previousVerifyActivities,
             );
+            const combinedKinds = new Map(nextKinds);
+            for (const [key, list] of previousVerifyLinks) {
+              for (const item of list) {
+                combinedKinds.set(`${key}\u0000${item.sessionId}`, 'verify');
+              }
+            }
+            journalLinkKindsRef.current = combinedKinds;
           } else {
             journalLinksRef.current = nextJournalLinks;
             journalActivityRef.current = nextJournalActivities;
+            journalLinkKindsRef.current = nextKinds;
           }
         }
         const finalLinks = mergePrSessionLinkMaps(

@@ -11,6 +11,7 @@ import type {
 import {
   collectStackCandidates,
   exactDeclaredDependency,
+  hasConflictingStackSnapshots,
   isDelivery,
   prBindingIdentity,
   prRepoKey,
@@ -181,11 +182,10 @@ function selectMatchedBinding(matched: StackPrInfo[]): MatchedBinding {
   }
   const candidates: StackPrInfo[] = [];
   for (const list of byIdentity.values()) {
-    const first = list[0]!;
-    if (list.some((pr) => !sameStackPrSnapshot(first, pr))) {
+    if (hasConflictingStackSnapshots(list)) {
       return { ambiguous: true };
     }
-    candidates.push(first);
+    candidates.push(list[0]!);
   }
   return {
     pr: candidates.find(isActivePr) ?? candidates[0],
@@ -202,8 +202,7 @@ function hasConflictingDeliverySnapshots(session: StackSession): boolean {
     byIdentity.set(key, list);
   }
   for (const list of byIdentity.values()) {
-    const first = list[0]!;
-    if (list.some((pr) => !sameStackPrSnapshot(first, pr))) return true;
+    if (hasConflictingStackSnapshots(list)) return true;
   }
   return false;
 }

@@ -1512,6 +1512,7 @@ export function createDaemonWorkspaceActions({
       return {
         links,
         partial: partial || !journal,
+        linksPartial: partial === true,
         bindingsPartial:
           typeof response?.bindingsPartial === 'boolean'
             ? response.bindingsPartial

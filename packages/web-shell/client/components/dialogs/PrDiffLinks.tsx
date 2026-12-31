@@ -17,9 +17,9 @@ import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import {
   deriveSessionStacks,
   exactDeclaredDependency,
+  hasConflictingStackSnapshots,
   isDelivery,
   prBindingIdentity as bindingIdentity,
-  sameStackPrSnapshot,
 } from '../sidebar/session-stack';
 import { deriveStackLifecycle } from '../sidebar/session-stack-lifecycle';
 import styles from './GitHubPrDetailView.module.css';
@@ -155,31 +155,35 @@ function resolveLayer(
     }),
   );
   const bindings: typeof rawBindings = [];
-  const seenBindings = new Map<string, number>();
   const conflictingBindings = new Set<string>();
+  const groupedBindings = new Map<string, typeof rawBindings>();
   for (const binding of rawBindings) {
     if (!binding.key) {
       bindings.push(binding);
       continue;
     }
     const key = `${binding.session.sessionId}\u0000${binding.key}`;
-    const existingIndex = seenBindings.get(key);
-    if (existingIndex !== undefined) {
-      const existing = bindings[existingIndex]!;
-      if (sameStackPrSnapshot(existing.bound, binding.bound)) {
-        if (
-          bindingPreference(binding.bound) > bindingPreference(existing.bound)
-        ) {
-          bindings[existingIndex] = binding;
-        }
-        continue;
-      }
-      conflictingBindings.add(key);
-      bindings.push(binding);
+    const group = groupedBindings.get(key) ?? [];
+    group.push(binding);
+    groupedBindings.set(key, group);
+  }
+  for (const [key, group] of groupedBindings) {
+    if (group.length === 1) {
+      bindings.push(group[0]!);
       continue;
     }
-    seenBindings.set(key, bindings.length);
-    bindings.push(binding);
+    if (hasConflictingStackSnapshots(group.map((item) => item.bound))) {
+      conflictingBindings.add(key);
+      bindings.push(...group);
+      continue;
+    }
+    let best = group[0]!;
+    for (const candidate of group.slice(1)) {
+      if (bindingPreference(candidate.bound) > bindingPreference(best.bound)) {
+        best = candidate;
+      }
+    }
+    bindings.push(best);
   }
   const targets = bindings.filter((b) => b.key === url);
   if (!targets.length) return;
