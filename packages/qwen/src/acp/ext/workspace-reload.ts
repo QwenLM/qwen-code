@@ -7,9 +7,13 @@
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { WorkspaceReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  WorkspaceReloadParams,
+  WorkspaceReloadResult,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type {
   PermissionRuleSet,
+  PermissionRulesParams,
   PermissionSettingsScope,
   QwenPermissionSettings,
 } from '@qwen-code/acp-protocol/child/families/mode-model.js';
@@ -33,6 +37,7 @@ import {
   type MergeableObject,
 } from '@qwen-code/settings/utils/deepMerge.js';
 import { describeLegacyToolName } from '../../legacy-tool-names.js';
+import { asWireRecord } from '../child-protocol.js';
 import { isWorkspaceSettingsActive, readSettingsObject } from './language.js';
 
 function permissionRules(settings: Record<string, unknown>): PermissionRuleSet {
@@ -114,9 +119,10 @@ export function createWorkspaceReload(
   }
 
   async function reload(
-    params: Record<string, unknown>,
+    rawParams: WorkspaceReloadParams,
     tightening = false,
   ): Promise<WorkspaceReloadResult> {
+    const params = asWireRecord(rawParams);
     if (
       params['modelPreferencesOnly'] === true ||
       params['generatedUiOnly'] === true
@@ -185,8 +191,9 @@ export function createWorkspaceReload(
   }
 
   async function setPermissionRules(
-    params: Record<string, unknown>,
+    rawParams: PermissionRulesParams,
   ): Promise<QwenPermissionSettings> {
+    const params = asWireRecord(rawParams);
     const { scope, ruleType, rules } = params;
     if (
       (scope !== 'workspace' && scope !== 'user') ||

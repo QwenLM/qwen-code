@@ -42,6 +42,7 @@ class ExternalBackgroundRuns {
         this.transport = transport;
     }
 
+    /** Only a Broker that pulls may admit such a run, because no other path brings its output home. */
     void enable() {
         enabled = true;
     }

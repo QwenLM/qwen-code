@@ -10,10 +10,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import type {
+  WorkspaceChangeParams,
   WorkspaceChangeResult,
   WorkspaceDirectoriesParams,
   WorkspaceDirectoriesResult,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  PermissionRulesParams,
+  QwenPermissionSettings,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   deleteCommentJsonProperty,
@@ -30,6 +35,7 @@ import { parse as parseEnvFile } from 'dotenv';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
 import { isRecord } from '../../legacy-settings-keys.js';
 import { stripJsonc } from '../../legacy-settings-migration.js';
+import { asWireRecord } from '../child-protocol.js';
 
 export interface SessionDirectoryMutationResult {
   readonly failed?: ReadonlyArray<{
@@ -250,11 +256,12 @@ async function applyDirectoryChangeToLiveSessions(
 }
 
 export async function handleWorkspaceDirectories(
-  params: Record<string, unknown>,
+  params: WorkspaceDirectoriesParams,
   host: WorkspaceDirectoriesHost,
 ): Promise<WorkspaceDirectoriesResult> {
-  const action = params['action'] as WorkspaceDirectoriesParams['action'];
-  const rawPath = params['path'];
+  const raw = asWireRecord(params);
+  const action = raw['action'];
+  const rawPath = raw['path'];
 
   if (action !== 'add' && action !== 'remove') {
     throw RequestError.invalidParams(
@@ -475,10 +482,11 @@ const UNPORTED_WORKSPACE_CHANGE_KINDS = new Set([
  * shard's live sessions without rewriting workspace settings.
  */
 export async function handleWorkspaceDirectoryChange(
-  params: Record<string, unknown>,
+  params: WorkspaceChangeParams,
   host: WorkspaceDirectoriesHost,
 ): Promise<WorkspaceChangeResult> {
-  const kind = params['kind'];
+  const raw = asWireRecord(params);
+  const kind = raw['kind'];
   if (typeof kind === 'string' && UNPORTED_WORKSPACE_CHANGE_KINDS.has(kind)) {
     throw RequestError.methodNotFound(
       SERVE_CONTROL_EXT_METHODS.workspaceChange,
@@ -490,15 +498,17 @@ export async function handleWorkspaceDirectoryChange(
       'Unsupported workspace change kind',
     );
   }
-  const revision = params['revision'];
+  const revision = raw['revision'];
+  const tightening = raw['tightening'];
+  const cwd = raw['cwd'];
   if (
-    params['v'] !== 1 ||
+    raw['v'] !== 1 ||
     typeof revision !== 'number' ||
     !Number.isSafeInteger(revision) ||
     revision < 0 ||
-    typeof params['tightening'] !== 'boolean' ||
-    typeof params['cwd'] !== 'string' ||
-    params['cwd'].length === 0
+    typeof tightening !== 'boolean' ||
+    typeof cwd !== 'string' ||
+    cwd.length === 0
   ) {
     throw RequestError.invalidParams(
       undefined,
@@ -511,15 +521,15 @@ export async function handleWorkspaceDirectoryChange(
         SERVE_CONTROL_EXT_METHODS.workspaceChange,
       );
     const scope =
-      kind === 'permissions' ? (params['scope'] ?? 'workspace') : undefined;
+      kind === 'permissions' ? (raw['scope'] ?? 'workspace') : undefined;
     if (scope !== undefined && scope !== 'workspace' && scope !== 'user') {
       throw RequestError.invalidParams(undefined, 'Invalid permission scope');
     }
-    await host.applySettingsChange(params['cwd'], params['tightening'], scope);
+    await host.applySettingsChange(cwd, tightening, scope);
     return { v: 1, revision, acknowledged: true };
   }
-  const action = params['action'];
-  const rawPath = params['path'];
+  const action = raw['action'];
+  const rawPath = raw['path'];
   if (action !== 'add' && action !== 'remove') {
     throw RequestError.invalidParams(
       undefined,
@@ -557,7 +567,7 @@ export async function handleWorkspaceDirectoryChange(
 /** Serializes concurrent directory mutations on one ACP server instance. */
 export function createWorkspaceDirectoriesHandler(
   host: WorkspaceDirectoriesHost,
-): (params: Record<string, unknown>) => Promise<Record<string, unknown>> {
+): (params: WorkspaceDirectoriesParams) => Promise<WorkspaceDirectoriesResult> {
   let queue: Promise<unknown> = Promise.resolve();
   return (params) => {
     const run = queue.then(
@@ -568,33 +578,43 @@ export function createWorkspaceDirectoriesHandler(
       () => undefined,
       () => undefined,
     );
-    return run as Promise<unknown> as Promise<Record<string, unknown>>;
+    return run;
   };
 }
 
 /** Serializes workspace directory + sibling change calls on one ACP server. */
 export function createWorkspaceDirectoryHandlers(
   host: WorkspaceDirectoriesHost & {
-    setPermissionRules(params: Record<string, unknown>): Promise<unknown>;
+    setPermissionRules(
+      params: PermissionRulesParams,
+    ): Promise<QwenPermissionSettings>;
   },
-) {
+): {
+  setPermissionRules(
+    params: PermissionRulesParams,
+  ): Promise<QwenPermissionSettings>;
+  workspaceDirectories: (
+    params: WorkspaceDirectoriesParams,
+  ) => Promise<WorkspaceDirectoriesResult>;
+  workspaceChange: (
+    params: WorkspaceChangeParams,
+  ) => Promise<WorkspaceChangeResult>;
+} {
   let queue: Promise<unknown> = Promise.resolve();
-  const enqueue = <T>(
-    fn: () => Promise<T>,
-  ): Promise<Record<string, unknown>> => {
+  const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = queue.then(fn, fn);
     queue = run.then(
       () => undefined,
       () => undefined,
     );
-    return run as Promise<unknown> as Promise<Record<string, unknown>>;
+    return run;
   };
   return {
-    setPermissionRules: (params: Record<string, unknown>) =>
+    setPermissionRules: (params) =>
       enqueue(() => host.setPermissionRules(params)),
-    workspaceDirectories: (params: Record<string, unknown>) =>
+    workspaceDirectories: (params) =>
       enqueue(() => handleWorkspaceDirectories(params, host)),
-    workspaceChange: (params: Record<string, unknown>) =>
+    workspaceChange: (params) =>
       enqueue(() => handleWorkspaceDirectoryChange(params, host)),
   };
 }

@@ -2,7 +2,7 @@
 
 [English](2026-12-30-managed-external-background-work.md) | [简体中文](2026-12-30-managed-external-background-work.zh-CN.md)
 
-Status: accepted, delivered with its implementation in one pull request, off by default. Date: 2026-12-30. Code facts were checked against main (`eda2fe932b`). Issue: #23129.
+Status: accepted and implemented (#23420), on by default for external Workers. Date: 2026-12-30. Code facts were checked against main (`eda2fe932b`). Issue: #23129.
 
 ## Problem
 
@@ -76,7 +76,12 @@ A command that leaves its group with `setsid` is not found and can survive a sto
 
 On an external Worker a run is always in the held mode of 3b: the Worker keeps the entries until the Broker has pulled and stored them. The Harness does not register its publisher for background work there. The publisher listens on the loopback address of the Harness, which means nothing on another machine.
 
-If the Broker is away, the outbox fills up to 8 MiB for each run. Then the command is paused at its pipe. Nothing is lost silently.
+If the Broker is away, the outbox fills up to 8 MiB for each run, and up to 64 MiB for all runs of the Worker together. Then the command is paused at its pipe. Nothing is lost silently. Two exceptions keep one Session from holding up another:
+
+- An empty outbox always takes one entry, so a run goes on as soon as its own output is pulled.
+- A stopped run answers only to its own 8 MiB, so it keeps its last lines when other runs fill the Worker.
+
+The Broker looks once a second for the runs to pull. It takes all runs on external Workers. Before, it took the first 256 of all runs in the database, always in the same order. A run behind them would never have been pulled, so it could not end and its Session could not close. For other Workers the limit stays, because their runs do not depend on the pull while a Harness holds them.
 
 The Worker saves a small piece of output once the command has been quiet for 250 ms. A command that never pauses used to wait until 128 KiB were full, which can take minutes, and a restart would lose all of it. The Worker now waits 5 seconds at most. This applies to every Worker that keeps its own observations.
 
@@ -140,19 +145,21 @@ The Worker names its support in a response header of its answers to the attestat
 The Worker declares support only if all of this is true:
 
 - It runs extension packages in `developer-process-group` mode as an external Worker.
-- `QWEN_MANAGED_RUNTIME_OBSERVATION=1` is set.
+- `QWEN_MANAGED_RUNTIME_OBSERVATION` is not `0`. No setting is needed to turn background work on.
 - Its ledger can give the proof of section 5. This excludes a Worker with `QWEN_MANAGED_HOOK_CGROUP_ROOT`, which gives no proof today.
 
-The Broker keeps the latest declaration in memory with the connection. It is not saved with the binding, because another version of the Worker can start in the same place. If `qwen.managed-agent.runtime-observation.enabled` is on, the Broker admits background calls to this Worker and adds `backgroundWork: true` to the acquire answer for the Harness. There is no new setting: both switches exist and are off by default. The server switch keeps its present effect as well: it allows Sessions with background work on other Workers to be suspended.
+The Broker keeps the latest declaration in memory with the connection. It is not saved with the binding, because another version of the Worker can start in the same place. The Broker admits background calls to a Worker that declared its support, and adds `backgroundWork: true` to the acquire answer for the Harness.
+
+Both switches of 3b keep their meaning for other Workers, where they stay off by default: `QWEN_MANAGED_RUNTIME_OBSERVATION=1` lets the Worker own the captures, and `qwen.managed-agent.runtime-observation.enabled` allows Sessions with background work to be suspended. Neither is needed for an external Worker.
 
 The Harness refuses a background call when the field is missing. It checks this again when an approved call resumes. The tool declarations never depend on the Worker, because a saved approval is compared with them.
 
-| Harness | Server | Worker | Background call                                           |
-| ------- | ------ | ------ | --------------------------------------------------------- |
-| old     | any    | any    | Refused by the Harness, today's message                   |
-| new     | old    | any    | Refused by the Harness, because the field is missing      |
-| new     | new    | old    | Refused by the Harness, because nothing was declared      |
-| new     | new    | new    | Runs, if both switches are on. Otherwise refused as above |
+| Harness | Server | Worker          | Background call                                      |
+| ------- | ------ | --------------- | ---------------------------------------------------- |
+| old     | any    | any             | Refused by the Harness, today's message              |
+| new     | old    | any             | Refused by the Harness, because the field is missing |
+| new     | new    | old, or set `0` | Refused by the Harness, because nothing was declared |
+| new     | new    | new             | Runs                                                 |
 
 If an older Worker starts in the same place between the acquire and the call, it refuses the start itself, and the call ends as not started.
 
@@ -206,19 +213,19 @@ This is needed before production use, not before the other parts.
 - **A restart during the start call.** If nobody knows whether the command had started, the record has no start receipt, and the rules of the record do not allow `failed`. It keeps its state from before the start, which is not a final one. The same happens on every Worker when a new Harness takes over during the start call. The Session can still close, because the process row has the proof and the check of the close accepts this case (section 7).
 - **A lost Monitor sends no notification.** The model may wait for an event that can no longer come. The user sees the failed task.
 - **The Harness is gone and nobody uses the Session.** A run that is lost then stays `running` in the task view until the next message or the close loads the Session.
-- **Rollback.** An older Harness reads staged entries only at a load and does not know `givenUp`. Roll the Harness back only after the background runs have ended. The same rule exists for 3b.
-- **Memory.** A run can hold up to 8 MiB in the Worker while the Broker is away. There is no limit for all runs of one Worker, and a shared Worker can have many. This has to be settled before shared Workers use background work in production.
+- **Update and rollback.** An older Harness reads staged entries only at a load and does not know `givenUp`. Update the Workers last, so that no run starts while an older Harness can still take its Session over. Roll the Harness back only after the background runs have ended. To stop new ones, restart the Workers with `QWEN_MANAGED_RUNTIME_OBSERVATION=0`, which also ends the runs they have. The same rule exists for 3b.
+- **Memory.** The limit of 64 MiB for one Worker is a soft one. Each run can add one entry to it, and a stopped run its own 8 MiB. A last batch whose acknowledgement got lost, for example because the server stopped at that moment, stays in the Worker until it restarts. That is at most 512 KiB for a run.
 
 ## Delivery
 
-The defects of #23127 are fixed (#23162, #23194). The design and its implementation are one pull request. Both switches stay off by default, so nothing changes for users until an operator turns them on. The parts, in the order of their dependencies:
+The defects of #23127 are fixed (#23162, #23194). The design and its implementation are one pull request (#23420), which left background work off by default. A second one added the limit for all runs of a Worker, lifted the limit of the pull for external Workers, and turned background work on. The parts, in the order of their dependencies:
 
 1. **Worker:** process group supervisor with the waiting launcher, ledger entries, held mode without a registered publisher, declaration.
 2. **Server:** admission by declaration, settlement only by the last entry, giving up a run, `givenUp`, the check of the close, and the request for a Worker that is still in use.
 3. **Harness:** refusal by declaration, reading while a run lives and after a takeover, ending lost runs, cancel and close.
 4. **Failure tests** for the matrix below.
 
-The Worker and the server can be updated in any order. The documents of the profile ([extension execution](2026-11-22-external-workspace-extension-execution.md), [lifecycle](workspace-profile-lifecycle.md), the configuration reference) change in the same pull request.
+The server and the Harness can be updated in any order, and the Workers last (see [Limits](#limits)). The documents of the profile ([extension execution](2026-11-22-external-workspace-extension-execution.md), [lifecycle](workspace-profile-lifecycle.md), the configuration reference) change in the same pull request.
 
 ## Acceptance
 
@@ -233,7 +240,7 @@ With a real server, Harness, external Worker, an extension package with Hooks, a
 - A Worker that is killed while a background command starts: either the command is in the ledger, or it never ran.
 - A restart without proof (unreadable ledger, other namespace): the record stays `running`, and nothing is reported as ended.
 - Two Sessions on one Worker: a cancel or a close of one does not affect the runs of the other. After a restart of the Worker, the runs of both end.
-- An older Worker, an older server, and each switch turned off: the call is refused with today's message, and the Turn goes on. An approval that was saved before is still valid.
+- An older Worker, an older server, and a Worker with background work turned off: the call is refused with today's message, and the Turn goes on. An approval that was saved before is still valid.
 - A Monitor starts a Turn in an idle Session, exactly once for each observation.
 - Other Runtime providers and foreground commands behave as before.
 

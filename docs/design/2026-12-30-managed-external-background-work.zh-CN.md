@@ -2,7 +2,7 @@
 
 [English](2026-12-30-managed-external-background-work.md) | [简体中文](2026-12-30-managed-external-background-work.zh-CN.md)
 
-状态：已接受，与实现在同一个 pull request 中交付，默认关闭。日期：2026-12-30。代码事实基于 main（`eda2fe932b`）核对。Issue：#23129。
+状态：已接受并实现（#23420），在外部 Worker 上默认开启。日期：2026-12-30。代码事实基于 main（`eda2fe932b`）核对。Issue：#23129。
 
 ## 问题
 
@@ -76,7 +76,12 @@ ledger 记录该进程组                  进程行                           �
 
 在外部 Worker 上，运行始终处于 3b 的 held 模式：Worker 保留条目，直到 Broker 拉取并保存。Harness 不在这里为后台工作登记 publisher。publisher 监听的是 Harness 自己的回环地址，在另一台机器上没有意义。
 
-如果 Broker 不在，每个运行的发件箱最多积累 8 MiB，之后命令会在管道上被暂停。不会有内容悄悄丢失。
+如果 Broker 不在，每个运行的发件箱最多积累 8 MiB，同一个 Worker 上所有运行合计最多 64 MiB，之后命令会在管道上被暂停。不会有内容悄悄丢失。有两个例外，避免一个 Session 拖住另一个：
+
+- 空的发件箱总能放入一个条目，因此只要自己的输出被拉取，运行就能继续。
+- 被停止的运行只受自己的 8 MiB 限制，因此其他运行占满 Worker 时，它仍能保留最后几行输出。
+
+Broker 每秒查找一次需要拉取的运行。对外部 Worker，它取出全部运行。以前，它只取全库所有运行中的前 256 个，而且顺序始终相同。排在后面的运行永远不会被拉取，因此无法结束，它的 Session 也无法关闭。其他 Worker 仍保留这个上限，因为在 Harness 持有期间，它们的运行不依赖拉取。
 
 命令静默 250 毫秒后，Worker 会保存一小段输出。以前，从不停顿的命令要等到攒满 128 KiB 才会保存，这可能需要几分钟，期间一旦重启就全部丢失。现在 Worker 最多等待 5 秒。这对所有自行保留观测的 Worker 都生效。
 
@@ -140,19 +145,21 @@ Worker 在对认证（attestation）和安装 Session 上下文的回答中，�
 只有以下条件全部满足时，Worker 才声明支持：
 
 - 它是外部 Worker，并以 `developer-process-group` 模式运行扩展包。
-- 设置了 `QWEN_MANAGED_RUNTIME_OBSERVATION=1`。
+- `QWEN_MANAGED_RUNTIME_OBSERVATION` 不是 `0`。开启后台工作不需要任何设置。
 - 它的 ledger 能提供第 5 节的证明。这排除了设置 `QWEN_MANAGED_HOOK_CGROUP_ROOT` 的 Worker，它现在不提供证明。
 
-Broker 把最新的声明与连接一起保存在内存中，不随绑定保存，因为同一位置可能启动另一个版本的 Worker。如果 `qwen.managed-agent.runtime-observation.enabled` 已打开，Broker 就允许向该 Worker 发送后台调用，并在给 Harness 的 acquire 回答中加入 `backgroundWork: true`。没有新的设置：两个开关都已存在，默认关闭。服务器开关同时保留现有作用：它允许挂起在其他 Worker 上有后台工作的 Session。
+Broker 把最新的声明与连接一起保存在内存中，不随绑定保存，因为同一位置可能启动另一个版本的 Worker。Broker 允许向声明了支持的 Worker 发送后台调用，并在给 Harness 的 acquire 回答中加入 `backgroundWork: true`。
+
+3b 的两个开关对其他 Worker 的含义不变，并且仍然默认关闭：`QWEN_MANAGED_RUNTIME_OBSERVATION=1` 让 Worker 自行保留捕获的输出，`qwen.managed-agent.runtime-observation.enabled` 允许挂起有后台工作的 Session。外部 Worker 两个都不需要。
 
 缺少该字段时，Harness 拒绝后台调用。已批准的调用恢复执行时，它会再检查一次。工具声明从不依赖 Worker，因为已保存的批准会与工具声明比较。
 
-| Harness | 服务器 | Worker | 后台调用                              |
-| ------- | ------ | ------ | ------------------------------------- |
-| 旧      | 任意   | 任意   | 由 Harness 拒绝，提示与现在相同       |
-| 新      | 旧     | 任意   | 由 Harness 拒绝，因为缺少该字段       |
-| 新      | 新     | 旧     | 由 Harness 拒绝，因为 Worker 没有声明 |
-| 新      | 新     | 新     | 两个开关都打开时执行，否则同样被拒绝  |
+| Harness | 服务器 | Worker         | 后台调用                              |
+| ------- | ------ | -------------- | ------------------------------------- |
+| 旧      | 任意   | 任意           | 由 Harness 拒绝，提示与现在相同       |
+| 新      | 旧     | 任意           | 由 Harness 拒绝，因为缺少该字段       |
+| 新      | 新     | 旧，或设为 `0` | 由 Harness 拒绝，因为 Worker 没有声明 |
+| 新      | 新     | 新             | 执行                                  |
 
 如果在 acquire 和调用之间，同一位置启动了旧版 Worker，它会自己拒绝启动，调用以“未启动”结束。
 
@@ -206,19 +213,19 @@ Broker 把最新的声明与连接一起保存在内存中，不随绑定保存�
 - **启动调用期间重启。** 如果没有人知道命令是否已启动，记录就没有启动回执，而记录的规则此时不允许 `failed`。它会停留在启动之前的状态，这不是最终状态。在任何 Worker 上，如果新的 Harness 在启动调用期间接管，也会出现同样的情况。Session 仍可关闭，因为进程行带有证明，关闭的检查也接受这种情况（第 7 节）。
 - **丢失的 Monitor 不发送通知。** 模型可能在等待一个不会再来的事件。用户能看到失败的任务。
 - **Harness 已不在，且没有人使用该 Session。** 此时丢失的运行在任务视图中保持 `running`，直到下一条消息或关闭加载该 Session。
-- **回滚。** 旧版 Harness 只在加载时读取暂存条目，也不认识 `givenUp`。只能在后台运行全部结束后回滚 Harness。3b 也有同样的规则。
-- **内存。** Broker 不在时，每个运行最多在 Worker 中占用 8 MiB。目前没有针对单个 Worker 上所有运行的总上限，而共享 Worker 上可能有很多运行。共享 Worker 在生产中使用后台工作之前，必须解决这一点。
+- **升级和回滚。** 旧版 Harness 只在加载时读取暂存条目，也不认识 `givenUp`。最后再升级 Worker，这样在旧版 Harness 仍可能接管 Session 期间，不会有运行启动。只能在后台运行全部结束后回滚 Harness。要停止接收新的运行，用 `QWEN_MANAGED_RUNTIME_OBSERVATION=0` 重启 Worker，这也会结束它上面已有的运行。3b 也有同样的规则。
+- **内存。** 单个 Worker 的 64 MiB 是软上限。每个运行可以再多放一个条目，被停止的运行可以用满自己的 8 MiB。如果最后一批条目的确认丢失（例如服务器恰好在那时停止），这批条目会留在 Worker 中，直到它重启。每个运行最多 512 KiB。
 
 ## 交付
 
-#23127 的缺陷已经修复（#23162、#23194）。设计和实现是同一个 pull request。两个开关都保持默认关闭，因此在运维人员打开它们之前，用户看不到任何变化。各部分按依赖顺序排列：
+#23127 的缺陷已经修复（#23162、#23194）。设计和实现是同一个 pull request（#23420），当时后台工作默认关闭。第二个 pull request 增加了单个 Worker 上所有运行的上限，取消了外部 Worker 的拉取上限，并默认开启后台工作。各部分按依赖顺序排列：
 
 1. **Worker：** 进程组监管器和等待中的 launcher、ledger 记录、不登记 publisher 的 held 模式、能力声明。
 2. **服务器：** 按声明准入、只由最后一个条目结算、放弃运行、`givenUp`、关闭的检查，以及查询 Worker 是否仍在使用的请求。
 3. **Harness：** 按声明拒绝、在运行存活期间和接管之后读取、结束丢失的运行、取消和关闭。
 4. **故障测试**，覆盖下面的矩阵。
 
-Worker 和服务器可以按任意顺序升级。该 profile 的文档（[扩展执行](2026-11-22-external-workspace-extension-execution.zh-CN.md)、[生命周期](workspace-profile-lifecycle.zh-CN.md)、配置参考）在同一个 pull request 中修改。
+服务器和 Harness 可以按任意顺序升级，Worker 最后升级（见[限制](#限制)）。该 profile 的文档（[扩展执行](2026-11-22-external-workspace-extension-execution.zh-CN.md)、[生命周期](workspace-profile-lifecycle.zh-CN.md)、配置参考）在同一个 pull request 中修改。
 
 ## 验收
 
@@ -233,7 +240,7 @@ Worker 和服务器可以按任意顺序升级。该 profile 的文档（[扩展
 - 在后台命令启动过程中终止 Worker：命令要么已记入 ledger，要么从未运行。
 - 重启但没有证明（ledger 无法读取、命名空间不同）：记录保持 `running`，不会被报告为已结束。
 - 两个 Session 共用一个 Worker：取消或关闭其中一个，不影响另一个的运行。Worker 重启后，两者的运行都会结束。
-- 旧版 Worker、旧版服务器，以及分别关闭每个开关：调用以现在的提示被拒绝，Turn 继续。之前保存的批准仍然有效。
+- 旧版 Worker、旧版服务器，以及关闭了后台工作的 Worker：调用以现在的提示被拒绝，Turn 继续。之前保存的批准仍然有效。
 - Monitor 在空闲的 Session 中启动 Turn，每次观测恰好一次。
 - 其他 Runtime provider 和前台命令的行为不变。
 

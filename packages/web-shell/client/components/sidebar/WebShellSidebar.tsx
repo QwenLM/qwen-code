@@ -7585,7 +7585,7 @@ export function WebShellSidebar({
           data-has-tree-toggle={
             tree && tree.childCount > 0 ? 'true' : undefined
           }
-          scrollTitle={!useActionSheet}
+          scrollTitle={false}
           active={isSelected}
           running={running && !backgroundRunning}
           onClick={openRow}
@@ -7645,6 +7645,7 @@ export function WebShellSidebar({
             <>
               <SessionTitle
                 {...getScheduledTaskRunTitle(label, taskLabel)}
+                desktop={!useActionSheet}
                 snippet={searchSnippet}
               />
               <SessionTreeToggleButton
