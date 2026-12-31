@@ -91,21 +91,35 @@ export const Composer = ({
     [uiActions],
   );
 
+  // Reserve 1 row for LoadingIndicator in VP mode so mounting/unmounting the
+  // indicator at turn start/end keeps Composer height constant and prevents
+  // the transcript and input box from shifting vertically.
+  const reserveLoadingSlot =
+    uiState.useTerminalBuffer &&
+    !uiState.embeddedShellFocused &&
+    !suppressBottomLoadingIndicator &&
+    uiState.terminalHeight >= 12;
+
   return (
     <Box flexDirection="column" marginTop={1}>
       {!uiState.embeddedShellFocused && !suppressBottomLoadingIndicator && (
-        <LoadingIndicator
-          currentLoadingPhrase={uiState.currentLoadingPhrase}
-          elapsedTime={uiState.elapsedTime}
-          showCancelHint={!uiState.commandCancellationBlocked}
-          candidatesTokens={responseCandidateTokens}
-          taskStartTokens={taskStartTokens}
-          taskStartStreamingChars={taskStartStreamingChars}
-          streamingCharsRef={streamingResponseLengthRef}
-          isStreaming={isStreaming}
-          showResponseTokensPerSecond={config.getShowResponseTokensPerSecond()}
-          isReceivingContent={isReceivingContent}
-        />
+        <Box
+          flexDirection="column"
+          minHeight={reserveLoadingSlot ? 1 : undefined}
+        >
+          <LoadingIndicator
+            currentLoadingPhrase={uiState.currentLoadingPhrase}
+            elapsedTime={uiState.elapsedTime}
+            showCancelHint={!uiState.commandCancellationBlocked}
+            candidatesTokens={responseCandidateTokens}
+            taskStartTokens={taskStartTokens}
+            taskStartStreamingChars={taskStartStreamingChars}
+            streamingCharsRef={streamingResponseLengthRef}
+            isStreaming={isStreaming}
+            showResponseTokensPerSecond={config.getShowResponseTokensPerSecond()}
+            isReceivingContent={isReceivingContent}
+          />
+        </Box>
       )}
       {/*
        * Narrow-terminal fallback: when the full LoadingIndicator is suppressed

@@ -624,6 +624,26 @@ describe('Composer', () => {
       // ShellModeIndicator is now inside Footer, verify Footer renders
       expect(lastFrame()).toContain('Footer');
     });
+
+    it('keeps height constant across Responding and Idle in VP mode', () => {
+      const responding = renderComposer(
+        createMockUIState({
+          useTerminalBuffer: true,
+          terminalHeight: 30,
+          streamingState: StreamingState.Responding,
+        }),
+      );
+      const idle = renderComposer(
+        createMockUIState({
+          useTerminalBuffer: true,
+          terminalHeight: 30,
+          streamingState: StreamingState.Idle,
+        }),
+      );
+      expect(idle.lastFrame()!.split('\n').length).toBe(
+        responding.lastFrame()!.split('\n').length,
+      );
+    });
   });
 });
 

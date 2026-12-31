@@ -181,6 +181,7 @@ export const DefaultAppLayout: React.FC = () => {
       flexDirection="column"
       width={terminalWidth}
       height={fillViewport ? uiState.terminalHeight : undefined}
+      overflow={fillViewport ? 'hidden' : undefined}
     >
       {isAgentTab ? (
         <>
@@ -222,6 +223,9 @@ export const DefaultAppLayout: React.FC = () => {
           <MainContent
             footerRef={footerRef}
             scrollActionsRef={scrollActionsRef}
+            freezeViewport={
+              floatingDialog && !uiState.confirmationRequest?.allowHistoryScroll
+            }
           />
           {uiState.useTerminalBuffer && <Box flexGrow={1} />}
           <Box

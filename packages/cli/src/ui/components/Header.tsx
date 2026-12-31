@@ -5,7 +5,7 @@
  */
 
 import type React from 'react';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { Box, Text } from 'ink';
 import Gradient from 'ink-gradient';
 import {
@@ -24,6 +24,7 @@ import { getRenderableGradientColors } from '../utils/gradientUtils.js';
 import { pickAsciiArtTier } from '../utils/customBanner.js';
 import { formatShortContextFileLabel } from '../utils/system-notice.js';
 import { MouseTarget } from './shared/MouseTarget.js';
+import { UIStateContext } from '../contexts/UIStateContext.js';
 import { t } from '../../i18n/index.js';
 import { formatVersionLabel } from '../../utils/version.js';
 
@@ -108,6 +109,7 @@ export const Header: React.FC<HeaderProps> = ({
   onModelClick,
 }) => {
   const { columns: terminalWidth } = useTerminalSize();
+  const dialogsVisible = useContext(UIStateContext)?.dialogsVisible ?? false;
   const [contextExpanded, setContextExpanded] = useState(false);
 
   const formattedAuthType = formatAuthDisplayType(authDisplayType);
@@ -197,7 +199,10 @@ export const Header: React.FC<HeaderProps> = ({
         <Box width={META_LABEL_WIDTH} flexShrink={0}>
           <Text color={theme.ui.comment}>model</Text>
         </Box>
-        <MouseTarget isActive={Boolean(onModelClick)} onClick={onModelClick}>
+        <MouseTarget
+          isActive={Boolean(onModelClick) && !dialogsVisible}
+          onClick={onModelClick}
+        >
           {({ hovered }) => (
             <Text
               wrap="truncate-end"
@@ -240,7 +245,10 @@ export const Header: React.FC<HeaderProps> = ({
             <Box width={META_LABEL_WIDTH} flexShrink={0}>
               <Text color={theme.ui.comment}>context</Text>
             </Box>
-            <MouseTarget onClick={() => setContextExpanded((v) => !v)}>
+            <MouseTarget
+              isActive={!dialogsVisible}
+              onClick={() => setContextExpanded((v) => !v)}
+            >
               {({ hovered }) => (
                 <Text
                   wrap="truncate-end"
