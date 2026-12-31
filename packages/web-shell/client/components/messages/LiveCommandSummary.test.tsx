@@ -107,6 +107,7 @@ it('labels concurrent activity separately without leaking arguments or polling o
     'Session background · npm run build · Running · Last output 3s ago',
   );
   expect(button.outerHTML).not.toMatch(/private|secret/);
+  expect(getTaskRuntime).toHaveBeenCalledWith('bg_build', { tailBytes: 1 });
   act(() => vi.advanceTimersByTime(1000));
   expect(button.textContent).toContain('Last output 4s ago');
   expect(getTaskRuntime).toHaveBeenCalledTimes(1);
@@ -144,6 +145,9 @@ it('switches only a linked bar to package counts and reverts on data loss', asyn
   expect(button.textContent).toContain('0:01 left in wait');
   expect(width()).toBe(50);
   expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+  expect(getTaskRuntime).toHaveBeenCalledWith('bg_build', {
+    tailBytes: 65536,
+  });
   getTaskRuntime.mockResolvedValue({
     ...result,
     runtime: { ...result.runtime, outputTailTruncated: true },
@@ -151,6 +155,25 @@ it('switches only a linked bar to package counts and reverts on data loss', asyn
   await renderWait([{ ...task }], 'Wait for bg_build');
   expect(button.textContent).not.toContain('Packages built');
   expect(width()).toBeCloseTo(83.33);
+});
+
+it('replaces cached progress with terminal status', async () => {
+  const task = { ...build, command: 'npm run build' };
+  const outputTail =
+    'Scope: 2 of 3 workspace projects\npackages/private build$ secret\npackages/private build: Done\npackages/other build$ tsc';
+  getTaskRuntime.mockReset().mockResolvedValue({
+    ...runtime,
+    runtime: {
+      ...runtime.runtime,
+      outputTail,
+      outputBytes: outputTail.length + 1,
+    },
+  });
+  const button = await renderWait([task], 'Wait for bg_build');
+  expect(button.textContent).toContain('Packages built 1/2');
+  await renderWait([{ ...task, status: 'failed' }], 'Wait for bg_build');
+  expect(button.textContent).toContain('Failed');
+  expect(button.textContent).not.toMatch(/Packages built|Last output/);
 });
 
 it('uses only the explicit target and keeps terminal results distinct from waiting', async () => {

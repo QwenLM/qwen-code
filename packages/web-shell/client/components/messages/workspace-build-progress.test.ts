@@ -46,53 +46,493 @@ it('recognizes direct and wrapped builds but not chained commands', () => {
 it('advances on complete lines only and deduplicates events and repeated snapshots', () => {
   const parse = workspaceBuildProgress();
   const prefix = '> demo\r\n编译\r\n' + scope + start + start;
-  expect(parse(snapshot(prefix + done.slice(0, -2)))).toEqual({
+  expect(parse(snapshot(prefix + done.slice(0, -2), false))).toEqual({
     done: 0,
     total: 42,
   });
   const one = prefix + done + done;
-  expect(parse(snapshot(one))).toEqual({ done: 1, total: 42 });
-  expect(parse(snapshot(one))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(one, false))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(one, false))).toEqual({ done: 1, total: 42 });
   expect(
     parse(
-      snapshot(one + 'packages/bar build$ tsc\npackages/bar build: Done\n'),
+      snapshot(
+        one + 'packages/bar build$ tsc\npackages/bar build: Done\n',
+        false,
+      ),
     ),
   ).toEqual({ done: 2, total: 42 });
 });
 
-it('handles every split including spaces removed by the runtime', () => {
+it('handles every split including the trailing newline removed by the runtime', () => {
   const parse = workspaceBuildProgress();
-  for (let i = 1; i < log.length; i++) {
+  for (let i = 1; i < log.length - 1; i++) {
     expect(parse(snapshot(log.slice(0, i), false))?.done ?? 0).toBe(0);
   }
+  expect(parse(snapshot(log.slice(0, -1), false))).toEqual({
+    done: 1,
+    total: 42,
+  });
   expect(parse(snapshot(log))).toEqual({ done: 1, total: 42 });
 });
 
-it('never counts a trimmed Done prefix followed by more text', () => {
+it('counts a trailing Done line once without committing partial events', () => {
   const parse = workspaceBuildProgress();
-  const partial = log.trimEnd() + ' ';
-  expect(parse(snapshot(partial, false))?.done).toBe(0);
-  expect(parse(snapshot(partial + 'testing\n'))?.done).toBe(0);
-  expect(parse(snapshot(partial + 'testing\n' + done))?.done).toBe(1);
+  expect(parse(snapshot(log.slice(0, -2), false))?.done).toBe(0);
+  expect(parse(snapshot(log, false))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(log + 'next\n', false))).toEqual({
+    done: 1,
+    total: 42,
+  });
+  expect(
+    workspaceBuildProgress()(
+      snapshot(
+        log.replace('build: Done\n', 'build: Done testing\n') + 'more\n',
+        false,
+      ),
+    )?.done,
+  ).toBe(0);
+  const gap = workspaceBuildProgress();
+  expect(gap(snapshot(log))).toEqual({ done: 1, total: 42 });
+  expect(
+    gap(snapshot(log + 'x'.repeat(buildTailBytes) + '\nmore\n')),
+  ).toBeUndefined();
+});
+
+it('accepts the pnpm auto-install scope in a fresh workspace', () => {
+  const fresh =
+    'Scope: 3 of 4 workspace projects\n' +
+    'Scope: all 4 workspace projects\n' +
+    '✓ Lockfile passes supply-chain policies (verified 30s ago)\n' +
+    'Already up to date\n\n' +
+    'Done in 662ms using pnpm v11.24.0\n';
+  const parse = workspaceBuildProgress();
+  const base = fresh + start + 'more\n';
+  expect(parse(snapshot(base, false))).toEqual({ done: 0, total: 3 });
+  expect(parse(snapshot(base + done, false))).toEqual({
+    done: 1,
+    total: 3,
+  });
+  expect(parse(snapshot(base + done + start, false))).toEqual({
+    done: 1,
+    total: 3,
+  });
+  const reversed = workspaceBuildProgress();
+  expect(
+    reversed(
+      snapshot(
+        'Scope: all 44 workspace projects\n' + scope + start + done,
+        false,
+      ),
+    ),
+  ).toEqual({ done: 1, total: 42 });
+});
+
+it('counts an all-selected multi-project build from Scope: all N', () => {
+  const all = 'Scope: all 2 workspace projects\n';
+  const build = 'packages/a build$ tsc\npackages/b build$ tsc\n';
+  expect(
+    workspaceBuildProgress()(
+      snapshot(all + build + 'packages/a build: Done\n', false),
+    ),
+  ).toEqual({ done: 1, total: 2 });
+  const fresh =
+    all +
+    all +
+    'Already up to date\nDone in 644ms using pnpm v11.24.0\n' +
+    build +
+    'packages/a build: Done\npackages/b build: Done\n';
+  expect(workspaceBuildProgress()(snapshot(fresh, false))).toEqual({
+    done: 2,
+    total: 2,
+  });
+  const refined =
+    all +
+    'Scope: 1 of 2 workspace projects\npackages/a build$ tsc\n' +
+    'packages/a build: Done\n';
+  expect(workspaceBuildProgress()(snapshot(refined, false))).toEqual({
+    done: 1,
+    total: 1,
+  });
+});
+
+it('ignores a single-project install preamble without package events', () => {
+  const single =
+    'Scope: all 2 workspace projects\n' +
+    'Already up to date\n' +
+    'Done in 644ms using pnpm v11.24.0\n' +
+    '$ echo AHOME\nAHOME\n';
+  expect(workspaceBuildProgress()(snapshot(single))).toBeUndefined();
+});
+
+it('survives control characters stripped across a rolling window', () => {
+  const noisy =
+    scope +
+    start +
+    Array.from(
+      { length: 2600 },
+      (_, i) => `packages/web-shell build: \u0000warning ${i}\n`,
+    ).join('') +
+    done;
+  const parse = workspaceBuildProgress();
+  const stripControls = (value: string) =>
+    Array.from(value)
+      .filter((ch) => {
+        const code = ch.codePointAt(0)!;
+        return code === 9 || code === 10 || code === 13 || code >= 32;
+      })
+      .join('');
+  const sample = (end: number) => {
+    const raw = new TextEncoder().encode(noisy.slice(0, end));
+    const windowStart = Math.max(0, raw.length - buildTailBytes);
+    const text = stripControls(
+      new TextDecoder().decode(raw.subarray(windowStart)),
+    ).trimEnd();
+    return parse({
+      outputBytes: raw.length,
+      outputTail: text,
+      outputTailTruncated: windowStart > 0,
+    });
+  };
+  let last;
+  for (let cut = 100; cut < noisy.length; cut += 512) {
+    const result = sample(cut);
+    if (result) last = result;
+  }
+  expect(last).toEqual({ done: 0, total: 42 });
+  expect(sample(noisy.length)).toEqual({ done: 1, total: 42 });
+});
+
+it('keeps counting through repeated log lines without confusing the confirmed boundary', () => {
+  const warning =
+    'packages/a build: warning repeating sentence for periodic output\n';
+  const scope3 = 'Scope: 3 of 3 workspace projects\n';
+  const head =
+    scope3 +
+    'packages/a build$ tsc\npackages/b build$ tsc\n' +
+    warning.repeat(20) +
+    'packages/c build$ tsc\npackages/c build: Done\n' +
+    warning.repeat(20);
+  const full = head + 'packages/a build: Done\npackages/b build: Done\ntail\n';
+  const parse = workspaceBuildProgress();
+  expect(parse(snapshot(head.slice(0, -5), false))).toEqual({
+    done: 1,
+    total: 3,
+  });
+  expect(parse(snapshot(head, false))).toEqual({ done: 1, total: 3 });
+  expect(parse(snapshot(full, false))).toEqual({ done: 3, total: 3 });
+});
+
+it('rejects a gap hidden behind repeated log lines', () => {
+  const warning =
+    'packages/a build: warning repeating sentence for periodic output\n';
+  const pre =
+    'Scope: 2 of 2 workspace projects\n' +
+    'packages/a build$ tsc\npackages/b build$ tsc\n' +
+    warning.repeat(500);
+  const raw =
+    pre +
+    'packages/b build: Done\n' +
+    warning.repeat(3000) +
+    'packages/a build: Done\n';
+  const bytes = new TextEncoder().encode(raw);
+  const sample = (size: number) => {
+    const start = Math.max(0, size - buildTailBytes);
+    const text = new TextDecoder()
+      .decode(bytes.subarray(start, size))
+      .trimEnd();
+    return {
+      outputBytes: size,
+      outputTail: text,
+      outputTailTruncated: start > 0,
+    };
+  };
+  const parse = workspaceBuildProgress();
+  expect(parse(sample(new TextEncoder().encode(pre).length))).toEqual({
+    done: 0,
+    total: 2,
+  });
+  expect(parse(sample(bytes.length))).toBeUndefined();
+  expect(parse(sample(bytes.length))).toBeUndefined();
+});
+
+it('recovers after a transiently inconsistent runtime sample', () => {
+  const base = scope + start + 'more\n';
+  const grown = base + 'packages/bar build$ tsc\n';
+  const parse = workspaceBuildProgress();
+  expect(parse(snapshot(base, false))).toEqual({ done: 0, total: 42 });
+  expect(
+    parse({
+      ...snapshot(grown, false),
+      outputBytes: new TextEncoder().encode(base).length,
+    }),
+  ).toBeUndefined();
+  expect(parse(snapshot(grown, false))).toEqual({ done: 0, total: 42 });
+});
+
+it('corrects a stale byte count across the truncation boundary', () => {
+  const pump = Array.from(
+    { length: 900 },
+    (_, i) => `unique line ${i} ${'x'.repeat(60)}\n`,
+  ).join('');
+  const raw =
+    'Scope: 2 of 2 workspace projects\n' +
+    'packages/a build$ tsc\n' +
+    'packages/b build$ tsc\n' +
+    'packages/a build: Done\n' +
+    pump +
+    'packages/b build: Done\n';
+  const bytes = new TextEncoder().encode(raw);
+  const parse = workspaceBuildProgress();
+  const sample = (readSize: number, reportedSize = readSize) => {
+    const start = Math.max(0, readSize - buildTailBytes);
+    return {
+      outputBytes: reportedSize,
+      outputTail: new TextDecoder()
+        .decode(bytes.subarray(start, readSize))
+        .trimEnd(),
+      outputTailTruncated: start > 0,
+    };
+  };
+  expect(parse(sample(64000))).toEqual({ done: 1, total: 2 });
+  expect(parse(sample(65605, 65600))).toEqual({ done: 1, total: 2 });
+  expect(parse(sample(65700))).toEqual({ done: 1, total: 2 });
+  expect(parse(sample(bytes.length))).toEqual({ done: 2, total: 2 });
+});
+
+it('tolerates a window starting inside a multibyte character', () => {
+  const raw =
+    'Scope: 2 of 3 workspace projects\n' +
+    'packages/a build$ tsc\n' +
+    'packages/b build$ tsc\n' +
+    Array.from(
+      { length: 1600 },
+      (_, i) => `packages/a build: 中文警告 🚀 line ${i} ${'x'.repeat(20)}\n`,
+    ).join('') +
+    'packages/a build: Done\nmore\n';
+  const bytes = new TextEncoder().encode(raw);
+  const parse = workspaceBuildProgress();
+  const sample = (size: number) => {
+    const start = Math.max(0, size - buildTailBytes);
+    let offset = 0;
+    const chunk = bytes.subarray(start, size);
+    if (start > 0) {
+      while (offset < chunk.length && (chunk[offset]! & 0xc0) === 0x80) {
+        offset++;
+      }
+    }
+    return {
+      outputBytes: size,
+      outputTail: new TextDecoder().decode(chunk.subarray(offset)).trimEnd(),
+      outputTailTruncated: start > 0,
+    };
+  };
+  expect(parse(sample(50000))).toEqual({ done: 0, total: 2 });
+  expect(parse(sample(70000))).toEqual({ done: 0, total: 2 });
+  const midChar = Array.from({ length: 64 }, (_, i) => 70001 + i).find(
+    (size) => (bytes[size - buildTailBytes]! & 0xc0) === 0x80,
+  );
+  expect(midChar).toBeDefined();
+  expect(parse(sample(midChar!))).toEqual({ done: 0, total: 2 });
+  expect(parse(sample(midChar!))).toEqual({ done: 0, total: 2 });
+});
+
+it('measures minimum overlap in bytes for a multibyte log', () => {
+  const line = '警告中文日志内容测试一二三四五六七八九十\n';
+  const head = 'Scope: 1 of 2 workspace projects\npackages/a build$ tsc\n';
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(head + line.repeat(1200));
+  const oldSize = encoder.encode(head + line.repeat(9)).length;
+  const startOffset =
+    encoder.encode(head).length + 5 * encoder.encode(line).length;
+  const newSize = buildTailBytes + startOffset + 2;
+  const parse = workspaceBuildProgress();
+  const sample = (size: number) => {
+    const start = Math.max(0, size - buildTailBytes);
+    const chunk = bytes.subarray(start, size);
+    let offset = 0;
+    while (
+      start > 0 &&
+      offset < chunk.length &&
+      (chunk[offset]! & 0xc0) === 0x80
+    ) {
+      offset++;
+    }
+    return {
+      outputBytes: size,
+      outputTail: new TextDecoder().decode(chunk.subarray(offset)).trimEnd(),
+      outputTailTruncated: start > 0,
+    };
+  };
+  expect(parse(sample(oldSize))).toEqual({ done: 0, total: 1 });
+  expect(parse(sample(newSize))).toEqual({ done: 0, total: 1 });
+});
+
+it('falls back to a shorter valid overlap for repeated content', () => {
+  const line =
+    'warning: repeated periodic log line that keeps appearing in output for every package iteration\n';
+  const raw =
+    'Scope: 4 of 4 workspace projects\n' +
+    'packages/p0 build$ tsc\npackages/p1 build$ tsc\n' +
+    line.repeat(1500) +
+    'packages/p0 build: Done\n' +
+    line.repeat(1500) +
+    'packages/p1 build: Done\n';
+  const bytes = new TextEncoder().encode(raw);
+  const parse = workspaceBuildProgress();
+  const sample = (size: number) => {
+    const start = Math.max(0, size - buildTailBytes);
+    return {
+      outputBytes: size,
+      outputTail: new TextDecoder()
+        .decode(bytes.subarray(start, size))
+        .trimEnd(),
+      outputTailTruncated: start > 0,
+    };
+  };
+  for (const size of [50000, 70000, 100000, 130000]) {
+    expect(parse(sample(size))).toEqual({ done: 0, total: 4 });
+  }
+  for (let size = 160000; size < bytes.length; size += 40000) {
+    expect(parse(sample(size))).toEqual({ done: 1, total: 4 });
+  }
+  expect(parse(sample(bytes.length))).toEqual({ done: 2, total: 4 });
+});
+
+it('recovers from a stale byte count on a truncated window', () => {
+  let seq = 0;
+  const filler = (n: number) => {
+    let text = '';
+    while (new TextEncoder().encode(text).length < n) {
+      text += `unique output line ${seq++} ${'x'.repeat(60)}\n`;
+    }
+    return text;
+  };
+  let raw = 'Scope: 4 of 4 workspace projects\n';
+  for (let i = 0; i < 4; i++) raw += `packages/p${i} build$ tsc\n`;
+  raw +=
+    filler(80000) +
+    'packages/p0 build: Done\n' +
+    filler(50000) +
+    'packages/p1 build: Done\n' +
+    filler(50000);
+  const bytes = new TextEncoder().encode(raw);
+  const parse = workspaceBuildProgress();
+  const sample = (readSize: number, reportedSize = readSize) => {
+    const start = Math.max(0, readSize - buildTailBytes);
+    return {
+      outputBytes: reportedSize,
+      outputTail: new TextDecoder()
+        .decode(bytes.subarray(start, readSize))
+        .trimEnd(),
+      outputTailTruncated: start > 0,
+    };
+  };
+  expect(parse(sample(50000))).toEqual({ done: 0, total: 4 });
+  expect(parse(sample(100000))).toEqual({ done: 1, total: 4 });
+  expect(parse(sample(101100, 100100))).toEqual({ done: 1, total: 4 });
+  expect(parse(sample(101100))).toEqual({ done: 1, total: 4 });
+  for (let size = 131100; size < bytes.length; size += 30000) {
+    expect(parse(sample(size))).toEqual({ done: 2, total: 4 });
+  }
+  expect(parse(sample(bytes.length))).toEqual({ done: 2, total: 4 });
+});
+
+it('tracks the window end when the byte count lags every sample', () => {
+  const lines = (start: number, end: number) =>
+    Array.from(
+      { length: end - start },
+      (_, i) => `unique output ${start + i} ${'x'.repeat(60)}\n`,
+    ).join('');
+  const header =
+    'Scope: 2 of 2 workspace projects\n' +
+    'packages/a build$ tsc\n' +
+    'packages/b build$ tsc\n';
+  const beforeDone = header + lines(0, 1000);
+  const raw =
+    beforeDone +
+    'packages/a build: Done\n' +
+    lines(1000, 1060) +
+    'packages/b build: Done\n';
+  const bytes = new TextEncoder().encode(raw);
+  const doneAPos = new TextEncoder().encode(beforeDone).length;
+  const parse = workspaceBuildProgress();
+  const sample = (readSize: number) => {
+    const start = Math.max(0, readSize - buildTailBytes);
+    return {
+      outputBytes: readSize - 5,
+      outputTail: new TextDecoder()
+        .decode(bytes.subarray(start, readSize))
+        .trimEnd(),
+      outputTailTruncated: start > 0,
+    };
+  };
+  for (const [size, done] of [
+    [10000, 0],
+    [30000, 0],
+    [60000, 0],
+    [70000, 0],
+    [doneAPos + 50, 1],
+    [bytes.length, 2],
+  ]) {
+    expect(parse(sample(size))).toEqual({ done, total: 2 });
+  }
+});
+
+it('rejects conflicting or malformed install scopes', () => {
+  for (const preamble of [
+    'Scope: all 5 workspace projects\n',
+    'Scope: all 0 workspace projects\n',
+    'Scope: all nope workspace projects\n',
+    'Scope: 2 of 3 workspace projects\n',
+  ]) {
+    const parse = workspaceBuildProgress();
+    expect(parse(snapshot(scope + preamble + start))).toBeUndefined();
+    expect(parse(snapshot(scope + preamble + start + done))).toBeUndefined();
+  }
+  expect(
+    workspaceBuildProgress()(
+      snapshot('Scope: all 44 workspace projects\n' + scope + start + done),
+    ),
+  ).toEqual({ done: 1, total: 42 });
+});
+
+it('rejects failures, replacement characters and stays invalid after a bad sample', () => {
+  const failed =
+    scope + start + 'packages/bar build$ tsc\npackages/bar build: Failed\n';
+  expect(workspaceBuildProgress()(snapshot(failed))).toBeUndefined();
+  expect(
+    workspaceBuildProgress()(
+      snapshot(scope + start + done + 'packages/bar build: Failed\n'),
+    ),
+  ).toBeUndefined();
+  expect(workspaceBuildProgress()(snapshot(log + '\uFFFD\n'))).toBeUndefined();
+  const parse = workspaceBuildProgress();
+  expect(parse(snapshot(log))).toEqual({ done: 1, total: 42 });
+  expect(
+    parse(snapshot(log + 'Scope: 41 of 44 workspace projects\n')),
+  ).toBeUndefined();
+  expect(
+    parse(snapshot(log + 'Scope: 41 of 44 workspace projects\n' + start)),
+  ).toBeUndefined();
 });
 
 it('only accepts a rolling tail after a continuous prefix and verified overlap', () => {
   const parse = workspaceBuildProgress();
-  const first = 'a'.repeat(40000) + '\n' + scope + start;
+  const first = 'a'.repeat(40000) + '\n' + scope + start + 'waiting\n';
   const next = first + 'b'.repeat(40000) + '\n' + done;
   expect(workspaceBuildProgress()(snapshot(next))).toBeUndefined();
-  expect(parse(snapshot(first))).toEqual({ done: 0, total: 42 });
-  expect(parse(snapshot(next))).toEqual({ done: 1, total: 42 });
+  expect(parse(snapshot(first, false))).toEqual({ done: 0, total: 42 });
+  expect(parse(snapshot(next, false))).toEqual({ done: 1, total: 42 });
   expect(
-    parse(snapshot(next + 'c'.repeat(buildTailBytes) + '\n' + log)),
+    parse(snapshot(next + 'c'.repeat(buildTailBytes) + '\n' + log, false)),
   ).toBeUndefined();
 });
 
-it('rejects lost, replaced, misaligned and partial output', () => {
+it('rejects lost, replaced and inconsistent output', () => {
   for (const bad of [
     snapshot(scope),
     snapshot(log.replace('foo', 'bar')),
-    { ...snapshot(log), outputBytes: 999 },
+    { ...snapshot(log), outputBytes: 1 },
     { ...snapshot(log), outputTailTruncated: true },
     { ...snapshot(log), outputError: 'read failed' },
     { ...snapshot(log), outputRedirectedTarget: 'elsewhere' },
