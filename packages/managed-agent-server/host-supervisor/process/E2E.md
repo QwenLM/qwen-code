@@ -45,7 +45,7 @@ id=$(docker create -i --pull=never --network none --read-only \
   ') || exit 1
 [[ $id =~ ^[0-9a-f]{64}$ ]] || exit 1
 test "$(docker inspect -f '{{.Id}} {{.Image}} {{.State.Status}}' "$id")" = "$id $image created" || exit 1
-output=$(COPYFILE_DISABLE=1 tar -cf - Cargo.toml Cargo.lock src/main.rs | docker start -ai "$id") || { rc=$?; printf '%s\n' "$output" >&2; exit "$rc"; }
+output=$(COPYFILE_DISABLE=1 tar -cf - Cargo.toml Cargo.lock src/main.rs src/lib.rs | docker start -ai "$id") || { rc=$?; printf '%s\n' "$output" >&2; exit "$rc"; }
 printf '%s\n' "$output"
 [[ $'\n'$output$'\n' == *$'\nlistener=closed accepted=retained pidfd=exited peer=live-at-exit restart=distinct domain=unconfirmed\n'* ]] || exit 1
 [[ "$output" != *domain=exited* ]] || exit 1
