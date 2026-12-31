@@ -451,6 +451,9 @@ async function isTeamMemoryDirty(gitRoot: string): Promise<boolean> {
     '--no-optional-locks',
     'status',
     '--porcelain',
+    // `status.showUntrackedFiles` is user config, and a fresh consolidation is
+    // entirely untracked files.
+    '--untracked-files=all',
     '--',
     TEAM_MEMORY_REL_PATH,
   ]);
@@ -668,45 +671,48 @@ export async function consolidateSwarmToTeamMemory(
     });
   }
 
-  const shareabilityWarning = getTeamMemoryShareabilityWarning(gitRoot);
-  if (shareabilityWarning && /git-ignored/i.test(shareabilityWarning)) {
-    return buildResult(swarmId, startedAt, now, {
-      status: 'skipped',
-      reason: 'team_memory_git_ignored',
-      entryCount: 0,
-      writtenFiles: [],
-      skippedDuplicateCount,
-      rejectedInvalidCount,
-      rejectedSecretCount,
-    });
-  }
-
-  if (await isTeamMemoryDirty(gitRoot)) {
-    return buildResult(swarmId, startedAt, now, {
-      status: 'conflict',
-      reason: 'live_team_memory_dirty',
-      entryCount: 0,
-      writtenFiles: [],
-      skippedDuplicateCount,
-      rejectedInvalidCount,
-      rejectedSecretCount,
-    });
-  }
-
   const key = createHash('sha256').update(swarmId).digest('hex').slice(0, 12);
   const nonce = randomUUID().slice(0, 8);
   const slug = `swarm-dream-${key}-${nonce}`;
   const branchName = `swarm-dream/${key}-${nonce}`;
-  const resolvedWorktreeRoot =
-    options.worktreeRoot ??
-    (options.runtime
-      ? readRuntimeWorktreeRootForRoute(options.runtime).normalized
-      : undefined);
 
   let git: GitWorktreeService | undefined;
   let worktreePath: string | undefined;
   let branchCreated = false;
   try {
+    // Inside the guard so a rejecting probe reports `failed` instead of
+    // rejecting past the documented result union.
+    const shareabilityWarning = getTeamMemoryShareabilityWarning(gitRoot);
+    if (shareabilityWarning && /git-ignored/i.test(shareabilityWarning)) {
+      return buildResult(swarmId, startedAt, now, {
+        status: 'skipped',
+        reason: 'team_memory_git_ignored',
+        entryCount: 0,
+        writtenFiles: [],
+        skippedDuplicateCount,
+        rejectedInvalidCount,
+        rejectedSecretCount,
+      });
+    }
+
+    if (await isTeamMemoryDirty(gitRoot)) {
+      return buildResult(swarmId, startedAt, now, {
+        status: 'conflict',
+        reason: 'live_team_memory_dirty',
+        entryCount: 0,
+        writtenFiles: [],
+        skippedDuplicateCount,
+        rejectedInvalidCount,
+        rejectedSecretCount,
+      });
+    }
+
+    const resolvedWorktreeRoot =
+      options.worktreeRoot ??
+      (options.runtime
+        ? readRuntimeWorktreeRootForRoute(options.runtime).normalized
+        : undefined);
+
     git = new GitWorktreeService(gitRoot, {
       ...(resolvedWorktreeRoot ? { worktreeRoot: resolvedWorktreeRoot } : {}),
     });
@@ -832,6 +838,9 @@ export async function consolidateSwarmToTeamMemory(
       '--no-optional-locks',
       'status',
       '--porcelain',
+      // The entries just written are untracked here, and a user
+      // `status.showUntrackedFiles=no` would otherwise report no diff.
+      '--untracked-files=all',
       '--',
       TEAM_MEMORY_REL_PATH,
     ]);
@@ -891,6 +900,17 @@ export async function consolidateSwarmToTeamMemory(
     if (unexpectedFile) {
       throw new Error(
         `Dream consolidation refused commit touching path outside ${TEAM_MEMORY_REL_PATH}: "${unexpectedFile}".`,
+      );
+    }
+    // `git add` exits 0 while silently skipping paths matched by a nested
+    // ignore rule, so the written entries must be checked against the commit.
+    const committedSet = new Set(committedFiles);
+    const uncommittedEntry = writtenFiles.find(
+      (rel) => !committedSet.has(`${TEAM_MEMORY_REL_PATH}/${rel}`),
+    );
+    if (uncommittedEntry) {
+      throw new Error(
+        `Dream consolidation wrote "${uncommittedEntry}" but the commit does not contain it.`,
       );
     }
 

@@ -13,5 +13,6 @@ export * from './swarm-evidence.js';
 export * from './swarm-kv-warming.js';
 export * from './swarm-store.js';
 export * from './swarm-mcp-server.js';
+export * from './swarm-settings.js';
 export * from './swarm-workflow-bridge.js';
 export * from './swarm-orchestrator.js';

@@ -32,35 +32,20 @@ import type {
 } from '../workspace-registry.js';
 import { requireTrustedWorkspaceRuntime } from '../workspace-route-runtime.js';
 import { requireSessionRuntime } from './session-runtime.js';
-import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   getSwarmOrchestrator,
   isValidSwarmId,
   isValidSwarmSessionId,
   normalizeKvCacheWarmingConfig,
   normalizeSwarmDreamConfig,
+  readSwarmDreamStopPolicy,
+  readSwarmSettingsSnapshot,
   type SwarmActivateBudgetInput,
   type SwarmDreamConsolidationConfig,
-  type SwarmDreamStopPolicy,
   type SwarmKvCacheWarmingConfig,
   validateBudgetTokens,
   type SwarmSnapshotResponse,
 } from '../swarm/index.js';
-
-function readSwarmSettingsSnapshot(runtime: WorkspaceRuntime) {
-  const environment =
-    runtime.env?.effectiveEnv ??
-    (runtime.env?.mode === 'parent-process' ? process.env : undefined);
-  if (!environment) return undefined;
-  try {
-    return readSettingsSnapshot(runtime.workspaceCwd, {
-      environment,
-      workspaceTrusted: runtime.trusted,
-    }).merged;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * `experimental.swarm` for one workspace runtime, read per request so toggling
@@ -103,53 +88,6 @@ export function readSwarmKvCacheWarmingConfig(
   } catch {
     return { enabled: false };
   }
-}
-
-function parseDreamConsolidationFromSettings(
-  merged: ReturnType<typeof readSwarmSettingsSnapshot>,
-): SwarmDreamConsolidationConfig | undefined {
-  const raw = merged?.experimental?.swarmDreamConsolidation as
-    | Record<string, unknown>
-    | undefined;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return undefined;
-  }
-  const config: SwarmDreamConsolidationConfig = {};
-  if (typeof raw['enabled'] === 'boolean') {
-    config.enabled = raw['enabled'];
-  }
-  if (typeof raw['maxEntries'] === 'number') {
-    config.maxEntries = raw['maxEntries'];
-  }
-  if (config.enabled === undefined && config.maxEntries === undefined) {
-    return undefined;
-  }
-  try {
-    normalizeSwarmDreamConfig(config);
-    return config;
-  } catch {
-    return { enabled: false };
-  }
-}
-
-export function readSwarmDreamConsolidationConfig(
-  runtime: WorkspaceRuntime,
-): SwarmDreamConsolidationConfig | undefined {
-  return parseDreamConsolidationFromSettings(
-    readSwarmSettingsSnapshot(runtime),
-  );
-}
-
-export function readSwarmDreamStopPolicy(
-  runtime: WorkspaceRuntime,
-): SwarmDreamStopPolicy {
-  const merged = readSwarmSettingsSnapshot(runtime);
-  const dreamConfig = parseDreamConsolidationFromSettings(merged);
-  return {
-    swarmEnabled: merged?.experimental?.swarm === true,
-    teamMemoryEnabled: merged?.memory?.enableTeamMemory === true,
-    ...(dreamConfig ? { dreamConfig } : {}),
-  };
 }
 
 export interface RegisterSessionSwarmRoutesDeps {

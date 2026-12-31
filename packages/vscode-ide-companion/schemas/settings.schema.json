@@ -6244,11 +6244,11 @@
               "default": false
             },
             "maxEntries": {
-              "type": "number",
-              "minimum": 1,
-              "maximum": 50,
+              "description": "Maximum number of distilled memory entries written per Swarm consolidation run. An integer from 1 through 50; an invalid bound disables consolidation.",
+              "type": "integer",
               "default": 20,
-              "description": "Maximum number of distilled memory entries written per Swarm consolidation run (default 20)."
+              "minimum": 1,
+              "maximum": 50
             }
           }
         },

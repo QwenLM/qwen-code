@@ -19,12 +19,14 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { SWARM_MCP_SERVER_NAME, getSwarmOrchestrator } from '../swarm/index.js';
+import {
+  SWARM_MCP_SERVER_NAME,
+  getSwarmOrchestrator,
+  readSwarmDreamStopPolicy,
+} from '../swarm/index.js';
 import { resolveSseAdmissionCaps } from '../daemon-status.js';
 import { getSseOccupancy } from '../sse-occupancy.js';
 import {
-  readSwarmDreamConsolidationConfig,
-  readSwarmDreamStopPolicy,
   readSwarmEnabled,
   readSwarmKvCacheWarmingConfig,
   registerSessionSwarmRoutes,
@@ -856,7 +858,6 @@ describe('readSwarmEnabled, readSwarmKvCacheWarmingConfig & readSwarmDreamStopPo
 
   it('reads experimental.swarmDreamConsolidation and memory.enableTeamMemory stop policy without exporting .env and fails closed on invalid bounds', async () => {
     const defaultRuntime = await writeWorkspace({ swarm: true });
-    expect(readSwarmDreamConsolidationConfig(defaultRuntime)).toBeUndefined();
     expect(readSwarmDreamStopPolicy(defaultRuntime)).toEqual({
       swarmEnabled: true,
       teamMemoryEnabled: false,
@@ -869,10 +870,6 @@ describe('readSwarmEnabled, readSwarmKvCacheWarmingConfig & readSwarmDreamStopPo
       },
       { enableTeamMemory: true },
     );
-    expect(readSwarmDreamConsolidationConfig(enabledRuntime)).toEqual({
-      enabled: true,
-      maxEntries: 15,
-    });
     expect(readSwarmDreamStopPolicy(enabledRuntime)).toEqual({
       swarmEnabled: true,
       teamMemoryEnabled: true,
@@ -887,9 +884,6 @@ describe('readSwarmEnabled, readSwarmKvCacheWarmingConfig & readSwarmDreamStopPo
       },
       { enableTeamMemory: true },
     );
-    expect(readSwarmDreamConsolidationConfig(invalidRuntime)).toEqual({
-      enabled: false,
-    });
     expect(readSwarmDreamStopPolicy(invalidRuntime)).toEqual({
       swarmEnabled: true,
       teamMemoryEnabled: true,

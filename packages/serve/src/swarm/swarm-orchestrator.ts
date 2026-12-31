@@ -69,6 +69,7 @@ import {
   type SwarmDreamDistiller,
   type SwarmDreamStopPolicy,
 } from './swarm-dream.js';
+import { readSwarmDreamStopPolicy } from './swarm-settings.js';
 import {
   buildMidTurnBoardSteerText,
   buildMidTurnDirectSteerText,
@@ -4516,7 +4517,9 @@ export function getSwarmOrchestrator(
 ): SwarmOrchestrator {
   let orchestrator = orchestratorsByRuntime.get(runtime);
   if (!orchestrator) {
-    orchestrator = new SwarmOrchestrator(runtime);
+    orchestrator = new SwarmOrchestrator(runtime, {
+      resolveDreamPolicy: () => readSwarmDreamStopPolicy(runtime),
+    });
     orchestratorsByRuntime.set(runtime, orchestrator);
     runtime.generationGuard?.onClose?.(() => {
       void orchestrator!.dispose();

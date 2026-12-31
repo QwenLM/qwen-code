@@ -21,7 +21,10 @@ import {
   type SwarmDreamArtifacts,
   type SwarmDreamStopPolicy,
 } from './swarm-dream.js';
-import { SwarmOrchestrator } from './swarm-orchestrator.js';
+import {
+  SwarmOrchestrator,
+  getSwarmOrchestrator,
+} from './swarm-orchestrator.js';
 import type {
   SwarmBoardMessage,
   SwarmLiveOrPersistedSnapshot,
@@ -37,6 +40,9 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
     encoding: 'utf8',
     env: {
       ...process.env,
+      // A contributor's global `commit.gpgsign` would fail every commit here.
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
       GIT_AUTHOR_NAME: 'Test User',
       GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'Test User',
@@ -137,6 +143,18 @@ function makeArtifacts(
         messageType: 'fact',
         scope: 'packages/core/src/memory/indexer.ts',
         basis: 'packages/core/src/memory/indexer.ts:793-801',
+      },
+      {
+        seq: 6,
+        ts: 1_700_000_006_000,
+        agent: 'worker-2',
+        text: 'Uncited claim: the team memory merge is always fast-forward safe.',
+        mentions: [],
+        all: false,
+        refs: [],
+        kind: 'post',
+        messageType: 'fact',
+        scope: 'swarm-dream',
       },
     ]),
   ];
@@ -264,9 +282,11 @@ describe('distillSwarmArtifacts', () => {
       expect(validation).toEqual({ valid: true, missingOrInvalidFields: [] });
     }
 
-    // Unresolved FAIL #4 and unverified work item must not be distilled.
+    // Unresolved FAIL #4, uncited FACT #6 and the unverified work item must
+    // not be distilled.
     const combined = candidates.map((c) => c.content).join('\n');
     expect(combined).not.toContain('flaky timeout');
+    expect(combined).not.toContain('Uncited claim');
     expect(combined).not.toContain('Pending draft item');
     expect(combined).toContain('readSettingsSnapshot()');
     expect(combined).toContain('code-unit sort');
@@ -575,6 +595,85 @@ describe('consolidateSwarmToTeamMemory', () => {
     expect(ignored.status).toBe('skipped');
     expect(ignored.reason).toBe('team_memory_git_ignored');
   });
+
+  it('caps a custom distiller that ignores the maxEntries it is handed', async () => {
+    const repoDir = await initTempGitRepo(tmpDir, 'cap-repo');
+    const artifacts = makeArtifacts({ swarmId: 'swarm-cap-test' });
+
+    const result = await consolidateSwarmToTeamMemory({
+      workspaceCwd: repoDir,
+      artifacts,
+      maxEntries: 2,
+      distiller: () => distillSwarmArtifacts(artifacts),
+    });
+
+    expect(result.status).toBe('merged');
+    expect(result.entryCount).toBe(2);
+    expect(result.writtenFiles).toHaveLength(2);
+  });
+
+  it('fails instead of reporting merged when a nested ignore rule keeps the entries out of the commit', async () => {
+    const repoDir = await initTempGitRepo(tmpDir, 'nested-ignore-repo');
+    await fs.writeFile(
+      path.join(repoDir, '.gitignore'),
+      '.qwen/team-memory/swarm/\n',
+      'utf8',
+    );
+    await runGit(repoDir, ['add', '.gitignore']);
+    await runGit(repoDir, ['commit', '-m', 'ignore swarm entries']);
+    const headBefore = await runGit(repoDir, ['rev-parse', 'HEAD']);
+
+    const result = await consolidateSwarmToTeamMemory({
+      workspaceCwd: repoDir,
+      artifacts: makeArtifacts({ swarmId: 'swarm-nested-ignore' }),
+    });
+
+    expect(result.status).toBe('failed');
+    expect(result.error).toMatch(/does not contain it/);
+    expect(await runGit(repoDir, ['rev-parse', 'HEAD'])).toBe(headBefore);
+  });
+
+  it('consolidates a first run when user config hides untracked files from status', async () => {
+    const repoDir = await initTempGitRepo(tmpDir, 'untracked-hidden-repo');
+    await runGit(repoDir, ['config', 'status.showUntrackedFiles', 'no']);
+
+    const result = await consolidateSwarmToTeamMemory({
+      workspaceCwd: repoDir,
+      artifacts: makeArtifacts({ swarmId: 'swarm-untracked-hidden' }),
+    });
+
+    expect(result.status).toBe('merged');
+    expect(result.entryCount).toBe(3);
+  });
+
+  it('resolves with failed instead of rejecting when a pre-flight probe throws', async () => {
+    const repoDir = await initTempGitRepo(tmpDir, 'preflight-throw-repo');
+    await fs.mkdir(path.join(repoDir, '.qwen'), { recursive: true });
+    await fs.writeFile(
+      path.join(repoDir, '.qwen', 'settings.json'),
+      JSON.stringify({ worktree: 'corrupt' }),
+      'utf8',
+    );
+
+    await expect(
+      consolidateSwarmToTeamMemory({
+        workspaceCwd: repoDir,
+        artifacts: makeArtifacts({ swarmId: 'swarm-preflight-throw' }),
+        runtime: {
+          workspaceCwd: repoDir,
+          trusted: true,
+          env: {
+            mode: 'runtime-overlay',
+            overlayKeys: [],
+            effectiveEnv: { ...process.env, HOME: path.join(tmpDir, 'home') },
+          },
+        } as unknown as WorkspaceRuntime,
+      }),
+    ).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'consolidation_failed',
+    });
+  });
 });
 
 describe('SwarmOrchestrator post-Swarm Dream consolidation lifecycle', () => {
@@ -657,8 +756,9 @@ describe('SwarmOrchestrator post-Swarm Dream consolidation lifecycle', () => {
     expect(stop2).toEqual({ stopped: true });
 
     // stopSwarm returned immediately without waiting for the async Dream distiller.
-    await new Promise((r) => setTimeout(r, 15));
-    expect(distillerStarted).toBe(true);
+    await vi.waitFor(() => {
+      expect(distillerStarted).toBe(true);
+    });
     expect(events).not.toContain('dream_merged');
     releaseDistiller?.();
 
@@ -676,6 +776,82 @@ describe('SwarmOrchestrator post-Swarm Dream consolidation lifecycle', () => {
     expect(persisted.state).toBe('persisted');
     expect(persisted.dream?.status).toBe('merged');
     expect(persisted.dream?.mergedCommitSha).toBe(dreamResult?.mergedCommitSha);
+
+    // 3. Swarm gate off -> Dream must NOT run on stop.
+    gatePolicy = {
+      swarmEnabled: false,
+      teamMemoryEnabled: true,
+      dreamConfig: { enabled: true },
+    };
+    const snap3 = (await orchestrator.activateSwarm('coord-3', {
+      title: 'Swarm Gate Off',
+    })) as SwarmLiveOrPersistedSnapshot;
+    await orchestrator.stopSwarm('coord-3');
+    expect(
+      await orchestrator.waitForDreamConsolidation(snap3.swarmId),
+    ).toBeUndefined();
+
+    // 4. Consolidation not opted in -> Dream must NOT run on stop.
+    gatePolicy = {
+      swarmEnabled: true,
+      teamMemoryEnabled: true,
+      dreamConfig: { enabled: false },
+    };
+    const snap4 = (await orchestrator.activateSwarm('coord-4', {
+      title: 'Dream Gate Off',
+    })) as SwarmLiveOrPersistedSnapshot;
+    await orchestrator.stopSwarm('coord-4');
+    expect(
+      await orchestrator.waitForDreamConsolidation(snap4.swarmId),
+    ).toBeUndefined();
+
+    await orchestrator.dispose();
+  });
+
+  it('consolidates on an internal stop through the production orchestrator factory', async () => {
+    const repoDir = await initTempGitRepo(tmpDir, 'factory-repo');
+    await fs.mkdir(path.join(repoDir, '.qwen'), { recursive: true });
+    await fs.writeFile(
+      path.join(repoDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        experimental: {
+          swarm: true,
+          swarmDreamConsolidation: { enabled: true },
+        },
+        memory: { enableTeamMemory: true },
+      }),
+      'utf8',
+    );
+
+    const runtime = {
+      ...makeFakeOrchestratorRuntime({
+        workspaceCwd: repoDir,
+        sessionRuntimeBaseDir: path.join(tmpDir, 'runtime-factory'),
+      }),
+      env: {
+        mode: 'runtime-overlay',
+        overlayKeys: [],
+        effectiveEnv: { ...process.env, HOME: path.join(tmpDir, 'home') },
+      },
+    } as unknown as WorkspaceRuntime;
+
+    // No dreamPolicy on the stop and no resolveDreamPolicy option: the factory
+    // must supply the gate reader, or an internal stop never consolidates.
+    const orchestrator = getSwarmOrchestrator(runtime);
+    const snap = (await orchestrator.activateSwarm('coord-factory', {
+      title: 'Factory Swarm',
+    })) as SwarmLiveOrPersistedSnapshot;
+    await orchestrator.postMessage(snap.swarmId, 'coordinator', {
+      text: 'Always pass --ff-only when merging Dream worktree commits.',
+      messageType: 'fact',
+      scope: 'swarm-dream',
+      basis: 'packages/serve/src/swarm/swarm-dream.ts',
+    });
+    await orchestrator.stopSwarm('coord-factory');
+
+    const result = await orchestrator.waitForDreamConsolidation(snap.swarmId);
+    expect(result?.status).toBe('merged');
+    expect(result?.entryCount).toBe(1);
 
     await orchestrator.dispose();
   });
