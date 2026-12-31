@@ -658,7 +658,7 @@ import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceAr
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
-import { useSessionReport } from './components/table-analysis/useSessionReport';
+import { useAppSessionReport } from './components/table-analysis/useAppSessionReport';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
 import {
@@ -28312,34 +28312,29 @@ export function App({
     drawer: isCoarsePointer || !isLargeScreen || !canDockArtifactPanel,
     fullscreen: artifactPanelFullscreen,
   });
-  const sessionReport = useSessionReport(
-    !managedMode &&
-      chatActive &&
-      !sessionWriteBlocked &&
-      !pendingSessionContext &&
-      !sidebarSwitchingSessionId &&
-      !connection.runtimeStopped &&
-      !showMissingSessionState &&
-      !projectHooksApprovalActive &&
-      connection.sessionContext?.kind !== 'standalone' &&
-      connection.sessionId &&
-      panelWorkspaceCwd &&
-      panelWorkspaceCwd === activeWorkspaceCwd &&
-      activeWorkspaceTrusted &&
-      workspace.client?.sessionReport
-      ? {
-          api: workspace.client.sessionReport,
-          sessionId: connection.sessionId,
-          cwd: panelWorkspaceCwd,
-          isCurrent: sessionOwnerGuard.capture().isCurrent,
-          publishEnabled:
-            workspace.capabilities?.features?.includes('report_publication') ===
-            true,
-        }
-      : undefined,
-    !connected || !!connection.catchingUp,
-    () => analysis.chat?.dismiss.current?.(),
-  );
+  const sessionReport = useAppSessionReport({
+    api: workspace.client?.sessionReport,
+    connection,
+    workspaceCwd: panelWorkspaceCwd,
+    activeWorkspaceCwd,
+    activeWorkspaceTrusted,
+    flags: {
+      connected,
+      managedMode,
+      chatActive,
+      sessionWriteBlocked,
+      showMissingSessionState,
+      projectHooksApprovalActive,
+      pendingSessionContext,
+      sidebarSwitchingSessionId,
+    },
+    isCurrent: sessionOwnerGuard.capture().isCurrent,
+    workspace,
+    analysis: analysis.chat,
+  });
+  const sessionReportOnOpen = chatHeaderItems.includes('sessionReport')
+    ? sessionReport.openFromHeader
+    : undefined;
   const tableComposer: TableComposer | undefined =
     !managedMode && mainView === 'chat' && panelStateKey
       ? {
@@ -30375,6 +30370,9 @@ export function App({
                             }
                           : {}),
                         ...artifactsHeaderEntry,
+                        ...(sessionReportOnOpen
+                          ? { onOpenReport: sessionReportOnOpen }
+                          : {}),
                         scheduledTaskCount:
                           scheduledTasksHeaderItemVisible
                             ? sessionScheduledTasks.tasks.length
@@ -30516,7 +30514,7 @@ export function App({
                               )
                           : undefined
                       }
-                      onOpenReport={sessionReport.openFromHeader}
+                      onOpenReport={sessionReportOnOpen}
                       onOpenTokenUsage={
                         tokenUsageHeaderItemVisible && connection.sessionId
                           ? () =>
