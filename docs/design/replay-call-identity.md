@@ -12,6 +12,10 @@ Match pending results and timings by recorded ID, preferring exact tool names (i
 
 Forward V1 replay snapshots carry optional `ambiguousTimingIds` for closed rewritten calls. Store at most 32 IDs of at most 128 UTF-16 units each; on overflow use `true` instead of growing the cursor. This state only suppresses an unsafe ID on unmatched timing, not the measurement or a pending match. Overflow can therefore leave unrelated late timings unpaired. No arguments or results are saved in this field. Missing state means no known ambiguity. Independent backward pages do not inherit forward state. Allocated IDs remain local to the replay window, not globally stable.
 
+## Scope
+
+The separate ACP child projection in `packages/qwen/src/acp/ext/session-data.ts` assigns transcript-wide IDs. It does not emit the timing or `agent_session_ready` frames handled here. This change does not add those events to that path.
+
 ## Acceptance
 
 Replay repeated IDs with and without telemetry. Verify each result closes its own start, ambiguous readiness is omitted, and a late measurement after a rewritten call cannot claim the first call even across a forward cursor. Check legacy cursors, overflow, literal suffixes, and a valid new pending match after overflow. Exercise the packaged HTTP transcript endpoint with isolated synthetic sessions.

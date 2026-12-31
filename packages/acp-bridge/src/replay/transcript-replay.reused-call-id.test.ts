@@ -129,6 +129,27 @@ describe('recorded call id reuse', () => {
     expect(page.finish()).toEqual([]);
   });
 
+  it('does not diagnose an intentionally omitted todo_write start', () => {
+    const page = replay();
+    expect(page.start('X', 'todo_write')).toBeUndefined();
+    page.result('X', 'todo_write');
+    expect(page.diagnostics).toEqual([]);
+  });
+
+  it.each([
+    { ids: ['X', 1] },
+    { ids: ['X'.repeat(129)] },
+    { ids: Array.from({ length: 33 }, (_, i) => `id${i}`) },
+  ])('normalizes malformed or excessive ambiguity on restore', ({ ids }) => {
+    const machine = createTranscriptReplayMachine({
+      includeTiming: true,
+      initialState: JSON.parse(
+        JSON.stringify({ ...replay().snapshot(), ambiguousTimingIds: ids }),
+      ),
+    });
+    expect(machine.snapshot().ambiguousTimingIds).toBe(true);
+  });
+
   it('allocates orphan and duplicate results without stealing pending calls', () => {
     const page = replay();
     page.start('Y');

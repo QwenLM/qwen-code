@@ -1388,6 +1388,19 @@ describe('history replay page', () => {
       });
       expect(timingsOf(page.updates)).toMatchObject([{ durationMs: 16 }]);
       expect(timingsOf(page.updates)[0]).not.toHaveProperty('callId');
+
+      const backward = await replayTranscriptRecordPage({
+        sessionId: SESSION_ID,
+        page: recordPage({
+          direction: 'backward',
+          records: [toolTelemetry()],
+          replay,
+        }),
+        encodeCursor,
+      });
+      expect(timingsOf(backward.updates)).toMatchObject([
+        { callId: 'call-1', durationMs: 16 },
+      ]);
     });
 
     it('surfaces request and tool timing on a forward page', async () => {
