@@ -48,7 +48,7 @@ import { expandHomeDir } from '../utils/paths.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import { isLinkedWorktreeOfBase } from '../utils/workspace-artifact-path.js';
-import { isPathInsideWorktreeRoot } from '../utils/worktree-root.js';
+import { extractWorktreeFromPath } from '../utils/worktree-root.js';
 import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
   BUNDLED_SKILLS_MANIFEST_FILENAME,
@@ -1157,20 +1157,32 @@ export class SkillManager {
     // Worktrees are created under the repository top level, which is an
     // ancestor of the bound workspace when a session binds a subdirectory.
     const repoRoot = findGitRoot(workspaceRoot) ?? workspaceRoot;
-    // A registered worktree may be checked out anywhere inside the
-    // repository, so the configured `worktree.root` shape alone cannot
-    // identify one; the `.git` file git marks a linked checkout with can.
-    if (isLinkedWorktreeOfBase(sessionRoot, repoRoot)) {
-      return sessionRoot;
-    }
     try {
-      return isPathInsideWorktreeRoot(
-        sessionRoot,
-        this.config.getWorktreeRoot?.(),
-        repoRoot,
-      )
-        ? sessionRoot
-        : workspaceRoot;
+      // A session can be rooted in a subdirectory of the checkout, so the
+      // enclosing worktree has to be located by walking up from `sessionRoot`
+      // instead of testing `sessionRoot` alone.
+      let cursor = sessionRoot;
+      for (;;) {
+        // A registered worktree may be checked out anywhere inside the
+        // repository, so the configured `worktree.root` shape alone cannot
+        // identify one; the `.git` file git marks a linked checkout with can.
+        if (isLinkedWorktreeOfBase(cursor, repoRoot)) {
+          return cursor;
+        }
+        const configured = extractWorktreeFromPath(
+          cursor,
+          this.config.getWorktreeRoot?.(),
+          repoRoot,
+        );
+        if (configured) {
+          return configured.worktreePath;
+        }
+        const parent = path.dirname(cursor);
+        if (parent === cursor) {
+          return workspaceRoot;
+        }
+        cursor = parent;
+      }
     } catch (error) {
       // `worktree.root` reaches Config unvalidated, so a malformed value must
       // not turn skill discovery into a startup failure.
