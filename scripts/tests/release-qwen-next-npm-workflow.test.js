@@ -86,6 +86,14 @@ describe('release-qwen-next-npm workflow', () => {
 
   it('builds the dual-engine bundle, packs @qwen-code/qwen-code-next, and smoke-tests both engines', () => {
     const buildJob = getWorkflowJob(rawWorkflow, 'build');
+    const buildStep = getWorkflowStep(
+      buildJob,
+      'Install dependencies and build packages',
+    );
+    expect(buildJob).toContain('pinManagedRuntimeManifest({');
+    expect(buildStep).toContain(
+      "QWEN_WEB_SHELL_VERSION: '${{ steps.validate.outputs.version }}'",
+    );
     const bundleStep = getWorkflowStep(buildJob, 'Bundle dual-engine CLI');
     const packStep = getWorkflowStep(
       buildJob,
@@ -107,7 +115,7 @@ describe('release-qwen-next-npm workflow', () => {
       'QWEN_BUNDLE_NEXT=1 QWEN_NEXT_VERSION="$VERSION" npm run bundle',
     );
     expect(packStep).toContain(
-      'node scripts/prepare-package.js --next-package --package-version "$VERSION"',
+      'npm run prepare:package -- --next-package --package-version "$VERSION"',
     );
     expect(packStep).toContain('qwen-code-next.tgz');
     expect(packStep).toContain('SHA256SUMS');
@@ -170,6 +178,8 @@ describe('release-qwen-next-npm workflow', () => {
     expect(publishStep).toContain(
       'npm view "@qwen-code/qwen-code-next@${VERSION}" dist.integrity --json',
     );
+    expect(publishStep).toContain('"dist-tags.${NPM_TAG}"');
+    expect(publishStep).toContain('[[ "$tagged" == "$VERSION" ]]');
     expect(publishStep).toContain(
       'npm publish "$tarball" --ignore-scripts --provenance --access public --tag="$NPM_TAG"',
     );

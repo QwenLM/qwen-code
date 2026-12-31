@@ -1333,25 +1333,16 @@ export function copyBundleAssets({ root = defaultRoot, withNext } = {}) {
       );
     }
 
-    const pdfiumWasmSource = join(
-      root,
-      'packages',
-      'harness',
-      'core',
-      'src',
-      'utils',
-      'pdfium',
+    const pdfiumDir = join(root, 'packages/harness/core/src/utils/pdfium');
+    const destPdfiumDir = join(distDir, 'pdfium');
+    mkdirSync(destPdfiumDir, { recursive: true });
+    for (const file of [
       'pdfium.esm.wasm',
-    );
-    if (existsSync(pdfiumWasmSource)) {
-      const destPdfiumDir = join(distDir, 'pdfium');
-      mkdirSync(destPdfiumDir, { recursive: true });
-      copyFileSync(pdfiumWasmSource, join(destPdfiumDir, 'pdfium.esm.wasm'));
-      console.log('Copied PDFium WASM to dist/pdfium/pdfium.esm.wasm');
-    } else {
-      console.warn(
-        `Warning: PDFium WASM asset not found at ${pdfiumWasmSource}`,
-      );
+      'LICENSE.pdfium',
+      'LICENSE.pdfium-lib.md',
+      'LICENSE.third-party',
+    ]) {
+      copyFileSync(join(pdfiumDir, file), join(destPdfiumDir, file));
     }
 
     const nativeModifiersPrebuildsDir = join(

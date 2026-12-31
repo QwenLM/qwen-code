@@ -91,7 +91,40 @@ jobs:
       - name: 'Install npm 11'
         run: 'npm install --global npm@11.19.0'
 
+      - name: 'Pin the Managed server for the bundled stable CLI'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+        run: |-
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { inspectRuntimePinMarker, MANIFEST_RELATIVE_PATH, pinManagedRuntimeManifest, runtimeAssetName } from './.github/scripts/managed-runtime-manifest.mjs';
+          import pkg from './package.json' with { type: 'json' };
+
+          function release(version) {
+            const url = `repos/${process.env.GITHUB_REPOSITORY}/releases/tags/v${version}`;
+            return JSON.parse(execFileSync('gh', ['api', url], { encoding: 'utf8' }));
+          }
+
+          const stable = release(pkg.version);
+          const { status, marker } = inspectRuntimePinMarker(stable.body);
+          if (status === 'invalid') throw new Error('Invalid Managed runtime pin on the stable release');
+          const runtimeVersion = marker?.version ?? pkg.version;
+          const { assets } = runtimeVersion === pkg.version ? stable : release(runtimeVersion);
+          const asset = assets.find(a => a.name === runtimeAssetName(runtimeVersion));
+          const serverSha256 = asset?.digest?.replace(/^sha256:/, '');
+          if (!serverSha256 || (marker && marker.jarSha256 !== serverSha256)) {
+            throw new Error(`Missing or mismatched Managed JAR for ${runtimeVersion}`);
+          }
+          const { pinned } = pinManagedRuntimeManifest({
+            manifestPath: MANIFEST_RELATIVE_PATH, runtimeVersion, serverSha256, assetSize: asset.size,
+          });
+          if (!pinned) throw new Error('Managed runtime manifest missing');
+          NODE
+
       - name: 'Install dependencies and build packages'
+        env:
+          QWEN_SKIP_PREPARE: '1'
+          QWEN_WEB_SHELL_VERSION: '${{ steps.validate.outputs.version }}'
         run: |-
           set -euo pipefail
           corepack enable && corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
@@ -110,7 +143,7 @@ jobs:
           VERSION: '${{ steps.validate.outputs.version }}'
         run: |-
           set -euo pipefail
-          node scripts/prepare-package.js --next-package --package-version "$VERSION"
+          npm run prepare:package -- --next-package --package-version "$VERSION"
           release_dir="$RUNNER_TEMP/qwen-next-npm-release"
           mkdir -p "$release_dir"
           packed_filename="$(npm pack ./dist --ignore-scripts --json --pack-destination "$release_dir" | jq -r '.[0].filename')"
@@ -306,7 +339,12 @@ jobs:
               echo '::error::@qwen-code/qwen-code-next version already exists with different bytes'
               exit 1
             }
-            echo 'Identical @qwen-code/qwen-code-next package already published; skipping duplicate publish.'
+            tagged=$(npm view "@qwen-code/qwen-code-next@${VERSION}" "dist-tags.${NPM_TAG}" --json | jq -r .)
+            [[ "$tagged" == "$VERSION" ]] || {
+              echo "::error::Version $VERSION already exists but $NPM_TAG points to ${tagged:-no version}. Promote it separately."
+              exit 1
+            }
+            echo "@qwen-code/qwen-code-next@$VERSION is already published under $NPM_TAG."
           elif grep -q 'E404' "${RUNNER_TEMP}/qwen-next-npm-error"; then
             npm publish "$tarball" --ignore-scripts --provenance --access public --tag="$NPM_TAG"
           else

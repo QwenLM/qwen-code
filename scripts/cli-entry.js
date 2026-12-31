@@ -27,16 +27,12 @@ try {
 delete process.env['QWEN_CODE_RELAUNCH_ARGS'];
 delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
 
-// Options that consume the token after them as their value, so the engine scan
-// below never reads a value such as `--prompt '--engine=legacy'` as a second
-// selector and silently drops the user's text. Mirrors VALUE_OPTIONS in
-// packages/qwen/src/legacy-argv.ts plus the -p/--print prompt aliases, kept
-// local because this plain-ESM entry ships as one self-contained file and
-// cannot import the TypeScript sources. scripts/dev.js carries the same table.
+// Mirrors packages/qwen/src/legacy-argv.ts. This entry ships on its own.
+// -p/--print are flags in next. Use --prompt=... for a literal selector.
 const VALUE_OPTION_ARGS = new Set(
   `
   -m --model --proxy --reasoning-effort --thinking --thinking-budget
-  --context-window --prompt -p --print -i --prompt-interactive -w --cwd
+  --context-window --prompt -i --prompt-interactive -w --cwd
   --config-dir --workspace --permission-mode --messaging-socket-path
   --allowed-mcp-server-names --permission-prompt-tool --attachment -e
   --extensions --plugin-dir --resume-session-at --resume-drops-turn -n --name
@@ -50,84 +46,45 @@ const VALUE_OPTION_ARGS = new Set(
     .filter(Boolean),
 );
 
-let engineError = false;
+let engineError;
 let explicitEngine;
-{
-  const strippedArgs = [];
-  let afterDoubleDash = false;
-  let isOptionValue = false;
-  for (let i = 0; i < cliArgs.length; i++) {
-    const arg = cliArgs[i];
-    if (afterDoubleDash) {
-      strippedArgs.push(arg);
-      continue;
-    }
-    if (arg === '--') {
-      afterDoubleDash = true;
-      strippedArgs.push(arg);
-      continue;
-    }
-    if (isOptionValue) {
-      isOptionValue = false;
-      strippedArgs.push(arg);
-      continue;
-    }
-    if (arg === '--engine' || arg.startsWith('--engine=')) {
-      let val;
-      if (arg === '--engine') {
-        const nextArg = cliArgs[i + 1];
-        if (nextArg === undefined || nextArg === '--' || nextArg === '') {
-          process.stderr.write(
-            'qwen: --engine requires a value (expected "next" or "legacy").\n',
-          );
-          engineError = true;
-          process.exit(1);
-          break;
-        }
-        val = nextArg;
-        i += 1;
-      } else {
-        val = arg.slice('--engine='.length);
-        if (!val) {
-          process.stderr.write(
-            'qwen: --engine requires a value (expected "next" or "legacy").\n',
-          );
-          engineError = true;
-          process.exit(1);
-          break;
-        }
-      }
-      if (val !== 'next' && val !== 'legacy') {
-        process.stderr.write(
-          `qwen: invalid --engine value "${val}". Expected "next" or "legacy".\n`,
-        );
-        engineError = true;
-        process.exit(1);
-        break;
-      }
-      explicitEngine = val;
-      continue;
-    }
+const strippedArgs = [];
+for (let i = 0; i < cliArgs.length; i++) {
+  const arg = cliArgs[i];
+  if (arg === '--') {
+    strippedArgs.push(...cliArgs.slice(i));
+    break;
+  }
+  if (arg !== '--engine' && !arg.startsWith('--engine=')) {
     strippedArgs.push(arg);
-    isOptionValue = VALUE_OPTION_ARGS.has(arg);
-  }
-  if (!engineError) {
-    cliArgs = strippedArgs;
-    if (explicitEngine === undefined) {
-      const envVal = process.env['QWEN_ENGINE']?.trim();
-      if (envVal) {
-        if (envVal !== 'next' && envVal !== 'legacy') {
-          process.stderr.write(
-            `qwen: invalid QWEN_ENGINE value "${envVal}". Expected "next" or "legacy".\n`,
-          );
-          engineError = true;
-          process.exit(1);
-        } else {
-          explicitEngine = envVal;
-        }
-      }
+    if (
+      VALUE_OPTION_ARGS.has(arg) &&
+      i + 1 < cliArgs.length &&
+      cliArgs[i + 1] !== '--'
+    ) {
+      strippedArgs.push(cliArgs[++i]);
     }
+    continue;
   }
+  const value =
+    arg === '--engine' ? cliArgs[++i] : arg.slice('--engine='.length);
+  if (!value || value === '--') {
+    engineError = '--engine requires a value (expected "next" or "legacy").';
+    break;
+  }
+  if (value !== 'next' && value !== 'legacy') {
+    engineError = `invalid --engine value "${value}". Expected "next" or "legacy".`;
+    break;
+  }
+  explicitEngine = value;
+}
+cliArgs = strippedArgs;
+if (!engineError && explicitEngine === undefined) {
+  const value = process.env['QWEN_ENGINE']?.trim();
+  if (value && value !== 'next' && value !== 'legacy') {
+    engineError = `invalid QWEN_ENGINE value "${value}". Expected "next" or "legacy".`;
+  }
+  explicitEngine = value || undefined;
 }
 
 function hasFlag(flag, alias) {
@@ -370,13 +327,13 @@ const nextCliPath = nextCliPathCandidates.find((candidate) =>
 );
 const resolvedEngine = explicitEngine ?? (nextCliPath ? 'next' : 'legacy');
 if (!engineError && resolvedEngine === 'next' && !nextCliPath) {
-  process.stderr.write(
-    'qwen: --engine=next is not available in this installation (qwen-next.js not found).\n',
-  );
-  engineError = true;
-  process.exit(1);
+  engineError =
+    '--engine=next is not available in this installation (qwen-next.js not found).';
 }
-if (!engineError && (nextCliPath || explicitEngine !== undefined)) {
+if (engineError) {
+  process.stderr.write(`qwen: ${engineError}\n`);
+  process.exit(1);
+} else if (nextCliPath || explicitEngine !== undefined) {
   process.env['QWEN_ENGINE'] = resolvedEngine;
 }
 
@@ -384,7 +341,7 @@ const managedRuntimeBootstrap =
   cliCommandArgs()[0] === 'managed-runtime-bootstrap' ||
   cliCommandArgs()[0] === 'managed-runtime-bootstrap-worker';
 const managedNpmInstallation =
-  engineError || managedRuntimeBootstrap || resolvedEngine === 'next'
+  engineError || managedRuntimeBootstrap || nextCliPath
     ? undefined
     : getManagedNpmInstallation();
 const validStandaloneShim =
@@ -419,6 +376,10 @@ const cliPath =
     ? nextCliPath
     : (cliPathCandidates.find((candidate) => existsSync(candidate)) ??
       cliPathCandidates[0]);
+if (nextCliPath && !engineError) {
+  // ACP, daemon and Managed workers prefer this override to process.argv[1].
+  process.env['QWEN_CLI_ENTRY'] = cliPath;
+}
 const packageJsonPath =
   packageJsonPathCandidates.find((candidate) => existsSync(candidate)) ??
   packageJsonPathCandidates[0];
@@ -434,7 +395,7 @@ if (!engineError && !process.env['QWEN_CODE_STARTUP_VERSION']?.trim()) {
   }
 }
 
-let exitedEarly = engineError;
+let exitedEarly = Boolean(engineError);
 if (!exitedEarly && isTopLevelVersion) {
   try {
     const { readFileSync } = await import('node:fs');

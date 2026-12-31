@@ -42,13 +42,18 @@ function file(path: string, content = '#!/bin/sh\nexit 0\n'): string {
   return path;
 }
 
-function fixture({ nested = false, platform = 'darwin', arch = 'arm64' } = {}) {
+function fixture({
+  nested = false,
+  platform = 'darwin',
+  arch = 'arm64',
+  packageName = 'qwen-code',
+} = {}) {
   const outer = mkdtempSync(join(tmpdir(), 'qwen-npm-runtime-'));
   roots.push(outer);
-  const root = join(outer, 'node_modules', '@qwen-code', 'qwen-code');
+  const root = join(outer, 'node_modules', '@qwen-code', packageName);
   const name = `@oven/bun-${platform}-${arch === 'arm64' ? 'aarch64' : 'x64'}`;
   const manifest = {
-    name: '@qwen-code/qwen-code',
+    name: `@qwen-code/${packageName}`,
     bin: { qwen: 'cli-entry.js' },
     optionalDependencies: { [name]: '1.3.14' },
   };
@@ -104,6 +109,13 @@ describe('npm Bun runtime admission', () => {
       });
     },
   );
+
+  it('admits the legacy entry of the dual-engine npm package', () => {
+    const f = fixture({ packageName: 'qwen-code-next' });
+    expect(selectNpmBunHandoff(f.options)?.interpreter.command).toBe(
+      realpathSync(f.bun),
+    );
+  });
 
   it('keeps Node when assets are missing unless a root is explicitly provided', () => {
     const f = fixture();

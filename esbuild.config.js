@@ -246,6 +246,15 @@ const BUNDLE_CHUNK_DIR = 'chunks';
 // Tool dispatch and error handling inspect constructor names at runtime.
 const minification = { minify: true, keepNames: true };
 
+const cliPlugins = [
+  sdkNodeExporterStubPlugin,
+  syncFileEncodingTreeShakePlugin,
+  managedToolsetTreeShakePlugin,
+  wasmBinaryPlugin,
+  openccLicensePlugin,
+  wasmLoader({ mode: 'embedded' }),
+];
+
 const mainBuild = esbuild.build({
   entryPoints: {
     cli: 'packages/cli/src/cli.ts',
@@ -314,14 +323,7 @@ const mainBuild = esbuild.build({
     __filename: '__qwen_filename',
   },
   loader: { '.node': 'file' },
-  plugins: [
-    sdkNodeExporterStubPlugin,
-    syncFileEncodingTreeShakePlugin,
-    managedToolsetTreeShakePlugin,
-    wasmBinaryPlugin,
-    openccLicensePlugin,
-    wasmLoader({ mode: 'embedded' }),
-  ],
+  plugins: cliPlugins,
   metafile: true,
   write: true,
   ...minification,
@@ -453,7 +455,9 @@ Promise.all([
         buildQwenNextBundle({
           esbuild,
           rootDir: __dirname,
-          outDir: path.resolve(__dirname, 'dist'),
+          external,
+          plugins: cliPlugins,
+          wasmBinaryPlugin,
           version: process.env.QWEN_NEXT_VERSION || pkg.version,
         }),
       ]

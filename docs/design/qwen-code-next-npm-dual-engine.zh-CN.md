@@ -41,11 +41,11 @@
 
 在判定快速路径或动态加载任何业务 bundle 之前，`scripts/cli-entry.js` 执行以下步骤：
 
-1. 扫描 `--` 之前的 `cliArgs`，提取 `--engine=<next|legacy>` 或 `--engine <next|legacy>`（多次出现取最后一个；缺失或非法取值以退出码 `1` 失败退出），并从 `cliArgs` 中剥离这些参数。
+1. 扫描 `--` 之前的 `cliArgs`，提取 `--engine=<next|legacy>` 或 `--engine <next|legacy>`（多次出现取最后一个；缺失或非法取值以退出码 `1` 失败退出），并从 `cliArgs` 中剥离这些参数。`-p` 和 `--print` 后可直接指定引擎。要将选择器作为提示词传入，可使用 `--prompt=--engine=legacy`。
 2. 未传命令行标志时回退读取 `process.env.QWEN_ENGINE`（同样校验 `'next' | 'legacy'`）；均未指定时，若同目录存在 `qwen-next.js` 则默认 `'next'`，否则默认 `'legacy'`。
-3. 将 `cliPath` 指向 `dist/qwen-next.js`（`next`）或 `dist/cli.js`（`legacy`），在 `next` 模式下跳过 `0.x` 后台自更新缓存查找，写入 `process.env.QWEN_ENGINE`，并在常规执行分支与 `isInProcessFastPath()`（`serve`、`mcp`、`memory`）分支中统一将 `[cliPath, ...cliArgs]` 写回 `process.argv`。
+3. 将 `cliPath` 指向 `dist/qwen-next.js`（`next`）或 `dist/cli.js`（`legacy`），在预览包的两种引擎下均跳过 `0.x` 后台自更新缓存查找，写入 `process.env.QWEN_ENGINE`，并在常规执行分支与 `isInProcessFastPath()`（`serve`、`mcp`、`memory`）分支中统一将 `[cliPath, ...cliArgs]` 写回 `process.argv`。
 
-由于 `@qwen-code/acp-bridge`（`spawnChannel.ts`）、`daemon.ts` 与托管运行时 worker 均通过 `process.argv[1]` 派生子进程，将 `process.argv[1]` 直接改写为 `dist/qwen-next.js` 或 `dist/cli.js` 可确保整棵子进程树锁定在同一引擎。
+双引擎启动器将 `QWEN_CLI_ENTRY` 设为选中的脚本。ACP、daemon 和托管运行时 worker 优先读取它，再读取 `process.argv[1]`。通过 legacy 安装个人 worker 时，服务启动参数会记录 `--engine=legacy`，使 launchd 或 systemd 在新环境中重启服务时仍使用同一引擎。
 
 ### 2. `1.x` Node ESM 打包与共享 `dist/` 布局（`scripts/build-qwen-next-bundle.mjs`）
 
@@ -55,7 +55,7 @@
 - `dist/codemode-worker.mjs`（入口 `packages/harness/core/dist/src/codemode/worker.js`）
 - `dist/pdf-process.mjs`（入口 `packages/harness/core/dist/src/utils/pdfProcessEntry.js`）
 
-将 `dist/qwen-next.js` 置于 `dist/` 根目录使新旧两套引擎可直接共享 `dist/web-shell/` 与 `dist/vendor/`（避免重复打包约 15 MiB 的前端静态资源），同时 `1.x` 专属运行时资源（`dist/builtin/`、`dist/pdfium/pdfium.esm.wasm`、`dist/native-modifiers/prebuilds/`）与 `0.x` 的 `dist/bundled/`、`dist/chunks/` 天然隔离。打包期 `onLoad` 插件在不修改 `packages/harness/**` 的前提下完成 `CLI_VERSION` 注入、`pdfWasm` 启用、`native-modifiers` 路径改写，以及将 `@qwen-code/native-<platform>-<arch>/vendor/ripgrep/...` 接入 `1.x` ripgrep 查找回退链。
+将 `dist/qwen-next.js` 置于 `dist/` 根目录使新旧两套引擎可直接共享 `dist/web-shell/` 与 `dist/vendor/`（避免重复打包约 15 MiB 的前端静态资源），同时 `1.x` 专属运行时资源（`dist/builtin/`、`dist/pdfium/pdfium.esm.wasm`、`dist/native-modifiers/prebuilds/`）与 `0.x` 的 `dist/bundled/`、`dist/chunks/` 天然隔离。打包期 `onLoad` 插件在不修改 `packages/harness/**` 的前提下完成 `CLI_VERSION` 注入、`pdfWasm` 启用、`native-modifiers` 路径改写，通过公开模块入口定位 PTY 辅助进程的依赖，并复用已有的原生 ripgrep 安装归属和版本校验。PDFium 随包附带再分发声明。
 
 ### 3. 本地源码模式引擎切换（`scripts/dev.js`、`scripts/daemon-dev.js`）
 
@@ -63,7 +63,9 @@
 
 ### 4. 发布清单生成与 OIDC 发布流水线（`scripts/prepare-package.js`、`.github/workflows/release-qwen-next-npm.yml`）
 
-`node scripts/prepare-package.js --next-package --package-version <version>` 生成 `@qwen-code/qwen-code-next` 的 `dist/package.json`（含 `bin: { qwen, "qwen-next" }`），将 `@qwen-code/native-*` 与 `@qwen-code/audio-capture` 固定为 `rootPackageJson.version`，在 `optionalDependencies` 中精确固定 `@silvia-odwyer/photon-node` 与 `@crosscopy/clipboard`，并采用独立的 `220 MiB` 解压体积上限（`@qwen-code/qwen-code` 主包维持 `172 MiB` 不变）。`.github/workflows/release-qwen-next-npm.yml` 负责构建双引擎 tarball、在隔离前缀下全局安装并对 `next` 与 `legacy` 双模式执行冒烟校验，随后通过 `production-release` 环境 OIDC provenance 发布。
+`npm run prepare:package -- --next-package --package-version <version>` 生成 `@qwen-code/qwen-code-next` 的 `dist/package.json`（含 `bin: { qwen, "qwen-next" }`），将 `@qwen-code/native-*` 与 `@qwen-code/audio-capture` 固定为 `rootPackageJson.version`，在 `optionalDependencies` 中精确固定 `@silvia-odwyer/photon-node` 与 `@crosscopy/clipboard`，并采用独立的 `220 MiB` 解压体积上限（`@qwen-code/qwen-code` 主包维持 `172 MiB` 不变）。`.github/workflows/release-qwen-next-npm.yml` 负责构建双引擎 tarball、在隔离前缀下全局安装并对 `next` 与 `legacy` 双模式执行冒烟校验，随后通过 `production-release` 环境 OIDC provenance 发布。
+
+发布流程从与包内 0.x 依赖版本匹配的 Release 固定 Managed JAR 和 SHA-256，并使用预览版版本号构建 Web Shell。重复发布需要同时匹配 tarball 和目标 npm 标签。legacy 从预览包加载 OpenTUI。托管更新器安装的是稳定包，因此预览包提供手动 npm 升级指引。
 
 ## 约束、风险与验收标准
 

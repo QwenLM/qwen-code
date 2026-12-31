@@ -519,14 +519,15 @@ export function preparePackage({
   nextPackage = false,
   packageVersion,
 } = {}) {
+  rootDir = path.resolve(rootDir);
   const distDir = path.join(rootDir, 'dist');
-  const resolvedMaxPackageUnpackedBytes =
-    maxPackageUnpackedBytes ??
-    (nextPackage
-      ? DEFAULT_MAX_NEXT_NPM_PACKAGE_UNPACKED_BYTES
-      : npmDistribution
-        ? DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES
-        : DEFAULT_MAX_HOST_RUNTIME_UNPACKED_BYTES);
+  const npmBudget = nextPackage
+    ? DEFAULT_MAX_NEXT_NPM_PACKAGE_UNPACKED_BYTES
+    : DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES;
+  const hostOverhead = npmDistribution
+    ? 0
+    : DEFAULT_MAX_HOST_RUNTIME_UNPACKED_BYTES -
+      DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES;
 
   verifyBundleArtifacts(rootDir, distDir, { nextPackage });
   if (npmDistribution) {
@@ -546,7 +547,10 @@ export function preparePackage({
     packageVersion,
   });
   assertNoSensitivePackageScanLiterals(distDir);
-  assertPreparedPackageSize(distDir, resolvedMaxPackageUnpackedBytes);
+  assertPreparedPackageSize(
+    distDir,
+    maxPackageUnpackedBytes ?? npmBudget + hostOverhead,
+  );
   printPackageStructure(distDir);
 }
 
@@ -1004,9 +1008,9 @@ function writeDistPackageJson(
       packageVersion ||
       process.env.QWEN_NEXT_VERSION ||
       rootPackageJson.version;
-    if (!semver.valid(resolvedNextVersion)) {
+    if (semver.valid(resolvedNextVersion) !== resolvedNextVersion) {
       throw new Error(
-        `Invalid @qwen-code/qwen-code-next version "${resolvedNextVersion}"; expected a valid semver string`,
+        `Invalid @qwen-code/qwen-code-next version "${resolvedNextVersion}"; expected a canonical semver string`,
       );
     }
     distPackageJson.name = '@qwen-code/qwen-code-next';

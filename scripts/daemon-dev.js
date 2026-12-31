@@ -11,6 +11,7 @@ import net from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { platform } from 'node:os';
+import { isDevEntry, parseDevEngineArgs } from './dev.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
@@ -47,131 +48,25 @@ function hasOption(name, rawArgs = args) {
   return readOption(name, rawArgs) !== undefined;
 }
 
-export function resolveDaemonDevEngine(
-  rawArgs = args,
-  envEngine = process.env.QWEN_ENGINE,
-) {
-  let explicitEngine;
-  for (let i = 0; i < rawArgs.length; i++) {
-    const arg = rawArgs[i];
-    if (arg === '--') break;
-    if (arg === '--engine') {
-      const value = rawArgs[i + 1];
-      if (!value || value.startsWith('--')) {
-        throw new Error(
-          '--engine requires a value (expected "next" or "legacy").',
-        );
-      }
-      if (value !== 'next' && value !== 'legacy') {
-        throw new Error(
-          `Invalid --engine value "${value}". Expected "next" or "legacy".`,
-        );
-      }
-      explicitEngine = value;
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith('--engine=')) {
-      const inlineValue = arg.slice('--engine='.length);
-      if (!inlineValue) {
-        throw new Error(
-          '--engine requires a value (expected "next" or "legacy").',
-        );
-      }
-      if (inlineValue !== 'next' && inlineValue !== 'legacy') {
-        throw new Error(
-          `Invalid --engine value "${inlineValue}". Expected "next" or "legacy".`,
-        );
-      }
-      explicitEngine = inlineValue;
-    }
-  }
-  if (explicitEngine !== undefined) {
-    return explicitEngine;
-  }
-  const trimmedEnv = envEngine?.trim();
-  if (trimmedEnv) {
-    if (trimmedEnv !== 'next' && trimmedEnv !== 'legacy') {
-      throw new Error(
-        `Invalid QWEN_ENGINE value "${trimmedEnv}". Expected "next" or "legacy".`,
-      );
-    }
-    return trimmedEnv;
-  }
-  return 'legacy';
-}
-
 export function validateLauncherArgs(
   rawArgs = args,
   envEngine = process.env.QWEN_ENGINE,
 ) {
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
-    const eqIdx = arg.indexOf('=');
-    const name = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
-    const inlineValue = eqIdx === -1 ? undefined : arg.slice(eqIdx + 1);
-    if (name === '--engine') {
-      if (eqIdx !== -1) {
-        if (!inlineValue) {
-          throw new Error(
-            '--engine requires a value (expected "next" or "legacy").',
-          );
-        }
-        if (inlineValue !== 'next' && inlineValue !== 'legacy') {
-          throw new Error(
-            `Invalid --engine value "${inlineValue}". Expected "next" or "legacy".`,
-          );
-        }
-        continue;
-      }
-      const value = rawArgs[i + 1];
-      if (!value || value.startsWith('--')) {
-        throw new Error(
-          '--engine requires a value (expected "next" or "legacy").',
-        );
-      }
-      if (value !== 'next' && value !== 'legacy') {
-        throw new Error(
-          `Invalid --engine value "${value}". Expected "next" or "legacy".`,
-        );
-      }
-      i += 1;
-      continue;
-    }
-    if (!serveOptionNames.has(name)) {
+    const name = arg.split('=', 1)[0];
+    if (name !== '--engine' && !serveOptionNames.has(name)) {
       throw new Error(`Unsupported daemon-dev option: ${arg}`);
     }
     if (arg === '--require-auth') continue;
-    if (eqIdx !== -1) {
-      if (!inlineValue) throw new Error(`${name} requires a value.`);
-      continue;
-    }
-    const value = rawArgs[i + 1];
-    if (!value || value.startsWith('--')) {
-      throw new Error(`${arg} requires a value.`);
-    }
-    i += 1;
-  }
-  return resolveDaemonDevEngine(rawArgs, envEngine);
-}
-
-export function serveArgsFromLauncherArgs(rawArgs = args) {
-  const result = ['serve'];
-  for (let i = 0; i < rawArgs.length; i++) {
-    const arg = rawArgs[i];
-    const name = arg.split('=', 1)[0];
-    if (name === '--engine') {
-      if (!arg.includes('=')) i += 1;
-      continue;
-    }
-    if (!serveOptionNames.has(name)) continue;
-    result.push(arg);
-    if (!arg.includes('=') && arg !== '--require-auth') {
-      result.push(rawArgs[i + 1]);
-      i += 1;
+    const inline = arg.includes('=');
+    const value = inline ? arg.slice(name.length + 1) : rawArgs[++i];
+    if (!value || (!inline && value.startsWith('--'))) {
+      throw new Error(`${name} requires a value.`);
     }
   }
-  return result;
+  const { engine, args: serveArgs } = parseDevEngineArgs(rawArgs, envEngine);
+  return { engine, serveArgs: ['serve', ...serveArgs] };
 }
 
 function daemonUrl(hostname, port) {
@@ -324,8 +219,9 @@ let shuttingDown = false;
 
 async function runDaemonDev() {
   let engine;
+  let serveArgs;
   try {
-    engine = validateLauncherArgs();
+    ({ engine, serveArgs } = validateLauncherArgs());
   } catch (err) {
     console.error(
       `[daemon-dev] ${err instanceof Error ? err.message : String(err)}`,
@@ -373,7 +269,6 @@ async function runDaemonDev() {
     crypto.randomBytes(16).toString('hex');
   const workspace = resolve(readOption('--workspace') || process.cwd());
 
-  const serveArgs = serveArgsFromLauncherArgs();
   if (!hasOption('--port')) serveArgs.push('--port', port);
   if (!hasOption('--workspace')) serveArgs.push('--workspace', workspace);
 
@@ -416,15 +311,10 @@ async function runDaemonDev() {
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
 
-  spawnDevProcess(
-    'daemon',
-    'node',
-    ['scripts/dev.js', `--engine=${engine}`, ...serveArgs],
-    {
-      cwd: root,
-      env: serveEnv,
-    },
-  );
+  spawnDevProcess('daemon', 'node', ['scripts/dev.js', ...serveArgs], {
+    cwd: root,
+    env: serveEnv,
+  });
 
   waitForDaemon(webEnv.QWEN_DAEMON_URL)
     .then(() => {
@@ -452,9 +342,6 @@ async function runDaemonDev() {
     });
 }
 
-if (
-  typeof process.argv[1] === 'string' &&
-  /(?:^|[/\\])daemon-dev\.js$/.test(process.argv[1])
-) {
+if (isDevEntry(import.meta.url)) {
   await runDaemonDev();
 }

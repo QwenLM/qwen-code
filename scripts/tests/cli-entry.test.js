@@ -62,6 +62,7 @@ describe('scripts/cli-entry.js production entry', () => {
 
   beforeEach(() => {
     vi.resetModules();
+    vi.stubEnv('QWEN_CLI_ENTRY', '/previous-install/cli.js');
     vi.clearAllMocks();
     existsSyncMock.mockImplementation(() => false);
     homedirMock.mockReturnValue('/home/test-user');
@@ -85,6 +86,7 @@ describe('scripts/cli-entry.js production entry', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     process.argv = originalArgv;
     Object.defineProperty(process, 'platform', originalPlatform);
     if (originalQwenEngine === undefined) {
@@ -777,6 +779,7 @@ describe('scripts/cli-entry.js production entry', () => {
       expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/qwen-next\.js$/);
       expect(spawnArgs.slice(2)).toEqual(['review', 'check']);
       expect(spawnOpts.env.QWEN_ENGINE).toBe('next');
+      expect(spawnOpts.env.QWEN_CLI_ENTRY).toBe(spawnArgs[1]);
     });
 
     it('leaves QWEN_ENGINE unset in a standard 0.x installation with no flag or env', async () => {
@@ -786,6 +789,7 @@ describe('scripts/cli-entry.js production entry', () => {
       const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
       expect(normalizePath(spawnArgs[1])).toMatch(/\/cli\.js$/);
       expect('QWEN_ENGINE' in spawnOpts.env).toBe(false);
+      expect(spawnOpts.env.QWEN_CLI_ENTRY).toBe('/previous-install/cli.js');
     });
 
     it.each([
@@ -822,6 +826,7 @@ describe('scripts/cli-entry.js production entry', () => {
         expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/cli\.js$/);
         expect(spawnArgs.slice(2)).toEqual(['review', 'check']);
         expect(spawnOpts.env.QWEN_ENGINE).toBe('legacy');
+        expect(spawnOpts.env.QWEN_CLI_ENTRY).toBe(spawnArgs[1]);
       },
     );
 
@@ -852,6 +857,7 @@ describe('scripts/cli-entry.js production entry', () => {
           '4170',
         ]);
         expect(process.env.QWEN_ENGINE).toBe('legacy');
+        expect(process.env.QWEN_CLI_ENTRY).toBe(cliPath);
       } finally {
         vi.doUnmock(cliPath);
       }
@@ -910,7 +916,6 @@ describe('scripts/cli-entry.js production entry', () => {
 
     it.each([
       { label: '--prompt', argv: ['--prompt', '--engine=bogus'] },
-      { label: '-p', argv: ['-p', '--engine=legacy'] },
       {
         label: '--system-prompt',
         argv: ['--system-prompt', '--engine', 'legacy'],
@@ -932,27 +937,30 @@ describe('scripts/cli-entry.js production entry', () => {
       },
     );
 
-    it('still reads --engine as a selector after a flag that takes no value', async () => {
-      existsSyncMock.mockImplementation(
-        (p) =>
-          normalizePath(p).endsWith('/dist/qwen-next.js') ||
-          normalizePath(p).endsWith('/dist/cli.js'),
-      );
-      process.argv = [
-        'node',
-        'scripts/cli-entry.js',
-        '--debug',
-        '--engine=legacy',
-        'review',
-      ];
+    it.each(['--debug', '-p', '--print'])(
+      'reads --engine after %s',
+      async (flag) => {
+        existsSyncMock.mockImplementation(
+          (p) =>
+            normalizePath(p).endsWith('/dist/qwen-next.js') ||
+            normalizePath(p).endsWith('/dist/cli.js'),
+        );
+        process.argv = [
+          'node',
+          'scripts/cli-entry.js',
+          flag,
+          '--engine=legacy',
+          'review',
+        ];
 
-      await import('../cli-entry.js?engine-after-boolean-flag');
+        await import('../cli-entry.js?engine-after-boolean-flag');
 
-      expect(process.env.QWEN_ENGINE).toBe('legacy');
-      const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
-      expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/cli\.js$/);
-      expect(spawnArgs.slice(2)).toEqual(['--debug', 'review']);
-    });
+        expect(process.env.QWEN_ENGINE).toBe('legacy');
+        const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+        expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/cli\.js$/);
+        expect(spawnArgs.slice(2)).toEqual([flag, 'review']);
+      },
+    );
 
     it.each([
       {

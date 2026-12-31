@@ -41,11 +41,11 @@ In practice, major dogfooding and production environments depend on standard Nod
 
 Before evaluating fast-path commands or importing either bundle, `scripts/cli-entry.js`:
 
-1. Scans `cliArgs` before `--`, extracts `--engine=<next|legacy>` or `--engine <next|legacy>` (last flag wins; missing or invalid values fail closed with exit code `1`), and strips those tokens from `cliArgs`.
+1. Scans `cliArgs` before `--`, extracts `--engine=<next|legacy>` or `--engine <next|legacy>` (last flag wins; missing or invalid values fail closed with exit code `1`), and strips those tokens from `cliArgs`. `-p` and `--print` allow a selector immediately after them. Use `--prompt=--engine=legacy` to pass the selector as text.
 2. Falls back to `process.env.QWEN_ENGINE` (also validated against `'next' | 'legacy'`), then defaults to `'next'` when `qwen-next.js` exists beside `cli-entry.js`, or `'legacy'` otherwise.
-3. Points `cliPath` to `dist/qwen-next.js` (`next`) or `dist/cli.js` (`legacy`), skips `0.x` managed self-update lookup when running `next`, stamps `process.env.QWEN_ENGINE`, and splices `[cliPath, ...cliArgs]` into `process.argv` on both the POSIX/Windows execution paths and the `isInProcessFastPath()` (`serve`, `mcp`, `memory`) branch.
+3. Points `cliPath` to `dist/qwen-next.js` (`next`) or `dist/cli.js` (`legacy`), skips the `0.x` managed update cache for both engines in the preview package, stamps `process.env.QWEN_ENGINE`, and splices `[cliPath, ...cliArgs]` into `process.argv` on both the POSIX/Windows execution paths and the `isInProcessFastPath()` (`serve`, `mcp`, `memory`) branch.
 
-Because `@qwen-code/acp-bridge` (`spawnChannel.ts`), `daemon.ts`, and managed runtime workers spawn sub-processes via `process.argv[1]`, rewriting `process.argv[1]` to `dist/qwen-next.js` or `dist/cli.js` guarantees the entire child-process tree stays on the chosen engine.
+The dual-engine launcher sets `QWEN_CLI_ENTRY` to the selected script, which ACP, daemon and Managed workers check before `process.argv[1]`. A personal worker installed from legacy records `--engine=legacy` in its service arguments so it can restart under launchd or systemd with a fresh environment.
 
 ### 2. `1.x` Node ESM Bundle and Shared `dist/` Layout (`scripts/build-qwen-next-bundle.mjs`)
 
@@ -55,7 +55,7 @@ Opting in via `esbuild.config.js --with-next` or `QWEN_BUNDLE_NEXT=1` emits thre
 - `dist/codemode-worker.mjs` (from `packages/harness/core/dist/src/codemode/worker.js`)
 - `dist/pdf-process.mjs` (from `packages/harness/core/dist/src/utils/pdfProcessEntry.js`)
 
-Placing `dist/qwen-next.js` at the root of `dist/` lets both engines share `dist/web-shell/` and `dist/vendor/` without duplicating ~15 MiB of frontend assets, while `1.x`-specific runtime assets (`dist/builtin/`, `dist/pdfium/pdfium.esm.wasm`, `dist/native-modifiers/prebuilds/`) never collide with `0.x`'s `dist/bundled/` or `dist/chunks/`. Bundle-time `onLoad` replacements stamp `CLI_VERSION`, enable `pdfWasm`, rewrite `native-modifiers` lookup, and extend `1.x` ripgrep discovery to check `@qwen-code/native-<platform>-<arch>/vendor/ripgrep/...` without modifying `packages/harness/**`.
+Placing `dist/qwen-next.js` at the root of `dist/` lets both engines share `dist/web-shell/` and `dist/vendor/` without duplicating ~15 MiB of frontend assets, while `1.x`-specific runtime assets (`dist/builtin/`, `dist/pdfium/pdfium.esm.wasm`, `dist/native-modifiers/prebuilds/`) never collide with `0.x`'s `dist/bundled/` or `dist/chunks/`. Bundle-time `onLoad` replacements stamp `CLI_VERSION`, enable `pdfWasm`, rewrite `native-modifiers` lookup, resolve the PTY helper through the public module entry, and use the existing installation and version checks for native ripgrep. PDFium ships with its redistribution notices.
 
 ### 3. Local Source-Mode Switching (`scripts/dev.js`, `scripts/daemon-dev.js`)
 
@@ -63,7 +63,9 @@ Placing `dist/qwen-next.js` at the root of `dist/` lets both engines share `dist
 
 ### 4. Manifest Generation and OIDC Release Workflow (`scripts/prepare-package.js`, `.github/workflows/release-qwen-next-npm.yml`)
 
-`node scripts/prepare-package.js --next-package --package-version <version>` emits `dist/package.json` for `@qwen-code/qwen-code-next` with `bin: { qwen, "qwen-next" }`, pins `@qwen-code/native-*` and `@qwen-code/audio-capture` to `rootPackageJson.version`, adds exact-pinned `@silvia-odwyer/photon-node` and `@crosscopy/clipboard` to `optionalDependencies`, and applies a dedicated `220 MiB` unpacked size budget (`@qwen-code/qwen-code` remains at `172 MiB`). `.github/workflows/release-qwen-next-npm.yml` builds the dual-engine tarball, installs it into an isolated prefix to smoke-test both `next` and `legacy` modes, and publishes via `production-release` OIDC provenance.
+`npm run prepare:package -- --next-package --package-version <version>` emits `dist/package.json` for `@qwen-code/qwen-code-next` with `bin: { qwen, "qwen-next" }`, pins `@qwen-code/native-*` and `@qwen-code/audio-capture` to `rootPackageJson.version`, adds exact-pinned `@silvia-odwyer/photon-node` and `@crosscopy/clipboard` to `optionalDependencies`, and applies a dedicated `220 MiB` unpacked size budget (`@qwen-code/qwen-code` remains at `172 MiB`). `.github/workflows/release-qwen-next-npm.yml` builds the dual-engine tarball, installs it into an isolated prefix to smoke-test both `next` and `legacy` modes, and publishes via `production-release` OIDC provenance.
+
+The workflow pins the Managed JAR and SHA-256 from the release matching the bundled 0.x dependencies and builds Web Shell with the preview version. A retry succeeds only if both the tarball and the requested npm tag match. Legacy uses the preview package for OpenTUI and offers manual npm updates because the managed updater installs the stable package.
 
 ## Constraints, Risks, and Acceptance Criteria
 

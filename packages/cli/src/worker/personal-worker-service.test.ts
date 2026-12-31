@@ -217,6 +217,17 @@ describe('personal-worker-service templates, escaping, and entry resolution', ()
       }),
     ).toEqual([launcher, 'worker', 'start']);
 
+    const dualLauncher = path.join(binDir, 'cli-entry.js');
+    await fs.copyFile(launcher, dualLauncher);
+    expect(
+      resolveWorkerProgramArguments({
+        env: {
+          ...baseEnv,
+          env: { QWEN_CODE_CLI: dualLauncher, QWEN_ENGINE: 'legacy' },
+        },
+      }),
+    ).toEqual([dualLauncher, '--engine=legacy', 'worker', 'start']);
+
     // Shebang-less .js QWEN_CODE_CLI (e.g. vendored desktop bundle) is skipped
     // instead of generating an ENOEXEC service unit.
     const shebanglessJs = path.join(binDir, 'cli.js');

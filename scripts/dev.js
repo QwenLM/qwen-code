@@ -16,7 +16,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   writeFileSync,
@@ -33,15 +33,12 @@ import { tmpdir, platform } from 'node:os';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
 
-// Options that consume the token after them as their value, so the engine scan
-// never reads a value such as `--prompt '--engine=legacy'` as a second
-// selector. Mirrors VALUE_OPTIONS in packages/qwen/src/legacy-argv.ts plus the
-// -p/--print prompt aliases; kept in step with the identical table in
-// scripts/cli-entry.js so both entries parse the same argv the same way.
+// Mirrors packages/qwen/src/legacy-argv.ts and the standalone npm launcher.
+// -p/--print are flags in next. Use --prompt=... for a literal selector.
 const VALUE_OPTION_ARGS = new Set(
   `
   -m --model --proxy --reasoning-effort --thinking --thinking-budget
-  --context-window --prompt -p --print -i --prompt-interactive -w --cwd
+  --context-window --prompt -i --prompt-interactive -w --cwd
   --config-dir --workspace --permission-mode --messaging-socket-path
   --allowed-mcp-server-names --permission-prompt-tool --attachment -e
   --extensions --plugin-dir --resume-session-at --resume-drops-turn -n --name
@@ -59,71 +56,44 @@ export function parseDevEngineArgs(
   rawArgs,
   envEngine = process.env.QWEN_ENGINE,
 ) {
-  let explicitEngine;
   const args = [];
-  let afterDoubleDash = false;
-  let isOptionValue = false;
+  let engine;
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
-    if (afterDoubleDash) {
-      args.push(arg);
-      continue;
-    }
     if (arg === '--') {
-      afterDoubleDash = true;
+      args.push(...rawArgs.slice(i));
+      break;
+    }
+    if (arg !== '--engine' && !arg.startsWith('--engine=')) {
       args.push(arg);
+      if (
+        VALUE_OPTION_ARGS.has(arg) &&
+        i + 1 < rawArgs.length &&
+        rawArgs[i + 1] !== '--'
+      ) {
+        args.push(rawArgs[++i]);
+      }
       continue;
     }
-    if (isOptionValue) {
-      isOptionValue = false;
-      args.push(arg);
-      continue;
+    engine = arg === '--engine' ? rawArgs[++i] : arg.slice('--engine='.length);
+    if (!engine || engine === '--') {
+      throw new Error(
+        '--engine requires a value (expected "next" or "legacy").',
+      );
     }
-    if (arg === '--engine' || arg.startsWith('--engine=')) {
-      let val;
-      if (arg === '--engine') {
-        const nextArg = rawArgs[i + 1];
-        if (nextArg === undefined || nextArg === '--' || nextArg === '') {
-          throw new Error(
-            'dev: --engine requires a value (expected "next" or "legacy").',
-          );
-        }
-        val = nextArg;
-        i += 1;
-      } else {
-        val = arg.slice('--engine='.length);
-        if (!val) {
-          throw new Error(
-            'dev: --engine requires a value (expected "next" or "legacy").',
-          );
-        }
-      }
-      if (val !== 'next' && val !== 'legacy') {
-        throw new Error(
-          `dev: invalid --engine value "${val}". Expected "next" or "legacy".`,
-        );
-      }
-      explicitEngine = val;
-      continue;
-    }
-    args.push(arg);
-    isOptionValue = VALUE_OPTION_ARGS.has(arg);
-  }
-  if (explicitEngine === undefined) {
-    const trimmedEnv = envEngine?.trim();
-    if (trimmedEnv) {
-      if (trimmedEnv !== 'next' && trimmedEnv !== 'legacy') {
-        throw new Error(
-          `dev: invalid QWEN_ENGINE value "${trimmedEnv}". Expected "next" or "legacy".`,
-        );
-      }
-      explicitEngine = trimmedEnv;
+    if (engine !== 'next' && engine !== 'legacy') {
+      throw new Error(
+        `invalid --engine value "${engine}". Expected "next" or "legacy".`,
+      );
     }
   }
-  return {
-    engine: explicitEngine ?? 'legacy',
-    args,
-  };
+  engine ??= envEngine?.trim() || 'legacy';
+  if (engine !== 'next' && engine !== 'legacy') {
+    throw new Error(
+      `invalid QWEN_ENGINE value "${engine}". Expected "next" or "legacy".`,
+    );
+  }
+  return { engine, args };
 }
 
 function runDev() {
@@ -133,7 +103,7 @@ function runDev() {
     ({ engine, args: devArgs } = parseDevEngineArgs(process.argv.slice(2)));
   } catch (err) {
     process.stderr.write(
-      `${err instanceof Error ? err.message : String(err)}\n`,
+      `dev: ${err instanceof Error ? err.message : String(err)}\n`,
     );
     process.exit(1);
     return;
@@ -381,6 +351,7 @@ register('${loaderUrl}', pathToFileURL('./'));
     ...process.env,
     DEV: 'true',
     QWEN_ENGINE: engine,
+    QWEN_CLI_ENTRY: cliEntry,
     // Report the real package version (like scripts/start.js) so the UI shows
     // e.g. "v0.19.4" instead of "dev". DEV=true / NODE_ENV=development remain
     // the signals that distinguish a dev build.
@@ -468,9 +439,13 @@ register('${loaderUrl}', pathToFileURL('./'));
   });
 }
 
-if (
-  typeof process.argv[1] === 'string' &&
-  /(?:^|[/\\])dev\.js$/.test(process.argv[1])
-) {
+export function isDevEntry(url) {
+  if (!process.argv[1]) return false;
+  const entry = resolve(process.argv[1]);
+  const file = fileURLToPath(url);
+  return entry === file || `${entry}.js` === file;
+}
+
+if (isDevEntry(import.meta.url)) {
   runDev();
 }

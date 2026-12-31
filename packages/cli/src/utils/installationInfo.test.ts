@@ -652,6 +652,22 @@ describe('getInstallationInfo', () => {
     expect(info.isGlobal).toBe(true);
   });
 
+  it('keeps preview updates on the installed package and out of the stable updater', () => {
+    process.argv[1] = '/usr/lib/node_modules/@qwen-code/qwen-code-next/cli.js';
+    mockedRealPathSync.mockReturnValue(process.argv[1]);
+    mockedReadFileSync.mockReturnValue(
+      JSON.stringify({
+        name: '@qwen-code/qwen-code-next',
+        bin: { qwen: 'cli-entry.js' },
+      }),
+    );
+    const info = getInstallationInfo(projectRoot, true);
+    expect(info.updateCommand).toBeUndefined();
+    expect(formatUpdateInstructions(info, '1.0.0-beta.2').join(' ')).toContain(
+      'npm install -g @qwen-code/qwen-code-next@1.0.0-beta.2',
+    );
+  });
+
   it('should default to global npm installation for unrecognized paths', () => {
     const globalPath = `/usr/local/bin/gemini`;
     process.argv[1] = globalPath;

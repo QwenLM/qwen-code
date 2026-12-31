@@ -121,19 +121,19 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
       const { parseDevEngineArgs } = await import('../dev.js');
 
       expect(() => parseDevEngineArgs(['--engine=foo'])).toThrow(
-        'dev: invalid --engine value "foo". Expected "next" or "legacy".',
+        'invalid --engine value "foo". Expected "next" or "legacy".',
       );
       expect(() => parseDevEngineArgs(['--engine'])).toThrow(
-        'dev: --engine requires a value (expected "next" or "legacy").',
+        '--engine requires a value (expected "next" or "legacy").',
       );
       expect(() => parseDevEngineArgs(['--engine='])).toThrow(
-        'dev: --engine requires a value (expected "next" or "legacy").',
+        '--engine requires a value (expected "next" or "legacy").',
       );
       expect(() => parseDevEngineArgs(['--engine', '--', 'help'])).toThrow(
-        'dev: --engine requires a value (expected "next" or "legacy").',
+        '--engine requires a value (expected "next" or "legacy").',
       );
       expect(() => parseDevEngineArgs(['help'], 'foo')).toThrow(
-        'dev: invalid QWEN_ENGINE value "foo". Expected "next" or "legacy".',
+        'invalid QWEN_ENGINE value "foo". Expected "next" or "legacy".',
       );
     });
 
@@ -152,9 +152,9 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
         engine: 'legacy',
         args: ['--prompt', '--engine=example'],
       });
-      expect(parseDevEngineArgs(['-p', '--engine=bogus'])).toEqual({
-        engine: 'legacy',
-        args: ['-p', '--engine=bogus'],
+      expect(parseDevEngineArgs(['-p', '--engine=next'])).toEqual({
+        engine: 'next',
+        args: ['-p'],
       });
       expect(
         parseDevEngineArgs(['--system-prompt', '--engine', 'legacy']),
@@ -230,6 +230,7 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
         '4170',
       ]);
       expect(spawnOpts.env.QWEN_ENGINE).toBe('next');
+      expect(spawnOpts.env.QWEN_CLI_ENTRY).toBe(tsxArgs[3]);
       expect(spawnOpts.env.NODE_OPTIONS).toContain(
         'node_modules/tsx/dist/esm/index.mjs',
       );
@@ -281,7 +282,7 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
       const stderrSpy = vi
         .spyOn(process.stderr, 'write')
         .mockImplementation(() => true);
-      process.argv = ['node', 'scripts/dev.js', '--engine=foo'];
+      process.argv = ['node', 'scripts/dev', '--engine=foo'];
       try {
         await import('../dev.js?invalid-direct-run');
 
@@ -299,46 +300,37 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
 
   describe('scripts/daemon-dev.js engine validation and forwarding', () => {
     it('validates --engine / QWEN_ENGINE and strips --engine from serveArgs', async () => {
-      const { validateLauncherArgs, serveArgsFromLauncherArgs } = await import(
-        '../daemon-dev.js'
-      );
-
-      expect(validateLauncherArgs(['--port', '4170'], undefined)).toBe(
-        'legacy',
-      );
-      expect(
-        validateLauncherArgs(['--engine=next', '--port', '4170'], undefined),
-      ).toBe('next');
+      const { validateLauncherArgs } = await import('../daemon-dev.js');
+      expect(validateLauncherArgs(['--port', '4170'])).toEqual({
+        engine: 'legacy',
+        serveArgs: ['serve', '--port', '4170'],
+      });
+      expect(validateLauncherArgs(['--engine=next', '--port=4170'])).toEqual({
+        engine: 'next',
+        serveArgs: ['serve', '--port=4170'],
+      });
       expect(
         validateLauncherArgs(['--engine', 'next', '--require-auth'], 'legacy'),
-      ).toBe('next');
-      expect(validateLauncherArgs(['--port=4170'], 'next')).toBe('next');
-
-      expect(
-        serveArgsFromLauncherArgs([
-          '--engine',
-          'next',
-          '--port',
-          '4170',
-          '--require-auth',
-        ]),
-      ).toEqual(['serve', '--port', '4170', '--require-auth']);
-      expect(
-        serveArgsFromLauncherArgs(['--engine=legacy', '--hostname=127.0.0.1']),
-      ).toEqual(['serve', '--hostname=127.0.0.1']);
-
+      ).toEqual({
+        engine: 'next',
+        serveArgs: ['serve', '--require-auth'],
+      });
+      expect(validateLauncherArgs(['--port=4170'], 'next').engine).toBe('next');
+      expect(() => validateLauncherArgs(['--port', '--engine=next'])).toThrow(
+        '--port requires a value.',
+      );
       expect(() => validateLauncherArgs(['--engine=foo'])).toThrow(
-        'Invalid --engine value "foo". Expected "next" or "legacy".',
+        'invalid --engine value "foo". Expected "next" or "legacy".',
       );
       expect(() => validateLauncherArgs(['--engine'])).toThrow(
-        '--engine requires a value (expected "next" or "legacy").',
+        '--engine requires a value.',
       );
       expect(() => validateLauncherArgs([], 'foo')).toThrow(
-        'Invalid QWEN_ENGINE value "foo". Expected "next" or "legacy".',
+        'invalid QWEN_ENGINE value "foo". Expected "next" or "legacy".',
       );
     });
 
-    it('passes --engine before serveArgs to scripts/dev.js and logs the engine banner', async () => {
+    it('passes the engine through the environment and logs the engine banner', async () => {
       const sigintBefore = process.listeners('SIGINT');
       const sigtermBefore = process.listeners('SIGTERM');
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -369,7 +361,6 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
         expect(cmd).toBe('node');
         expect(cmdArgs).toEqual([
           'scripts/dev.js',
-          '--engine=next',
           'serve',
           '--port',
           '4170',
@@ -395,12 +386,12 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
         .spyOn(process, 'exit')
         .mockImplementation(() => undefined);
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      process.argv = ['node', 'scripts/daemon-dev.js', '--engine=foo'];
+      process.argv = ['node', 'scripts/daemon-dev', '--engine=foo'];
       try {
         await import('../daemon-dev.js?invalid-engine-daemon');
 
         expect(errorSpy).toHaveBeenCalledWith(
-          '[daemon-dev] Invalid --engine value "foo". Expected "next" or "legacy".',
+          '[daemon-dev] invalid --engine value "foo". Expected "next" or "legacy".',
         );
         expect(exitSpy).toHaveBeenCalledWith(1);
         expect(spawnMock).not.toHaveBeenCalled();

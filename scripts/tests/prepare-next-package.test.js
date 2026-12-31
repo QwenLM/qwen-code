@@ -295,21 +295,24 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
     expect(manifest.optionalDependencies['@crosscopy/clipboard']).toBe('0.3.6');
   });
 
-  it('rejects invalid semver packageVersion for nextPackage', () => {
-    const rootDir = createPreparedFixture();
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it.each(['not-a-semver', 'v1.0.0-beta.1'])(
+    'rejects noncanonical next version %s',
+    (packageVersion) => {
+      const rootDir = createPreparedFixture();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    expect(() =>
-      preparePackage({
-        rootDir,
-        nextPackage: true,
-        packageVersion: 'not-a-semver',
-        npmDistribution: false,
-        requireNativeAudioCapture: false,
-      }),
-    ).toThrow(/Invalid @qwen-code\/qwen-code-next version/);
-  });
+      expect(() =>
+        preparePackage({
+          rootDir,
+          nextPackage: true,
+          packageVersion,
+          npmDistribution: false,
+          requireNativeAudioCapture: false,
+        }),
+      ).toThrow(/Invalid @qwen-code\/qwen-code-next version/);
+    },
+  );
 
   it('fails nextPackage when qwen-next.js is missing while nextPackage: false keeps @qwen-code/qwen-code unchanged', () => {
     const rootDir = createPreparedFixture({ withNextArtifacts: false });
@@ -370,11 +373,19 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
       'packages/harness/core/src/skills/builtin/demo/demo.test.ts',
       'skip test',
     );
-    writeFile(
-      rootDir,
-      'packages/harness/core/src/utils/pdfium/pdfium.esm.wasm',
-      'pdfium-bytes',
-    );
+    const pdfiumFiles = [
+      'pdfium.esm.wasm',
+      'LICENSE.pdfium',
+      'LICENSE.pdfium-lib.md',
+      'LICENSE.third-party',
+    ];
+    for (const file of pdfiumFiles) {
+      writeFile(
+        rootDir,
+        `packages/harness/core/src/utils/pdfium/${file}`,
+        file,
+      );
+    }
     writeFile(
       rootDir,
       'packages/harness/cli/src/native-modifiers/modifiers.c',
@@ -397,9 +408,11 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
     expect(
       existsSync(path.join(rootDir, 'dist/builtin/demo/demo.test.ts')),
     ).toBe(false);
-    expect(existsSync(path.join(rootDir, 'dist/pdfium/pdfium.esm.wasm'))).toBe(
-      true,
-    );
+    for (const file of pdfiumFiles) {
+      expect(
+        readFileSync(path.join(rootDir, 'dist/pdfium', file), 'utf8'),
+      ).toBe(file);
+    }
     expect(
       existsSync(
         path.join(
@@ -430,7 +443,7 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
     );
   });
 
-  it('patches harness dist modules including @qwen-code/native-* ripgrep fallback', () => {
+  it('uses the installation-owned native resolver and the public PTY entry in the next bundle', () => {
     const rootDir = mkdtempSync(path.join(tmpdir(), 'qwen-next-patches-'));
     tempDirs.push(rootDir);
 
@@ -454,25 +467,18 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
       'packages/harness/core/dist/src/config-service/features/pdfWasm.js',
       "export function isPdfWasmEnabled() { const remoteEnabled = undefined; return typeof remoteEnabled === 'boolean' ? remoteEnabled : false; }\n",
     );
+    const ripgrep = 'packages/harness/core/dist/src/utils/ripgrep.js';
+    const pty =
+      'packages/harness/core/dist/src/services/terminal/terminalPtyProcess.js';
     writeFile(
       rootDir,
-      'packages/harness/core/dist/src/utils/ripgrep.js',
-      [
-        'function getNpmRipgrepPackageName(platform, arch) {',
-        '  return `@qwen-code/qwen-code-ripgrep-${platform}-${arch}`;',
-        '}',
-        'export function resolveNpmRipgrepBinary(platform, arch, resolvePackage, fileExists) {',
-        '  const packageName = getNpmRipgrepPackageName(platform, arch);',
-        '  if (!packageName) return null;',
-        "  const binaryName = platform === 'win32' ? 'rg.exe' : 'rg';",
-        '  try {',
-        '    const command = resolvePackage(`${packageName}/bin/${binaryName}`);',
-        '    return fileExists(command) ? command : null;',
-        '  } catch {',
-        '    return null;',
-        '  }',
-        '}',
-      ].join('\n'),
+      ripgrep,
+      "const packageRoot = path.resolve(__dirname, '../../');\nconst npmRipgrepCommand = resolveNpmRipgrepBinary();",
+    );
+    writeFile(
+      rootDir,
+      pty,
+      "requireFromHere.resolve('@lydell/node-pty/package.json')",
     );
     writeFile(
       rootDir,
@@ -510,48 +516,13 @@ describe('preparePackage for @qwen-code/qwen-code-next', () => {
       ),
     ).toContain('./native-modifiers/${relativePath}');
 
-    const patchedRipgrep = replacements.get(
-      path.join(rootDir, 'packages/harness/core/dist/src/utils/ripgrep.js'),
+    const patchedRipgrep = replacements.get(path.join(rootDir, ripgrep));
+    expect(patchedRipgrep).toContain(
+      "resolveNativePlatformBinary(__dirname, 'ripgrep', rgBinaryName)",
     );
-    const fnBody = patchedRipgrep.replace(
-      'export function resolveNpmRipgrepBinary',
-      'function resolveNpmRipgrepBinary',
+    expect(patchedRipgrep).toContain('const packageRoot = __dirname;');
+    expect(replacements.get(path.join(rootDir, pty))).toBe(
+      "requireFromHere.resolve('@lydell/node-pty')",
     );
-    const resolveNpmRipgrepBinary = new Function(
-      'path',
-      `${fnBody}\nreturn resolveNpmRipgrepBinary;`,
-    )(path);
-
-    const expectedNativeRg = path.join(
-      '/nm/@qwen-code/native-darwin-arm64',
-      'vendor',
-      'ripgrep',
-      'arm64-darwin',
-      'rg',
-    );
-    expect(
-      resolveNpmRipgrepBinary(
-        'darwin',
-        'arm64',
-        (spec) => {
-          if (spec === '@qwen-code/native-darwin-arm64/package.json') {
-            return '/nm/@qwen-code/native-darwin-arm64/package.json';
-          }
-          throw new Error(`Cannot find module ${spec}`);
-        },
-        (p) => p === expectedNativeRg,
-      ),
-    ).toBe(expectedNativeRg);
-
-    expect(
-      resolveNpmRipgrepBinary(
-        'darwin',
-        'arm64',
-        (spec) => {
-          throw new Error(`Cannot find module ${spec}`);
-        },
-        () => true,
-      ),
-    ).toBeNull();
   });
 });

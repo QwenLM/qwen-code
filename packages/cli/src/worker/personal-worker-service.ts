@@ -338,7 +338,13 @@ export function resolveWorkerProgramArguments(options?: {
       !isUnusableScriptEntry(resolvedLauncher) &&
       !isUnusableScriptEntry(canonicalLauncher)
     ) {
-      return [resolvedLauncher, 'worker', 'start', ...configArgs];
+      // The service manager starts with a fresh environment.
+      const engine =
+        procEnv['QWEN_ENGINE'] === 'legacy' &&
+        path.basename(canonicalLauncher) === 'cli-entry.js'
+          ? ['--engine=legacy']
+          : [];
+      return [resolvedLauncher, ...engine, 'worker', 'start', ...configArgs];
     }
   }
 

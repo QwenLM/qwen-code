@@ -37,24 +37,35 @@ function executableFile(file: string): string {
   return realPath;
 }
 
-function npmPackageRoot(script: string): string {
-  const root = dirname(realpathSync(script));
-  const manifest = JSON.parse(
-    readFileSync(join(root, 'package.json'), 'utf8'),
-  ) as {
-    name?: unknown;
-    bin?: { qwen?: unknown };
-  };
-  if (
-    basename(script) !== 'cli.js' ||
-    manifest.name !== '@qwen-code/qwen-code' ||
-    manifest.bin?.qwen !== 'cli-entry.js' ||
-    basename(dirname(root)) !== '@qwen-code' ||
-    basename(dirname(dirname(root))) !== 'node_modules'
-  ) {
-    throw new Error('The running CLI is not a published npm installation');
+export function getNpmCliPackage(
+  script: string,
+):
+  | { root: string; name: '@qwen-code/qwen-code' | '@qwen-code/qwen-code-next' }
+  | undefined {
+  if (basename(script) !== 'cli.js') return undefined;
+  try {
+    const root = dirname(realpathSync(script));
+    if (
+      basename(dirname(root)) !== '@qwen-code' ||
+      basename(dirname(dirname(root))) !== 'node_modules'
+    )
+      return undefined;
+    const manifest = JSON.parse(
+      readFileSync(join(root, 'package.json'), 'utf8'),
+    ) as {
+      name?: unknown;
+      bin?: { qwen?: unknown };
+    };
+    if (
+      (manifest.name !== '@qwen-code/qwen-code' &&
+        manifest.name !== '@qwen-code/qwen-code-next') ||
+      manifest.bin?.qwen !== 'cli-entry.js'
+    )
+      return undefined;
+    return { root, name: manifest.name };
+  } catch {
+    return undefined;
   }
-  return root;
 }
 
 function npmNodeAtBoot(): string {
@@ -73,7 +84,7 @@ function npmNodeAtBoot(): string {
     ) {
       return process.execPath;
     }
-    npmPackageRoot(entry['cli']);
+    if (!getNpmCliPackage(entry['cli'])) return process.execPath;
     // The parent validated this executable. If it is later removed, npm must
     // fail at that Node path rather than silently executing through private Bun.
     return entry['node'];
@@ -163,13 +174,8 @@ export function selectNpmBunHandoff({
     return unavailable('inherited runtime flags prevent Bun handoff');
   }
   if (!script) return undefined;
-  let root: string;
-  try {
-    root = npmPackageRoot(script);
-  } catch {
-    // Source and standalone installations keep their existing runtime policy.
-    return undefined;
-  }
+  const root = getNpmCliPackage(script)?.root;
+  if (!root) return undefined;
   const assetRoot = resolveOpenTuiAssetRoot(root, env, platform, arch);
   if (!assetRoot) {
     return unavailable(
