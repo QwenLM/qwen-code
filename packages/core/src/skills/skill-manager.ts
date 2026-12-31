@@ -160,6 +160,17 @@ export class SkillManager {
     };
   }
 
+  // Command discovery itself calls notifyConfigChanged. Only a newly
+  // committed cache should trigger another command discovery.
+  addCacheRefreshListener(listener: () => void): () => void {
+    let previous = this.skillsCache;
+    return this.addChangeListener(() => {
+      if (this.skillsCache === previous) return;
+      previous = this.skillsCache;
+      listener();
+    });
+  }
+
   /**
    * Public re-entry into the change-listener pipeline for non-disk events,
    * specifically when the user toggles `skills.disabled` via the

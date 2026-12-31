@@ -2302,6 +2302,7 @@ export class Session implements SessionContext {
   private unsubscribeChatRecordingFailure?: () => void;
   private unsubscribeApprovalModeChange?: () => void;
   private unsubscribeWorkflowModeChange?: () => void;
+  private unsubscribeSkillChange?: () => void;
   private workflowModeUpdateQueue: Promise<void> = Promise.resolve();
   private availableCommandsUpdateTail: Promise<void> = Promise.resolve();
   private lastSuccessfulAvailableCommandsHash?: string;
@@ -4856,6 +4857,8 @@ export class Session implements SessionContext {
     this.clearActiveTodoPlanRevision();
     this.unsubscribeWorkflowModeChange?.();
     this.unsubscribeWorkflowModeChange = undefined;
+    this.unsubscribeSkillChange?.();
+    this.unsubscribeSkillChange = undefined;
     this.unsubscribeApprovalModeChange?.();
     this.unsubscribeApprovalModeChange = undefined;
     this.unsubscribeTerminalSequence();
@@ -12535,6 +12538,11 @@ export class Session implements SessionContext {
   private sendAvailableCommandsUpdateOrThrow(): Promise<void> {
     const pending = this.availableCommandsUpdateTail.then(async () => {
       if (this.disposed || this.#isAutomaticWorkHeld()) return;
+      this.unsubscribeSkillChange ??= this.config
+        .getSkillManager()
+        ?.addCacheRefreshListener?.(() => {
+          void this.sendAvailableCommandsUpdate();
+        });
       const { availableCommands, availableSkills, availableSkillDetails } =
         await this.buildAvailableCommandsSnapshot();
       if (this.disposed || this.#isAutomaticWorkHeld()) return;

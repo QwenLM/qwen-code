@@ -1092,6 +1092,20 @@ describe('SkillManager', () => {
   });
 
   describe('change listeners', () => {
+    it('notifies cache listeners only on refresh and until removal', async () => {
+      mockReaddir();
+      const listener = vi.fn();
+      const remove = manager.addCacheRefreshListener(listener);
+
+      await manager.refreshCache();
+      expect(listener).toHaveBeenCalledTimes(1);
+      await manager.notifyConfigChanged();
+      expect(listener).toHaveBeenCalledTimes(1);
+      remove();
+      await manager.refreshCache();
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
     it('should notify listeners when cache is refreshed', async () => {
       const listener = vi.fn();
       manager.addChangeListener(listener);

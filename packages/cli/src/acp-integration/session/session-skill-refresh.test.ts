@@ -1,0 +1,79 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  getAvailableCommandsSpy,
+  mockClient,
+  mockConfig,
+  session,
+  setupSessionTests,
+} from './__tests__/session-test-fixture.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
+import { SkillCommandLoader } from '../../services/SkillCommandLoader.js';
+
+describe('Session skill refresh', () => {
+  setupSessionTests();
+
+  it('publishes edited skill metadata to the live client without reopening the session', async ({
+    onTestFinished,
+  }) => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-skill-'));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, '.qwen', 'skills', 'check');
+    mkdirSync(dir, { recursive: true });
+    const writeSkill = (description: string, hint: string) =>
+      writeFileSync(
+        join(dir, 'SKILL.md'),
+        `---\nname: check\ndescription: ${description}\nargument-hint: ${hint}\n---\nCheck files\n`,
+      );
+
+    mockConfig.getProjectRoot = () => root;
+    mockConfig.isSafeMode = () => false;
+    mockConfig.getBareMode = () => false;
+    mockConfig.getDisabledSkillLevels = () =>
+      new Set(['user', 'extension', 'bundled']);
+    const manager = new SkillManager(mockConfig);
+    mockConfig.getSkillManager = () => manager;
+    const loader = new SkillCommandLoader(mockConfig);
+    getAvailableCommandsSpy.mockImplementation(async () => {
+      const commands = await loader.loadCommands(new AbortController().signal);
+      await manager.notifyConfigChanged();
+      return commands;
+    });
+    writeSkill('Original', 'path');
+    await manager.refreshCache();
+    await session.sendAvailableCommandsUpdate();
+    const updates = vi.mocked(mockClient.sessionUpdate);
+    expect(updates.mock.calls[0][0].update).toMatchObject({
+      availableCommands: [
+        { name: 'check', description: 'Original', input: { hint: 'path' } },
+      ],
+    });
+
+    const publish = vi.spyOn(session, 'sendAvailableCommandsUpdate');
+    writeSkill('Updated', 'target');
+    await manager.refreshCache();
+    expect(publish).toHaveBeenCalledTimes(1);
+    await publish.mock.results[0].value;
+    expect(updates).toHaveBeenCalledTimes(2);
+    expect(getAvailableCommandsSpy).toHaveBeenCalledTimes(2);
+    expect(updates.mock.calls[1][0].update).toMatchObject({
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [
+        { name: 'check', description: 'Updated', input: { hint: 'target' } },
+      ],
+    });
+
+    session.dispose();
+    writeSkill('After close', 'other');
+    await manager.refreshCache();
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+});
