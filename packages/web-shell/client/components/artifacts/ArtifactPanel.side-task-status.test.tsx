@@ -470,6 +470,29 @@ it('does not infer completion from non-prompt activity', () => {
   publish(live());
   expect(status()).toBeUndefined();
 });
+it('keeps local active and attention statuses across a stale idle snapshot', () => {
+  const root = mountReact(panel());
+  prompt = 'streaming';
+  rerenderReact(root, panel());
+  publish(live());
+  expect(status()).toBe('running');
+  blocks = [{ kind: 'permission', sessionId: 'child' }];
+  rerenderReact(root, panel());
+  expect(status()).toBe('approval');
+  publish(live());
+  expect(status()).toBe('approval');
+  blocks = [
+    {
+      kind: 'permission',
+      sessionId: 'child',
+      toolCall: { rawInput: { questions: [] } },
+    },
+  ];
+  rerenderReact(root, panel());
+  expect(status()).toBe('question');
+  publish(live());
+  expect(status()).toBe('question');
+});
 it('keeps a settlement observed while an active kind is still visible', () => {
   const root = mountReact(panel());
   prompt = 'streaming';

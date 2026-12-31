@@ -102,11 +102,18 @@ export function useSideTaskStatus(
         if (!current || started === undefined || started <= current.at)
           return current;
         const row = live?.get(current.id);
-        if (!row || resolveSidebarSessionStatus(row, false)) return undefined;
-        if (current.kind === 'unread' || current.kind === null) return current;
-        return row.activeWorkState === 'idle' && row.hasTurnError === false
-          ? undefined
-          : current;
+        if (!row) return current;
+        const liveKind = resolveSidebarSessionStatus(row, false);
+        if (current.kind === 'unread' || current.kind === null) {
+          return liveKind ? undefined : current;
+        }
+        if (current.kind === 'error') {
+          if (liveKind) return undefined;
+          return row.activeWorkState === 'idle' && row.hasTurnError === false
+            ? undefined
+            : current;
+        }
+        return current;
       });
     };
     setSnapshot(undefined);
