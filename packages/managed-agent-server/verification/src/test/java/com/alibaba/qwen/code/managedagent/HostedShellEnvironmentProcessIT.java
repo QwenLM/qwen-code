@@ -80,7 +80,7 @@ class HostedShellEnvironmentProcessIT {
     private Process harness;
     private final List<Path> harnessLogs = new ArrayList<>();
     private IsolatedManagedSchemaMySqlTestDatabase mysqlDatabase;
-    private Path extensionCgroupRoot;
+    private Path hookRoot;
     private Path child;
     private Path cli;
     private String node;
@@ -98,11 +98,11 @@ class HostedShellEnvironmentProcessIT {
                 },
                 () -> HostedDurableWorkers.stop(temporary.resolve("broker"), json),
                 () -> {
-                    if (extensionCgroupRoot != null) {
-                        Files.writeString(extensionCgroupRoot.resolve("cgroup.kill"), "1");
+                    if (hookRoot != null) {
+                        Files.writeString(hookRoot.resolve("cgroup.kill"), "1");
                         await().atMost(Duration.ofSeconds(10)).until(() -> Files.readAllLines(
-                                extensionCgroupRoot.resolve("cgroup.events")).contains("populated 0"));
-                        try (var entries = Files.walk(extensionCgroupRoot)) {
+                                hookRoot.resolve("cgroup.events")).contains("populated 0"));
+                        try (var entries = Files.walk(hookRoot)) {
                             for (Path entry : entries.filter(Files::isDirectory)
                                     .sorted(Comparator.reverseOrder()).toList()) {
                                 Files.delete(entry);
@@ -549,9 +549,9 @@ class HostedShellEnvironmentProcessIT {
             if ("Linux".equals(System.getProperty("os.name"))) {
                 String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
                 assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
-                extensionCgroupRoot = Files.createDirectory(
+                hookRoot = Files.createDirectory(
                         Path.of(delegated).resolve("shell-environment-" + UUID.randomUUID()));
-                arguments.add("--qwen.managed-agent.managed-extensions.cgroup-root=" + extensionCgroupRoot);
+                arguments.add("--qwen.managed-agent.managed-extensions.cgroup-root=" + hookRoot);
             } else {
                 arguments.add("--qwen.managed-agent.managed-extensions.mode=developer-process-group");
             }
