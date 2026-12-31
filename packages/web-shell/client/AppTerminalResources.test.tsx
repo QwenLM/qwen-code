@@ -430,14 +430,13 @@ it('keeps the manager mounted when closing the last local terminal tab', async (
   )!;
   closeLocal.focus();
   act(() => closeLocal.click());
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
+  await vi.waitFor(() => {
+    expect(confirm).toHaveBeenCalled();
+    expect(
+      document.querySelector('button[aria-label="Open: Project B · Tests"]'),
+    ).not.toBeNull();
+    expect(document.activeElement).toBe(content);
   });
-  expect(confirm).toHaveBeenCalled();
-  expect(
-    document.querySelector('button[aria-label="Open: Project B · Tests"]'),
-  ).not.toBeNull();
-  expect(document.activeElement).toBe(content);
   const emptyManage = document.querySelector<HTMLButtonElement>(
     '[data-testid="right-panel-manage-terminals"]',
   )!;
@@ -446,10 +445,11 @@ it('keeps the manager mounted when closing the last local terminal tab', async (
     content.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
   });
-  expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
-  expect(document.activeElement).toBe(emptyManage);
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+    expect(document.activeElement).toBe(emptyManage);
+  });
   confirm.mockRestore();
 });
 

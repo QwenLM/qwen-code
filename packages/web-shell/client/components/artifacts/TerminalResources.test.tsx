@@ -152,10 +152,11 @@ it('returns fallback focus when a remote terminal open closes the manager', asyn
   )!;
   await act(async () => {
     open.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
   });
-  expect(catalog.locate).toHaveBeenCalledWith('visible', 'terminal:two');
-  expect(restoreFocus).toHaveBeenCalledOnce();
+  await vi.waitFor(() => {
+    expect(catalog.locate).toHaveBeenCalledWith('visible', 'terminal:two');
+    expect(restoreFocus).toHaveBeenCalledOnce();
+  });
 });
 it('reloads the catalog when the available route changes for the same client', async () => {
   vi.mocked(loadSessionCatalogOnce)
@@ -496,13 +497,14 @@ it('hands focus to the selected terminal and dismisses on local open', async () 
   )!;
   await act(async () => {
     open.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
   });
-  expect(dismiss).toHaveBeenCalledOnce();
-  expect(onSelect).toHaveBeenCalledWith(tab.id);
-  expect(restoreFocus).toHaveBeenCalledOnce();
-  expect(focusSelected).toHaveBeenCalledOnce();
-  expect(restoreFocus.mock.invocationCallOrder[0]).toBeLessThan(
-    focusSelected.mock.invocationCallOrder[0],
-  );
+  await vi.waitFor(() => {
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(onSelect).toHaveBeenCalledWith(tab.id);
+    expect(restoreFocus).toHaveBeenCalledOnce();
+    expect(focusSelected).toHaveBeenCalledOnce();
+    expect(restoreFocus.mock.invocationCallOrder[0]).toBeLessThan(
+      focusSelected.mock.invocationCallOrder[0],
+    );
+  });
 });

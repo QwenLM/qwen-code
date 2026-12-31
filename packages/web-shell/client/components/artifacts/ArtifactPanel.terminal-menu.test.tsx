@@ -102,21 +102,28 @@ function click(label: string) {
   act(() => item!.click());
 }
 
-it('returns focus to Add panel when Escape dismisses the terminal manager', async () => {
-  renderMenu();
-  click('Manage terminals');
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  expect(dialog).not.toBeNull();
+async function dismissWithEscape(
+  dialog: HTMLElement,
+  expectedFocus: Element | null,
+) {
   await act(async () => {
     dialog.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
     );
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(expectedFocus);
   });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(
+}
+
+it('returns focus to Add panel when Escape dismisses the terminal manager', async () => {
+  renderMenu();
+  click('Manage terminals');
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog).not.toBeNull();
+  await dismissWithEscape(
+    dialog,
     container.querySelector('button[aria-label="Add panel"]'),
   );
 });
@@ -130,14 +137,7 @@ it('offers the terminal manager from an empty panel and restores focus', async (
   act(() => manage.click());
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog).not.toBeNull();
-  await act(async () => {
-    dialog.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(manage);
+  await dismissWithEscape(dialog, manage);
 });
 
 it('restores focus to Add panel when tabs appear while the manager is open', async () => {
@@ -176,14 +176,8 @@ it('restores focus to Add panel when tabs appear while the manager is open', asy
     ),
   );
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  await act(async () => {
-    dialog.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(
+  await dismissWithEscape(
+    dialog,
     container.querySelector('button[aria-label="Add panel"]'),
   );
 });
@@ -196,14 +190,7 @@ it('returns focus to a connected capacity alert trigger', async () => {
   act(() => trigger.click());
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog).not.toBeNull();
-  await act(async () => {
-    dialog.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(trigger);
+  await dismissWithEscape(dialog, trigger);
 });
 
 it('returns focus to Add panel when the alert trigger is detached before dismiss', async () => {
@@ -215,14 +202,8 @@ it('returns focus to Add panel when the alert trigger is detached before dismiss
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog).not.toBeNull();
   act(() => trigger.parentElement!.remove());
-  await act(async () => {
-    dialog.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(
+  await dismissWithEscape(
+    dialog,
     container.querySelector('button[aria-label="Add panel"]'),
   );
 });
