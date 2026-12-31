@@ -10,6 +10,7 @@ import { Box, Text } from 'ink';
 import Link from 'ink-link';
 import stringWidth from 'string-width';
 import { theme } from '../../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../../utils/surface-color.js';
 import type { HistoryItemInfo } from '../../types.js';
 import { ICON } from '../../constants.js';
 import { RenderInline } from '../../utils/InlineMarkdownRenderer.js';
@@ -150,7 +151,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
                 <Text
                   color={theme.ui.comment}
                   backgroundColor={
-                    hovered ? theme.background.surface : undefined
+                    hovered ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   context
@@ -161,7 +162,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
                   wrap="truncate-end"
                   color={hovered ? theme.text.primary : theme.text.secondary}
                   backgroundColor={
-                    hovered ? theme.background.surface : undefined
+                    hovered ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   {summary}
@@ -171,7 +172,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
                 <Text
                   color={hovered ? theme.text.accent : theme.ui.comment}
                   backgroundColor={
-                    hovered ? theme.background.surface : undefined
+                    hovered ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   {expanded ? '  ▾' : '  ▸'}
@@ -219,7 +220,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
                 <Text
                   color={theme.ui.comment}
                   backgroundColor={
-                    hovered ? theme.background.surface : undefined
+                    hovered ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   model
@@ -229,7 +230,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
                 <Text
                   wrap="truncate-end"
                   backgroundColor={
-                    hovered ? theme.background.surface : undefined
+                    hovered ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   <Text color={theme.text.secondary}>
@@ -251,7 +252,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
                   <Text
                     color={hovered ? theme.text.accent : theme.ui.comment}
                     backgroundColor={
-                      hovered ? theme.background.surface : undefined
+                      hovered ? getInteractiveSurfaceBg() : undefined
                     }
                   >
                     {expanded ? '   ▾' : '   ▸'}
@@ -307,7 +308,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
                   color={hovered ? theme.text.primary : theme.text.accent}
                   underline={hovered}
                   backgroundColor={
-                    hovered ? theme.background.surface : undefined
+                    hovered ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   {parsed.command}
@@ -323,7 +324,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
           {({ hovered }) => (
             <Text
               color={hovered ? theme.text.primary : theme.ui.comment}
-              backgroundColor={hovered ? theme.background.surface : undefined}
+              backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
             >
               ×
             </Text>
@@ -363,7 +364,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
             <Text
               color={hovered ? theme.text.primary : theme.text.accent}
               underline={hovered}
-              backgroundColor={hovered ? theme.background.surface : undefined}
+              backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
             >
               {parsed.command}
             </Text>
@@ -376,7 +377,7 @@ export const InfoMessage: React.FC<StatusTextProps> = ({
           {({ hovered }) => (
             <Text
               color={hovered ? theme.text.primary : theme.ui.comment}
-              backgroundColor={hovered ? theme.background.surface : undefined}
+              backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
             >
               ×
             </Text>

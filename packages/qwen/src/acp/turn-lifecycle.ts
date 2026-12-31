@@ -54,6 +54,7 @@ export interface TurnLifecycleHost {
     sessionId: string,
     modelText: string | undefined,
   ): PendingBackgroundNotificationMetadata | undefined;
+  shouldAdmitMcpEventNotice?(sessionId: string): boolean;
   extMethod?: DaemonRequestSender;
   extNotification?: DaemonNotificationSender;
   interruptTurn?(sessionId: string): Promise<void>;
@@ -91,6 +92,7 @@ interface ParsedTaskNotification {
   readonly agentId?: string;
   readonly toolUseId?: string;
   readonly summary?: string;
+  readonly status?: string;
 }
 
 const DEFAULT_ADMISSION_TIMEOUT_MS = 5_000;
@@ -110,10 +112,18 @@ export class TurnLifecycleController {
 
   constructor(private readonly host: TurnLifecycleHost) {}
 
-  recordForegroundPrompt(sessionId: string, promptId: string): void {
+  recordForegroundPrompt(sessionId: string, promptId?: string): void {
+    const key = normalizeSessionId(sessionId);
+    const active = this.activeTurns.get(key);
+    if (
+      active?.kind === 'background_notification' &&
+      active.rejected === true
+    ) {
+      this.settleTurn(key, active, 'cancelled', { skipFlush: true });
+    }
     if (!promptId) return;
     this.lastCompletedRpcPromptId.set(
-      normalizeSessionId(sessionId),
+      key,
       promptId.slice(0, MAX_OPTIONAL_META_CHARS),
     );
   }
@@ -272,6 +282,9 @@ export class TurnLifecycleController {
     if (updateKind !== undefined && !isTurnScopedSessionUpdate(updateKind)) {
       return false;
     }
+    if (this.host.isForegroundPrompt(sessionId)) {
+      return false;
+    }
     const active = this.activeTurns.get(normalizeSessionId(sessionId));
     return (
       active?.kind === 'background_notification' && active.rejected === true
@@ -416,6 +429,20 @@ export class TurnLifecycleController {
       rejected: false,
       settled: false,
     };
+
+    if (
+      isMcpEventUnreadNotice(parsed) &&
+      this.host.shouldAdmitMcpEventNotice &&
+      !this.host.shouldAdmitMcpEventNotice(sessionId)
+    ) {
+      state.rejected = true;
+      state.admission = Promise.resolve(false);
+      this.activeTurns.set(key, state);
+      if (!this.host.isForegroundPrompt(sessionId)) {
+        void this.host.interruptTurn?.(sessionId).catch(() => {});
+      }
+      return;
+    }
 
     if (
       this.host.isDaemonChild() &&
@@ -664,6 +691,26 @@ function isTurnScopedSessionUpdate(
   );
 }
 
+function isMcpEventUnreadNotice(
+  parsed: ParsedTaskNotification | undefined,
+): boolean {
+  const isMcpEvent =
+    parsed?.taskId.startsWith('mcpev_') === true ||
+    parsed?.summary?.startsWith('MCP events ') === true;
+  if (!isMcpEvent) return false;
+  // Terminal subscription-ending notices are never held back by unattended pause.
+  if (
+    parsed?.status === 'completed' ||
+    parsed?.status === 'failed' ||
+    parsed?.status === 'killed' ||
+    parsed?.status === 'stopped' ||
+    parsed?.status === 'cancelled'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function parseTaskNotificationXml(
   input: string,
 ): ParsedTaskNotification | undefined {
@@ -684,6 +731,7 @@ function parseTaskNotificationXml(
     agentId: readTag('agent-id'),
     toolUseId: readTag('tool-use-id'),
     summary: readTag('summary'),
+    status: readTag('status'),
   };
 }
 
