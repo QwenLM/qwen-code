@@ -73,7 +73,11 @@ import {
   type HostedAutomationGateRunnerOptions,
 } from '../hosted-automation-gate.js';
 import { HostedAutomationSession } from '../hosted-automation-session.js';
-import { reattachAndDrainBackgroundDeliveries } from '../hosted-background-delivery-recovery.js';
+import {
+  followStagedDeliveries,
+  reattachAndDrainBackgroundDeliveries,
+  recoverStagedDeliveries,
+} from '../hosted-background-delivery-recovery.js';
 import { HostedChannelSession } from '../hosted-channel-session.js';
 import { HostedChildAgentSession } from '../hosted-child-agent-session.js';
 import { parseChildRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
@@ -2922,6 +2926,23 @@ export function registerHostedSessionOpenRoutes({
           },
           session.managed.authority.sessionHeader.sessionKey,
         );
+      const stagedInput =
+        brokerOptions && session.backgroundLane && session.stores?.publication
+          ? {
+              managed,
+              lane: session.backgroundLane,
+              writerOwner: session.stores.publication,
+              brokerOptions: {
+                ...brokerOptions,
+                lifecycleAuthority: () => session.lifecycle,
+              },
+              childRuns: session.childRuns,
+              monitors: session.monitors,
+            }
+          : undefined;
+      if (stagedInput)
+        stagedInput.lane.followStaged = () =>
+          followStagedDeliveries(stagedInput);
       // #13801 A3: settle records claimed but provably never started
       // before any route can read this reopened Session.
       if (session.childRuns && brokerOptions)
@@ -3846,12 +3867,15 @@ export function registerHostedSessionOpenRoutes({
           brokerOptions!,
           fileHistory,
         );
+      const followsStaged =
+        stagedInput && (await recoverStagedDeliveries(stagedInput));
       const deliveryRecoveryLane = session.backgroundLane ?? session.shell;
       // A resumed approval can share its park with a background hold. Restore
       // the publisher now so that hold can deliver its terminal to this resident.
       if (
         brokerOptions &&
         deliveryRecoveryLane &&
+        !followsStaged &&
         session.stores?.publication &&
         (!unsettledPromptId(session) || resumeApproval !== undefined)
       ) {
@@ -3864,6 +3888,8 @@ export function registerHostedSessionOpenRoutes({
           monitors: session.monitors,
         });
       }
+      if (stagedInput && followsStaged === undefined)
+        followStagedDeliveries(stagedInput);
       if (
         brokerOptions &&
         hasHostedCleanupDebt(managed) &&

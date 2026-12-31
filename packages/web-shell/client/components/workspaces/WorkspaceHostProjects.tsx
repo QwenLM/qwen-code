@@ -379,7 +379,7 @@ function LiveHostWorkspace({
           session={session}
           taskLabel={options?.taskLabel}
           tree={options?.taskLabel === undefined ? undefined : options.tree}
-          desktopTitle={!isTouchActions}
+          isTouchActions={isTouchActions}
           onOpen={() => openSession(session)}
         />
       )}
@@ -443,16 +443,17 @@ function FanoutSessionRow({
   session,
   taskLabel,
   tree,
-  desktopTitle,
+  isTouchActions,
   onOpen,
 }: {
   session: DaemonSessionSummary;
   taskLabel: string | undefined;
   tree: SessionTreeRenderOptions | undefined;
-  desktopTitle: boolean;
+  isTouchActions: boolean;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
+  const desktopTitle = !isTouchActions;
   const displayName = session.displayName?.trim();
   const label = displayName || t('sidebar.untitledSession');
   // No visible id and no details tooltip on this row: two nameless sessions
@@ -462,11 +463,16 @@ function FanoutSessionRow({
     : `${label} · ${session.sessionId.slice(0, 8)}`;
   return (
     <div
-      className={
-        tree?.depth === 1
-          ? `${sidebarStyles.sessionRow} ${sidebarStyles.sessionTreeRow}`
-          : sidebarStyles.sessionRow
-      }
+      className={[
+        sidebarStyles.sessionRow,
+        tree?.depth === 1 && sidebarStyles.sessionTreeRow,
+        tree &&
+          (tree.depth === 1 || tree.childCount > 0) &&
+          !isTouchActions &&
+          sidebarStyles.compactTreeRow,
+      ]
+        .filter(Boolean)
+        .join(' ')}
       data-session-tree-depth={tree?.depth}
       data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
       role="button"

@@ -206,11 +206,12 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             "writerGeneration must be a positive integer", false);
                 }
                 complete(exchange, service.listStagedDeliveries(
-                        harnessSessionId, writerId, genNumber.longValue(), lifecycleAuthority(exchange)), entries -> {
+                        harnessSessionId, writerId, genNumber.longValue(), lifecycleAuthority(exchange)), staged -> {
                             Map<String, Object> response = new LinkedHashMap<>();
                             response.put("protocolVersion", 1);
                             response.put("harnessSessionId", harnessSessionId);
-                            response.put("entries", entries);
+                            response.put("entries", staged.entries());
+                            response.put("givenUp", staged.givenUp());
                             return response;
                         });
                 return;
@@ -501,6 +502,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                     "provisionerKind", service.runtimeProvisionerKind(record)));
             if (service.mcpParkable(record)) {
                 response.put("mcpParkable", true);
+            }
+            if (service.admitsBackgroundWork(record)) {
+                response.put("backgroundWork", true);
             }
             return response;
         });
