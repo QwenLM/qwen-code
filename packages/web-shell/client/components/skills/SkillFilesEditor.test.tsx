@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act, type ComponentProps } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -36,6 +36,40 @@ function setInputValue(
 function findButton(label: string, scope: ParentNode = document.body) {
   return Array.from(scope.querySelectorAll('button')).find(
     (button) => button.textContent?.trim() === label,
+  );
+}
+function SkillRefreshDialogHarness({
+  onRefresh,
+}: {
+  onRefresh: () => Promise<DaemonSkillSourceRefreshResult>;
+}) {
+  const [state, setState] = useState<{
+    refreshing: boolean;
+    error: string | null;
+    result: DaemonSkillSourceRefreshResult | null;
+  }>({ refreshing: false, error: null, result: null });
+  return (
+    <I18nProvider language="en">
+      <SkillRefreshDialog
+        open
+        onOpenChange={() => {}}
+        source={{
+          type: 'github',
+          url: 'https://github.com/org/repo/blob/main/skills/remote/SKILL.md',
+          installedAt: '2026-12-20T00:00:00.000Z',
+        }}
+        hasUnsavedChanges
+        refreshing={state.refreshing}
+        error={state.error}
+        result={state.result}
+        onRefresh={async () => {
+          setState({ refreshing: true, error: null, result: null });
+          const result = await onRefresh();
+          setState({ refreshing: false, error: null, result });
+          return result;
+        }}
+      />
+    </I18nProvider>
   );
 }
 function pressKey(
@@ -573,22 +607,7 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     };
     const onRefresh = vi.fn().mockResolvedValue(refreshResult);
     await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillRefreshDialog
-            open
-            onOpenChange={vi.fn()}
-            skillName="remote-skill"
-            source={{
-              type: 'github',
-              url: 'https://github.com/org/repo/blob/main/skills/remote/SKILL.md',
-              installedAt: '2026-12-20T00:00:00.000Z',
-            }}
-            hasUnsavedChanges
-            onRefresh={onRefresh}
-          />
-        </I18nProvider>,
-      );
+      root.render(<SkillRefreshDialogHarness onRefresh={onRefresh} />);
     });
     expect(document.body.textContent).toContain('unsaved edits');
     await act(async () => findButton('Refresh now')!.click());

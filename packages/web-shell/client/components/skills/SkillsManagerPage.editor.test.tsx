@@ -463,6 +463,51 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await flush();
     expect(editorTextarea()!.value).toBe(updated);
   });
+  it('surfaces a refresh failure and reloads files after the host suspends mid-refresh', async () => {
+    let rejectRefresh!: (error: Error) => void;
+    skillsState.current.refreshFromSource.mockReturnValue(
+      new Promise<DaemonSkillSourceRefreshResult>((_resolve, reject) => {
+        rejectRefresh = reject;
+      }),
+    );
+    await openDirty('local draft', githubSource);
+    await openRefreshDialog();
+    suspended = true;
+    await renderPage();
+    await act(async () => {
+      rejectRefresh(new Error('refresh failed'));
+    });
+    await flush();
+    suspended = false;
+    await renderPage();
+    await flush();
+    expect(document.body.textContent).toContain('refresh failed');
+    expect(editorTextarea()!.value).toContain('local draft');
+    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(2);
+  });
+  it('surfaces a completed refresh and reloads files after the host suspends mid-refresh', async () => {
+    let resolveRefresh!: (value: DaemonSkillSourceRefreshResult) => void;
+    skillsState.current.refreshFromSource.mockReturnValue(
+      new Promise<DaemonSkillSourceRefreshResult>((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    await openDirty('local draft', githubSource);
+    await openRefreshDialog();
+    suspended = true;
+    await renderPage();
+    await act(async () => {
+      resolveRefresh(refreshResult(true));
+    });
+    await flush();
+    suspended = false;
+    await renderPage();
+    await flush();
+    expect(document.body.textContent).toContain(
+      '0 added, 1 updated, 0 removed, 0 unchanged',
+    );
+    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(2);
+  });
   it('ignores a create response that resolves after a workspace switch', async () => {
     mockSkillFiles();
     let resolveCreate!: (value: DaemonSkillMutationResult) => void;

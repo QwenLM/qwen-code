@@ -136,6 +136,7 @@ function validateNewRelativePath(
 export interface SkillFilesEditorProps {
   skill: DaemonWorkspaceSkillStatus;
   refreshNonce: number;
+  listRefreshNonce?: number;
   listFiles: (
     skillName: string,
     opts?: DaemonSkillFilesReadOptions,
@@ -172,6 +173,7 @@ type PendingUnsavedAction =
 export function SkillFilesEditor({
   skill,
   refreshNonce,
+  listRefreshNonce = 0,
   listFiles,
   readFile,
   writeFile,
@@ -426,6 +428,7 @@ export function SkillFilesEditor({
     listFiles,
     loadFileContent,
     listRetryNonce,
+    listRefreshNonce,
     onSourceLoaded,
     refreshNonce,
     skill.level,

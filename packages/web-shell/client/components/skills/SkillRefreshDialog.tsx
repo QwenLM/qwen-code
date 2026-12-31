@@ -4,14 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
 import { AlertCircleIcon, CheckCircle2Icon, RefreshCwIcon } from 'lucide-react';
 import type {
   DaemonSkillSourceMetadata,
   DaemonSkillSourceRefreshResult,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { extractErrorDetail } from '../../utils/errorDetail';
 import { Alert, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -28,9 +26,11 @@ import { Spinner } from '../ui/spinner';
 export interface SkillRefreshDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  skillName: string;
   source: DaemonSkillSourceMetadata;
   hasUnsavedChanges: boolean;
+  refreshing: boolean;
+  error: string | null;
+  result: DaemonSkillSourceRefreshResult | null;
   onRefresh: () => Promise<DaemonSkillSourceRefreshResult>;
 }
 
@@ -43,36 +43,18 @@ function formatTimestamp(iso: string): string {
 export function SkillRefreshDialog({
   open,
   onOpenChange,
-  skillName,
   source,
   hasUnsavedChanges,
+  refreshing,
+  error,
+  result,
   onRefresh,
 }: SkillRefreshDialogProps) {
   const { t } = useI18n();
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<DaemonSkillSourceRefreshResult | null>(
-    null,
-  );
-
-  useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setResult(null);
-  }, [open, skillName]);
 
   async function handleRefresh(): Promise<void> {
     if (refreshing) return;
-    setRefreshing(true);
-    setError(null);
-    try {
-      const response = await onRefresh();
-      setResult(response);
-    } catch (refreshError) {
-      setError(extractErrorDetail(refreshError) ?? t('skills.refresh.failed'));
-    } finally {
-      setRefreshing(false);
-    }
+    await onRefresh().catch(() => undefined);
   }
 
   const lastUpdated = source.refreshedAt ?? source.installedAt;

@@ -28,6 +28,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { isExplicitNonSkillCommand } from '../../daemon/session/mappers';
 import { useI18n } from '../../i18n';
+import { extractErrorDetail } from '../../utils/errorDetail';
 import {
   continueGuardedNavigation,
   registerUnsavedNavigationGuard,
@@ -268,10 +269,18 @@ export function SkillsManagerPage({
   const [installOpen, setInstallOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [refreshOpen, setRefreshOpen] = useState(false);
+  const [refreshState, setRefreshState] = useState<{
+    refreshing: boolean;
+    error: string | null;
+    result: DaemonSkillSourceRefreshResult | null;
+  }>({ refreshing: false, error: null, result: null });
+  const refreshOpenRef = useRef(refreshOpen);
+  refreshOpenRef.current = refreshOpen;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorBusy, setEditorBusy] = useState(false);
   const [editorRefreshNonce, setEditorRefreshNonce] = useState(0);
+  const [editorListRefreshNonce, setEditorListRefreshNonce] = useState(0);
   const [skillSourceInfo, setSkillSourceInfo] = useState<{
     writable: boolean;
     scope?: DaemonSkillScope;
@@ -331,6 +340,7 @@ export function SkillsManagerPage({
     setSkillSourceInfo(null);
     setCreateOpen(false);
     setRefreshOpen(false);
+    setRefreshState({ refreshing: false, error: null, result: null });
     setInstallOpen(false);
     setDeleteOpen(false);
     clearPendingLeaveAction();
@@ -461,11 +471,22 @@ export function SkillsManagerPage({
   useEffect(() => {
     setSkillSourceInfo(null);
     setRefreshOpen(false);
+    setRefreshState({ refreshing: false, error: null, result: null });
     setDeleteOpen(false);
     setEditorDirty(false);
     setEditorBusy(false);
     clearPendingLeaveAction();
   }, [selectedSkill?.name, selectedSkill?.level, clearPendingLeaveAction]);
+
+  useEffect(() => {
+    if (!refreshOpen) return;
+    setRefreshState((previous) =>
+      previous.refreshing ||
+      (previous.error === null && previous.result === null)
+        ? previous
+        : { ...previous, error: null, result: null },
+    );
+  }, [refreshOpen, selectedSkill?.name]);
 
   useEffect(() => {
     void ensureRuntime();
@@ -582,29 +603,59 @@ export function SkillsManagerPage({
   }
 
   async function refreshSelectedSkillFromSource(): Promise<DaemonSkillSourceRefreshResult> {
-    if (!selectedSkill || !skillSourceInfo?.scope) {
-      throw new Error(t('skills.refresh.failed'));
+    const skill = selectedSkill;
+    const scope = skillSourceInfo?.scope;
+    if (!skill || !scope) {
+      const message = t('skills.refresh.failed');
+      setRefreshState({ refreshing: false, error: message, result: null });
+      throw new Error(message);
     }
-    const skillKey = `${selectedSkill.level}:${selectedSkill.name}`;
-    const result = await refreshFromSource(
-      selectedSkill.name,
-      skillSourceInfo.scope,
-    );
-    if (!archiveScope.active || selectedSkillKeyRef.current !== skillKey) {
+    const skillKey = `${skill.level}:${skill.name}`;
+    setNotice(null);
+    setRefreshState({ refreshing: true, error: null, result: null });
+    try {
+      const result = await refreshFromSource(skill.name, scope);
+      if (!archiveScope.active || selectedSkillKeyRef.current !== skillKey) {
+        return result;
+      }
+      setSkillSourceInfo((prev) =>
+        prev ? { ...prev, source: result.source } : prev,
+      );
+      const changeCount =
+        result.changes.added.length +
+        result.changes.updated.length +
+        result.changes.removed.length;
+      if (changeCount > 0) {
+        setEditorRefreshNonce((value) => value + 1);
+      }
+      setRefreshState({ refreshing: false, error: null, result });
+      if (!refreshOpenRef.current) {
+        const summary =
+          changeCount === 0
+            ? t('skills.refresh.upToDate')
+            : t('skills.refresh.summary', {
+                added: result.changes.added.length,
+                updated: result.changes.updated.length,
+                removed: result.changes.removed.length,
+                unchanged: result.changes.unchanged,
+              });
+        setNotice({ skillName: skill.name, text: summary, error: false });
+      }
+      void reloadConfig().catch(() => undefined);
       return result;
+    } catch (refreshError) {
+      if (archiveScope.active && selectedSkillKeyRef.current === skillKey) {
+        const message =
+          extractErrorDetail(refreshError) ?? t('skills.refresh.failed');
+        setRefreshState({ refreshing: false, error: message, result: null });
+        setEditorListRefreshNonce((value) => value + 1);
+        void reloadConfig().catch(() => undefined);
+        if (!refreshOpenRef.current) {
+          setNotice({ skillName: skill.name, text: message, error: true });
+        }
+      }
+      throw refreshError;
     }
-    setSkillSourceInfo((prev) =>
-      prev ? { ...prev, source: result.source } : prev,
-    );
-    const changeCount =
-      result.changes.added.length +
-      result.changes.updated.length +
-      result.changes.removed.length;
-    if (changeCount > 0) {
-      setEditorRefreshNonce((value) => value + 1);
-    }
-    void reloadConfig().catch(() => undefined);
-    return result;
   }
 
   async function completeArchiveInstall(
@@ -983,6 +1034,7 @@ export function SkillsManagerPage({
             <SkillFilesEditor
               skill={selectedSkill}
               refreshNonce={editorRefreshNonce}
+              listRefreshNonce={editorListRefreshNonce}
               listFiles={listFiles}
               readFile={readFile}
               writeFile={writeFile}
@@ -1000,9 +1052,11 @@ export function SkillsManagerPage({
             <SkillRefreshDialog
               open={refreshOpen}
               onOpenChange={setRefreshOpen}
-              skillName={selectedSkill.name}
               source={skillSourceInfo.source}
               hasUnsavedChanges={editorDirty}
+              refreshing={refreshState.refreshing}
+              error={refreshState.error}
+              result={refreshState.result}
               onRefresh={refreshSelectedSkillFromSource}
             />
           ) : null}
