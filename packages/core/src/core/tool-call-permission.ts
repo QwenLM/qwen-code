@@ -223,3 +223,47 @@ export async function checkHostInputApproval(options: {
   }
   return { kind: 'allowed', details };
 }
+
+/**
+ * Show a PreToolUse 'ask' reason, as literal text, in the confirmation. An
+ * edit cannot be modified there or in the IDE diff: the hook reviewed the
+ * content it was asked about.
+ */
+export function withPreToolUseAskReason(
+  details: ToolCallConfirmationDetails,
+  reason: string,
+): ToolCallConfirmationDetails {
+  switch (details.type) {
+    case 'edit':
+      return {
+        ...details,
+        hideModify: true,
+        skipIdeDiff: true,
+        warnings: [reason, ...(details.warnings ?? [])],
+      };
+    case 'exec':
+      return { ...details, warnings: [reason, ...(details.warnings ?? [])] };
+    case 'info':
+      return {
+        ...details,
+        prompt: `${reason}\n\n${details.prompt}`,
+        renderPromptAsPlainText: true,
+      };
+    case 'mcp':
+      // MCP details have no body that can carry the reason, so the ask falls
+      // back to a literal-text info confirmation, as the pre-merge bounce did.
+      // The `info` shape has no server field and its `title` is not rendered in
+      // the TUI, so the destination is named in the body: the hook's reason
+      // alone need not identify which server receives the write.
+      return {
+        type: 'info',
+        title: `Hook requested confirmation to run ${details.toolName}`,
+        prompt: `${reason}\n\nMCP Server: ${details.serverName}\nTool: ${details.toolName}`,
+        renderPromptAsPlainText: true,
+        hideAlwaysAllow: true,
+        onConfirm: details.onConfirm,
+      };
+    default:
+      return details;
+  }
+}

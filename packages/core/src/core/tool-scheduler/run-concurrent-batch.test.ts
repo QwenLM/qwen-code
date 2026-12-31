@@ -1,0 +1,68 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { setImmediate } from 'node:timers/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runConcurrentBatch } from './run-concurrent-batch.js';
+
+describe('runConcurrentBatch', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('stops launching on failure, drains siblings and reports the first failure', async () => {
+    vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
+    const first = new Error('first failure');
+    let failSibling!: (error: Error) => void;
+    const sibling = new Promise<void>((_, reject) => {
+      failSibling = reject;
+    });
+    const started: number[] = [];
+    const batch = runConcurrentBatch(
+      [1, 2, 3],
+      async (call) => {
+        started.push(call);
+        if (call === 1) throw first;
+        await sibling;
+      },
+      () => undefined,
+    );
+    expect(started).toEqual([1, 2]);
+
+    let settled = false;
+    const outcome = batch.catch((error: unknown) => {
+      settled = true;
+      return error;
+    });
+    await setImmediate();
+    expect(settled).toBe(false);
+    failSibling(new Error('second failure'));
+    expect(await outcome).toBe(first);
+    expect(started).toEqual([1, 2]);
+  });
+
+  it('does not launch an admitted call if a sibling failed during admission', async () => {
+    vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
+    const failure = new Error('in-flight failure');
+    let fail!: (error: Error) => void;
+    const pending = new Promise<void>((_, reject) => {
+      fail = reject;
+    });
+    const started: number[] = [];
+    const batch = runConcurrentBatch(
+      [1, 2, 3],
+      (call) => {
+        started.push(call);
+        return call === 2 ? pending : Promise.resolve();
+      },
+      async (call) => {
+        // Reject before admission resumes, while the sibling still holds a slot.
+        if (call === 3) fail(failure);
+        return false;
+      },
+    );
+    await expect(batch).rejects.toBe(failure);
+    expect(started).toEqual([1, 2]);
+  });
+});
