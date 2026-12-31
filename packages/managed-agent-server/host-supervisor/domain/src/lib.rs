@@ -52,7 +52,6 @@ pub fn observe(events: &mut File) -> io::Result<Observation> {
         if key.is_empty()
             || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
             || !seen.insert(key)
-            || value.is_empty()
             || !value.bytes().all(|b| b.is_ascii_digit())
             || value.parse::<u64>().is_err()
         {
@@ -142,8 +141,10 @@ mod tests {
 
     fn assert_invalid(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::write(path, bytes)?;
-        let error = observe(&mut File::open(path)?).unwrap_err();
+        let mut events = File::open(path)?;
+        let error = observe(&mut events).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(events.stream_position()? <= 4097);
         Ok(())
     }
 
@@ -212,6 +213,11 @@ mod tests {
             b"populated 0\npopulated 1\nfrozen 0\n".as_slice(),
             b"populated 0\nfrozen 0\nfrozen 0\n".as_slice(),
             b"populated 0\nfrozen 0\nextra 1\nextra 2\n".as_slice(),
+            b"populated 0\nfrozen 0\n 1\n".as_slice(),
+            b"populated 0\nfrozen 0\nExtra 1\n".as_slice(),
+            b"populated 0\nfrozen 0\nextra \n".as_slice(),
+            b"populated 0\nfrozen 0\nextra +1\n".as_slice(),
+            b"populated 0\nfrozen 0\nextra 18446744073709551616\n".as_slice(),
             b"populated 0\nfrozen 0\nextra x\n".as_slice(),
             b"populated 0\nfrozen 0\n\xff\n".as_slice(),
             b"populated 0\nfrozen 0\n\xc3".as_slice(),
@@ -238,6 +244,7 @@ mod tests {
             write_and_observe(&path, &exact)?.subtree,
             Population::EmptySnapshot
         );
+        assert_invalid(&path, format!("{exact}extra 1\n").as_bytes())?;
         let too_long = format!("{prefix}{} 1\n", "a".repeat(4073));
         assert_eq!(too_long.len(), 4097);
         assert_invalid(&path, too_long.as_bytes())
