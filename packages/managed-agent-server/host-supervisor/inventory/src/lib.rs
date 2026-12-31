@@ -78,7 +78,7 @@ fn inspect(dir: &File, parent: &Stamp) -> Result<Root> {
     require(stamp(&file)? == marker)?;
     let mut bytes = vec![0; marker.size as usize];
     file.read_exact(&mut bytes)?;
-    require(file.read(&mut [0])? == 0 && std::str::from_utf8(&bytes).is_ok())?;
+    require(file.read(&mut [0u8; 1])? == 0 && std::str::from_utf8(&bytes).is_ok())?;
     require(stamp(&file)? == marker && stamp(&open(dir, MARKER, PATH)?)? == marker)?;
     let after = stamp(dir)?;
     require(before == after)?;
