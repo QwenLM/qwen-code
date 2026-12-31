@@ -16,7 +16,7 @@ unsafe extern "C" {
     fn gnu_dev_makedev(major: u32, minor: u32) -> u64;
 }
 
-// Linux UAPI statx layout through stx_mnt_id; reserve the remaining ABI bytes.
+// Linux UAPI statx layout: 256 bytes through the final spare word.
 #[repr(C)]
 #[derive(Default)]
 struct Statx {
@@ -40,7 +40,7 @@ struct Statx {
     major: u32,
     minor: u32,
     mount: u64,
-    tail: [u64; 14],
+    tail: [u64; 13],
 }
 
 pub fn stamp(file: &File) -> Result<Stamp> {

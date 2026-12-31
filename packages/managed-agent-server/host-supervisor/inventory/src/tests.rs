@@ -160,6 +160,8 @@ fn accept_extra_workspace_content() {
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("src/main.rs"), b"fn main() {}\n").unwrap();
     fs::write(root.join("README"), b"x").unwrap();
+    fs::write(root.join("notes.tmp"), b"x").unwrap();
+    fs::write(root.join(".qwen-managed-storage.json.bak"), b"x").unwrap();
     symlink("README", root.join("link")).unwrap();
     let scans = collect(&dir).unwrap();
     assert_eq!(scans[1].roots.len(), 1);
