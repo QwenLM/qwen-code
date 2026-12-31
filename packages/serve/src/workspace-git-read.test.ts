@@ -23,14 +23,19 @@ import {
 import { copyFile, mkdtemp, open } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   fetchGitDiff,
   fetchGitDiffHunksForFile,
   fetchGitLog,
   getGitWorkingTreeStatus,
 } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
-import { readWorkspaceGit, type Query } from './workspace-git-read.js';
+import {
+  isUnsafeIndexPath,
+  privateLinkMode,
+  readWorkspaceGit,
+  type Query,
+} from './workspace-git-read.js';
 
 vi.mock('node:fs/promises', { spy: true });
 
@@ -1028,5 +1033,27 @@ it('never converts a broken index into clean status or echoes diagnostics', asyn
     code: 'workspace_git_unavailable',
     message: 'workspace_git_unavailable',
     cause: 'git_exit',
+  });
+});
+
+describe('private path rules', () => {
+  it('rejects win32-normalized aliases of the git directory in the index', () => {
+    for (const entry of [
+      '.git/config',
+      '.GIT/config',
+      '.git./config',
+      '.git /config',
+      '.git:stream/config',
+      'GIT~1/config',
+    ])
+      expect(isUnsafeIndexPath(entry, 'win32')).toBe(true);
+    expect(isUnsafeIndexPath('src/.gitignore', 'win32')).toBe(false);
+    expect(isUnsafeIndexPath('.git./config', 'darwin')).toBe(false);
+  });
+  it('picks a Windows-safe overlay link for each entry kind', () => {
+    expect(privateLinkMode('dir', 'win32')).toBe('junction');
+    expect(privateLinkMode('file', 'win32')).toBe('copy');
+    expect(privateLinkMode('dir', 'darwin')).toBe('symlink');
+    expect(privateLinkMode('file', 'linux')).toBe('symlink');
   });
 });

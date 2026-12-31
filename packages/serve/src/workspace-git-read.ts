@@ -54,7 +54,11 @@ import type {
   DaemonWorkspaceGitDiffHunks,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
-import { signature, workspaceFilePath } from './managed-workspace-files.js';
+import {
+  isGitDirectorySegment,
+  signature,
+  workspaceFilePath,
+} from './managed-workspace-files.js';
 
 const querySchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('status') }),
@@ -790,7 +794,10 @@ async function history(
   };
 }
 
-function isUnsafeIndexPath(entry: string): boolean {
+export function isUnsafeIndexPath(
+  entry: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   if (entry.startsWith('/') || /^[a-z]:/i.test(entry)) return true;
   for (const ch of entry) {
     const code = ch.codePointAt(0) ?? 0;
@@ -803,7 +810,7 @@ function isUnsafeIndexPath(entry: string): boolean {
         segment === '' ||
         segment === '.' ||
         segment === '..' ||
-        segment.toLowerCase() === '.git',
+        isGitDirectorySegment(segment, platform),
     );
 }
 
@@ -842,6 +849,14 @@ async function readPrivateSmallFile(file: string, maxBytes: number) {
   }
 }
 
+export function privateLinkMode(
+  kind: 'dir' | 'file',
+  platform: NodeJS.Platform = process.platform,
+): 'symlink' | 'junction' | 'copy' {
+  if (platform !== 'win32') return 'symlink';
+  return kind === 'dir' ? 'junction' : 'copy';
+}
+
 export async function linkPrivateEntry(
   target: string,
   link: string,
@@ -849,8 +864,9 @@ export async function linkPrivateEntry(
 ) {
   // Windows symlinks need SeCreateSymbolicLinkPrivilege and fail on default
   // consumer installs; junctions for directories and copies for files do not.
-  if (process.platform !== 'win32') return symlink(target, link);
-  if (kind === 'dir') return symlink(target, link, 'junction');
+  const mode = privateLinkMode(kind);
+  if (mode === 'symlink') return symlink(target, link);
+  if (mode === 'junction') return symlink(target, link, 'junction');
   await copyFile(target, link, constants.COPYFILE_EXCL);
 }
 

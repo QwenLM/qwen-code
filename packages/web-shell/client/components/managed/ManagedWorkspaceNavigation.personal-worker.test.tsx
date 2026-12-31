@@ -20,7 +20,10 @@ import {
   makePersonalWorkspace,
   makeWorkerNode,
 } from './compute-nodes/personal-worker-test-fixtures';
-import { notifyManagedWorkspaceRemoval } from './local-workspace-managed-import-state';
+import {
+  notifyManagedWorkspaceRefresh,
+  notifyManagedWorkspaceRemoval,
+} from './local-workspace-managed-import-state';
 import { WorkerGatewayClientError } from './compute-nodes/worker-gateway-client';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -741,6 +744,31 @@ describe('Personal worker workspace navigation', () => {
       expect(onWorkspaceRemoved.mock.calls).toEqual([[workspaceId]]);
       expect(container.textContent).toContain('refresh failed');
       expect(group(workspaceId)).toBeNull();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(document.activeElement).toBe(
+        container.querySelector('span.sr-only'),
+      );
+    });
+
+    it('discards a workspace page that resolves after the removal', async () => {
+      await render({ sessionId: undefined }, catalog);
+      const pending = createDeferred<{
+        data: (typeof workspace)[];
+        supported: boolean;
+      }>();
+      list.mockReturnValueOnce(pending.promise);
+      await act(async () => notifyManagedWorkspaceRefresh(provider.storageKey));
+      expect(list).toHaveBeenCalledTimes(2);
+      list.mockReturnValue(new Promise(() => {}));
+      pending.resolve({ data: [workspace], supported: true });
+      notifyManagedWorkspaceRemoval(provider.storageKey, workspaceId);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(group(workspaceId)).toBeNull();
+      expect(list).toHaveBeenCalledTimes(3);
     });
 
     it('keeps session and unrelated selections on removal or pagination', async () => {
