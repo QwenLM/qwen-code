@@ -113,6 +113,10 @@ function sliceTextForMaxHeight(
 
   const targetMaxHeight = Math.max(Math.round(maxHeight), MINIMUM_MAX_HEIGHT);
   const visibleContentHeight = targetMaxHeight - 1;
+  // A trailing newline must not consume the only row below the overflow banner.
+  if (visibleContentHeight === 1 && text.endsWith('\n')) {
+    text = text.trimEnd();
+  }
   const visualWidth = Math.max(1, Math.floor(maxWidth));
   const visibleLines: Array<{
     text: string;

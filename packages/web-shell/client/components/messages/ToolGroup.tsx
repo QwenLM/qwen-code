@@ -2588,23 +2588,38 @@ export const ToolGroup = memo(function ToolGroup({
   const monitorDetailsRequestRef = useRef<object | null>(null);
   const hasRunningTool = hasActiveAgents(tools);
   const { renderToolHeaderExtra } = useWebShellCustomization();
+  const foregroundActiveTools = tools.filter(
+    (tool) =>
+      isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
+  );
+  const reviewingTools =
+    import.meta.env.MODE !== 'transcript' && tools.length > 1
+      ? foregroundActiveTools.filter(
+          (tool) => tool.autoApproval?.result === 'reviewing',
+        )
+      : [];
+  const reviewingTool =
+    reviewingTools.length === 1 ? reviewingTools[0] : undefined;
+  const onlyReviewing = reviewingTool && foregroundActiveTools.length === 1;
   const commands =
     import.meta.env.MODE !== 'transcript' &&
     transcriptRenderMode === 'interactive' &&
     hasRunningTool &&
     !showGroupContent &&
+    !onlyReviewing &&
     !renderToolHeaderExtra
       ? liveCommands(tools)
       : undefined;
   const activeTool =
-    tools.find(
-      (tool) =>
-        isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
-    ) ?? (tools.length > 0 ? getActiveTool(tools) : undefined);
+    foregroundActiveTools[0] ??
+    (tools.length > 0 ? getActiveTool(tools) : undefined);
   // Single-tool identity stays available for the compact summary and the
   // subagent/monitor drawer shortcut even when thoughts are folded in; only
   // the force-expanded content dump is suppressed for thought groups.
   const singleTool = tools.length === 1 ? tools[0] : undefined;
+  const summaryApproval =
+    singleTool?.autoApproval ??
+    (showGroupContent ? undefined : reviewingTool?.autoApproval);
   const compactToolLines = !!thoughts?.length;
   const singleSubagent =
     singleTool && isSubAgentToolCall(singleTool) ? singleTool : undefined;
@@ -2618,15 +2633,9 @@ export const ToolGroup = memo(function ToolGroup({
   const singleMcpAppResourceUri = singleMcpApp?.resourceUri;
   const hasMcpApp = tools.some((tool) => getMcpAppDisplay(tool.rawOutput));
   const hasWorkflow = tools.some((tool) => isWorkflowToolName(tool.toolName));
-  const hasForegroundActiveTool = tools.some(
-    (tool) =>
-      isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
-  );
   const streamingThought = thoughts?.find((thought) => thought.isStreaming);
   const animateSummary =
-    hasRunningTool && hasForegroundActiveTool
-      ? true
-      : streamingThought !== undefined;
+    foregroundActiveTools.length > 0 || streamingThought !== undefined;
   // A detached agent gets neither the running shimmer nor a ticking timer, so
   // without a marker its card is indistinguishable from a finished one. The
   // marker is CSS-only and only fills the gap where nothing else on the row
@@ -2850,6 +2859,8 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               t('thinking.running')
+            ) : onlyReviewing ? (
+              localizeToolDisplayName(reviewingTool.toolName, t)
             ) : commands ? (
               <LiveCommandSummary commands={commands} />
             ) : singleTool ? (
@@ -2873,9 +2884,12 @@ export const ToolGroup = memo(function ToolGroup({
               )}
           </span>
           {import.meta.env.MODE !== 'transcript' &&
-            singleTool?.autoApproval &&
+            summaryApproval &&
             !(compactToolLines && showGroupContent) && (
-              <AutoApprovalBadge snapshot={singleTool.autoApproval} />
+              <AutoApprovalBadge
+                key={summaryApproval.id}
+                snapshot={summaryApproval}
+              />
             )}
           <span
             className={

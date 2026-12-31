@@ -22,7 +22,10 @@ import {
   toolContainsCallId,
 } from '../toolFormatting';
 import { SubAgentPanel } from './SubAgentPanel';
-import { AutoApprovalDisclosure } from '../AutoApprovalDetails';
+import {
+  AutoApprovalBadge,
+  AutoApprovalDisclosure,
+} from '../AutoApprovalDetails';
 import styles from './ParallelAgentsGroup.module.css';
 
 interface ParallelAgentsGroupProps {
@@ -521,6 +524,11 @@ export function ParallelAgentsGroup({
                           </span>
                         )}
                       </span>
+                      {import.meta.env.MODE !== 'transcript' &&
+                        approvalPending &&
+                        agent.autoApproval && (
+                          <AutoApprovalBadge snapshot={agent.autoApproval} />
+                        )}
                       {(stats.duration || stats.tokens) && (
                         <span className={styles.rowStats}>
                           {stats.duration && <span>{stats.duration}</span>}

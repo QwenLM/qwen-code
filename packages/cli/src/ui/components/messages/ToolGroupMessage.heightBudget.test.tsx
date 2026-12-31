@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Box } from 'ink';
 import { render } from 'ink-testing-library';
 import { describe, it, expect, vi } from 'vitest';
 import type React from 'react';
@@ -111,6 +112,55 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
     expect(frameLines(frame)).toBeLessThanOrEqual(AVAILABLE_TERMINAL_HEIGHT);
   });
 
+  it.each([20, 16, 15])(
+    'preserves MCP headers and long results with Auto in a %i-row live frame',
+    (height) => {
+      const tools = Array.from({ length: 7 }, (_, index) => ({
+        confirmationDetails: undefined,
+        callId: String(index),
+        name: 'mcp__test__run',
+        description: 'row' + index,
+        status: index < 4 ? ToolCallStatus.Success : ToolCallStatus.Executing,
+        resultDisplay: index < 4 ? 'result line\n'.repeat(40) : undefined,
+        autoApproval: {
+          id: String(index),
+          result: 'approved' as const,
+          source: 'policy' as const,
+          stages: [],
+        },
+      }));
+      const group = (
+        <ToolGroupMessage
+          groupId={1}
+          toolCalls={tools}
+          contentWidth={CONTENT_WIDTH}
+          isPending
+          availableTerminalHeight={height}
+        />
+      );
+      const frame = renderWithArgsSetting(group, false).lastFrame() ?? '';
+      if (height === 15) expect(frame).not.toContain('Auto');
+      else expect(frame).toContain('Auto · 7/7 · 7 approved');
+      expect(frame.match(/result line/g)).toHaveLength(4);
+      expect(frame.match(/row\d\b/g)).toEqual(
+        tools.map((tool) => tool.description),
+      );
+      expect(frameLines(frame)).toBeLessThanOrEqual(height);
+      const capped = renderWithArgsSetting(
+        <Box
+          flexDirection="column"
+          flexShrink={0}
+          maxHeight={height}
+          overflow="hidden"
+        >
+          {group}
+        </Box>,
+        false,
+      );
+      expect(capped.lastFrame()).toBe(frame);
+    },
+  );
+
   it('reserves Auto rows for a hidden reviewing snapshot until its delay elapses', async () => {
     vi.useFakeTimers();
     try {
@@ -148,8 +198,10 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
       expect(before).not.toContain('Auto');
       expect(frameLines(before)).toBeLessThanOrEqual(AVAILABLE_TERMINAL_HEIGHT);
       await vi.advanceTimersByTimeAsync(autoApprovalReviewDelayMs);
+      await vi.waitFor(() =>
+        expect(lastFrame()?.match(/Auto · reviewing/g)).toHaveLength(5),
+      );
       const after = lastFrame() ?? '';
-      expect(after.match(/Auto · reviewing/g)).toHaveLength(5);
       expect(frameLines(after)).toBeLessThanOrEqual(AVAILABLE_TERMINAL_HEIGHT);
       expect(frameLines(after)).toBe(frameLines(before) + 5);
       unmount();
