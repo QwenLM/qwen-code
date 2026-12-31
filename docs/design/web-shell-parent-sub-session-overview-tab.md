@@ -46,6 +46,7 @@ To respect the production file-size ratchet on `App.tsx` and `ArtifactPanel.tsx`
 - `ArtifactPanel` adds `'sub_sessions'` to `bodySideTask` (zero outer padding, `overflow: hidden`) so the tab host pins the search box above an independently scrollable list.
 - Like `files` and `web_preview`, open `sub_sessions` tabs stay mounted in a `<div className="h-full" hidden={tab.id !== activeTab?.id}>` wrapper while present in `tabs`.
 - Because `SubSessionsOverview` sets `discoveryCards = []` in `parentScope` mode, keeping the tab mounted introduces zero background polling while retaining search, filter, selection, and scroll state across switches to child `session` tabs.
+- The host normalizes the `App.tsx`-supplied context (and its inline `refresh` closure) into a stable object and is itself memoized, so a mounted-but-hidden overview skips re-renders caused only by unrelated App renders (for example streamed tokens) while still calling the freshest `refresh`.
 
 ### 3. Lifecycle, Persistence, and Workspace Lock
 
@@ -54,6 +55,7 @@ To respect the production file-size ratchet on `App.tsx` and `ArtifactPanel.tsx`
   - During a transient disconnect (`status === 'disconnected'`), `open` becomes `undefined`, while an already-open `sub_sessions` tab remains open.
   - On invalidation for the active session (`managedMode`, `workspaceCwd` change, `lockedWorkspaceCwd` mismatch, or `owner.isCurrent() === false`), the stale `sub_sessions` tab is closed; `lockedWorkspaceTabs` in `utils/composerTasks.ts` also filters mismatched `sub_sessions` tabs immediately.
   - Session switching continues to rely on `App.tsx`'s per-session `ArtifactPanel` state swap without prematurely deleting another session's saved tab.
+  - The focus request carries `{ tabId, seq }` and is consumed only by the matching tab, so a host remounted after a session switch cannot consume a request issued for another session's tab.
 - Tab persistence follows `team` / `swarm` / `artifacts`: `localStorage` stores `{ id, kind: 'sub_sessions', title, sessionId, workspaceCwd }` and restores it only when `!managedMode`, `sessionId` and `workspaceCwd` match the active session, and workspace lock permits it.
 
 ### 4. Container-Responsive Layout

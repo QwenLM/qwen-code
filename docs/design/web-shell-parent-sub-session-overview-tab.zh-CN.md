@@ -46,6 +46,7 @@
 - 在 `ArtifactPanel` 中为 `activeTab?.kind === 'sub_sessions'` 启用 `bodySideTask`（去掉外层 padding 与滚动，由宿主内部固定搜索栏并让列表独立滚动）。
 - 参照 `files` 与 `web_preview` Tab，将已打开的 `sub_sessions` Tab 以 `<div className="h-full" hidden={tab.id !== activeTab?.id}>` 形式保持挂载。
 - 由于 `SubSessionsOverview` 在 `parentScope` 模式下将 `discoveryCards` 置空，挂载保活不会引入额外后台轮询，同时在总览 Tab 与子会话 `session` Tab 之间往返切换时完整保留搜索、筛选、勾选与滚动位置。
+- 宿主会把 `App.tsx` 传入的上下文（含内联 `refresh` 闭包）归一化为稳定对象并对自身做 memo，使挂载保活但隐藏的总览不会因无关的 App 重渲染（例如流式 token）而重渲染，同时始终调用最新的 `refresh`。
 
 ### 3. 生命周期、持久化与工作区锁定
 
@@ -54,6 +55,7 @@
   - 短暂断连（`status === 'disconnected'`）时 `open` 变为 `undefined`，已打开的 `sub_sessions` Tab 保持开启。
   - 当前会话发生 `managedMode` 切换、`workspaceCwd` 变更、`lockedWorkspaceCwd` 不匹配或 `owner.isCurrent() === false` 时关闭失效的 `sub_sessions` Tab；`utils/composerTasks.ts` 的 `lockedWorkspaceTabs` 同步过滤不匹配的 `sub_sessions` Tab。
   - 切换会话时继续交由 `App.tsx` 按会话保存/切换 `ArtifactPanel` 状态，不误删原会话已保存的 Tab。
+  - 焦点请求携带 `{ tabId, seq }` 且只由匹配的 Tab 消费，避免会话切换后重新挂载的宿主误消费其他会话的请求。
 - 持久化遵循 `team` / `swarm` / `artifacts` 模式：`localStorage` 仅记录 `{ id, kind: 'sub_sessions', title, sessionId, workspaceCwd }`，恢复时校验 `!managedMode`、与当前会话 `sessionId`/`workspaceCwd` 一致且符合工作区锁定约束。
 
 ### 4. 容器宽度自适应布局

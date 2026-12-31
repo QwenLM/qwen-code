@@ -52,7 +52,7 @@ describe('SubSessionsOverviewTabHost boundary', () => {
     const consoleError = vi
       .spyOn(console, 'error')
       .mockImplementation(() => {});
-    const onClose = vi.fn();
+    const onCloseTab = vi.fn();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -67,7 +67,7 @@ describe('SubSessionsOverviewTabHost boundary', () => {
               'Sub-sessions',
             )}
             active
-            onClose={onClose}
+            onCloseTab={onCloseTab}
             context={{
               tasks: [],
               refresh: vi.fn(),
@@ -93,7 +93,7 @@ describe('SubSessionsOverviewTabHost boundary', () => {
     );
     expect(back).toBeDefined();
     act(() => back!.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onCloseTab).toHaveBeenCalledWith('sub-sessions:parent-1');
     consoleError.mockRestore();
   });
 });

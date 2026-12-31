@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
     status: string;
   },
   ownerCurrent: true,
+  sessionOverviewRenders: 0,
 }));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -38,40 +39,64 @@ vi.mock('./components/LazyPages', () => ({
       target: { sessionId: string; workspaceCwd: string; label: string },
       options?: { onOpened?: () => void; isCurrent?: () => boolean },
     ) => void;
-  }) => (
-    <div data-testid="overview-body">
-      <input type="search" aria-label="Search sub-sessions" />
-      <div
-        data-web-shell-parent-overview-scroll
-        style={{ height: 80, overflow: 'auto' }}
-      >
-        <button
-          data-testid="mock-open-panel"
-          type="button"
-          onClick={() =>
-            props.onOpenSessionInPanel?.({
-              sessionId: 'child-a1',
-              workspaceCwd: '/ws/a',
-              label: 'Child A1',
-            })
-          }
+  }) => {
+    mocks.sessionOverviewRenders += 1;
+    return (
+      <div data-testid="overview-body">
+        <input type="search" aria-label="Search sub-sessions" />
+        <div
+          data-web-shell-parent-overview-scroll
+          style={{ height: 80, overflow: 'auto' }}
         >
-          Open child
-        </button>
+          <button
+            data-testid="mock-open-panel"
+            type="button"
+            onClick={() =>
+              props.onOpenSessionInPanel?.({
+                sessionId: 'child-a1',
+                workspaceCwd: '/ws/a',
+                label: 'Child A1',
+              })
+            }
+          >
+            Open child
+          </button>
+        </div>
       </div>
-    </div>
-  ),
+    );
+  },
 }));
 
 const { handleDrawerCloseAutoFocus, upsertTab, useParentSubSessionOverview } =
   await import('./App-parent-sub-session-overview');
-const { SubSessionsOverviewTabHost } = await import(
+const { SubSessionsOverviewTabHost, SubSessionsOverviewTabs } = await import(
   './components/overview/SubSessionsOverviewTabHost'
 );
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
+
+describe('upsertTab', () => {
+  it('replaces an existing tab in place instead of appending a duplicate', () => {
+    const tab = createSubSessionsOverviewTab(
+      'parent-1',
+      '/ws/a',
+      'Sub-sessions',
+    );
+    const other = createSubSessionsOverviewTab(
+      'parent-2',
+      '/ws/a',
+      'Sub-sessions',
+    );
+    const once = upsertTab([], tab);
+    expect(once).toEqual([tab]);
+    const replaced = upsertTab(once, { ...tab, title: 'Renamed' });
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0]?.title).toBe('Renamed');
+    expect(upsertTab(replaced, other)).toHaveLength(2);
+  });
+});
 
 describe('useParentSubSessionOverview', () => {
   let container: HTMLDivElement;
@@ -126,7 +151,10 @@ describe('useParentSubSessionOverview', () => {
     expect(latest?.open).toBeTypeOf('function');
     act(() => latest!.open!(trigger));
     expect(currentTabs).toHaveLength(1);
-    expect(latest?.focusRequest).toBe(1);
+    expect(latest?.focusRequest).toEqual({
+      tabId: 'sub-sessions:parent-1',
+      seq: 1,
+    });
 
     mocks.connection = { ...mocks.connection, status: 'disconnected' };
     act(() => root.render(<Probe />));
@@ -144,7 +172,10 @@ describe('useParentSubSessionOverview', () => {
     const reopened = document.createElement('button');
     act(() => latest!.open!(reopened));
     expect(currentTabs).toHaveLength(1);
-    expect(latest?.focusRequest).toBe(2);
+    expect(latest?.focusRequest).toEqual({
+      tabId: 'sub-sessions:parent-1',
+      seq: 2,
+    });
 
     // During a session swap before App's tab-swap effect commits, do not prune.
     mocks.connection = { ...mocks.connection, sessionId: 'parent-2' };
@@ -324,6 +355,30 @@ describe('useParentSubSessionOverview', () => {
     expect(returnToEditor).toHaveBeenCalledTimes(1);
     expect(triggerRef.current).toBeNull();
   });
+
+  it('prefers the composer over a still-connected trigger when a composer-driven close requested it', () => {
+    const trigger = document.createElement('button');
+    document.body.appendChild(trigger);
+    const triggerFocus = vi.spyOn(trigger, 'focus');
+    const composer = vi.fn();
+    const composerFocusRef = { current: composer as (() => void) | null };
+    const triggerRef = { current: trigger as HTMLElement | null };
+    const returnToEditor = vi.fn();
+    const event = new Event('close', { cancelable: true });
+    handleDrawerCloseAutoFocus(
+      event,
+      composerFocusRef,
+      triggerRef,
+      returnToEditor,
+    );
+    expect(event.defaultPrevented).toBe(true);
+    expect(composer).toHaveBeenCalledTimes(1);
+    expect(triggerFocus).not.toHaveBeenCalled();
+    expect(returnToEditor).not.toHaveBeenCalled();
+    expect(composerFocusRef.current).toBeNull();
+    expect(triggerRef.current).toBeNull();
+    trigger.remove();
+  });
 });
 
 describe('SubSessionsOverviewTabHost', () => {
@@ -348,7 +403,7 @@ describe('SubSessionsOverviewTabHost', () => {
   });
 
   it('keeps the overview tab open when opening a child session in the panel and guards stale owners', () => {
-    const onClose = vi.fn();
+    const onCloseTab = vi.fn();
     const onOpenSessionInPanel = vi.fn();
     const tab = createSubSessionsOverviewTab(
       'parent-1',
@@ -361,13 +416,13 @@ describe('SubSessionsOverviewTabHost', () => {
           <SubSessionsOverviewTabHost
             tab={tab}
             active
-            onClose={onClose}
+            onCloseTab={onCloseTab}
             context={{
               tasks: [],
               refresh: vi.fn(),
               onOpenSession: vi.fn(),
               onOpenSessionInPanel,
-              focusRequest: 1,
+              focusRequest: { tabId: tab.id, seq: 1 },
             }}
           />
         </I18nProvider>,
@@ -383,7 +438,7 @@ describe('SubSessionsOverviewTabHost', () => {
     )!;
     act(() => open.click());
     expect(onOpenSessionInPanel).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onCloseTab).not.toHaveBeenCalled();
 
     const options = onOpenSessionInPanel.mock.calls[0]![1] as {
       onOpened?: () => void;
@@ -394,6 +449,73 @@ describe('SubSessionsOverviewTabHost', () => {
 
     mocks.ownerCurrent = false;
     expect(options.isCurrent()).toBe(false);
+  });
+
+  it('does not steal focus when the focus request belongs to another session tab', () => {
+    const tab = createSubSessionsOverviewTab(
+      'parent-1',
+      '/ws/a',
+      'Sub-sessions',
+    );
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionsOverviewTabHost
+            tab={tab}
+            active
+            onCloseTab={vi.fn()}
+            context={{
+              tasks: [],
+              refresh: vi.fn(),
+              onOpenSession: vi.fn(),
+              focusRequest: { tabId: 'sub-sessions:parent-2', seq: 2 },
+            }}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const search = document.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    expect(document.activeElement).not.toBe(search);
+  });
+
+  it('skips re-rendering a hidden overview when only the context object identity churns', () => {
+    const tab = createSubSessionsOverviewTab(
+      'parent-1',
+      '/ws/a',
+      'Sub-sessions',
+    );
+    const tabs: ArtifactPanelTab[] = [tab];
+    const tasks: [] = [];
+    const onCloseTab = vi.fn();
+    const onOpenSession = vi.fn();
+    const onOpenSessionInPanel = vi.fn();
+    const render = (refresh: () => void) =>
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SubSessionsOverviewTabs
+              tabs={tabs}
+              activeTabId="session:child"
+              onCloseTab={onCloseTab}
+              context={{
+                tasks,
+                refresh,
+                managedMode: false,
+                onOpenSession,
+                onOpenSessionInPanel,
+              }}
+            />
+          </I18nProvider>,
+        ),
+      );
+    render(() => {});
+    const first = mocks.sessionOverviewRenders;
+    expect(first).toBeGreaterThan(0);
+    render(() => {});
+    render(() => {});
+    expect(mocks.sessionOverviewRenders).toBe(first);
   });
 
   it('preserves scrollTop when hidden and restored across tab switches', () => {
@@ -409,7 +531,7 @@ describe('SubSessionsOverviewTabHost', () => {
             <SubSessionsOverviewTabHost
               tab={tab}
               active={active}
-              onClose={vi.fn()}
+              onCloseTab={vi.fn()}
               context={{
                 tasks: [],
                 refresh: vi.fn(),

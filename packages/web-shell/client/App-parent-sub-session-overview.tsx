@@ -95,7 +95,10 @@ export function useParentSubSessionOverview(
     owner: ReturnType<typeof guard.capture>;
     tabId: string;
   }>();
-  const [focusRequest, setFocusRequest] = useState(0);
+  const [focusRequest, setFocusRequest] = useState<{
+    tabId: string;
+    seq: number;
+  }>();
   const {
     tabs,
     open: panelOpen,
@@ -182,7 +185,10 @@ export function useParentSubSessionOverview(
               owner: guard.capture(),
               tabId: tab.id,
             });
-            setFocusRequest((count) => count + 1);
+            setFocusRequest((previous) => ({
+              tabId: tab.id,
+              seq: (previous?.seq ?? 0) + 1,
+            }));
             openTab(tab);
           }
         : undefined,

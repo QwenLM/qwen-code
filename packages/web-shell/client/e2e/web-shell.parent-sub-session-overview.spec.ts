@@ -177,17 +177,27 @@ for (const mobile of [false, true]) {
       expect(new Set(taskRequests)).toEqual(
         new Set([`/session/${sessionId}/tasks`]),
       );
-      expect(
-        await panel.evaluate(
-          (el) =>
-            el.scrollWidth <= el.clientWidth &&
-            el.getBoundingClientRect().top >= 0 &&
-            el.getBoundingClientRect().bottom <= window.innerHeight &&
-            Array.from(el.querySelectorAll('button')).every(
-              (b) => b.getBoundingClientRect().right <= window.innerWidth,
+      const geometry = await panel.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          overflowX: el.scrollWidth - el.clientWidth,
+          top: rect.top,
+          bottom: rect.bottom,
+          viewportHeight: window.innerHeight,
+          widestButtonRight: Math.max(
+            ...Array.from(el.querySelectorAll('button')).map(
+              (button) => button.getBoundingClientRect().right,
             ),
-        ),
-      ).toBe(true);
+          ),
+          viewportWidth: window.innerWidth,
+        };
+      });
+      expect(geometry.overflowX).toBeLessThanOrEqual(0);
+      expect(geometry.top).toBeGreaterThanOrEqual(0);
+      expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight);
+      expect(geometry.widestButtonRight).toBeLessThanOrEqual(
+        geometry.viewportWidth,
+      );
       await page.screenshot({ path: testInfo.outputPath('overview.png') });
       await rows.last().scrollIntoViewIfNeeded();
       await expect(rows.last()).toBeInViewport();
@@ -468,14 +478,155 @@ for (const mobile of [false, true]) {
       await expect(overviewTab).toBeVisible();
       await expect(overviewTab).toHaveAttribute('aria-selected', 'false');
 
-      // Switching back to the kept-alive overview tab preserves the search query.
-      if (mobile) await overviewTab.tap();
-      else await overviewTab.click();
+      // Re-entering from the composer chip must reactivate the kept-alive
+      // overview tab (mobile exercises the tab strip instead).
+      if (mobile) {
+        await overviewTab.tap();
+      } else {
+        await page
+          .getByTestId('composer-task-chips')
+          .locator('button[data-kind="session"][data-fleet="true"]')
+          .click();
+        await page.getByTestId('composer-fleet-open-overview').click();
+      }
       await expect(panel).toBeVisible();
+      await expect(overviewTab).toHaveAttribute('aria-selected', 'true');
       await expect(search).toHaveValue('Other');
       await expect(
         panel.locator('[data-web-shell-subsession-row]'),
       ).toHaveCount(1);
+    });
+
+    test('restores the overview tab after a reload and prunes a foreign persisted tab', async ({
+      page,
+    }, testInfo) => {
+      const events = [
+        userTextEvent('Review launches', { id: 1 }),
+        turnCompleteEvent('done', { id: 2 }),
+      ];
+      const workspaceCwd = '/tmp/qwen-web-shell-e2e';
+      const scenario = createWebShellDaemonScenario({
+        events,
+        capabilities: {
+          features: [
+            ...DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+            'session_sub_session_send',
+          ],
+        },
+      });
+      const daemon = await installMockDaemon(page, scenario, {
+        baseURL: String(testInfo.project.use.baseURL),
+      });
+      const { sessionId } = scenario;
+      await page.route(
+        (url) =>
+          url.pathname.endsWith(`/session/${sessionId}/tasks`) &&
+          url.searchParams.get('includeSubSessions') === 'true',
+        (route) =>
+          route.fulfill({
+            json: {
+              v: 1,
+              sessionId,
+              now: Date.now(),
+              tasks: [],
+              subSessions: [
+                {
+                  kind: 'session',
+                  id: 'task-1',
+                  sessionId: 'launch-1',
+                  label: 'Review module 1',
+                  workspaceCwd,
+                  status: 'running',
+                  startTime: 1,
+                  runtimeMs: 10,
+                  byPerson: false,
+                },
+                {
+                  kind: 'session',
+                  id: 'task-2',
+                  sessionId: 'launch-2',
+                  label: 'Review module 2',
+                  workspaceCwd,
+                  status: 'running',
+                  startTime: 2,
+                  runtimeMs: 10,
+                  byPerson: false,
+                },
+              ],
+            },
+          }),
+      );
+      await page.goto(
+        `/session/${sessionId}?theme=${mobile ? 'dark' : 'light'}`,
+      );
+      await daemon.sse.waitForConnection(sessionId);
+      await daemon.sendEvent(
+        replayCompleteEvent({ sessionId, replayedCount: events.length }),
+      );
+      await page
+        .getByTestId('composer-task-chips')
+        .locator('button[data-kind="session"][data-fleet="true"]')
+        .click();
+      const entry = page.getByTestId('composer-fleet-open-overview');
+      if (mobile) await entry.tap();
+      else await entry.click();
+      const panel = page.getByTestId('parent-sub-session-overview-tab');
+      await expect(panel).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              window.localStorage.getItem(
+                'qwen-code-web-shell-right-panel-state',
+              ) ?? '',
+          ),
+        )
+        .toContain('sub_sessions');
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              window.localStorage.getItem(
+                'qwen-code-web-shell-right-panel-state',
+              ) ?? '',
+          ),
+        )
+        .toContain('"open":true');
+
+      // A persisted overview tab from another session must be pruned on restore.
+      await page.evaluate(() => {
+        const key = 'qwen-code-web-shell-right-panel-state';
+        const states = JSON.parse(
+          window.localStorage.getItem(key) ?? '{}',
+        ) as Record<string, unknown>;
+        for (const [stateKey, value] of Object.entries(states)) {
+          if (stateKey === 'v' || !value || typeof value !== 'object') {
+            continue;
+          }
+          const state = value as { tabs?: unknown[] };
+          state.tabs ??= [];
+          state.tabs.push({
+            id: 'sub-sessions:foreign-session',
+            kind: 'sub_sessions',
+            title: 'Sub-sessions',
+            sessionId: 'foreign-session',
+            workspaceCwd: '/tmp/qwen-web-shell-e2e',
+          });
+        }
+        window.localStorage.setItem(key, JSON.stringify(states));
+      });
+      await page.reload();
+
+      await expect(panel).toBeVisible();
+      await expect(page.getByRole('tab', { name: 'Sub-sessions' })).toHaveCount(
+        1,
+      );
+      await expect(
+        page.getByRole('tab', { name: 'Sub-sessions' }),
+      ).toHaveAttribute('aria-selected', 'true');
+      await expect(
+        panel.locator('[data-web-shell-subsession-row]'),
+      ).toHaveCount(2);
     });
 
     test('keeps the overview reachable after acknowledging all issues', async ({

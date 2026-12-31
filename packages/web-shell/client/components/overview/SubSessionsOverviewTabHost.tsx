@@ -5,8 +5,11 @@
  */
 
 import {
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   type ComponentProps,
   type UIEvent,
@@ -36,7 +39,7 @@ export interface SubSessionsOverviewTabContext {
   managedMode?: boolean;
   onOpenSession: OverviewPanelProps['onOpenSession'];
   onOpenSessionInPanel?: OverviewPanelProps['onOpenSessionInPanel'];
-  focusRequest?: number;
+  focusRequest?: { tabId: string; seq: number };
 }
 
 export function SubSessionsOverviewTabIcon({
@@ -47,16 +50,63 @@ export function SubSessionsOverviewTabIcon({
   return <GitForkIcon className={className} strokeWidth={1.6} />;
 }
 
-export function SubSessionsOverviewTabHost({
+/**
+ * `App.tsx` rebuilds the context object (and its inline `refresh` closure) on
+ * every render, including each streamed token. Normalize it to a stable object
+ * so a mounted-but-hidden overview host skips those re-renders while still
+ * calling the freshest `refresh`.
+ */
+function useStableOverviewContext(
+  context: SubSessionsOverviewTabContext | undefined,
+): SubSessionsOverviewTabContext | undefined {
+  const refreshRef = useRef(context?.refresh);
+  refreshRef.current = context?.refresh;
+  const stableRefresh = useCallback(() => {
+    refreshRef.current?.();
+  }, []);
+  const hasContext = Boolean(context);
+  const tasks = context?.tasks;
+  const workspaceCwd = context?.workspaceCwd;
+  const managedMode = context?.managedMode;
+  const onOpenSession = context?.onOpenSession;
+  const onOpenSessionInPanel = context?.onOpenSessionInPanel;
+  const focusRequest = context?.focusRequest;
+  return useMemo(
+    () =>
+      hasContext && tasks && onOpenSession
+        ? {
+            tasks,
+            refresh: stableRefresh,
+            workspaceCwd,
+            managedMode,
+            onOpenSession,
+            onOpenSessionInPanel,
+            focusRequest,
+          }
+        : undefined,
+    [
+      focusRequest,
+      hasContext,
+      managedMode,
+      onOpenSession,
+      onOpenSessionInPanel,
+      stableRefresh,
+      tasks,
+      workspaceCwd,
+    ],
+  );
+}
+
+function SubSessionsOverviewTabHostImpl({
   tab,
   active,
   context,
-  onClose,
+  onCloseTab,
 }: {
   tab: SubSessionsOverviewPanelTabData;
   active: boolean;
   context: SubSessionsOverviewTabContext;
-  onClose: () => void;
+  onCloseTab: (tabId: string) => void;
 }) {
   const { sessionId, workspaceCwd } = useConnection();
   const guard = useDaemonSessionOwnerGuard();
@@ -92,11 +142,14 @@ export function SubSessionsOverviewTabHost({
     }
   }, [active]);
 
-  const focusRequest = context.focusRequest ?? 0;
+  // Only a request bound to this tab may pull focus; a counter alone would let
+  // a remounted host for session A consume a request made in session B.
+  const requested =
+    context.focusRequest?.tabId === tab.id ? context.focusRequest.seq : 0;
   useEffect(() => {
-    if (!active || focusRequest <= 0) return;
-    if (lastFocusRequestRef.current === focusRequest) return;
-    lastFocusRequestRef.current = focusRequest;
+    if (!active || requested <= 0) return;
+    if (lastFocusRequestRef.current === requested) return;
+    lastFocusRequestRef.current = requested;
     const host = hostRef.current;
     if (!host) return;
     const coarsePointer =
@@ -129,7 +182,7 @@ export function SubSessionsOverviewTabHost({
     });
     observer.observe(host, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [active, focusRequest]);
+  }, [active, requested]);
 
   const valid = isSubSessionsOverviewTabValid(tab, {
     managedMode: Boolean(context.managedMode),
@@ -157,7 +210,7 @@ export function SubSessionsOverviewTabHost({
       data-testid="parent-sub-session-overview-tab"
       onScrollCapture={handleScrollCapture}
     >
-      <PageBoundary onBack={onClose}>
+      <PageBoundary onBack={() => onCloseTab(tab.id)}>
         <SessionOverviewPanel
           parentScope={{
             sessionId: tab.sessionId,
@@ -185,6 +238,10 @@ export function SubSessionsOverviewTabHost({
   );
 }
 
+const MemoizedSubSessionsOverviewTabHost = memo(SubSessionsOverviewTabHostImpl);
+
+export const SubSessionsOverviewTabHost = MemoizedSubSessionsOverviewTabHost;
+
 export function SubSessionsOverviewTabs({
   tabs,
   activeTabId,
@@ -196,7 +253,8 @@ export function SubSessionsOverviewTabs({
   context?: SubSessionsOverviewTabContext;
   onCloseTab: (tabId: string) => void;
 }) {
-  if (!context) return null;
+  const stableContext = useStableOverviewContext(context);
+  if (!stableContext) return null;
   return (
     <>
       {tabs
@@ -206,11 +264,11 @@ export function SubSessionsOverviewTabs({
         )
         .map((tab) => (
           <div key={tab.id} className="h-full" hidden={tab.id !== activeTabId}>
-            <SubSessionsOverviewTabHost
+            <MemoizedSubSessionsOverviewTabHost
               tab={tab}
               active={tab.id === activeTabId}
-              context={context}
-              onClose={() => onCloseTab(tab.id)}
+              context={stableContext}
+              onCloseTab={onCloseTab}
             />
           </div>
         ))}
