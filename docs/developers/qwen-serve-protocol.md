@@ -3647,8 +3647,8 @@ that digest and the new name, and answers `{"changed": false, "exists": true}`
 when the name is taken (as does `save-copy`, which also takes
 `{"changed": false, "exists": true}` from its colliding write). Both save
 actions write a new project workflow only, never overwrite, and require a
-trusted folder; `preview-run`, `save-run` and `save-copy` require a
-session-bound client id (`client_id_required` otherwise). A retry or rerun
+trusted folder; `preview-run` and `save-run` require a session-bound client id
+(`client_id_required` otherwise). A retry or rerun
 replays the original run's own `args` and `sourceRef` — that is what makes it
 the same run — so those fields are ignored alongside the control actions.
 

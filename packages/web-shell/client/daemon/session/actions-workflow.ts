@@ -49,11 +49,13 @@ export function createWorkflowSaveActions(
     },
     async saveWorkflowCopy(name, script, expectedSessionId) {
       const session = sessionRef.current;
-      const commands = getConnection().supportedCommands;
+      const { status, supportedCommands: commands } = getConnection();
       if (
+        status !== 'connected' ||
         !session ||
         session.sessionId !== expectedSessionId ||
         commands?.sessionId !== expectedSessionId ||
+        !commands.workflowsEnabled ||
         commands.workflowToolFeatures?.saveCopy !== true
       )
         return { changed: false };

@@ -413,6 +413,7 @@ export function WorkflowRunsPage({
                         selectedWorkflow?.name === workflow.name &&
                         selectedWorkflow.source === workflow.source;
                       const detailId = `workflow-saved-detail-${workflow.source}-${workflow.name}`;
+                      const draftKey = `${connection.sessionId ?? ''}:${workflow.source}:${workflow.name}`;
                       return (
                         <div
                           key={`${workflow.source}:${workflow.name}`}
@@ -478,16 +479,11 @@ export function WorkflowRunsPage({
                                 recentRunsByName.get(workflow.name) ?? []
                               }
                               showSource={showSource}
-                              draft={
-                                scriptDrafts[
-                                  `${workflow.source}:${workflow.name}`
-                                ]
-                              }
+                              draft={scriptDrafts[draftKey]}
                               onDraftChange={(draft) =>
                                 setScriptDrafts((current) => ({
                                   ...current,
-                                  [`${workflow.source}:${workflow.name}`]:
-                                    draft,
+                                  [draftKey]: draft,
                                 }))
                               }
                               onToggleSource={() =>

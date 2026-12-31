@@ -196,7 +196,7 @@ it('does not turn absent counters or synthetic checkpoint zeros into measurement
     error: interrupted,
   });
   expect(rows().slice(1)).toEqual([
-    ['Duration (ms)', '200', '0', '-200'],
+    ['Duration (ms)', '200', 'Unknown', 'Unknown'],
     ['Output tokens', '0', 'Unknown', 'Unknown'],
     ['Agents dispatched', '3', 'Unknown', 'Unknown'],
     ['Agents finished', '2', 'Unknown', 'Unknown'],

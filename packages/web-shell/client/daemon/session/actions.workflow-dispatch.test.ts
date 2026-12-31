@@ -20,6 +20,7 @@ function connection(sessionId: string): DaemonConnectionState {
       sessionId,
       availableCommands: [],
       availableSkills: [],
+      workflowsEnabled: true,
       savedWorkflows: [{ name: 'audit', source: 'project' }],
       workflowToolFeatures: {
         sourceRef: true,

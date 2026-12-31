@@ -116,7 +116,7 @@ function recorded(run: Run) {
   return (
     interrupted
       ? [
-          duration,
+          duration && duration > 0 ? duration : undefined,
           undefined,
           run.agentsDispatched > 0 ? run.agentsDispatched : undefined,
           run.agentsCompleted > 0 ? run.agentsCompleted : undefined,
@@ -212,7 +212,7 @@ export function WorkflowRunComparison({
                 <th className="w-1/3">{text.metric}</th>
                 <th>A</th>
                 <th>B</th>
-                <th>B − A</th>
+                <th dir="ltr">B − A</th>
               </tr>
             </thead>
             <tbody>

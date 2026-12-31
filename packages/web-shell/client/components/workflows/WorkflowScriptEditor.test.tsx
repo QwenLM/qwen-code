@@ -163,6 +163,37 @@ it('localizes the editor in Traditional Chinese', async () => {
   expect(host.textContent).toContain('編輯副本');
 });
 
+it('keeps the draft baseline across a remount and flags a stale original', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <WorkflowScriptEditor
+        sessionId="s"
+        initialScript="return 1"
+        original={{ ...original, script: 'return 1' }}
+        draft={{
+          open: true,
+          script: 'return 2',
+          name: 'copy',
+          baseScript: 'return 0',
+        }}
+      />,
+    ),
+  );
+  actions.readSavedWorkflow.mockResolvedValueOnce({
+    ...original,
+    script: 'return 1',
+  });
+  const save = Array.from(host.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Save a copy',
+  )!;
+  await act(async () => save.click());
+  expect(actions.saveWorkflowCopy).not.toHaveBeenCalled();
+  expect(host.querySelector('[role=alert]')).not.toBeNull();
+});
+
 it('hides the edit entry when the session cannot save copies', async () => {
   connection.supportedCommands.workflowToolFeatures.saveCopy = false;
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

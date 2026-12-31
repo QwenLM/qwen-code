@@ -572,6 +572,97 @@ describe('WorkflowRunsPage', () => {
     ).toBe('return 42');
   });
 
+  it('keeps drafts isolated per session and restores them on return', async () => {
+    connectionMock.supportedCommands.savedWorkflows = [
+      { name: 'deep-review', source: 'project' },
+    ];
+    const detail = {
+      v: 1 as const,
+      sessionId: 'session-1',
+      name: 'deep-review',
+      source: 'project' as const,
+      scriptPath: '/repo/.qwen/workflows/deep-review.js',
+      script: 'return 1',
+      meta: null,
+    };
+    readSavedWorkflowMock.mockResolvedValue(detail);
+    const container = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: [],
+    });
+    const toggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show details for deep-review"]',
+      )!;
+    const editButton = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Edit a copy',
+      );
+    await act(async () => toggle().click());
+    await act(async () => editButton()!.click());
+    await fill(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )!,
+      'return 42',
+    );
+
+    const rerender = () =>
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage
+            onCreateViaChat={createViaChatMock}
+            onWorkflowRunStarted={workflowRunStartedMock}
+          />
+        </I18nProvider>,
+      );
+    connectionMock.sessionId = 'session-2';
+    connectionMock.supportedCommands.sessionId = 'session-2';
+    getWorkflowTasksMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-2',
+      now: 20_000,
+      tasks: [],
+    });
+    readSavedWorkflowMock.mockResolvedValue({
+      ...detail,
+      sessionId: 'session-2',
+    });
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    expect(
+      container.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
+    expect(editButton()).toBeDefined();
+
+    connectionMock.sessionId = 'session-1';
+    connectionMock.supportedCommands.sessionId = 'session-1';
+    getWorkflowTasksMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 30_000,
+      tasks: [],
+    });
+    readSavedWorkflowMock.mockResolvedValue(detail);
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+  });
+
   it('hides the copy editor when the session cannot save copies', async () => {
     connectionMock.supportedCommands.workflowToolFeatures.saveCopy = false;
     connectionMock.supportedCommands.savedWorkflows = [

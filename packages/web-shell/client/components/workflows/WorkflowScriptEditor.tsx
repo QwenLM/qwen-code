@@ -20,6 +20,7 @@ export interface WorkflowScriptDraft {
   open: boolean;
   script: string;
   name: string;
+  baseScript: string;
 }
 
 const messages = {
@@ -160,6 +161,9 @@ export function WorkflowScriptEditor({
   const [open, setOpen] = useState(draft?.open ?? !original);
   const [script, setScript] = useState(draft?.script ?? initialScript);
   const [name, setName] = useState(draft?.name ?? '');
+  const [baseScript, setBaseScript] = useState(
+    draft?.baseScript ?? initialScript,
+  );
   const [state, setState] = useState<
     'idle' | 'pending' | 'stale' | 'failed' | 'saved' | 'taken'
   >('idle');
@@ -181,10 +185,11 @@ export function WorkflowScriptEditor({
   }, []);
 
   function updateDraft(next: Partial<WorkflowScriptDraft>) {
-    const value = { open, script, name, ...next };
+    const value = { open, script, name, baseScript, ...next };
     setOpen(value.open);
     setScript(value.script);
     setName(value.name);
+    setBaseScript(value.baseScript);
     onDraftChange?.(value);
   }
 
@@ -202,7 +207,7 @@ export function WorkflowScriptEditor({
           current.name !== original.name ||
           current.source !== original.source ||
           current.scriptPath !== original.scriptPath ||
-          current.script !== original.script
+          current.script !== baseScript
         ) {
           setState('stale');
           return;
@@ -225,7 +230,12 @@ export function WorkflowScriptEditor({
           disabled={pending}
           aria-expanded={open}
           onClick={() => {
-            updateDraft({ open: !open, script: initialScript, name: '' });
+            updateDraft({
+              open: !open,
+              script: initialScript,
+              name: '',
+              baseScript: initialScript,
+            });
             setState('idle');
           }}
         >
