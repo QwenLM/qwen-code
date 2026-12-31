@@ -2262,8 +2262,7 @@ function isDeferredSkillBlock(block: DaemonToolTranscriptBlock): boolean {
 
 function isSkillTranscriptBlock(block: DaemonToolTranscriptBlock): boolean {
   if (
-    (block.toolName !== undefined &&
-      (isSkillToolName(block.toolName) || isSkillLabel(block.toolName))) ||
+    (block.toolName !== undefined && isSkillToolName(block.toolName)) ||
     isDeferredSkillBlock(block)
   ) {
     return true;
