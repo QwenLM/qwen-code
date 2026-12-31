@@ -43,6 +43,7 @@ import {
 } from '../agents/session-agents/envelope.js';
 import { formatPeerEnvelope } from '../ipc/peer-envelope.js';
 import { renderSessionReferences } from '../services/session-reference-context.js';
+import { TEXT_ATTACHMENT_METADATA } from '../services/text-attachment-context.js';
 import {
   markApiHistoryDeliveredNotificationTurn,
   markApiHistoryDirectoryContext,
@@ -931,6 +932,35 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     expect(history).toHaveLength(MAX_TRANSCRIPT_MESSAGES + 3);
     expect(extractEarlierUserIntent(history)).toEqual(
       EMPTY_EARLIER_USER_INTENT,
+    );
+  });
+
+  it('does not promote attached text resources into earlier user intent', () => {
+    const history: Content[] = [
+      {
+        role: 'user',
+        parts: [
+          { text: 'Summarize the attached doc' },
+          {
+            text: 'File: x\nATTACHMENT_BODY_MUST_NOT_LEAK',
+            partMetadata: {
+              [TEXT_ATTACHMENT_METADATA]: { uri: 'x', absolutePath: '/abs/x' },
+            },
+          },
+          {
+            text: 'File: file:///tmp/unmarked.txt\nUNMARKED_ATTACHMENT_BODY_MUST_NOT_LEAK',
+          },
+        ],
+      },
+      ...makeToolExchangePairs(21),
+    ];
+
+    const snapshot = extractEarlierUserIntent(history);
+    expect(snapshot.entries).toEqual([
+      { ordinal: 1, text: 'Summarize the attached doc' },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toContain(
+      'ATTACHMENT_BODY_MUST_NOT_LEAK',
     );
   });
 });

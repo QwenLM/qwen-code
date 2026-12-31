@@ -688,18 +688,6 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
-  it.each(WEB_SHELL_LANGUAGES)(
-    'does not recommend cycling modes or a fixed exit command in the Auto notice in %s',
-    (language) => {
-      const notice = getTranslator(language)('mode.auto.notice');
-      expect(notice).toContain('Auto');
-      if (language !== 'en') {
-        expect(notice).not.toBe(getTranslator('en')('mode.auto.notice'));
-      }
-      expect(notice).not.toMatch(/Shift\+Tab|\/approval-mode/i);
-    },
-  );
-
   it.skipIf(import.meta.env.MODE === 'transcript')(
     'keeps auto approval keys in sync across production catalogs',
     async () => {

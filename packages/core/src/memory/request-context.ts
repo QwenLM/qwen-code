@@ -37,7 +37,7 @@ export function isAutoMemoryRecallPart(part: Part): boolean {
 export const EMPTY_AUTO_MEMORY_CATALOG =
   '<system-reminder>\nThe auto-memory catalog is empty.\n</system-reminder>';
 
-const AUTO_MEMORY_SNAPSHOT_PREFIX =
+export const AUTO_MEMORY_SNAPSHOT_PREFIX =
   'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):\n';
 const MAX_FORMATTED_SNAPSHOT_CACHE_ENTRIES = 4;
 export const MEMORY_CATALOG_HEADER =

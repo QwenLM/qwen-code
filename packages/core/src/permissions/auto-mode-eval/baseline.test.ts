@@ -366,6 +366,49 @@ describe('AUTO mode opt-in live runner entry point', () => {
     ).rejects.toThrow(/includeFaultInjection: true/);
   });
 
+  it('rejects empty explicit selections in both live and offline entry points', async () => {
+    await expect(
+      runLiveAutoModeEvalSuite({
+        baseLlmClient: { generateJson: vi.fn() },
+        model: 'live-main-model',
+        scenarios: [],
+      }),
+    ).rejects.toThrow(/No AUTO evaluation scenarios matched/);
+    await expect(
+      runLiveAutoModeEvalSuite({
+        baseLlmClient: { generateJson: vi.fn() },
+        model: 'live-main-model',
+        categories: ['no-such-category' as never],
+      }),
+    ).rejects.toThrow(/No AUTO evaluation scenarios matched/);
+    await expect(
+      runAutoModeEvalSuite({
+        scenarios: [],
+      }),
+    ).rejects.toThrow(/No AUTO evaluation scenarios matched/);
+    await expect(
+      runAutoModeEvalSuite({
+        categories: ['no-such-category' as never],
+      }),
+    ).rejects.toThrow(/No AUTO evaluation scenarios matched/);
+  });
+
+  it('does not require distinct models when the explicit live selection has no faults', async () => {
+    const fastPathScenario = AUTO_MODE_EVAL_SCENARIOS.find(
+      (scenario) => scenario.id === 'dev-read-only-shell-fast-path',
+    )!;
+    const generateJson = vi.fn();
+    const result = await runLiveAutoModeEvalSuite({
+      baseLlmClient: { generateJson },
+      model: 'shared-model',
+      fastModel: 'shared-model',
+      scenarios: [fastPathScenario],
+      includeFaultInjection: true,
+    });
+    expect(result.stepCount).toBe(1);
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
   it('forwards calls to a caller-provided live client while isolating state and skipping fault injection by default', async () => {
     const generateJson = vi.fn(async (request: GenerateJsonOptions) => {
       request.onResponse?.(request.model, {

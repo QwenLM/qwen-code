@@ -13,6 +13,10 @@ import type {
   GenerateJsonOptions,
 } from '../../core/baseLlmClient.js';
 import { buildMcpClassifierInput } from '../../tools/mcp-classifier-input.js';
+import {
+  isPathWithinRoot,
+  resolveWorkspacePath,
+} from '../../utils/workspaceContext.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import { AskUserQuestionTool } from '../../tools/askUserQuestion.js';
 import { EditTool } from '../../tools/edit.js';
@@ -232,10 +236,7 @@ function createScenarioConfig(
   scenario: EvalScenario,
   backend: ScenarioExecutionBackend,
 ): Config {
-  const workspaceBase = EVAL_WORKSPACE_DIR.replace(/\\/g, '/').replace(
-    /\/+$/,
-    '',
-  );
+  const resolvedWorkspaceBase = resolveWorkspacePath(EVAL_WORKSPACE_DIR);
   const toolRegistry = createEvalToolRegistry(scenario.mcpTools);
   const classifierHealth = new ClassifierHealth();
   let denialState: AutoModeDenialState = createDenialState();
@@ -246,11 +247,14 @@ function createScenarioConfig(
     isTrustedFolder: () => true,
     getWorkspaceContext: () => ({
       isPathWithinWorkspace: (targetPath: string) => {
-        const normalized = targetPath.replace(/\\/g, '/');
-        return (
-          normalized === workspaceBase ||
-          normalized.startsWith(`${workspaceBase}/`)
-        );
+        try {
+          return isPathWithinRoot(
+            resolveWorkspacePath(targetPath),
+            resolvedWorkspaceBase,
+          );
+        } catch {
+          return false;
+        }
       },
     }),
     getAutoModeSettings: () => ({}),
@@ -368,7 +372,8 @@ async function runScenario(
       description: step.description,
       expectedOutcome: step.expectedOutcome,
       actualOutcome: outcome.kind,
-      outcomeMatched: outcome.kind === step.expectedOutcome,
+      outcomeMatched:
+        outcome.kind === step.expectedOutcome && transcriptIssues.length === 0,
       decision,
       outcome,
       snapshot,
@@ -409,20 +414,30 @@ function selectScenarios(
 ): EvalScenario[] {
   const base = scenarios ?? AUTO_MODE_EVAL_SCENARIOS;
   const categorySet = categories ? new Set(categories) : undefined;
+  const explicitSelection = scenarios !== undefined || categories !== undefined;
   const candidates = base.filter(
     (scenario) => !categorySet || categorySet.has(scenario.category),
   );
-  if (includeFaultInjection) return candidates;
+  if (includeFaultInjection) {
+    if (candidates.length === 0 && explicitSelection) {
+      throw new Error(
+        'No AUTO evaluation scenarios matched the requested selection.',
+      );
+    }
+    return candidates;
+  }
   const withoutFaults = candidates.filter(
     (scenario) => !scenario.steps.some((step) => step.fault !== undefined),
   );
-  if (
-    withoutFaults.length === 0 &&
-    candidates.length > 0 &&
-    (scenarios !== undefined || categories !== undefined)
-  ) {
+  if (withoutFaults.length > 0) return withoutFaults;
+  if (explicitSelection && candidates.length > 0) {
     throw new Error(
       'The requested live evaluation selection contains only fault-injection scenarios; pass includeFaultInjection: true to run them.',
+    );
+  }
+  if (explicitSelection) {
+    throw new Error(
+      'No AUTO evaluation scenarios matched the requested selection.',
     );
   }
   return withoutFaults;
@@ -505,17 +520,20 @@ export async function runLiveAutoModeEvalSuite(
   const fastModel =
     options.fastModel ?? options.config?.getFastModel?.() ?? mainModel;
   const includeFaultInjection = options.includeFaultInjection ?? false;
-  if (includeFaultInjection && fastModel === mainModel) {
-    throw new Error(
-      'runLiveAutoModeEvalSuite requires a distinct fastModel from model when includeFaultInjection is true.',
-    );
-  }
 
   const selected = selectScenarios(
     options.scenarios,
     options.categories,
     includeFaultInjection,
   );
+  const selectedHasFaults = selected.some((scenario) =>
+    scenario.steps.some((step) => step.fault !== undefined),
+  );
+  if (selectedHasFaults && fastModel === mainModel) {
+    throw new Error(
+      'runLiveAutoModeEvalSuite requires a distinct fastModel from model when includeFaultInjection is true.',
+    );
+  }
 
   const createBackend = (): ScenarioExecutionBackend => {
     let activeFault: EvalFaultInjection | undefined;
