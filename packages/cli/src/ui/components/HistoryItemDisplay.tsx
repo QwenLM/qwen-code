@@ -94,6 +94,7 @@ import {
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { ICON } from '../constants.js';
 import { getSystemNoticeGroup } from '../utils/system-notice.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 
 interface HistoryItemDisplayProps {
   item: HistoryItem;
@@ -239,7 +240,7 @@ const ClickableThinkMessage: React.FC<{
     <Box
       ref={isActive ? ref : undefined}
       backgroundColor={
-        hovered && clickable ? theme.background.surface : undefined
+        hovered && clickable ? getInteractiveSurfaceBg() : undefined
       }
     >
       <ThinkMessage

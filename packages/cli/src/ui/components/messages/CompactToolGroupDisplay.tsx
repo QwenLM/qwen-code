@@ -24,6 +24,7 @@ import {
   ToolStatusIndicator,
 } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
+import { ShimmerText } from '../shared/ShimmerText.js';
 import { formatDuration } from '../../utils/formatters.js';
 import { theme } from '../../semantic-colors.js';
 
@@ -132,6 +133,12 @@ export const CompactToolGroupDisplay: FC<
     getElapsedTimeReservedWidth(activeTool, overallStatus),
     Math.max(0, contentWidth - STATUS_INDICATOR_WIDTH - 12),
   );
+  const summary = buildToolSummary(
+    toolCalls,
+    isActive,
+    allowReadPreview ? contentWidth - STATUS_INDICATOR_WIDTH - timerWidth : 0,
+    { hideDetails },
+  );
 
   return (
     <Box flexDirection="row" width={contentWidth} height={1}>
@@ -141,15 +148,11 @@ export const CompactToolGroupDisplay: FC<
           wrap="truncate-end"
           color={isActive ? theme.text.primary : theme.text.secondary}
         >
-          {buildToolSummary(
-            toolCalls,
-            isActive,
-            allowReadPreview
-              ? contentWidth - STATUS_INDICATOR_WIDTH - timerWidth
-              : 0,
-            { hideDetails },
-          )}
-          {isActive && <Text key="ellipsis">…</Text>}
+          <ShimmerText
+            text={`${summary}${isActive ? '…' : ''}`}
+            active={overallStatus === ToolCallStatus.Executing}
+            color={isActive ? theme.text.primary : theme.text.secondary}
+          />
           {hint && (
             <Text color={theme.text.secondary}>
               {' · '}

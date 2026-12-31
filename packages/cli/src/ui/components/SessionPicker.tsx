@@ -429,14 +429,10 @@ export function SessionPicker(props: SessionPickerProps) {
                   )
                 );
               }}
-              onHoverIndex={(index) => {
-                if (index >= 0 && index < picker.filteredSessions.length) {
-                  picker.setSelectedIndex(index);
-                }
-              }}
+              onHoverIndex={(index) => picker.hoverIndex(index)}
               onSelectIndex={(index) => picker.activateIndex(index)}
               onWheel={(direction) =>
-                picker.moveSelection(direction === 'up' ? -1 : 1)
+                picker.scrollByWheel(direction === 'up' ? -1 : 1)
               }
             />
           )}

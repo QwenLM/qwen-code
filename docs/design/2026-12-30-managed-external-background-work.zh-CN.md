@@ -145,7 +145,7 @@ Worker 在对认证（attestation）和安装 Session 上下文的回答中，�
 只有以下条件全部满足时，Worker 才声明支持：
 
 - 它是外部 Worker，并以 `developer-process-group` 模式运行扩展包。
-- `QWEN_MANAGED_RUNTIME_OBSERVATION` 不是 `0`。开启后台工作不需要任何设置。
+- `QWEN_MANAGED_RUNTIME_OBSERVATION` 没有设置，或者是 `1`。开启后台工作不需要任何设置。其他任何值都会关闭它，例如 `0`、`false` 或空值，所以写错不会误打开。
 - 它的 ledger 能提供第 5 节的证明。这排除了设置 `QWEN_MANAGED_HOOK_CGROUP_ROOT` 的 Worker，它现在不提供证明。
 
 Broker 把最新的声明与连接一起保存在内存中，不随绑定保存，因为同一位置可能启动另一个版本的 Worker。Broker 允许向声明了支持的 Worker 发送后台调用，并在给 Harness 的 acquire 回答中加入 `backgroundWork: true`。

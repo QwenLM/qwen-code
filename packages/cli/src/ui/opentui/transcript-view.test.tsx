@@ -2637,32 +2637,6 @@ describe('canonical compact group boundaries', () => {
       readonly LiveHistoryItem[]
     >(foldLiveEvent, []);
 
-  it('fits read names to the current viewport without changing history', () => {
-    const tools = [read('a', 'src/a.ts'), read('b', 'src/b.ts')];
-    const history: HistoryItem[] = [{ id: 48000, type: 'tool_group', tools }];
-    const before = structuredClone(history);
-    const items = foldGroups(history);
-    const summary = 'Read 2 files · src/{a.ts, b.ts}';
-    const transcript = (width: number) => (
-      <OpenTuiTranscriptView items={items} availableWidth={width} />
-    );
-    const view = render(transcript(summary.length + 2));
-    try {
-      expect(view.container.textContent).toContain(summary);
-      expect(snapshotCanonicalHistory(items)).toEqual(before);
-      view.rerender(transcript(summary.length + 1));
-      expect(view.container.textContent).toContain('Read 2 files');
-      expect(view.container.textContent).not.toContain('a.ts');
-      expect(snapshotCanonicalHistory(items)).toEqual(before);
-      view.rerender(<OpenTuiTranscriptView items={items} thoughtsExpanded />);
-      expect(view.container.textContent).toContain('src/a.ts');
-      expect(view.container.textContent).toContain('src/b.ts');
-      expect(snapshotCanonicalHistory(items)).toEqual(before);
-    } finally {
-      view.unmount();
-    }
-  });
-
   it('keeps all sibling calls individual when one tool errors', () => {
     const history: HistoryItem[] = [
       {

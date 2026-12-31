@@ -25,6 +25,24 @@ import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { components } from './generated/managed-agent-api';
 import { useManagedGitHubPrs } from './use-managed-github-prs';
 
+async function openWorkspaceMenu(label: string) {
+  const trigger = await screen.findByRole('button', {
+    name: `Workspace actions: ${label}`,
+  });
+  fireEvent(
+    trigger,
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+  );
+  await screen.findByRole('menu');
+}
+
+function clickWorkspaceMenuItem(name: string) {
+  fireEvent(
+    screen.getByRole('menuitem', { name }),
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+  );
+}
+
 type Preview = components['schemas']['WebShellPrPreview'];
 type PreviewApi = NonNullable<
   NonNullable<ManagedAgentProvider['githubPrs']>['preview']
@@ -179,10 +197,8 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
     }
 
     const view = render(<Host revision={0} />);
-    const eye = await screen.findByRole('button', {
-      name: 'PR quick preview: Alpha',
-    });
-    fireEvent.click(eye);
+    await openWorkspaceMenu('Alpha');
+    clickWorkspaceMenuItem('PR quick preview');
     await screen.findByText('#42 Preview row');
     expect(previewList).toHaveBeenCalledTimes(1);
     expect(previewList.mock.calls[0][0]).toMatchObject({
@@ -197,9 +213,8 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
     expect(listWorkspaces).toHaveBeenCalledTimes(2);
     expect(previewList).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'PR quick preview: Alpha' }),
-    );
+    await openWorkspaceMenu('Alpha');
+    clickWorkspaceMenuItem('PR quick preview');
     await screen.findByText('#42 Preview row');
     expect(previewList).toHaveBeenCalledTimes(2);
     expect('summaryCacheMode' in previewList.mock.calls[1][0]).toBe(false);
@@ -256,10 +271,8 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
       </I18nProvider>,
     );
 
-    const eye = await screen.findByRole('button', {
-      name: 'PR quick preview: Alpha',
-    });
-    fireEvent.click(eye);
+    await openWorkspaceMenu('Alpha');
+    clickWorkspaceMenuItem('PR quick preview');
     expect(open.mock.lastCall).toEqual([
       'ws-a',
       'Alpha',
@@ -278,7 +291,8 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
           .hasAttribute('disabled'),
       ).toBe(false),
     );
-    fireEvent.click(eye);
+    await openWorkspaceMenu('Alpha');
+    clickWorkspaceMenuItem('PR quick preview');
     expect(open.mock.lastCall).toEqual([
       'ws-a',
       'Alpha',
@@ -292,7 +306,8 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
       screen.getByRole('button', { name: 'Load more Workspace' }),
     );
     await waitFor(() => expect(listWorkspaces).toHaveBeenCalledTimes(3));
-    fireEvent.click(eye);
+    await openWorkspaceMenu('Alpha');
+    clickWorkspaceMenuItem('PR quick preview');
     expect(open.mock.lastCall).toEqual([
       'ws-a',
       'Alpha',
@@ -350,10 +365,8 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
     }
 
     render(<Host />);
-    const plainButton = await screen.findByRole('button', {
-      name: 'Pull requests: Alpha',
-    });
-    fireEvent.click(plainButton);
+    await openWorkspaceMenu('Alpha');
+    clickWorkspaceMenuItem('Pull requests');
 
     await screen.findByRole('dialog', { name: 'Pull requests · Alpha' });
     await waitFor(() => expect(listWorkspacePrs).toHaveBeenCalled());
@@ -392,9 +405,8 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
         />
       </I18nProvider>,
     );
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pull requests: Alpha' }),
-    );
+    await openWorkspaceMenu('Alpha');
+    clickWorkspaceMenuItem('Pull requests');
     expect(open.mock.lastCall).toEqual(['ws-a', 'Alpha', 'src']);
   });
 
@@ -438,19 +450,15 @@ describe('ManagedWorkspaceNavigation preview cache negotiation', () => {
       </PersonalWorkerCatalogContext.Provider>,
     );
 
-    await screen.findByRole('button', { name: 'PR quick preview: Beta' });
+    await openWorkspaceMenu('Alpha');
     expect(
-      screen.queryByRole('button', { name: 'PR quick preview: Alpha' }),
+      screen.queryByRole('menuitem', { name: 'PR quick preview' }),
     ).toBeNull();
-
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pull requests: Alpha' }),
-    );
+    clickWorkspaceMenuItem('Pull requests');
     expect(open.mock.lastCall).toEqual(['ws-a', 'Alpha', 'src']);
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'PR quick preview: Beta' }),
-    );
+    await openWorkspaceMenu('Beta');
+    clickWorkspaceMenuItem('PR quick preview');
     expect(open.mock.lastCall).toEqual([
       'ws-b',
       'Beta',
