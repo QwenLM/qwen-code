@@ -102,23 +102,12 @@ function moduleSpecifierText(
 
 function importDeclarationHasRuntimeValue(node: ts.ImportDeclaration): boolean {
   const clause = node.importClause;
-  if (!clause) return true;
-  if (clause.isTypeOnly) return false;
-  if (clause.name) return true;
-  const bindings = clause.namedBindings;
-  if (!bindings) return false;
-  if (ts.isNamespaceImport(bindings)) return true;
-  if (bindings.elements.length === 0) return true;
-  return bindings.elements.some((element) => !element.isTypeOnly);
+  // Inline `type` specifiers still emit an empty runtime import under verbatimModuleSyntax.
+  return !clause || !clause.isTypeOnly;
 }
 
 function exportDeclarationHasRuntimeValue(node: ts.ExportDeclaration): boolean {
-  if (node.isTypeOnly) return false;
-  const clause = node.exportClause;
-  if (!clause) return true;
-  if (ts.isNamespaceExport(clause)) return true;
-  if (clause.elements.length === 0) return true;
-  return clause.elements.some((element) => !element.isTypeOnly);
+  return !node.isTypeOnly;
 }
 
 function resolveLocalSourceImport(
@@ -558,6 +547,7 @@ describe('CLI entry import boundary', () => {
     );
 
     expect(graph.localFiles).toContain('src/managed-local-serve.ts');
+    expect(graph.localFiles).toContain('src/serve-option-validation.ts');
     expect(graph.localFiles).not.toContain('src/run-qwen-serve.ts');
     expect(
       graph.unresolvedLocalImports.filter(
