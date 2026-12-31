@@ -50,16 +50,18 @@ export function InboxModelPools({
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
   const { copy, confirm } = inboxModelPoolMessages[language];
   const maintenance = pools.filter((pool) => pool.purpose === 'maintenance');
-  const defaultHint = pools.some(
+  const maintenanceConflict = pools.some(
     (pool, i) =>
       pool.purpose === 'maintenance' && errors.has(`pool:${i}:routing`),
-  )
-    ? undefined
-    : maintenance.some((pool) => pool.costTier === 'flash')
-      ? 'flashDefault'
-      : maintenance.length === 1 && maintenance[0].costTier === 'high'
-        ? 'highDefault'
-        : undefined;
+  );
+  let defaultHint: string | undefined;
+  if (!maintenanceConflict) {
+    if (maintenance.some((pool) => pool.costTier === 'flash')) {
+      defaultHint = 'flashDefault';
+    } else if (maintenance.length === 1 && maintenance[0].costTier === 'high') {
+      defaultHint = 'highDefault';
+    }
+  }
   const prefix = useId();
   const root = useRef<HTMLElement>(null);
   const focus = useRef<string | null>(null);

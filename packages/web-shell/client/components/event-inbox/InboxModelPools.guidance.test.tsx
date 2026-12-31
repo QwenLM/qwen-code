@@ -71,6 +71,21 @@ it('does not suggest maintenance routing for development alone', () => {
   expect(screen.queryByText(/Matching confirmed preferences/)).toBeNull();
 });
 
+it('keeps the maintenance default visible when development pools conflict', () => {
+  setup(
+    [
+      flash,
+      { ...high, purpose: 'development' },
+      { ...flash, id: 'c', purpose: 'development' },
+    ],
+    new Map([
+      ['pool:1:routing', 'routingConflict'],
+      ['pool:2:routing', 'routingConflict'],
+    ]),
+  );
+  expect(screen.getByText(/Flash is the default/)).toBeTruthy();
+});
+
 it('explains pauses without advertising a default for conflicting maintenance pools', () => {
   setup(
     [flash, { ...flash, id: 'b' }],

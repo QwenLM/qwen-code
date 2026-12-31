@@ -9,7 +9,7 @@ import {
   type WebShellLanguage,
 } from '../../i18n-language';
 
-const messages = {
+export const inboxCaseRoutingMessages = {
   selected: [
     'Model routing: selected',
     '模型路由：已选择',
@@ -191,5 +191,6 @@ const messages = {
 
 export function routingMessages(language: WebShellLanguage) {
   const index = WEB_SHELL_LANGUAGES.indexOf(language);
-  return (key: keyof typeof messages) => messages[key][index];
+  return (key: keyof typeof inboxCaseRoutingMessages) =>
+    inboxCaseRoutingMessages[key][index];
 }
