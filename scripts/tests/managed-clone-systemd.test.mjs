@@ -52,7 +52,7 @@ test('Clone examples cannot start, install or pull in another role', () => {
   }
 });
 
-test('shipped units retain their Worker policies and exclude Clone examples', () => {
+test('shipped distribution retains Worker policies and excludes Clone', () => {
   const shipped = new URL('distribution/systemd/', server);
   for (const [unit, mode] of [
     ['qwen-managed-agent-server.service', 'process'],
@@ -68,20 +68,23 @@ test('shipped units retain their Worker policies and exclude Clone examples', ()
   ]) {
     assert.ok(shippedFiles.includes(unit), unit);
   }
-  for (const name of shippedFiles) {
-    assert.doesNotMatch(
-      readFileSync(new URL(name, shipped), 'utf8'),
-      /qwen-clone-|qwenclone\.slice/,
-      name,
-    );
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      assert.doesNotMatch(entry.name, /clone/i, entry.name);
+      assert.equal(entry.isSymbolicLink(), false, entry.name);
+      const url = new URL(
+        `${entry.name}${entry.isDirectory() ? '/' : ''}`,
+        dir,
+      );
+      if (entry.isDirectory()) walk(url);
+      else files.push({ name: entry.name, url });
+    }
+  };
+  walk(new URL('distribution/', server));
+  for (const { name, url } of files) {
+    assert.doesNotMatch(readFileSync(url, 'utf8'), /clone/i, name);
   }
-  assert.doesNotMatch(
-    readFileSync(
-      new URL('distribution/bin/qwen-managed-agent-upgrade.mjs', server),
-      'utf8',
-    ),
-    /clone-systemd|qwen-clone-/,
-  );
   const packager = new URL(
     '../package-managed-agent-reference.mjs',
     import.meta.url,
