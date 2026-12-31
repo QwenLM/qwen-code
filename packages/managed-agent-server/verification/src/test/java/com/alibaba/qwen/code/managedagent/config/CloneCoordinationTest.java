@@ -37,6 +37,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -322,8 +323,8 @@ class CloneCoordinationTest {
                 } else {
                     assertThat(result).isNull();
                     assertThat(events).doesNotContain("SERVER:ADMITTED");
-                    verify(channels.constructed().get(base), atLeastOnce()).close();
-                    verify(channels.constructed().get(base + 1), atLeastOnce()).close();
+                    verify(channels.constructed().get(base), timeout(2000).atLeastOnce()).close();
+                    verify(channels.constructed().get(base + 1), timeout(2000).atLeastOnce()).close();
                 }
                 client.close();
                 verify(channels.constructed().get(base), atLeastOnce()).close();

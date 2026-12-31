@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.config.CloneManagement.Role;
 import java.io.IOException;
 import java.nio.channels.ServerSocketChannel;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -42,8 +43,10 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     private final CloneManagement relayChannel;
     private final CloneManagement serverChannel;
     private final AtomicBoolean sealed = new AtomicBoolean();
+    private final CountDownLatch localRevoked = new CountDownLatch(1);
     private volatile boolean relayIssued;
     private volatile Runnable localRevoke;
+    private volatile Thread revokingThread;
 
     CloneCoordination(Endpoint relay, Endpoint server, Supervisor supervisor) {
         binding = relay.binding();
@@ -174,21 +177,29 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
                 && observed(Role.RELAY, Fact.EXITED, budget) && observed(Role.SERVER, Fact.EXITED, budget);
     }
 
+    // Callback threads must never wait on another channel's close latch.
     @Override
-    public synchronized void lost() {
-        boolean firstSeal = sealed.compareAndSet(false, true);
-        Runnable revoke = firstSeal ? localRevoke : null;
-        signal(relayChannel::close);
-        signal(serverChannel::close);
-        if (!firstSeal) {
+    public void lost() {
+        if (!sealed.compareAndSet(false, true)) {
             return;
         }
+        revokingThread = Thread.currentThread();
+        Runnable revoke;
+        synchronized (this) {
+            revoke = localRevoke;
+        }
+        asyncSignal("clone-relay-disconnect", relayChannel::close);
+        asyncSignal("clone-server-disconnect", serverChannel::close);
         asyncSignal("clone-freeze", () -> supervisor.freeze(binding));
         asyncSignal("clone-revoke-relay", () -> supervisor.revoke(binding, Role.RELAY));
         asyncSignal("clone-revoke-server", () -> supervisor.revoke(binding, Role.SERVER));
         asyncSignal("clone-cutoff", () -> supervisor.cutOff(binding));
-        if (revoke != null) {
-            signal(revoke);
+        try {
+            if (revoke != null) {
+                signal(revoke);
+            }
+        } finally {
+            localRevoked.countDown();
         }
     }
 
@@ -212,5 +223,14 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     @Override
     public void close() {
         lost();
+        signal(relayChannel::close);
+        signal(serverChannel::close);
+        if (revokingThread != Thread.currentThread()) {
+            try {
+                localRevoked.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 }
