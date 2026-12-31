@@ -265,7 +265,7 @@ describe('QwenAcpServer W2 language and workspace directory control methods', ()
       server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
         v: 1,
         revision: 1,
-        kind: 'permissions',
+        kind: 'skills',
         tightening: false,
         cwd: project,
       }),

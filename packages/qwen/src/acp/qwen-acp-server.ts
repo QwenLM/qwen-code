@@ -50,6 +50,7 @@ import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   CHILD_NOTIFICATIONS,
   MID_TURN_SEND_NOW_METHOD,
+  PERMISSIONS_SET_RULES_METHOD,
   PROMPT_CANCEL_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -805,6 +806,7 @@ export class QwenAcpServer extends AcpServer {
     );
     const workspaceDirectoryHandlers = createWorkspaceDirectoryHandlers({
       applySettingsChange: this.workspaceReload.applySettingsChange,
+      setPermissionRules: this.workspaceReload.setPermissionRules,
       getPrimaryDirectory,
       isTrusted: isWorkspaceTrusted,
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
@@ -1081,6 +1083,8 @@ export class QwenAcpServer extends AcpServer {
         languageHandlers.userLanguage(request),
       [SERVE_CONTROL_EXT_METHODS.workspaceReload]: (request) =>
         this.workspaceReload.reload(request),
+      [PERMISSIONS_SET_RULES_METHOD]: (request) =>
+        workspaceDirectoryHandlers.setPermissionRules(request),
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]: (request) =>
         workspaceDirectoryHandlers.workspaceChange(request),
       [SERVE_CONTROL_EXT_METHODS.workspaceDirectories]: (request) =>

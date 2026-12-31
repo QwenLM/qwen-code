@@ -15,6 +15,10 @@ import type {
   WorkspaceDirectoriesParams,
   WorkspaceDirectoriesResult,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  PermissionRulesParams,
+  QwenPermissionSettings,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   deleteCommentJsonProperty,
@@ -55,7 +59,11 @@ export interface WorkspaceDirectoriesHost {
     options?: { persist?: boolean },
   ): Promise<SessionDirectoryMutationResult>;
   isTrusted?(workspaceDir: string): boolean;
-  applySettingsChange?(cwd: string, tightening: boolean): Promise<void>;
+  applySettingsChange?(
+    cwd: string,
+    tightening: boolean,
+    permissionScope?: 'user' | 'workspace',
+  ): Promise<void>;
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
@@ -463,7 +471,6 @@ export async function handleWorkspaceDirectories(
 }
 
 const UNPORTED_WORKSPACE_CHANGE_KINDS = new Set([
-  'permissions',
   'sessionWorkflow',
   'modelProviders',
   'skills',
@@ -485,7 +492,7 @@ export async function handleWorkspaceDirectoryChange(
       SERVE_CONTROL_EXT_METHODS.workspaceChange,
     );
   }
-  if (kind !== 'directories' && kind !== 'settings') {
+  if (kind !== 'directories' && kind !== 'settings' && kind !== 'permissions') {
     throw RequestError.invalidParams(
       undefined,
       'Unsupported workspace change kind',
@@ -508,12 +515,17 @@ export async function handleWorkspaceDirectoryChange(
       'Invalid workspace change envelope',
     );
   }
-  if (kind === 'settings') {
+  if (kind === 'settings' || kind === 'permissions') {
     if (!host.applySettingsChange)
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.workspaceChange,
       );
-    await host.applySettingsChange(cwd, tightening);
+    const scope =
+      kind === 'permissions' ? (raw['scope'] ?? 'workspace') : undefined;
+    if (scope !== undefined && scope !== 'workspace' && scope !== 'user') {
+      throw RequestError.invalidParams(undefined, 'Invalid permission scope');
+    }
+    await host.applySettingsChange(cwd, tightening, scope);
     return { v: 1, revision, acknowledged: true };
   }
   const action = raw['action'];
@@ -572,8 +584,15 @@ export function createWorkspaceDirectoriesHandler(
 
 /** Serializes workspace directory + sibling change calls on one ACP server. */
 export function createWorkspaceDirectoryHandlers(
-  host: WorkspaceDirectoriesHost,
+  host: WorkspaceDirectoriesHost & {
+    setPermissionRules(
+      params: PermissionRulesParams,
+    ): Promise<QwenPermissionSettings>;
+  },
 ): {
+  setPermissionRules(
+    params: PermissionRulesParams,
+  ): Promise<QwenPermissionSettings>;
   workspaceDirectories: (
     params: WorkspaceDirectoriesParams,
   ) => Promise<WorkspaceDirectoriesResult>;
@@ -591,6 +610,8 @@ export function createWorkspaceDirectoryHandlers(
     return run;
   };
   return {
+    setPermissionRules: (params) =>
+      enqueue(() => host.setPermissionRules(params)),
     workspaceDirectories: (params) =>
       enqueue(() => handleWorkspaceDirectories(params, host)),
     workspaceChange: (params) =>
