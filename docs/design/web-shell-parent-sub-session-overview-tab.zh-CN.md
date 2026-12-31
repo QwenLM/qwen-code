@@ -37,15 +37,15 @@
   - 提供纯函数：`subSessionsOverviewTabId`、`parsePersistedSubSessionsOverviewTab`、`serializePersistedSubSessionsOverviewTab`、`restoreSubSessionsOverviewTab`、`isSubSessionsOverviewTabValid`。
 - `packages/web-shell/client/components/overview/SubSessionsOverviewTabHost.tsx`（及 `.module.css`）：
   - 导出 `SubSessionsOverviewTabIcon`（`GitForkIcon`）与 `SubSessionsOverviewTabHost`。
-  - 提供占满高度的纵向 Flex 容器（带 `container-type: inline-size`），内包 `<PageBoundary onBack={onClose}>` 与 `<SessionOverviewPanel parentScope={...} />`。
+  - 提供占满高度的纵向 Flex 容器（带 `container-type: inline-size`），内包 `<PageBoundary onBack={() => onCloseTab(tab.id)}>` 与 `<SessionOverviewPanel parentScope={...} pollingPaused={!active} />`。
   - 点击打开子会话时向 `onOpenSessionInPanel` 传入 `{ isCurrent }`（结合组件挂载状态与 `useDaemonSessionOwnerGuard`），**不再传入 `onOpened: close`**，从而保留总览 Tab。
-  - 在显式打开或重复触发时通过递增 `focusRequest` 将焦点移入总览搜索框（不可用时回退到宿主容器）。
+  - 在显式打开或重复触发时将焦点移入总览搜索框（不可用时回退到宿主容器）；焦点请求 `{ tabId, seq }` 与该 Tab 绑定。
 
 ### 2. `ArtifactPanel` 保活渲染
 
 - 在 `ArtifactPanel` 中为 `activeTab?.kind === 'sub_sessions'` 启用 `bodySideTask`（去掉外层 padding 与滚动，由宿主内部固定搜索栏并让列表独立滚动）。
 - 参照 `files` 与 `web_preview` Tab，将已打开的 `sub_sessions` Tab 以 `<div className="h-full" hidden={tab.id !== activeTab?.id}>` 形式保持挂载。
-- 由于 `SubSessionsOverview` 在 `parentScope` 模式下将 `discoveryCards` 置空，挂载保活不会引入额外后台轮询，同时在总览 Tab 与子会话 `session` Tab 之间往返切换时完整保留搜索、筛选、勾选与滚动位置。
+- 由于 `SubSessionsOverview` 在 `parentScope` 模式下将 `discoveryCards` 置空，保活宿主会传入 `pollingPaused={!active}`，使面板的列表、实时状态与状态轮询在隐藏时保持空闲；行数据仍由父会话的 `tasks` 实时属性驱动，搜索、筛选、勾选与滚动位置在切换子会话 Tab 后保持。
 - 宿主会把 `App.tsx` 传入的上下文（含内联 `refresh` 闭包）归一化为稳定对象并对自身做 memo，使挂载保活但隐藏的总览不会因无关的 App 重渲染（例如流式 token）而重渲染，同时始终调用最新的 `refresh`。
 
 ### 3. 生命周期、持久化与工作区锁定
@@ -68,6 +68,7 @@
 - `ComposerTaskChips` 的两个 `composer-fleet-open-overview` 入口（集群弹层内按钮与全部确认后的独立芯片）移除 `aria-haspopup="dialog"`，与右侧 Tab 行为一致。
 - `EnvironmentPanel` 的「子会话」分区头增加可选 `onOpenSubSessionsOverview` 动作按钮（`data-testid="environment-sub-sessions-open-overview"`，沿用定时任务分区的 `sectionHeaderRow` + `sectionHeaderAction` 样式）。
 - 从触发按钮打开面板（当 `ArtifactPanel` 此前关闭）时在 `artifactPanelTriggerRef` 记录触发元素；无论是抽屉模式还是桌面停靠模式，关闭面板后若触发按钮仍挂载则恢复焦点到该按钮，若触发按钮已消失（例如子会话全部清空）则回退聚焦到输入框。
+- 从总览打开子会话会使宿主隐藏，持有焦点的行按钮会失去焦点落到 `document.body`；打开成功后宿主会把焦点移到同一面板中新选中的 Tab，保持键盘用户方向感。
 
 ## 验收标准
 
@@ -77,3 +78,4 @@
 4. 批量追派 `<Dialog>` 与批量停止 `<AlertDialog>` 在停靠、抽屉与全屏状态下均正常叠在面板上方，无弹窗套弹窗。
 5. 短暂断连保持 Tab 打开；工作区锁定不匹配、会话所有权失效或切入 `managedMode` 时自动清理；懒加载失败隔离在 `PageBoundary` 内且点击返回可关闭该 Tab。
 6. 关闭由触发按钮打开的 `ArtifactPanel` 时，触发按钮仍在 DOM 中则焦点回到触发按钮，已卸载则回退至父会话输入框。
+7. 总览在子会话标签页背后隐藏时，除应用自身基线外不产生任何会话列表或状态轮询（由父会话总览 E2E 固定）。

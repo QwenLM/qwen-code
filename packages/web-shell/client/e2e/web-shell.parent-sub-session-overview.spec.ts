@@ -27,6 +27,9 @@ for (const mobile of [false, true]) {
     test('search all launches in the right-panel tab and return to the parent', async ({
       page,
     }, testInfo) => {
+      // Large fleet + batch dialog + fullscreen round trips exceed the default
+      // budget on busy CI hosts.
+      test.setTimeout(90_000);
       const events = [
         userTextEvent('Review launches', { id: 1 }),
         assistantTextEvent('Review progress and next steps.\n\n'.repeat(100), {
@@ -211,9 +214,19 @@ for (const mobile of [false, true]) {
       const select = rows.locator('[data-web-shell-subsession-select]');
       if (mobile) await select.tap();
       else await select.click();
-      await expect(
-        panel.locator('[data-web-shell-subsession-batch-follow-up]'),
-      ).toBeEnabled();
+      const batchFollowUp = panel.locator(
+        '[data-web-shell-subsession-batch-follow-up]',
+      );
+      await expect(batchFollowUp).toBeEnabled();
+      // The batch dialog must stack above the docked panel or the mobile drawer.
+      if (mobile) await batchFollowUp.tap();
+      else await batchFollowUp.click();
+      const followUpDialog = page.getByTestId('subsessions-follow-up-dialog');
+      await expect(followUpDialog).toBeVisible();
+      await expect(followUpDialog.getByRole('textbox')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(followUpDialog).toHaveCount(0);
+      await expect(panel).toBeVisible();
       await search.fill('');
       const waitingFilter = panel.locator(
         '[data-web-shell-subsession-filter="waiting"]',
@@ -475,8 +488,32 @@ for (const mobile of [false, true]) {
       const overviewTab = page.getByRole('tab', { name: 'Sub-sessions' });
       await expect(childTab).toBeVisible();
       await expect(childTab).toHaveAttribute('aria-selected', 'true');
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const el = document.activeElement as HTMLElement | null;
+            return (
+              el?.getAttribute('role') === 'tab' &&
+              el.getAttribute('aria-selected') === 'true'
+            );
+          }),
+        )
+        .toBe(true);
       await expect(overviewTab).toBeVisible();
       await expect(overviewTab).toHaveAttribute('aria-selected', 'false');
+
+      // Keep-alive must not poll the session list while the overview is hidden.
+      const hiddenListRequests: string[] = [];
+      const recordHiddenList = (request: { url(): string }) => {
+        const url = new URL(request.url());
+        if (url.pathname.endsWith('/sessions')) {
+          hiddenListRequests.push(url.pathname);
+        }
+      };
+      page.on('request', recordHiddenList);
+      await page.waitForTimeout(4000);
+      page.off('request', recordHiddenList);
+      expect(hiddenListRequests).toEqual([]);
 
       // Re-entering from the composer chip must reactivate the kept-alive
       // overview tab (mobile exercises the tab strip instead).
@@ -617,7 +654,12 @@ for (const mobile of [false, true]) {
       });
       await page.reload();
 
-      await expect(panel).toBeVisible();
+      // A cold bootstrap (session context + replay) can outlast the default
+      // expect budget on a loaded host; wait for the composer first.
+      await expect(
+        page.locator('[data-web-shell-composer-editor]').first(),
+      ).toBeVisible({ timeout: 45_000 });
+      await expect(panel).toBeVisible({ timeout: 30_000 });
       await expect(page.getByRole('tab', { name: 'Sub-sessions' })).toHaveCount(
         1,
       );

@@ -444,11 +444,62 @@ describe('SubSessionsOverviewTabHost', () => {
       onOpened?: () => void;
       isCurrent: () => boolean;
     };
-    expect(options.onOpened).toBeUndefined();
+    expect(typeof options.onOpened).toBe('function');
     expect(options.isCurrent()).toBe(true);
 
     mocks.ownerCurrent = false;
     expect(options.isCurrent()).toBe(false);
+  });
+
+  it('hands focus to the newly selected panel tab after opening a child', () => {
+    const tab = createSubSessionsOverviewTab(
+      'parent-1',
+      '/ws/a',
+      'Sub-sessions',
+    );
+    const onOpenSessionInPanel = vi.fn(
+      (
+        _target: unknown,
+        options?: { onOpened?: () => void; isCurrent?: () => boolean },
+      ) => options?.onOpened?.(),
+    );
+    const render = (active: boolean) =>
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <aside>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                data-testid="selected-child-tab"
+              >
+                Child
+              </button>
+              <SubSessionsOverviewTabHost
+                tab={tab}
+                active={active}
+                onCloseTab={vi.fn()}
+                context={{
+                  tasks: [],
+                  refresh: vi.fn(),
+                  onOpenSession: vi.fn(),
+                  onOpenSessionInPanel,
+                }}
+              />
+            </aside>
+          </I18nProvider>,
+        ),
+      );
+    render(true);
+    const open = document.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-open-panel"]',
+    )!;
+    act(() => open.click());
+    render(false);
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="selected-child-tab"]'),
+    );
   });
 
   it('does not steal focus when the focus request belongs to another session tab', () => {

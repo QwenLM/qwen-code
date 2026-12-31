@@ -37,15 +37,15 @@ To respect the production file-size ratchet on `App.tsx` and `ArtifactPanel.tsx`
   - Pure helpers for persistence and lifecycle checks: `subSessionsOverviewTabId`, `parsePersistedSubSessionsOverviewTab`, `serializePersistedSubSessionsOverviewTab`, `restoreSubSessionsOverviewTab`, `isSubSessionsOverviewTabValid`.
 - `packages/web-shell/client/components/overview/SubSessionsOverviewTabHost.tsx` (+ `.module.css`):
   - Exports `SubSessionsOverviewTabIcon` (`GitForkIcon`) and `SubSessionsOverviewTabHost`.
-  - Renders a full-height flex column (`container-type: inline-size`) wrapping `<PageBoundary onBack={onClose}>` and `<SessionOverviewPanel parentScope={...} />`.
+  - Renders a full-height flex column (`container-type: inline-size`) wrapping `<PageBoundary onBack={() => onCloseTab(tab.id)}>` and `<SessionOverviewPanel parentScope={...} pollingPaused={!active} />`.
   - Keeps the tab open when a child row opens in `ArtifactPanel`: passes `onOpenSessionInPanel(target, { isCurrent })` **without** `onOpened: close`, guarding stale async probes with both mount state and `useDaemonSessionOwnerGuard`.
-  - Moves focus to the overview search input (falling back to the host container) when explicitly opened or re-triggered via a monotonic `focusRequest` counter.
+  - Moves focus to the overview search input (falling back to the host container) when explicitly opened or re-triggered; the `{ tabId, seq }` request is bound to this tab.
 
 ### 2. Keep-Alive Rendering in `ArtifactPanel`
 
 - `ArtifactPanel` adds `'sub_sessions'` to `bodySideTask` (zero outer padding, `overflow: hidden`) so the tab host pins the search box above an independently scrollable list.
 - Like `files` and `web_preview`, open `sub_sessions` tabs stay mounted in a `<div className="h-full" hidden={tab.id !== activeTab?.id}>` wrapper while present in `tabs`.
-- Because `SubSessionsOverview` sets `discoveryCards = []` in `parentScope` mode, keeping the tab mounted introduces zero background polling while retaining search, filter, selection, and scroll state across switches to child `session` tabs.
+- Because `SubSessionsOverview` sets `discoveryCards = []` in `parentScope` mode, the kept-alive host passes `pollingPaused={!active}`, which idles the panel's list, live-state and status polling while it is hidden; row data still flows from the parent's live `tasks` prop, and search, filter, selection, and scroll state survive switches to child `session` tabs.
 - The host normalizes the `App.tsx`-supplied context (and its inline `refresh` closure) into a stable object and is itself memoized, so a mounted-but-hidden overview skips re-renders caused only by unrelated App renders (for example streamed tokens) while still calling the freshest `refresh`.
 
 ### 3. Lifecycle, Persistence, and Workspace Lock
@@ -68,6 +68,7 @@ To respect the production file-size ratchet on `App.tsx` and `ArtifactPanel.tsx`
 - `ComposerTaskChips` removes `aria-haspopup="dialog"` from both `composer-fleet-open-overview` triggers (fleet dropdown button and standalone post-acknowledge chip) because they open a panel tab rather than a modal dialog.
 - `EnvironmentPanel` adds an optional `onOpenSubSessionsOverview` header action (`data-testid="environment-sub-sessions-open-overview"`, using `sectionHeaderRow` + `sectionHeaderAction`, matching Scheduled Tasks) when the parent overview is available.
 - Opening via a trigger captures it in `artifactPanelTriggerRef` (when `ArtifactPanel` was closed); closing the drawer or docked panel restores focus to the trigger when connected, or falls back to the composer editor when the trigger has unmounted (for example after all sub-sessions finish and disappear).
+- Opening a child from the overview hides the host, so a row that holds focus would drop it to `document.body`; after the open succeeds the host moves focus to the newly selected tab in the same panel, keeping keyboard users oriented.
 
 ## Acceptance Criteria
 
@@ -77,3 +78,4 @@ To respect the production file-size ratchet on `App.tsx` and `ArtifactPanel.tsx`
 4. Batch follow-up `<Dialog>` and batch stop `<AlertDialog>` open cleanly above docked, drawer, and fullscreen `ArtifactPanel` states without nested dialog stacking.
 5. Transient disconnects keep an open `sub_sessions` tab open; workspace lock mismatch, owner invalidation, or `managedMode` removes it; lazy-load failures stay contained in `PageBoundary` with a working Back action.
 6. Closing the `ArtifactPanel` after opening from a trigger restores focus to the trigger when connected, or falls back to the composer editor if the trigger was removed.
+7. While the overview is hidden behind a child tab, the app issues no session-list or status polling beyond its own baseline (pinned by the parent-overview e2e).

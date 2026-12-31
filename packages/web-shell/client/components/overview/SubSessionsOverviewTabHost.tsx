@@ -114,6 +114,7 @@ function SubSessionsOverviewTabHostImpl({
   const mountedRef = useRef(true);
   const savedScrollTopRef = useRef(0);
   const lastFocusRequestRef = useRef(0);
+  const pendingTabFocusRef = useRef(false);
   const ownerKey = `${tab.sessionId}\0${tab.workspaceCwd}`;
   const ownerRef = useRef<{
     key: string;
@@ -140,6 +141,17 @@ function SubSessionsOverviewTabHostImpl({
     if (scrollEl && savedScrollTopRef.current > 0) {
       scrollEl.scrollTop = savedScrollTopRef.current;
     }
+  }, [active]);
+
+  // Opening a child hides this host, so the focused row would drop focus to
+  // `document.body`. Hand the keyboard user to the newly selected tab instead.
+  useLayoutEffect(() => {
+    if (active || !pendingTabFocusRef.current) return;
+    pendingTabFocusRef.current = false;
+    hostRef.current
+      ?.closest('aside')
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.focus({ preventScroll: true });
   }, [active]);
 
   // Only a request bound to this tab may pull focus; a counter alone would let
@@ -221,6 +233,7 @@ function SubSessionsOverviewTabHostImpl({
           workspaceCwd={context.workspaceCwd}
           includeOtherWorkspaces={!context.workspaceCwd}
           manageLiveState={false}
+          pollingPaused={!active}
           onOpenSession={context.onOpenSession}
           onOpenSessionInPanel={
             context.onOpenSessionInPanel &&
@@ -229,6 +242,9 @@ function SubSessionsOverviewTabHostImpl({
               context.onOpenSessionInPanel?.(target, {
                 isCurrent: () =>
                   mountedRef.current && (owner ? owner.isCurrent() : true),
+                onOpened: () => {
+                  pendingTabFocusRef.current = true;
+                },
               });
             })
           }
