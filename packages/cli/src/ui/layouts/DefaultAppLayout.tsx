@@ -5,7 +5,7 @@
  */
 
 import type React from 'react';
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, measureElement, type DOMElement } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { MainContent } from '../components/MainContent.js';
@@ -46,6 +46,7 @@ export const DefaultAppLayout: React.FC = () => {
     !isAgentTab && isStatusLineDialogActive(uiState);
   const footerRef = useRef<DOMElement>(null);
   const composerRef = useRef<DOMElement>(null);
+  const [suggestionsOverlayOpen, setSuggestionsOverlayOpen] = useState(false);
   const previewHeight = useStatusLinePreviewHeight(showStatusLinePreview);
   useLayoutEffect(() => {
     if (showStatusLinePreview && composerRef.current) {
@@ -226,6 +227,7 @@ export const DefaultAppLayout: React.FC = () => {
             freezeViewport={
               floatingDialog && !uiState.confirmationRequest?.allowHistoryScroll
             }
+            suggestionsOverlayOpen={suggestionsOverlayOpen}
           />
           {uiState.useTerminalBuffer && <Box flexGrow={1} />}
           <Box
@@ -274,6 +276,7 @@ export const DefaultAppLayout: React.FC = () => {
                 <Composer
                   footerRef={footerRef}
                   isBackgrounded={floatingDialog && !showStatusLinePreview}
+                  onSuggestionsOverlayChange={setSuggestionsOverlayOpen}
                 />
               </Box>
             )}

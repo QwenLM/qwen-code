@@ -96,4 +96,60 @@ describe('VirtualizedList height handoff across key transitions', () => {
 
     unmount();
   });
+
+  it('keeps the auto-hide scrollbar hidden on streaming growth and shows it on explicit user scroll', async () => {
+    const ref: { current: VirtualizedListRef<TestItem> | null } = {
+      current: null,
+    };
+
+    function Harness({ items }: { items: TestItem[] }) {
+      return (
+        <Box width={30} height={5}>
+          <VirtualizedList
+            ref={(instance) => {
+              ref.current = instance;
+            }}
+            data={items}
+            keyExtractor={keyExtractor}
+            estimatedItemHeight={() => 1}
+            initialScrollIndex={SCROLL_TO_ITEM_END}
+            containerHeight={5}
+            showScrollbar={true}
+            renderItem={({ item }) => <Text>{item.text}</Text>}
+          />
+        </Box>
+      );
+    }
+
+    const makeList = (count: number): TestItem[] =>
+      Array.from({ length: count }, (_, i) => ({
+        id: i + 1,
+        text: `line-${i + 1}`,
+      }));
+
+    const { rerender, lastFrame, unmount } = render(
+      <Harness items={makeList(8)} />,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    // Streaming appends more rows while sticking to bottom: scrollbar stays hidden
+    act(() => {
+      rerender(<Harness items={makeList(14)} />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(lastFrame()).not.toContain('█');
+    expect(lastFrame()).not.toContain('│');
+
+    // Explicit user scroll flashes the scrollbar
+    act(() => {
+      ref.current?.scrollBy(-2);
+    });
+    expect(lastFrame()).toContain('█');
+
+    unmount();
+  });
 });

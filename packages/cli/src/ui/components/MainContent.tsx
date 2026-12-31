@@ -226,12 +226,14 @@ interface MainContentProps {
   footerRef?: RefObject<DOMElement | null>;
   scrollActionsRef?: React.MutableRefObject<ScrollActions | null>;
   freezeViewport?: boolean;
+  suggestionsOverlayOpen?: boolean;
 }
 
 export const MainContent = ({
   footerRef,
   scrollActionsRef,
   freezeViewport = false,
+  suggestionsOverlayOpen = false,
 }: MainContentProps) => {
   const { version } = useAppContext();
   const uiState = useUIState();
@@ -886,7 +888,8 @@ export const MainContent = ({
       (!uiState.dialogsVisible ||
         uiState.confirmationRequest?.allowHistoryScroll === true) &&
       contextMenuOpen === null &&
-      !btwPanelOwnsViewport;
+      !btwPanelOwnsViewport &&
+      !suggestionsOverlayOpen;
 
     return (
       <OverflowProvider>
@@ -907,7 +910,7 @@ export const MainContent = ({
           showScrollbar={showScrollbar}
         />
         <TextSelectionController
-          isActive={!uiState.dialogsVisible}
+          isActive={!uiState.dialogsVisible && !suggestionsOverlayOpen}
           eventsPaused={contextMenuOpen !== null}
           getViewportRect={() => scrollRef.current?.getViewportRect() ?? null}
           getAdditionalSelectableRects={() =>
@@ -928,7 +931,7 @@ export const MainContent = ({
           selectionQueryRef={selectionQueryRef}
         />
         <ContentMouseController
-          isActive={!uiState.dialogsVisible}
+          isActive={!uiState.dialogsVisible && !suggestionsOverlayOpen}
           getViewportRect={() => scrollRef.current?.getViewportRect() ?? null}
           hitTestScrollbar={(location) =>
             scrollRef.current?.hitTestScrollbar(location) ?? false

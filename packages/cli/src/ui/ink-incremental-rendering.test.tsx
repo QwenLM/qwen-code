@@ -229,4 +229,71 @@ describe('Ink incremental rendering & atomic synchronized output', () => {
     expect(capture.writes[0]).toContain('vp=7');
     expect(capture.writes[0]).not.toContain('vp=6');
   });
+
+  it('combines alternate-screen shrink clear and redraw into one atomic sync write', async () => {
+    let cols = 30;
+    const writes: string[] = [];
+    const stdout = Object.create(process.stdout, {
+      columns: {
+        get: () => cols,
+        configurable: true,
+      },
+      rows: { value: 4, configurable: true },
+      isTTY: { value: true },
+      write: {
+        value(
+          chunk: string | Uint8Array,
+          encodingOrCallback?: BufferEncoding | (() => void),
+          callback?: () => void,
+        ) {
+          const str = String(chunk);
+          if (str.length > 0) writes.push(str);
+          const done =
+            typeof encodingOrCallback === 'function'
+              ? encodingOrCallback
+              : callback;
+          done?.();
+          return true;
+        },
+      },
+    }) as NodeJS.WriteStream;
+
+    let app!: Instance;
+    await act(async () => {
+      app = render(
+        <Box flexDirection="column" height={4}>
+          <Text>line-1</Text>
+          <Text>line-2</Text>
+          <Text>line-3</Text>
+          <Text>line-4</Text>
+        </Box>,
+        {
+          stdout,
+          interactive: true,
+          incrementalRendering: true,
+          alternateScreen: true,
+          maxFps: 1_000,
+          patchConsole: false,
+          exitOnCtrlC: false,
+        },
+      );
+    });
+    mountedApps.add(app);
+    await app.waitUntilRenderFlush();
+    writes.length = 0;
+
+    cols = 22;
+    await act(async () => {
+      stdout.emit('resize');
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    await app.waitUntilRenderFlush();
+
+    expect(writes).toHaveLength(1);
+    const frame = writes[0]!;
+    expect(frame.startsWith(BSU)).toBe(true);
+    expect(frame.endsWith(ESU)).toBe(true);
+    expect(frame).toContain('\u001B[2J\u001B[H');
+    expect(frame).toContain('line-1');
+  });
 });

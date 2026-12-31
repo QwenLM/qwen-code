@@ -5,7 +5,13 @@
  */
 
 import { Box, Text, useIsScreenReaderEnabled, type DOMElement } from 'ink';
-import { useCallback, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import { LoadingIndicator } from './LoadingIndicator.js';
 import { InputPrompt } from './InputPrompt.js';
 import { Footer } from './Footer.js';
@@ -28,11 +34,14 @@ interface ComposerProps {
   footerRef?: RefObject<DOMElement | null>;
   /** Keeps the composer and footer visible (unfocused) beneath a floating modal. */
   isBackgrounded?: boolean;
+  /** Reports whether autocomplete suggestions are currently floating above the input. */
+  onSuggestionsOverlayChange?: (open: boolean) => void;
 }
 
 export const Composer = ({
   footerRef,
   isBackgrounded = false,
+  onSuggestionsOverlayChange,
 }: ComposerProps) => {
   const config = useConfig();
   const isScreenReaderEnabled = useIsScreenReaderEnabled();
@@ -80,6 +89,19 @@ export const Composer = ({
   // narrow signal.
   const [showSuggestions, setShowSuggestions] = useState(false);
   const clipboardUnavailableShownRef = useRef(false);
+  const floatSuggestionsAbove =
+    uiState.useTerminalBuffer && uiState.terminalHeight >= 16;
+
+  useEffect(() => {
+    const active = showSuggestions && floatSuggestionsAbove && showInput;
+    onSuggestionsOverlayChange?.(active);
+    return () => onSuggestionsOverlayChange?.(false);
+  }, [
+    showSuggestions,
+    floatSuggestionsAbove,
+    showInput,
+    onSuggestionsOverlayChange,
+  ]);
 
   // Broad signal — any input-area Tab consumer. Forwarded to AppContainer
   // via UIActionsContext so useAutoAcceptIndicator's `shouldBlockTab` can
@@ -173,6 +195,7 @@ export const Composer = ({
           showShortcuts={showShortcuts}
           onSuggestionsVisibilityChange={setShowSuggestions}
           onTabConsumerChange={handleTabConsumerChange}
+          floatSuggestionsAbove={floatSuggestionsAbove}
           focus={!uiState.isStatusLineDialogOpen && !isBackgrounded}
           vimHandleInput={uiActions.vimHandleInput}
           isEmbeddedShellFocused={uiState.embeddedShellFocused}
@@ -200,7 +223,9 @@ export const Composer = ({
           it has to mount on that window too, or startup shows no progress at
           all. The status-line picker also keeps its inactive input visible. */}
       {(showInput || !uiState.isConfigInitialized) &&
-        (!showSuggestions || uiState.isStatusLineDialogOpen) &&
+        (!showSuggestions ||
+          floatSuggestionsAbove ||
+          uiState.isStatusLineDialogOpen) &&
         (showShortcuts && !uiState.isStatusLineDialogOpen ? (
           <KeyboardShortcuts />
         ) : (

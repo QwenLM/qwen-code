@@ -759,6 +759,13 @@ function VirtualizedList<T>(
 
   const { getScrollTop, setPendingScrollTop } = useBatchedScroll(scrollTop);
 
+  // Animated scrollbar: the thumb glyph pops bright only on explicit scroll
+  // actions (wheel, keyboard, drag, programmatic scroll) rather than streaming
+  // auto-scroll, preventing a 1.5s post-answer fade-out redraw across the
+  // whole viewport. The track column keeps width 1 in all states.
+  const { isVisible: scrollbarThumbActive, flashScrollbar } =
+    useAnimatedScrollbar();
+
   const getScrollbarGeometry = useCallback(() => {
     const shouldShowScrollbar = (props.showScrollbar ?? true) && maxScroll > 0;
     if (
@@ -807,6 +814,9 @@ function VirtualizedList<T>(
       );
       const scrollRatio = rowInTrack / Math.max(1, geometry.height - 1);
       const newScrollTop = Math.round(scrollRatio * maxScroll);
+      if (maxScroll > 0) {
+        flashScrollbar();
+      }
       if (newScrollTop >= maxScroll) {
         setIsStickingToBottom(true);
         setPendingScrollTop(Number.MAX_SAFE_INTEGER);
@@ -829,6 +839,7 @@ function VirtualizedList<T>(
       maxScroll,
       offsets,
       setPendingScrollTop,
+      flashScrollbar,
     ],
   );
 
@@ -841,6 +852,9 @@ function VirtualizedList<T>(
         }
         const currentScrollTop = getScrollTop();
         const maxScroll = Math.max(0, totalHeight - scrollableContainerHeight);
+        if (delta !== 0 && maxScroll > 0) {
+          flashScrollbar();
+        }
         const actualCurrent = Math.min(currentScrollTop, maxScroll);
         const newScrollTop = Math.max(0, actualCurrent + delta);
         // Reaching the bottom must use the same live-recomputing end anchor as
@@ -864,6 +878,9 @@ function VirtualizedList<T>(
       },
       scrollTo: (offset: number) => {
         const maxScroll = Math.max(0, totalHeight - scrollableContainerHeight);
+        if (maxScroll > 0) {
+          flashScrollbar();
+        }
         if (offset >= maxScroll || offset === SCROLL_TO_ITEM_END) {
           setIsStickingToBottom(true);
           setPendingScrollTop(Number.MAX_SAFE_INTEGER);
@@ -881,6 +898,9 @@ function VirtualizedList<T>(
         }
       },
       scrollToEnd: () => {
+        if (totalHeight > scrollableContainerHeight) {
+          flashScrollbar();
+        }
         setIsStickingToBottom(true);
         setPendingScrollTop(Number.MAX_SAFE_INTEGER);
         if (data.length > 0) {
@@ -906,6 +926,9 @@ function VirtualizedList<T>(
             0,
             totalHeight - scrollableContainerHeight,
           );
+          if (maxScroll > 0) {
+            flashScrollbar();
+          }
           const newScrollTop = Math.max(
             0,
             Math.min(
@@ -935,6 +958,9 @@ function VirtualizedList<T>(
               0,
               totalHeight - scrollableContainerHeight,
             );
+            if (maxScroll > 0) {
+              flashScrollbar();
+            }
             const newScrollTop = Math.max(
               0,
               Math.min(
@@ -972,35 +998,17 @@ function VirtualizedList<T>(
       setPendingScrollTop,
       hitTestScrollbar,
       scrollToScrollbarRow,
+      flashScrollbar,
     ],
   );
 
   const showScrollbar = (props.showScrollbar ?? true) && maxScroll > 0;
 
-  // Animated scrollbar: the thumb glyph pops bright on scroll, then
-  // fades back into the dim track after a short idle. The track column
-  // itself stays in the layout regardless, so the viewport width never
-  // reflows (which would force per-item re-measure + a visible jitter).
-  const { isVisible: scrollbarThumbActive, flashScrollbar } =
-    useAnimatedScrollbar();
   // The transcript lets the bar fade out so it does not compete with the
   // conversation; a small panel that has no other scroll affordance (the
   // `/btw` answer) keeps it painted while content overflows.
   const scrollbarPainted =
     scrollbarThumbActive || props.scrollbarAutoHide === false;
-
-  // `clampedScrollTop` updates on every scroll-driven recompute, so a
-  // layout-effect keyed on it is the cheapest "the user just scrolled"
-  // signal we have. Skip the very first commit (no scroll happened) so
-  // we don't paint a flash on initial mount.
-  const isInitialScrollFlash = useRef(true);
-  useLayoutEffect(() => {
-    if (isInitialScrollFlash.current) {
-      isInitialScrollFlash.current = false;
-      return;
-    }
-    flashScrollbar();
-  }, [clampedScrollTop, flashScrollbar]);
 
   const scrollbarContent = useMemo(() => {
     if (!showScrollbar || scrollableContainerHeight <= 0) return null;

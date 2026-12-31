@@ -385,7 +385,7 @@ index cc849f0..25d6b33 100644
  //# sourceMappingURL=index.js.map
 \ No newline at end of file
 diff --git a/node_modules/ink/build/ink.js b/node_modules/ink/build/ink.js
-index ef659f3..c2c886a 100644
+index ef659f3..e553c66 100644
 --- a/node_modules/ink/build/ink.js
 +++ b/node_modules/ink/build/ink.js
 @@ -17,6 +17,7 @@ import { hideCursorEscape, showCursorEscape } from './cursor-helpers.js';
@@ -471,7 +471,11 @@ index ef659f3..c2c886a 100644
  export default class Ink {
      /**
      Whether this instance is using concurrent rendering mode.
-@@ -160,6 +229,7 @@ export default class Ink {
+@@ -157,9 +226,11 @@ export default class Ink {
+     unsubscribeResize;
+     throttledOnRender;
+     hasPendingThrottledRender = false;
++    pendingResizeClear = false;
      kittyProtocolEnabled = false;
      cancelKittyDetection;
      nextRenderCommit;
@@ -479,7 +483,7 @@ index ef659f3..c2c886a 100644
      constructor(options) {
          autoBind(this);
          this.options = options;
-@@ -185,10 +255,7 @@ export default class Ink {
+@@ -185,10 +256,7 @@ export default class Ink {
              this.throttledOnRender = undefined;
          }
          else {
@@ -491,7 +495,7 @@ index ef659f3..c2c886a 100644
              this.rootNode.onRender = () => {
                  this.hasPendingThrottledRender = true;
                  throttled();
-@@ -196,6 +263,12 @@ export default class Ink {
+@@ -196,6 +264,12 @@ export default class Ink {
              this.throttledOnRender = throttled;
          }
          this.rootNode.onImmediateRender = this.onRender;
@@ -504,7 +508,7 @@ index ef659f3..c2c886a 100644
          this.rootNode.onStaticChange = this.handleStaticChange;
          this.log = logUpdate.create(options.stdout, {
              incremental: options.incrementalRendering,
-@@ -204,15 +277,7 @@ export default class Ink {
+@@ -204,15 +278,7 @@ export default class Ink {
          this.throttledLog = unthrottled
              ? this.log
              : throttle((output) => {
@@ -521,7 +525,34 @@ index ef659f3..c2c886a 100644
              }, undefined, {
                  leading: true,
                  trailing: true,
-@@ -317,7 +382,16 @@ export default class Ink {
+@@ -262,14 +328,21 @@ export default class Ink {
+     resized = () => {
+         const currentWidth = getWindowSize(this.options.stdout).columns;
+         if (currentWidth < this.lastTerminalWidth) {
+-            // We clear the screen when decreasing terminal width to prevent duplicate overlapping re-renders.
+-            this.log.clear();
+-            this.lastOutput = '';
+-            this.lastOutputToRender = '';
++            // Defer the clear until the coalesced frame writes so shrink drags
++            // never emit a standalone blank clear frame ahead of the redraw.
++            this.pendingResizeClear = true;
+         }
+         this.calculateLayout();
+-        this.onRender();
+         this.lastTerminalWidth = currentWidth;
++        // Route through rootNode.onRender so resize paints coalesce with
++        // React's useTerminalSize / useBoxMetrics updates and respect maxFps
++        // during continuous window drags instead of painting twice per SIGWINCH.
++        if (typeof this.rootNode.onRender === 'function') {
++            this.rootNode.onRender();
++        }
++        else {
++            this.onRender();
++        }
+     };
+     resolveExitPromise = () => { };
+     rejectExitPromise = () => { };
+@@ -317,7 +390,16 @@ export default class Ink {
              this.nextRenderCommit = undefined;
          }
          const startTime = performance.now();
@@ -539,7 +570,7 @@ index ef659f3..c2c886a 100644
          this.options.onRender?.({ renderTime: performance.now() - startTime });
          // If <Static> output isn't empty, it means new children have been added to it
          const hasStaticOutput = staticOutput && staticOutput !== '\n';
-@@ -642,6 +716,7 @@ export default class Ink {
+@@ -642,6 +724,7 @@ export default class Ink {
          this.alternateScreen = this.resolveAlternateScreenOption(enabled, this.interactive);
          if (this.alternateScreen) {
              this.writeBestEffort(this.options.stdout, ansiEscapes.enterAlternativeScreen);
@@ -547,17 +578,22 @@ index ef659f3..c2c886a 100644
              this.writeBestEffort(this.options.stdout, hideCursorEscape);
          }
      }
-@@ -688,6 +763,7 @@ export default class Ink {
+@@ -688,6 +771,9 @@ export default class Ink {
          return this.nextRenderCommit.promise;
      }
      renderInteractiveFrame(output, outputHeight, staticOutput) {
++        const needsResizeClear = this.pendingResizeClear;
++        this.pendingResizeClear = false;
 +        this.log.setCursorPosition(this.cursorPosition);
          const hasStaticOutput = staticOutput !== '';
          const isTty = this.options.stdout.isTTY;
          // Detect fullscreen: output fills or exceeds terminal height.
-@@ -704,17 +780,12 @@ export default class Ink {
+@@ -702,21 +788,24 @@ export default class Ink {
+             nextOutputHeight: outputHeight,
+             isUnmounting: this.isUnmounting,
          });
-         if (shouldClearTerminal) {
+-        if (shouldClearTerminal) {
++        if (shouldClearTerminal || (needsResizeClear && this.alternateScreen)) {
              const sync = this.shouldSync();
 -            if (sync) {
 -                this.options.stdout.write(bsu);
@@ -571,12 +607,22 @@ index ef659f3..c2c886a 100644
 -                this.options.stdout.write(esu);
 -            }
 +            const cursorSync = this.log.sync(outputToRender, true);
-+            const payload = ansiEscapes.clearTerminal + this.fullStaticOutput + outputToRender + cursorSync;
++            const clearEscape = shouldClearTerminal
++                ? ansiEscapes.clearTerminal
++                : ansiEscapes.clearViewport;
++            const payload = clearEscape + this.fullStaticOutput + outputToRender + cursorSync;
 +            this.options.stdout.write(sync ? bsu + payload + esu : payload);
              return;
          }
++        if (needsResizeClear) {
++            this.log.clear();
++            this.lastOutput = '';
++            this.lastOutputToRender = '';
++        }
          // To ensure static output is cleanly rendered before main output, clear main output first
-@@ -809,4 +880,4 @@ export default class Ink {
+         if (hasStaticOutput) {
+             const sync = this.shouldSync();
+@@ -809,4 +898,4 @@ export default class Ink {
          this.kittyProtocolEnabled = true;
      }
  }

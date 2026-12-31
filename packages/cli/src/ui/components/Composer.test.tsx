@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { act } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render } from 'ink-testing-library';
 import { Text } from 'ink';
@@ -643,6 +644,40 @@ describe('Composer', () => {
       expect(idle.lastFrame()!.split('\n').length).toBe(
         responding.lastFrame()!.split('\n').length,
       );
+    });
+
+    it('floats autocomplete above input and keeps Footer visible in VP mode', () => {
+      const onSuggestionsOverlayChange = vi.fn();
+      const { lastFrame, unmount } = render(
+        <ConfigContext.Provider value={createMockConfig() as unknown as Config}>
+          <UIActionsContext.Provider value={createMockUIActions()}>
+            <UIStateContext.Provider
+              value={createMockUIState({
+                useTerminalBuffer: true,
+                terminalHeight: 30,
+              })}
+            >
+              <Composer
+                onSuggestionsOverlayChange={onSuggestionsOverlayChange}
+              />
+            </UIStateContext.Provider>
+          </UIActionsContext.Provider>
+        </ConfigContext.Provider>,
+      );
+
+      const props = vi.mocked(InputPrompt).mock.calls.at(-1)![0];
+      expect(props.floatSuggestionsAbove).toBe(true);
+      act(() => {
+        props.onSuggestionsVisibilityChange?.(true);
+      });
+      expect(lastFrame()).toContain('Footer');
+      expect(onSuggestionsOverlayChange).toHaveBeenLastCalledWith(true);
+
+      act(() => {
+        props.onSuggestionsVisibilityChange?.(false);
+      });
+      expect(onSuggestionsOverlayChange).toHaveBeenLastCalledWith(false);
+      unmount();
     });
   });
 });
