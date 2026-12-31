@@ -7,6 +7,7 @@
 import { useContext, useState } from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import { UIActionsContext } from '../contexts/UIActionsContext.js';
 import { MouseTarget } from './shared/MouseTarget.js';
 import { parseSystemNotice } from '../utils/system-notice.js';
@@ -63,7 +64,9 @@ export const UpdateNotification = ({ message }: UpdateNotificationProps) => {
               <Text
                 color={hovered ? theme.text.primary : theme.text.accent}
                 underline={hovered}
-                backgroundColor={hovered ? theme.background.surface : undefined}
+                backgroundColor={
+                  hovered ? getInteractiveSurfaceBg() : undefined
+                }
               >
                 {updateCommand}
               </Text>
@@ -78,7 +81,7 @@ export const UpdateNotification = ({ message }: UpdateNotificationProps) => {
         {({ hovered }) => (
           <Text
             color={hovered ? theme.text.primary : theme.ui.comment}
-            backgroundColor={hovered ? theme.background.surface : undefined}
+            backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
           >
             ×
           </Text>

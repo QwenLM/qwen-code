@@ -37,6 +37,7 @@ import {
   type ManagedWorkspaceImportSidebarActions,
 } from './useLocalWorkspaceManagedImport';
 import type { ManagedAgentProvider } from './managed-agent-provider';
+import { ManagedWorkspaceRestore } from './ManagedWorkspaceRestore';
 import {
   hasWorkerWorkspaceContext,
   usePersonalWorkerCatalog,
@@ -446,520 +447,545 @@ export function LocalWorkspaceManagedImportDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="sm:max-w-2xl flex flex-col gap-4 overflow-hidden"
-        data-testid="managed-local-import-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle>{t('managedImport.dialog.title')}</DialogTitle>
-          <DialogDescription>
-            {t('managedImport.dialog.description')}
-          </DialogDescription>
-        </DialogHeader>
-
-        <Tabs
-          value={activeTab}
-          onValueChange={(value) =>
-            setActiveTab(value === 'assets' ? 'assets' : 'workspaces')
-          }
-          className="flex min-h-0 flex-1 flex-col gap-3"
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className="sm:max-w-2xl flex flex-col gap-4 overflow-hidden"
+          data-testid="managed-local-import-dialog"
         >
-          <TabsList className="w-fit">
-            <TabsTrigger
-              value="workspaces"
-              data-testid="managed-import-tab-workspaces"
-            >
-              {t('managedImport.tab.workspaces')}
-            </TabsTrigger>
-            <TabsTrigger value="assets" data-testid="managed-import-tab-assets">
-              {t('managedImport.tab.assets')}
-            </TabsTrigger>
-          </TabsList>
+          <DialogHeader>
+            <DialogTitle>{t('managedImport.dialog.title')}</DialogTitle>
+            <DialogDescription>
+              {t('managedImport.dialog.description')}
+            </DialogDescription>
+          </DialogHeader>
 
-          <TabsContent
-            value="workspaces"
-            className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+          <Tabs
+            value={activeTab}
+            onValueChange={(value) =>
+              setActiveTab(value === 'assets' ? 'assets' : 'workspaces')
+            }
+            className="flex min-h-0 flex-1 flex-col gap-3"
           >
-            {controller.importableWorkspaces.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-6 text-center">
-                {t('managedImport.workspaces.empty')}
-              </p>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={
-                        batchImporting || unimportedWorkspaces.length === 0
-                      }
-                      onClick={() =>
-                        setSelectedPaths(
-                          new Set(
-                            unimportedWorkspaces.map((ws) =>
-                              normalizeLocalWorkspacePath(ws.cwd),
-                            ),
-                          ),
-                        )
-                      }
-                    >
-                      {t('managedImport.workspaces.selectAll')}
-                    </Button>
-                    {selectedPaths.size > 0 && (
+            <TabsList className="w-fit">
+              <TabsTrigger
+                value="workspaces"
+                data-testid="managed-import-tab-workspaces"
+              >
+                {t('managedImport.tab.workspaces')}
+              </TabsTrigger>
+              <TabsTrigger
+                value="assets"
+                data-testid="managed-import-tab-assets"
+              >
+                {t('managedImport.tab.assets')}
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent
+              value="workspaces"
+              className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+            >
+              {controller.importableWorkspaces.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">
+                  {t('managedImport.workspaces.empty')}
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
                       <Button
                         type="button"
-                        variant="ghost"
+                        variant="outline"
                         size="sm"
-                        disabled={batchImporting}
-                        onClick={() => setSelectedPaths(new Set())}
+                        disabled={
+                          batchImporting || unimportedWorkspaces.length === 0
+                        }
+                        onClick={() =>
+                          setSelectedPaths(
+                            new Set(
+                              unimportedWorkspaces.map((ws) =>
+                                normalizeLocalWorkspacePath(ws.cwd),
+                              ),
+                            ),
+                          )
+                        }
                       >
-                        {t('managedImport.workspaces.clearSelection')}
+                        {t('managedImport.workspaces.selectAll')}
                       </Button>
-                    )}
+                      {selectedPaths.size > 0 && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={batchImporting}
+                          onClick={() => setSelectedPaths(new Set())}
+                        >
+                          {t('managedImport.workspaces.clearSelection')}
+                        </Button>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={batchImporting || selectedPaths.size === 0}
+                      onClick={() => void handleBatchImport()}
+                      data-testid="managed-import-batch-submit"
+                    >
+                      <CloudUploadIcon className="mr-1.5 h-4 w-4" />
+                      {batchImporting
+                        ? t('managedImport.workspaces.importingSelected')
+                        : t('managedImport.workspaces.importSelected', {
+                            count: selectedPaths.size,
+                          })}
+                    </Button>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={batchImporting || selectedPaths.size === 0}
-                    onClick={() => void handleBatchImport()}
-                    data-testid="managed-import-batch-submit"
-                  >
-                    <CloudUploadIcon className="mr-1.5 h-4 w-4" />
-                    {batchImporting
-                      ? t('managedImport.workspaces.importingSelected')
-                      : t('managedImport.workspaces.importSelected', {
-                          count: selectedPaths.size,
-                        })}
-                  </Button>
-                </div>
 
-                <div className="flex-1 overflow-y-auto divide-y divide-border rounded-md border border-border">
-                  {controller.importableWorkspaces.map((ws) => {
-                    const normalized = normalizeLocalWorkspacePath(ws.cwd);
-                    const state = controller.getActionState(ws.cwd);
-                    const error = controller.getError(ws.cwd);
-                    const name =
-                      ws.displayName?.trim() ||
-                      stableDisplayNameForLocalPath(ws.cwd);
-                    const isImported = state === 'open';
-                    const isImporting = state === 'importing';
-                    return (
-                      <div
-                        key={ws.id || normalized}
-                        className="flex items-center justify-between gap-3 px-3 py-2.5"
-                        data-testid="managed-import-workspace-row"
-                        data-workspace-cwd={ws.cwd}
-                      >
-                        <div className="flex min-w-0 items-start gap-2.5">
-                          <input
-                            type="checkbox"
-                            className="mt-1 h-4 w-4 shrink-0 accent-primary"
-                            checked={selectedPaths.has(normalized)}
-                            disabled={
-                              isImported || isImporting || batchImporting
-                            }
-                            aria-label={name}
-                            onChange={() => toggleWorkspacePath(ws.cwd)}
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <FolderGit2Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                              <span className="truncate text-sm font-medium text-foreground">
-                                {name}
-                              </span>
-                            </div>
-                            <p className="truncate text-xs text-muted-foreground">
-                              {ws.cwd}
-                            </p>
-                            {error && (
-                              <p className="mt-0.5 text-xs text-destructive">
-                                {error}
+                  <div className="flex-1 overflow-y-auto divide-y divide-border rounded-md border border-border">
+                    {controller.importableWorkspaces.map((ws) => {
+                      const normalized = normalizeLocalWorkspacePath(ws.cwd);
+                      const state = controller.getActionState(ws.cwd);
+                      const error = controller.getError(ws.cwd);
+                      const name =
+                        ws.displayName?.trim() ||
+                        stableDisplayNameForLocalPath(ws.cwd);
+                      const isImported = state === 'open';
+                      const isImporting = state === 'importing';
+                      return (
+                        <div
+                          key={ws.id || normalized}
+                          className="flex items-center justify-between gap-3 px-3 py-2.5"
+                          data-testid="managed-import-workspace-row"
+                          data-workspace-cwd={ws.cwd}
+                        >
+                          <div className="flex min-w-0 items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              className="mt-1 h-4 w-4 shrink-0 accent-primary"
+                              checked={selectedPaths.has(normalized)}
+                              disabled={
+                                isImported || isImporting || batchImporting
+                              }
+                              aria-label={name}
+                              onChange={() => toggleWorkspacePath(ws.cwd)}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <FolderGit2Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                <span className="truncate text-sm font-medium text-foreground">
+                                  {name}
+                                </span>
+                              </div>
+                              <p className="truncate text-xs text-muted-foreground">
+                                {ws.cwd}
                               </p>
-                            )}
+                              {error && (
+                                <p className="mt-0.5 text-xs text-destructive">
+                                  {error}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-2">
+                            <Badge
+                              variant={
+                                isImported
+                                  ? 'default'
+                                  : error
+                                    ? 'destructive'
+                                    : 'outline'
+                              }
+                            >
+                              {isImported
+                                ? t('managedImport.workspaces.status.imported')
+                                : isImporting
+                                  ? t(
+                                      'managedImport.workspaces.status.importing',
+                                    )
+                                  : error
+                                    ? t(
+                                        'managedImport.workspaces.status.failed',
+                                      )
+                                    : t(
+                                        'managedImport.workspaces.status.notImported',
+                                      )}
+                            </Badge>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={isImported ? 'secondary' : 'outline'}
+                              disabled={isImporting || batchImporting}
+                              onClick={() => {
+                                void controller
+                                  .openOrImportWorkspace(ws, { navigate: true })
+                                  .then((res) => {
+                                    if (res.status !== 'failed') {
+                                      onOpenChange(false);
+                                    }
+                                  });
+                              }}
+                            >
+                              {isImported ? (
+                                <>
+                                  <ExternalLinkIcon className="mr-1 h-3.5 w-3.5" />
+                                  {t('managedImport.workspaces.action.open')}
+                                </>
+                              ) : (
+                                t('managedImport.workspaces.action.import')
+                              )}
+                            </Button>
                           </div>
                         </div>
-
-                        <div className="flex shrink-0 items-center gap-2">
-                          <Badge
-                            variant={
-                              isImported
-                                ? 'default'
-                                : error
-                                  ? 'destructive'
-                                  : 'outline'
-                            }
-                          >
-                            {isImported
-                              ? t('managedImport.workspaces.status.imported')
-                              : isImporting
-                                ? t('managedImport.workspaces.status.importing')
-                                : error
-                                  ? t('managedImport.workspaces.status.failed')
-                                  : t(
-                                      'managedImport.workspaces.status.notImported',
-                                    )}
-                          </Badge>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={isImported ? 'secondary' : 'outline'}
-                            disabled={isImporting || batchImporting}
-                            onClick={() => {
-                              void controller
-                                .openOrImportWorkspace(ws, { navigate: true })
-                                .then((res) => {
-                                  if (res.status !== 'failed') {
-                                    onOpenChange(false);
-                                  }
-                                });
-                            }}
-                          >
-                            {isImported ? (
-                              <>
-                                <ExternalLinkIcon className="mr-1 h-3.5 w-3.5" />
-                                {t('managedImport.workspaces.action.open')}
-                              </>
-                            ) : (
-                              t('managedImport.workspaces.action.import')
-                            )}
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </TabsContent>
-
-          <TabsContent
-            value="assets"
-            className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
-          >
-            <Alert>
-              <AlertDescription className="text-xs">
-                {t('managedImport.assets.isolationNote')}
-              </AlertDescription>
-            </Alert>
-
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs text-muted-foreground">
-                <span>{t('managedImport.assets.targetWorkspace')}</span>
-                <select
-                  className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                  value={targetWorkspaceId}
-                  onChange={(e) => setTargetWorkspaceId(e.target.value)}
-                >
-                  {managedWorkspaces.length === 0 ? (
-                    <option value="default">default</option>
-                  ) : (
-                    managedWorkspaces.map((ws) => {
-                      const workerMeta = personalWorkerCatalog.getWorkspaceMeta(
-                        ws.workspaceId,
                       );
-                      const suffix = workerMeta
-                        ? ` · ${formatPersonalWorkerBadgeText(workerMeta, workerCopy)}`
-                        : hasWorkerContext
-                          ? ` · ${workerCopy.localBadge}`
-                          : '';
-                      return (
-                        <option key={ws.workspaceId} value={ws.workspaceId}>
-                          {ws.displayName}
-                          {suffix} ({ws.workspaceId})
-                        </option>
-                      );
-                    })
-                  )}
-                </select>
-              </label>
-
-              <label className="flex min-w-[200px] flex-1 flex-col gap-1 text-xs text-muted-foreground">
-                <span>{t('managedImport.assets.skillDestination')}</span>
-                <select
-                  className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                  value={skillTarget}
-                  onChange={(e) =>
-                    setSkillTarget(
-                      e.target.value === 'workspace'
-                        ? 'workspace'
-                        : 'worker-home',
-                    )
-                  }
-                >
-                  <option value="worker-home">
-                    {t('managedImport.assets.skillTarget.workerHome')}
-                  </option>
-                  {controller.importableWorkspaces.length > 0 && (
-                    <option value="workspace">
-                      {t('managedImport.assets.skillTarget.workspace')}
-                    </option>
-                  )}
-                </select>
-              </label>
-
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={assetsLoading}
-                onClick={() => void loadAssets()}
-              >
-                <RefreshCwIcon className="mr-1 h-3.5 w-3.5" />
-                {t('managedImport.assets.refresh')}
-              </Button>
-            </div>
-
-            {skillTarget === 'workspace' &&
-              controller.importableWorkspaces.length > 0 && (
-                <select
-                  className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                  value={targetLocalCwd}
-                  onChange={(e) => setTargetLocalCwd(e.target.value)}
-                >
-                  {controller.importableWorkspaces.map((ws) => (
-                    <option key={ws.cwd} value={ws.cwd}>
-                      {ws.displayName || stableDisplayNameForLocalPath(ws.cwd)}{' '}
-                      — {ws.cwd}
-                    </option>
-                  ))}
-                </select>
+                    })}
+                  </div>
+                </>
               )}
+            </TabsContent>
 
-            {assetsError && (
-              <Alert variant="destructive">
-                <AlertDescription className="text-xs">
-                  {assetsError}
-                </AlertDescription>
-              </Alert>
-            )}
-            {syncNotice && (
+            <TabsContent
+              value="assets"
+              className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+            >
               <Alert>
                 <AlertDescription className="text-xs">
-                  {syncNotice} {t('managedImport.assets.restartNotice')}
+                  {t('managedImport.assets.isolationNote')}
                 </AlertDescription>
               </Alert>
-            )}
 
-            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-              {assetsLoading ? (
-                <p className="py-6 text-center text-sm text-muted-foreground">
-                  {t('managedImport.assets.loading')}
-                </p>
-              ) : assetsUnavailable ? (
-                <p className="py-6 text-center text-sm text-muted-foreground">
-                  {t('managedImport.assets.unavailable')}
-                </p>
-              ) : assetsSnapshot ? (
-                <>
-                  <section className="rounded-md border border-border p-3 space-y-2">
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      {t('managedImport.assets.section.skills')} (
-                      {assetsSnapshot.skills.length})
-                    </h4>
-                    {assetsSnapshot.skills.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t('managedImport.assets.emptySection')}
-                      </p>
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs text-muted-foreground">
+                  <span>{t('managedImport.assets.targetWorkspace')}</span>
+                  <select
+                    className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                    value={targetWorkspaceId}
+                    onChange={(e) => setTargetWorkspaceId(e.target.value)}
+                  >
+                    {managedWorkspaces.length === 0 ? (
+                      <option value="default">default</option>
                     ) : (
-                      <div className="space-y-1.5">
-                        {assetsSnapshot.skills.map((skill) => (
-                          <label
-                            key={skill.name}
-                            className="flex items-start justify-between gap-2 rounded px-2 py-1.5 hover:bg-muted/40"
-                          >
-                            <div className="flex min-w-0 items-start gap-2">
-                              <input
-                                type="checkbox"
-                                className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
-                                disabled={!skill.compatible}
-                                checked={selectedSkills.has(skill.name)}
-                                onChange={() =>
-                                  toggleKey(setSelectedSkills, skill.name)
-                                }
-                              />
-                              <div className="min-w-0">
-                                <div className="text-xs font-medium text-foreground">
-                                  {skill.name}
-                                </div>
-                                <div className="truncate text-xs text-muted-foreground">
-                                  {skill.error || skill.description}
+                      managedWorkspaces.map((ws) => {
+                        const workerMeta =
+                          personalWorkerCatalog.getWorkspaceMeta(
+                            ws.workspaceId,
+                          );
+                        const suffix = workerMeta
+                          ? ` · ${formatPersonalWorkerBadgeText(workerMeta, workerCopy)}`
+                          : hasWorkerContext
+                            ? ` · ${workerCopy.localBadge}`
+                            : '';
+                        return (
+                          <option key={ws.workspaceId} value={ws.workspaceId}>
+                            {ws.displayName}
+                            {suffix} ({ws.workspaceId})
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
+                </label>
+
+                <label className="flex min-w-[200px] flex-1 flex-col gap-1 text-xs text-muted-foreground">
+                  <span>{t('managedImport.assets.skillDestination')}</span>
+                  <select
+                    className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                    value={skillTarget}
+                    onChange={(e) =>
+                      setSkillTarget(
+                        e.target.value === 'workspace'
+                          ? 'workspace'
+                          : 'worker-home',
+                      )
+                    }
+                  >
+                    <option value="worker-home">
+                      {t('managedImport.assets.skillTarget.workerHome')}
+                    </option>
+                    {controller.importableWorkspaces.length > 0 && (
+                      <option value="workspace">
+                        {t('managedImport.assets.skillTarget.workspace')}
+                      </option>
+                    )}
+                  </select>
+                </label>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={assetsLoading}
+                  onClick={() => void loadAssets()}
+                >
+                  <RefreshCwIcon className="mr-1 h-3.5 w-3.5" />
+                  {t('managedImport.assets.refresh')}
+                </Button>
+              </div>
+
+              {skillTarget === 'workspace' &&
+                controller.importableWorkspaces.length > 0 && (
+                  <select
+                    className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                    value={targetLocalCwd}
+                    onChange={(e) => setTargetLocalCwd(e.target.value)}
+                  >
+                    {controller.importableWorkspaces.map((ws) => (
+                      <option key={ws.cwd} value={ws.cwd}>
+                        {ws.displayName ||
+                          stableDisplayNameForLocalPath(ws.cwd)}{' '}
+                        — {ws.cwd}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+              {assetsError && (
+                <Alert variant="destructive">
+                  <AlertDescription className="text-xs">
+                    {assetsError}
+                  </AlertDescription>
+                </Alert>
+              )}
+              {syncNotice && (
+                <Alert>
+                  <AlertDescription className="text-xs">
+                    {syncNotice} {t('managedImport.assets.restartNotice')}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+                {assetsLoading ? (
+                  <p className="py-6 text-center text-sm text-muted-foreground">
+                    {t('managedImport.assets.loading')}
+                  </p>
+                ) : assetsUnavailable ? (
+                  <p className="py-6 text-center text-sm text-muted-foreground">
+                    {t('managedImport.assets.unavailable')}
+                  </p>
+                ) : assetsSnapshot ? (
+                  <>
+                    <section className="rounded-md border border-border p-3 space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {t('managedImport.assets.section.skills')} (
+                        {assetsSnapshot.skills.length})
+                      </h4>
+                      {assetsSnapshot.skills.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          {t('managedImport.assets.emptySection')}
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {assetsSnapshot.skills.map((skill) => (
+                            <label
+                              key={skill.name}
+                              className="flex items-start justify-between gap-2 rounded px-2 py-1.5 hover:bg-muted/40"
+                            >
+                              <div className="flex min-w-0 items-start gap-2">
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+                                  disabled={!skill.compatible}
+                                  checked={selectedSkills.has(skill.name)}
+                                  onChange={() =>
+                                    toggleKey(setSelectedSkills, skill.name)
+                                  }
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-foreground">
+                                    {skill.name}
+                                  </div>
+                                  <div className="truncate text-xs text-muted-foreground">
+                                    {skill.error || skill.description}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                            <Badge
-                              variant={syncStatusBadgeVariant(
-                                skill.compatible,
-                                skill.syncStatus,
-                              )}
-                            >
-                              {statusLabel(skill.compatible, skill.syncStatus)}
-                            </Badge>
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </section>
+                              <Badge
+                                variant={syncStatusBadgeVariant(
+                                  skill.compatible,
+                                  skill.syncStatus,
+                                )}
+                              >
+                                {statusLabel(
+                                  skill.compatible,
+                                  skill.syncStatus,
+                                )}
+                              </Badge>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </section>
 
-                  <section className="rounded-md border border-border p-3 space-y-2">
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      {t('managedImport.assets.section.mcp')} (
-                      {assetsSnapshot.mcpServers.length})
-                    </h4>
-                    {assetsSnapshot.mcpServers.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t('managedImport.assets.emptySection')}
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {assetsSnapshot.mcpServers.map((mcp) => (
-                          <label
-                            key={mcp.name}
-                            className="flex items-start justify-between gap-2 rounded px-2 py-1.5 hover:bg-muted/40"
-                          >
-                            <div className="flex min-w-0 items-start gap-2">
-                              <input
-                                type="checkbox"
-                                className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
-                                disabled={!mcp.compatible}
-                                checked={selectedMcps.has(mcp.name)}
-                                onChange={() =>
-                                  toggleKey(setSelectedMcps, mcp.name)
-                                }
-                              />
-                              <div className="min-w-0">
-                                <div className="text-xs font-medium text-foreground">
-                                  {mcp.name}{' '}
-                                  <span className="font-normal text-muted-foreground">
-                                    [{mcp.transport}]
-                                  </span>
-                                </div>
-                                <div className="truncate text-xs text-muted-foreground">
-                                  {mcp.error || mcp.summary}
+                    <section className="rounded-md border border-border p-3 space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {t('managedImport.assets.section.mcp')} (
+                        {assetsSnapshot.mcpServers.length})
+                      </h4>
+                      {assetsSnapshot.mcpServers.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          {t('managedImport.assets.emptySection')}
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {assetsSnapshot.mcpServers.map((mcp) => (
+                            <label
+                              key={mcp.name}
+                              className="flex items-start justify-between gap-2 rounded px-2 py-1.5 hover:bg-muted/40"
+                            >
+                              <div className="flex min-w-0 items-start gap-2">
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+                                  disabled={!mcp.compatible}
+                                  checked={selectedMcps.has(mcp.name)}
+                                  onChange={() =>
+                                    toggleKey(setSelectedMcps, mcp.name)
+                                  }
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-foreground">
+                                    {mcp.name}{' '}
+                                    <span className="font-normal text-muted-foreground">
+                                      [{mcp.transport}]
+                                    </span>
+                                  </div>
+                                  <div className="truncate text-xs text-muted-foreground">
+                                    {mcp.error || mcp.summary}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                            <Badge
-                              variant={syncStatusBadgeVariant(
-                                mcp.compatible,
-                                mcp.syncStatus,
-                              )}
-                            >
-                              {statusLabel(mcp.compatible, mcp.syncStatus)}
-                            </Badge>
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </section>
+                              <Badge
+                                variant={syncStatusBadgeVariant(
+                                  mcp.compatible,
+                                  mcp.syncStatus,
+                                )}
+                              >
+                                {statusLabel(mcp.compatible, mcp.syncStatus)}
+                              </Badge>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </section>
 
-                  <section className="rounded-md border border-border p-3 space-y-2">
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      {t('managedImport.assets.section.hooks')} (
-                      {assetsSnapshot.hooks.length})
-                    </h4>
-                    {assetsSnapshot.hooks.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t('managedImport.assets.emptySection')}
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {assetsSnapshot.hooks.map((hook) => (
-                          <label
-                            key={hook.hookId}
-                            className="flex items-start justify-between gap-2 rounded px-2 py-1.5 hover:bg-muted/40"
-                          >
-                            <div className="flex min-w-0 items-start gap-2">
-                              <input
-                                type="checkbox"
-                                className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
-                                disabled={!hook.compatible}
-                                checked={selectedHooks.has(hook.hookId)}
-                                onChange={() =>
-                                  toggleKey(setSelectedHooks, hook.hookId)
-                                }
-                              />
-                              <div className="min-w-0">
-                                <div className="text-xs font-medium text-foreground">
-                                  {hook.name || hook.hookId}{' '}
-                                  <span className="font-normal text-muted-foreground">
-                                    [{hook.eventName} · {hook.hookType}]
-                                  </span>
-                                </div>
-                                <div className="truncate text-xs text-muted-foreground">
-                                  {hook.error || hook.summary}
+                    <section className="rounded-md border border-border p-3 space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {t('managedImport.assets.section.hooks')} (
+                        {assetsSnapshot.hooks.length})
+                      </h4>
+                      {assetsSnapshot.hooks.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          {t('managedImport.assets.emptySection')}
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {assetsSnapshot.hooks.map((hook) => (
+                            <label
+                              key={hook.hookId}
+                              className="flex items-start justify-between gap-2 rounded px-2 py-1.5 hover:bg-muted/40"
+                            >
+                              <div className="flex min-w-0 items-start gap-2">
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+                                  disabled={!hook.compatible}
+                                  checked={selectedHooks.has(hook.hookId)}
+                                  onChange={() =>
+                                    toggleKey(setSelectedHooks, hook.hookId)
+                                  }
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-foreground">
+                                    {hook.name || hook.hookId}{' '}
+                                    <span className="font-normal text-muted-foreground">
+                                      [{hook.eventName} · {hook.hookType}]
+                                    </span>
+                                  </div>
+                                  <div className="truncate text-xs text-muted-foreground">
+                                    {hook.error || hook.summary}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                            <Badge
-                              variant={syncStatusBadgeVariant(
-                                hook.compatible,
-                                hook.syncStatus,
-                              )}
-                            >
-                              {statusLabel(hook.compatible, hook.syncStatus)}
-                            </Badge>
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                </>
-              ) : null}
-            </div>
+                              <Badge
+                                variant={syncStatusBadgeVariant(
+                                  hook.compatible,
+                                  hook.syncStatus,
+                                )}
+                              >
+                                {statusLabel(hook.compatible, hook.syncStatus)}
+                              </Badge>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  </>
+                ) : null}
+              </div>
 
-            {hasExecutableSelection && (
-              <label
-                className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
-                data-testid="managed-assets-confirm-executable"
-              >
-                <input
-                  type="checkbox"
-                  className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
-                  checked={confirmExecutable}
-                  onChange={(e) => setConfirmExecutable(e.target.checked)}
-                />
-                <span className="flex items-start gap-1.5">
-                  <ShieldAlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                  <span>
-                    {t('managedImport.assets.confirmExecutableLabel')}
+              {hasExecutableSelection && (
+                <label
+                  className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+                  data-testid="managed-assets-confirm-executable"
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+                    checked={confirmExecutable}
+                    onChange={(e) => setConfirmExecutable(e.target.checked)}
+                  />
+                  <span className="flex items-start gap-1.5">
+                    <ShieldAlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>
+                      {t('managedImport.assets.confirmExecutableLabel')}
+                    </span>
                   </span>
-                </span>
-              </label>
-            )}
+                </label>
+              )}
 
-            <div className="flex items-center justify-end gap-2">
-              <Button
-                type="button"
-                size="sm"
-                disabled={!canSyncAssets}
-                onClick={() => void handleSyncAssets()}
-                data-testid="managed-assets-sync-submit"
-              >
-                {syncingAssets
-                  ? t('managedImport.assets.syncing')
-                  : t('managedImport.assets.syncButton', {
-                      count: selectedAssetCount,
-                    })}
-              </Button>
-            </div>
-          </TabsContent>
-        </Tabs>
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!canSyncAssets}
+                  onClick={() => void handleSyncAssets()}
+                  data-testid="managed-assets-sync-submit"
+                >
+                  {syncingAssets
+                    ? t('managedImport.assets.syncing')
+                    : t('managedImport.assets.syncButton', {
+                        count: selectedAssetCount,
+                      })}
+                </Button>
+              </div>
+            </TabsContent>
+          </Tabs>
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => onOpenChange(false)}
-          >
-            {t('managedImport.assets.close')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onOpenChange(false)}
+            >
+              {t('managedImport.assets.close')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {controller.restorePrompt && (
+        <ManagedWorkspaceRestore
+          key={controller.restorePrompt.id}
+          binding={controller.restorePrompt.binding}
+          clientId={controller.clientId}
+          match={controller.restorePrompt.match}
+          storageConflict={controller.restorePrompt.storageConflict}
+          onRestored={controller.restorePrompt.onRestored}
+          onClose={controller.restorePrompt.onClose}
+        />
+      )}
+    </>
   );
 }
 

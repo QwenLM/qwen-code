@@ -64,6 +64,7 @@ import {
   appendManagedArchivedWorkspaceOptions,
   isManagedWorkspaceFilter,
   managedSidebarMixed,
+  managedWorkspaceIdFromFilter,
   shouldHideManagedWorkspaces,
   shouldResetArchivedWorkspaceFilter,
   useManagedSidebarHostSync,
@@ -8869,6 +8870,12 @@ export function WebShellSidebar({
       onSearchQueryChange?.('');
     },
     filters: {
+      onWorkspaceRemoved: (id) => {
+        if (managedWorkspaceIdFromFilter(workspaceFilter) === id)
+          changeWorkspaceFilter('all');
+        if (managedWorkspaceIdFromFilter(archivedWorkspaceFilter) === id)
+          setArchivedWorkspaceFilter('all');
+      },
       mixed: managedSidebarMixed(sidebarWorkspaces, managedSidebarSnapshot),
       workspaceFilter,
       archivedSearchQuery,

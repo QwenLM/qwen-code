@@ -15,8 +15,9 @@ export interface StoredManagedImportLink {
 }
 
 type ImportLinkMap = Record<string, StoredManagedImportLink>;
+type WorkspaceRefreshListener = (restoredWorkspaceId?: string) => void;
 
-const refreshListeners = new Map<string, Set<() => void>>();
+const refreshListeners = new Map<string, Set<WorkspaceRefreshListener>>();
 
 export function normalizeLocalWorkspacePath(rawPath: string): string {
   const trimmed = rawPath.trim();
@@ -136,7 +137,7 @@ export function resolveLiveImportedWorkspaceId(
 
 export function subscribeManagedWorkspaceRefresh(
   storageKey: string | undefined,
-  listener: () => void,
+  listener: WorkspaceRefreshListener,
 ): () => void {
   if (!storageKey) return () => {};
   let bucket = refreshListeners.get(storageKey);
@@ -155,13 +156,14 @@ export function subscribeManagedWorkspaceRefresh(
 
 export function notifyManagedWorkspaceRefresh(
   storageKey: string | undefined,
+  restoredWorkspaceId?: string,
 ): void {
   if (!storageKey) return;
   const bucket = refreshListeners.get(storageKey);
   if (!bucket) return;
   for (const listener of [...bucket]) {
     try {
-      listener();
+      listener(restoredWorkspaceId);
     } catch {
       // Keep notifying other subscribers.
     }

@@ -1627,6 +1627,9 @@ export function createJavaManagedAgentProvider(
                   page.capabilities?.workspaceDirectorySelection === true,
                 canImportLocalDirectory:
                   page.capabilities?.localDirectoryImport === true,
+                ...(page.capabilities?.workspaceRestore === true
+                  ? { canRestoreWorkspace: true }
+                  : {}),
                 supportsApprovalModeSelection:
                   page.capabilities?.approvalModeSelection === true,
                 ...(page.capabilities?.githubPrListCache === 1
@@ -1646,6 +1649,14 @@ export function createJavaManagedAgentProvider(
             async get(workspaceId, request) {
               return client.getWorkspace(workspaceId, request.signal);
             },
+            listRemovedWorkspaces: (request, options) =>
+              client.listRemovedWorkspaces(request, options.signal),
+            restoreWorkspace: (request, options) =>
+              client.restoreWorkspace(request, options.signal),
+            renameWorkspace: (workspaceId, displayName) =>
+              client.renameWorkspace(workspaceId, displayName),
+            removeWorkspace: (workspaceId) =>
+              client.removeWorkspace(workspaceId),
             createWorkspace: (request, command) =>
               client.createWorkspace(
                 { ...request, idempotencyKey: command.idempotencyKey },

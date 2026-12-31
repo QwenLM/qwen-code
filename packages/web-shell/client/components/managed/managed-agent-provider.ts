@@ -1102,6 +1102,7 @@ export interface ManagedAgentProvider {
       canCreateWorkspace?: boolean;
       canSelectDirectory?: boolean;
       canImportLocalDirectory?: boolean;
+      canRestoreWorkspace?: boolean;
       supportsApprovalModeSelection?: boolean;
       githubPrCiPreview?: boolean;
       githubPrPreviewCache?: boolean;
@@ -1110,6 +1111,16 @@ export interface ManagedAgentProvider {
     }>;
     get(
       workspaceId: string,
+      options: ManagedAgentRequestOptions,
+    ): Promise<ManagedAgentWorkspace>;
+    renameWorkspace?(workspaceId: string, displayName: string): Promise<void>;
+    removeWorkspace?(workspaceId: string): Promise<void>;
+    listRemovedWorkspaces?(
+      request: { localPath?: string },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ data: Array<{ workspaceId: string; displayName: string }> }>;
+    restoreWorkspace?(
+      request: { workspaceId: string; localPath?: string },
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedAgentWorkspace>;
     createWorkspace?(
@@ -1388,6 +1399,12 @@ export interface ManagedAgentWorkspace {
   displayName: string;
   state: string;
   canCreateSession: boolean;
+  capabilities?: {
+    rename?: boolean;
+    remove?: boolean;
+    sharedStorage?: boolean;
+    blocked?: boolean;
+  };
   defaultCwdRelative?: string;
   canSelectDirectory?: boolean;
 }
