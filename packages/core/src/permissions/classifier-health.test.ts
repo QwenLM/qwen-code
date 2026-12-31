@@ -508,6 +508,20 @@ it('keeps the pause across refreshAuth when the route is unchanged', async () =>
   expect(query).toHaveBeenCalledTimes(calls);
 });
 
+it('keeps the pause when resuming the current session', async () => {
+  await open();
+  const calls = query.mock.calls.length;
+  config.startNewSession(config.getSessionId());
+  expect(await review()).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(calls);
+  config.startNewSession('replacement-session');
+  expect(await review()).toMatchObject({
+    via: 'classifier',
+    unavailable: true,
+  });
+  expect(query).toHaveBeenCalledTimes(calls + 1);
+});
+
 it('ignores in-flight results invalidated when the breaker opens', async () => {
   let resolveOlder!: (value: typeof allow) => void;
   let rejectOpener!: (error: Error) => void;
