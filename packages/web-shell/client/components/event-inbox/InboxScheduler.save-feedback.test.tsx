@@ -124,6 +124,38 @@ describe('InboxScheduler settings save feedback', () => {
     expect(updateInboxAgentSettings).toHaveBeenCalledOnce();
   });
 
+  it('keeps the last confirmed view when a conflict reload fails after an unconfirmed save', async () => {
+    const { client, getInboxAgentSettings, updateInboxAgentSettings } =
+      makeClient([]);
+    getInboxAgentSettings.mockResolvedValue({
+      ...view,
+      settings: { ...settings, mode: 'assist', modelServiceId: 'model1' },
+    });
+    updateInboxAgentSettings.mockRejectedValueOnce(new TypeError('offline'));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderScheduler(client);
+    await waitFor(() => expect(button('Pause').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'Automatic within grants' }),
+    );
+    fireEvent.click(button('Save settings'));
+    await screen.findByText(/Save not confirmed/);
+    fireEvent.click(button('Discard changes'));
+    expect(screen.getByTestId('inbox-scheduler-status').textContent).toContain(
+      'Last confirmed mode: Require confirmation',
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Needs my decision/ }));
+    updateInboxAgentSettings.mockRejectedValueOnce({ status: 409 });
+    getInboxAgentSettings.mockRejectedValueOnce(new TypeError('offline'));
+    fireEvent.click(button('Pause'));
+    await screen.findByText(/Request failed/);
+    expect(screen.getByTestId('inbox-scheduler-status').textContent).toContain(
+      'Last confirmed mode: Require confirmation',
+    );
+    expect(button('Settings').disabled).toBe(false);
+  });
+
   it('does not suggest saving a draft when Pause fails', async () => {
     const { client, getInboxAgentSettings, updateInboxAgentSettings } =
       makeClient([]);

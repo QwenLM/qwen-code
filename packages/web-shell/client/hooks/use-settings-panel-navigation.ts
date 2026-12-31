@@ -312,12 +312,13 @@ export function useSettingsPanelNavigation({
   }, [openPanel]);
 
   const handleOpenDaemonStatus = useCallback(() => {
-    if (!openPanel('status')) return;
+    if (!openPanel('status')) return false;
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
       tab: 'overview',
       key: prev.key + 1,
     }));
+    return true;
   }, [closeMobileDrawer, openPanel, setDaemonStatusTabRequest]);
 
   return {

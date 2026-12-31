@@ -893,7 +893,9 @@ export function InboxScheduler({
       if (reloadOnError || (conflict && reloadOnConflict)) {
         setPendingDraftPolicy(undefined);
         preferenceTrackingEnabledRef.current = false;
-        setSettings({ saveUnconfirmed });
+        setSettings((current) =>
+          saveUnconfirmed ? { view: current.view, saveUnconfirmed: true } : {},
+        );
         try {
           await load(signal, filter, item);
         } catch {
