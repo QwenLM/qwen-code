@@ -1659,12 +1659,21 @@ function renderWithSessionLinks(
 
 function UnavailableLaunchReview({ tool }: { tool: ACPToolCall }) {
   const reason = getSubagentDetailsUnavailableReason(tool);
+  const snapshot = visibleToolApproval(tool);
   if (
-    !tool.autoApproval ||
+    !snapshot ||
     (reason !== 'subagent.failed' && reason !== 'subagent.cancelled')
   )
     return null;
-  return <AutoApprovalDisclosure snapshot={tool.autoApproval} />;
+  return <AutoApprovalDisclosure snapshot={snapshot} />;
+}
+
+function visibleToolApproval(tool: ACPToolCall | undefined) {
+  const snapshot = tool?.autoApproval;
+  return snapshot &&
+    (snapshot.result !== 'reviewing' || isActiveToolStatus(tool.status))
+    ? snapshot
+    : undefined;
 }
 
 export const ToolLine = memo(function ToolLine({
@@ -1810,6 +1819,7 @@ export const ToolLine = memo(function ToolLine({
     setExpanded(true);
   }, [revealSeq]);
 
+  const badgeApproval = visibleToolApproval(tool);
   if (isAgent) {
     const info = getAgentDisplayInfo(tool, now);
     const displayName = info.explicitAgentType
@@ -1859,8 +1869,8 @@ export const ToolLine = memo(function ToolLine({
         <AgentIcon />
         <StatusIcon status={isComplete ? info.status : tool.status} />
         <span className={styles.lineName}>{displayName}</span>
-        {import.meta.env.MODE !== 'transcript' && tool.autoApproval && (
-          <AutoApprovalBadge snapshot={tool.autoApproval} />
+        {import.meta.env.MODE !== 'transcript' && badgeApproval && (
+          <AutoApprovalBadge snapshot={badgeApproval} />
         )}
         <ToolHeaderExtra
           info={{
@@ -1878,7 +1888,7 @@ export const ToolLine = memo(function ToolLine({
     );
     const launchReview = import.meta.env.MODE !== 'transcript' &&
       !approvalPending &&
-      tool.autoApproval &&
+      badgeApproval &&
       unavailableReason && <UnavailableLaunchReview tool={tool} />;
     if (subagentDetails && !hideHeader) {
       return (
@@ -1937,8 +1947,8 @@ export const ToolLine = memo(function ToolLine({
         {!showExpanded && launchReview}
         {showExpanded && (
           <div className={styles.lineDetail}>
-            {import.meta.env.MODE !== 'transcript' && tool.autoApproval && (
-              <AutoApprovalDetails snapshot={tool.autoApproval} />
+            {import.meta.env.MODE !== 'transcript' && badgeApproval && (
+              <AutoApprovalDetails snapshot={badgeApproval} />
             )}
             {hideHeader ? (
               <div className={styles.expandedAgentCard}>{panel}</div>
@@ -2165,8 +2175,8 @@ export const ToolLine = memo(function ToolLine({
           {!mcpSummary && (
             <span className={styles.lineName}>{displayName}</span>
           )}
-          {import.meta.env.MODE !== 'transcript' && tool.autoApproval && (
-            <AutoApprovalBadge snapshot={tool.autoApproval} />
+          {import.meta.env.MODE !== 'transcript' && badgeApproval && (
+            <AutoApprovalBadge snapshot={badgeApproval} />
           )}
           {isTodo && hasTodoList && (
             <span className={styles.todoProgress}>
@@ -2255,13 +2265,11 @@ export const ToolLine = memo(function ToolLine({
       {import.meta.env.MODE !== 'transcript' &&
         opensMonitorDetails &&
         !expanded &&
-        tool.autoApproval && (
-          <AutoApprovalDisclosure snapshot={tool.autoApproval} />
-        )}
+        badgeApproval && <AutoApprovalDisclosure snapshot={badgeApproval} />}
       {import.meta.env.MODE !== 'transcript' &&
-        tool.autoApproval &&
+        badgeApproval &&
         expanded &&
-        !detailView && <AutoApprovalDetails snapshot={tool.autoApproval} />}
+        !detailView && <AutoApprovalDetails snapshot={badgeApproval} />}
       {!mcpApp && showExpandedSummaryPanel && (
         <ToolDetails tool={tool} enabled={detailsVisible}>
           {(tool, notes) => {
@@ -2320,11 +2328,11 @@ export const ToolLine = memo(function ToolLine({
           </div>
         )}
       {import.meta.env.MODE !== 'transcript' &&
-        tool.autoApproval &&
         expanded &&
         detailView &&
+        badgeApproval &&
         (!isWorkflow || detailsVisible) && (
-          <AutoApprovalDetails snapshot={tool.autoApproval} />
+          <AutoApprovalDetails snapshot={badgeApproval} />
         )}
       {!mcpApp &&
         !isTodo &&
@@ -2618,8 +2626,10 @@ export const ToolGroup = memo(function ToolGroup({
   // the force-expanded content dump is suppressed for thought groups.
   const singleTool = tools.length === 1 ? tools[0] : undefined;
   const summaryApproval =
-    singleTool?.autoApproval ??
-    (showGroupContent ? undefined : reviewingTool?.autoApproval);
+    visibleToolApproval(singleTool) ??
+    (showGroupContent || foregroundActiveTools.length !== 1
+      ? undefined
+      : foregroundActiveTools[0].autoApproval);
   const compactToolLines = !!thoughts?.length;
   const singleSubagent =
     singleTool && isSubAgentToolCall(singleTool) ? singleTool : undefined;
@@ -2627,6 +2637,7 @@ export const ToolGroup = memo(function ToolGroup({
     singleTool && singleTool.toolName.toLowerCase() === 'monitor'
       ? singleTool
       : undefined;
+  const singleMonitorApproval = visibleToolApproval(singleMonitor);
   const singleMcpApp = singleTool
     ? getMcpAppDisplay(singleTool.rawOutput)
     : undefined;
@@ -2911,8 +2922,8 @@ export const ToolGroup = memo(function ToolGroup({
         {import.meta.env.MODE !== 'transcript' &&
           !showGroupContent &&
           opensMonitorDetails &&
-          singleMonitor?.autoApproval && (
-            <AutoApprovalDisclosure snapshot={singleMonitor.autoApproval} />
+          singleMonitorApproval && (
+            <AutoApprovalDisclosure snapshot={singleMonitorApproval} />
           )}
         <TeamOpenActionRow
           tools={tools}

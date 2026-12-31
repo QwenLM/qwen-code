@@ -112,6 +112,37 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
     expect(frameLines(frame)).toBeLessThanOrEqual(AVAILABLE_TERMINAL_HEIGHT);
   });
 
+  it('keeps two inline args rows per tool in a roomy Auto group', () => {
+    const tools = pendingBatch.slice(0, 3).map((tool, index) => ({
+      ...tool,
+      autoApproval:
+        index === 0
+          ? {
+              id: tool.callId,
+              result: 'approved' as const,
+              source: 'policy' as const,
+              stages: [],
+            }
+          : undefined,
+    }));
+    const { lastFrame, unmount } = renderWithArgsSetting(
+      <ToolGroupMessage
+        groupId={1}
+        toolCalls={tools}
+        contentWidth={CONTENT_WIDTH}
+        isFocused
+        isPending
+        availableTerminalHeight={AVAILABLE_TERMINAL_HEIGHT}
+      />,
+      true,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame.match(/Auto · approved/g)).toHaveLength(1);
+    expect(frameLines(frame)).toBe(10);
+    expect(frameLines(frame)).toBeLessThanOrEqual(AVAILABLE_TERMINAL_HEIGHT);
+    unmount();
+  });
+
   it.each([20, 16, 15])(
     'preserves MCP headers and long results with Auto in a %i-row live frame',
     (height) => {
