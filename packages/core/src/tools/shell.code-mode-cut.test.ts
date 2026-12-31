@@ -50,6 +50,9 @@ const POWERLINE = '\uE0B0';
 // The lowest two-unit character: its units are the first of each surrogate
 // range, which is where a guard that starts one unit late lets it through.
 const LOWEST_PAIR = '\u{10000}';
+// The highest two-unit character: its units are the last of each surrogate
+// range, which is where a guard that ends one unit early lets it through.
+const HIGHEST_PAIR = '\u{10FFFF}';
 
 describe('ShellTool Code Mode cut of a long output', () => {
   let workspace: string;
@@ -121,8 +124,9 @@ describe('ShellTool Code Mode cut of a long output', () => {
   // The default budget keeps 800 units of the head and 3,200 of the tail of
   // an output past the shell's threshold. Each output is 40,000 units long
   // and places a two-unit character so that one cut lands inside it or ends
-  // exactly at it; the other cut is on a character boundary. Two of the
-  // inside cases use the lowest two-unit character. Two outputs place a
+  // exactly at it; the other cut is on a character boundary. Four of the
+  // inside cases use the lowest and the highest two-unit characters, and one
+  // has both cuts inside characters. Two outputs place a
   // two-unit character right at the tail cut, kept whole when it starts there
   // and left out when it ends just before; the last one places a one-unit
   // character exactly there, where it is kept.
@@ -164,6 +168,35 @@ describe('ShellTool Code Mode cut of a long output', () => {
         LOWEST_PAIR +
         'c'.repeat(3_199),
       F_CLEF + 'a'.repeat(798) + 'c'.repeat(3_199),
+    ],
+    [
+      'backs the head cut off the highest two-unit character',
+      F_CLEF +
+        'a'.repeat(797) +
+        HIGHEST_PAIR +
+        'b'.repeat(35_999) +
+        'c'.repeat(3_198) +
+        F_CLEF,
+      F_CLEF + 'a'.repeat(797) + 'c'.repeat(3_198) + F_CLEF,
+    ],
+    [
+      'backs the tail cut off the highest two-unit character',
+      F_CLEF +
+        'a'.repeat(798) +
+        'b'.repeat(35_999) +
+        HIGHEST_PAIR +
+        'c'.repeat(3_199),
+      F_CLEF + 'a'.repeat(798) + 'c'.repeat(3_199),
+    ],
+    [
+      'backs both cuts off when each lands inside a character',
+      F_CLEF +
+        'a'.repeat(797) +
+        G_CLEF +
+        'b'.repeat(35_998) +
+        G_CLEF +
+        'c'.repeat(3_199),
+      F_CLEF + 'a'.repeat(797) + 'c'.repeat(3_199),
     ],
     [
       'keeps a character that ends exactly at the head cut',
