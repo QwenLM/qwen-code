@@ -238,7 +238,7 @@ class ManagedSchemaMySqlIT {
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
             assertEquals(28, ManagedSchema.schemaVersion(source));
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28"),
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28", "29"),
                     jdbc.queryForList(
                             "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
                                     + " ORDER BY installed_rank",
@@ -314,7 +314,7 @@ class ManagedSchemaMySqlIT {
             assertEquals(history, jdbc.queryForList(
                     "SELECT installed_rank, version, type, success FROM flyway_schema_history"
                             + " ORDER BY installed_rank"));
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28"),
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28", "29"),
                     jdbc.queryForList(
                             "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
             assertWitnessPreserved(flywayFirst.source(), witness);
@@ -333,9 +333,9 @@ class ManagedSchemaMySqlIT {
             ManagedSchema.validate(brokerFirst.source());
             var jdbc = new ManagedSchemaJdbcTemplate(brokerFirst.source());
             assertEquals(28, ManagedSchema.schemaVersion(brokerFirst.source()));
-            assertEquals(List.of("28"), jdbc.queryForList(
+            assertEquals(List.of("29"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
-            assertEquals(List.of("28"), jdbc.queryForList(
+            assertEquals(List.of("29"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE type = 'BASELINE'", String.class));
             assertEquals(flywayShape, describeSchema(brokerFirst.source()));
             assertWitnessPreserved(brokerFirst.source(), witness);

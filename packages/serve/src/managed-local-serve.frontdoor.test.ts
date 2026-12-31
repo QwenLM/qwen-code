@@ -636,6 +636,12 @@ describe('runManagedLocalServe front-door parity', () => {
             );
           expect(instructions[0]).toContain('qwen serve --managed --team');
           expect(instructions[0]).toContain('--managed-data-dir');
+          expect(mocks.startWeb.mock.calls[0]![0].teamAuth).toEqual(
+            expect.objectContaining({
+              resolve: expect.any(Function),
+              router: expect.anything(),
+            }),
+          );
         }
         expect(mocks.startWeb.mock.calls[0]?.[0]).toMatchObject({
           team,
@@ -2124,7 +2130,13 @@ describe('runManagedLocalServe front-door parity', () => {
         (call) => call[2].env.WORKER_GATEWAY_PUBLIC_PORT,
       )!;
       const web = mocks.startWeb.mock.calls[0]![1].managedLocalWeb;
+      const broker = web.personalWorker.controller['broker'];
       if (isOfficial) {
+        expect(broker).toMatchObject({
+          internalUrl: 'http://127.0.0.1:5011',
+          harnessToken: sampleState().harnessToken,
+        });
+        expect(broker.isAlive()).toBe(true);
         expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBe(
           'http://127.0.0.1:5011',
         );
@@ -2171,6 +2183,7 @@ describe('runManagedLocalServe front-door parity', () => {
           'same-origin Worker management is disabled',
         );
       } else {
+        expect(broker).toBeUndefined();
         expect(
           gateway[2].env.WORKER_GATEWAY_JAVA_OPERATOR_TOKEN,
         ).toBeUndefined();
@@ -2192,6 +2205,7 @@ describe('runManagedLocalServe front-door parity', () => {
       const workerGatewayChild = getWorkerGatewayChild();
       expect(workerGatewayChild).toBeDefined();
       await handle.close();
+      if (isOfficial) expect(broker.isAlive()).toBe(false);
       expect(
         workerGatewayChild!.kill as unknown as ReturnType<typeof vi.fn>,
       ).toHaveBeenCalled();

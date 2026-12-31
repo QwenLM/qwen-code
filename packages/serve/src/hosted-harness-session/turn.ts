@@ -243,17 +243,6 @@ const BUILTIN_APPROVAL_SELECTION_TOOL_PROFILES: readonly string[] = [
   'hosted-workspace-files/2',
 ];
 
-function isExternalShellNonAskingMode(
-  toolProfile: string | undefined,
-  mode: string,
-): boolean {
-  return (
-    toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
-    mode !== 'default' &&
-    mode !== 'auto-edit'
-  );
-}
-
 /** The pinned settings of a Turn that was not just admitted here. */
 export async function hostedTurnSettings(
   session: HostedSession,
@@ -284,17 +273,7 @@ export async function hostedApprovalForTurn(
     session.stores &&
     !session.definition?.['lineage'] &&
     APPROVAL_SELECTION_TOOL_PROFILES.includes(session.toolProfile ?? '');
-  const readLiveApproval = async () => {
-    const current = await session.stores!.approvalSelection();
-    if (
-      current &&
-      isExternalShellNonAskingMode(session.toolProfile, current.mode)
-    )
-      throw new Error(
-        'Hosted approval selection is unavailable for this tool profile.',
-      );
-    return current;
-  };
+  const readLiveApproval = () => session.stores!.approvalSelection();
   const admission = admitted
     ? admitted.approvalSelection
     : await readHostedTurnApprovalSelection(
@@ -1707,10 +1686,6 @@ export function registerHostedPromptRoute({
               ? APPROVAL_SELECTION_TOOL_PROFILES
               : BUILTIN_APPROVAL_SELECTION_TOOL_PROFILES
           ).includes(session.toolProfile ?? '') ||
-          isExternalShellNonAskingMode(
-            session.toolProfile,
-            approvalSelection.mode,
-          ) ||
           (approvalSelection.revision === 0 &&
             (approvalSelection.mode !== session.approval.mode ||
               !isDeepStrictEqual(

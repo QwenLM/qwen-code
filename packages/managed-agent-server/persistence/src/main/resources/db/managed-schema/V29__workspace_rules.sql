@@ -1,4 +1,4 @@
--- Managed Agent schema V28: the .qwen/rules files of a Workspace, supplied by its host.
+-- Managed Agent schema V29: the .qwen/rules files of a Workspace, supplied by its host.
 -- Not marked compatible: an older server knows neither the resource kind of the pinned rules nor the
 -- journal record of the active rules, so it could not read these Sessions.
 
