@@ -54,9 +54,78 @@ function parseUsage(text: string): ParsedUsage | undefined {
 
 const MAX_TAIL_USAGE_CANDIDATES = 64;
 
+function parseUsageObjectAt(
+  text: string,
+  start: number,
+): ParsedUsage | undefined {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let end = start; end < text.length; end++) {
+    const ch = text.charAt(end);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        return parseUsage(`{"usage":${text.slice(start, end + 1)}}`);
+      }
+    }
+  }
+  return undefined;
+}
+
+function findTopLevelUsageObject(text: string): number | undefined {
+  let depth = 0;
+  let inString = false;
+  let stringEnd = -1;
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text.charAt(i);
+    if (ch === '"') {
+      let backslashes = 0;
+      for (let j = i - 1; j >= 0 && text.charAt(j) === '\\'; j--) {
+        backslashes++;
+      }
+      if (backslashes % 2 === 1) continue;
+      if (!inString) {
+        inString = true;
+        stringEnd = i;
+      } else {
+        inString = false;
+        if (
+          depth === 1 &&
+          stringEnd - i === 6 &&
+          text.startsWith('usage', i + 1)
+        ) {
+          let pos = stringEnd + 1;
+          while (pos < text.length && /\s/.test(text.charAt(pos))) pos++;
+          if (text.charAt(pos) === ':') {
+            pos++;
+            while (pos < text.length && /\s/.test(text.charAt(pos))) pos++;
+            if (text.charAt(pos) === '{') return pos;
+          }
+        }
+      }
+    } else if (!inString) {
+      if (ch === '}') depth++;
+      else if (ch === '{') depth--;
+    }
+  }
+  return undefined;
+}
+
 function extractTailUsage(text: string): ParsedUsage | undefined {
-  let best: ParsedUsage | undefined;
-  let bestSpan = 0;
+  const topLevelStart = findTopLevelUsageObject(text);
+  if (topLevelStart !== undefined) {
+    const parsed = parseUsageObjectAt(text, topLevelStart);
+    if (parsed) return parsed;
+  }
   let searchEnd = text.length;
   for (
     let candidate = 0;
@@ -76,34 +145,10 @@ function extractTailUsage(text: string): ParsedUsage | undefined {
     pos++;
     while (pos < text.length && /\s/.test(text.charAt(pos))) pos++;
     if (text.charAt(pos) !== '{') continue;
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    for (let end = pos; end < text.length; end++) {
-      const ch = text.charAt(end);
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === '\\') escaped = true;
-        else if (ch === '"') inString = false;
-      } else if (ch === '"') {
-        inString = true;
-      } else if (ch === '{') {
-        depth++;
-      } else if (ch === '}') {
-        depth--;
-        if (depth === 0) {
-          const parsed = parseUsage(`{"usage":${text.slice(pos, end + 1)}}`);
-          const span = end - pos;
-          if (parsed && span > bestSpan) {
-            best = parsed;
-            bestSpan = span;
-          }
-          break;
-        }
-      }
-    }
+    const parsed = parseUsageObjectAt(text, pos);
+    if (parsed) return parsed;
   }
-  return best;
+  return undefined;
 }
 
 function mergeUsage(
