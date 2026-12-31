@@ -34,6 +34,7 @@ import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
 import type { Content, FunctionCall, Part } from '@google/genai';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import type { Config } from '../config/config.js';
+import type { LlmChat } from '../core/llm-chat.js';
 import { getToolCallFingerprint } from '../core/toolCallIdUtils.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import {
@@ -104,11 +105,14 @@ const AUTO_DENIED_MARK = '[denied by AUTO mode, did not run] ';
 const MAX_AUTO_DENIED_CALLS = 200;
 const autoDeniedCalls = new WeakMap<Config, Map<string, string>>();
 
+const autoDeniedKeyPrefix = (config: Config) => `${config.getSessionId?.()}:`;
+
 /**
- * Remember that AUTO mode denied this call. The fingerprint comes from the
- * history entry, so a later, different call that reuses the id (possible once
- * compaction drops the original) is not marked. Subagent calls are skipped:
- * the classifier reads the main session's history, where they do not appear.
+ * Remember that AUTO mode denied this call. An id is unique only while its
+ * call is in the history, so {@link pruneAutoDeniedCalls} ends the record with
+ * the call; the fingerprint, from the history entry, is a second check.
+ * Subagent calls are skipped: the classifier reads the main session's history,
+ * where they do not appear.
  */
 export function recordAutoDeniedCall(
   config: Config,
@@ -123,7 +127,7 @@ export function recordAutoDeniedCall(
   if (!call) return;
   const denied = autoDeniedCalls.get(config) ?? new Map<string, string>();
   denied.set(
-    `${config.getSessionId?.()}:${callId}`,
+    `${autoDeniedKeyPrefix(config)}${callId}`,
     getToolCallFingerprint(call.name, call.args),
   );
   if (denied.size > MAX_AUTO_DENIED_CALLS) {
@@ -132,10 +136,40 @@ export function recordAutoDeniedCall(
   autoDeniedCalls.set(config, denied);
 }
 
+/** Drop the record of a call that runs after all, e.g. approved by a person. */
+export function forgetAutoDeniedCall(config: Config, callId: string): void {
+  if (getCurrentAgentId() !== null) return;
+  autoDeniedCalls
+    .get(config)
+    ?.delete(`${autoDeniedKeyPrefix(config)}${callId}`);
+}
+
+/**
+ * Drop this session's records whose id is no longer in use in `chat`. Called
+ * just before calls join the history: an id free at that point may be given to
+ * a new call. Not called on removal, since a history can be unloaded and put
+ * back. Other chats that share the config (forks) are ignored.
+ */
+export function pruneAutoDeniedCalls(
+  config: Config,
+  chat: LlmChat,
+  getUsedIds: () => ReadonlySet<string>,
+): void {
+  const denied = autoDeniedCalls.get(config);
+  if (!denied?.size || config.getLlmClient?.()?.getChat() !== chat) return;
+  const usedIds = getUsedIds();
+  const prefix = autoDeniedKeyPrefix(config);
+  for (const key of denied.keys()) {
+    if (key.startsWith(prefix) && !usedIds.has(key.slice(prefix.length))) {
+      denied.delete(key);
+    }
+  }
+}
+
 export function isAutoDeniedCall(config: Config, call: FunctionCall): boolean {
   const recorded = autoDeniedCalls
     .get(config)
-    ?.get(`${config.getSessionId?.()}:${call.id}`);
+    ?.get(`${autoDeniedKeyPrefix(config)}${call.id}`);
   return (
     recorded !== undefined &&
     recorded === getToolCallFingerprint(call.name, call.args)

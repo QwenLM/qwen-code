@@ -239,6 +239,7 @@ import {
   shouldRequireAutoModeReviewForAllow,
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
+import { forgetAutoDeniedCall } from '../permissions/classifier-transcript.js';
 import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
 import {
   formatDenialStateLog,
@@ -2561,6 +2562,9 @@ export class CoreToolScheduler {
         }
       }
     });
+    if (newStatus === 'executing') {
+      forgetAutoDeniedCall(this.config, targetCallId);
+    }
     this.turnTiming.onStatusTransition(targetCallId, newStatus);
     this.notifyToolCallsUpdate();
     void this.checkAndNotifyCompletion().catch((error: unknown) => {
@@ -6515,6 +6519,8 @@ export class CoreToolScheduler {
         evaluateAuto: (flow) => this.evaluateCallInAutoMode(call, flow, signal),
       });
       if (!this.isCurrentConfirmation(callId, confirmationDetails)) {
+        // The call was settled another way, so this review did not deny it.
+        forgetAutoDeniedCall(this.config, callId);
         return false;
       }
       if (approval.kind === 'aborted') {
