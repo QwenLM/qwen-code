@@ -11,6 +11,20 @@ import { runConcurrentBatch } from './run-concurrent-batch.js';
 describe('runConcurrentBatch', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it('starts calls in order when the batch is below the limit', async () => {
+    vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '8');
+    const started: number[] = [];
+    await runConcurrentBatch(
+      [1, 2, 3],
+      (call) => {
+        started.push(call);
+        return Promise.resolve();
+      },
+      () => undefined,
+    );
+    expect(started).toEqual([1, 2, 3]);
+  });
+
   it('stops launching on failure, drains siblings and reports the first failure', async () => {
     vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
     const first = new Error('first failure');
