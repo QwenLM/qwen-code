@@ -172,6 +172,8 @@ export function WebPreviewPanel({
       }
       setBridgeSession(undefined);
       setReadySession(undefined);
+    } else {
+      setBridgeFailed(false);
     }
     setRevision((value) => value + 1);
   }
@@ -295,18 +297,24 @@ export function WebPreviewPanel({
   useEffect(() => {
     if (!inspecting) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      const addressHasDraft =
+        target instanceof HTMLInputElement &&
+        target.dataset.webPreviewAddress === 'true' &&
+        target.dataset.webPreviewDraft === 'true';
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
-        isImeComposingEscape(event)
+        isImeComposingEscape(event) ||
+        addressHasDraft
       ) {
         return;
       }
       event.preventDefault();
       setInspecting(false);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [inspecting]);
 
   useEffect(() => {

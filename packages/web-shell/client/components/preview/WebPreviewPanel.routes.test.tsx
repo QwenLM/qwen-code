@@ -469,6 +469,62 @@ describe('WebPreviewPanel route recovery', () => {
     ).toBeNull();
   });
 
+  it('cancels inspection before competing document-capture Escape handlers', async () => {
+    mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    const contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    await act(async () => findButton('Inspect')!.click());
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    const consumeEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') event.preventDefault();
+    };
+    document.addEventListener('keydown', consumeEscape, true);
+    try {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        document.body.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(true);
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+    } finally {
+      document.removeEventListener('keydown', consumeEscape, true);
+    }
+  });
+
+  it('clears the capture failure alert when refreshing the direct fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      mockBridgeFetch();
+      await mountPanel();
+      await act(async () => findButton('Console')!.click());
+      fakeBridgeWindow();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+        'Could not start',
+      );
+      expect(findButton('Retry capture')).toBeDefined();
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+          .click();
+      });
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+      expect(findButton('Retry capture')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('caps tracked routes at 50 entries', async () => {
     const fetchMock = mockBridgeFetch();
     await mountPanel();
