@@ -355,7 +355,13 @@ export function usePersonalWorkerCatalogController({
       let removedWorkspaceId: string | undefined;
       try {
         await client.manageWorkspace(workspaceId, action, signal);
-        if (action.operation === 'remove') removedWorkspaceId = workspaceId;
+        if (action.operation === 'remove') {
+          removedWorkspaceId = workspaceId;
+          optimisticBoundRef.current.delete(workspaceId);
+          setWorkspaces((current) =>
+            current.filter((item) => item.workspaceId !== workspaceId),
+          );
+        }
       } finally {
         notifyPersonalWorkerCatalogRefresh();
         notifyManagedWorkspaceRefresh(
