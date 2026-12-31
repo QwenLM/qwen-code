@@ -411,7 +411,10 @@ function promptBranchToken(raw: string | undefined): string | undefined {
   // Git accepts `$`, `;`, backticks and friends in a ref, and this prompt puts
   // refs in a command position. A ref outside this safe set is dropped rather
   // than escaped, matching buildStackSyncFollowUpPrompt's refToken rule.
-  return SAFE_BRANCH_RE.test(trimmed) ? `\`${trimmed}\`` : undefined;
+  if (!isValidTargetBranchName(trimmed) || !SAFE_BRANCH_RE.test(trimmed)) {
+    return undefined;
+  }
+  return `\`${trimmed}\``;
 }
 
 function promptOriginBranchToken(raw: string | undefined): string | undefined {
