@@ -565,7 +565,8 @@ public class RuntimeBrokerHttpControllerTest {
                         "protocolVersion", 1, "requestId", "stale-release", "harnessSessionId", "harness"));
                 assertEquals(503, released.statusCode(), released.body());
                 assertEquals("runtime_reconciliation_required", JSON.parseObject(released.body()).getString("code"));
-                assertEquals(2, lookups.get());
+                // The third one asks, after the refusal, whether the provider ended this generation.
+                assertEquals(3, lookups.get());
                 assertEquals(RuntimeSessionRecord.State.READY,
                         new JdbcRuntimeSessionRepository(source)
                                 .findHistorical("tenant", "harness", "runtime").getState());
@@ -850,6 +851,12 @@ public class RuntimeBrokerHttpControllerTest {
                     public CompletionStage<Void> drain(RuntimeLease lease, RuntimeBindingRecord binding,
                             ToolExecutionRecord execution, RuntimePublicationGrant grant, String channelId,
                             Map<String, Object> result) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+                            ToolExecutionRecord execution, RuntimePublicationGrant grant) {
                         return CompletableFuture.completedFuture(null);
                     }
                 };

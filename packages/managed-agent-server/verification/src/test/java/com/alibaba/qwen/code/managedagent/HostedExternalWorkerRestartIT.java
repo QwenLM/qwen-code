@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.awaitility.core.ThrowingRunnable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -20,6 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.util.FileSystemUtils;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -30,14 +32,18 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -52,7 +58,8 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 /**
  * A shared External worker restarts in place, on its original boot document and endpoint, under a Session whose
  * extension package brings MCP and a command Hook. The next Turn must run both on the restarted worker, and the
- * Session must still close. A command on the worker also outlives a restart of the server.
+ * Session must still close. A command on the worker also outlives a restart of the server. Once the provider confirms
+ * that a container is gone for good, its Sessions go on in a new one.
  */
 @DisabledOnOs(OS.WINDOWS)
 class HostedExternalWorkerRestartIT {
@@ -60,6 +67,8 @@ class HostedExternalWorkerRestartIT {
     private static final String TOKEN = "external-restart-fixture-token";
     private static final String CAPABILITY = "sha256:" + "a".repeat(64);
     private static final String WORKSPACE = "workspace";
+    private static final FileAttribute<Set<PosixFilePermission>> OWNER_ONLY =
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
@@ -87,7 +96,9 @@ class HostedExternalWorkerRestartIT {
     private JdbcTemplate jdbc;
     private Process harness;
     private volatile Process worker;
-    private volatile JsonNode provisioned;
+    private volatile Path container;
+    private final List<String> containers = new CopyOnWriteArrayList<>();
+    private final Map<String, Map<String, String>> terminated = new ConcurrentHashMap<>();
 
     @ParameterizedTest(name = "replaceHarness={0}")
     @ValueSource(booleans = {false, true})
@@ -187,6 +198,14 @@ class HostedExternalWorkerRestartIT {
         await().atMost(Duration.ofSeconds(60)).until(() -> turnStatus(session, turn), "CANCELLED"::equals);
         completeTurn(session, "EXT_SHELL");
         assertThat(mount.resolve("shell.txt")).hasContent("EXT_SHELL");
+
+        // The close leaves the given-up call as it is, and the command of the other Session running.
+        String running = startCommand(other, "EXT_OUTLIVE", "outlive.txt");
+        close(session);
+        assertThat(jdbc.queryForList("SELECT execution_state FROM ma_tool_execution WHERE harness_session_id = ? ORDER BY id",
+                String.class, session)).containsExactly("ABANDONED", "SETTLED");
+        Files.createFile(mount.resolve("go"));
+        awaitCompleted(other, running, "EXT_OUTLIVE");
         close(other);
         assertThat(modelFailure.get()).isNull();
     }
@@ -219,6 +238,88 @@ class HostedExternalWorkerRestartIT {
         assertThat(modelFailure.get()).isNull();
     }
 
+    @Test
+    @Timeout(180)
+    void aBackgroundCommandIsRefusedToTheModelAndTheSessionGoesOn() throws Exception {
+        boot();
+        String session = openSession();
+        completeTurn(session, "EXT_BACKGROUND");
+        assertThat(mount.resolve("background.txt")).doesNotExist();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_tool_execution WHERE harness_session_id = ?",
+                Long.class, session)).as("nothing reaches the Broker").isZero();
+        completeTurn(session, "EXT_SHELL");
+        assertThat(mount.resolve("shell.txt")).hasContent("EXT_SHELL");
+        close(session);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(240)
+    void sessionsGoOnInANewContainerAndCloseWithoutOne() throws Exception {
+        boot();
+        String idle = openSession();
+        completeTurn(idle, "EXT_WRITE");
+        String session = openSession();
+        completeTurn(session, "EXT_BEFORE");
+        // This replaces a file, and only the container keeps the backup.
+        completeTurn(session, "EXT_WRITE");
+
+        deleteContainer();
+        completeTurn(session, "EXT_AFTER");
+        assertThat(containers).hasSize(2);
+        assertEffects("EXT_BEFORE", "EXT_AFTER");
+        // The next Harness learns of the move from the journal.
+        stop(harness);
+        startHarness();
+        completeTurn(session, "EXT_AGAIN");
+        assertEffects("EXT_BEFORE", "EXT_AFTER", "EXT_AGAIN");
+
+        deleteContainer();
+        close(idle);
+        harness.destroy();
+        assertThat(harness.waitFor(20, TimeUnit.SECONDS)).as("The Harness waits for a deleted container").isTrue();
+        startHarness();
+        close(session);
+        assertThat(containers).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(240)
+    void whatADeletedContainerCutsOffCanBeCancelled() throws Exception {
+        writerLease = "60s";
+        boot();
+        String session = openSession();
+        completeTurn(session, "EXT_WRITE");
+        cutOff(session, "EXT_CANCEL", () -> assertThat(events("hook.hold")).hasSize(1));
+        completeTurn(session, "EXT_BEFORE");
+        cutOff(session, "EXT_HOLD", () -> assertThat(events("mcp.hold")).hasSize(1));
+        completeTurn(session, "EXT_AFTER");
+        cutOff(session, "EXT_LONG", () -> assertThat(mount.resolve("long.pid")).isNotEmptyFile());
+        completeTurn(session, "EXT_SHELL");
+
+        assertThat(events("mcp.hold")).hasSize(1);
+        assertThat(Files.readAllLines(mount.resolve("long.pid"))).hasSize(1);
+        assertEffects("EXT_BEFORE", "EXT_AFTER");
+        assertThat(jdbc.queryForList("SELECT execution_state FROM ma_tool_execution WHERE harness_session_id = ? ORDER BY id",
+                String.class, session)).filteredOn("ABANDONED"::equals).hasSize(2);
+        close(session);
+        assertThat(containers).hasSize(4);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /** Deletes the container while the Turn is inside it, and cancels the Turn. */
+    private void cutOff(String session, String prompt, ThrowingRunnable inside) throws Exception {
+        String turn = submit(session, prompt);
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            allow(session);
+            inside.run();
+        });
+        deleteContainer();
+        api("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.cancel", "turn_id", turn), "cancel-" + prompt, 202);
+        await().atMost(Duration.ofSeconds(60)).until(() -> turnStatus(session, turn), "CANCELLED"::equals);
+    }
     private String startCommand(String session, String prompt, String startedFile) throws Exception {
         String turn = submit(session, prompt);
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
@@ -281,9 +382,6 @@ class HostedExternalWorkerRestartIT {
         publicationPort = reservePort();
         evidence = temporary.resolve("processes.jsonl");
         Files.createDirectory(temporary.resolve("decoy"));
-        var ownerOnly = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
-        Files.createDirectory(temporary.resolve("worker"), ownerOnly);
-        Files.createDirectory(temporary.resolve("cache"), ownerOnly);
         executor = Executors.newVirtualThreadPerTaskExecutor();
         model = serve("/v1/chat/completions", this::modelReply);
         provider = serve("/", this::providerReply);
@@ -370,10 +468,16 @@ class HostedExternalWorkerRestartIT {
             String path = exchange.getRequestURI().getPath();
             Map<String, Object> response = new LinkedHashMap<>(Map.of("protocolVersion", 1));
             if (path.endsWith("provision")) {
-                if (provisioned == null) {
-                    provisioned = request;
-                    JsonNode boot = request.path("boot");
-                    Path directory = temporary.resolve("worker");
+                JsonNode boot = request.path("boot");
+                String id = boot.path("provisionRequestId").asText();
+                if (!containers.contains(id)) {
+                    containers.add(id);
+                    // The packages of an earlier container are gone with it.
+                    Path cache = temporary.resolve("cache");
+                    FileSystemUtils.deleteRecursively(cache);
+                    Files.createDirectory(cache, OWNER_ONLY);
+                    Path directory = Files.createDirectory(temporary.resolve("container-" + containers.size()), OWNER_ONLY);
+                    container = directory;
                     ownerOnly(directory.resolve("boot.json"), boot);
                     var registration = ((ObjectNode) boot.path("storage").deepCopy())
                             .put("providerId", "external");
@@ -382,6 +486,9 @@ class HostedExternalWorkerRestartIT {
                     startWorker();
                 }
                 response.put("handle", json.convertValue(request.path("handle"), Map.class));
+            } else if (terminated.containsKey(request.path("provisionRequestId").asText())) {
+                response.put("state", "GONE");
+                response.put("termination", terminated.get(request.path("provisionRequestId").asText()));
             } else if (worker != null && worker.isAlive()) {
                 response.put("state", "RUNNING");
                 response.put("endpoint", "http://127.0.0.1:" + workerPort);
@@ -405,13 +512,13 @@ class HostedExternalWorkerRestartIT {
 
     private void startWorker() throws IOException {
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(), "managed-runtime-worker", "--container-boot",
-                temporary.resolve("worker/boot.json").toString(), "--port", Integer.toString(workerPort),
+                container.resolve("boot.json").toString(), "--port", Integer.toString(workerPort),
                 "--publication-port", Integer.toString(publicationPort))
-                .directory(temporary.resolve("worker").toFile())
+                .directory(container.toFile())
                 .redirectError(temporary.resolve("worker-" + ++workerBoots + ".log").toFile());
         var env = builder.environment();
         env.clear();
-        env.putAll(Map.of("PATH", System.getenv("PATH"), "HOME", temporary.resolve("worker").toString()));
+        env.putAll(Map.of("PATH", System.getenv("PATH"), "HOME", container.toString()));
         Process started = builder.start();
         assertThat(started.inputReader(StandardCharsets.UTF_8).readLine()).as("worker ready line").isNotBlank();
         worker = started;
@@ -421,6 +528,17 @@ class HostedExternalWorkerRestartIT {
         Process original = worker;
         worker = null;
         stop(original);
+    }
+
+    /** Ends every process of the container, and lets the provider confirm it. */
+    private void deleteContainer() throws Exception {
+        List<ProcessHandle> processes = worker.descendants().toList();
+        killWorker();
+        processes.forEach(ProcessHandle::destroyForcibly);
+        JsonNode boot = json.readTree(container.resolve("boot.json").toFile());
+        String id = boot.path("provisionRequestId").asText();
+        terminated.put(id, Map.of("provisionRequestId", id, "runtimeIncarnation", boot.path("runtimeIncarnation").asText(),
+                "terminationId", "termination-" + containers.size()));
     }
 
     private void restartWorker() throws Exception {
@@ -487,7 +605,8 @@ class HostedExternalWorkerRestartIT {
             var choice = chunk.putArray("choices").addObject().put("index", 0);
             var delta = choice.putObject("delta").put("role", "assistant");
             String nativeTool = Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command",
-                    "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command").get(prompt);
+                    "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command",
+                    "EXT_BACKGROUND", "run_shell_command").get(prompt);
             boolean unstarted = result != null && result.toString().contains("this tool was not started");
             boolean call = (result == null || unstarted) && !mcpName.isEmpty();
             if (call) {
@@ -497,11 +616,12 @@ class HostedExternalWorkerRestartIT {
                         .put("arguments", json.writeValueAsString("write_file".equals(nativeTool)
                                 ? Map.of("file_path", "approved.txt", "content", prompt) : nativeTool != null
                                 ? Map.of("command", switch (prompt) {
-                                    case "EXT_LONG" -> "echo $$ > long.pid; exec sleep 300";
+                                    case "EXT_LONG" -> "echo $$ >> long.pid; exec sleep 300";
                                     case "EXT_OUTLIVE" -> "echo before-$((1 + 1)); echo run >> outlive.txt;"
                                             + " until [ -e go ]; do sleep 1; done; echo after-$((1 + 1))";
+                                    case "EXT_BACKGROUND" -> "printf EXT_BACKGROUND >> background.txt";
                                     default -> "printf EXT_SHELL >> shell.txt";
-                                }, "is_background", false)
+                                }, "is_background", "EXT_BACKGROUND".equals(prompt))
                                 : Map.of("value", prompt)));
             } else {
                 boolean complete = !"EXT_OUTLIVE".equals(prompt) || String.valueOf(result).contains("before-2")
@@ -530,7 +650,7 @@ class HostedExternalWorkerRestartIT {
 
     private String submit(String session, String prompt) throws Exception {
         return api("POST", "/v1/agents/sessions/" + session + "/events", Map.of("type", "agent.session.input.message",
-                "input", List.of(Map.of("type", "input_text", "text", prompt))), prompt, 202).path("turn_id").asText();
+                "input", List.of(Map.of("type", "input_text", "text", prompt))), session + prompt, 202).path("turn_id").asText();
     }
 
     private void awaitCompleted(String session, String turn, String prompt) throws Exception {

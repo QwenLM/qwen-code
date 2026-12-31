@@ -49,8 +49,10 @@ import {
 } from '@qwen-code/settings/config/managed-env-exclusions.js';
 import {
   buildFrontDoorRunQwenServeOptions,
+  MANAGED_SECURITY_PROFILE_KEY,
   parseManagedLocalApprovalMode,
   resolveManagedLocalFrontDoorToken,
+  resolveManagedLocalSecurityProfile,
   validateManagedLocalFrontDoorConfig,
   type ManagedLocalApprovalMode,
   type ManagedLocalServeOptions,
@@ -294,6 +296,7 @@ export function managedLocalJavaEnvironment(
       : {}),
     ...(database.engine === 'mysql'
       ? {
+          QWEN_MANAGED_LOCAL_SCHEMA_PREFLIGHT: '1',
           SPRING_DATASOURCE_URL: database.url,
           SPRING_DATASOURCE_DRIVER_CLASS_NAME: MANAGED_LOCAL_MYSQL_DRIVER,
           SPRING_DATASOURCE_USERNAME: database.username,
@@ -341,6 +344,7 @@ export function managedLocalJavaEnvironment(
     SERVER_ADDRESS: '127.0.0.1',
     SERVER_PORT: String(state.javaPort),
     QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY: directory,
+    QWEN_MANAGED_AGENT_LOCAL_TENANT_ID: resolveManagedLocalTenantId(state),
     QWEN_MANAGED_AGENT_AUTH_MODE: 'signed',
     QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY: state.signingKey,
     QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: '',
@@ -445,12 +449,26 @@ export function managedLocalStandaloneArtifactName(
 
 function buildManagedLocalManualUpdateInstructions(
   source: ManagedLocalRuntimeSource | undefined,
-  managedOnly: boolean | undefined,
+  { team, managedOnly }: ManagedLocalServeOptions,
   javaSource: 'bundled' | 'system' | undefined,
+  cliEntry: string,
+  bootstrap: string | undefined,
 ): ((latestVersion: string) => readonly string[]) | undefined {
-  const restartCmd = managedOnly
-    ? 'qwen serve --managed --managed-only'
-    : 'qwen serve --managed';
+  const versionedEntry =
+    /\/updates\/npm\/[^/]+\/versions\/[^/]+\/node_modules\/@qwen-code\/qwen-code\//u;
+  if (
+    versionedEntry.test(cliEntry) &&
+    (!bootstrap || versionedEntry.test(bootstrap))
+  ) {
+    return (version) => [
+      `External launcher points to a fixed CLI version. Update the startup script to use the stable qwen launcher and a matching Managed runtime for v${version}, then restart manually.`,
+    ];
+  }
+  const restartCmd = team
+    ? 'qwen serve --managed --team with the original arguments, including any --managed-data-dir'
+    : managedOnly
+      ? 'qwen serve --managed --managed-only'
+      : 'qwen serve --managed';
   if (source === 'colocated') {
     return (latestVersion: string) => [
       `Download and extract ${managedLocalStandaloneArtifactName()} (v${latestVersion}), then restart ${restartCmd}.`,
@@ -544,36 +562,12 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
-  const profileKey = 'QWEN_MANAGED_AGENT_SECURITY_PROFILE';
-  const profile = process.env[profileKey];
-  if (
-    Object.keys(process.env).some(
-      (key) =>
-        key !== profileKey &&
-        key.replace(/[._-]/g, '').toUpperCase() ===
-          'QWENMANAGEDAGENTSECURITYPROFILE',
-    )
-  ) {
-    throw new Error(
-      'Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup.',
-    );
-  }
-  if (profile !== undefined) {
-    if (profile === 'enterprise' || profile === 'untrusted-saas') {
-      throw new Error('Shared Managed security profiles are not supported.');
-    }
-    if (profile !== 'trusted-local') {
-      throw new Error('Unknown Managed security profile.');
-    }
-    if (
-      !['127.0.0.1', '::1', '[::1]'].includes(validated.hostname) ||
-      options.channelSelection !== undefined
-    ) {
-      throw new Error(
-        'trusted-local requires a literal loopback front door without Channels.',
-      );
-    }
-  }
+  const profile = resolveManagedLocalSecurityProfile(
+    process.env,
+    validated.hostname,
+    options.team,
+    options.channelSelection !== undefined,
+  );
   const expectedLoopbackAddress =
     profile === undefined
       ? undefined
@@ -621,6 +615,16 @@ export async function runManagedLocalServe(
     );
   }
   const runtime = await resolveManagedLocalRuntime();
+  if (
+    database.engine === 'mysql' &&
+    runtime.requiresIsolatedDatabase &&
+    /\/qwen_managed_agent$/iu.test(database.displayTarget) &&
+    process.env['QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB'] !== '1'
+  ) {
+    throw new Error(
+      'A development or unpinned custom Managed runtime may migrate qwen_managed_agent. Use --managed-db-url with a separate database and --managed-data-dir, or explicitly accept this risk with QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB=1.',
+    );
+  }
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
@@ -630,6 +634,7 @@ export async function runManagedLocalServe(
   // directory.
   const dataDirectoryForPreflight = resolveManagedLocalStateDirectory(
     validated.dataDirectory,
+    options.team,
   );
   const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
     { dataDirectory: dataDirectoryForPreflight },
@@ -692,6 +697,7 @@ export async function runManagedLocalServe(
     managedLocalDatabaseEnvExclusionSpec(database),
   );
   const local = await openManagedLocalState(validated.dataDirectory, {
+    ...(options.team ? { team: true } : {}),
     serverJarPath: runtime.serverJar,
     ...(channelsRequested ? { requireInternalPort: true } : {}),
     ...(database.engine === 'mysql'
@@ -1251,7 +1257,7 @@ export async function runManagedLocalServe(
       // A mandatory import also refuses cached servers predating admission.
       javaEnv['SPRING_CONFIG_IMPORT'] =
         'classpath:managed-s1-admission.properties';
-      javaEnv[profileKey] = profile;
+      javaEnv[MANAGED_SECURITY_PROFILE_KEY] = profile;
       javaEnv['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION'] = 'v1';
     }
     const aotEnabled = shouldEnableManagedLocalAot(
@@ -1382,7 +1388,8 @@ export async function runManagedLocalServe(
       }
     }
     const tenantId = resolveManagedLocalTenantId(state);
-    const actorId = 'local-user';
+    const actorId =
+      state.schemaVersion === 2 ? state.team.adminActorId : 'local-user';
     const modelPresets: Array<{
       agentId: string;
       label: string;
@@ -1681,8 +1688,10 @@ export async function runManagedLocalServe(
     const daemonUpdateManualOnlyInstructions =
       buildManagedLocalManualUpdateInstructions(
         runtime.source,
-        options.managedOnly,
+        options,
         runtimeMetadata.javaSource,
+        runtime.cliEntry,
+        launcherBaseEnv['QWEN_CODE_CLI'],
       );
     let restartForUpdate: ((launcher: string) => Promise<void>) | undefined;
     if (deps.updateRestartArgv) {
@@ -1773,6 +1782,7 @@ export async function runManagedLocalServe(
     frontDoor = options.managedOnly
       ? await startManagedLocalGateway({
           managedOnlyWorkspaces: imports,
+          team: state.schemaVersion === 2,
           port: options.port,
           hostname: validated.hostname,
           token: frontDoorToken,
@@ -1880,9 +1890,18 @@ export async function runManagedLocalServe(
     writeStdoutLine(
       `Managed workspaces: ${path.join(directory, 'workspaces')}`,
     );
-    writeStdoutLine(
-      `WebShell: ${frontDoor.url}/#token=${encodeURIComponent(frontDoorToken)}`,
-    );
+    if (options.team) {
+      writeStdoutLine(
+        'Team preview: single administrator only. Do not share the token.',
+      );
+      writeStdoutLine(
+        `WebShell: ${frontDoor.url} (use --open-with-auth to sign in)`,
+      );
+    } else {
+      writeStdoutLine(
+        `WebShell: ${frontDoor.url}/#token=${encodeURIComponent(frontDoorToken)}`,
+      );
+    }
     return {
       url: frontDoor.url,
       resolvedToken: frontDoorToken,

@@ -263,6 +263,7 @@ How it works:
 - Ask for what you want in plain words, for example "tell me when a new issue with the label bug appears". The model looks up the server's event types with the `mcp_events` tool and subscribes with `subscribe_mcp_event`.
 - **You approve every subscription.** The dialog shows the server, the event type, the arguments and the purpose. No permission rule or approval mode skips it, and there is no "always allow". Subscribing is refused in YOLO mode and in plan mode, and a switch to YOLO stops all running subscriptions, because an event starts a turn while nobody reviews it.
 - When events arrive, the session gets a short notice with the number of unread events. The notice never contains data from the server. The model then reads the events with `mcp_events`, where they are marked as untrusted data, and works with the permissions of the current approval mode.
+- After 20 notices without a message from you, the notices of all subscriptions in the session pause, so that events do not keep starting turns while you are away. Events are still collected. When you send a message or approve another subscription, the model is told what is unread.
 - A subscription is a background task. It is listed with the other background tasks, labelled `[mcp events]`, and you or the model can stop it there (the model uses `task_stop`). It also stops when the server ends it, when its optional timeout passes, after 100 notices, or when the session ends. The model can still read the events that were unread when the server or the timeout ended it. Subscriptions are not restored when you resume a session.
 - When the connection to the server is lost, the subscription waits and continues from its last position after the server reconnects. If the server cannot replay what was missed, the next notice says that events may have been missed.
 - In Web Shell and IDE clients the approval is the client's permission dialog. A notice starts a turn at most once every 10 seconds, and a newer notice of the same subscription replaces one that is still waiting. Sessions of the daemon that share one server connection each subscribe on their own. A subscription belongs to its session: when the daemon closes a session, for example once its last client has left, its subscriptions end.
@@ -565,6 +566,49 @@ Then start `qwen`, run `/mcp`, and authorize access with your Kling AI account f
 
 - **Data & actions sent to Kling AI**: Prompts, reference media URLs or uploaded assets (`file_upload`), generation parameters, and OAuth account/credit/task queries are sent to Kling AI (`kling.ai` or `klingai.com`) to create or edit images and videos, manage reusable Elements, check credits, and poll asynchronous generation tasks (generations consume credits in the signed-in Kling account).
 - **Documentation & policies**: [Global MCP Guide](https://kling.ai/app/mcp/guide) ([China Mainland Guide](https://klingai.com/app/mcp/guide)), [Privacy Policy](https://kling.ai/docs/privacy-policy) ([China Mainland](https://klingai.com/docs/privacy-policy)), and [User Service Agreement (Terms)](https://kling.ai/docs/user-policy) ([China Mainland](https://klingai.com/docs/user-policy)).
+
+### Looptake
+
+Looptake hosts a Streamable HTTP MCP server at `https://looptake.com/mcp`. It uses standard OAuth 2.1 (PKCE + dynamic client registration), so no API key is required. To use a Looptake API key instead, set it in the server's `headers` as `"Authorization": "Bearer <your-api-key>"` (or pass `-H "Authorization: Bearer <your-api-key>"` to `qwen mcp add`).
+
+Add the server via CLI:
+
+```bash
+qwen mcp add --transport http looptake https://looptake.com/mcp
+```
+
+Or add the matching entry to `.qwen/settings.json` / `~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "looptake": {
+      "httpUrl": "https://looptake.com/mcp"
+    }
+  }
+}
+```
+
+Then start `qwen`, run `/mcp`, select `looptake`, choose **Authenticate**, and approve access with your Looptake account.
+
+To run the server locally over stdio instead, use a Looptake API key:
+
+```json
+{
+  "mcpServers": {
+    "looptake": {
+      "command": "npx",
+      "args": ["-y", "@looptake/mcp"],
+      "env": {
+        "LOOPTAKE_API_KEY": "$LOOPTAKE_API_KEY"
+      }
+    }
+  }
+}
+```
+
+- **Data & actions sent to Looptake**: Prompts, reference media, and generation settings are sent to Looptake (`looptake.com`) to make images, video, voice, and music, along with account, usage, and job queries. Generation jobs consume credits in the signed-in Looptake account. Tools can also schedule and publish posts to the social accounts connected in Looptake. Tools that publish or delete run only when the call passes `confirm: true`, an argument of those Looptake tools (not a Qwen Code setting).
+- **Documentation & policies**: [MCP Guide](https://looptake.com/developers/docs/mcp), [Privacy Policy](https://looptake.com/privacy), and [Terms of Service](https://looptake.com/terms).
 
 ## Troubleshooting
 

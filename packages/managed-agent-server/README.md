@@ -257,6 +257,15 @@ structures retain the legacy text fallback; private fields are excluded.
 See the complete design:
 [English](../../docs/design/2026-10-19-managed-inline-tool-details.md) |
 [简体中文](../../docs/design/2026-10-19-managed-inline-tool-details.zh-CN.md).
+Multiple expanded cards in one Session can be queried together through
+`/api/agent/web-shell/v1/tool-details/batch-get` (up to 20 `itemIds` per batch,
+deduplicated within the limit, total response capped at 1 MiB UTF-8 JSON, served
+from one bounded backward history scan of up to 512 transactions and 16 MiB).
+Each entry is keyed by `itemId` with closed status `available`, `unavailable`
+(covering missing records and IDs from another Session without existence leaks),
+or `limit_exceeded`. See
+[English](../../docs/design/2026-12-28-managed-tool-details-batch.md) |
+[简体中文](../../docs/design/2026-12-28-managed-tool-details-batch.zh-CN.md).
 
 ## Tool publication storage
 
@@ -1102,6 +1111,15 @@ Legacy registrations contain only the numeric device. Ordinary startup preserves
 
 ## Embedded Runtime Broker
 
+### Optional LOCAL Clone authorization
+
+**Keep disabled.** No trusted launcher, durable restart coordinator, authenticated management feed or qualified relay is bundled. Do not import `CloneAuthorizationConfiguration` in a standard deployment. The explicit switch is a trusted server-side `@Import(CloneAuthorizationConfiguration.class)` with same-package adapters, not an environment flag. Standalone `CloneEgress` and `CloneCapacity` beans no longer enable the production grant. See [D48](../../docs/design/managed-git-d48-wiring.md).
+
+1. Reserve one Linux host, owner and tenant. Enable `qwen.managed-agent.runtime-broker` with `local-process`, dedicated `workspace-creation-root`, and the [isolation and provider options](../../docs/design/managed-git-d30b-clone.md#admission-and-execution) frozen before startup. Keep other creation paths out. Verify the [D47 partition](../../docs/design/managed-git-d47-capacity.md) offline; keep state, logs and DB elsewhere. Alert before block or inode exhaustion: even status/cancel may fail. Failed and published directories still count.
+2. `ProtectedLauncher` must verify protected inventory independently of settings, requests and the relay: [D45 binding](../../docs/design/managed-git-d45-egress.md) plus fresh D47 `Expected` in the service namespace. `RestartFence` must atomically consume a fresh instance and higher generation under exclusive durable ownership after reconciling queued and running jobs, including after crashes. Never infer clearance from handle release or restart. Refuse on uncertainty.
+3. `AuthenticatedManager` must use a separate mutually OS-authenticated local channel inaccessible to Workers. Verify fresh challenges and actual listener, binary and exclusive default-deny GitHub policy. Deliver the initial proof synchronously; renew even when idle from local challenge-send ticks within remaining authority and 30 seconds. Bound startup and cleanup. If `subscribe` throws after partial registration, the adapter must tear down its partial registration before throwing. Both adapters must immediately invoke revocation on loss, suspend, drift or uncertainty. No request-time management I/O, raw proof binding from configuration or data-socket fallback.
+4. Freeze issuance and admission, revoke locally, independently cut new and existing streams, confirm shutdown and drain publication transactions. Revocation does not prove exit or undo commits. Keep sealed-domain and HEAD checks. Require proven writer stop and reference checks before offline changes or manual reclamation. On any missing acknowledgment stay fenced; never hot-enable or resume old jobs. Re-attest before restart.
+
 ### Retry the first lease of a shared external Workspace Worker
 
 An authenticated Workspace operator can send
@@ -1334,7 +1352,7 @@ Schema V6 preserves the original policy and adds a current override plus per-Tur
 
 Workspace-bound WebShell Session summaries can include `modelContext` with the actual observed `modelId`, optional latest-request `inputTokens` and resolved `contextWindowSize`, and `observedAt`. The Hosted CLI records capacity beside successful provider usage; the Java Session Store projects only committed main-model attempts into one private latest-resource pointer. Lists read these observations in one batch without scanning journal history. Older or invalid usage advances the pointer but leaves missing values unknown; cumulative billing totals and inferred capacities never substitute for them. The shared usage popover does not offer manual compression. New tasks continue to select published AgentDefinition presets. This observation projection uses existing SQL tables and resource-reference cleanup without changing the recovery format.
 
-To allow an existing Workspace Session to change its next Turn's model (and optional reasoning effort), publish an explicit `qwen.managed-agent.model-catalog` list of `{modelId, label, reasoningEfforts?}` entries in the server configuration. The default is empty. IDs must identify configured, cached-credential models in the Hosted CLI; this selection path supplies only an ID and optional canonical reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`). The Harness must advertise `model-selection/1` (and `reasoning-effort/1` when a reasoning effort is selected). `POST /api/agent/web-shell/v1/session-models/query` returns the catalog, `reasoningEffortSupported`, and current selection; `POST /api/agent/web-shell/v1/session-models/change` takes `sessionId`, `modelId`, optional `reasoningEffort`, `expectedRevision` and `idempotencyKey` and synchronously returns the saved selection (omitting `reasoningEffort` clears any previous override back to the model default; keeping the same `modelId` while changing `reasoningEffort` still advances `revision`). The caller needs Workspace OPERATOR or OWNER. A running Turn or pending approval does not prevent saving a later-Turn selection; already admitted Turns keep their immutable model and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The browser treats a validated success receipt as completion, refreshes state in the background and does not require another user confirmation. Same-key retries return their original result before mutable catalog and role gates, provided the caller still has read access. They never reapply a change.
+To allow Workspace Sessions, of the built-in `qwen-code` agent or a published AgentDefinition, to choose a model (and optional reasoning effort) at creation or for subsequent Turns, configure a static `qwen.managed-agent.model-catalog` list of `{modelId, label, contextWindowSize?, reasoningEfforts?}` entries or publish a tenant-scoped dynamic catalog at runtime through `GET`/`PUT`/`DELETE /internal/managed-model-catalog/v1/catalog` (internal listener, `Authorization: Bearer <runtime-broker.token>`, `X-Qwen-Tenant-Id`, optional optimistic `expectedRevision` and per-entry `allowedActorIds`). Deleting a tenant's dynamic catalog reverts that tenant to `qwen.managed-agent.model-catalog` (default empty). The Harness must advertise `model-selection/1` (`reasoning-effort/1` when a reasoning effort is selected, and `host-model-catalog/1` when dynamic catalog entries or `contextWindowSize` metadata are active). With `host-model-catalog/1`, newly published models execute through the Harness's deployment default key-based gateway without restarting the server or Harness or duplicating entries in Harness `settings.json`, while applying the catalog's `contextWindowSize` (clamped by any explicit operator limit) to pre-send auto-compaction and context usage views. `POST /api/agent/web-shell/v1/session-options/query` returns the caller-filtered `models` (when `modelSelectionSupported` is `true`), `modelSelectionSupported` and `reasoningEffortSupported`; `POST /api/agent/web-shell/v1/session-models/query` returns the caller-filtered `models` (`allowedActorIds`), `modelSelection` (current selection), `supported` and `reasoningEffortSupported`; `POST /api/agent/web-shell/v1/session-models/change` takes `sessionId`, `modelId`, optional `reasoningEffort`, `expectedRevision` and `idempotencyKey` and synchronously returns the saved selection (omitting `reasoningEffort` clears any previous override back to the model default; keeping the same `modelId` while changing `reasoningEffort` still advances `revision`). If a previously selected model is later removed or unauthorized in the active catalog, already admitted Turns finish under their frozen Turn snapshot while new Turns and manual context compressions fail closed with `409 model_unavailable` until a valid model is selected. The caller needs Workspace OPERATOR or OWNER. A running Turn or pending approval does not prevent saving a later-Turn selection; already admitted Turns keep their immutable model, window and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The browser treats a validated success receipt as completion, refreshes state in the background and does not require another user confirmation. Same-key retries return their original result before mutable catalog and role gates, provided the caller still has read access. They never reapply a change.
 
 Creation can instead supply a complete connection in public `model_config` or
 WebShell `modelConfig`:
@@ -2222,8 +2240,8 @@ MCP servers of the platform that embeds Managed Agent. Set
   JSON object of string values, such as credentials from a Secret. Relative paths start
   at the directory of the list.
 - The server reads the list, the archives and the settings at startup. An invalid list
-  stops startup. A change needs a restart, and changed archive bytes need a new
-  `revision`. It reaches new Sessions only.
+  or a missing archive directory stops startup. A change needs a restart, and changed
+  archive bytes need a new `revision`. It reaches new Sessions only.
 - The caller needs no right to manage extensions and cannot leave the packages out. The
   deployment needs extension packages (`qwen.managed-agent.extensions.enabled`), an archive
   directory (`qwen.managed-agent.extensions.artifact-directory`) or its own
@@ -2279,6 +2297,20 @@ Content-Type: application/json
 The signed request uses the existing Managed tenant/Actor authentication. `extension` covers expert-suite archives. Dynamic versions and business default/forced selection rules are resolved in the business entry point. The response contains the original `operation`, `source` and `pin` after publication; publication does not install it. Supply the returned Pin to Session `extensionPins` or explicit apply. Query an import by `GET .../source-imports/{operationId}` or by `GET .../source-imports` with the original `Idempotency-Key` header. Intents are saved before source I/O: a pending intent has `operationId`, `state`, `reference`, and no Pin until publication. The Java SDK exposes `importSource`, `sourceImportReceipt` and `lookupSourceImport`.
 
 New selection, details, independent archive access, inspection and settings recheck business access. Revocation blocks these paths. Already admitted Session recovery, original Session-creation replay, admitted apply replay/continuation and import receipt queries retain original operation semantics and existing Workspace/Actor checks; they do not resolve the business source again. Missing providers or invalid provenance fail new access without becoming ordinary uploads. `source_json` and source-import intents belong to the Managed schema. Business asset tables and original objects are not copied or migrated. See the [English design](../../docs/design/2026-11-10-managed-extension-sources.md) and [Chinese design](../../docs/design/2026-11-10-managed-extension-sources.zh-CN.md).
+
+### Embedded model selection
+
+An embedding Java application that already knows which models a user may use can select one without publishing a catalog. It passes a `DirectModelSelection` to `ManagedAgentService.createWorkspaceSession` (last parameter) or to `changeSessionModel`:
+
+```java
+var reasoning = new ReasoningDeclaration("dashscope-effort", List.of("low", "high"), "high", null);
+service.changeSessionModel(tenantId, actorId, sessionId, idempotencyKey,
+        new DirectModelSelection("my-model", 131_072L, "none", reasoning), expectedRevision);
+```
+
+Only the model ID is required. An effort, including `"none"` for thinking off, always needs a `ReasoningDeclaration`. The Harness must advertise `model-selection/1` and `host-model-catalog/1`, plus `reasoning-effort/1` for an effort and `model-reasoning/1` for a declaration; otherwise the call fails with `409 unsupported_feature`. No HTTP route accepts a direct selection.
+
+The caller vouches that `actorId` may use the model, so pass the real user and not a shared service account. Until the selection changes, only this actor can start Turns, queue or edit messages and compress the context; other actors get `409 model_unavailable`. Managed Agent does not ask the application again, so an application that revokes access must select another model or close the Session. See the [English design](../../docs/design/2026-12-29-managed-direct-model-selection.md) and [Chinese design](../../docs/design/2026-12-29-managed-direct-model-selection.zh-CN.md).
 
 ### Embedded Definition preparation
 

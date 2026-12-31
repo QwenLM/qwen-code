@@ -8,30 +8,41 @@ import { randomBytes } from 'node:crypto';
 import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
+import {
+  MAX_OSS_PREFIX_BYTES,
+  OssBackupStorage,
+  ossCredentialsSchema,
+} from '@qwen-code/serve/backup/oss.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getMemoryBaseDir,
   USER_AUTO_MEMORY_DIRNAME,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
-import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
+import {
+  DirectoryBackupStorage,
+  repositoryRoot,
+} from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
+import { exportManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
 import {
   isGlobalContextBackupPath,
   isSessionBackupPath,
   streamBackupFiles,
 } from '@qwen-code/serve/backup/sources.js';
+import { assertManagedLocalH2PathShape } from '@qwen-code/serve/managed-local-state.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { diagnoseBackup } from './backup-doctor.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { commandMetadata } from './command-metadata.js';
 
-async function sourceRoots(action: Options['action']) {
+async function sourceRoots(needsContext: boolean) {
   const cwd = process.cwd();
-  // Only creation needs context.fileName. An explicit runtime directory
-  // lets users recover even if their original settings file is damaged.
+  // Only ordinary creation needs context.fileName. An explicit runtime directory
+  // lets other actions recover even if their original settings file is damaged.
   const settings =
-    action === 'create' || !process.env['QWEN_RUNTIME_DIR']
+    needsContext || !process.env['QWEN_RUNTIME_DIR']
       ? readSettingsSnapshot(cwd, {
           environment: process.env,
           workspaceTrusted: false,
@@ -105,32 +116,102 @@ async function outsideRoots(file: string, roots: string[]) {
   }
 }
 
-async function privateFile(file: string, roots: string[]) {
-  await outsideRoots(file, roots);
-  const opened = await openNoFollowRegularFileForRead(file);
-  if (!opened.ok)
-    throw new Error(`Key file failed no-follow open (${opened.kind}): ${file}`);
-  const { handle, stat } = opened;
-  try {
-    if (stat.nlink !== 1)
-      throw new Error(
-        `Key file must have exactly one link (nlink=${stat.nlink}): ${file}`,
-      );
-    if (stat.size > 65536)
-      throw new Error(
-        `Key file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
-      );
-    if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
-      throw new Error(
-        `Key file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
-      );
-    return await handle.readFile();
-  } finally {
-    await handle.close();
+async function checkPrivateAncestors(file: string, uid: number) {
+  const parent = path.dirname(file);
+  for (let dir = parent; ; dir = path.dirname(dir)) {
+    const info = await lstat(dir);
+    if (
+      !info.isDirectory() ||
+      (info.uid !== uid && info.uid !== 0) ||
+      ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)
+    )
+      throw new Error('Private file has an unsafe ancestor directory');
+    if (dir === path.dirname(dir)) break;
   }
 }
 
-async function generateKey(file: string, roots: string[], key: Buffer) {
+async function privateFile(
+  file: string,
+  roots: string[],
+  requireOwnership = false,
+) {
+  await outsideRoots(file, roots);
+  const uid = requireOwnership
+    ? process.geteuid
+      ? process.geteuid()
+      : undefined
+    : undefined;
+  if (requireOwnership) {
+    if (uid === undefined)
+      throw new Error('Private file checks require a POSIX environment');
+    await checkPrivateAncestors(file, uid);
+  }
+  const leafBefore = requireOwnership ? await lstat(file) : undefined;
+  const opened = await openNoFollowRegularFileForRead(file);
+  if (!opened.ok)
+    throw new Error(
+      `Private file failed no-follow open (${opened.kind}): ${file}`,
+    );
+  const { handle, stat } = opened;
+  let bytes: Buffer | undefined;
+  let closed = false;
+  try {
+    if (
+      leafBefore &&
+      (leafBefore.dev !== stat.dev || leafBefore.ino !== stat.ino)
+    )
+      throw new Error('Private file identity changed before open');
+    if (requireOwnership) {
+      const leafAfter = await lstat(file);
+      if (leafAfter.dev !== stat.dev || leafAfter.ino !== stat.ino)
+        throw new Error('Private file identity changed during open');
+    }
+    if (stat.nlink !== 1)
+      throw new Error(
+        `Private file must have exactly one link (nlink=${stat.nlink}): ${file}`,
+      );
+    if (stat.size > 65536)
+      throw new Error(
+        `Private file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
+      );
+    if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
+      throw new Error(
+        `Private file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
+      );
+    if (uid !== undefined && (!process.geteuid || stat.uid !== uid))
+      throw new Error();
+    bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+      );
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const finalStat = await handle.stat();
+    if (offset !== stat.size || finalStat.size !== stat.size)
+      throw new Error('Private file size changed while reading');
+    const result = bytes.subarray(0, offset);
+    await handle.close();
+    closed = true;
+    return result;
+  } catch (error) {
+    bytes?.fill(0);
+    throw error;
+  } finally {
+    if (!closed) await handle.close().catch(() => {});
+  }
+}
+
+async function generateKey(
+  file: string,
+  roots: string[],
+  key: Buffer,
+  oss: boolean,
+) {
   if (!process.geteuid)
     throw new Error('Key generation requires a POSIX environment');
   if (path.resolve(file) !== file)
@@ -138,6 +219,7 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
       `Key generation requires a canonical absolute key-file path: ${file}`,
     );
   await outsideRoots(file, roots);
+  if (oss) await checkPrivateAncestors(file, process.geteuid());
   const handle = await open(file, 'wx', 0o600);
   const created = await handle.stat();
   let written = false;
@@ -184,12 +266,23 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
 }
 
 function keyOptions(args: Argv) {
-  return args.option('key-file', {
-    type: 'string',
-    demandOption: true,
-    describe:
-      'Absolute path to an independently saved private 32-byte binary recovery key',
-  });
+  return args
+    .option('key-file', {
+      type: 'string',
+      demandOption: true,
+      describe:
+        'Absolute path to an independently saved private 32-byte binary recovery key',
+    })
+    .option('oss-region', {
+      type: 'string',
+      describe:
+        'Required for Alibaba Cloud OSS on POSIX (e.g. cn-hangzhou). The default public endpoint must allow data access for the bucket. Restrictions apply to mainland China buckets',
+    })
+    .option('oss-credentials-file', {
+      type: 'string',
+      describe:
+        'Absolute path to private STS JSON (accessKeyId, accessKeySecret, securityToken); required for OSS on POSIX',
+    });
 }
 
 function common(args: Argv) {
@@ -203,18 +296,45 @@ function common(args: Argv) {
 type Options = {
   repositoryId: string;
   keyFile: string;
+  ossRegion?: string;
+  ossCredentialsFile?: string;
 } & (
   | { action: 'init'; to: string; generateKey?: boolean }
-  | { action: 'create'; to: string; includeSessions?: boolean }
+  | {
+      action: 'create';
+      to: string;
+      includeSessions?: boolean;
+      managedDataDir?: string;
+    }
   | { action: 'list'; from: string }
-  | { action: 'restore'; from: string; to: string; id: string }
+  | { action: 'doctor'; from: string; restoreParent?: string }
+  | {
+      action: 'restore';
+      from: string;
+      to?: string;
+      managedDataDir?: string;
+      id: string;
+    }
 );
 
 async function run(options: Options) {
-  const { action, repositoryId, keyFile } = options;
+  const { action, repositoryId, keyFile, ossRegion, ossCredentialsFile } =
+    options;
   const target = 'from' in options ? options.from : options.to;
+  const isOssUri = typeof target === 'string' && target.startsWith('oss://');
+  const oss = isOssUri ? /^oss:\/\/([^/]+)(?:\/(.*))?$/.exec(target) : null;
+  if (isOssUri && (!oss || !oss[2] || oss[2].endsWith('/'))) {
+    throw new Error(
+      'OSS repository target must be oss://bucket/prefix with a non-empty prefix and no trailing slash',
+    );
+  }
   let step = 'validate repository ID and target';
   try {
+    step = 'validate --key-file';
+    if (typeof keyFile !== 'string' || !keyFile) {
+      throw new Error('Pass --key-file once with a path');
+    }
+    step = 'validate repository ID and target';
     if (
       typeof repositoryId !== 'string' ||
       !/^[0-9a-f]{32}$/.test(repositoryId)
@@ -224,30 +344,165 @@ async function run(options: Options) {
       );
     if (typeof target !== 'string')
       throw new Error('Repository directory argument is required');
-    if (!path.isAbsolute(target))
+    if (!oss && !path.isAbsolute(target))
       throw new Error(
         `Repository directory must be an absolute path: ${target}`,
       );
+    if (!oss && (ossRegion !== undefined || ossCredentialsFile !== undefined))
+      throw new Error(
+        '--oss-region and --oss-credentials-file are only valid for oss:// repositories',
+      );
+    if (action === 'doctor' && options.restoreParent !== undefined) {
+      // Rejected before the verification pass, which can read gigabytes.
+      step = 'validate --restore-parent';
+      const parent = options.restoreParent;
+      if (typeof parent !== 'string')
+        throw new Error('pass --restore-parent once.');
+      // Shape before roots, but only for an argument whose form is already
+      // valid: outsideRoots names a relative or ".." argument precisely, while
+      // its own realpath would surface a bare ENOENT for a host directory that
+      // has not been created yet — the common case on a fresh restore host.
+      const shaped =
+        path.isAbsolute(parent) && !parent.split(path.sep).includes('..');
+      if (shaped) {
+        // ENOENT and ENOTDIR are shapes the operator can fix. Any other errno
+        // — an unreadable ancestor, a stale NFS handle, I/O, a name past the
+        // system limit — means the directory may well exist, so the errno is
+        // kept rather than replaced by a claim that it is missing.
+        const stat = await lstat(parent).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (
+              error.code === 'ENOENT' ||
+              error.code === 'ENOTDIR' ||
+              error.code === 'ELOOP'
+            )
+              return undefined;
+            throw error;
+          },
+        );
+        if (!stat || (!stat.isDirectory() && !stat.isSymbolicLink()))
+          throw new Error(
+            `Restore parent must be an existing directory: ${parent}`,
+          );
+      }
+      await outsideRoots(parent, []);
+      // The directory being scanned has to be canonical too, or the scan would
+      // refuse a symlinked root and come back as a bare "incomplete". This runs
+      // after outsideRoots so a symlink in an ancestor still gets the message
+      // that names which segment resolved. lstat did not follow a symlink leaf,
+      // so realpath still has to report its non-shape errnos itself.
+      if (shaped) {
+        const resolved = await realpath(parent).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (
+              error.code === 'ENOENT' ||
+              error.code === 'ENOTDIR' ||
+              error.code === 'ELOOP'
+            )
+              return undefined;
+            throw error;
+          },
+        );
+        if (!resolved)
+          throw new Error(
+            `Restore parent must be an existing directory: ${parent}`,
+          );
+        if (path.relative(resolved, parent))
+          throw new Error(
+            `Restore parent must be a canonical path without symlinks: ${parent}`,
+          );
+      }
+    }
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
-    const { roots: sources, settings } = await sourceRoots(action);
+    const { roots: sources, settings } = await sourceRoots(
+      action === 'create' && options.managedDataDir === undefined,
+    );
     // Both destination checks resolve each root. The collector follows this
     // link even when its target is outside the configured memory base.
     const protectedRoots = [
       ...Object.values(sources),
       path.join(sources.memoryRoot, USER_AUTO_MEMORY_DIRNAME),
     ];
-    const excluded = [...protectedRoots, target];
+    const excluded = oss ? [...protectedRoots] : [...protectedRoots, target];
+    const managed =
+      action === 'create' || action === 'restore'
+        ? options.managedDataDir
+        : undefined;
+    step = 'validate --managed-data-dir';
+    if (Array.isArray(managed)) {
+      throw new Error('pass --managed-data-dir once.');
+    }
+    if (managed !== undefined) {
+      const resolved = path.resolve(managed);
+      if (managed.trim() !== managed || resolved.trim() !== resolved)
+        throw new Error(
+          '--managed-data-dir must not have leading or trailing whitespace because the Managed launcher trims it.',
+        );
+    }
     if (action === 'restore') {
       step = 'validate restore destination';
-      await outsideRoots(options.to, excluded);
+      await outsideRoots(managed ?? options.to!, excluded);
+    }
+    if (managed !== undefined) {
+      step = 'validate absolute Managed data directory';
+      if (action === 'create') {
+        await outsideRoots(managed, oss ? [] : [target]);
+        if (path.relative(await realpath(managed), managed))
+          throw new Error(
+            `Managed data directory must be a canonical path without symlinks: ${managed}`,
+          );
+        assertManagedLocalH2PathShape(path.resolve(managed));
+      }
+      protectedRoots.push(managed);
+      excluded.push(managed);
+    }
+    let remote: OssBackupStorage | undefined;
+    if (oss) {
+      if (typeof ossRegion !== 'string' || !ossRegion.trim()) {
+        step = 'validate OSS --oss-region';
+        throw new Error();
+      }
+      if (
+        typeof ossCredentialsFile !== 'string' ||
+        !ossCredentialsFile.trim()
+      ) {
+        step = 'validate OSS --oss-credentials-file';
+        throw new Error();
+      }
+      if (path.resolve(ossCredentialsFile) === path.resolve(keyFile)) {
+        step = 'validate OSS credential and key file separation';
+        throw new Error();
+      }
+      if (Buffer.byteLength(oss[2]) > MAX_OSS_PREFIX_BYTES) {
+        step = `validate OSS prefix length (max ${MAX_OSS_PREFIX_BYTES} bytes)`;
+        throw new Error();
+      }
+      step =
+        'validate OSS location, --oss-region and private --oss-credentials-file';
+      const bytes = await privateFile(ossCredentialsFile, excluded, true);
+      try {
+        const credentials = ossCredentialsSchema.parse(
+          JSON.parse(bytes.toString()),
+        );
+        remote = new OssBackupStorage({
+          bucket: oss[1],
+          prefix: oss[2],
+          region: ossRegion,
+          repositoryId,
+          credentials,
+        });
+      } finally {
+        bytes.fill(0);
+      }
     }
     step = 'read private 32-byte key file outside data and backup directories';
     const generate = action === 'init' && options.generateKey === true;
     const key = generate
       ? randomBytes(32)
-      : await privateFile(keyFile, excluded);
+      : await privateFile(keyFile, excluded, !!oss);
     let service: BackupService;
     try {
+      if (oss) step = 'validate recovery key length (expected 32 bytes)';
       if (key.length !== 32)
         throw new Error(
           `Recovery key must be exactly 32 bytes (got ${key.length} bytes)`,
@@ -255,7 +510,7 @@ async function run(options: Options) {
       if (generate) {
         step =
           'create a new private key file outside data and backup directories';
-        await generateKey(keyFile, excluded, key);
+        await generateKey(keyFile, excluded, key, !!oss);
         process.stderr.write(
           `Keep the recovery key even if initialization fails. Save a separate secure copy outside Qwen data and the backup repository before backing up. Repository ID: ${repositoryId}\n`,
         );
@@ -263,9 +518,10 @@ async function run(options: Options) {
       step = 'connect to backup directory';
       const directory = { directory: target, repositoryId, protectedRoots };
       const storage =
-        action === 'init'
+        remote ??
+        (action === 'init'
           ? await DirectoryBackupStorage.create(directory)
-          : await DirectoryBackupStorage.open(directory);
+          : await DirectoryBackupStorage.open(directory));
       step =
         action === 'init'
           ? 'initialize repository'
@@ -283,29 +539,46 @@ async function run(options: Options) {
         result = { repositoryId };
         break;
       case 'create': {
-        step = 'collect backup sources and publish snapshot';
-        const context = contextFileNames(settings?.merged.context?.fileName);
-        if (context.dropped.length) {
+        step = managed
+          ? 'export offline Managed H2 and publish snapshot'
+          : 'collect backup sources and publish snapshot';
+        const context = managed
+          ? undefined
+          : contextFileNames(settings?.merged.context?.fileName);
+        if (context?.dropped.length) {
           throw new Error(
             `Unsupported context.fileName for backup: ${[...new Set(context.dropped)].join(', ')} ` +
               '(only bare .md names directly in the Qwen home directory can be archived and restored)',
           );
         }
         const snapshot = await service.createStream(
-          streamBackupFiles({
-            ...sources,
-            contextFileNames: context.names,
-            includeSessions: options.includeSessions,
-          }),
+          managed
+            ? exportManagedBackupStream(managed)
+            : streamBackupFiles({
+                ...sources,
+                contextFileNames: context!.names,
+                includeSessions: options.includeSessions,
+              }),
         );
         result = {
           ...snapshot,
-          excluded: snapshot.sources.includes('sessions')
-            ? ['Managed']
-            : ['Managed', 'sessions'],
+          excluded: managed
+            ? ['context', 'memories', 'sessions']
+            : snapshot.sources.includes('sessions')
+              ? ['Managed']
+              : ['Managed', 'sessions'],
         };
         break;
       }
+      case 'doctor':
+        step = 'check backup integrity';
+        result = await diagnoseBackup(
+          service,
+          oss ? undefined : repositoryRoot(target, repositoryId),
+          options.restoreParent,
+        );
+        if (!result.ok) process.exitCode = 1;
+        break;
       case 'list':
         step = 'list snapshots';
         result = await service.list((id) => {
@@ -316,11 +589,15 @@ async function run(options: Options) {
         let fileCount = 0;
         const restoredSources = new Set<string>();
         step = `verify snapshot sources and restore to a new directory. ${restoreAdvice}`;
-        const stream = service.restoreStream(options.id);
-        async function* ordinaryFiles() {
-          for await (const file of stream) {
+        const { id } = options;
+        async function* files() {
+          // Non-atomic restore re-invokes { managed: files } for the second pass.
+          fileCount = 0;
+          restoredSources.clear();
+          for await (const file of service.restoreStream(id)) {
             const { source, path } = file;
             if (
+              !managed &&
               !(
                 (source === 'global' && isGlobalContextBackupPath(path)) ||
                 (source === 'sessions' && isSessionBackupPath(path)) ||
@@ -338,7 +615,9 @@ async function run(options: Options) {
             yield file;
           }
         }
-        const publication = await restoreBackup(options.to, ordinaryFiles());
+        const publication = managed
+          ? await restoreBackup(managed, { managed: files })
+          : await restoreBackup(options.to!, files());
         result = {
           publication,
           snapshotId: options.id,
@@ -357,6 +636,12 @@ async function run(options: Options) {
       ),
     );
   } catch (cause) {
+    // OSS hides transport diagnostics, which is the only thing that can carry
+    // a credential or provider text. Argument validation is composed here from
+    // the operator's own flags, so hiding it leaves them with no reason at all
+    // — and the documented OSS command line is exactly that case.
+    if (oss && step !== 'validate --restore-parent')
+      throw new Error(`Backup failed to ${step}.`);
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
@@ -366,7 +651,7 @@ async function run(options: Options) {
 const location = {
   type: 'string',
   demandOption: true,
-  describe: 'Existing absolute directory',
+  describe: 'Existing absolute directory or oss://bucket/prefix (POSIX)',
 } as const;
 
 export const backupCommand: CommandModule = {
@@ -396,13 +681,22 @@ export const backupCommand: CommandModule = {
       )
       .command(
         'create',
-        'Create an encrypted snapshot (no OSS or Managed)',
+        'Create an encrypted snapshot of ordinary data or offline Managed H2',
         (y) =>
-          common(y).option('to', location).option('include-sessions', {
-            type: 'boolean',
-            describe:
-              'Include complete transcript records, which may contain sensitive data',
-          }),
+          common(y)
+            .option('to', location)
+            .option('include-sessions', {
+              type: 'boolean',
+              describe:
+                'Include complete transcript records, which may contain sensitive data',
+            })
+            .option('managed-data-dir', {
+              type: 'string',
+              requiresArg: true,
+              describe:
+                'Back up only stopped Managed H2 from this absolute directory',
+            })
+            .conflicts('include-sessions', 'managed-data-dir'),
         (argv) => run({ ...argv, action: 'create' }),
       )
       .command(
@@ -410,6 +704,18 @@ export const backupCommand: CommandModule = {
         'List authenticated snapshots',
         (y) => common(y).option('from', location),
         (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'doctor',
+        'Verify snapshots and report interrupted residue, read-only (residue: Linux only)',
+        (y) =>
+          common(y).option('from', location).option('restore-parent', {
+            type: 'string',
+            requiresArg: true,
+            describe:
+              'Absolute directory that holds restore staging: the parent of a restore destination, whether --to or --managed-data-dir (Linux only)',
+          }),
+        (argv) => run({ ...argv, action: 'doctor' }),
       )
       .command(
         'restore <id>',
@@ -420,8 +726,20 @@ export const backupCommand: CommandModule = {
             .option('from', location)
             .option('to', {
               type: 'string',
-              demandOption: true,
+              requiresArg: true,
               describe: 'New absolute directory for ordinary files',
+            })
+            .option('managed-data-dir', {
+              type: 'string',
+              requiresArg: true,
+              describe:
+                'Import offline Managed H2 into a new absolute directory',
+            })
+            .conflicts('to', 'managed-data-dir')
+            .check((argv) => {
+              if (!argv.to && !argv['managedDataDir'])
+                throw new Error('Specify --to or --managed-data-dir');
+              return true;
             }),
         (argv) => run({ ...argv, action: 'restore' }),
       )

@@ -36,11 +36,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -63,6 +65,8 @@ class ManagedSessionAskUserQuestionControlTest {
     @Autowired private PlatformTransactionManager manager;
     @Autowired private HarnessConnector mockHarness;
 
+    private static final AtomicBoolean SUPPORTS_ASK_USER_QUESTION_CONTROL = new AtomicBoolean(true);
+
     private String tenant;
 
     @TestConfiguration
@@ -70,20 +74,20 @@ class ManagedSessionAskUserQuestionControlTest {
         @Bean
         @Primary
         HarnessConnector testHarness() {
-            HarnessConnector connector = mock(HarnessConnector.class);
-            when(connector.isAvailable()).thenReturn(true);
-            when(connector.isWorkspaceFilesAvailable()).thenReturn(true);
-            when(connector.supportsAskUserQuestionControl()).thenReturn(true);
-            return connector;
+            // Scheduled coordinators poll the harness concurrently, so configure
+            // answers at mock creation instead of mutating Mockito stubbing.
+            return mock(HarnessConnector.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+                case "isAvailable", "isWorkspaceFilesAvailable" -> true;
+                case "supportsAskUserQuestionControl" -> SUPPORTS_ASK_USER_QUESTION_CONTROL.get();
+                default -> RETURNS_DEFAULTS.answer(call);
+            }));
         }
     }
 
     @BeforeEach
     void setup() {
         tenant = UUID.randomUUID().toString();
-        when(mockHarness.isAvailable()).thenReturn(true);
-        when(mockHarness.isWorkspaceFilesAvailable()).thenReturn(true);
-        when(mockHarness.supportsAskUserQuestionControl()).thenReturn(true);
+        SUPPORTS_ASK_USER_QUESTION_CONTROL.set(true);
         jdbc.update("INSERT INTO ma_workspace (tenant_id,workspace_id,workspace_generation,storage_id,"
                         + "display_name,config_ref,policy_ref,state) VALUES (?,'ws',1,'storage','Workspace',?,?,'ACTIVE')",
                 tenant, WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
@@ -195,7 +199,7 @@ class ManagedSessionAskUserQuestionControlTest {
 
         // Capability gate: older Harness refuses new askUserQuestionEnabled=false,
         // still allows replay of existing disabled workspace and unbound keys, and still allows true/omitted.
-        when(mockHarness.supportsAskUserQuestionControl()).thenReturn(false);
+        SUPPORTS_ASK_USER_QUESTION_CONTROL.set(false);
         String wsDisabledReplay = json.readTree(mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
                         .principal(actor)
@@ -246,7 +250,7 @@ class ManagedSessionAskUserQuestionControlTest {
         var disabledParentAdmission = tx.execute(status -> service.createWorkspaceSession(tenant, "actor",
                 "parent-disabled", "qwen-code", null, null, null, List.of(new InputBlock("input_text", "hi")),
                 new WorkspaceSelection("ws", "."), null, null, null, null, null, null, null, null, null, null, null,
-                false));
+                false, null, null, null));
         String disabledParent = disabledParentAdmission.sessionId();
         assertThat(disabledParentAdmission.turnId()).isNotBlank();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=? AND turn_id=?",
@@ -273,7 +277,7 @@ class ManagedSessionAskUserQuestionControlTest {
         assertThat(store.requireSession(tenant, disabledChild).askUserQuestionEnabled()).isFalse();
         assertThat(store.requireSession(tenant, enabledChild).askUserQuestionEnabled()).isTrue();
 
-        when(mockHarness.supportsAskUserQuestionControl()).thenReturn(false);
+        SUPPORTS_ASK_USER_QUESTION_CONTROL.set(false);
         assertThatThrownBy(() -> tx.execute(status -> service.createSession(tenant, "actor",
                 "unbound-old", "qwen-code", null, null, null, List.of(), null, null, false)))
                 .isInstanceOfSatisfying(ManagedAgentException.class,

@@ -23,8 +23,8 @@ const hoistedMockGetWorktreeDiff = vi.hoisted(() => vi.fn());
 const hoistedMockApplyWorktreeChanges = vi.hoisted(() => vi.fn());
 const hoistedMockDetectBackend = vi.hoisted(() => vi.fn());
 
-vi.mock('../index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../index.js')>();
+vi.mock('../backends/detect.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backends/detect.js')>();
   return {
     ...actual,
     detectBackend: hoistedMockDetectBackend,

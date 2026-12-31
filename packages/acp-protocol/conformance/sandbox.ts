@@ -5,6 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import type { Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,9 +20,20 @@ export interface Sandbox {
   readonly project: string;
   /** Where the daemon and the child keep the sessions. */
   readonly runtimeDir: string;
+  /** The temp directory of the child. */
+  readonly tmp: string;
   /** HOME, XDG, temp and git config all point inside the sandbox. */
   readonly env: Record<string, string>;
   cleanup(): Promise<void>;
+}
+
+export function directoryIdentityFromStat(
+  canonicalPath: string,
+  { dev: device, ino }: Pick<Stats, 'dev' | 'ino'>,
+) {
+  // The daemon sends 0 for an unverifiable inode.
+  const inode = Number.isSafeInteger(ino) && ino > 0 ? ino : 0;
+  return { canonicalPath, device, inode };
 }
 
 export async function createSandbox(): Promise<Sandbox> {
@@ -62,6 +74,7 @@ export async function createSandbox(): Promise<Sandbox> {
     home,
     project,
     runtimeDir,
+    tmp,
     env,
     // The child's last writes can race the removal.
     cleanup: () => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }),

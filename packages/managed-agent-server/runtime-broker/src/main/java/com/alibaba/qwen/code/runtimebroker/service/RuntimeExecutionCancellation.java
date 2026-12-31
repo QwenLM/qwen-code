@@ -116,6 +116,7 @@ final class RuntimeExecutionCancellation {
                         boolean publicationV3;
                         boolean drainProofLane;
                         context.lock();
+                        boolean locked = true;
                         try {
                             bindingRegistry.requireReadySessionRecord(context);
                             ToolExecutionRecord current = executionState.requireExecution(
@@ -150,11 +151,24 @@ final class RuntimeExecutionCancellation {
                                                     executionId)
                                             && !publicationV3
                                             && !requested.observableAfterLoss())) {
-                                return CompletableFuture.completedFuture(
-                                        requested);
+                                if (!requested.isTerminal()) {
+                                    return CompletableFuture.completedFuture(
+                                            requested);
+                                }
+                                context.unlock();
+                                locked = false;
+                                executionState.settleUnstartedBackgroundSiblings(
+                                        executionId, requested.getResult());
+                                safeStage(() -> RuntimeExecutionExternalShell.discardUnused(
+                                        publicationVerifier, executionRepository,
+                                        context, requested, null))
+                                        .whenComplete((ignored, error) -> {});
+                                return CompletableFuture.completedFuture(requested);
                             }
                         } finally {
-                            context.unlock();
+                            if (locked) {
+                                context.unlock();
+                            }
                         }
                         if (requested.getState()
                                 == ToolExecutionRecord.State.DISPATCHING) {
@@ -219,7 +233,12 @@ final class RuntimeExecutionCancellation {
                                     return latest == null ? requested : latest;
                                 });
                     }),
-                    harnessSessionId, runtimeSessionId, executionId);
+                    harnessSessionId, runtimeSessionId, executionId)
+                    .whenComplete((record, error) -> {
+                        if (error != null || record.getState() == ToolExecutionRecord.State.UNKNOWN) {
+                            bindingRegistry.workerFailed(stored.getBindingId());
+                        }
+                    });
         }));
     }
 
@@ -351,7 +370,7 @@ final class RuntimeExecutionCancellation {
             result = durable;
         }
         try {
-            executionState.settleExecution(requested, result);
+            RuntimeBrokerSupport.settleDispatch(executionState, requested, result);
         } catch (IllegalArgumentException exception) {
             throw unavailable("runtime_execution_cancel_failed",
                     "Runtime cancellation returned an invalid result",

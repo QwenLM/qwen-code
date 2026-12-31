@@ -12,6 +12,15 @@ it('localizes AUTO guidance without losing diagnostics from older peers', async 
   const previous = getCurrentLanguage();
   try {
     await setLanguageAsync('zh');
+    expect(
+      localizeAutoModeMessage({
+        reason: 'classifier_unavailable',
+        message:
+          "Auto Mode couldn't classify this action (timeout). Review it manually.",
+        detail: 'timeout',
+        inPlan: true,
+      }),
+    ).toBe('自动模式无法判断此操作是否安全 (timeout)。请手动审核。');
     const message =
       'Auto mode reached its session denial limit (timeout). Review it manually.';
     expect(

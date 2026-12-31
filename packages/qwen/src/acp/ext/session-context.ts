@@ -127,7 +127,7 @@ function findUnescapedUserInfoFallbackAt(
 
 // Mirrors sanitizeProviderBaseUrl from @qwen-code/serve/support/utils/acpModelUtils.ts
 // without pulling legacy @qwen-code/qwen-code-core into the ACP child bundle.
-function sanitizeProviderBaseUrl(baseUrl: string): string {
+export function sanitizeProviderBaseUrl(baseUrl: string): string {
   const scheme = baseUrl.match(/^[A-Za-z][A-Za-z\d+.-]*:\/\//);
   if (!scheme) return baseUrl;
 
@@ -242,7 +242,7 @@ function sameOrCompatibleAuthType(
   );
 }
 
-function resolveEffectiveChannelBaseUrl(
+export function resolveEffectiveChannelBaseUrl(
   authType: string,
   registryBaseUrl: string | undefined,
   catalogBaseUrl: string,
@@ -279,13 +279,13 @@ function resolveEffectiveChannelBaseUrl(
   return catalogBaseUrl;
 }
 
-interface LegacyChannelIdentity {
+export interface LegacyChannelIdentity {
   protocol: string;
   envKey?: string;
   declaredBaseUrl?: string;
 }
 
-function readSettingsRoot(
+export function readSettingsRoot(
   config: SessionContextConfig,
 ): Record<string, unknown> | undefined {
   const loaded = config.getLoadedSettings?.();
@@ -306,7 +306,7 @@ function readSettingsRoot(
   );
 }
 
-function buildLegacyChannelIdentityLookup(
+export function buildLegacyChannelIdentityLookup(
   settingsRoot: Record<string, unknown> | undefined,
 ): Map<string, LegacyChannelIdentity> {
   const result = new Map<string, LegacyChannelIdentity>();
@@ -344,7 +344,7 @@ function buildLegacyChannelIdentityLookup(
   return result;
 }
 
-function resolveModelAuthType(
+export function resolveModelAuthType(
   source: string | undefined,
   custom: CustomProviderInfoLike | undefined,
   legacyChannel: LegacyChannelIdentity | undefined,
@@ -425,7 +425,7 @@ function buildReasoningOptionForModel(
   };
 }
 
-function findMatchingModel(
+export function findMatchingModel(
   models: readonly Model[],
   targetModelId: string,
 ): Model | undefined {

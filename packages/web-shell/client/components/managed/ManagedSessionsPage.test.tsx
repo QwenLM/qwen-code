@@ -1155,7 +1155,7 @@ describe('ManagedSessionsPage', () => {
       ).not.toBeNull();
       await click('Close tasks');
       expect(document.activeElement).toBe(
-        container.querySelector('[data-web-shell-focus-region]'),
+        container.querySelector('[data-web-shell-environment-toggle]'),
       );
     } finally {
       width.mockRestore();
@@ -4701,9 +4701,20 @@ describe('ManagedSessionsPage', () => {
     const respond = vi
       .fn()
       .mockRejectedValueOnce(new Error('unconfirmed'))
-      .mockResolvedValue(undefined);
+      .mockImplementation(async (_action, _response, command) => {
+        command.onAccepted({ operationId: 'question-op', sessionId: 's1' });
+        await flush();
+        throw new Error('unconfirmed');
+      });
+    const confirmResponse = vi.fn(async (sessionId, operationId, command) => {
+      command.onAccepted({ sessionId, operationId });
+      command.onSettlement({ sessionId, operationId, status: 'completed' });
+    });
     const listPending = vi.fn().mockResolvedValue([question]);
-    provider = { ...provider, actions: { listPending, respond } };
+    provider = {
+      ...provider,
+      actions: { listPending, respond, confirmResponse },
+    };
     await render('s1');
     await act(async () => flush());
     const card = container.querySelector('[data-testid="managed-approval"]')!;
@@ -4787,6 +4798,16 @@ describe('ManagedSessionsPage', () => {
         { questionId: 'q2', text: 'Custom answer 1' },
       ],
     });
+    await act(async () => {
+      submitButton().click();
+      await flush();
+    });
+    expect(confirmResponse).toHaveBeenCalledWith(
+      's1',
+      'question-op',
+      expect.anything(),
+    );
+    expect(respond).toHaveBeenCalledTimes(2);
     expect(
       container.querySelector('[data-testid="managed-approval"]'),
     ).toBeNull();
@@ -8146,6 +8167,32 @@ describe('ManagedSessionsPage', () => {
     expect(container.querySelector('textarea')?.disabled).toBe(true);
     expect(mocks.client.createSession).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['p1', 'workspace_wait', true],
+    ['p2', 'workspace_wait', false],
+    ['p1', 'workspace_wait_ended', false],
+    ['p1', 'failed', false],
+    ['p1', 'cancelling', false],
+  ] as const)(
+    'shows mount wait only for active %s with status %s',
+    async (activeTurnId, status, visible) => {
+      mocks.client.getSession.mockResolvedValue(
+        summary('s1', { phase: 'agent_running', activeTurnId }),
+      );
+      const wait = { ...event(1, ''), type: 'workspace_wait' as const };
+      mocks.client.getTranscript.mockResolvedValue({
+        events: [wait, { ...wait, id: 2, type: status }],
+        lastEventId: 2,
+      });
+      await render('s1', 'zh-CN');
+      expect(
+        container
+          .querySelector('[data-managed-progress]')
+          ?.textContent?.includes('工作区正忙'),
+      ).toBe(visible);
+    },
+  );
 
   it.each(['completed', 'failed', 'cancelled'] as const)(
     'keeps elapsed progress during silent intervals and removes it on %s',

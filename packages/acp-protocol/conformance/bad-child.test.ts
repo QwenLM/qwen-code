@@ -190,11 +190,9 @@ it(
       title.startsWith('daemon -> child'),
     );
     expect(requests.length).toBeGreaterThan(0);
-    expect(plain(titles([...scenarios, ...methods], 'failed'))).toEqual([
-      HANDSHAKE,
-      ...requests,
-      LAST_PROMPT,
-    ]);
+    expect(
+      plain(titles([...scenarios, ...methods], 'failed')).toSorted(),
+    ).toEqual([HANDSHAKE, ...requests, LAST_PROMPT].toSorted());
   },
   TIMEOUT_MS,
 );

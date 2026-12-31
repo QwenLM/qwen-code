@@ -1227,6 +1227,8 @@ export async function getGitWorkingTreeStatus(
      * unchanged: `stashCount` is 0 and `operation` is omitted.
      */
     lightweight?: boolean;
+    gitDir?: string;
+    workTree?: string;
   } = {},
 ): Promise<GitWorkingTreeStatus | null> {
   const gitRoot = findGitRoot(cwd);
@@ -1234,6 +1236,8 @@ export async function getGitWorkingTreeStatus(
 
   const stdout = await runGit(
     [
+      ...(options.gitDir ? [`--git-dir=${options.gitDir}`] : []),
+      ...(options.workTree ? [`--work-tree=${options.workTree}`] : []),
       '--no-optional-locks',
       // A repository can set `status.showUntrackedFiles = no`, which hides
       // untracked files from `git status` — and from git's own safety check.

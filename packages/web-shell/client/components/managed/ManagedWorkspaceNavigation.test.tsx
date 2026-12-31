@@ -4,6 +4,12 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
+import {
+  PersonalWorkerCatalogContext,
+  type PersonalWorkerCatalogValue,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
+import type { WorkerGatewayNode } from './compute-nodes/worker-gateway-client';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import type {
   ManagedAgentProvider,
@@ -89,15 +95,64 @@ describe('Managed workspace navigation', () => {
     container.remove();
   });
 
-  async function render(overrides: Partial<typeof props> = {}) {
+  async function render(
+    overrides: Partial<typeof props> = {},
+    catalog?: Partial<PersonalWorkerCatalogValue>,
+  ) {
     props = { ...props, ...overrides };
+    const catalogValue: PersonalWorkerCatalogValue = {
+      active: true,
+      supported: true,
+      loading: false,
+      error: null,
+      nodes: [],
+      workspaces: [],
+      hasPersonalWorkerContext: false,
+      getWorkspaceMeta: () => undefined,
+      client: null,
+      refresh: () => {},
+      notifyWorkspaceBound: () => {},
+      ...catalog,
+    };
+    const tree = (
+      <I18nProvider language="en">
+        <ManagedWorkspaceNavigation {...props} />
+      </I18nProvider>
+    );
     await act(async () =>
       root.render(
-        <I18nProvider language="en">
-          <ManagedWorkspaceNavigation {...props} />
-        </I18nProvider>,
+        catalog ? (
+          <PersonalWorkerCatalogContext.Provider value={catalogValue}>
+            {tree}
+          </PersonalWorkerCatalogContext.Provider>
+        ) : (
+          tree
+        ),
       ),
     );
+  }
+
+  function workerNode(
+    overrides: Partial<WorkerGatewayNode> = {},
+  ): WorkerGatewayNode {
+    return {
+      nodeId: 'pwn_1',
+      displayName: 'worker',
+      status: 'ACTIVE',
+      onlineState: 'ONLINE',
+      online: true,
+      tokenGeneration: 1,
+      protocolVersion: 1,
+      clientVersion: '0.32.0',
+      platform: 'darwin',
+      capabilities: [],
+      allowedRoots: [],
+      lastHeartbeatAt: 1,
+      revokedAt: null,
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    };
   }
 
   function group(id: string) {
@@ -105,6 +160,209 @@ describe('Managed workspace navigation', () => {
       `[data-managed-workspace="${id}"]`,
     )!;
   }
+
+  it.each(['resolve', 'reject'])(
+    'keeps the Git trigger mounted during a background list refresh (%s)',
+    async (outcome) => {
+      const onOpenGit = vi.fn();
+      const pending = createDeferred<{
+        data: (typeof workspace)[];
+        supported: boolean;
+      }>();
+      list
+        .mockResolvedValueOnce({
+          data: [{ ...workspace, defaultCwdRelative: 'src' }],
+          supported: true,
+        })
+        .mockReturnValueOnce(pending.promise);
+      const scopedProvider: ManagedAgentProvider = {
+        ...provider,
+        gitDiscovery: {
+          capabilities: vi.fn(),
+          readWorkspaceGit: vi.fn(),
+        },
+      };
+      await render({
+        provider: scopedProvider,
+        gitWorkspace: { workspaceId: 'a', cwdRelative: 'src' },
+        onOpenGit,
+      });
+      const before = group('a').querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      )!;
+      expect(before).not.toBeNull();
+      await render({ revision: props.revision + 1 });
+      const after = group('a').querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      );
+      expect(after).toBe(before);
+      expect(after?.isConnected).toBe(true);
+      await act(async () => {
+        if (outcome === 'reject') pending.reject(new Error('503 busy'));
+        else pending.resolve({ data: [workspace], supported: true });
+      });
+      expect(group('a').querySelector('[aria-label="Git: Project"]')).toBe(
+        before,
+      );
+    },
+  );
+
+  it.each(['archived', 'recovery_blocked'] as const)(
+    'hides discovered Git for a %s workspace group',
+    async (state) => {
+      list.mockResolvedValue({
+        data: [{ ...workspace, state }],
+        supported: true,
+      });
+      await render({
+        provider: {
+          ...provider,
+          gitDiscovery: { capabilities: vi.fn(), readWorkspaceGit: vi.fn() },
+        },
+        gitWorkspace: { workspaceId: 'a', cwdRelative: 'src' },
+        onOpenGit: vi.fn(),
+      });
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 20));
+      });
+      expect(container.querySelector('[aria-label="Git: Project"]')).toBeNull();
+    },
+  );
+
+  it('scopes discovered Git to its matching group without relying on caller filtering', async () => {
+    const onOpenGit = vi.fn();
+    list.mockResolvedValue({
+      data: [
+        { ...workspace, displayName: 'First', defaultCwdRelative: 'one' },
+        {
+          ...workspace,
+          workspaceId: 'b',
+          displayName: 'Second',
+          defaultCwdRelative: 'two',
+        },
+      ],
+      supported: true,
+    });
+    await render({
+      provider: {
+        ...provider,
+        gitDiscovery: {
+          capabilities: vi.fn(),
+          readWorkspaceGit: vi.fn(),
+        },
+      },
+      gitWorkspace: { workspaceId: 'b', cwdRelative: 'only-b' },
+      onOpenGit,
+    });
+    expect(group('a').querySelector('[aria-label="Git: First"]')).toBeNull();
+    const trigger = group('b').querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Second"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    );
+    expect(items.map((el) => el.textContent)).toEqual(['Git']);
+    await act(async () => items[0]!.click());
+    expect(onOpenGit).toHaveBeenCalledWith(
+      { workspaceId: 'b', cwdRelative: 'only-b' },
+      trigger,
+    );
+  });
+
+  it('derives creation availability from local import and directory selection gates', async () => {
+    const onWorkspacesChange = vi.fn();
+    provider.workspaceBinding!.directories = vi.fn();
+    list.mockResolvedValue({
+      data: [{ ...workspace, canSelectDirectory: true }],
+      supported: true,
+      canImportLocalDirectory: true,
+    });
+    await render({ onWorkspacesChange });
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      true,
+    );
+
+    list.mockResolvedValue({
+      data: [{ ...workspace, canSelectDirectory: true }],
+      supported: true,
+      canSelectDirectory: false,
+    });
+    await render({ revision: 1 });
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+
+    list.mockResolvedValue({
+      data: [{ ...workspace, canSelectDirectory: true }],
+      supported: true,
+      canSelectDirectory: true,
+    });
+    await render({ revision: 2 });
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      true,
+    );
+  });
+
+  it('derives worker creation from personalWorker binding and node readiness', async () => {
+    const onWorkspacesChange = vi.fn();
+    const withWorker = (): ManagedAgentProvider => ({
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        personalWorker: {} as NonNullable<
+          ManagedAgentProvider['workspaceBinding']
+        >['personalWorker'],
+      },
+    });
+    const activeNodes = { nodes: [workerNode()] };
+    await render({ provider: withWorker(), onWorkspacesChange }, activeNodes);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      true,
+    );
+
+    await render(
+      { onWorkspacesChange },
+      { nodes: [workerNode({ draining: true })] },
+    );
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+
+    await render(
+      { onWorkspacesChange },
+      { nodes: [workerNode({ online: false, onlineState: 'OFFLINE' })] },
+    );
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+
+    await render(
+      { onWorkspacesChange },
+      { nodes: [workerNode({ status: 'REVOKED' })] },
+    );
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+
+    await render({ provider, onWorkspacesChange }, activeNodes);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      false,
+    );
+  });
 
   it('opens Git with the default directory and credentials with only the workspace id', async () => {
     const onOpenGit = vi.fn();
@@ -184,6 +442,33 @@ describe('Managed workspace navigation', () => {
         .click(),
     );
     expect(selectSession).toHaveBeenCalledWith('outside', 'unpaged');
+  });
+
+  it('keeps managed selection and filtering scoped to the portalled group', async () => {
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    try {
+      await render({ workspaceTargets: new Map([['a', slot]]) });
+      const row = '[data-managed-session-id="one"]';
+      await act(async () => slot.querySelector<HTMLElement>(row)!.click());
+      expect(selectSession).toHaveBeenCalledWith('one', 'a');
+      await render({ workspaceFilterId: '__none__' });
+      expect(slot.childElementCount).toBe(0);
+      await render({ workspaceFilterId: 'a' });
+      expect(slot.querySelectorAll(row)).toHaveLength(1);
+      expect(container.querySelector(row)).toBeNull();
+    } finally {
+      slot.remove();
+    }
+  });
+
+  it('falls back inline when the host still holds a detached slot', async () => {
+    const slot = document.createElement('div');
+    await render({ workspaceTargets: new Map([['a', slot]]) });
+    expect(
+      container.querySelector('[data-managed-session-id="one"]'),
+    ).not.toBeNull();
+    expect(slot.childElementCount).toBe(0);
   });
 
   it('keeps background navigation clickable without marking a hidden conversation current', async () => {
@@ -300,20 +585,27 @@ describe('Managed workspace navigation', () => {
 
   it('loads workspace pages explicitly and deduplicates IDs without fetching sessions again', async () => {
     const onWorkspacesChange = vi.fn();
+    const third = {
+      ...workspace,
+      workspaceId: 'c',
+      displayName: 'Third',
+      canSelectDirectory: true,
+    };
     list
       .mockResolvedValueOnce({
         data: [workspace],
         nextCursor: 'next',
         supported: true,
+        canSelectDirectory: true,
       })
       .mockResolvedValueOnce({
-        data: [
-          { ...workspace, displayName: 'Updated' },
-          { ...workspace, workspaceId: 'c', displayName: 'Third' },
-        ],
+        data: [{ ...workspace, displayName: 'Updated' }, third],
         supported: true,
+        canSelectDirectory: true,
       });
+    provider.workspaceBinding!.directories = vi.fn();
     await render({ onWorkspacesChange });
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith([workspace], false);
     expect(container.querySelector('[data-managed-workspace="c"]')).toBeNull();
     await act(async () =>
       container
@@ -330,10 +622,10 @@ describe('Managed workspace navigation', () => {
       container.querySelectorAll('[data-managed-workspace="a"]'),
     ).toHaveLength(1);
     expect(provider.listSessions).not.toHaveBeenCalled();
-    expect(onWorkspacesChange).toHaveBeenLastCalledWith([
-      { ...workspace, displayName: 'Updated' },
-      { ...workspace, workspaceId: 'c', displayName: 'Third' },
-    ]);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      [{ ...workspace, displayName: 'Updated' }, third],
+      true,
+    );
   });
 
   it('projects the supported default catalog and removes task choices after discovery fails', async () => {
@@ -348,18 +640,19 @@ describe('Managed workspace navigation', () => {
         data: [workspace],
         defaultWorkspace,
         supported: true,
+        canCreateWorkspace: true,
       })
       .mockRejectedValueOnce(new Error('Offline'))
       .mockResolvedValueOnce({ data: [workspace], supported: false });
     await render({ onWorkspacesChange });
-    expect(onWorkspacesChange).toHaveBeenLastCalledWith([
-      workspace,
-      defaultWorkspace,
-    ]);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith(
+      [workspace, defaultWorkspace],
+      true,
+    );
     await render({ revision: 1 });
-    expect(onWorkspacesChange).toHaveBeenLastCalledWith([]);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith([], false);
     await render({ revision: 2 });
-    expect(onWorkspacesChange).toHaveBeenLastCalledWith([]);
+    expect(onWorkspacesChange).toHaveBeenLastCalledWith([], false);
   });
 
   it('retains reachable history when workspace discovery fails and refreshes after creation', async () => {

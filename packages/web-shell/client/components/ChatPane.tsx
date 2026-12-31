@@ -156,6 +156,7 @@ import { focusIfFocusLost, useGoalFocusFallback } from '../utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
+  isBuiltinPrCommand,
 } from '../utils/pr-command';
 import {
   useContextUsageControls,
@@ -185,6 +186,10 @@ import {
   skillDescriptionKey,
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
+import {
+  availableSessionSkillInfos,
+  visibleComposerSkills,
+} from '../utils/appSkills';
 import { getCommandDisplayCategory } from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
@@ -488,6 +493,8 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
+    hiddenCommands,
+    hiddenSlashCommandScope,
     backendCapabilities,
     artifactsProvider,
   } = useWebShellCustomization();
@@ -1515,7 +1522,20 @@ export function ChatPane({
       if (
         prCommandMatch &&
         Boolean(connectionRef.current.sessionId) &&
+        isBuiltinPrCommand(connectionRef.current.commands) &&
+        ((images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0)
+      ) {
+        const message = t('prCommand.attachmentsUnsupported');
+        reportError(new Error(message), message);
+        return false;
+      }
+      if (
+        prCommandMatch &&
+        Boolean(connectionRef.current.sessionId) &&
         canRunDirectPrCommand({
+          rawArgs: prCommandMatch[1],
           sessionContextKind: connectionRef.current.sessionContext?.kind,
           workspaceCwd: connectionRef.current.workspaceCwd,
           commands: connectionRef.current.commands,
@@ -1527,15 +1547,6 @@ export function ChatPane({
             hasSession: Boolean(connectionRef.current.sessionId),
           })
         ) {
-          return false;
-        }
-        if (
-          (images?.length ?? 0) > 0 ||
-          (files?.length ?? 0) > 0 ||
-          (metadata?.inputAnnotations?.length ?? 0) > 0
-        ) {
-          const message = t('prCommand.attachmentsUnsupported');
-          reportError(new Error(message), message);
           return false;
         }
         const targetSessionId = connectionRef.current.sessionId;
@@ -2020,7 +2031,11 @@ export function ChatPane({
     useWebShellPortalRoot(),
   );
   const submitPanePermission = useCallback(
-    async (id: string, selectedOption: string): Promise<Admission> => {
+    async (
+      id: string,
+      selectedOption: string,
+      planSelection?: import('../chat-core/contract').PlanApprovalSelection,
+    ): Promise<Admission> => {
       const request = pendingToolApprovalRef.current;
       const isPlan = request?.id === id && isExitPlanApprovalRequest(request);
       if (isPlan && modeTransitionRef.current?.owner.isCurrent()) {
@@ -2061,6 +2076,21 @@ export function ChatPane({
             ? await actions.respondToPermission(id, {
                 outcome: { outcome: 'selected', optionId: selectedOption },
                 expectedPlanExecutionMode: connection.planExecutionMode,
+                ...(planSelection?.planExecutionMode &&
+                planSelection.planExecutionMode !== connection.planExecutionMode
+                  ? { planExecutionMode: planSelection.planExecutionMode }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionModel
+                  ? { subSessionModel: planSelection.subSessionModel }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionReasoningEffort !== undefined
+                  ? {
+                      subSessionReasoningEffort:
+                        planSelection.subSessionReasoningEffort,
+                    }
+                  : {}),
               })
             : await actions.submitPermission(id, selectedOption);
         if (transition && (!approvesPlan || !applied)) {
@@ -2303,6 +2333,7 @@ export function ChatPane({
   const commands = useMemo(() => {
     return localizeBuiltinDescriptions(
       mergeCommands(
+        { hiddenCommands, hiddenSlashCommandScope },
         connection.commands ?? [],
         getLocalCommands(t, { subscriptionAvailable }),
       ),
@@ -2334,29 +2365,22 @@ export function ChatPane({
       });
   }, [
     connection.commands,
+    hiddenCommands,
+    hiddenSlashCommandScope,
     backendCaps,
     backendCompressContext,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
   ]);
-  const skills = useMemo(() => {
-    const commandsByName = new Map(
-      commands.map((command) => [command.name.toLowerCase(), command]),
-    );
-    return (connection.skills ?? [])
-      .map((name) => {
-        const command = commandsByName.get(name.toLowerCase());
-        return {
-          name,
-          description: command?.description ?? '',
-          ...(command?.argumentHint
-            ? { argumentHint: command.argumentHint }
-            : {}),
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [commands, connection.skills]);
+  const skills = useMemo(
+    () =>
+      visibleComposerSkills(
+        availableSessionSkillInfos(connection.skills ?? [], commands),
+        { hiddenCommands, hiddenSlashCommandScope },
+      ),
+    [commands, connection.skills, hiddenCommands, hiddenSlashCommandScope],
+  );
   const contextUsageAvailable =
     supportsContextUsage &&
     !shouldBlockComposerSubmit({

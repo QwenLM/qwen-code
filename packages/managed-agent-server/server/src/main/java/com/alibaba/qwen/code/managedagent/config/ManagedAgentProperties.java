@@ -106,6 +106,9 @@ public class ManagedAgentProperties
     private List<String> definitionModels = List.of();
     private List<ModelOption> modelCatalog = List.of();
     private List<String> modelConfigBaseUrls = List.of();
+    private List<String> shellEnvironmentKeys = List.of();
+    private boolean hostInstructionsEnabled;
+    private boolean skillDisablingEnabled;
     private String trustedActorHeader = "";
     // The account the server runs as; preflight checks file access as it.
     private String serviceUser = "";
@@ -191,6 +194,7 @@ public class ManagedAgentProperties
                     .ModelOption {
         private String modelId;
         private String label;
+        private Long contextWindowSize;
         private List<String> reasoningEfforts = List.of();
 
         public void setReasoningEfforts(List<String> reasoningEfforts) {
@@ -388,8 +392,10 @@ public class ManagedAgentProperties
         if (clientFiles.getQueueDepth() < 1) {
             throw new IllegalStateException("client-files.queue-depth must be at least 1");
         }
-        if (clientFiles.getMaxPayloadBytes() < 1) {
-            throw new IllegalStateException("client-files.max-payload-bytes must be at least 1");
+        if (clientFiles.getMaxPayloadBytes() < 1
+                || clientFiles.getMaxPayloadBytes() > ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES) {
+            throw new IllegalStateException("client-files.max-payload-bytes must be between 1 and "
+                    + ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES);
         }
         if (clientFiles.getRequestTtl() == null || clientFiles.getRequestTtl().isNegative()
                 || clientFiles.getRequestTtl().isZero()) {
@@ -820,6 +826,7 @@ public class ManagedAgentProperties
         private boolean externalWorkspaceShellEnabled;
         private boolean externalWorkspacePackageChildAgentsEnabled;
         private boolean workspaceChildAgentsEnabled = true;
+        private boolean crossWorkspaceDelegationEnabled;
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";
@@ -888,22 +895,40 @@ public class ManagedAgentProperties
         private String profile;
     }
 
-    void validateSecurityProfile(boolean publicLoopback, String mode) {
+    private String resolveSecurityProfile() {
         String profile = security.getProfile();
         String requested = environment == null ? null
                 : environment.getProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE");
         if (profile == null) {
             profile = requested;
         }
+        if (profile != null && requested != null && !requested.equals(profile)) {
+            throw new IllegalStateException("Conflicting Managed security profiles.");
+        }
+        return profile;
+    }
+
+    private static void rejectSharedSecurityProfile(String profile) {
+        if ("enterprise".equals(profile) || "untrusted-saas".equals(profile)) {
+            throw new IllegalStateException("Shared Managed security profiles are not supported.");
+        }
+    }
+
+    void rejectSharedSecurityProfile() {
+        String profile = resolveSecurityProfile();
+        rejectSharedSecurityProfile(profile);
+        if (profile != null && !"trusted-local".equals(profile)) {
+            throw new IllegalStateException("Unknown Managed security profile.");
+        }
+    }
+
+    void validateSecurityProfile(boolean publicLoopback, String mode) {
+        String profile = resolveSecurityProfile();
         if (profile == null) {
             return;
         }
-        if (requested != null && !requested.equals(profile)) {
-            throw new IllegalStateException("Conflicting Managed security profiles.");
-        }
+        rejectSharedSecurityProfile(profile);
         switch (profile) {
-            case "enterprise", "untrusted-saas" -> throw new IllegalStateException(
-                    "Shared Managed security profiles are not supported.");
             case "trusted-local" -> {
                 if (!(environment instanceof ConfigurableEnvironment env) || !env.matchesProfiles("managed-local")
                         || !"v1".equals(env.getSystemEnvironment().get("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION"))

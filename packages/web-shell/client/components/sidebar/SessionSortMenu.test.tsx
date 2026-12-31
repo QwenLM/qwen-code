@@ -96,6 +96,8 @@ async function renderMenu({
   onDetailedChange = vi.fn(),
   questionEnabled,
   menuWorkspaces = workspaces,
+  menuWorkspaceOrder = [],
+  menuManagedSourcePresent,
 }: {
   value?: SessionSort;
   workspaceValue?: WorkspaceFilter;
@@ -113,7 +115,11 @@ async function renderMenu({
   onDetailedChange?: (next: boolean) => void;
   questionEnabled?: boolean;
   menuWorkspaces?: readonly DaemonWorkspaceCapability[];
+  menuWorkspaceOrder?: readonly string[];
+  menuManagedSourcePresent?: boolean;
 } = {}) {
+  const resolvedManagedSource =
+    menuManagedSourcePresent ?? managedWorkspaces.length > 0;
   await act(async () =>
     root.render(
       <I18nProvider language="en">
@@ -129,6 +135,8 @@ async function renderMenu({
           groupEnabled={groupEnabled}
           workspaces={menuWorkspaces}
           managedWorkspaces={managedWorkspaces}
+          managedSourcePresent={resolvedManagedSource}
+          workspaceOrder={menuWorkspaceOrder}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
           questionEnabled={questionEnabled}
@@ -469,6 +477,58 @@ describe('recency sorting compatibility', () => {
   });
 });
 
+it('applies a saved local order when no managed source is present', async () => {
+  await renderMenu({
+    menuWorkspaceOrder: ['/tmp/opencode', '/tmp/qwen-code'],
+  });
+  await openMenu();
+  await openSubmenu('Workspace');
+  expect(radioItems().map((item) => item.textContent)).toEqual([
+    'All',
+    'No workspace',
+    'opencode',
+    'Qwen Code',
+    'Live sessions',
+  ]);
+});
+
+it('keeps the sidebar order while the managed catalog is empty', async () => {
+  await renderMenu({
+    menuManagedSourcePresent: true,
+    managedWorkspaces: [],
+  });
+  await openMenu();
+  await openSubmenu('Workspace');
+  expect(radioItems().map((item) => item.textContent)).toEqual([
+    'All',
+    'No workspace',
+    'opencode',
+    'Qwen Code',
+    'Live sessions',
+  ]);
+});
+
+it('keeps the execution hint in the option name', async () => {
+  await renderMenu({
+    managedWorkspaces: [
+      {
+        workspaceId: 'ws-remote',
+        label: 'fastjson2',
+        executionLabel: 'MacBook Pro',
+        remoteWorker: true,
+      },
+    ],
+  });
+  await openMenu();
+  await openSubmenu('Workspace');
+  const remote = radioItems().find((item) =>
+    item.textContent?.includes('fastjson2'),
+  );
+  expect(remote?.getAttribute('aria-label')).toBe(
+    'fastjson2 · Managed · MacBook Pro',
+  );
+});
+
 it.each([
   ['desktop', false],
   ['touch', true],
@@ -487,8 +547,25 @@ it.each([
       await tap(workspaceTrigger(sheet));
       return sheet;
     };
-    await renderMenu({ touchFriendly, managedWorkspaces, onWorkspaceChange });
-    const managed = findCloud(await openWorkspacePicker());
+    await renderMenu({
+      touchFriendly,
+      managedWorkspaces: [
+        ...managedWorkspaces,
+        { workspaceId: 'same', label: 'Qwen Code' },
+      ],
+      onWorkspaceChange,
+    });
+    const picker = await openWorkspacePicker();
+    const options = [...picker.querySelectorAll('[role="menuitemradio"]')]
+      .map((item) => item.textContent)
+      .filter((label) => /Cloud Alpha|Qwen Code|opencode/.test(label ?? ''));
+    expect(options).toEqual([
+      'Cloud AlphaManaged',
+      'opencodeLocal',
+      'Qwen CodeLocal',
+      'Qwen CodeManaged',
+    ]);
+    const managed = findCloud(picker);
     expect(managed).toBeDefined();
     expect(managed!.getAttribute('aria-checked')).toBe('false');
     if (touchFriendly) await tap(managed!);
