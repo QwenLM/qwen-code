@@ -108,12 +108,25 @@ async function clickView() {
 }
 
 describe('tool file preview', () => {
-  it.each(['read_file', 'display_image', 'zoom_image'])(
-    'hands off from the %s drawer to the current file in its own workspace',
-    async (toolName) => {
+  it.each([
+    ['read_file', true],
+    ['read_file', false],
+    ['display_image', false],
+    ['zoom_image', false],
+  ] as const)(
+    'hands off from the %s drawer in its own workspace (focused preview: %s)',
+    async (toolName, focusPreview) => {
       const path = toolName === 'read_file' ? 'src/current.ts' : 'src/demo.png';
       const file_path = `/secondary/${path}`;
-      const onOpen = vi.fn();
+      const preview = document.createElement('button');
+      const onOpen = vi.fn(() => {
+        if (focusPreview) {
+          setTimeout(() => {
+            container.append(preview);
+            preview.focus();
+          }, 0);
+        }
+      });
       const workspace = {
         ...state.workspace,
       } as unknown as DaemonWorkspaceContextValue;
@@ -182,6 +195,7 @@ describe('tool file preview', () => {
       });
       expect(trigger.isConnected).toBe(true);
       expect(document.activeElement).not.toBe(trigger);
+      if (focusPreview) expect(document.activeElement).toBe(preview);
     },
   );
 

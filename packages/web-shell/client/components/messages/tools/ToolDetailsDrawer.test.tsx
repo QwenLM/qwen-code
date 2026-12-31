@@ -323,35 +323,43 @@ it('delegates Escape to a modal above the drawer', () => {
   }
 });
 
-it('uses the latest provider ID and call records in a group', async () => {
-  const jump = vi.fn();
-  const other = { ...tool, callId: 'other' };
-  render([tool, other], { jump });
-  act(() => host.querySelector<HTMLButtonElement>('[aria-expanded]')!.click());
-  act(() => details()!.click());
-  render(
-    [
-      { ...tool, toolCallId: '  provider  ', sourceRecordIds: ['record'] },
-      other,
-    ],
-    { jump },
-  );
-  const locate = Array.from(portal.querySelectorAll('button')).find((el) =>
-    el.textContent?.includes('Show in trajectory'),
-  );
-  const trigger = details()!;
-  act(() => locate!.click());
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  expect(trigger.isConnected).toBe(true);
-  expect(document.activeElement).not.toBe(trigger);
-  expect(jump).toHaveBeenCalledWith({
-    callId: 'provider',
-    records: ['record'],
-  });
-  expect(dialog()).toBeNull();
-});
+it.each(['provider', 'records'])(
+  'follows a %s-only update in an open group drawer',
+  async (field) => {
+    const jump = vi.fn();
+    const other = { ...tool, callId: 'other' };
+    const initial = { ...tool, toolCallId: 'old', sourceRecordIds: ['before'] };
+    render([initial, other], { jump });
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[aria-expanded]')!.click(),
+    );
+    act(() => details()!.click());
+    render(
+      [
+        field === 'provider'
+          ? { ...initial, toolCallId: '  provider  ' }
+          : { ...initial, sourceRecordIds: ['record'] },
+        other,
+      ],
+      { jump },
+    );
+    const locate = Array.from(portal.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('Show in trajectory'),
+    );
+    const trigger = details()!;
+    act(() => locate!.click());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(trigger.isConnected).toBe(true);
+    expect(document.activeElement).not.toBe(trigger);
+    expect(jump).toHaveBeenCalledWith({
+      callId: field === 'provider' ? 'provider' : 'old',
+      records: field === 'records' ? ['record'] : ['before'],
+    });
+    expect(dialog()).toBeNull();
+  },
+);
 
 it('shows the display path and read content, not hidden payload fields', () => {
   render([
@@ -394,16 +402,22 @@ it('only dismisses the drawer when the background shell handoff succeeds', async
       </I18nProvider>,
     ),
   );
-  act(() => details()!.click());
+  const trigger = details()!;
+  act(() => trigger.click());
   const open = dialog()!.querySelector<HTMLButtonElement>(
     '[data-testid="bg-shell-card"] button',
   )!;
   await act(async () => open.click());
   expect(onOpen).toHaveBeenCalledWith({ taskId: 'bg_demo' });
-  expect(dialog()).not.toBeNull();
+  expect(dialog()!.contains(document.activeElement)).toBe(true);
   await act(async () => open.click());
   expect(onOpen).toHaveBeenCalledTimes(2);
   expect(dialog()).toBeNull();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(trigger.isConnected).toBe(true);
+  expect(document.activeElement).not.toBe(trigger);
 });
 
 it('retains the workspace-relative edit path', () => {
@@ -423,30 +437,31 @@ it('retains the workspace-relative edit path', () => {
   expect(dialog()?.textContent).not.toContain('/a/');
 });
 
-it('keeps real partial read output but never displays the cancelled input dump', () => {
-  const reason = '{"file_path":"/outside/notes.txt"}';
-  const read = {
-    ...tool,
-    toolName: 'read_file',
-    args: { file_path: '/outside/notes.txt' },
-    wasCancelled: true,
-    status: 'failed' as const,
-  };
-  render([
-    { ...read, rawOutput: { status: 'cancelled', reason, text: reason } },
-  ]);
-  act(() => details()!.click());
-  expect(dialog()?.textContent).toContain('Cancelled');
-  expect(dialog()?.textContent).not.toContain('/outside/');
-  render([
-    {
-      ...read,
-      rawOutput: { status: 'cancelled', reason, text: 'partial read' },
-    },
-  ]);
-  expect(dialog()?.textContent).toContain('partial read');
-  expect(dialog()?.textContent).not.toContain('/outside/');
-});
+it.each(['cancelled', 'canceled'])(
+  'keeps partial output but never displays the %s input dump',
+  (status) => {
+    const reason = '{"file_path":"/outside/notes.txt"}';
+    const read = {
+      ...tool,
+      toolName: 'read_file',
+      args: { file_path: '/outside/notes.txt' },
+      wasCancelled: true,
+      status: 'failed' as const,
+    };
+    render([{ ...read, rawOutput: { status, reason, text: reason } }]);
+    act(() => details()!.click());
+    expect(dialog()?.textContent).toContain('Cancelled');
+    expect(dialog()?.textContent).not.toContain('/outside/');
+    render([
+      {
+        ...read,
+        rawOutput: { status, reason, text: 'partial read' },
+      },
+    ]);
+    expect(dialog()?.textContent).toContain('partial read');
+    expect(dialog()?.textContent).not.toContain('/outside/');
+  },
+);
 
 it('never substitutes cancelled input echoes for output', () => {
   render([
