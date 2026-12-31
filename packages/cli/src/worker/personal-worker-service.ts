@@ -100,12 +100,24 @@ interface ServiceTarget extends ServiceIdentity {
 
 const COMMAND_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 
-// Never search a worker workspace, virtualenv or caller-provided PATH for
-// systemd tools. Preserve the login environment used to reach the user bus.
-export function serviceCommandEnv(command: string) {
-  return command === 'systemctl' || command === 'journalctl'
-    ? { ...process.env, PATH: '/usr/bin:/bin' }
-    : process.env;
+const SERVICE_TOOL_PATH = '/usr/bin:/bin';
+
+// Preserve the user bus environment while keeping service tool lookup
+// independent of the caller's working directory and virtualenv.
+export function serviceCommandEnv() {
+  return { ...process.env, PATH: SERVICE_TOOL_PATH };
+}
+
+export function serviceCommandError(command: string, error: Error) {
+  if (
+    (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+    path.isAbsolute(command)
+  )
+    return error;
+  return new Error(
+    `Cannot find ${command} in ${SERVICE_TOOL_PATH}. Service commands only search these system directories.`,
+    { cause: error },
+  );
 }
 
 const defaultRunCommand: CommandRunner = (command, args) =>
@@ -116,7 +128,7 @@ const defaultRunCommand: CommandRunner = (command, args) =>
       {
         encoding: 'utf8',
         maxBuffer: COMMAND_MAX_BUFFER_BYTES,
-        env: serviceCommandEnv(command),
+        env: serviceCommandEnv(),
       },
       (error, stdout, stderr) => {
         const code = error ? error.code : 0;
@@ -124,7 +136,10 @@ const defaultRunCommand: CommandRunner = (command, args) =>
           status: typeof code === 'number' ? code : null,
           stdout,
           stderr,
-          error: typeof code === 'number' ? undefined : (error ?? undefined),
+          error:
+            error && typeof code !== 'number'
+              ? serviceCommandError(command, error)
+              : undefined,
         });
       },
     );
@@ -138,7 +153,7 @@ const defaultRunStreamingCommand: StreamingCommandRunner = (
   new Promise<number>((resolve, reject) => {
     const child = spawn(command, args, {
       stdio: 'inherit',
-      env: serviceCommandEnv(command),
+      env: serviceCommandEnv(),
     });
     const onAbort = () => !child.killed && child.kill('SIGTERM');
     if (signal?.aborted) onAbort();
@@ -147,7 +162,9 @@ const defaultRunStreamingCommand: StreamingCommandRunner = (
       signal?.removeEventListener('abort', onAbort);
       fn();
     };
-    child.once('error', (error) => settle(() => reject(error)));
+    child.once('error', (error) =>
+      settle(() => reject(serviceCommandError(command, error))),
+    );
     child.once('exit', (code, sig) =>
       settle(() => resolve(signal?.aborted ? 0 : (code ?? (sig ? 128 : 1)))),
     );

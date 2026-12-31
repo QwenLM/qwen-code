@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
@@ -125,12 +126,12 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
   });
   it('uses the default pairing and includes both shutdown timeouts', async () => {
     vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', worker);
-    await writeManager({ drainTimeoutSeconds: 7200 });
+    await writeManager({ drainTimeoutSeconds: 7200, shutdownGraceSeconds: 45 });
     await parse('enable', '--manager-config', manager);
     expect(service).toHaveBeenCalledWith(
       'enable',
       expect.arrayContaining(['--config', worker]),
-      7230,
+      7245,
       expect.any(AbortSignal),
     );
   });
@@ -453,6 +454,30 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       /installed qwen launcher/,
     );
     expect(service).not.toHaveBeenCalled();
+  });
+
+  it('refuses a supported launcher whose path cannot be inspected', async () => {
+    const launcher = join(dir, 'qwen');
+    await writeFile(launcher, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_CODE_CLI', launcher);
+    await writeFile(
+      worker,
+      JSON.stringify({ ...pairing, allowedRoots: [join(dir, 'workspace')] }),
+    );
+    const realpath = realpathSync.native;
+    const spy = vi.spyOn(realpathSync, 'native').mockImplementation((file) => {
+      if (file === launcher)
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return realpath(file);
+    });
+    try {
+      await expect(parse('enable', ...args)).rejects.toThrow(
+        'Cannot check runner path ' + launcher,
+      );
+      expect(service).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('checks the default directories added to the service PATH', async () => {

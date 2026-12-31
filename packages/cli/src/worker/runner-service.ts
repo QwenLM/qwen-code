@@ -22,6 +22,7 @@ import {
   escapeSystemdEnvValue,
   getPersonalWorkerServiceTarget,
   serviceCommandEnv,
+  serviceCommandError,
 } from './personal-worker-service.js';
 
 const unit = 'qwen-worker-runner.service';
@@ -30,11 +31,16 @@ const exec = promisify(execFile);
 async function runSystemctl(args: string[], timeout: number) {
   try {
     const { stdout } = await exec('systemctl', ['--user', ...args], {
-      env: serviceCommandEnv('systemctl'),
+      env: serviceCommandEnv(),
       timeout,
     });
     return stdout.trim();
   } catch (cause) {
+    if (
+      cause instanceof Error &&
+      (cause as NodeJS.ErrnoException).code === 'ENOENT'
+    )
+      throw serviceCommandError('systemctl', cause);
     const { killed, stderr } = cause as { killed?: boolean; stderr?: string };
     const failure = killed ? 'timed out' : 'failed';
     const detail =
@@ -166,6 +172,22 @@ async function enableStartedService(file: string, signal: AbortSignal) {
       `Runner startup not confirmed. Inspect journalctl --user -u ${unit} before retrying.`,
     );
   }
+}
+
+async function rollbackStart(
+  error: unknown,
+  undo: () => Promise<void>,
+): Promise<never> {
+  try {
+    await undo();
+  } catch (rollback) {
+    const message = (cause: unknown) =>
+      cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`${message(error)} Rollback failed. ${message(rollback)}`, {
+      cause: error,
+    });
+  }
+  throw error;
 }
 
 async function stopService(
@@ -496,7 +518,13 @@ function checkInstalledSearchPath(
   file: string,
 ) {
   let seen = false;
+  let inService = false;
   for (const line of lines) {
+    if (line.trimStart().startsWith('[')) {
+      inService = line.trim() === '[Service]';
+      continue;
+    }
+    if (!inService) continue;
     const directive =
       /^\s*(Environment|EnvironmentFile|ExecSearchPath|PassEnvironment|UnsetEnvironment)\s*=(.*)$/s.exec(
         line,
@@ -511,21 +539,30 @@ function checkInstalledSearchPath(
     if (name === 'EnvironmentFile' || name === 'ExecSearchPath') ambiguous();
     if (name === 'Environment' && !value.trim()) ambiguous();
     for (const assignment of systemdArguments(value, ambiguous)) {
-      if (name !== 'Environment') {
-        if (assignment === 'PATH' || assignment.startsWith('PATH='))
-          ambiguous();
-        continue;
+      const [key] = assignment.split('=', 1);
+      const config =
+        /^(?:HOME|XDG_(?:CONFIG_HOME|CONFIG_DIRS|DATA_HOME|DATA_DIRS|STATE_HOME|CACHE_HOME|RUNTIME_DIR)|DOCKER_CONFIG|GIT_CONFIG(?:_GLOBAL|_SYSTEM)?)$/.test(
+          key,
+        );
+      const loader =
+        /^(?:LD_\w+|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|GIT_CONFIG_\w+)$/.test(
+          key,
+        );
+      if (!config && !loader && key !== 'PATH') continue;
+      if (name !== 'Environment' || (loader && !config)) ambiguous();
+      if (key === 'PATH') {
+        if (seen) ambiguous();
+        seen = true;
       }
-      if (/^(?:LD_\w+|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV)=/.test(assignment))
-        ambiguous();
-      if (!assignment.startsWith('PATH=')) continue;
-      const raw = assignment.slice(5);
-      if (seen || raw.replaceAll('%%', '').includes('%')) ambiguous();
-      seen = true;
-      const searchPath = raw.replaceAll('%%', '%');
-      if (searchPath.split(':').some((dir) => !path.isAbsolute(dir)))
-        ambiguous();
-      assertRunnerSearchPath(searchPath, roots);
+      const raw = assignment.slice(key.length + 1);
+      if (raw.replaceAll('%%', '').includes('%')) ambiguous();
+      const literal = raw.replaceAll('%%', '%');
+      const paths =
+        key === 'PATH' || key.endsWith('_DIRS')
+          ? literal.split(':')
+          : [literal];
+      if (paths.some((dir) => !path.isAbsolute(dir))) ambiguous();
+      assertPrivatePaths(paths, roots);
     }
   }
   return seen;
@@ -857,13 +894,14 @@ export async function manageRunnerService(
         await enableStartedService(file, installLock);
         return `${unit}: enabled and started`;
       } catch (error) {
-        if ((await readOwned(file)) !== text) throw error;
-        if (started) await stopService(file, await state(file), text);
-        if ((await readOwned(file)) === text) {
-          await fs.unlink(file);
-          await systemctl('daemon-reload');
-        }
-        throw error;
+        return rollbackStart(error, async () => {
+          if ((await readOwned(file)) !== text) return;
+          if (started) await stopService(file, await state(file), text);
+          if ((await readOwned(file)) === text) {
+            await fs.unlink(file);
+            await systemctl('daemon-reload');
+          }
+        });
       }
     }
 
@@ -876,10 +914,11 @@ export async function manageRunnerService(
       try {
         await enableStartedService(file, signal);
       } catch (error) {
-        if ((await readOwned(file)) === text) {
-          await stopService(file, await state(file), text);
-        }
-        throw error;
+        return rollbackStart(error, async () => {
+          if ((await readOwned(file)) === text) {
+            await stopService(file, await state(file), text);
+          }
+        });
       }
       return `${unit}: resumed and enabled`;
     }

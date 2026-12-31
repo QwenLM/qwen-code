@@ -37,7 +37,7 @@ import { savePersonalWorkerConfig } from './personal-worker-policy.js';
 const tempDirs: string[] = [];
 
 afterEach(async () => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   for (const dir of tempDirs.splice(0)) {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -88,6 +88,55 @@ describe('personal worker service rollback and log buffer', () => {
       expect(name).toBe(command);
       expect(options.env?.PATH).toBe('/usr/bin:/bin');
     }
+  });
+
+  it('reports where missing Linux service tools were looked up', async () => {
+    const { home } = await makeHomeAndConfig('pw-service-missing-');
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'linux',
+      homedir: home,
+      env: {},
+    };
+    const missing = Object.assign(new Error('not found'), { code: 'ENOENT' });
+    spawnMocks.execFile.mockImplementation((_cmd, _args, _opts, done) =>
+      done(missing, '', ''),
+    );
+    expect(
+      (await getPersonalWorkerServiceStatus({ env })).managerError,
+    ).toContain('systemctl in /usr/bin:/bin');
+    await expect(readPersonalWorkerServiceLogs({ env })).rejects.toThrow(
+      'journalctl in /usr/bin:/bin',
+    );
+    spawnMocks.spawn.mockImplementationOnce(() => {
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit('error', missing));
+      return child;
+    });
+    await expect(
+      readPersonalWorkerServiceLogs({ env, follow: true }),
+    ).rejects.toThrow('journalctl in /usr/bin:/bin');
+  });
+
+  it('uses the fixed search path to follow launchd logs', async () => {
+    const { home } = await makeHomeAndConfig('pw-tail-');
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'darwin',
+      homedir: home,
+      uid: 501,
+      env: {},
+    };
+    const log = path.join(home, '.qwen', 'logs');
+    await fs.mkdir(log, { recursive: true });
+    await fs.writeFile(path.join(log, 'personal-worker.out.log'), 'fixture');
+    spawnMocks.spawn.mockImplementationOnce(() => {
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit('exit', 0));
+      return child;
+    });
+    await readPersonalWorkerServiceLogs({ env, follow: true });
+    const [name, , options] = spawnMocks.spawn.mock.calls[0];
+    expect(name).toBe('tail');
+    expect(options.env?.PATH).toBe('/usr/bin:/bin');
   });
 
   it('passes a 32 MiB maxBuffer to execFile for journalctl non-follow logs', async () => {

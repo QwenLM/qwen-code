@@ -1,6 +1,8 @@
+import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createManager } from './manager.mjs';
 
 export async function managerFixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'runner-manager-'));
@@ -284,4 +286,26 @@ export async function managerFixture(t) {
       containers.delete(id);
     },
   };
+}
+
+export async function leaveFleetSlot(t) {
+  const f = await managerFixture(t);
+  f.setFailRemove(true);
+  const previous = createManager(f.config, {
+    ...f,
+    fleetNodeId: 'a',
+    async command(program, args, options) {
+      if (args[0] === 'start') previous.stop();
+      return f.command(program, args, options);
+    },
+  });
+  await previous.start();
+  assert.equal(f.networkIds().length, 1);
+  assert.equal(f.runnerList().length, 1);
+  assert.match(
+    f.runnerList()[0].name,
+    /^ecs-qwen-fleet-[0-9a-f]{32}-01-[0-9a-f]{8}$/,
+  );
+  f.calls.length = 0;
+  return f;
 }

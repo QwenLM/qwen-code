@@ -152,6 +152,37 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
+  it.each(['Unit', 'Install'])(
+    'ignores PATH outside the service section in [%s]',
+    async (section) => {
+      await install(`[${section}]\nEnvironment=PATH=/bin\n[Service]`);
+      await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+        /Set a literal absolute PATH/,
+      );
+      await install(
+        `Environment=PATH=/usr/bin\n[${section}]\nEnvironmentFile=/etc/other\n[Service]`,
+      );
+      await add(path.join(root, 'workspace'));
+    },
+  );
+
+  it.each([
+    'HOME',
+    'XDG_CONFIG_HOME',
+    'XDG_CONFIG_DIRS',
+    'DOCKER_CONFIG',
+    'GIT_CONFIG_GLOBAL',
+  ])('keeps installed %s outside worker roots', async (name) => {
+    const workspace = path.join(root, 'workspace');
+    await install(`Environment=PATH=/usr/bin "${name}=${workspace}/settings"`);
+    await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+    await add(path.join(root, 'other'));
+    await install(`Environment=PATH=/usr/bin "${name}=%h/settings"`);
+    await expect(add(path.join(root, 'other'))).rejects.toThrow(
+      /Check the Environment directive/,
+    );
+  });
+
   it('requires an explicit service search path before widening roots', async () => {
     await install('');
     await expect(add('/usr/local/bin')).rejects.toThrow(/search path.*PATH/);
@@ -282,7 +313,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'Environment=ENV=/opt/startup',
     'EnvironmentFile=-/etc/runner',
     'ExecSearchPath=/opt/bin',
-    'PassEnvironment=HOME PATH',
+    'PassEnvironment=LANG PATH',
     'UnsetEnvironment=PATH',
     'UnsetEnvironment=PATH=/opt/tools',
   ])('refuses %s even alongside a valid PATH', async (setting) => {

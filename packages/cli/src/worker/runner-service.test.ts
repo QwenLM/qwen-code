@@ -326,6 +326,11 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
 
   it('shows the systemctl failure detail without echoing stdout', async () => {
     await manageRunnerService('enable', args);
+    const missing = Object.assign(new Error('not found'), { code: 'ENOENT' });
+    run.mockRejectedValueOnce(missing);
+    await expect(manageRunnerService('status')).rejects.toThrow(
+      'systemctl in /usr/bin:/bin',
+    );
     run.mockRejectedValueOnce(
       Object.assign(new Error('child process failed'), {
         stderr: '\x1b[31mControl process exited. See journalctl.\x1b[0m\n',
@@ -422,9 +427,14 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
 
   it('keeps an addressable unit if rollback cannot stop the manager', async () => {
     failures.push('enable', 'disable');
-    await expect(manageRunnerService('enable', args)).rejects.toThrow(
-      'disable failed',
-    );
+    await expect(manageRunnerService('enable', args)).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /enable failed.*Rollback failed.*disable failed/s,
+      ),
+      cause: expect.objectContaining({
+        message: expect.stringContaining('enable failed'),
+      }),
+    });
     await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
       'runner disable',
     );
