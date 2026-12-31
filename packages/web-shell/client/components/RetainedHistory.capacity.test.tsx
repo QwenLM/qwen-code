@@ -15,6 +15,7 @@ import { RetainedHistory } from './RetainedHistory';
 vi.mock('./MessageList', () => ({
   MessageList: (props: {
     messages: ReadonlyArray<{
+      id: string;
       role: string;
       tools?: ReadonlyArray<{ toolName?: string; callId?: string }>;
     }>;
@@ -27,6 +28,9 @@ vi.mock('./MessageList', () => ({
     );
     return (
       <div>
+        <span data-testid="message-ids">
+          {props.messages.map((message) => message.id).join('|')}
+        </span>
         <span data-testid="tool-ids">{toolIds.join('|')}</span>
         <button type="button" onClick={() => void props.onLoadOlderHistory?.()}>
           older
@@ -92,6 +96,53 @@ afterEach(() => {
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+function messagePage(text: string, nextCursor?: string) {
+  return Response.json({
+    v: 1,
+    sessionId: 's',
+    ...(nextCursor ? { nextCursor, hasMore: true } : { hasMore: false }),
+    events: [
+      {
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text },
+          _meta: { 'qwen.session.recordId': text },
+        },
+      },
+    ],
+  });
+}
+
+it('preserves existing message ids when older pages are prepended', async () => {
+  fetch.mockReset();
+  fetch
+    .mockResolvedValueOnce(messagePage('newer', 'older'))
+    .mockResolvedValueOnce(messagePage('older'));
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <RetainedHistory client={client} workspaceCwd="/repo/w" sessionId="s" />
+      </I18nProvider>,
+    ),
+  );
+  const ids = () =>
+    container
+      .querySelector('[data-testid="message-ids"]')!
+      .textContent!.split('|');
+  const before = ids();
+  expect(before).toHaveLength(1);
+  await act(async () => {
+    container.querySelector('button')!.click();
+  });
+  const after = ids();
+  expect(after).toHaveLength(2);
+  expect(new Set(after).size).toBe(2);
+  expect(after[1]).toBe(before[0]);
+  expect(after[0]).not.toBe(before[0]);
 });
 
 it('keeps every loaded page when history exceeds the default transcript window', async () => {

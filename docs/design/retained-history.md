@@ -8,7 +8,7 @@ A reclaimed checkout cannot supply a live session. SessionPreview is a temporary
 
 ## Design
 
-Key the reader by workspace and session. Use only workspaceByCwd and getSessionTranscriptPage, starting backward. Reject mismatched, partial, failed or non-progressing pages. Preserve accepted history on failure. Prepend older events before SDK reduction so split turns stay ordered. Reuse the read-only message list with no live actions. Keep pages local: unmount on restore rather than injecting events into live replay. Late SDK responses cannot modify the replacement. Replaying loaded pages trades CPU for correct cross-page grouping.
+Key the reader by workspace and session. Use only workspaceByCwd and getSessionTranscriptPage, starting backward. Reject mismatched, partial, failed or non-progressing pages. Preserve accepted history on failure. Reduce each older page with the continuing SDK block ordinal and prepend its blocks before the accepted blocks, so split turns stay ordered and existing message identity remains stable. Bound the in-memory window with the transcript block and byte caps and stop offering older pages at capacity. Treat validation and 4xx failures as terminal instead of retrying the same cursor forever. Skip malformed individual events so one bad record cannot crash the reader. Reuse the read-only message list with no live actions and inherit the host customization context, workspace and source session. Keep pages local: unmount on restore rather than injecting events into live replay. Late SDK responses cannot modify the replacement.
 
 ## Acceptance and integration
 
