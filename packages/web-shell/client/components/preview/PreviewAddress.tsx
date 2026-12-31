@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, ArrowRightIcon, CopyIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { isLoopbackPreviewUrl } from './preview-bridge';
 import { parseWebPreviewUrl } from './web-preview';
 
 export function PreviewAddress({
@@ -27,13 +28,22 @@ export function PreviewAddress({
   const [draft, setDraft] = useState<string>();
   const [invalid, setInvalid] = useState(false);
   const [feedback, setFeedback] = useState<string>();
+  const feedbackTimerRef = useRef<number | undefined>(undefined);
   const address = draft ?? (href || entry);
   const showError = invalid || (!!entry && !href && draft === undefined);
   useEffect(() => {
-    if (!feedback) return;
-    const timer = window.setTimeout(() => setFeedback(undefined), 2000);
-    return () => window.clearTimeout(timer);
-  }, [feedback]);
+    setDraft(undefined);
+    setInvalid(false);
+  }, [entry, baseUrl]);
+  useEffect(() => () => window.clearTimeout(feedbackTimerRef.current), []);
+  const showFeedback = (message: string) => {
+    setFeedback(message);
+    window.clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = window.setTimeout(
+      () => setFeedback(undefined),
+      2000,
+    );
+  };
 
   return (
     <>
@@ -42,13 +52,18 @@ export function PreviewAddress({
         onSubmit={(event) => {
           event.preventDefault();
           const input = address.trim();
-          const next = parseWebPreviewUrl(
-            /^localhost:\d+(?:[/?#]|$)/i.test(input)
-              ? `http://${input}`
-              : input,
-            window.location.href,
-            baseUrl,
-          );
+          const next =
+            parseWebPreviewUrl(input, window.location.href, baseUrl) ??
+            (() => {
+              const candidate = parseWebPreviewUrl(
+                `http://${input}`,
+                window.location.href,
+                baseUrl,
+              );
+              return candidate && isLoopbackPreviewUrl(candidate)
+                ? candidate
+                : undefined;
+            })();
           setInvalid(!next);
           if (!next) return;
           setDraft(undefined);
@@ -88,8 +103,8 @@ export function PreviewAddress({
             aria-label={t('webPreview.copyAddress')}
             onClick={() => {
               void writeClipboardText(href).then(
-                () => setFeedback(t('webPreview.addressCopied')),
-                () => setFeedback(t('webPreview.copyFailed')),
+                () => showFeedback(t('webPreview.addressCopied')),
+                () => showFeedback(t('webPreview.copyFailed')),
               );
             }}
           >
@@ -98,11 +113,9 @@ export function PreviewAddress({
         )}
         <Button type="submit">{t('webPreview.open')}</Button>
       </form>
-      {feedback && (
-        <p role="status" className="text-xs">
-          {feedback}
-        </p>
-      )}
+      <p role="status" className="text-xs">
+        {feedback}
+      </p>
       {showError && (
         <p role="alert" className="text-sm text-destructive">
           {t('webPreview.invalidUrl')}
@@ -139,7 +152,11 @@ export function PreviewHistory({
             aria-label={label}
             onClick={() => onGo(index + step)}
           >
-            {step === -1 ? <ArrowLeftIcon /> : <ArrowRightIcon />}
+            {step === -1 ? (
+              <ArrowLeftIcon className="rtl:-scale-x-100" />
+            ) : (
+              <ArrowRightIcon className="rtl:-scale-x-100" />
+            )}
           </Button>
         );
       })}

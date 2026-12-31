@@ -1,0 +1,445 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { I18nProvider } from '../../i18n';
+import { PREVIEW_BRIDGE_CHANNEL } from './preview-bridge';
+import { WebPreviewPanel } from './WebPreviewPanel';
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({
+    baseUrl: 'http://127.0.0.1:49152',
+    token: 'daemon-token',
+  }),
+}));
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+let container: HTMLDivElement | undefined;
+let sessions = 0;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  container?.remove();
+  container = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function mockBridgeFetch() {
+  sessions = 0;
+  const fetchMock = vi
+    .fn()
+    .mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (
+        url.endsWith('/api/preview-bridge/sessions') &&
+        init?.method === 'POST'
+      ) {
+        sessions += 1;
+        const port = 55100 + sessions;
+        return Promise.resolve({
+          ok: true,
+          status: 201,
+          json: async () => ({
+            bridgeId: `bridge-${sessions}`,
+            proxyUrl: `http://localhost:${port}/`,
+            proxyOrigin: `http://localhost:${port}`,
+            nonce: `nonce-${sessions}`,
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+function findButton(label: string) {
+  return Array.from(container!.querySelectorAll('button')).find((btn) =>
+    btn.textContent?.includes(label),
+  );
+}
+
+async function mountPanel() {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <I18nProvider language="en">
+        <WebPreviewPanel
+          state={{ url: 'http://localhost:4000', viewport: 'desktop' }}
+          onChange={() => {}}
+          onInsertContext={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+  });
+}
+
+function fakeBridgeWindow() {
+  const contentWindow = { postMessage: vi.fn() };
+  Object.defineProperty(container!.querySelector('iframe')!, 'contentWindow', {
+    value: contentWindow,
+    configurable: true,
+  });
+  return contentWindow;
+}
+
+function sessionFor(id: number) {
+  const port = 55100 + id;
+  return {
+    origin: `http://localhost:${port}`,
+    nonce: `nonce-${id}`,
+  };
+}
+
+async function dispatchBridgeMessage(
+  contentWindow: unknown,
+  type: string,
+  payload: unknown,
+  session = { origin: 'http://localhost:55101', nonce: 'nonce-1' },
+) {
+  await act(async () => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: session.origin,
+        source: contentWindow as MessageEventSource,
+        data: {
+          channel: PREVIEW_BRIDGE_CHANNEL,
+          nonce: session.nonce,
+          type,
+          payload,
+        },
+      }),
+    );
+  });
+}
+
+function lastTargetUrl(fetchMock: ReturnType<typeof vi.fn>) {
+  const post = fetchMock.mock.calls
+    .filter(
+      ([input, init]) =>
+        String(input).endsWith('/api/preview-bridge/sessions') &&
+        (init as RequestInit | undefined)?.method === 'POST',
+    )
+    .at(-1);
+  return JSON.parse((post![1] as RequestInit).body as string)
+    .targetUrl as string;
+}
+
+async function finishReplay(contentWindow: unknown, route: string) {
+  const session = sessionFor(sessions);
+  const target = new URL(route);
+  await dispatchBridgeMessage(
+    contentWindow,
+    'bridge-ready',
+    {
+      href: `${session.origin}${target.pathname}${target.search}${target.hash}`,
+    },
+    session,
+  );
+}
+
+describe('WebPreviewPanel route recovery', () => {
+  it('keeps tracked routes across capture failure for retry but resets on Stop', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = mockBridgeFetch();
+      await mountPanel();
+      await act(async () => findButton('Inspect')!.click());
+      let contentWindow = fakeBridgeWindow();
+      await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+        href: 'http://localhost:55101/',
+      });
+      await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+        href: 'http://localhost:55101/settings',
+      });
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+          .click();
+      });
+      expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/settings');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(container!.textContent).toContain('Could not start');
+      expect(container!.querySelector('input')!.value).toBe(
+        'http://localhost:4000/',
+      );
+      await act(async () => findButton('Retry capture')!.click());
+      expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/settings');
+      contentWindow = fakeBridgeWindow();
+      await finishReplay(contentWindow, 'http://localhost:4000/settings');
+      expect(container!.querySelector('input')!.value).toBe(
+        'http://localhost:4000/settings',
+      );
+      const session = sessionFor(sessions);
+      await dispatchBridgeMessage(
+        contentWindow,
+        'navigation-changed',
+        { href: `${session.origin}/later` },
+        session,
+      );
+      await act(async () => {
+        container!.querySelector('iframe')!.dispatchEvent(new Event('load'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      await act(async () => findButton('Retry capture')!.click());
+      expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/later');
+      await act(async () => findButton('Stop capture')!.click());
+      await act(async () => findButton('Inspect')!.click());
+      expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries the capture mode selected while the bridge was connecting', async () => {
+    vi.useFakeTimers();
+    try {
+      mockBridgeFetch().mockImplementationOnce(() => new Promise(() => {}));
+      await mountPanel();
+      await act(async () => findButton('Console')!.click());
+      await act(async () => findButton('Inspect')!.click());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      await act(async () => findButton('Retry capture')!.click());
+      await finishReplay(fakeBridgeWindow(), 'http://localhost:4000/');
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+      expect(findButton('Console')!.getAttribute('aria-pressed')).toBe('false');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries Console mode when it was selected while Inspect was connecting', async () => {
+    vi.useFakeTimers();
+    try {
+      mockBridgeFetch().mockImplementationOnce(() => new Promise(() => {}));
+      await mountPanel();
+      await act(async () => findButton('Inspect')!.click());
+      await act(async () => findButton('Console')!.click());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      await act(async () => findButton('Retry capture')!.click());
+      await finishReplay(fakeBridgeWindow(), 'http://localhost:4000/');
+      expect(findButton('Console')!.getAttribute('aria-pressed')).toBe('true');
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+      expect(
+        container!.querySelector('[data-web-shell-preview-diagnostics]'),
+      ).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes the latest reported route while the replayed document is loading', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    let contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    for (const route of ['a', 'b']) {
+      await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+        href: `http://localhost:55101/${route}`,
+      });
+    }
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Reload previous preview address"]',
+        )!
+        .click(),
+    );
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/a');
+    contentWindow = fakeBridgeWindow();
+    await finishReplay(contentWindow, 'http://localhost:4000/a');
+    const session = sessionFor(sessions);
+    await dispatchBridgeMessage(
+      contentWindow,
+      'navigation-changed',
+      { href: `${session.origin}/c` },
+      session,
+    );
+    await act(async () => {
+      container!.querySelector('iframe')!.dispatchEvent(new Event('load'));
+    });
+    expect(container!.querySelector('input')!.value).toBe(
+      'http://localhost:4000/c',
+    );
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+        .click(),
+    );
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/c');
+  });
+
+  it('clears diagnostics on Stop and when replaying a different route', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    let contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    await dispatchBridgeMessage(contentWindow, 'diagnostic-event', {
+      id: 'd-1',
+      kind: 'console-error',
+      message: 'page-A',
+    });
+    expect(findButton('Console')!.textContent).toContain('1');
+    expect(
+      container!.querySelector('[data-web-shell-preview-diagnostics]')!
+        .textContent,
+    ).toContain('page-A');
+
+    await act(async () => findButton('Stop capture')!.click());
+    await act(async () => findButton('Console')!.click());
+    contentWindow = fakeBridgeWindow();
+    await finishReplay(contentWindow, 'http://localhost:4000/');
+    expect(findButton('Console')!.textContent).not.toContain('1');
+    expect(
+      container!.querySelector('[data-web-shell-preview-diagnostics]')!
+        .textContent,
+    ).not.toContain('page-A');
+
+    const session = sessionFor(sessions);
+    await dispatchBridgeMessage(
+      contentWindow,
+      'navigation-changed',
+      { href: `${session.origin}/settings` },
+      session,
+    );
+    await dispatchBridgeMessage(
+      contentWindow,
+      'diagnostic-event',
+      { id: 'd-2', kind: 'console-error', message: 'page-B' },
+      session,
+    );
+    expect(
+      container!.querySelector('[data-web-shell-preview-diagnostics]')!
+        .textContent,
+    ).toContain('page-B');
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/');
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Reload previous preview address"]',
+        )!
+        .click(),
+    );
+    contentWindow = fakeBridgeWindow();
+    await finishReplay(contentWindow, 'http://localhost:4000/');
+    expect(
+      container!.querySelector('[data-web-shell-preview-diagnostics]')!
+        .textContent,
+    ).not.toContain('page-B');
+    expect(findButton('Console')!.textContent).not.toContain('1');
+  });
+
+  it('truncates forward routes after going back and reporting a new route', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    let contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    for (const route of ['b', 'c']) {
+      await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+        href: `http://localhost:55101/${route}`,
+      });
+    }
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Reload previous preview address"]',
+        )!
+        .click(),
+    );
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/b');
+    contentWindow = fakeBridgeWindow();
+    await finishReplay(contentWindow, 'http://localhost:4000/b');
+    const session = sessionFor(sessions);
+    await dispatchBridgeMessage(
+      contentWindow,
+      'navigation-changed',
+      { href: `${session.origin}/d` },
+      session,
+    );
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[aria-label="Reload next preview address"]',
+      )!.disabled,
+    ).toBe(true);
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Reload previous preview address"]',
+        )!
+        .click(),
+    );
+    contentWindow = fakeBridgeWindow();
+    await finishReplay(contentWindow, 'http://localhost:4000/b');
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload next preview address"]',
+    )!;
+    expect(next.disabled).toBe(false);
+    await act(async () => next.click());
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/d');
+  });
+
+  it('caps tracked routes at 50 entries', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    let contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    for (let index = 1; index <= 51; index += 1) {
+      await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+        href: `http://localhost:55101/r${index}`,
+      });
+    }
+    for (let step = 0; step < 49; step += 1) {
+      const previous = container!.querySelector<HTMLButtonElement>(
+        '[aria-label="Reload previous preview address"]',
+      )!;
+      expect(previous.disabled).toBe(false);
+      await act(async () => previous.click());
+      contentWindow = fakeBridgeWindow();
+      await finishReplay(contentWindow, lastTargetUrl(fetchMock));
+    }
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[aria-label="Reload previous preview address"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[aria-label="Reload next preview address"]',
+      )!.disabled,
+    ).toBe(false);
+  });
+});
