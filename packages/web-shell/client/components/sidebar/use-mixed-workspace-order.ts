@@ -75,8 +75,8 @@ export function useMixedWorkspaceOrder({
       const changed = ids.some((id, i) => id !== previous[i]);
       const nextSlots = next.map(source);
       const movedSlot = nextSlots.some((tag, i) => tag !== source(before[i]!));
-      // A layout needs a loaded provider scope, but source order saves anyway.
-      const canStoreLayout = movedSlot && managed?.ready === true;
+      // A layout needs a readable provider order, but source order saves anyway.
+      const canStoreLayout = movedSlot && managed?.canReorder === true;
       pending.current = owner;
       setLayout({
         owner,

@@ -202,6 +202,25 @@ describe('useMixedWorkspaceOrder', () => {
     ).toEqual([]);
   });
 
+  it('skips the layout when the provider order could not be read', async () => {
+    managedHandle = { ...managedHandle, ready: true, canReorder: false };
+    render();
+    const before = [LOCAL_A, MANAGED_1, LOCAL_B];
+    const next = [MANAGED_1, LOCAL_B, LOCAL_A];
+
+    await act(async () => {
+      await current.saveOrder(before, next, LOCAL_B);
+    });
+
+    expect(saveLocal).toHaveBeenCalledWith(['/b', '/a']);
+    expect(current.slots).toEqual([]);
+    expect(
+      Object.keys(localStorage).filter((key) =>
+        key.includes('mixed-workspace-slots'),
+      ),
+    ).toEqual([]);
+  });
+
   it('keeps the saved order successful when the browser store rejects the layout', async () => {
     vi.mocked(Storage.prototype.setItem).mockImplementationOnce(() => {
       throw new Error('QuotaExceededError');
