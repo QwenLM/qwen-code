@@ -873,6 +873,18 @@ describe('Composer stop ring', () => {
     ).toEqual(['vector-effect: non-scaling-stroke']);
   });
 
+  it('keeps the ring size inside the compact composer toolbar', () => {
+    const compactSelector =
+      '.editorShell[data-web-shell-compact-composer] .toolbarRight .sendBtnRunning .stopIconRing';
+    expect(entries((selector) => selector === compactSelector)).toEqual([
+      {
+        at: '',
+        selectors: [compactSelector],
+        decls: ['width: calc(100% + 4px)', 'height: calc(100% + 4px)'],
+      },
+    ]);
+  });
+
   it('hides the ring while Esc confirmation is armed', () => {
     const hidden = entries(
       (selector) =>

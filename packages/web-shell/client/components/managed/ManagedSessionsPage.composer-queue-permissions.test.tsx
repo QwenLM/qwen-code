@@ -259,13 +259,12 @@ describe('ManagedSessionsPage composer queue and permission rules consolidation'
 
     const dialog = portal.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    const denyTextarea = dialog!.querySelectorAll('textarea')[2]!;
+    const denyPreset = dialog!.querySelector<HTMLButtonElement>(
+      '[data-quick-preset="deny:Bash(rm -rf *)"]',
+    )!;
+    expect(denyPreset).not.toBeNull();
     await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )!.set!.call(denyTextarea, 'Bash(rm *)');
-      denyTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+      denyPreset.click();
     });
     await act(async () => {
       dialog!
@@ -281,7 +280,11 @@ describe('ManagedSessionsPage composer queue and permission rules consolidation'
       expect.objectContaining({
         approvalMode: 'default',
         expectedRevision: 0,
-        permissionRules: { allow: ['Read'], ask: [], deny: ['Bash(rm *)'] },
+        permissionRules: {
+          allow: ['Read'],
+          ask: [],
+          deny: ['Bash(rm -rf *)'],
+        },
       }),
       expect.anything(),
     );

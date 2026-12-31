@@ -642,11 +642,6 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 && !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest());
     }
 
-    /** Needs the switch of the observation pull, because no other path brings this output home. */
-    public void enableExternalBackgroundWork() {
-        externalRuns.enable();
-    }
-
     /** Whether the external Worker of this Session takes background Shells and Monitors. */
     public boolean admitsBackgroundWork(RuntimeSessionRecord record) {
         return externalRuns.admits(bindingRepository.findById(record.getBindingId()));

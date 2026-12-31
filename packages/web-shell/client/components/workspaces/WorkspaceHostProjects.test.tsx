@@ -358,6 +358,40 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     expect(row!.getAttribute('title')).toContain('nameless');
   });
 
+  it('splits a desktop fanout title suffix', async () => {
+    rememberWorkspaceHost('https://host-s.example', []);
+    registerHost('https://host-s.example', {
+      workspaces: [
+        { id: 'ws', cwd: '/srv/repo-s', primary: true, trusted: true },
+      ],
+      sessions: {
+        '/srv/repo-s': [
+          {
+            sessionId: 's1',
+            workspaceCwd: '/srv/repo-s',
+            displayName: '修复工作区切换后会话列表丢失的问题 · 桌面端',
+          },
+        ],
+      },
+    });
+    const container = renderWithHosts(
+      <OtherHostProjects onOpenHostSession={vi.fn()} />,
+    );
+    await settle();
+
+    const row = sessionRow(
+      container,
+      '修复工作区切换后会话列表丢失的问题 · 桌面端',
+    );
+    expect(row).not.toBeNull();
+    const inner = row!.querySelector<HTMLElement>('[data-desktop-title]')!;
+    expect(inner.hasAttribute('data-title-suffix')).toBe(true);
+    expect(inner.firstElementChild?.textContent).toBe(
+      '修复工作区切换后会话列表丢失的问题',
+    );
+    expect(inner.lastElementChild?.textContent).toBe(' · 桌面端');
+  });
+
   it('keeps scheduled run titles and their sub-sessions accessible', async () => {
     rememberWorkspaceHost('https://host-t.example', []);
     registerHost('https://host-t.example', {

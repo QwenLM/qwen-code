@@ -50,11 +50,12 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
 
     private static final String DUE = " AND o.available_at <= " + ManagedSchemaTime.SQL_NOW
             + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + " OR o.claim_owner = ?)";
+    // Every look puts available_at off, so this order lets the rows take turns.
     private static final String RUNNING_SQL = "SELECT o.tenant_id, o.session_id, o.operation_id AS record_id,"
             + " 1 AS recorded, o.gmt_create, o.id, " + ManagedSchemaTime.SQL_NOW + " AS db_now FROM ma_operation o"
             + " WHERE o.operation_kind = '" + KIND + "' AND o.state IN ('watching', 'delivering')"
             + " AND o.target_kind IN ('" + TARGETED + "', '" + TARGETED_TURN + "')" + DUE
-            + " ORDER BY o.gmt_create, o.session_id, o.operation_id LIMIT ?";
+            + " ORDER BY o.available_at, o.operation_ref LIMIT ?";
     // Reads the records instead: these have no ledger row, or one that is
     // already ended and only has to reach the record.
     private static final String UNSTARTED_SQL = "SELECT r.tenant_id, r.session_id, r.record_id,"
