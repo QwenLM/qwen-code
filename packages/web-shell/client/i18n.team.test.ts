@@ -42,7 +42,10 @@ function flatten(copy: TeamCopy) {
     for (const [key, value] of Object.entries(labels)) {
       strings[`${section}.${key}`] =
         typeof value === 'function'
-          ? (value as (username: string) => string)('alice')
+          ? (value as (name: string, workspace: string) => string)(
+              'alice',
+              'sample',
+            )
           : (value as string);
     }
   }

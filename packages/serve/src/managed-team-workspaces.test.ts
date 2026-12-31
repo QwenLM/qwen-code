@@ -74,6 +74,16 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       workspaceId: 'w',
       input: 'not allowed',
     }).expect(400);
+    const session = { workspaceId: 'w', sessionId: randomUUID() };
+    await post('sessions/query', m, { limit: 20 }).expect(400);
+    await post('sessions/read', m, {
+      ...session,
+      limit: 20,
+      actorId: admin.actorId,
+    }).expect(400);
+    await post('sessions/share', m, { ...session, shared: 'false' }).expect(
+      400,
+    );
     expect(fetch).not.toHaveBeenCalled();
     await post('members/set', a, grant).expect(200);
     await post('query', m, { limit: 50 }).expect(200);
@@ -91,6 +101,70 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       workspace: { workspaceId: 'w' },
       idempotencyKey,
     });
+    fetch.mockResolvedValueOnce(
+      Response.json({ detail: 'private' }, { status: 403 }),
+    );
+    await post('members/set', a, { ...grant, role: 'NONE' }).expect(403);
+    const audit = await api
+      .get('/team/audit')
+      .auth(a, { type: 'bearer' })
+      .expect(200);
+    const timestamp = expect.any(String);
+    const target = {
+      timestamp,
+      actorId: admin.actorId,
+      targetActorId: member.actorId,
+      workspaceId: 'w',
+    };
+    expect(audit.body.records.slice(0, 3)).toEqual([
+      {
+        ...target,
+        operation: 'members.revoke',
+        status: 403,
+        outcome: 'rejected',
+      },
+      {
+        timestamp,
+        actorId: member.actorId,
+        workspaceId: 'w',
+        operation: 'sessions.create',
+        status: 200,
+        outcome: 'allowed',
+      },
+      {
+        ...target,
+        operation: 'members.grantReader',
+        status: 200,
+        outcome: 'allowed',
+      },
+    ]);
+    expect(audit.text).not.toContain('not allowed');
+    expect(audit.text).not.toContain(idempotencyKey);
+    for (const [action, body] of Object.entries({
+      query: { workspaceId: 'w', limit: 20 },
+      read: { ...session, limit: 20 },
+      share: { ...session, shared: true },
+    })) {
+      await post(`sessions/${action}`, m, body).expect(200);
+      const [url, init] = fetch.mock.calls.at(-1)!;
+      expect(String(url)).toBe(
+        `http://127.0.0.1:12345/internal/managed-workspaces/v1/sessions/${action}`,
+      );
+      expect(new Headers(init?.headers).get('X-Qwen-Actor-Id')).toBe(
+        member.actorId,
+      );
+      expect(JSON.parse(String(init?.body))).toEqual(body);
+    }
+    const recent = await api
+      .get('/team/audit')
+      .auth(a, { type: 'bearer' })
+      .expect(200);
+    expect(recent.body.records[0]).toMatchObject({
+      operation: 'sessions.share',
+      actorId: member.actorId,
+      workspaceId: 'w',
+    });
+    expect(recent.text).not.toContain(session.sessionId);
   } finally {
     fetch.mockRestore();
   }

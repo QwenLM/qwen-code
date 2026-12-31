@@ -7,6 +7,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import express, { type Request, type Response } from 'express';
+import { createTeamAudit } from './managed-team-audit.js';
 import {
   reachesPasswordComparison,
   type TeamUser,
@@ -145,9 +146,12 @@ export function createTeamAuth(
       expires: now + 12 * 60 * 60_000,
       sockets: new Set(),
     });
+    res.locals['teamActorId'] = user.actorId;
     res.json({ user: publicUser(user), token });
   }
 
+  const audit = createTeamAudit();
+  router.use(audit.observe);
   const json = express.json({ limit: '8kb', inflate: false });
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -281,6 +285,11 @@ export function createTeamAuth(
     return serial(async (req, res) => {
       const user = resolve(bearer(req));
       if (!user) throw new Error('invalid_credentials');
+      res.locals['teamActorId'] = user.actorId;
+      const target = req.params['actorId'];
+      if (typeof target === 'string') {
+        res.locals['teamTargetActorId'] = users.get(target)?.actorId;
+      }
       if (admin && user.role !== 'ADMIN') throw new Error('forbidden');
       await handler(req, res, user);
     });
@@ -324,6 +333,7 @@ export function createTeamAuth(
         field(req, 'username'),
         field(req, 'password'),
       );
+      res.locals['teamTargetActorId'] = user.actorId;
       res.json({ user: publicUser(user) });
     }, true),
   );
@@ -345,6 +355,12 @@ export function createTeamAuth(
       await users.resetPassword(actorId, field(req, 'password'));
       revoke(actorId);
       res.sendStatus(204);
+    }, true),
+  );
+  router.get(
+    '/audit',
+    authenticated((_req, res) => {
+      res.json({ records: audit.recent() });
     }, true),
   );
   if (workspace) mountTeamWorkspaces(router, users, resolve, workspace);

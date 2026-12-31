@@ -397,6 +397,96 @@ it('reports full team state distinctly from a username conflict', async () => {
     .expect(507, { error: 'state_full' });
 });
 
+it('limits audit to admins and only records verified identities and operation outcomes', async () => {
+  const { api, login, users } = fixture(true);
+  const setup = await api
+    .post('/team/auth/setup')
+    .auth('initial', { type: 'bearer' })
+    .send({ password })
+    .expect(200);
+  const root = setup.body.token as string;
+  const token = await login();
+  await api.get('/team/audit').expect(401);
+  await api.get('/team/audit').auth(token, { type: 'bearer' }).expect(403);
+  await api
+    .post('/team/users')
+    .auth(token, { type: 'bearer' })
+    .send(credentials)
+    .expect(403);
+  await api
+    .post('/team/users')
+    .auth(root, { type: 'bearer' })
+    .send(credentials)
+    .expect(200);
+  await api
+    .post('/team/users/b/reset-password')
+    .auth(root, { type: 'bearer' })
+    .send({ password })
+    .expect(204);
+  for (const enabled of [false, true]) {
+    await api
+      .patch('/team/users/b')
+      .auth(root, { type: 'bearer' })
+      .send({ enabled })
+      .expect(204);
+  }
+  await api
+    .patch('/team/users/private-input')
+    .auth(root, { type: 'bearer' })
+    .send({ enabled: false })
+    .expect(404);
+  users.authenticate.mockRejectedValueOnce(new Error(password));
+  await api.post('/team/auth/login').send(credentials).expect(500);
+  const result = await api
+    .get('/team/audit')
+    .auth(root, { type: 'bearer' })
+    .expect('Cache-Control', 'no-store')
+    .expect(200);
+  const timestamp = expect.stringMatching(/^\d{4}-\d\d-\d\dT/);
+  const change = {
+    timestamp,
+    actorId: 'a',
+    targetActorId: 'b',
+    status: 204,
+    outcome: 'allowed',
+  };
+  expect(result.body.records).toEqual([
+    { timestamp, operation: 'auth.login', status: 500, outcome: 'error' },
+    {
+      timestamp,
+      operation: 'users.disable',
+      actorId: 'a',
+      status: 404,
+      outcome: 'rejected',
+    },
+    { ...change, operation: 'users.enable' },
+    { ...change, operation: 'users.disable' },
+    { ...change, operation: 'users.resetPassword' },
+    { ...change, operation: 'users.create', status: 200 },
+    {
+      timestamp,
+      operation: 'users.create',
+      actorId: 'b',
+      status: 403,
+      outcome: 'rejected',
+    },
+    {
+      timestamp,
+      operation: 'auth.login',
+      actorId: 'b',
+      status: 200,
+      outcome: 'allowed',
+    },
+    {
+      timestamp,
+      operation: 'auth.setup',
+      actorId: 'a',
+      status: 200,
+      outcome: 'allowed',
+    },
+  ]);
+});
+
 it('does not expose unexpected error messages', async () => {
   const { api, users } = fixture();
   users.authenticate.mockRejectedValueOnce(new Error(password));

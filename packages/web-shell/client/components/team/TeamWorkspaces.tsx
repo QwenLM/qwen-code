@@ -8,6 +8,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { getTeamCopy } from './team-copy';
+import { TeamSessions } from './TeamSessions';
 import styles from './TeamWorkspaces.module.css';
 
 interface Props {
@@ -57,6 +58,7 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
   const [failed, setFailed] = useState(false);
   const [saved, setSaved] = useState(false);
   const [created, setCreated] = useState<string>();
+  const [sessions, setSessions] = useState<Workspace>();
   const request = useRef<AbortController | null>(null);
   const unauthorized = useRef(onUnauthorized);
   useEffect(() => {
@@ -70,7 +72,7 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
         send: <T>(
           path: string,
           body?: object,
-          onRejected?: () => void,
+          onRejected?: (status: number) => void,
         ) => Promise<T>,
       ) => Promise<void>,
     ) => {
@@ -82,6 +84,7 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
       setFailed(false);
       setSaved(false);
       setCreated(undefined);
+      setSessions(undefined);
       try {
         await task(async (path, body, onRejected) => {
           const response = await fetch(path, {
@@ -100,7 +103,8 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
           if (response.status === 401) unauthorized.current();
           if (!response.ok) {
             const { status } = response;
-            if (status >= 400 && status < 500 && status !== 408) onRejected?.();
+            if (status >= 400 && status < 500 && status !== 408)
+              onRejected?.(status);
             throw new Error();
           }
           const result = await response.json();
@@ -142,6 +146,13 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
     load();
     return () => request.current?.abort();
   }, [load]);
+
+  function refreshAfterDenial() {
+    setWorkspaces(undefined);
+    setCursor(undefined);
+    load();
+    setFailed(true);
+  }
 
   const trigger = useRef<HTMLButtonElement | null>(null);
   const focusHeading = useCallback((heading: HTMLHeadingElement | null) => {
@@ -204,6 +215,22 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                   : copy.cannotCreate}
               </div>
             </div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!!busy}
+              aria-pressed={sessions?.workspaceId === workspace.workspaceId}
+              aria-label={`${copy.viewSessions}: ${workspace.displayName} (${workspace.workspaceId})`}
+              onClick={() => {
+                setSelected(undefined);
+                setFailed(false);
+                setSaved(false);
+                setCreated(undefined);
+                setSessions(sessions === workspace ? undefined : workspace);
+              }}
+            >
+              {copy.viewSessions}
+            </Button>
             {!admin && workspace.canCreateSession && (
               <Button
                 type="button"
@@ -219,12 +246,17 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                     const { sessionId } = await send<{ sessionId: string }>(
                       '/team/workspaces/sessions/create',
                       { workspaceId, idempotencyKey },
-                      clear,
+                      (status) => {
+                        clear();
+                        if (status === 403 || status === 404)
+                          refreshAfterDenial();
+                      },
                     );
                     if (typeof sessionId !== 'string' || !sessionId)
                       throw new Error();
                     clear();
                     setCreated(sessionId);
+                    setSessions(workspace);
                   })
                 }
               >
@@ -258,6 +290,16 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
         >
           {copy.loadMore}
         </Button>
+      )}
+      {sessions && (
+        <TeamSessions
+          key={sessions.workspaceId}
+          workspaceId={sessions.workspaceId}
+          displayName={sessions.displayName}
+          token={token}
+          onUnauthorized={onUnauthorized}
+          onRevoked={refreshAfterDenial}
+        />
       )}
       {admin && selected && members && (
         <>

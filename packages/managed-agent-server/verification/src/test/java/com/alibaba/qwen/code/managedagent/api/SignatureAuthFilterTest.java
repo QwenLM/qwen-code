@@ -113,8 +113,10 @@ public class SignatureAuthFilterTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/internal/managed-workspaces/v1/members/query", "/internal/managed-workspaces/v1/members/set"})
-    void authenticatesLocalMembershipRequestsAndBindsTheBody(String path) throws Exception {
+    @ValueSource(strings = {"/internal/managed-workspaces/v1/members/query", "/internal/managed-workspaces/v1/members/set",
+            "/internal/managed-workspaces/v1/sessions/query", "/internal/managed-workspaces/v1/sessions/read",
+            "/internal/managed-workspaces/v1/sessions/share"})
+    void authenticatesLocalWorkspaceRequestsAndBindsTheBody(String path) throws Exception {
         var filter = filter(signed());
         byte[] body = "{\"workspaceId\":\"w\"}".getBytes(StandardCharsets.UTF_8);
         String timestamp = now();
