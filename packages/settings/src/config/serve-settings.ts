@@ -12,21 +12,15 @@ import {
   MAX_SERVE_CLEANUP_INTERVAL_HOURS,
 } from './serve-cleanup-defaults.js';
 
-const CANONICAL_REPOSITORY_KEY = /^[^/\s#?:]+\/[^/\s#?:]+\/[^/\s#?:]+$/;
+export const CANONICAL_GITHUB_PR_REPOSITORY =
+  /^(?!www\.)(?!.*\.git$)[a-z0-9._-]+\/[a-z0-9._-]+\/[a-z0-9._-]+$/;
 
 function validateRepositoryMap(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return undefined;
   }
-  for (const key of Object.keys(value as Record<string, unknown>)) {
-    const normalized = key
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/^www\./, '')
-      .replace(/\/+$/, '')
-      .replace(/\.git$/, '');
-    if (key !== normalized || !CANONICAL_REPOSITORY_KEY.test(key)) {
+  for (const key of Object.keys(value)) {
+    if (!CANONICAL_GITHUB_PR_REPOSITORY.test(key)) {
       return 'Repository keys must use canonical host/owner/repository format';
     }
   }
@@ -166,6 +160,7 @@ export const SERVE_GITHUB_PR_TASKS_SETTINGS = {
       default: {} as Record<string, string>,
       jsonSchemaOverride: {
         type: 'object',
+        propertyNames: { pattern: CANONICAL_GITHUB_PR_REPOSITORY.source },
         additionalProperties: { type: 'string', minLength: 1 },
       },
       description:

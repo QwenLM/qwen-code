@@ -60,6 +60,21 @@ describe('GitHub PR task contracts', () => {
     );
   });
 
+  it('preserves the canonical repository and task key through snapshot restores', () => {
+    const repository =
+      'https://www.www.github.com/QwenLM/qwen-code.git.git.git/';
+    const inbox = new InboxEvents({
+      highWater: 1,
+      history: [],
+      rows: [{ ...row, eventNumber: 1, payload: { ...payload, repository } }],
+    });
+    const event = inbox.current(visible, 1)[0];
+    expect(event).toMatchObject({ payload, taskKey, eventNumber: 1 });
+    const restored = new InboxEvents(JSON.parse(inbox.serialize()));
+    expect(restored.lookup(1, visible)).toEqual(event);
+    expect(githubPrTaskKey(repository, 42, 'verify-pr')).toBe(taskKey);
+  });
+
   it.each(GITHUB_PR_EVENT_KINDS)(
     'restores %s before a worker exists without publishing a number early',
     (kind) => {

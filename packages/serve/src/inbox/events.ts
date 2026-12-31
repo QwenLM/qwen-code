@@ -10,6 +10,7 @@ import type {
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { INBOX_AGENT_EVENT_KINDS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { CANONICAL_GITHUB_PR_REPOSITORY } from '@qwen-code/settings/config/serve-settings.js';
 import { z } from 'zod';
 import type { DaemonStatusIssue } from '../daemon-status.js';
 
@@ -27,18 +28,20 @@ const repositoryName = z
   .string()
   .trim()
   .toLowerCase()
-  .transform((name) =>
-    name
+  .transform((name) => {
+    const repository = name
       .replace(/^https?:\/\//, '')
-      .replace(/^www\./, '')
-      .replace(/\/+$/, '')
-      .replace(/\.git$/, ''),
-  )
+      .replace(/^(?:www\.)+/, '');
+    let end = repository.length;
+    while (repository[end - 1] === '/') end--;
+    while (repository.endsWith('.git', end)) end -= 4;
+    return repository.slice(0, end);
+  })
   .pipe(
     z
       .string()
       .regex(
-        /^[^/\s#?:]+\/[^/\s#?:]+\/[^/\s#?:]+$/,
+        CANONICAL_GITHUB_PR_REPOSITORY,
         'GitHub PR repository must be host/owner/repo',
       ),
   );
