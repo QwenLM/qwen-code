@@ -24,6 +24,9 @@ export function ManagedPermissionRulesDialog({
   busy,
   errorCode,
   onSave,
+  open: controlledOpen,
+  onOpenChange,
+  onCloseAutoFocus,
 }: {
   rules?: ManagedPermissionRules;
   revision: number;
@@ -31,12 +34,26 @@ export function ManagedPermissionRulesDialog({
   busy: boolean;
   errorCode?: string;
   onSave: (rules: ManagedPermissionRules) => Promise<boolean | undefined>;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { t } = useI18n();
   const id = useId();
-  const [open, setOpen] = useState(false);
+  const controlled = controlledOpen !== undefined;
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlled ? controlledOpen : uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (!controlled) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   const [basis, setBasis] = useState(revision);
-  const [draft, setDraft] = useState({ allow: '', ask: '', deny: '' });
+  const [draft, setDraft] = useState(() => ({
+    allow: rules?.allow.join('\n') ?? '',
+    ask: rules?.ask.join('\n') ?? '',
+    deny: rules?.deny.join('\n') ?? '',
+  }));
+  const [prevOpen, setPrevOpen] = useState(open);
   const reset = () => {
     setDraft({
       allow: rules?.allow.join('\n') ?? '',
@@ -45,6 +62,10 @@ export function ManagedPermissionRulesDialog({
     });
     setBasis(revision);
   };
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) reset();
+  }
   let parsed: ManagedPermissionRules | undefined;
   try {
     parsed = parseManagedPermissionRules(
@@ -69,19 +90,18 @@ export function ManagedPermissionRulesDialog({
     parsed !== undefined &&
     !managedPermissionRulesEqual(parsed, rules);
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(value) => {
-        if (value) reset();
-        setOpen(value);
-      }}
-    >
-      <DialogTrigger asChild>
-        <Button type="button" variant="outline" size="sm" disabled={disabled}>
-          {t('managed.permissionRules.title')}
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-xl">
+    <Dialog open={open} onOpenChange={setOpen}>
+      {!controlled && (
+        <DialogTrigger asChild>
+          <Button type="button" variant="outline" size="sm" disabled={disabled}>
+            {t('managed.permissionRules.title')}
+          </Button>
+        </DialogTrigger>
+      )}
+      <DialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
+        className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-xl"
+      >
         <DialogHeader>
           <DialogTitle>{t('managed.permissionRules.title')}</DialogTitle>
           <DialogDescription>
