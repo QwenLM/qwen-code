@@ -4968,6 +4968,7 @@ describe('startInteractiveUI', () => {
       exitOnCtrlC: false,
       isScreenReaderEnabled: false,
       alternateScreen: true,
+      incrementalRendering: true,
       maxFps: 60,
     });
 
