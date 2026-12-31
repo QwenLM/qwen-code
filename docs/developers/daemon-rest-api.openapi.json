@@ -5190,6 +5190,13 @@
             "minimum": 0,
             "description": "The verified workspace extension generation to reserve. Requires pinExtensions."
           },
+          "promptId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "x-qwen-capability": "caller_prompt_id",
+            "description": "Fresh lowercase UUID v4 per logical turn. Check caller_prompt_id before sending. Omit idempotencyKey or set it to the same value. Receipt replay and historical conflict detection are bounded."
+          },
           "idempotencyKey": {
             "type": "string",
             "minLength": 1,

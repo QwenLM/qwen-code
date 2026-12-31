@@ -25,7 +25,7 @@ import {
   SHELL_EXPANSION_TYPES,
 } from '../utils/shellAstParser.js';
 
-type CanRead = (filePath: string) => boolean;
+export type CanRead = (filePath: string, context?: 'leading-glob') => boolean;
 
 /**
  * - `flag`: takes no value, or a long option takes one only after `=`.
@@ -328,6 +328,32 @@ function readWord(node: Parameters<typeof getWordValue>[0]): Word | null {
   };
 }
 
+function canReadLeadingGlob(
+  pattern: string,
+  directories: string[],
+  canRead: CanRead,
+): boolean {
+  // This check can only account for entries in the working directory.
+  if (/[\\/]/.test(pattern) || pattern.includes('**')) return false;
+
+  return directories.every((directory) => {
+    try {
+      // An unexpanded glob cannot be checked against file-specific rules.
+      if (!canRead(directory, 'leading-glob')) return false;
+      const entries = fs.readdirSync(directory, { withFileTypes: true });
+      return entries.every((entry) => {
+        if (entry.name.startsWith('-')) return false;
+        if (!entry.isSymbolicLink()) return true;
+        return canRead(
+          fs.realpathSync.native(path.join(directory, entry.name)),
+        );
+      });
+    } catch {
+      return false;
+    }
+  });
+}
+
 /**
  * Splits off the operands of a command. Returns null for an option that is
  * not accepted, or one whose file is not readable.
@@ -336,6 +362,7 @@ function readOperands(
   program: string,
   words: Word[],
   isReadable: (word: Word) => boolean,
+  canReadGlob: (pattern: string) => boolean,
 ): Word[] | null {
   const table = OPTION_TABLES.get(program);
   const refused = COMMANDS_WITHOUT_TABLE.get(program);
@@ -359,8 +386,12 @@ function readOperands(
       break;
     }
     if (!word.value.startsWith('-') || word.value === '-') {
-      // Before `--`, a leading wildcard can expand to an option.
-      if ((table || refused) && word.wildcard && /^[*?[]/.test(word.value)) {
+      if (
+        (table || refused) &&
+        word.wildcard &&
+        /^[*?[]/.test(word.value) &&
+        !canReadGlob(word.value)
+      ) {
         return null;
       }
       operands.push(word);
@@ -530,6 +561,7 @@ async function namesOnlyReadablePaths(
         isGit ? `git ${words[0]?.value}` : name,
         isGit ? words.slice(1) : words,
         isReadable,
+        (pattern) => canReadLeadingGlob(pattern, directories, canRead),
       );
       const currentDirectory = { value: '.', wildcard: false };
       if (!operands || ![currentDirectory, ...operands].every(isReadable)) {

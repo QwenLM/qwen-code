@@ -26,8 +26,7 @@ public record DirectModelSelection(String modelId, Long contextWindowSize, Strin
             throw new ManagedAgentException(400, "invalid_model_selection", "The context window size is invalid.");
         }
         if (reasoningEffort != null) {
-            if (!ReasoningDeclaration.OFF.equals(reasoningEffort)
-                    && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+            if (!ReasoningDeclaration.isSelectableEffort(reasoningEffort)) {
                 throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
             }
             if (reasoning == null || !reasoning.supports(reasoningEffort)) {

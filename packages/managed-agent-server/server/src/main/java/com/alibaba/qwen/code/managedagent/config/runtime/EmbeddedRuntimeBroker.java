@@ -112,6 +112,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
     private final ExternalShellPublicationProducer externalShellProducer;
     private final JdbcTemplate jdbc;
     private final JdbcRuntimeStageStore stageStore;
+    private final WorkerEnvironmentCache workerEnvironmentCache;
 
     public EmbeddedRuntimeBroker(SessionQueryStore store,
             ManagedAgentProperties properties,
@@ -423,6 +424,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
                     executionRepository, brokerOwnerId, LEASE,
                     LEASE, verifier, v3ResultWindow);
             this.service.configureConfirmFreshness(RuntimeBrokerService.DEFAULT_CONFIRM_FRESHNESS);
+            this.workerEnvironmentCache = new WorkerEnvironmentCache(
+                    this.service::isBindingWarm,
+                    this.extensionTransport::observeWorkerEnvironment,
+                    RuntimeBrokerService.DEFAULT_CONFIRM_FRESHNESS,
+                    Clock.systemUTC());
             this.ownerLossDeclaration = ownerRecoveryHolderReleaser != null
                     ? new RuntimeOwnerLossDeclaration(
                             bindingRepository, sessionRepository, executionRepository,
@@ -461,7 +467,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
 
     @Override
     public Map<String, String> observe(RuntimeBindingRecord binding) {
-        return extensionTransport.observeWorkerEnvironment(binding).toCompletableFuture().join();
+        return workerEnvironmentCache.observe(binding);
     }
 
     @Override
@@ -499,6 +505,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
 
     @Override
     public void invalidateConfirmedDigests(String leaseId) {
+        workerEnvironmentCache.invalidateLease(leaseId);
         coordinator.invalidateConfirmedDigests(leaseId);
     }
 
@@ -760,6 +767,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
         // calls, so it is torn down only after that, never underneath an
         // invocation that is still running.
         service.close();
+        workerEnvironmentCache.clear();
         if (externalShellProducer != null) {
             externalShellProducer.close();
         }

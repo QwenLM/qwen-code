@@ -574,6 +574,7 @@ describe('qwen serve — capabilities envelope', () => {
       'auth_device_flow',
       'permission_mediation',
       'non_blocking_prompt',
+      'caller_prompt_id',
       'session_language',
       'user_language_sync',
       'session_message_deletion',

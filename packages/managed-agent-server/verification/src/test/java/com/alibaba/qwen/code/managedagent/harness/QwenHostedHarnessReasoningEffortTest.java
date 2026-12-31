@@ -263,7 +263,9 @@ class QwenHostedHarnessReasoningEffortTest {
         when(sessions.findTurnModelSnapshot(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(declared);
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(declared, null));
 
-        var oldConnector = connector(sessions, catalogFeatures);
+        var oldClient = client(catalogFeatures);
+        var oldConnector = new QwenHostedHarnessConnector(properties(), sessions, mock(JdbcWorkspaceExecutionStore.class));
+        ReflectionTestUtils.setField(oldConnector, "client", oldClient);
         assertThat(oldConnector.supportsModelReasoning()).isFalse();
         when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID)).thenReturn(declared);
         assertThat(oldConnector.serves(TENANT, SESSION_ID, null)).isFalse();
@@ -284,6 +286,7 @@ class QwenHostedHarnessReasoningEffortTest {
         when(sessions.findActiveTurns(TENANT, List.of(SESSION_ID))).thenReturn(Map.of());
         assertThatThrownBy(() -> oldConnector.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST, "turn-1", () -> true))
                 .hasMessageContaining("model reasoning");
+        verify(oldClient, never()).submitTurn(any());
         assertReasoningUnavailable(() -> oldConnector.prepareContextCompression(TENANT, SESSION_ID, Map.of(
                 "operationId", "op-body", "expectedCompactionRevision", 0, "modelSelection", Map.of(
                         "modelId", "direct", "revision", 1, "hostCatalog", true, "reasoning", declaration.wireValue()))));

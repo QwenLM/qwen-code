@@ -32,7 +32,11 @@ export interface RegisterDaemonControlRoutesOptions
   > {
   hostedHarness: boolean;
   isPrimaryWorkspaceTrusted: () => boolean;
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
   ) => readonly string[];
@@ -57,6 +61,7 @@ export function registerDaemonControlRoutes(
     isPrimaryWorkspaceTrusted,
     restartForUpdate,
     daemonUpdateManualOnlyInstructions,
+    managedUpdate,
     mutate,
     serveAppLifecycle,
     ...statusDeps
@@ -65,6 +70,7 @@ export function registerDaemonControlRoutes(
     currentVersion: statusDeps.qwenCodeVersion,
     runtimeToken: statusDeps.opts.token,
     restartForUpdate,
+    managedUpdate,
     manualOnlyInstructions: daemonUpdateManualOnlyInstructions,
     mutate,
   });

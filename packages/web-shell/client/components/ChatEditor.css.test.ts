@@ -846,3 +846,82 @@ describe('Model picker selected row highlight', () => {
     expect(activeCheckIndex).toBeGreaterThan(genericHoverIndex);
   });
 });
+
+describe('Composer stop ring', () => {
+  const ringSelector = '.sendBtnRunning .stopIconRing';
+  const ringEntries = entries((selector) => selector === ringSelector);
+
+  it('anchors the shared sidebar-style ring to the running button', () => {
+    expect(
+      entries((selector) => selector === '.sendBtnRunning')[0]?.decls,
+    ).toContain('position: relative');
+    const ring = ringEntries.find((entry) => entry.at === '');
+    expect(ring?.selectors).toEqual([ringSelector]);
+    expect((ring?.decls ?? []).map(tidy)).toEqual(
+      expect.arrayContaining([
+        'position: absolute',
+        'inset: -2px',
+        'width: calc(100% + 4px)',
+        'height: calc(100% + 4px)',
+        'pointer-events: none',
+        'stroke-width: 1.5px',
+        'animation: sendBtnLoadingSpin 2.2s linear infinite',
+      ]),
+    );
+    expect(
+      entries((selector) => selector === `${ringSelector} > *`)[0]?.decls,
+    ).toEqual(['vector-effect: non-scaling-stroke']);
+  });
+
+  it('keeps the ring size inside the compact composer toolbar', () => {
+    const compactSelector =
+      '.editorShell[data-web-shell-compact-composer] .toolbarRight .sendBtnRunning .stopIconRing';
+    expect(entries((selector) => selector === compactSelector)).toEqual([
+      {
+        at: '',
+        selectors: [compactSelector],
+        decls: ['width: calc(100% + 4px)', 'height: calc(100% + 4px)'],
+      },
+    ]);
+  });
+
+  it('hides the ring while Esc confirmation is armed', () => {
+    const hidden = entries(
+      (selector) =>
+        selector.endsWith('.stopIconRing') &&
+        (selector.includes('.sendBtnArmed') ||
+          selector.includes('data-web-shell-cancel-armed')),
+    );
+    expect(sorted(hidden)).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.sendBtnArmed .stopIconRing',
+          '.editorShell[data-web-shell-cancel-armed] .stopIconRing',
+        ],
+        decls: ['display: none'],
+      },
+    ]);
+  });
+
+  it('keeps the ring visible for reduced motion and forced colors', () => {
+    expect(
+      ringEntries.find(
+        (entry) => entry.at === '@media (prefers-reduced-motion: reduce)',
+      ),
+    ).toEqual({
+      at: '@media (prefers-reduced-motion: reduce)',
+      selectors: [ringSelector],
+      decls: ['animation: none'],
+    });
+    expect(
+      entries((selector) => selector === '.sendBtnRunning .stopIcon').find(
+        (entry) => entry.at === '@media (forced-colors: active)',
+      ),
+    ).toEqual({
+      at: '@media (forced-colors: active)',
+      selectors: ['.sendBtnRunning .stopIcon'],
+      decls: ['forced-color-adjust: none', 'color: ButtonText'],
+    });
+  });
+});

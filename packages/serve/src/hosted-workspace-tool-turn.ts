@@ -233,6 +233,7 @@ import {
 } from './hosted-workspace-broker.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
 import {
+  pullsDetachedWork,
   supervisesDetachedWork,
   UNSUPERVISED_WORK_REFUSAL,
 } from './hosted-workspace-tool-turn-detached.js';
@@ -268,7 +269,7 @@ import type { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import {
   childLaunchAdmission,
   childRunEndedText,
-  childWorkspaceAnswerSuffix,
+  childAnswerSuffix,
 } from './hosted-child-agent-session.js';
 import {
   abandonChildWait,
@@ -490,6 +491,8 @@ export interface HostedShellTurnOptions {
    * stays resident rather than fail a detach at teardown.
    */
   observationBindings?: Set<string>;
+  /** Reads the background output of an external Worker from the Broker. */
+  followStaged?: () => void;
 }
 
 /**
@@ -3188,6 +3191,10 @@ export class HostedWorkspaceToolTurn {
 
   private async registerPublisher(): Promise<void> {
     if (!this.publisher) return;
+    if (pullsDetachedWork(this.broker)) {
+      this.bindingGeneration = this.broker.runtime!.generation;
+      return;
+    }
     const writer = this.shell
       ? await this.shell.writerOwner?.()
       : await this.publication!.owner.owner();
@@ -7912,6 +7919,7 @@ export class HostedWorkspaceToolTurn {
       // with the start receipt now committed, its own settle — tail
       // observation included — completes without any client retry.
       await this.publisher?.settleAttached(executionCallId);
+      if (pullsDetachedWork(this.broker)) this.backgroundLane?.followStaged?.();
     }
     // The observation lifecycle lives exactly once per owning process,
     // keyed on the live record rather than on this call's freshness: a
@@ -9702,10 +9710,8 @@ export class HostedWorkspaceToolTurn {
             request.call.callId,
             text,
             (parts) => this.messageFitsInline('tool_result', parts, model),
-            await childWorkspaceAnswerSuffix(
-              record.kind === 'child_agent' ? record : undefined,
-              acceptance,
-              (ref) => this.session.resources.read(ref),
+            await childAnswerSuffix(record, acceptance, (ref) =>
+              this.session.resources.read(ref),
             ),
           );
           if (!journaled?.has(request.call.callId))
@@ -9732,7 +9738,7 @@ export class HostedWorkspaceToolTurn {
     // Phase 3b: when the worker owns the observation, its policy runs the
     // windows and the applier commits the observation entries; starting a
     // Harness loop here would observe the same watch twice.
-    if (this.workerOwnsObservation) return;
+    if (this.workerOwnsObservation || pullsDetachedWork(this.broker)) return;
     // The lane is Shell-mode or the publication lane, whichever this turn
     // owns — the detached family's loops park on it either way.
     const lane = this.shell ?? this.backgroundLane;
@@ -9852,6 +9858,7 @@ export class HostedWorkspaceToolTurn {
       // A Shell that ended before this attach left its finalize refused:
       // with the start receipt now committed, the settle completes here.
       await this.publisher?.settleAttached(executionCallId);
+      if (pullsDetachedWork(this.broker)) this.backgroundLane?.followStaged?.();
     }
     let ref: ManagedSessionDurableRef;
     let converted: Part[];

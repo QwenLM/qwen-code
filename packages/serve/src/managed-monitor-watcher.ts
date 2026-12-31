@@ -6,8 +6,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import type { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
-import { managedShellLaunch } from './managed-shell-launch.js';
+import type { ChildRunStarter } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import { withManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import { getShellContextEnvVars } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
 import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
@@ -16,7 +16,7 @@ import type {
   MonitorWatchHandle,
 } from './hosted-monitor-loop.js';
 
-// H3 of #12827: the managed-runtime worker's cgroup watch for one Monitor.
+// H3 of #12827: the managed-runtime worker's supervised watch for one Monitor.
 // It owns nothing the record owns: it spawns the watch command under a unit
 // derived from the execution identity, splits stdout into the lines the
 // observation loop buffers (with the Legacy partial-line cap), and reports
@@ -29,19 +29,18 @@ import type {
 const MONITOR_PARTIAL_LINE_CAP_BYTES = 4096;
 
 export class ManagedMonitorWatcher implements MonitorWatchExecutor {
-  constructor(private readonly supervisor: ManagedChildRunSupervisor) {}
+  constructor(private readonly supervisor: ChildRunStarter) {}
 
   async start(
     command: Readonly<Record<string, unknown>>,
     onLine: (line: string) => void,
     onExit: (failed: boolean) => void,
-    identity?: Parameters<MonitorWatchExecutor['start']>[3] & {
-      readonly sessionRoot?: string;
-    },
+    identity?: Parameters<MonitorWatchExecutor['start']>[3],
   ): Promise<MonitorWatchHandle> {
     const text = command['command'];
     if (typeof text !== 'string' || text.length === 0)
       throw new Error('Monitor watch names no command.');
+    const shell = getShellConfiguration();
     const unitName = identity?.unitName ?? `qwen-mon-${randomUUID()}`;
     const cwd = identity?.cwd ?? process.cwd();
     // A StringDecoder keeps a multi-byte rune intact when a chunk ends
@@ -51,15 +50,13 @@ export class ManagedMonitorWatcher implements MonitorWatchExecutor {
     let remainder = '';
     const watch = await this.supervisor.start({
       unitName,
-      ...managedShellLaunch(
-        text,
-        cwd,
-        {
-          ...withManagedShellEnvironment(sanitizeChildEnv()),
-          ...getShellContextEnvVars(),
-        },
-        identity?.sessionRoot,
-      ),
+      executable: shell.executable,
+      args: [...shell.argsPrefix, text],
+      env: {
+        ...withManagedShellEnvironment(sanitizeChildEnv()),
+        ...getShellContextEnvVars(),
+      },
+      cwd,
       onOutput: (stream, chunk) => {
         identity?.onChunk?.(stream, chunk);
         if (stream !== 'stdout') return;

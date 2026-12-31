@@ -164,6 +164,58 @@ it('merges partial binding snapshots, preserves uncovered links, and withholds c
     act(() => root.unmount());
   }
 });
+it('drops removed binding links while retaining verify state on verify-only partial refreshes', async () => {
+  load.mockReset();
+  const at = '2026-12-21T10:00:00Z';
+  const later = '2026-12-21T10:05:00Z';
+  const link = (
+    sessionId: string,
+    kind: 'binding' | 'verify',
+    activity: object,
+  ) => ({
+    url: 'https://github.com/o/r/pull/1',
+    kind,
+    sessionId,
+    activity: { observedAt: at, ...activity },
+  });
+  load
+    .mockResolvedValueOnce({
+      partial: false,
+      links: [
+        link('verify', 'verify', {
+          verification: { status: 'failed', updatedAt: at },
+        }),
+        link('bind', 'binding', { reviewDecision: null }),
+      ],
+    })
+    .mockResolvedValueOnce({
+      partial: true,
+      linksPartial: true,
+      bindingsPartial: false,
+      links: [
+        link('verify', 'verify', {
+          observedAt: later,
+          verification: { status: 'passed', updatedAt: later },
+        }),
+      ],
+    });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    expect(viewState()).toEqual({
+      confirmed: 'true',
+      links: 'verify:failed,bind:cleared',
+    });
+    await act(async () => root.render(<Probe version={1} />));
+    expect(viewState()).toEqual({
+      confirmed: 'false',
+      links: 'verify:passed',
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it('keeps raw observations separate from merged fields over partial refreshes', async () => {
   const link = {
     url: 'https://github.com/o/r/pull/1',
