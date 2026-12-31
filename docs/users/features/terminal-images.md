@@ -21,7 +21,7 @@ images.
 
 | Environment                                                        | Image display                                                                           |
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| Direct Kitty or Ghostty TTY, without tmux or SSH                   | Native terminal image placement                                                         |
+| Direct Kitty, Ghostty, or Witty TTY, without tmux or SSH           | Native terminal image placement                                                         |
 | Other terminals with `chafa` installed                             | 256-color ANSI preview, including in iTerm2, Warp, tmux, and SSH sessions               |
 | No compatible renderer, or screen-reader mode (inline image parts) | Deterministic text such as `[image: 1024x768 png]` instead of a terminal image sequence |
 

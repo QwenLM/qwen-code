@@ -10,7 +10,11 @@ import { renderHook } from '@testing-library/react';
 import { StreamingState } from '../types.js';
 import { BEL, OSC_PREFIX } from '../../utils/osc.js';
 
-const mockWrite = vi.fn();
+const mockWrite = vi.hoisted(() => {
+  delete process.env['TMUX'];
+  delete process.env['STY'];
+  return vi.fn();
+});
 
 vi.mock('ink', () => ({
   useStdout: () => ({
