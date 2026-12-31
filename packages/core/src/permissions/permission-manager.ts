@@ -189,6 +189,7 @@ function splitCommandForRules(command: string, toolName: string): string[] {
  */
 export interface PermissionManagerConfig {
   getToolRegistry?(): Pick<ToolRegistry, 'getMcpToolIdentities'>;
+  /** Returns `true` for rule-only evaluation without a shell execution policy. */
   getShellExecutionSandbox?(): unknown;
   getToolMode?(): ToolMode;
   /** Merged allow-rules (settings + coreTools + allowedTools). */
@@ -796,7 +797,8 @@ export class PermissionManager {
     if (
       cwd !== undefined &&
       ctx.command !== undefined &&
-      ctx.shellReadCommand === undefined
+      ctx.shellReadCommand === undefined &&
+      this.config.getShellExecutionSandbox?.() !== true
     ) {
       const firstDecision = this.evaluateSingle({
         ...ctx,

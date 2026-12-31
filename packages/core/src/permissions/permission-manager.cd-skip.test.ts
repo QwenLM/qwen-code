@@ -16,15 +16,19 @@ const cwd = path.resolve('/project').replaceAll(path.sep, '/');
 
 function evaluate(
   command: string,
-  rules: { allow: string[]; ask?: string[]; deny?: string[] } = {
-    allow: ['Bash(safe-cmd *)'],
-  },
+  options: {
+    allow?: string[];
+    ask?: string[];
+    deny?: string[];
+    rulesOnly?: boolean;
+  } = {},
 ) {
   const pm = new PermissionManager({
     getCwd: () => cwd,
-    getPermissionsAllow: () => rules.allow,
-    getPermissionsAsk: () => rules.ask,
-    getPermissionsDeny: () => rules.deny,
+    getShellExecutionSandbox: () => options.rulesOnly,
+    getPermissionsAllow: () => options.allow ?? ['Bash(safe-cmd *)'],
+    getPermissionsAsk: () => options.ask,
+    getPermissionsDeny: () => options.deny,
   });
   pm.initialize();
   return pm.evaluate({ toolName: 'run_shell_command', command });
@@ -70,6 +74,10 @@ describe('PermissionManager leading cd', () => {
         allow: ['Bash(cd *)', 'Bash(npm test)'],
       }),
     ).toBe('allow');
+  });
+
+  it('asks about an unmatched cd during rule-only evaluation', async () => {
+    expect(await evaluate('cd . && safe-cmd', { rulesOnly: true })).toBe('ask');
   });
 
   it('asks normally when the shell parser is unavailable', async () => {
