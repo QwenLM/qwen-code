@@ -6210,6 +6210,30 @@
           "type": "boolean",
           "default": false
         },
+        "swarmKvCacheWarming": {
+          "description": "Opt-in periodic KV-cache prefix warming for parked Swarm coordinators while workers are active and coordinator context exceeds the configured token threshold. Disabled by default; takes effect on new Swarm activations.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Enable periodic KV-cache warming probes for parked Swarm coordinators while workers remain active.",
+              "type": "boolean",
+              "default": false
+            },
+            "intervalMs": {
+              "type": "number",
+              "minimum": 1000,
+              "maximum": 3600000,
+              "default": 240000,
+              "description": "Interval in milliseconds between KV-cache warming probes for a parked coordinator (default 240000 ms)."
+            },
+            "minContextTokens": {
+              "type": "number",
+              "minimum": 0,
+              "default": 32000,
+              "description": "Minimum parked coordinator context tokens required before KV-cache warming runs (default 32000 tokens)."
+            }
+          }
+        },
         "mcpEvents": {
           "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI and in ACP sessions (daemon, Web Shell, IDE). Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
           "type": "boolean",

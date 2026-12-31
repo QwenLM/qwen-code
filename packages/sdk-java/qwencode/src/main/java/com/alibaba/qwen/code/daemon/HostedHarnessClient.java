@@ -687,13 +687,22 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities().getFeatures().contains("shell-environment/1")) {
             throw new DaemonException("Hosted Shell environment is unavailable");
         }
+        if (request.getHostInstructionsRef() != null
+                && !capabilities().getFeatures().contains("host-instructions/1")) {
+            throw new DaemonException("Hosted host instructions are unavailable");
+        }
+        if (request.getDisabledSkills() != null
+                && !capabilities().getFeatures().contains("disabled-skills/1")) {
+            throw new DaemonException("Hosted Skill disabling is unavailable");
+        }
         if (request.getPromptContent().stream().anyMatch(block -> List.of("image", "resource").contains(block.get("type")))
                 && !capabilities().getFeatures().contains("input-attachments/1")) {
             throw new DaemonException("Hosted input attachments are unavailable");
         }
         ActivePrompt candidate = new ActivePrompt(request.getPromptId(),
                 request.getPayloadDigest(), session.getHarnessClientId(),
-                request.getModelSelection(), request.getApprovalSelection(), request.getShellEnvironment());
+                request.getModelSelection(), request.getApprovalSelection(), request.getShellEnvironment(),
+                request.getHostInstructionsRef(), request.getDisabledSkills());
         // Publish (or join) the admission marker and open this call's send
         // attempt under the same bin lock: a status read may clear the
         // marker only while no send attempt is in flight, so the attempt
@@ -3242,6 +3251,8 @@ public final class HostedHarnessClient implements AutoCloseable {
         private final Map<String, Object> modelSelection;
         private final Map<String, Object> approvalSelection;
         private final Map<String, String> shellEnvironment;
+        private final Map<String, Object> hostInstructionsRef;
+        private final List<String> disabledSkills;
         // The identity of the latest same-identity retry that joined this
         // entry from a different client id (a re-load's dispatcher retrying
         // the prompt): the entry then speaks for that identity's attempt
@@ -3270,13 +3281,16 @@ public final class HostedHarnessClient implements AutoCloseable {
 
         ActivePrompt(String promptId, String payloadDigest,
                 String clientId, Map<String, Object> modelSelection,
-                Map<String, Object> approvalSelection, Map<String, String> shellEnvironment) {
+                Map<String, Object> approvalSelection, Map<String, String> shellEnvironment,
+                Map<String, Object> hostInstructionsRef, List<String> disabledSkills) {
             this.promptId = promptId;
             this.payloadDigest = payloadDigest;
             this.clientId = clientId;
             this.modelSelection = modelSelection;
             this.approvalSelection = approvalSelection;
             this.shellEnvironment = shellEnvironment;
+            this.hostInstructionsRef = hostInstructionsRef;
+            this.disabledSkills = disabledSkills;
         }
 
         void beginSend() {
@@ -3309,7 +3323,9 @@ public final class HostedHarnessClient implements AutoCloseable {
                     && payloadDigest.equals(other.payloadDigest)
                     && java.util.Objects.equals(modelSelection, other.modelSelection)
                     && java.util.Objects.equals(approvalSelection, other.approvalSelection)
-                    && java.util.Objects.equals(shellEnvironment, other.shellEnvironment);
+                    && java.util.Objects.equals(shellEnvironment, other.shellEnvironment)
+                    && java.util.Objects.equals(hostInstructionsRef, other.hostInstructionsRef)
+                    && java.util.Objects.equals(disabledSkills, other.disabledSkills);
         }
     }
 

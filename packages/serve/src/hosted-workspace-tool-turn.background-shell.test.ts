@@ -308,6 +308,7 @@ it('keeps the SSH foreground-only declaration and admission free of detached too
     'edit',
     'web_fetch',
     'run_shell_command',
+    'get_worker_info',
   ]);
   const shell = declarations.find((tool) => tool.name === 'run_shell_command');
   expect(shell?.parametersJsonSchema).not.toHaveProperty(

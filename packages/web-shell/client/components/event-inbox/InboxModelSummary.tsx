@@ -52,26 +52,32 @@ export function InboxModelSummary({ view, models }: Props) {
           {unavailableModels?.modelServiceId && ` · ${label('unavailable')}`}
         </dd>
       </div>
-      <div>
-        <dt className="text-muted-foreground">
-          {label('executionModelServiceId')}
-        </dt>
-        <dd>
-          <bdi>
-            {modelLabel(
-              unavailableModels?.executionModelServiceId ??
-                executionModelServiceId,
-            ) ?? copy.defaultModel}
-          </bdi>
-          {unavailableModels?.executionModelServiceId &&
-            ` · ${label('unavailable')}`}
-          {noCreation && ` · ${copy.inactive}`}
-        </dd>
-      </div>
-      <div>
-        <dt className="text-muted-foreground">{label('pools')}</dt>
-        <dd className="tabular-nums">{settings.modelPools?.length ?? 0}</dd>
-      </div>
+      {(unavailableModels?.executionModelServiceId ||
+        ((mode === 'assist' || mode === 'automatic') &&
+          (!noCreation || executionModelServiceId))) && (
+        <div>
+          <dt className="text-muted-foreground">
+            {label('executionModelServiceId')}
+          </dt>
+          <dd>
+            <bdi>
+              {modelLabel(
+                unavailableModels?.executionModelServiceId ??
+                  executionModelServiceId,
+              ) ?? copy.defaultModel}
+            </bdi>
+            {unavailableModels?.executionModelServiceId &&
+              ` · ${label('unavailable')}`}
+            {noCreation && ` · ${copy.inactive}`}
+          </dd>
+        </div>
+      )}
+      {!!settings.modelPools?.length && (
+        <div>
+          <dt className="text-muted-foreground">{label('pools')}</dt>
+          <dd className="tabular-nums">{settings.modelPools.length}</dd>
+        </div>
+      )}
     </dl>
   );
 }

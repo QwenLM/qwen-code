@@ -241,7 +241,11 @@ import {
   savedToolResults,
   startHostedToolRecovery,
 } from './tool-recovery.js';
-import { hostedOriginalPromptText, startHostedRecoveredTurn } from './turn.js';
+import {
+  hostedOriginalPromptText,
+  hostedTurnSkills,
+  startHostedRecoveredTurn,
+} from './turn.js';
 import {
   hasUnsettledInput,
   isPumpOwnedToolTurn,
@@ -3090,7 +3094,7 @@ export function registerHostedSessionOpenRoutes({
             sessionId,
             cwd,
             promptId: unsettled,
-            skills: session.skills,
+            skills: await hostedTurnSkills(session, unsettled),
             hooks: session.hooks,
             children: session.childAgents,
             teams: session.teams,
@@ -3389,7 +3393,7 @@ export function registerHostedSessionOpenRoutes({
               sessionId,
               cwd,
               promptId: unsettled,
-              skills: session.skills,
+              skills: await hostedTurnSkills(session, unsettled),
               hooks: session.hooks,
             });
           const projected = (await managed.sink.project()).filter(
@@ -3661,7 +3665,7 @@ export function registerHostedSessionOpenRoutes({
             sessionId,
             cwd,
             promptId,
-            skills: session.skills,
+            skills: await hostedTurnSkills(session, promptId),
             hooks: session.hooks,
             children: session.childAgents,
             teams: session.teams,

@@ -2,6 +2,27 @@ import { createContext } from 'react';
 
 export const SidebarHoverSuppressionContext = createContext(false);
 
+export function getSessionDetailsFocus(anchor: HTMLElement | null) {
+  let active = anchor?.ownerDocument.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  const details = active?.closest('[data-web-shell-session-details-content]');
+  // A host can place the badge and its portaled preview in different DOM
+  // roots. Check the badge's own row so Escape also frees hover immediately.
+  const keyboardOwned = Boolean(
+    active?.matches(':focus-visible') &&
+      (details ||
+        active.closest(
+          '[data-web-shell-session-details-open] [data-web-shell-pr-badge]',
+        )),
+  );
+  return {
+    owner: details?.getAttribute('data-web-shell-session-details-content'),
+    keyboardOwned,
+  };
+}
+
 type OverlayDismissListener = () => void;
 
 const prBadgeTooltipDismissListeners = new Set<OverlayDismissListener>();
