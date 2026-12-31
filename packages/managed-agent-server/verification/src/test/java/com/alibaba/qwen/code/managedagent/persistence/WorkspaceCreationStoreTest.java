@@ -272,7 +272,8 @@ class WorkspaceCreationStoreTest {
                 new String[] {"watch", "PR_WATCH_INJECT", "admitted"},
                 new String[] {"quarantined", "TOOL_RESULT_PROJECTION", "QUARANTINED"},
                 new String[] {"recovery", "WORKSPACE_RECOVERY", "SEALED"},
-                new String[] {"invalidated", "WORKSPACE_RECOVERY", "INVALIDATED"})) {
+                new String[] {"invalidated", "WORKSPACE_RECOVERY", "INVALIDATED"},
+                new String[] {"import-expired", "SESSION_IMPORT", "EXPIRED"})) {
             jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
                     + " tenant_id, workspace_id, session_id, target_kind, target_id, execution_call_id, request_json,"
                     + " request_digest, phase, state, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'scope', ?, ?,"
@@ -884,6 +885,7 @@ class WorkspaceCreationStoreTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus()).isEqualTo(409);
                     assertThat(error.getCode()).isEqualTo("workspace_storage_removed");
+                    assertThat(error.getDetails()).containsEntry("removedWorkspaceId", original.workspaceId());
                 });
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt", Integer.class))
                 .isEqualTo(receipts);
@@ -901,6 +903,35 @@ class WorkspaceCreationStoreTest {
         var sibling = importProject(second, "second-b");
         assertThat(sibling.defaultCwdRelative()).isEqualTo("second");
         assertThat(storage(sibling.workspaceId())).isEqualTo(storage(original.workspaceId()));
+    }
+
+    @Test
+    void pendingLocalRootRetryCannotAliasOverRestoredOwnerStorage() throws Exception {
+        Path first = localProject("first");
+        Path second = localProject("second");
+        var interrupted = spy(guard);
+        org.mockito.Mockito.doThrow(new IllegalStateException("interrupted"))
+                .when(interrupted).registerCreated(anyString(), anyString(), anyString());
+        assertThatThrownBy(() -> store(interrupted).create("tenant", "actor", "first", "pending-k1", null, null,
+                first.toString())).isInstanceOf(IllegalStateException.class);
+        String pendingJson = jdbc.queryForObject(
+                "SELECT result_json FROM ma_request_receipt WHERE state = 'PENDING'", String.class);
+        String pendingStorage = new ObjectMapper().readTree(pendingJson).get("storageId").asText();
+
+        var owner = importProject(second, "completed-owner");
+        var creation = store(guard);
+        creation.remove("tenant", "actor", owner.workspaceId());
+        assertThatThrownBy(() -> importProject(first, "pending-k1"))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_storage_removed"));
+        assertThat(creation.restore("tenant", "actor", owner.workspaceId(), second.toString())).isEqualTo(owner);
+
+        assertThatThrownBy(() -> guard.registerCreated("tenant", pendingStorage, UUID.randomUUID().toString()))
+                .isInstanceOf(RuntimeException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage", Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isEqualTo(1);
+        creation.remove("tenant", "actor", owner.workspaceId());
+        assertThat(creation.restore("tenant", "actor", owner.workspaceId(), second.toString())).isEqualTo(owner);
     }
 
     private ContextBinding binding(String workspace) {

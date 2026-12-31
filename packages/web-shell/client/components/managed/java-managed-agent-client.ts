@@ -225,6 +225,7 @@ export class JavaManagedAgentHttpError extends Error {
     readonly serverMessage: string | undefined,
     readonly requestId?: string,
     readonly traceId?: string,
+    readonly removedWorkspaceId?: string,
   ) {
     super(serverMessage || `Managed Agent request failed (${status})`);
     this.name = 'JavaManagedAgentHttpError';
@@ -2255,6 +2256,7 @@ async function toHttpError(
   let message: string | undefined;
   let requestId = response.headers.get('x-request-id')?.trim() || undefined;
   let traceId = response.headers.get('x-trace-id')?.trim() || undefined;
+  let removedWorkspaceId: string | undefined;
   try {
     const payload: unknown = await response.json();
     if (typeof payload === 'object' && payload !== null) {
@@ -2263,6 +2265,8 @@ async function toHttpError(
         const fields = error as Record<string, unknown>;
         if (typeof fields['code'] === 'string') code = fields['code'];
         if (typeof fields['message'] === 'string') message = fields['message'];
+        if (typeof fields['removedWorkspaceId'] === 'string')
+          removedWorkspaceId = fields['removedWorkspaceId'];
         if (typeof fields['request_id'] === 'string')
           requestId = fields['request_id'].trim() || undefined;
         if (typeof fields['trace_id'] === 'string')
@@ -2278,6 +2282,7 @@ async function toHttpError(
     message,
     requestId,
     traceId,
+    removedWorkspaceId,
   );
 }
 

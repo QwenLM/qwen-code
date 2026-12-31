@@ -2356,6 +2356,8 @@ export interface components {
                 snapshot_through_sequence?: number | null;
                 /** @description Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field. */
                 field?: string;
+                /** @description Present on 409 workspace_storage_removed refusals: the removed workspace that still owns the parent storage; omitted on other errors. */
+                removedWorkspaceId?: string;
                 /** @description Supported approval modes for the selected Agent/profile on 400 unsupported_approval_mode refusals; empty when selection requires a bound Workspace, and omitted on other errors. */
                 availableApprovalModes?: ("default" | "auto" | "auto-edit" | "yolo")[];
                 /** @description Names what the package compiler refused on 400 managed_package_preparation_failed; omitted on other errors and when the refusal gave no reason. */

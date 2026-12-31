@@ -10434,6 +10434,11 @@
                 "type": "string",
                 "description": "Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field."
               },
+              "removedWorkspaceId": {
+                "type": "string",
+                "maxLength": 128,
+                "description": "Present on 409 workspace_storage_removed refusals: the removed workspace that still owns the parent storage; omitted on other errors."
+              },
               "availableApprovalModes": {
                 "type": "array",
                 "items": {

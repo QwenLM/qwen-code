@@ -34,7 +34,7 @@ type RestoreProps = {
 type Handoff =
   | { kind: 'match'; localPath: string; data: Removed[] }
   | { kind: 'lookup-error'; message: string }
-  | { kind: 'storage-removed' };
+  | { kind: 'storage-removed'; removedWorkspaceId?: string };
 
 const formatError = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
@@ -61,9 +61,13 @@ export function ManagedDirectoryImport({
   onRestored,
   canRestore,
   onAdd,
+  fallbackFocusRef,
   ...props
 }: RestoreProps &
-  ComponentProps<typeof AddWorkspaceDialog> & { canRestore: boolean }) {
+  ComponentProps<typeof AddWorkspaceDialog> & {
+    canRestore: boolean;
+    fallbackFocusRef?: { readonly current: HTMLElement | null };
+  }) {
   const [handoff, setHandoff] = useState<Handoff | null>();
   const [formPath, setFormPath] = useState<string>();
   const [returnFocus] = useState(
@@ -73,6 +77,7 @@ export function ManagedDirectoryImport({
     { path: string; persist: boolean; name?: string } | undefined
   >(undefined);
   const lookup = useRef<AbortController | undefined>(undefined);
+  const formRun = useRef<Promise<void> | null>(null);
   const restoring = useRef(false);
   useEffect(
     () => () => {
@@ -118,8 +123,13 @@ export function ManagedDirectoryImport({
     } catch (err) {
       if (isStorageRemovedError(err)) {
         if (!abort.signal.aborted) {
+          const id = (err as { removedWorkspaceId?: unknown })
+            .removedWorkspaceId;
           restoring.current = true;
-          setHandoff({ kind: 'storage-removed' });
+          setHandoff({
+            kind: 'storage-removed',
+            removedWorkspaceId: typeof id === 'string' ? id : undefined,
+          });
         }
         return;
       }
@@ -164,6 +174,12 @@ export function ManagedDirectoryImport({
           handoff.kind === 'lookup-error' ? handoff.message : undefined
         }
         storageRemoved={handoff.kind === 'storage-removed'}
+        preferredWorkspaceId={
+          handoff.kind === 'storage-removed'
+            ? handoff.removedWorkspaceId
+            : undefined
+        }
+        fallbackFocusRef={fallbackFocusRef}
         returnFocusTo={returnFocus}
         onBack={backToForm}
         onRetryLookup={
@@ -182,9 +198,14 @@ export function ManagedDirectoryImport({
         if (!restoring.current) props.onClose();
       }}
       onAdd={(path, persist, name) => {
+        if (formRun.current) return formRun.current;
         pendingAdd.current = { path, persist, name };
         setFormPath(path);
-        return runLookup(true);
+        const run = runLookup(true).finally(() => {
+          if (formRun.current === run) formRun.current = null;
+        });
+        formRun.current = run;
+        return run;
       }}
     />
   );
@@ -200,6 +221,8 @@ export function ManagedWorkspaceRestore({
   onBack,
   onRetryLookup,
   storageRemoved,
+  preferredWorkspaceId,
+  fallbackFocusRef,
   returnFocusTo,
 }: RestoreProps & {
   onClose: () => void;
@@ -208,6 +231,8 @@ export function ManagedWorkspaceRestore({
   onBack?: () => void;
   onRetryLookup?: () => Promise<void>;
   storageRemoved?: boolean;
+  preferredWorkspaceId?: string;
+  fallbackFocusRef?: { readonly current: HTMLElement | null };
   returnFocusTo?: HTMLElement | null;
 }) {
   const { t } = useI18n();
@@ -221,6 +246,7 @@ export function ManagedWorkspaceRestore({
   const [actionError, setActionError] = useState<string>();
   const [retryRevision, setRetryRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
+  const preferredApplied = useRef(false);
   useEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
@@ -231,14 +257,29 @@ export function ManagedWorkspaceRestore({
         { clientId, signal: abort.signal },
       ).then(
         ({ data }) => {
-          if (!abort.signal.aborted) setItems(data);
+          if (abort.signal.aborted) return;
+          setItems(data);
+          if (preferredWorkspaceId && !preferredApplied.current) {
+            preferredApplied.current = true;
+            const found = data.find(
+              (item) => item.workspaceId === preferredWorkspaceId,
+            );
+            if (found) setSelected(found);
+          }
         },
         (err: unknown) => {
           if (!abort.signal.aborted) setLoadError(formatError(err));
         },
       );
     return () => abort.abort();
-  }, [binding, clientId, match, lookupError, retryRevision]);
+  }, [
+    binding,
+    clientId,
+    match,
+    lookupError,
+    retryRevision,
+    preferredWorkspaceId,
+  ]);
 
   async function restore() {
     const abort = lifetime.current;
@@ -261,17 +302,17 @@ export function ManagedWorkspaceRestore({
         },
         { clientId, signal: abort.signal },
       );
-      pendingRef.current = false;
       if (!abort.signal.aborted) onRestored(item);
     } catch (err) {
-      pendingRef.current = false;
       if (abort.signal.aborted) return;
       setActionError(formatError(err));
-      setPending(false);
       if (!match) {
         setSelected(undefined);
         setRetryRevision((value) => value + 1);
       }
+    } finally {
+      pendingRef.current = false;
+      setPending(false);
     }
   }
 
@@ -291,13 +332,25 @@ export function ManagedWorkspaceRestore({
           previouslyFocused.focus();
           if (document.activeElement === previouslyFocused) return;
         }
+        const selectorTrigger = document.querySelector<HTMLElement>(
+          '[data-web-shell-context-picker-trigger]',
+        );
+        if (selectorTrigger && selectorTrigger.isConnected) {
+          selectorTrigger.focus();
+          if (document.activeElement === selectorTrigger) return;
+        }
+        const fallback = fallbackFocusRef?.current;
+        if (fallback && fallback.isConnected) {
+          fallback.focus();
+          if (document.activeElement === fallback) return;
+        }
         focusFirstVisibleWorkspaceMenu();
       }, 0);
     },
-    [previouslyFocused],
+    [previouslyFocused, fallbackFocusRef],
   );
 
-  const displayError = actionError ?? loadError ?? lookupError;
+  const displayError = loadError ?? actionError ?? lookupError;
   const canRetryLookup = Boolean(lookupError || (!match && loadError));
   const backButton = onBack ? (
     <Button type="button" variant="outline" disabled={pending} onClick={onBack}>
@@ -330,7 +383,7 @@ export function ManagedWorkspaceRestore({
               : t('managed.workspaceRestoreChoose')}
           </DialogDescription>
         </DialogHeader>
-        {storageRemoved && (
+        {storageRemoved && items?.length !== 0 && (
           <p className="text-sm text-muted-foreground">
             {t('managed.workspaceStorageRemovedHint')}
           </p>
@@ -388,6 +441,7 @@ export function ManagedWorkspaceRestore({
                 } else {
                   setItems(undefined);
                   setLoadError(undefined);
+                  setActionError(undefined);
                   setRetryRevision((value) => value + 1);
                 }
               }}

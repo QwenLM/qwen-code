@@ -3094,6 +3094,7 @@ export function WorkspaceBindingCreator({
           key={JSON.stringify([provider.storageKey, clientId])}
           binding={binding}
           clientId={clientId}
+          fallbackFocusRef={newWorkspaceTriggerRef}
           canRestore={Boolean(
             canRestore &&
               !directoryPicker.workspaceId &&

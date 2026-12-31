@@ -314,11 +314,12 @@ it('does not show a list-retry button when the restore action itself fails', asy
 it('guides sibling import to restore the storage-owning removed workspace without localPath', async () => {
   const localPath = '/Users/local/second';
   const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const unrelated = { workspaceId: 'unrelated-id', displayName: 'Other' };
   const binding = {
     listRemovedWorkspaces: vi
       .fn()
       .mockImplementation(async (query: { localPath?: string }) =>
-        query.localPath ? { data: [] } : { data: [old] },
+        query.localPath ? { data: [] } : { data: [unrelated, old] },
       ),
     restoreWorkspace: vi.fn().mockResolvedValue(old),
   };
@@ -327,6 +328,7 @@ it('guides sibling import to restore the storage-owning removed workspace withou
     onAdd = vi.fn().mockRejectedValueOnce(
       Object.assign(new Error('Storage owned by removed workspace'), {
         code: 'workspace_storage_removed',
+        removedWorkspaceId: old.workspaceId,
       }),
     );
   const root = await mount(
@@ -349,13 +351,16 @@ it('guides sibling import to restore the storage-owning removed workspace withou
         );
     });
     await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('Previous · original-id'),
+      expect(document.body.textContent).toContain(
+        'Restore this workspace with its original ID',
+      ),
     );
+    expect(document.body.textContent).toContain('Previous · original-id');
+    expect(document.body.textContent).not.toContain('unrelated-id');
     expect(document.body.textContent).toContain(
       'A removed workspace still uses this parent folder.',
     );
     expect(document.body.textContent).not.toContain('Storage owned by removed');
-    await clickButton('Previous · original-id');
     await clickButton('Restore workspace');
     expect(binding.restoreWorkspace).toHaveBeenCalledWith(
       { workspaceId: old.workspaceId },
@@ -479,5 +484,123 @@ it('returns focus to the original opener after cancelling the restore handoff', 
   } finally {
     await act(async () => root.unmount());
     opener.remove();
+  }
+});
+
+it('resets pending so the dialog can close when an in-flight restore is aborted by client change', async () => {
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const onClose = vi.fn();
+  const binding = {
+    listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [old] }),
+    restoreWorkspace: vi.fn(
+      (_req: unknown, opts: { signal: AbortSignal }) =>
+        new Promise((_, reject) => {
+          opts.signal.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          );
+        }),
+    ),
+  };
+  const root = createRoot(document.createElement('div'));
+  const view = (clientId: string) => (
+    <I18nProvider language="en">
+      <ManagedWorkspaceRestore
+        binding={binding}
+        clientId={clientId}
+        onRestored={vi.fn()}
+        onClose={onClose}
+      />
+    </I18nProvider>
+  );
+  try {
+    await act(async () => root.render(view('client-a')));
+    await clickButton('Previous · original-id');
+    await clickButton('Restore workspace');
+    await act(async () => {
+      root.render(view('client-b'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    const cancel = Array.from(document.querySelectorAll('button')).find(
+      (el) => el.textContent === 'Cancel',
+    )!;
+    expect(cancel).not.toBeNull();
+    expect(cancel.disabled).toBe(false);
+    await act(async () => cancel.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('deduplicates same-tick directory form submissions to a single lookup', async () => {
+  const localPath = '/Users/local/project';
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const binding = {
+    listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [old] }),
+    restoreWorkspace: vi.fn(),
+  };
+  const onClose = vi.fn();
+  const root = await mount(
+    <ManagedDirectoryImport
+      initialPath={localPath}
+      binding={binding}
+      clientId="client-a"
+      canRestore
+      onClose={onClose}
+      onRestored={vi.fn()}
+      onAdd={vi.fn()}
+    />,
+  );
+  try {
+    const form = document.querySelector('[role="dialog"] form')!;
+    await act(async () => {
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(binding.listRemovedWorkspaces).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('Previous · original-id');
+    expect(onClose).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('falls back to the workspace selector trigger rather than an unrelated menu button when opener unmounted', async () => {
+  const old = { workspaceId: 'original-id', displayName: 'Previous' };
+  const trigger = document.createElement('button');
+  trigger.setAttribute('data-web-shell-context-picker-trigger', '');
+  const menuButton = document.createElement('button');
+  menuButton.setAttribute('data-managed-workspace-menu', '');
+  document.body.append(menuButton, trigger);
+  const detachedOpener = document.createElement('button');
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedWorkspaceRestore
+            binding={{
+              listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [old] }),
+              restoreWorkspace: vi.fn(),
+            }}
+            clientId="client-a"
+            onRestored={vi.fn()}
+            onClose={vi.fn()}
+            returnFocusTo={detachedOpener}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => root.unmount());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    await act(async () => root.unmount());
+    trigger.remove();
+    menuButton.remove();
   }
 });

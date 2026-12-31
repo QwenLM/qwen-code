@@ -233,7 +233,7 @@ public class WorkspaceCreationStore {
 
     static final String TERMINAL_OPERATION_STATES =
             "'COMPLETED','FAILED','CANCELLED','SUPERSEDED','READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED',"
-                    + "'SEALED','VERIFIED','ABORTED','INVALIDATED','QUARANTINED','UNSUPPORTED','completed','failed'";
+                    + "'SEALED','VERIFIED','ABORTED','INVALIDATED','QUARANTINED','UNSUPPORTED','completed','failed','EXPIRED'";
     static final String TERMINAL_OPERATION_KINDS =
             " AND NOT (operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE') AND state IN ('done','orphaned','unknown'))"
                     + " AND NOT (operation_kind IN ('CHANNEL_INGRESS','PR_WATCH_INJECT') AND state = 'admitted')";
@@ -634,15 +634,17 @@ public class WorkspaceCreationStore {
 
     private void requireNoRemovedStorageOwner(String tenant, String actor, Path root) {
         String physicalId = LocalStorageOwners.physicalKey(guard.identity(root));
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner o"
+        List<String> ids = jdbc.queryForList("SELECT w.workspace_id FROM ma_storage_owner o"
                         + " JOIN ma_workspace w ON w.tenant_id = o.tenant_id AND w.storage_id = o.storage_id"
                         + " JOIN ma_workspace_access a ON a.tenant_id = w.tenant_id AND a.workspace_id = w.workspace_id"
                         + " WHERE o.physical_id = ? AND w.tenant_id = ? AND w.state = 'REMOVED'"
-                        + " AND w.workspace_kind = 'ROOT' AND a.actor_id = ? AND a.role = 'OWNER'",
-                Integer.class, physicalId, tenant, actor);
-        if (count != null && count > 0) {
+                        + " AND w.workspace_kind = 'ROOT' AND a.actor_id = ? AND a.role = 'OWNER'"
+                        + " ORDER BY w.workspace_id LIMIT 1",
+                String.class, physicalId, tenant, actor);
+        if (!ids.isEmpty()) {
             throw new ManagedAgentException(409, "workspace_storage_removed",
-                    "A removed workspace still owns this folder's storage. Restore it before importing another folder from the same parent directory.");
+                    "A removed workspace still owns this folder's storage. Restore it before importing another folder from the same parent directory.",
+                    Map.of("removedWorkspaceId", ids.get(0)));
         }
     }
 
