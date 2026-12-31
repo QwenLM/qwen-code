@@ -1415,20 +1415,9 @@ export class WorkerService {
       physicalKey,
       registrationRevision,
     );
-    // Materialize keeps caller-supplied keys to preserve per-request receipts.
-    const idempotencyKey =
-      registrationRevision === 1 &&
-      params.idempotencyKey &&
-      /^[A-Za-z0-9._:-]{1,116}$/.test(params.idempotencyKey.trim())
-        ? params.idempotencyKey.trim()
-        : `pw-reg-${workspaceId}`;
-    // Storage registration must converge across client keys after partial failure.
-    const storageIdempotencyKey = `pw-storage-${sha256Hex(
-      `${params.tenantId}\0${physicalKey}\0${workspaceId}`,
-    ).slice(0, 32)}`;
-
     if (this.#javaClient) {
-      await this.#javaClient.registerExternalStorage({
+      let registrationKey = `pw-reg-${workspaceId}`;
+      const storage = {
         tenantId: params.tenantId,
         providerId: this.#providerId,
         physicalKey,
@@ -1439,16 +1428,43 @@ export class WorkerService {
         isolationClass,
         privateOwnerActorId: params.actorId,
         ownerSelfRecovery: true,
-        idempotencyKey: storageIdempotencyKey,
-        requestId: newRequestId(),
-      });
+      };
+      try {
+        await this.#javaClient.registerExternalStorage({
+          ...storage,
+          idempotencyKey: `pw-storage-${sha256Hex(
+            `${params.tenantId}\0${physicalKey}\0${workspaceId}`,
+          ).slice(0, 32)}`,
+          requestId: newRequestId(),
+        });
+      } catch (error) {
+        if (
+          registrationRevision !== 1 ||
+          !(error instanceof GatewayError) ||
+          error.status !== 409 ||
+          error.code !== 'alias_conflict'
+        ) {
+          throw error;
+        }
+        // An older Gateway may have committed either step before upgrading.
+        // Replay its exact keys so Java checks the original request digests.
+        const legacyKey = params.idempotencyKey?.trim();
+        if (legacyKey && /^[A-Za-z0-9._:-]{1,116}$/.test(legacyKey)) {
+          registrationKey = legacyKey;
+        }
+        await this.#javaClient.registerExternalStorage({
+          ...storage,
+          idempotencyKey: `${registrationKey}:storage`,
+          requestId: newRequestId(),
+        });
+      }
 
       await this.#javaClient.materializeExternalWorkspace({
         tenantId: params.tenantId,
         registeredAliasId: workspaceId,
         displayName: cleanName,
         ownerActorId: params.actorId,
-        idempotencyKey: `${idempotencyKey}:workspace`,
+        idempotencyKey: `${registrationKey}:workspace`,
         requestId: newRequestId(),
       });
     }

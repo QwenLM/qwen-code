@@ -207,9 +207,9 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       `pw-storage-${sha256Hex(`tenant-1\0${physicalKey}\0${id}`).slice(0, 32)}`;
     expect(keys).toEqual([
       storageKeyFor(first.workspaceId),
-      'same-key:workspace',
+      `pw-reg-${first.workspaceId}:workspace`,
       storageKeyFor(first.workspaceId),
-      'same-key:workspace',
+      `pw-reg-${first.workspaceId}:workspace`,
       storageKeyFor(second.workspaceId),
       `pw-reg-${second.workspaceId}:workspace`,
     ]);

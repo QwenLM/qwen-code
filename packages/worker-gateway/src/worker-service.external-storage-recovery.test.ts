@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 describe('WorkerService external storage receipt recovery', () => {
-  it('replays deterministic Java storage receipt when materialize failed and client idempotency key changes', async () => {
+  it('replays both receipts when the client key changes before and after materialization commits', async () => {
     const store = new SqliteGatewayStore(':memory:');
     cleanups.push(() => store.close());
     const relay = {
@@ -42,6 +42,7 @@ describe('WorkerService external storage receipt recovery', () => {
     const storageByPhysicalKey = new Map<string, string>();
     const storageKeys: string[] = [];
     let materializeAttempts = 0;
+    let committedKey: string | undefined;
     const javaClient: JavaWorkspaceRegistrationClient = {
       registerExternalStorage: async (input) => {
         storageKeys.push(input.idempotencyKey);
@@ -76,10 +77,17 @@ describe('WorkerService external storage receipt recovery', () => {
         });
         return { tenantWorkspaceId: input.tenantWorkspaceId };
       },
-      materializeExternalWorkspace: async () => {
+      materializeExternalWorkspace: async ({ idempotencyKey }) => {
         materializeAttempts += 1;
         if (materializeAttempts === 1) {
           throw new Error('simulated Java materialize timeout');
+        }
+        if (!committedKey) {
+          committedKey = idempotencyKey;
+          throw new Error('lost materialization response');
+        }
+        if (committedKey !== idempotencyKey) {
+          throw new GatewayError(409, 'external_workspace_conflict', 'Exists');
         }
         return { materialized: true };
       },
@@ -114,22 +122,87 @@ describe('WorkerService external storage receipt recovery', () => {
     expect(storageReceipts.size).toBe(1);
     expect(service.listWorkspaces('tenant-1', 'alice')).toEqual([]);
 
+    await expect(
+      service.registerWorkspace({
+        ...base,
+        idempotencyKey: 'client-attempt-2',
+      }),
+    ).rejects.toThrow('lost materialization response');
+    expect(service.listWorkspaces('tenant-1', 'alice')).toEqual([]);
     const rebound = await service.registerWorkspace({
       ...base,
-      idempotencyKey: 'client-attempt-2',
+      idempotencyKey: 'client-attempt-3',
     });
     expect(rebound.workspaceId).toBe(
       storageByPhysicalKey.get(rebound.physicalKey),
     );
     expect(storageByPhysicalKey.size).toBe(1);
     expect(storageReceipts.size).toBe(1);
-    expect(storageKeys).toHaveLength(2);
-    expect(storageKeys[0]).toBe(storageKeys[1]);
+    expect(storageKeys).toHaveLength(3);
+    expect(new Set(storageKeys).size).toBe(1);
     expect(storageKeys[0]).toMatch(/^pw-storage-[0-9a-f]{32}$/);
     expect(service.listWorkspaces('tenant-1', 'alice')).toHaveLength(1);
     expect(service.listWorkspaces('tenant-1', 'alice')[0]?.workspaceId).toBe(
       rebound.workspaceId,
     );
+  });
+
+  it('recovers a pending legacy registration only with matching Java receipts', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const keys: string[] = [];
+    const service = new WorkerService({
+      store,
+      relay: {
+        send: async () => ({
+          status: 200,
+          body: JSON.stringify({ allowed: true, canonicalRoot: '/repo' }),
+        }),
+      } as unknown as RelayCoordinator,
+      hasActiveStream: () => true,
+      providerId: 'worker-gateway',
+      javaClient: {
+        registerExternalStorage: async ({ idempotencyKey, isolationClass }) => {
+          keys.push(idempotencyKey);
+          if (idempotencyKey !== 'pending:storage') {
+            throw new GatewayError(409, 'alias_conflict', 'Already registered');
+          }
+          if (isolationClass !== 'session') {
+            throw new GatewayError(409, 'idempotency_conflict', 'Mismatch');
+          }
+          return {};
+        },
+        materializeExternalWorkspace: async ({ idempotencyKey }) => {
+          keys.push(idempotencyKey);
+          return {};
+        },
+      },
+    });
+    const token = service.createEnrollmentToken('tenant', 'owner', 'Node');
+    const { nodeId } = service.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'linux',
+    });
+    const request = {
+      tenantId: 'tenant',
+      actorId: 'owner',
+      nodeId,
+      path: '/repo',
+      idempotencyKey: 'pending',
+    };
+    await expect(
+      service.registerWorkspace({ ...request, isolationClass: 'workspace' }),
+    ).rejects.toMatchObject({ code: 'idempotency_conflict' });
+    expect(service.listWorkspaces('tenant', 'owner')).toEqual([]);
+    await service.registerWorkspace(request);
+    expect(keys).toEqual([
+      expect.stringMatching(/^pw-storage-/),
+      'pending:storage',
+      keys[0],
+      'pending:storage',
+      'pending:workspace',
+    ]);
+    expect(service.listWorkspaces('tenant', 'owner')).toHaveLength(1);
   });
 
   it('derives distinct storage idempotency keys for distinct physicalKeys', async () => {

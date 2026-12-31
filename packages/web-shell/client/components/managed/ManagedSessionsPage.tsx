@@ -3320,6 +3320,7 @@ function ManagedSessionsContent({
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}
           onSelectWorkspace={workersNav.leave(onSelectWorkspace)}
+          onClearWorkspace={() => onSessionWorkspaceChange?.(null)}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
           onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}

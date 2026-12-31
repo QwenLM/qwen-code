@@ -411,6 +411,7 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       });
       await flushMicrotasks();
       expect(refresh).toHaveBeenCalledTimes(2);
+      expect(refresh.mock.calls.flat().filter(Boolean)).toEqual([]);
       expect(latest.workspaces).toEqual([]);
 
       succeed = true;
@@ -419,6 +420,7 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       });
       await flushMicrotasks();
       expect(refresh).toHaveBeenCalledTimes(3);
+      expect(refresh).toHaveBeenLastCalledWith(ws.workspaceId);
       expect(latest.workspaces).toEqual([]);
     } finally {
       unsubscribe();

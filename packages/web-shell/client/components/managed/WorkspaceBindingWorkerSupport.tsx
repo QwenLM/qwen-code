@@ -46,7 +46,7 @@ export interface WorkspaceBindingWorkerSupportOptions {
   readonly hasPendingWorkspace: boolean;
   readonly busy: boolean;
   readonly managedModeLabel: string;
-  readonly onRefreshRevision: () => void;
+  readonly onRefreshRevision: (removedWorkspaceId?: string) => void;
   readonly onCloseDirectoryPicker: () => void;
   readonly onCloseWorkspaceDialog: () => void;
   readonly onWorkspaceCreationOpenChange?: (open: boolean) => void;
@@ -99,8 +99,8 @@ export function useWorkspaceBindingWorkerSupport({
   onRefreshRevisionRef.current = onRefreshRevision;
   useEffect(
     () =>
-      subscribeManagedWorkspaceRefresh(providerStorageKey, () => {
-        onRefreshRevisionRef.current();
+      subscribeManagedWorkspaceRefresh(providerStorageKey, (removedId) => {
+        onRefreshRevisionRef.current(removedId);
       }),
     [providerStorageKey],
   );

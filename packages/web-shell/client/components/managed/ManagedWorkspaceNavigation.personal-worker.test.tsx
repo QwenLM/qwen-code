@@ -5,15 +5,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, type ComponentProps } from 'react';
+import { act, type ComponentProps, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { createDeferred } from '../../test/deferred';
 import {
   PersonalWorkerCatalogContext,
+  PersonalWorkerCatalogProvider,
   type PersonalWorkerCatalogValue,
 } from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  jsonResponse,
+  makePersonalWorkspace,
+  makeWorkerNode,
+} from './compute-nodes/personal-worker-test-fixtures';
+import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { WorkerGatewayClientError } from './compute-nodes/worker-gateway-client';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -670,6 +677,70 @@ describe('Personal worker workspace navigation', () => {
       expect(dialog().querySelector('pre')?.textContent).toBe('-old\n+new');
       expect(dialog().textContent).not.toContain('Failed to load changes');
       expect(dialog().textContent).not.toContain('Try again');
+    });
+
+    it('drops the selected empty group on confirmed removal', async () => {
+      const binding = makePersonalWorkspace({ workspaceId, markerId: 'm' });
+      let removed = false;
+      function Navigation() {
+        const [selected, setSelected] = useState<string | undefined>(
+          workspaceId,
+        );
+        return (
+          <ManagedWorkspaceNavigation
+            {...props}
+            sessionId={undefined}
+            workspaceId={selected}
+            onClearWorkspace={() => setSelected(undefined)}
+          />
+        );
+      }
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogProvider
+              enabled
+              managedProviderStorageKey={provider.storageKey}
+              request={async (path) => {
+                if (path.endsWith('/manage')) {
+                  removed = true;
+                  list.mockResolvedValue({ supported: true, data: [] });
+                  return jsonResponse({ ok: true });
+                }
+                if (path.endsWith('/git'))
+                  return jsonResponse({ branch: 'main', changed: 0 });
+                if (path.endsWith('/workspaces'))
+                  return jsonResponse({ workspaces: removed ? [] : [binding] });
+                return jsonResponse({ nodes: [makeWorkerNode()] });
+              }}
+            >
+              <Navigation />
+            </PersonalWorkerCatalogProvider>
+          </I18nProvider>,
+        );
+      });
+      await open();
+      await act(async () => item('Remove workspace').click());
+      await act(async () => item('Remove workspace').click());
+      expect(removed).toBe(true);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(group(workspaceId)).toBeNull();
+    });
+
+    it('keeps session and unrelated selections on removal or pagination', async () => {
+      const onClearWorkspace = vi.fn();
+      await render({ workspaceId, onClearWorkspace }, catalog);
+      const refresh = (removedId?: string) =>
+        act(async () =>
+          notifyManagedWorkspaceRefresh(provider.storageKey, removedId),
+        );
+      await refresh(workspaceId);
+      await render({ sessionId: undefined }, catalog);
+      list.mockResolvedValue({ supported: true, data: [], nextCursor: 'next' });
+      await refresh();
+      await refresh('pw_0000000000000000');
+      expect(group(workspaceId)).not.toBeNull();
+      expect(onClearWorkspace).not.toHaveBeenCalled();
     });
 
     it('requires explicit confirmation and keeps a rejected removal visible', async () => {

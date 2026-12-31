@@ -12,6 +12,7 @@ import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type {
   DirectoryListResult,
   WorkerGatewayNode,
@@ -174,6 +175,26 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     act(() => root.unmount());
     container.remove();
     sessionStorage.clear();
+  });
+
+  it('clears a removed draft target without switching to the local default', async () => {
+    const key = `qwen-managed-workspace-selection:${provider.storageKey}`;
+    const workspaceId = 'pw_0123456789abcdef';
+    sessionStorage.setItem(key, workspaceId);
+    const get = vi.fn().mockResolvedValue({
+      workspaceId,
+      displayName: 'Worker',
+      state: 'active',
+      canCreateSession: true,
+    });
+    provider.workspaceBinding = { ...provider.workspaceBinding!, get };
+    await renderDialog();
+    expect(get).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      notifyManagedWorkspaceRefresh(provider.storageKey, workspaceId);
+    });
+    expect(sessionStorage.getItem(key)).toBe('');
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it('syncs child path immediately and blocks submission while child listing is still loading', async () => {

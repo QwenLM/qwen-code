@@ -257,13 +257,16 @@ export function usePersonalWorkerCatalogController({
   >(() => {
     if (!client) return undefined;
     return async (workspaceId, action, signal) => {
+      let removedWorkspaceId: string | undefined;
       try {
         await client.manageWorkspace(workspaceId, action, signal);
+        if (action.operation === 'remove') removedWorkspaceId = workspaceId;
       } finally {
         notifyPersonalWorkerCatalogRefresh();
-        if (managedProviderStorageKey) {
-          notifyManagedWorkspaceRefresh(managedProviderStorageKey);
-        }
+        notifyManagedWorkspaceRefresh(
+          managedProviderStorageKey,
+          removedWorkspaceId,
+        );
       }
     };
   }, [client, managedProviderStorageKey]);
