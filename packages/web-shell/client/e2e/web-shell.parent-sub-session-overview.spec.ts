@@ -224,6 +224,9 @@ for (const mobile of [false, true]) {
       const followUpDialog = page.getByTestId('subsessions-follow-up-dialog');
       await expect(followUpDialog).toBeVisible();
       await expect(followUpDialog.getByRole('textbox')).toBeFocused();
+      await page.screenshot({
+        path: testInfo.outputPath('batch-follow-up.png'),
+      });
       await page.keyboard.press('Escape');
       await expect(followUpDialog).toHaveCount(0);
       await expect(panel).toBeVisible();
