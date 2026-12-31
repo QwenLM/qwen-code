@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from 'react';
 import { measureSessionTitleScroll } from '../components/sidebar/sessionTitleScroll';
+import { SCHEDULED_TASK_RUN_TIME_SUFFIX } from '../components/sidebar/scheduled-task-session-groups';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 
 interface SessionRowProps extends HTMLAttributes<HTMLDivElement> {
@@ -63,15 +64,89 @@ export const SessionRow = forwardRef<HTMLDivElement, SessionRowProps>(
   },
 );
 
+function rangeTextWithin(
+  ownerDocument: Document,
+  range: Range,
+  node: Node,
+): string | null {
+  if (!range.intersectsNode(node)) return null;
+  const intersection = range.cloneRange();
+  const nodeRange = ownerDocument.createRange();
+  nodeRange.selectNodeContents(node);
+  if (intersection.compareBoundaryPoints(Range.START_TO_START, nodeRange) < 0) {
+    intersection.setStart(nodeRange.startContainer, nodeRange.startOffset);
+  }
+  if (intersection.compareBoundaryPoints(Range.END_TO_END, nodeRange) > 0) {
+    intersection.setEnd(nodeRange.endContainer, nodeRange.endOffset);
+  }
+  return intersection.toString();
+}
+
 function copyTitleSelection(event: ClipboardEvent<HTMLSpanElement>) {
-  const selection = event.currentTarget.ownerDocument.getSelection();
+  const outer = event.currentTarget;
+  const selection = outer.ownerDocument.getSelection();
   if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
   const range = selection.getRangeAt(0);
-  const title = event.currentTarget.querySelector('[data-desktop-title]');
-  if (!title || !title.contains(range.commonAncestorContainer)) return;
-  // Native copy inserts a line break between the two flex items.
-  event.clipboardData.setData('text/plain', range.toString());
+  const title = outer.querySelector('[data-desktop-title]');
+  if (!title || !range.intersectsNode(title)) return;
+  if (title.contains(range.commonAncestorContainer)) {
+    // Native copy inserts a line break between the two flex items.
+    event.clipboardData.setData('text/plain', range.toString());
+    event.preventDefault();
+    return;
+  }
+  if (
+    !outer.contains(range.startContainer) ||
+    !outer.contains(range.endContainer)
+  ) {
+    return;
+  }
+  const titleText = rangeTextWithin(outer.ownerDocument, range, title);
+  if (titleText === null) return;
+  const snippet = Array.from(outer.children).find((child) => child !== title);
+  const snippetText = snippet
+    ? rangeTextWithin(outer.ownerDocument, range, snippet)
+    : null;
+  event.clipboardData.setData(
+    'text/plain',
+    snippetText ? `${titleText}\n${snippetText}` : titleText,
+  );
   event.preventDefault();
+}
+
+interface TitleSuffixMatch {
+  index: number;
+  separator: ' · ' | ' ';
+  token: string;
+  tokenDir: 'auto' | 'ltr';
+}
+
+function matchTitleSuffix(
+  label: string,
+  desktop: boolean,
+): TitleSuffixMatch | null {
+  if (!desktop) return null;
+  const stamp = SCHEDULED_TASK_RUN_TIME_SUFFIX.exec(label);
+  if (stamp && stamp.index > 0) {
+    return {
+      index: stamp.index,
+      separator: ' · ',
+      token: stamp[1],
+      tokenDir: 'auto',
+    };
+  }
+  const match =
+    / (?:· ([A-Za-z0-9_.\-/]{1,24}|[\p{L}\p{N}_.\-/]{1,10})|(#\d{1,10}|S\d{1,3}\.\d{1,3}))$/u.exec(
+      label,
+    );
+  if (!match || match.index <= 0) return null;
+  const tag = match[1];
+  return {
+    index: match.index,
+    separator: tag ? ' · ' : ' ',
+    token: tag ?? match[2],
+    tokenDir: tag ? 'auto' : 'ltr',
+  };
 }
 
 export function SessionTitle({
@@ -83,17 +158,7 @@ export function SessionTitle({
   desktop?: boolean;
   snippet?: string;
 }) {
-  const suffixMatch = desktop
-    ? / (?:· ([\p{L}\p{N}_-]{1,10}|\d{2}-\d{2} \d{2}:\d{2})|(#\d{1,10}|S\d{1,3}\.\d{1,3}))$/u.exec(
-        label,
-      )
-    : null;
-  // `$` can match before a trailing line break; only split at the true end so
-  // the original label (including whitespace) is preserved.
-  const suffix =
-    suffixMatch && suffixMatch.index + suffixMatch[0].length === label.length
-      ? suffixMatch
-      : null;
+  const suffix = matchTitleSuffix(label, desktop);
   return (
     <span
       className={styles.sessionText}
@@ -104,14 +169,12 @@ export function SessionTitle({
         className={styles.sessionTextInner}
         data-desktop-title={desktop || undefined}
       >
-        {suffix && suffix.index > 0 ? (
+        {suffix ? (
           <>
             <span>{label.slice(0, suffix.index)}</span>
             <span>
-              {suffix[1] ? ' · ' : ' '}
-              <bdi dir={suffix[1] ? 'auto' : 'ltr'}>
-                {suffix[1] ?? suffix[2]}
-              </bdi>
+              {suffix.separator}
+              <bdi dir={suffix.tokenDir}>{suffix.token}</bdi>
             </span>
           </>
         ) : (

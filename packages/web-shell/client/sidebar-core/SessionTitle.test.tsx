@@ -10,6 +10,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
+import { SCHEDULED_TASK_RUN_TIME_SUFFIX } from '../components/sidebar/scheduled-task-session-groups';
 import { SessionTitle } from './SessionRow';
 
 function title(label: string, desktop = true) {
@@ -26,6 +27,9 @@ it.each([
   ' · 移动端',
   ' · تجربة',
   ' · 12-30 09:05',
+  ' · v2.1',
+  ' · feat/sidebar',
+  ' · customer-acme',
   ' #23104',
   ' S4.6',
 ])('keeps %s separate without rewriting the label or snippet', (suffix) => {
@@ -40,14 +44,30 @@ it.each([
   expect(inner.nextElementSibling?.textContent).toBe('match');
 });
 
+it('shares the scheduled run timestamp grammar with sidebar grouping', () => {
+  const stamp = SCHEDULED_TASK_RUN_TIME_SUFFIX.exec(
+    'Nightly dependency audit · 12-30 09:05',
+  );
+  expect(stamp?.[1]).toBe('12-30 09:05');
+  const prefix = 'Nightly dependency audit';
+  const inner = title(`${prefix}${stamp![0]}`);
+  expect(inner.textContent).toBe(`${prefix}${stamp![0]}`);
+  expect(inner.firstElementChild?.textContent).toBe(prefix);
+  expect(inner.lastElementChild?.textContent).toBe(stamp![0]);
+  expect(inner.querySelector('bdi')?.textContent).toBe(stamp![1]);
+});
+
 it.each([
   '短标题',
   '请检查切换工作区后为什么找不到之前的会话',
   '文档 · 这是一段不能作为标签的自然语言',
+  '文档 · 短句 仍然完整',
   '修复 #23104 后续',
   'CSS4.6',
   'S4.6',
   ' · 桌面端',
+  ' · v2.1',
+  'Customer · abcdefghijklmnopqrstuvwxy',
   '修复工作区切换后会话列表丢失的问题 · 桌面端\n',
   'Fix #23104\n',
 ])('leaves %s intact for end truncation', (label) => {
@@ -56,7 +76,7 @@ it.each([
   expect(inner.childElementCount).toBe(0);
 });
 
-it('handles only nonempty selections contained in the split title', () => {
+it('copies split title selections and title-to-snippet selections without flex breaks', () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -67,7 +87,9 @@ it('handles only nonempty selections contained in the split title', () => {
         <SessionTitle desktop label="Fix list #23104" snippet="match" />,
       );
     });
+    const outer = host.querySelector('[data-web-shell-session-title]')!;
     const inner = host.querySelector('[data-desktop-title]')!;
+    const snippet = inner.nextElementSibling!;
     const range = document.createRange();
     range.selectNodeContents(inner);
     range.setStart(inner.firstChild!.firstChild!, 4);
@@ -81,13 +103,40 @@ it('handles only nonempty selections contained in the split title', () => {
       inner.querySelector('span')!.dispatchEvent(event);
       return event.defaultPrevented;
     };
+
     expect(copy()).toBe(true);
-    expect(setData).toHaveBeenCalledWith('text/plain', 'list #23104');
-    range.setEndAfter(inner.nextElementSibling!);
+    expect(setData).toHaveBeenLastCalledWith('text/plain', 'list #23104');
+
+    range.setEnd(snippet.firstChild!, snippet.textContent!.length);
+    expect(copy()).toBe(true);
+    expect(setData).toHaveBeenLastCalledWith(
+      'text/plain',
+      'list #23104\nmatch',
+    );
+
+    const snippetOnly = document.createRange();
+    snippetOnly.selectNodeContents(snippet);
+    selection.removeAllRanges();
+    selection.addRange(snippetOnly);
     expect(copy()).toBe(false);
+
+    const extra = document.createElement('span');
+    extra.textContent = 'outside';
+    host.append(extra);
+    const outsideRange = document.createRange();
+    outsideRange.setStart(inner.firstChild!.firstChild!, 4);
+    outsideRange.setEnd(extra.firstChild!, 3);
+    selection.removeAllRanges();
+    selection.addRange(outsideRange);
+    expect(copy()).toBe(false);
+
     range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
     expect(copy()).toBe(false);
-    expect(setData).toHaveBeenCalledTimes(1);
+
+    expect(outer.textContent).toContain('Fix list #23104');
+    expect(setData).toHaveBeenCalledTimes(2);
   } finally {
     selection.removeAllRanges();
     act(() => root.unmount());
