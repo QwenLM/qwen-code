@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
 import {
   mkdir,
   mkdtemp,
@@ -13,6 +14,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -45,6 +47,40 @@ async function makeTempDir(prefix: string): Promise<string> {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
   tempDirs.push(dir);
   return dir;
+}
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        server.close(() => reject(new Error('Expected a TCP port.')));
+        return;
+      }
+      const { port } = address;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function exitCodeWithin(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<number | null> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve(child.exitCode);
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('worker-gateway did not exit after IPC disconnect.'));
+    }, timeoutMs);
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
 }
 
 afterEach(async () => {
@@ -109,6 +145,53 @@ describe('bundled worker-gateway resolution, trust anchor, and token auto-genera
         await gateway.stop();
       }
     },
+  );
+
+  it.each(['ready', 'before-ready'] as const)(
+    'exits when launcher IPC disconnects from the real worker-gateway entry (%s)',
+    async (mode) => {
+      const entry = await realpath(
+        path.resolve(import.meta.dirname, '../../worker-gateway/dist/cli.js'),
+      );
+      const [publicPort, providerPort, proxyPort] = await Promise.all([
+        freePort(),
+        freePort(),
+        freePort(),
+      ]);
+      const child = spawn(process.execPath, [entry], {
+        env: {
+          ...process.env,
+          WORKER_GATEWAY_PUBLIC_HOST: '127.0.0.1',
+          WORKER_GATEWAY_PUBLIC_PORT: String(publicPort),
+          WORKER_GATEWAY_PROVIDER_PORT: String(providerPort),
+          WORKER_GATEWAY_PROXY_PORT: String(proxyPort),
+          WORKER_GATEWAY_DB_PATH: ':memory:',
+          WORKER_GATEWAY_PROVIDER_TOKEN: 'provider-token-123456',
+          WORKER_GATEWAY_MANAGEMENT_TOKEN: 'management-token-123456',
+        },
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      });
+      let stdout = '';
+      child.stdout!.setEncoding('utf8');
+      child.stdout!.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      try {
+        if (mode === 'ready') {
+          await vi.waitFor(
+            () => expect(stdout).toContain('[worker-gateway] listening'),
+            { timeout: 15_000 },
+          );
+        }
+        if (child.connected) child.disconnect();
+        await expect(exitCodeWithin(child, 6_000)).resolves.toBe(0);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
+      }
+    },
+    25_000,
   );
 
   it('preserves an explicit management token with managementTokenExplicit=true', async () => {

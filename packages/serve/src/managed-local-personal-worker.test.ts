@@ -38,6 +38,7 @@ if (action === 'connect') {
         leases: [
           {},
           { storageId: 'x', leaseId: 'a'.repeat(2049), runtimeInstanceId: 'x' },
+          { storageId: 'workspace', leaseId: '   ', runtimeInstanceId: 'runtime' },
           { storageId: 'workspace', leaseId: 'lease', runtimeInstanceId: 'runtime', token: 'not-forwarded' },
           { storageId: 'second', leaseId: 'lease2', runtimeInstanceId: 'runtime2' },
         ],
@@ -383,6 +384,77 @@ describe('ManagedLocalPersonalWorker', () => {
     await worker.stop();
     await expectState('offline');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'escalates to SIGKILL on the whole detached process group when SIGTERM is ignored',
+    async () => {
+      await writeFile(
+        entry,
+        `
+import { appendFileSync, writeFileSync } from 'node:fs';
+const [, action, ...args] = process.argv.slice(2);
+const option = name => args.find(a => a.startsWith('--' + name + '=')).split('=')[1];
+const config = option('config');
+if (action === 'connect') {
+  let token = '';
+  for await (const part of process.stdin) token += part;
+  writeFileSync(config, JSON.stringify({ version: 1, nodeId: 'node', deviceToken: 'device-secret', serverUrl: option('server'), displayName: token, allowedRoots: args.filter(a => a.startsWith('--root=')).map(a => a.slice(7)), allowShell: !args.includes('--no-shell') }), { mode: 0o600 });
+  writeFileSync(config + '.env.json', JSON.stringify({ PATH: process.env.PATH }));
+} else if (action === 'start') {
+  process.on('SIGTERM', () => {});
+  const { spawn } = await import('node:child_process');
+  const grand = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  appendFileSync('grand', String(grand.pid) + '\\n');
+  process.on('message', () => process.send({ type: 'worker.files', leases: [] }));
+  setInterval(() => {}, 1000);
+}
+`,
+      );
+      const timeouts: Array<() => void> = [];
+      const realSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation(((
+          handler: TimerHandler,
+          delay?: number,
+          ...rest: unknown[]
+        ) => {
+          if (delay === 5_000 && typeof handler === 'function') {
+            timeouts.push(() =>
+              (handler as (...a: unknown[]) => void)(...rest),
+            );
+            return 0 as unknown as ReturnType<typeof setTimeout>;
+          }
+          return realSetTimeout(handler, delay, ...rest);
+        }) as typeof setTimeout);
+      try {
+        await worker.pair(input);
+        await worker.start();
+        const child = worker['child']!;
+        await vi.waitFor(
+          () => expect(readFileSync(file('grand'), 'utf8')).toMatch(/^\d+\n$/),
+          { timeout: 5_000 },
+        );
+        const grandPid = Number(readFileSync(file('grand'), 'utf8').trim());
+        expect(process.kill(-child.pid!, 0)).toBe(true);
+        const closing = worker.close();
+        await vi.waitFor(() => expect(timeouts).toHaveLength(1), {
+          timeout: 5_000,
+        });
+        timeouts.pop()!();
+        await closing;
+        await vi.waitFor(
+          () => {
+            expect(() => process.kill(child.pid!, 0)).toThrow();
+            expect(() => process.kill(grandPid, 0)).toThrow();
+          },
+          { timeout: 5_000 },
+        );
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    },
+  );
 
   it('cleans failed enrollment and masks malformed credentials', async () => {
     await expect(

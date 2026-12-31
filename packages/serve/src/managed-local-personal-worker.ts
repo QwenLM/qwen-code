@@ -313,7 +313,18 @@ export class ManagedLocalPersonalWorker {
     const closed = new Promise<void>((resolve) =>
       child.once('close', () => resolve()),
     );
-    const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
+    const timer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      if (process.platform !== 'win32' && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+          return;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+        }
+      }
+      child.kill('SIGKILL');
+    }, 5_000);
     try {
       child.kill('SIGTERM');
       await closed;
