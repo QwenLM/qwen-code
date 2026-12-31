@@ -669,13 +669,16 @@ describe('Composer', () => {
       expect(props.floatSuggestionsAbove).toBe(true);
       act(() => {
         props.onSuggestionsVisibilityChange?.(true);
+        props.onSuggestionsOverlayChange?.(true);
       });
       expect(lastFrame()).toContain('Footer');
       expect(onSuggestionsOverlayChange).toHaveBeenLastCalledWith(true);
 
+      // Inline fallback (e.g. Ctrl+R reverse search) hides Footer and clears overlay
       act(() => {
-        props.onSuggestionsVisibilityChange?.(false);
+        props.onSuggestionsOverlayChange?.(false);
       });
+      expect(lastFrame()).not.toContain('Footer');
       expect(onSuggestionsOverlayChange).toHaveBeenLastCalledWith(false);
       unmount();
     });

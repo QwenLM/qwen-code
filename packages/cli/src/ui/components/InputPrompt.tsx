@@ -172,6 +172,11 @@ export interface InputPromptProps {
    */
   floatSuggestionsAbove?: boolean;
   /**
+   * Reports whether suggestions are currently rendered as a floating overlay
+   * above the input (false when inline, e.g. Ctrl+R reverse search).
+   */
+  onSuggestionsOverlayChange?: (open: boolean) => void;
+  /**
    * Reports whether any input-area handler will consume a Tab keystroke
    * (autocomplete dropdown, followup prompt suggestion, or mid-input ghost
    * text). AppContainer feeds this into useAutoAcceptIndicator's
@@ -219,6 +224,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   showShortcuts,
   onSuggestionsVisibilityChange,
   floatSuggestionsAbove = false,
+  onSuggestionsOverlayChange,
   onTabConsumerChange,
   vimHandleInput,
   isEmbeddedShellFocused,
@@ -2501,13 +2507,25 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     shouldShowSuggestions &&
     (suggestionDisplayProps.isLoading ||
       suggestionDisplayProps.suggestions.length > 0);
+  // Keep Ctrl+R reverse search inline below the `(r:)` prompt so transcript
+  // scrolling (Shift+Up/Down) and editor-parity placement stay intact.
+  const shouldFloatSuggestions =
+    floatSuggestionsAbove && !reverseSearchActive && !commandSearchActive;
+  const suggestionsOverlayActive =
+    shouldFloatSuggestions && hasRenderableSuggestions;
+
+  useEffect(() => {
+    onSuggestionsOverlayChange?.(suggestionsOverlayActive);
+    return () => onSuggestionsOverlayChange?.(false);
+  }, [suggestionsOverlayActive, onSuggestionsOverlayChange]);
+
   const suggestionsNode = hasRenderableSuggestions ? (
     <SuggestionsDisplay
       suggestions={suggestionDisplayProps.suggestions}
       activeIndex={suggestionDisplayProps.activeIndex}
       isLoading={suggestionDisplayProps.isLoading}
       width={
-        floatSuggestionsAbove
+        shouldFloatSuggestions
           ? Math.max(1, suggestionsWidth - 4)
           : suggestionsWidth
       }
@@ -2566,7 +2584,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         audioLevel={voiceInput.audioLevel}
       />
       <Box flexDirection="column">
-        {floatSuggestionsAbove && suggestionsNode && (
+        {shouldFloatSuggestions && suggestionsNode && (
           <Box
             position="absolute"
             bottom="100%"
@@ -2610,7 +2628,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           }
         />
       </Box>
-      {!floatSuggestionsAbove && suggestionsNode && (
+      {!shouldFloatSuggestions && suggestionsNode && (
         <Box marginLeft={2} marginRight={2}>
           {suggestionsNode}
         </Box>

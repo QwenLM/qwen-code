@@ -88,20 +88,16 @@ export const Composer = ({
   // local to Composer because nothing outside this component needs the
   // narrow signal.
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [floatingSuggestionsOpen, setFloatingSuggestionsOpen] = useState(false);
   const clipboardUnavailableShownRef = useRef(false);
   const floatSuggestionsAbove =
     uiState.useTerminalBuffer && uiState.terminalHeight >= 16;
 
   useEffect(() => {
-    const active = showSuggestions && floatSuggestionsAbove && showInput;
+    const active = floatingSuggestionsOpen && showInput;
     onSuggestionsOverlayChange?.(active);
     return () => onSuggestionsOverlayChange?.(false);
-  }, [
-    showSuggestions,
-    floatSuggestionsAbove,
-    showInput,
-    onSuggestionsOverlayChange,
-  ]);
+  }, [floatingSuggestionsOpen, showInput, onSuggestionsOverlayChange]);
 
   // Broad signal — any input-area Tab consumer. Forwarded to AppContainer
   // via UIActionsContext so useAutoAcceptIndicator's `shouldBlockTab` can
@@ -194,6 +190,7 @@ export const Composer = ({
           onToggleShortcuts={handleToggleShortcuts}
           showShortcuts={showShortcuts}
           onSuggestionsVisibilityChange={setShowSuggestions}
+          onSuggestionsOverlayChange={setFloatingSuggestionsOpen}
           onTabConsumerChange={handleTabConsumerChange}
           floatSuggestionsAbove={floatSuggestionsAbove}
           focus={!uiState.isStatusLineDialogOpen && !isBackgrounded}
@@ -224,7 +221,7 @@ export const Composer = ({
           all. The status-line picker also keeps its inactive input visible. */}
       {(showInput || !uiState.isConfigInitialized) &&
         (!showSuggestions ||
-          floatSuggestionsAbove ||
+          floatingSuggestionsOpen ||
           uiState.isStatusLineDialogOpen) &&
         (showShortcuts && !uiState.isStatusLineDialogOpen ? (
           <KeyboardShortcuts />
