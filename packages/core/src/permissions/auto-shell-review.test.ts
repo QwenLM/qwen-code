@@ -733,6 +733,10 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       for (const command of [
         'printf x > $HOME/.qwen/memories/alias/../settings.json',
         'printf x > ${HOME}/.qwen/memories/alias/../settings.json',
+        // Drive-letter spelling of the same path (the store path itself
+        // on Windows): collapsing `alias/..` there would classify the
+        // write as the exempt store instead of `.qwen/settings.json`.
+        `printf x > ${store.replaceAll('\\', '/')}/alias/../settings.json`,
       ]) {
         expect(await review(command, { cwd: tmp })).toEqual({
           shouldReview: true,

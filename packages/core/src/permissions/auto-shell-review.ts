@@ -1705,7 +1705,14 @@ function containsProtectedPathFragment(
     // after a symlink component would hide the kernel target from
     // classification (see expandHomePrefix).
     const resolved = /^[A-Za-z]:[\\/]/.test(expanded)
-      ? path.win32.normalize(expanded).replaceAll('\\', '/')
+      ? // Drive-letter spelling: swap separators and collapse `.`/empty
+        // segments only. `path.win32.normalize` would also collapse
+        // `alias/..` lexically, hiding the kernel target (see above);
+        // the regex, not normalize, is what recognizes the drive letter.
+        expanded
+          .replaceAll('\\', '/')
+          .replace(/\/{2,}/g, '/')
+          .replace(/\/\.(?=\/|$)/g, '')
       : path.isAbsolute(expanded) || !cwd
         ? expanded
         : `${cwd.replace(/[\\/]+$/, '')}${path.sep}${expanded
@@ -1713,6 +1720,16 @@ function containsProtectedPathFragment(
             .replace(/^\.\//, '')
             .replace(/\/\.(?=\/|$)/g, '')}`;
     if (isProtectedWritePath(resolved)) return true;
+    // Also probe the lexically collapsed drive-letter spelling: with no
+    // symlink in between that is where the write lands, and predicate
+    // consumers may only recognize the normalized form. Either spelling
+    // being protected forces review.
+    if (
+      /^[A-Za-z]:[\\/]/.test(expanded) &&
+      isProtectedWritePath(path.win32.normalize(expanded).replaceAll('\\', '/'))
+    ) {
+      return true;
+    }
   }
   return false;
 }

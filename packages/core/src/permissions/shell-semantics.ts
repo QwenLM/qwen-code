@@ -2754,6 +2754,20 @@ function isDynamicShellPath(word: string): boolean {
   return word.includes('$') || word.includes('`');
 }
 
+/**
+ * Collapse a `cd` target the way bash's default logical mode does:
+ * `alias/..` is stripped textually, so the shell lands in the spelled
+ * parent even when `alias` is a symlink elsewhere. Direct write paths
+ * keep their spelled `..` for kernel-order classification; only the
+ * cwd bookkeeping for later segments is logical. `cd -P` opts out and
+ * keeps the kernel-order spelling.
+ */
+function collapseLogicalCdTarget(resolved: string): string {
+  const unc = resolved.startsWith('//') && !resolved.startsWith('///');
+  const normalized = nodePath.posix.normalize(resolved);
+  return unc && !normalized.startsWith('//') ? `/${normalized}` : normalized;
+}
+
 function resolveCdTargetCwd(
   command: string,
   cwd: string,
@@ -2812,9 +2826,10 @@ function resolveCdTargetCwd(
         (target === '~' || target.startsWith('~/')))) &&
     !isShellAbsolutePath(target);
 
+  const resolvedTarget = resolvePath(target, cwd, targetBare);
   return {
     kind: 'static',
-    cwd: resolvePath(target, cwd, targetBare),
+    cwd: physical ? resolvedTarget : collapseLogicalCdTarget(resolvedTarget),
     cwdUnknown: targetIsDecoded || (cwdUnknown && !isShellAbsolutePath(target)),
     physical,
     redirects,

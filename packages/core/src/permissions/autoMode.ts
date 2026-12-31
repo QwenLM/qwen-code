@@ -559,6 +559,40 @@ function getAutoModeWritePathCandidates(filePath: string): string[] {
   return [...candidates];
 }
 
+/**
+ * Whether the target a store-spelled write actually lands on is still
+ * inside an exempt store root. The spelled candidate alone cannot
+ * decide this: a link inside the store can point anywhere
+ * (`memories/notes.md -> ~/.ssh/authorized_keys`), and no dangerous
+ * directory/file list covers every sensitive target, so the exemption
+ * follows the resolved bytes. A whole-store symlink stays exempt
+ * because its resolved root is one of the roots checked here; a link
+ * escaping the store, or landing in nested `.qwen` config, does not.
+ */
+function resolvedTargetStaysInExemptStore(filePath: string): boolean {
+  const resolved = collapseDotAndEmptySegments(
+    normalizePathForAutoModePattern(realpathNearestExisting(filePath)),
+  );
+  if (resolved.split('/').includes('..')) return false;
+  const roots = new Set<string>();
+  for (const root of getNormalizedUserAutoMemoryRoots()) {
+    if (isExemptResolvedStoreRoot(root)) roots.add(root);
+  }
+  const resolvedRoot = realpathNearestExisting(getUserAutoMemoryRoot());
+  if (isExemptResolvedStoreRoot(resolvedRoot)) {
+    for (const root of normalizeRootVariants([resolvedRoot])) {
+      roots.add(root);
+    }
+  }
+  for (const root of roots) {
+    if (resolved === root) return true;
+    if (!resolved.startsWith(`${root}/`)) continue;
+    const relativePath = resolved.slice(root.length + 1);
+    if (!relativePath.split('/').includes('.qwen')) return true;
+  }
+  return false;
+}
+
 export function isAutoModeProtectedWritePath(filePath: string): boolean {
   // Whether the write as spelled traverses the user auto-memory store.
   // The raw spelling keeps any `..`, so traversal out of the store does
@@ -570,6 +604,12 @@ export function isAutoModeProtectedWritePath(filePath: string): boolean {
         path.posix.normalize(filePath.replace(/\\/g, '/')),
       ),
     );
+  // Spelled through the store but landing outside it (an inner link
+  // escaping to a target no dangerous-path list names): protected, so
+  // review classifies the realized target instead of the spelling.
+  if (spelledThroughStore && !resolvedTargetStaysInExemptStore(filePath)) {
+    return true;
+  }
   return getAutoModeWritePathCandidates(filePath).some((candidate) => {
     const normalized = normalizePathForAutoModePattern(candidate);
     return (
@@ -634,7 +674,7 @@ function externalWritePermission(
     ]) {
       const normalized = normalizePathForAutoModePattern(relative);
       if (
-        matchesDangerousPath(normalized) ||
+        matchesDangerousPath(normalized, false) ||
         matchesConfiguredContextFile(normalized)
       )
         return 'ask';

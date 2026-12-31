@@ -989,6 +989,41 @@ describe('extractShellOperationsAcrossCommand', () => {
       'cd .qwen && cd ..',
       [],
     ],
+    // bash `cd` is logical by default: `alias/..` is stripped textually,
+    // so the write lands in the spelled parent even when `alias` is a
+    // symlink elsewhere. Only `-P` resolves in kernel order, keeping the
+    // spelled `..` for classification.
+    [
+      'collapses dotdot logically after a plain cd',
+      'cd ~/.qwen/memories/alias/.. && printf x > settings.json',
+      [
+        write(
+          `${os.homedir().replace(/\\/g, '/')}/.qwen/memories/settings.json`,
+        ),
+      ],
+    ],
+    [
+      'keeps dotdot spelled after cd -P',
+      'cd -P ~/.qwen/memories/alias/.. && printf x > settings.json',
+      [
+        write(
+          `${os.homedir().replace(/\\/g, '/')}/.qwen/memories/alias/../settings.json`,
+        ),
+      ],
+    ],
+    // Mirror direction: the logical target is the protected `.qwen`
+    // directory itself, whatever `alias` points at in kernel order.
+    [
+      'collapses dotdot logically into a protected cd target',
+      'cd /repo/.qwen/alias/.. && printf x > settings.json',
+      [write(REPO_SETTINGS)],
+    ],
+    [
+      'collapses a logical cd round trip through a symlink name',
+      'cd alias && cd .. && printf x > settings.json',
+      [write('/repo/settings.json')],
+    ],
+
     // bash runs `echo … >| file` as ONE command. Splitting at the `|` of the
     // clobber override handed the permission path two segments and neither
     // carried the write, so a protected-path write went unseen.
