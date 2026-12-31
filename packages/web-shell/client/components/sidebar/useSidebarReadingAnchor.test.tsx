@@ -179,15 +179,19 @@ describe('useSidebarReadingAnchor', () => {
     expect(body.scrollTop).toBe(137);
   });
 
-  it('clears a drag when its source is removed before dragend', async () => {
-    const { button, row, body, move } = setup();
+  it('clears a drag and re-anchors when its source is removed before dragend', async () => {
+    const { row, body, move } = setup();
     const handle = document.createElement('span');
     row.appendChild(handle);
+    await move(100);
+    body.scrollTop = 100;
+    fireEvent.scroll(body);
     fireEvent.dragStart(handle);
     handle.remove();
-    fireEvent.pointerOver(button);
+    await Promise.resolve();
     await move(20);
-    expect(body.scrollTop).toBe(20);
+    await move(20);
+    expect(body.scrollTop).toBe(140);
   });
 
   it('tracks rows through the shadow root that owns the sidebar', async () => {

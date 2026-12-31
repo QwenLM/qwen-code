@@ -1,11 +1,14 @@
 import {
   Fragment,
+  cloneElement,
+  isValidElement,
   useEffect,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -23,7 +26,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { useDaemonAvailability } from '../../daemon/availability-context';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
-import { getShadowAwareActiveElement } from '../../utils/dom';
+import { isFocusUnclaimed } from '../../utils/dom';
 import {
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
@@ -61,6 +64,35 @@ export interface RecentSessionEntry {
   session: DaemonSessionSummary;
   workspaceCwd?: string;
   stale?: boolean;
+}
+
+function isRecentEntryInScope(
+  { workspaceCwd, session, stale }: RecentSessionEntry,
+  client: DaemonClient,
+  includeStandalone: boolean,
+  workspaceCwds: ReadonlySet<string>,
+): boolean {
+  if (
+    workspaceCwd === undefined
+      ? !includeStandalone
+      : !workspaceCwds.has(workspaceCwd)
+  ) {
+    return false;
+  }
+  const store = getSessionCatalogStore(client);
+  if (
+    store.isSessionDeleted(session.sessionId, workspaceCwd) ||
+    store.isSessionArchived(session.sessionId, workspaceCwd)
+  ) {
+    return false;
+  }
+  if (!stale) return true;
+  const latest = workspaceCwd
+    ? store
+        .peekWorkspaceSessions(workspaceCwd, session.sessionId)
+        .find((candidate) => candidate.sessionId === session.sessionId)
+    : undefined;
+  return latest?.isArchived !== true && latest?.isPinned !== true;
 }
 
 function isHidden() {
@@ -633,7 +665,10 @@ export function RecentSessions({
 }: RecentSessionsProps) {
   const { t } = useI18n();
   const listId = useId();
-  const [, setCatalogVersion] = useState(0);
+  const workspaceKey = JSON.stringify(
+    workspaces.filter((ws) => ws.trusted).map((ws) => ws.cwd),
+  );
+  const [catalogVersion, setCatalogVersion] = useState(0);
   useEffect(() => {
     const store = getSessionCatalogStore(client);
     return store.subscribeCatalog(() =>
@@ -660,19 +695,27 @@ export function RecentSessions({
     entries: RecentSessionEntry[];
   }>({ client, entries: [] });
   const rawEntries = catalog.entries;
+  const workspaceCwds = useMemo(
+    () => new Set(JSON.parse(workspaceKey) as string[]),
+    [workspaceKey],
+  );
   const familyChildrenByKey = useMemo(() => {
-    if (!foldWorking || rawEntries.length === 0) {
+    if (!foldWorking || rawEntries.length === 0 || catalog.client !== client) {
       return EMPTY_FAMILY_CHILDREN;
     }
+    void catalogVersion;
+    const familyEntries = rawEntries.filter((entry) =>
+      isRecentEntryInScope(entry, client, includeStandalone, workspaceCwds),
+    );
     const entriesByKey = new Map<string, RecentSessionEntry>();
     const parentIdByKey = new Map<string, string | undefined>();
-    for (const entry of rawEntries) {
+    for (const entry of familyEntries) {
       const key = JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
       entriesByKey.set(key, entry);
       parentIdByKey.set(key, entry.session.parentSessionId);
     }
     const next = new Map<string, DaemonSessionSummary[]>();
-    for (const entry of rawEntries) {
+    for (const entry of familyEntries) {
       const entryKey = JSON.stringify([
         entry.workspaceCwd,
         entry.session.sessionId,
@@ -697,7 +740,15 @@ export function RecentSessions({
       }
     }
     return next;
-  }, [foldWorking, rawEntries]);
+  }, [
+    catalog.client,
+    catalogVersion,
+    client,
+    foldWorking,
+    includeStandalone,
+    rawEntries,
+    workspaceCwds,
+  ]);
   const ambiguousScopes = useMemo(
     () => collectAmbiguousScopes(rawEntries),
     [rawEntries],
@@ -727,10 +778,6 @@ export function RecentSessions({
   ) {
     batchLimitDowngradedClientRef.current = undefined;
   }
-  const workspaceKey = JSON.stringify(
-    workspaces.filter((ws) => ws.trusted).map((ws) => ws.cwd),
-  );
-
   useEffect(() => {
     if (!batchCatalogEnabled) {
       batchPageCacheRef.current.clear();
@@ -1219,30 +1266,9 @@ export function RecentSessions({
     reloadRequestRef.current?.(dirtyWorkspaces);
   }, [liveStateChangeToken, consumeLiveStateDirtyWorkspaces]);
 
-  const workspaceCwds = new Set(JSON.parse(workspaceKey) as string[]);
-  const inScope = ({ workspaceCwd, session, stale }: RecentSessionEntry) => {
-    if (
-      catalog.client !== client ||
-      (workspaceCwd === undefined
-        ? !includeStandalone
-        : !workspaceCwds.has(workspaceCwd))
-    )
-      return false;
-    const store = getSessionCatalogStore(client);
-    if (
-      store.isSessionDeleted(session.sessionId, workspaceCwd) ||
-      store.isSessionArchived(session.sessionId, workspaceCwd)
-    ) {
-      return false;
-    }
-    if (!stale) return true;
-    const latest = workspaceCwd
-      ? store
-          .peekWorkspaceSessions(workspaceCwd, session.sessionId)
-          .find((candidate) => candidate.sessionId === session.sessionId)
-      : undefined;
-    return latest?.isArchived !== true && latest?.isPinned !== true;
-  };
+  const inScope = (entry: RecentSessionEntry) =>
+    catalog.client === client &&
+    isRecentEntryInScope(entry, client, includeStandalone, workspaceCwds);
   const scopedEntries = entries.filter(inScope);
   const isAmbiguousEntry = (entry: RecentSessionEntry): boolean => {
     const scopes = ambiguousScopes.get(entry.session.sessionId);
@@ -1259,11 +1285,21 @@ export function RecentSessions({
   // Count renderable rows, not raw entries: renderSession returns null for
   // entries this list does not draw (e.g. an optimistically pinned session),
   // and the expand label must promise only rows the click actually reveals.
-  const renderRow = (entry: RecentSessionEntry) => ({
-    entry,
-    key: JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
-    node: renderSession(entry, isAmbiguousEntry(entry)),
-  });
+  const renderRow = (entry: RecentSessionEntry) => {
+    const key = JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
+    const content = renderSession(entry, isAmbiguousEntry(entry));
+    return {
+      entry,
+      key,
+      node:
+        isValidElement(content) && content.type !== Fragment
+          ? cloneElement(
+              content as ReactElement<{ 'data-focus-key'?: string }>,
+              { 'data-focus-key': key },
+            )
+          : content,
+    };
+  };
   const visitRows = !selectionMode
     ? visits.flatMap(({ sessionId, workspaceCwd }) => {
         const entry = rawEntries.find(
@@ -1330,7 +1366,11 @@ export function RecentSessions({
     editingRowIndex >= visibleCount ? editingRowIndex + 1 : visibleCount;
   const rows = continuing ? activeRows : activeRows.slice(0, previewLimit);
   const showEmpty =
-    expanded && !loading && !failed && !continuing && entries.length === 0;
+    expanded &&
+    !loading &&
+    !failed &&
+    !continuing &&
+    renderableRows.length === 0;
   const visibleWorkingRows = workingFold.expanded
     ? workingRows.slice(0, workingVisibleCount)
     : [];
@@ -1350,8 +1390,7 @@ export function RecentSessions({
       : t('sidebar.recentSessions');
   const sectionRef = useRef<HTMLElement | null>(null);
   const focusedControlRef = useRef<{
-    kind: 'key' | 'title';
-    value: string;
+    key: string;
     element: HTMLElement;
   } | null>(null);
   const focusMovedRef = useRef(false);
@@ -1359,53 +1398,44 @@ export function RecentSessions({
   useLayoutEffect(() => {
     const previous = previousHasVisitsRef.current;
     previousHasVisitsRef.current = hasRenderableVisits;
-    if (previous === hasRenderableVisits) return;
-    if (focusMovedRef.current) {
-      focusMovedRef.current = false;
-      focusedControlRef.current = null;
-      return;
-    }
+    const flipped = previous !== hasRenderableVisits;
     const focused = focusedControlRef.current;
+    if (!flipped && (!focused || focused.element.isConnected)) return;
     if (!focused) return;
     const section = sectionRef.current;
-    const active = section
-      ? getShadowAwareActiveElement(section)
-      : document.activeElement;
-    const root = section?.getRootNode();
-    const focusOutside =
-      root instanceof ShadowRoot
-        ? active === null
-          ? document.activeElement !== root.host &&
-            document.activeElement !== document.body
-          : active !== root.host
-        : Boolean(active && active !== document.body);
-    if (focused.element.isConnected || focusOutside) {
+    const focusOutside = section
+      ? !isFocusUnclaimed(section.getRootNode())
+      : Boolean(
+          document.activeElement && document.activeElement !== document.body,
+        );
+    if (flipped) {
       focusedControlRef.current = null;
-      return;
+      if (focusMovedRef.current) {
+        focusMovedRef.current = false;
+        return;
+      }
+      if (focused.element.isConnected || focusOutside) return;
+    } else {
+      if (focusMovedRef.current) {
+        focusMovedRef.current = false;
+        focusedControlRef.current = null;
+        return;
+      }
+      if (focusOutside) {
+        focusedControlRef.current = null;
+        return;
+      }
     }
     let target: HTMLElement | null = null;
     if (section) {
-      if (focused.kind === 'key') {
-        target = section.querySelector<HTMLElement>(
-          `[data-focus-key="${focused.value}"]`,
-        );
-      } else {
-        const matches = [
-          ...section.querySelectorAll<HTMLElement>('[role="button"],button'),
-        ].filter(
-          (candidate) =>
-            candidate
-              .querySelector('[data-web-shell-session-title]')
-              ?.textContent?.trim() === focused.value,
-        );
-        target = matches.length === 1 ? matches[0] : null;
-      }
-      target ??=
-        section.querySelector<HTMLElement>('[data-focus-key="toggle"]') ?? null;
+      target =
+        [...section.querySelectorAll<HTMLElement>('[data-focus-key]')].find(
+          (candidate) => candidate.dataset.focusKey === focused.key,
+        ) ?? section.querySelector<HTMLElement>('[data-focus-key="toggle"]');
     }
-    target?.focus();
     focusedControlRef.current = null;
-  }, [hasRenderableVisits]);
+    target?.focus();
+  });
   const section = (
     <section
       ref={sectionRef}
@@ -1415,22 +1445,9 @@ export function RecentSessions({
         const target = event.target;
         if (!(target instanceof HTMLElement)) return;
         focusMovedRef.current = false;
-        const key = target.dataset.focusKey;
-        if (key) {
-          focusedControlRef.current = {
-            kind: 'key',
-            value: key,
-            element: target,
-          };
-          return;
-        }
-        const title = target
-          .closest<HTMLElement>('[role="button"]')
-          ?.querySelector('[data-web-shell-session-title]')
-          ?.textContent?.trim();
-        focusedControlRef.current = title
-          ? { kind: 'title', value: title, element: target }
-          : null;
+        const key =
+          target.closest<HTMLElement>('[data-focus-key]')?.dataset.focusKey;
+        focusedControlRef.current = key ? { key, element: target } : null;
       }}
       onBlur={(event) => {
         const next = event.relatedTarget;

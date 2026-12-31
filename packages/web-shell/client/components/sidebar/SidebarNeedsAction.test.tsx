@@ -26,28 +26,33 @@ function mount(
   sessions: DaemonSessionSummary[],
   cached: DaemonSessionSummary[] = [],
   liveStateCwds?: string[],
+  prepare?: (store: SessionCatalogStore) => void,
 ) {
   const store = new SessionCatalogStore({} as DaemonClient);
   vi.spyOn(store, 'peekWorkspaceSessions').mockImplementation((cwd) =>
     cached.filter((s) => s.workspaceCwd === cwd),
   );
+  prepare?.(store);
   const onOpen = vi.fn();
   root = createRoot(host);
-  act(() =>
-    root.render(
-      <I18nProvider language="en">
-        <SidebarNeedsAction
-          store={store}
-          cwds={['/tmp/project', '/b']}
-          liveStateCwds={liveStateCwds}
-          sessions={sessions}
-          canOpen={(s) => s.sessionId !== 'denied'}
-          onOpen={onOpen}
-        />
-      </I18nProvider>,
-    ),
-  );
-  return { store, onOpen };
+  const rerender = (nextSessions: DaemonSessionSummary[]) => {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SidebarNeedsAction
+            store={store}
+            cwds={['/tmp/project', '/b']}
+            liveStateCwds={liveStateCwds}
+            sessions={nextSessions}
+            canOpen={(s) => s.sessionId !== 'denied'}
+            onOpen={onOpen}
+          />
+        </I18nProvider>,
+      ),
+    );
+  };
+  rerender(sessions);
+  return { store, onOpen, rerender };
 }
 
 it('keeps equal ids in different workspaces and navigates only to the chosen session', () => {
@@ -169,6 +174,61 @@ it('drops non-web-shell sources and store-archived cached rows', () => {
   expect(host.textContent).not.toContain('Approval');
   act(() => store.markSessionsArchived(['cached-archived'], '/tmp/project'));
   expect(host.childElementCount).toBe(0);
+});
+
+it('prefers fresh session props over stale cached waits', () => {
+  const cached = makeSidebarSession('same', {
+    isWaitingForPermission: true,
+    hasActivePrompt: true,
+  });
+  const fresh = makeSidebarSession('same', { needsContinuation: true });
+  mount([fresh], [cached]);
+  expect(host.textContent).toContain('Continue');
+  expect(host.textContent).not.toContain('Approval');
+});
+
+it('keeps a fresh session visible when its snapshot postdates the archive mark', () => {
+  mount(
+    [makeSidebarSession('fresh-archived', { needsContinuation: true })],
+    [],
+    undefined,
+    (store) => {
+      store.markSessionsArchived(['fresh-archived'], '/tmp/project');
+    },
+  );
+  expect(host.textContent).toContain('Continue');
+});
+
+it('hides a session archived after its session snapshot was captured', () => {
+  const { store } = mount([
+    makeSidebarSession('stale-archived', { needsContinuation: true }),
+  ]);
+  act(() => store.markSessionsArchived(['stale-archived'], '/tmp/project'));
+  expect(host.childElementCount).toBe(0);
+});
+
+it('does not treat a returning pre-mark session object as fresh', () => {
+  const session = makeSidebarSession('returning-stale', {
+    needsContinuation: true,
+  });
+  const { store, rerender } = mount([session]);
+  act(() => store.markSessionsArchived(['returning-stale'], '/tmp/project'));
+  expect(host.childElementCount).toBe(0);
+  rerender([]);
+  rerender([session]);
+  expect(host.childElementCount).toBe(0);
+});
+
+it('prioritizes user input over approval when both flags are present', () => {
+  mount([
+    makeSidebarSession('both', {
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: true,
+      hasActivePrompt: true,
+    }),
+  ]);
+  expect(host.textContent).toContain('Input');
+  expect(host.textContent).not.toContain('Approval');
 });
 
 it('keeps persisted continuation when the live snapshot is missing or stale after an error', () => {

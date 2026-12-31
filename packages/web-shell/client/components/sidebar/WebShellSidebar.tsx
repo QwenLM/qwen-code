@@ -418,6 +418,7 @@ import {
 } from '../../session-catalog/session-catalog-store';
 import {
   markArchived,
+  recentRowFocusKey,
   unmarkArchived,
   useTrustedWorkspaceCwds,
 } from './sidebar-workspace-helpers';
@@ -5819,10 +5820,8 @@ export function WebShellSidebar({
       const scope = resolveSessionWorkspaceScope(session);
       const workspaceCwd = session.workspaceCwd ?? primaryWorkspaceCwd;
       const failUnarchive = () => {
-        onError(
-          new Error(t('sidebar.unarchiveFailed')),
-          t('sidebar.unarchiveFailed'),
-        );
+        const message = t('sidebar.unarchiveFailed');
+        onError(new Error(message), message);
         removeArchivedExtraSessions(scope.cwd, [sessionId]);
       };
       setSessionBusy(sessionId, true, session.workspaceCwd);
@@ -7575,6 +7574,7 @@ export function WebShellSidebar({
             session.isPinned && styles.pinnedSession,
             busy && styles.busySession,
           )}
+          data-focus-key={recent ? recentRowFocusKey(session) : undefined}
           data-session-tree-depth={tree ? tree.depth : undefined}
           data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
           data-has-tree-toggle={

@@ -171,6 +171,85 @@ describe('WebShellSidebar non-primary archive', () => {
     ).toBeGreaterThan(1);
   });
 
+  it('surfaces a failed primary restore', async () => {
+    const onError = vi.fn();
+    archived.sessions.push({
+      sessionId: 'primary-archived-failed',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Primary archived failed',
+      isArchived: true,
+    });
+    archived.unarchiveSession.mockResolvedValue(false);
+
+    renderSidebar({ onError });
+    await openArchiveSettings();
+    const restoreItem = inlineSessionAction(
+      'Primary archived failed',
+      'Restore',
+    );
+    expect(restoreItem).toBeDefined();
+
+    await act(async () => {
+      click(restoreItem!);
+      await archived.unarchiveSession.mock.results.at(-1)?.value;
+      await Promise.resolve();
+    });
+
+    expect(archived.unarchiveSession).toHaveBeenCalledWith(
+      'primary-archived-failed',
+    );
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Failed to restore session' }),
+      'Failed to restore session',
+    );
+  });
+
+  it('surfaces a secondary restore notFound result', async () => {
+    const onError = vi.fn();
+    useWorkspaceSessionCatalog(async (cwd, options) => {
+      if (cwd === '/tmp/other' && options?.archiveState === 'archived') {
+        return [
+          {
+            sessionId: 'secondary-archived-missing',
+            workspaceCwd: cwd,
+            displayName: 'Secondary archived missing',
+            isArchived: true,
+          },
+        ];
+      }
+      return [];
+    });
+    unarchiveSessionsData.mockResolvedValue({
+      unarchived: [],
+      alreadyActive: [],
+      notFound: ['secondary-archived-missing'],
+      errors: [],
+    });
+
+    renderSidebar({ onError });
+    await expandWorkspace('other');
+    await openArchiveSettings();
+    const restoreItem = inlineSessionAction(
+      'Secondary archived missing',
+      'Restore',
+    );
+    expect(restoreItem).toBeDefined();
+
+    await act(async () => {
+      click(restoreItem!);
+      await unarchiveSessionsData.mock.results.at(-1)?.value;
+      await Promise.resolve();
+    });
+
+    expect(unarchiveSessionsData).toHaveBeenCalledWith([
+      'secondary-archived-missing',
+    ]);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Failed to restore session' }),
+      'Failed to restore session',
+    );
+  });
+
   it('surfaces secondary batch errors and still reconciles catalogs', async () => {
     const onError = vi.fn();
     useWorkspaceSessionCatalog(async (cwd, options) =>

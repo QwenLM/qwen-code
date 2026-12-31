@@ -135,7 +135,7 @@ describe('SessionRowMeta compact cue priority', () => {
       expect(container.querySelectorAll('button')).toHaveLength(3);
       expect(pill()).not.toBeNull();
       expect(container.textContent?.replace(/PR|Goal|More/g, '')).toBe(
-        useActionSheet ? 'Input2/3' : '2/3Input',
+        useActionSheet ? 'Input2/3' : '2/3ScheduledInput2/5Error',
       );
       expect(
         container.querySelector('[aria-label="Waiting for input"]'),
@@ -143,20 +143,58 @@ describe('SessionRowMeta compact cue priority', () => {
     },
   );
 
-  it('keeps the structural stack pill beside failure, retry, schedule and branch cues', () => {
+  it('keeps the structural stack pill beside failure and retry cues on touch', () => {
+    const failed = { ...crowded, attention: null, needsUserInput: false };
+    render({ ...failed, useActionSheet: true });
+    expect(container.textContent).toBe('Error2/3');
+    expect(pill()).not.toBeNull();
+    const retry = { ...failed, secondaryStatusBadge: null };
+    render({ ...retry, useActionSheet: true });
+    expect(container.textContent).toBe('2/52/3');
+    expect(pill()).not.toBeNull();
+  });
+
+  it('keeps schedule and branch metadata beside the stack pill on an idle touch row', () => {
+    render({
+      useActionSheet: true,
+      stackMarker,
+      scheduledTaskMarker: <span>Scheduled</span>,
+      gitIcon: <span>Git</span>,
+      worktreeLabel: 'feat/topic',
+    });
+    expect(container.textContent).toBe('2/3feat/topicScheduled');
+    expect(pill()).not.toBeNull();
+  });
+
+  it('keeps desktop scheduled, branch, stack and PR cues all visible', () => {
+    render({
+      useActionSheet: false,
+      stackMarker,
+      scheduledTaskMarker: <span>Scheduled</span>,
+      gitIcon: <span>Git</span>,
+      hasPrBadge: true,
+      prBadge: <button>PR</button>,
+    });
+    expect(pill()).not.toBeNull();
+    expect(container.textContent).toContain('Scheduled');
+    expect(container.textContent).toContain('Git');
+    expect(container.querySelector('button')?.textContent).toBe('PR');
+  });
+
+  it('keeps the structural stack pill beside failure, retry, schedule and branch cues on desktop', () => {
     const failed = { ...crowded, attention: null, needsUserInput: false };
     render(failed);
-    expect(container.textContent).toBe('2/3Error');
+    expect(container.textContent).toBe('2/3Scheduled2/5Error');
     expect(pill()).not.toBeNull();
     const retry = { ...failed, secondaryStatusBadge: null };
     render(retry);
-    expect(container.textContent).toBe('2/32/5');
+    expect(container.textContent).toBe('2/3Scheduled2/5');
     expect(pill()).not.toBeNull();
     const idle = { ...retry, retryingBadge: null };
     render(idle);
-    expect(container.textContent).toBe('2/3');
+    expect(container.textContent).toBe('2/3ScheduledGit');
     render({ ...idle, stackMarker: null });
-    expect(container.textContent).toBe('Scheduled');
+    expect(container.textContent).toBe('ScheduledGit');
     render({ ...idle, stackMarker: null, scheduledTaskMarker: null });
     expect(container.textContent).toBe('Git');
   });

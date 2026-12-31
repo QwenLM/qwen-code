@@ -49,3 +49,10 @@ export function unmarkArchived(
     unmarkSessionCatalogArchived(client, [sessionId], workspaceCwd);
   }
 }
+
+export function recentRowFocusKey(session: {
+  workspaceCwd?: string;
+  sessionId: string;
+}): string {
+  return JSON.stringify([session.workspaceCwd, session.sessionId]);
+}

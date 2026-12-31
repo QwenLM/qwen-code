@@ -18,7 +18,9 @@ function watchReadingPosition(body: HTMLDivElement) {
     if (dragging && dragSource && !dragSource.isConnected) {
       dragging = false;
       dragSource = null;
+      return true;
     }
+    return false;
   };
 
   function capture(target?: EventTarget | null) {
@@ -61,7 +63,7 @@ function watchReadingPosition(body: HTMLDivElement) {
 
   // Secondary workspace lists can commit independently of WebShellSidebar.
   const observer = new MutationObserver(() => {
-    clearStaleDrag();
+    if (clearStaleDrag() && !anchor) capture();
     if (!anchor) return;
     const { row, top, scroll } = anchor;
     if (body.scrollTop !== scroll || !body.contains(row)) {

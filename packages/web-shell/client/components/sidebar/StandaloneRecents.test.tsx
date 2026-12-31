@@ -13,6 +13,7 @@ import { createSidebarMocks } from '../../test/sidebarHarness';
 import {
   markSessionCatalogArchived,
   markStandaloneSessionCatalogDeleted,
+  unmarkSessionCatalogArchived,
 } from '../../session-catalog/session-catalog-store';
 
 const mocks = createSidebarMocks({
@@ -1711,5 +1712,48 @@ describe('StandaloneRecents', () => {
             session.sessionId === 'active',
         ),
     ).toBe(false);
+  });
+
+  it('restores a row after it is unarchived from another view', async () => {
+    const onSessionsChange = vi.fn();
+    const onSessionIdsChange = vi.fn();
+    await render({ onSessionsChange, onSessionIdsChange });
+    expect(container.textContent).toContain('Active chat');
+    act(() => markSessionCatalogArchived(workspace.client, ['active']));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('Active chat');
+    expect(
+      Array.from(
+        onSessionIdsChange.mock.calls.at(-1)![0] as ReadonlySet<string>,
+      ),
+    ).not.toContain('active');
+    expect(
+      onSessionsChange.mock.calls
+        .at(-1)?.[0]
+        ?.some(
+          (session: DaemonStandaloneSessionSummary) =>
+            session.sessionId === 'active',
+        ),
+    ).toBe(false);
+    act(() => unmarkSessionCatalogArchived(workspace.client, ['active']));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('Active chat');
+    expect(
+      Array.from(
+        onSessionIdsChange.mock.calls.at(-1)![0] as ReadonlySet<string>,
+      ),
+    ).toContain('active');
+    expect(
+      onSessionsChange.mock.calls
+        .at(-1)?.[0]
+        ?.some(
+          (session: DaemonStandaloneSessionSummary) =>
+            session.sessionId === 'active',
+        ),
+    ).toBe(true);
   });
 });

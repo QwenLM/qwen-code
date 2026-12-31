@@ -110,7 +110,7 @@ function Sidebar({
         onNewSession={() => {}}
         newSessionDisabled={false}
         renderSession={({ session, workspaceCwd }, ambiguous) => (
-          <div data-row data-ambiguous={ambiguous}>
+          <div data-row data-ambiguous={ambiguous} tabIndex={0}>
             {workspaceCwd ?? 'solo'}:{session.displayName}
           </div>
         )}
@@ -236,6 +236,19 @@ it('restores focus when a newly renderable visit relocates the section', async (
   expect(container.querySelector('[data-visit-slot]')?.textContent).toContain(
     '/one:0',
   );
+  expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
+    'toggle',
+  );
+  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
+  list.mockResolvedValue({
+    sessions: Array.from({ length: 3 }, (_, i) => session(`bg-${i}`)),
+    nextCursor: 'more',
+  });
+  refreshKey++;
+  await render(one);
+  expect(
+    container.querySelector('[data-visit-slot]')?.textContent,
+  ).not.toContain('/one:0');
   expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
     'toggle',
   );
@@ -501,6 +514,65 @@ it('keeps an archive mark set while a fresh workspace list response is in flight
   });
   expect(isSessionCatalogArchived(client, '0', '/one')).toBe(true);
   expect(container.textContent).not.toContain('/one:0');
+});
+
+it('normalizes workspace visit paths to the configured workspace cwd', async () => {
+  expect(await render({ sessionId: '0', workspaceCwd: '/one/' })).toEqual([
+    '/one:0',
+  ]);
+});
+
+it('moves focus to the header toggle when a focused visit row is removed', async () => {
+  document.body.appendChild(container);
+  await render(one);
+  expect(await render(two)).toEqual(['/two:0', '/one:0']);
+  const focusedRow = container.querySelector<HTMLElement>('[data-row]')!;
+  focusedRow.focus();
+  expect(document.activeElement).toBe(focusedRow);
+  act(() => markSessionCatalogArchived(client, ['0'], '/two'));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(container.textContent).not.toContain('/two:0');
+  expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
+    'toggle',
+  );
+});
+
+it('does not reclaim focus after blur to the page body when a focused row is removed', async () => {
+  document.body.appendChild(container);
+  await render(one);
+  await render(two);
+  const focusedRow = container.querySelector<HTMLElement>('[data-row]')!;
+  focusedRow.focus();
+  focusedRow.blur();
+  expect(document.activeElement).toBe(document.body);
+  act(() => markSessionCatalogArchived(client, ['0'], '/two'));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(container.textContent).not.toContain('/two:0');
+  expect(document.activeElement).toBe(document.body);
+});
+
+it('shows the empty state when archive marks hide the last entries', async () => {
+  list.mockResolvedValue({ sessions: [session('0')] });
+  expect(
+    await render(undefined, false, true, { includeStandalone: false }),
+  ).toEqual(['/one:0', '/two:0']);
+  act(() => {
+    markSessionCatalogArchived(client, ['0'], '/one');
+    markSessionCatalogArchived(client, ['0'], '/two');
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(container.textContent).not.toContain('/one:0');
+  expect(
+    container
+      .querySelector('[data-focus-key="toggle"]')
+      ?.getAttribute('aria-description'),
+  ).toBe('sidebar.noSessions');
 });
 
 it('retains visits outside partial activity pages, but not after authoritative removal or archive', async () => {

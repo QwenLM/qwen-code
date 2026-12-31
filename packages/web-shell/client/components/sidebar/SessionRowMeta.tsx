@@ -145,6 +145,45 @@ export function SessionRowMeta({
     '--session-actions-width': `${actionsWidthPx}px`,
   } as CSSProperties;
 
+  // Shared by both layouts: the branch glyph stays on otherwise-quiet rows,
+  // touch or desktop, and only yields to the running spinner.
+  const branchIconNode =
+    !running &&
+    !attention &&
+    !retryingBadge &&
+    !needsContinuation &&
+    secondaryStatusBadge?.kind !== 'error' &&
+    gitIcon ? (
+      <span className={styles.sessionGitIcon} title={gitTitle}>
+        {gitIcon}
+      </span>
+    ) : null;
+
+  if (!useActionSheet && !details) {
+    return (
+      <>
+        {stackMarker}
+        {prBadge}
+        {goalMarker}
+        <div
+          className={cx(
+            styles.sessionMetaSlot,
+            reserveActionsWidth && styles.sessionMetaSlotReserved,
+          )}
+          style={metaStyle}
+        >
+          {scheduledTaskMarker}
+          {attentionNode}
+          {retryingNode}
+          {secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null}
+          {continuationNode}
+          {loadingSpinner ?? branchIconNode}
+          {actionsContent}
+        </div>
+      </>
+    );
+  }
+
   const branchLabel = worktreeLabel || details?.branch;
   const prefix =
     details && branchLabel?.match(/^[a-zA-Z0-9_-]{1,8}\/(?=.)/)?.[0];
@@ -165,11 +204,8 @@ export function SessionRowMeta({
     retryingNode ??
     loadingSpinner;
   const showStack = Boolean(stackMarker && (!useActionSheet || showSecondary));
-  const showSchedule = Boolean(
-    scheduledTaskMarker && !compactStatus && !showStack,
-  );
-  const showBranch =
-    !compactStatus && !showStack && !showSchedule && !hasPrBadge && !goalMarker;
+  const showSchedule = Boolean(scheduledTaskMarker && !compactStatus);
+  const showBranch = !compactStatus && !hasPrBadge && !goalMarker;
   const hasStatusSecondary = Boolean(
     attention ||
       retryingBadge ||

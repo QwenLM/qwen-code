@@ -16,6 +16,10 @@ export interface SessionVisit {
   workspaceCwd?: string;
 }
 
+function normalizeVisitCwd(cwd: string): string {
+  return cwd.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+}
+
 export function useSessionVisits(
   client: DaemonClient,
   connection: Pick<
@@ -34,16 +38,29 @@ export function useSessionVisits(
     visits: SessionVisit[];
   }>(() => ({ client, visits: [] }));
   const context = connection.sessionContext;
-  const workspaceCwd =
-    context?.kind === 'workspace'
-      ? context.cwd
-      : context
-        ? undefined
-        : connection.workspaceCwd || scope.primaryWorkspaceCwd;
-  const allowed =
-    context?.kind === 'standalone'
-      ? scope.includeStandalone
-      : scope.workspaces.some((ws) => ws.trusted && ws.cwd === workspaceCwd);
+  let workspaceCwd: string | undefined;
+  let allowed = false;
+  if (context?.kind === 'workspace') {
+    const normalized = normalizeVisitCwd(context.cwd);
+    const workspace = scope.workspaces.find(
+      (ws) => ws.trusted && normalizeVisitCwd(ws.cwd) === normalized,
+    );
+    workspaceCwd = workspace?.cwd;
+    allowed = Boolean(workspace);
+  } else if (context?.kind === 'standalone') {
+    allowed = scope.includeStandalone;
+  } else if (!context) {
+    const fallback = connection.workspaceCwd || scope.primaryWorkspaceCwd;
+    const workspace = fallback
+      ? scope.workspaces.find(
+          (ws) =>
+            ws.trusted &&
+            normalizeVisitCwd(ws.cwd) === normalizeVisitCwd(fallback),
+        )
+      : undefined;
+    workspaceCwd = workspace?.cwd ?? fallback;
+    allowed = Boolean(workspace);
+  }
   const sessionId =
     scope.active &&
     allowed &&

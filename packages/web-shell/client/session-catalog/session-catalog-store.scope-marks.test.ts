@@ -16,7 +16,7 @@ it('isolates standalone deletion marks from workspace session ids', () => {
   store.markStandaloneSessionsDeleted(['same']);
   expect(store.isSessionDeleted('same')).toBe(true);
   expect(store.isSessionDeleted('same', '/ws-a')).toBe(false);
-  store.markSessionsDeleted(['same'], '/ws-a');
+  store.markSessionsDeleted(['same'], '/ws-a/');
   expect(store.isSessionDeleted('same', '/ws-a')).toBe(true);
   expect(store.isSessionDeleted('same', '/ws-b')).toBe(false);
 });
@@ -34,6 +34,15 @@ it('scopes archived marks by workspace and standalone and clears them explicitly
   store.unmarkSessionsArchived(['standalone']);
   expect(store.isSessionArchived('chat', '/ws-a')).toBe(false);
   expect(store.isSessionArchived('standalone')).toBe(false);
+});
+
+it('keeps archive and delete marks past the display-name cap', () => {
+  const store = new SessionCatalogStore({} as DaemonClient);
+  const ids = Array.from({ length: 501 }, (_, i) => `s${i}`);
+  store.markSessionsArchived(ids, '/ws-a');
+  store.markSessionsDeleted(ids, '/ws-a');
+  expect(store.isSessionArchived('s0', '/ws-a')).toBe(true);
+  expect(store.isSessionDeleted('s0', '/ws-a')).toBe(true);
 });
 
 it('clears cached page archive state when an archive mark is removed', async () => {
@@ -69,4 +78,59 @@ it('clears cached page archive state when an archive mark is removed', async () 
   expect(store.peekSessionSummary('chat', '/ws-a')?.isArchived).toBe(false);
   unsubscribe();
   store.dispose();
+});
+
+it('patches cached rows whose workspace path differs only by separator normalization', async () => {
+  const list = vi.fn().mockResolvedValue({
+    sessions: [
+      {
+        sessionId: 'chat',
+        workspaceCwd: '/ws-a/',
+        displayName: 'Chat',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+        isArchived: false,
+        isPinned: false,
+      },
+    ],
+  });
+  const store = new SessionCatalogStore({
+    listWorkspaceSessionsPage: list,
+  } as unknown as DaemonClient);
+  const query: SessionCatalogQuery = {
+    routeKind: 'legacy',
+    workspaceCwd: '/ws-a',
+    options: { pageSize: 1000, archiveState: 'active' },
+  };
+  const unsubscribe = store.subscribe(query, vi.fn(), { autoLoad: true });
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  store.markSessionsArchived(['chat'], '/ws-a/');
+  expect(store.isSessionArchived('chat', '/ws-a')).toBe(true);
+  store.patchSession('/ws-a', 'chat', { displayName: 'Renamed' });
+  expect(store.peekWorkspaceSessions('/ws-a', 'chat')[0]).toMatchObject({
+    displayName: 'Renamed',
+    isArchived: true,
+  });
+  store.unmarkSessionsArchived(['chat'], '/ws-a');
+  expect(store.isSessionArchived('chat', '/ws-a/')).toBe(false);
+  expect(store.peekWorkspaceSessions('/ws-a', 'chat')[0]?.isArchived).toBe(
+    false,
+  );
+  unsubscribe();
+  store.dispose();
+});
+
+it('keeps the original archive revision when the same mark is repeated', () => {
+  const store = new SessionCatalogStore({} as DaemonClient);
+  store.markSessionsArchived(['same'], '/ws-a');
+  const revision = store.getSessionArchivedRevision('same', '/ws-a');
+  expect(revision).toBeGreaterThan(0);
+  store.markSessionsArchived(['same'], '/ws-a');
+  expect(store.getSessionArchivedRevision('same', '/ws-a')).toBe(revision);
+  store.markSessionsArchived(['other'], '/ws-a');
+  expect(store.getSessionArchivedRevision('other', '/ws-a')).toBeGreaterThan(
+    revision,
+  );
 });

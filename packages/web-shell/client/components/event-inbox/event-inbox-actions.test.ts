@@ -11,6 +11,10 @@ import {
   getSessionIdentity,
 } from '../overview/overview-model';
 import {
+  isSessionCatalogArchived,
+  isSessionCatalogDeleted,
+} from '../../session-catalog/session-catalog-store';
+import {
   evaluateEventInboxSessionActions,
   inboxBatches,
   mutateInboxSessions,
@@ -195,5 +199,42 @@ describe('Event Inbox controls', () => {
     });
     expect(captureDeletion).toHaveBeenCalledWith('/a');
     expect(invalidate).toHaveBeenCalledWith(['one']);
+  });
+
+  it('marks completed archive and delete mutations in their owning scope', async () => {
+    const rows = [
+      { ...session, sessionId: 'arch-a', workspaceCwd: '/a' },
+      { ...session, sessionId: 'arch-b', workspaceCwd: '/b' },
+      { ...session, sessionId: 'del-a', workspaceCwd: '/a' },
+    ];
+    const cards = deriveSessionCards(rows, undefined, []);
+    const cardA = cards.find((card) => card.sessionId === 'arch-a')!;
+    const cardDelete = cards.find((card) => card.sessionId === 'del-a')!;
+    const archiveSessionsData = vi.fn().mockResolvedValue({
+      archived: ['arch-a'],
+      alreadyArchived: [],
+      notFound: [],
+      errors: [],
+    });
+    const deleteSessionsData = vi.fn().mockResolvedValue({
+      removed: ['del-a'],
+      notFound: [],
+      errors: [],
+    });
+    const client = {
+      archiveSessionsData,
+      deleteSessionsData,
+    } as unknown as DaemonClient;
+
+    await mutateInboxSessions(client, '/a', [cardA], 'archive', 'missing');
+    await mutateInboxSessions(client, '/a', [cardDelete], 'delete', 'missing');
+
+    expect(archiveSessionsData).toHaveBeenCalledWith(['arch-a'], {
+      requireIdle: true,
+    });
+    expect(isSessionCatalogArchived(client, 'arch-a', '/a')).toBe(true);
+    expect(isSessionCatalogArchived(client, 'arch-a', '/b')).toBe(false);
+    expect(isSessionCatalogDeleted(client, 'del-a', '/a')).toBe(true);
+    expect(isSessionCatalogDeleted(client, 'del-a', '/b')).toBe(false);
   });
 });
