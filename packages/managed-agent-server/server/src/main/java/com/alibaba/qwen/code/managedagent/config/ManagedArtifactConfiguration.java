@@ -45,29 +45,37 @@ public class ManagedArtifactConfiguration {
     }
 
     /**
-     * The automation scanner's row pool (#15418): a scan tick submits one
-     * task per candidate row and joins them before returning, so the tick
-     * holds the scheduler's thread for the whole pass. That is why this is
-     * a second bean — scanning on its own `managedAutomationScheduler`
-     * would deadlock the tick on the pool's only thread, and a bigger
-     * scheduler pool would park a thread per pending join. Pool shutdown
-     * never interrupts row tasks, but does not wait for their completion or
-     * guarantee it before JVM exit. Claims are durable and later ticks
-     * re-drive a lost answer. A tick caught mid-join is still bounded by the
-     * application's shutdown phase.
+     * Scheduled scans return after submission. The separate delivery pool
+     * keeps blocking Harness calls off the scanner workers. Both pools shut
+     * down without interrupting running tasks. Shutdown does not wait for
+     * completion before JVM exit. Durable claims survive a lost answer.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskExecutor automationScannerExecutor(
             ManagedAgentProperties properties) {
+        return automationPool(properties, "automation-scan-");
+    }
+
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor automationDeliveryExecutor(
+            ManagedAgentProperties properties) {
+        return automationPool(properties, "automation-delivery-");
+    }
+
+    private ThreadPoolTaskExecutor automationPool(ManagedAgentProperties properties,
+            String prefix) {
         // With automation off the positive-count validation stays out, so a
         // dormant value must still boot: the JDK refuses a 0-size pool, and
-        // the pool goes unused while the scanner is off.
+        // a non-positive queue would silently change the queue policy.
         int threads = Math.max(1, properties.getAutomation()
                 .getScannerThreads());
+        int queueCapacity = Math.max(1, properties.getAutomation()
+                .getScannerQueueCapacity());
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(threads);
         executor.setMaxPoolSize(threads);
-        executor.setThreadNamePrefix("automation-scan-");
+        executor.setQueueCapacity(queueCapacity);
+        executor.setThreadNamePrefix(prefix);
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(0);
         return executor;
