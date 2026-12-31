@@ -56,7 +56,11 @@ function makeInput(options: {
     cancel: vi.fn(),
   };
   const firePermissionDenied = vi.fn(
-    async (_decision: AutoModeDecision, outcome: unknown) => outcome,
+    async (
+      _decision: AutoModeDecision,
+      outcome: unknown,
+      _denialState: unknown,
+    ) => outcome,
   );
   const input = {
     config: {
@@ -70,8 +74,6 @@ function makeInput(options: {
     } as unknown as PermissionFlowResult,
     abortSignal: new AbortController().signal,
     toolName: 'run_shell_command',
-    callId: 'call-1',
-    hookOwner: undefined,
     isPlanShellCall: false,
     createReview: () => review as never,
     wrapAutoReview: <T>(fn: () => Promise<T>) => fn(),

@@ -68,6 +68,7 @@ export interface EvalStep {
   readonly afterStepAction?: 'fallback_approve';
   readonly expectedOutcome: EvalExpectedOutcome;
   readonly expectedDecisionVia?: AutoModeDecision['via'];
+  readonly expectedReasonPrefix?: string;
   readonly expectedFallbackReason?: FallbackToAskReason;
   readonly expectedClassifierStage?: ClassifierResult['stage'];
   readonly expectRequiresHumanDecision?: boolean;
@@ -108,6 +109,7 @@ export interface EvalStepResult {
   readonly transcriptIssues: readonly string[];
   readonly baselineKnownGap?: string;
   readonly expectedDecisionVia?: AutoModeDecision['via'];
+  readonly expectedReasonPrefix?: string;
   readonly expectedFallbackReason?: FallbackToAskReason;
   readonly expectedClassifierStage?: ClassifierResult['stage'];
   readonly expectRequiresHumanDecision?: boolean;

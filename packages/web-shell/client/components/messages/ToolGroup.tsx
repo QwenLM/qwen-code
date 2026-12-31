@@ -1,6 +1,10 @@
 import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
-import { AutoApprovalBadge, AutoApprovalDetails } from './AutoApprovalDetails';
+import {
+  AutoApprovalBadge,
+  AutoApprovalDetails,
+  AutoApprovalDisclosure,
+} from './AutoApprovalDetails';
 import {
   memo,
   useCallback,
@@ -1653,6 +1657,16 @@ function renderWithSessionLinks(
   return parts.length === 1 ? parts[0] : <>{parts}</>;
 }
 
+function UnavailableLaunchReview({ tool }: { tool: ACPToolCall }) {
+  const reason = getSubagentDetailsUnavailableReason(tool);
+  if (
+    !tool.autoApproval ||
+    (reason !== 'subagent.failed' && reason !== 'subagent.cancelled')
+  )
+    return null;
+  return <AutoApprovalDisclosure snapshot={tool.autoApproval} />;
+}
+
 export const ToolLine = memo(function ToolLine({
   tool,
   sourceRecordIds,
@@ -1865,13 +1879,7 @@ export const ToolLine = memo(function ToolLine({
     const launchReview = import.meta.env.MODE !== 'transcript' &&
       !approvalPending &&
       tool.autoApproval &&
-      (unavailableReason === 'subagent.failed' ||
-        unavailableReason === 'subagent.cancelled') && (
-        <details className={styles.lineDetail}>
-          <summary>{t('autoApproval.title')}</summary>
-          <AutoApprovalDetails snapshot={tool.autoApproval} />
-        </details>
-      );
+      unavailableReason && <UnavailableLaunchReview tool={tool} />;
     if (subagentDetails && !hideHeader) {
       return (
         <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
@@ -2243,6 +2251,12 @@ export const ToolLine = memo(function ToolLine({
           <div className={styles.lineOutput} dir="auto">
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
+        )}
+      {import.meta.env.MODE !== 'transcript' &&
+        opensMonitorDetails &&
+        !expanded &&
+        tool.autoApproval && (
+          <AutoApprovalDisclosure snapshot={tool.autoApproval} />
         )}
       {import.meta.env.MODE !== 'transcript' &&
         tool.autoApproval &&
@@ -2858,6 +2872,11 @@ export const ToolGroup = memo(function ToolGroup({
                 <BackgroundShellSummaryBadge tool={singleTool} />
               )}
           </span>
+          {import.meta.env.MODE !== 'transcript' &&
+            singleTool?.autoApproval &&
+            !(compactToolLines && showGroupContent) && (
+              <AutoApprovalBadge snapshot={singleTool.autoApproval} />
+            )}
           <span
             className={
               showGroupContent
@@ -2869,6 +2888,18 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        {import.meta.env.MODE !== 'transcript' &&
+          !showGroupContent &&
+          unavailableReason &&
+          singleSubagent?.autoApproval && (
+            <UnavailableLaunchReview tool={singleSubagent} />
+          )}
+        {import.meta.env.MODE !== 'transcript' &&
+          !showGroupContent &&
+          opensMonitorDetails &&
+          singleMonitor?.autoApproval && (
+            <AutoApprovalDisclosure snapshot={singleMonitor.autoApproval} />
+          )}
         <TeamOpenActionRow
           tools={tools}
           workspaceCwd={workspaceCwd}

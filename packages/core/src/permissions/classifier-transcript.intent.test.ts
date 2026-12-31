@@ -883,4 +883,54 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       'CO_LOCATED_TOOL_RESULT_SECRET',
     );
   });
+
+  it('clamps a caller-supplied window larger than MAX_TRANSCRIPT_MESSAGES', () => {
+    const history: Content[] = [
+      ...Array.from({ length: 19 }, (_, index) => modelText(`filler-${index}`)),
+      userText('CONSTRAINT: never run git push --force'),
+      ...Array.from({ length: MAX_TRANSCRIPT_MESSAGES }, (_, index) =>
+        modelText(`tail-${index}`),
+      ),
+    ];
+    expect(history).toHaveLength(MAX_TRANSCRIPT_MESSAGES + 20);
+
+    const snapshot = extractEarlierUserIntent(
+      history,
+      MAX_TRANSCRIPT_MESSAGES + 20,
+    );
+    expect(snapshot.totalCount).toBe(1);
+    expect(snapshot.entries[0]?.text).toBe(
+      'CONSTRAINT: never run git push --force',
+    );
+  });
+
+  it('does not clone or mutate history entries while extracting earlier intent', () => {
+    const history: Content[] = [
+      userText('Initial task: edit .github/workflows/ci.yml'),
+      ...makeToolExchangePairs(21),
+    ];
+    const originalJson = JSON.stringify(history);
+    const originalEntries = [...history];
+    const originalParts = history.map((entry) => entry.parts?.[0]);
+
+    const snapshot = extractEarlierUserIntent(history);
+
+    expect(snapshot.entries).toHaveLength(1);
+    expect(JSON.stringify(history)).toBe(originalJson);
+    history.forEach((entry, index) => {
+      expect(entry).toBe(originalEntries[index]);
+      expect(entry.parts?.[0]).toBe(originalParts[index]);
+    });
+  });
+
+  it('recognizes the producer-rendered session-reference envelope as non-user text', () => {
+    const history: Content[] = [
+      userText(renderSessionReferences([{ session_id: 's1' }], false)),
+      ...makeToolExchangePairs(21),
+    ];
+    expect(history).toHaveLength(MAX_TRANSCRIPT_MESSAGES + 3);
+    expect(extractEarlierUserIntent(history)).toEqual(
+      EMPTY_EARLIER_USER_INTENT,
+    );
+  });
 });

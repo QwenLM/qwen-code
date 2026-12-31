@@ -15520,7 +15520,7 @@ export class Session implements SessionContext {
             return new AutoApprovalReview((autoApproval) => {
               if (policyToolName === ToolNames.TODO_WRITE) return;
               if (sessionId) {
-                uiTelemetryService?.recordAutoApproval?.(
+                uiTelemetryService.recordAutoApproval(
                   sessionId,
                   callId,
                   autoApproval,
@@ -15666,8 +15666,6 @@ export class Session implements SessionContext {
               forceReview,
               abortSignal,
               toolName,
-              callId,
-              hookOwner,
               isPlanShellCall,
               createReview: newAutoReview,
               wrapAutoReview: (fn) => tt.wrapAutoReview(fn),
@@ -15675,16 +15673,8 @@ export class Session implements SessionContext {
                 cancelBeforeExecutionIfAborted(toolName),
               validatePlanShellContext,
               earlyErrorResponse,
-              firePermissionDenied: (decision, outcome) => {
-                if (outcome.kind === 'blocked') {
-                  debugLogger.warn(
-                    `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
-                      formatDenialStateLog(
-                        this.config.getAutoModeDenialState(),
-                      ),
-                  );
-                }
-                return fireSessionPermissionDeniedForAutoMode(
+              firePermissionDenied: async (decision, outcome, denialState) => {
+                const result = await fireSessionPermissionDeniedForAutoMode(
                   this.config,
                   decision,
                   outcome,
@@ -15694,6 +15684,13 @@ export class Session implements SessionContext {
                   abortSignal,
                   hookOwner,
                 );
+                if (outcome.kind === 'blocked') {
+                  debugLogger.warn(
+                    `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
+                      formatDenialStateLog(denialState),
+                  );
+                }
+                return result;
               },
             });
 

@@ -22,6 +22,7 @@ import {
   toolContainsCallId,
 } from '../toolFormatting';
 import { SubAgentPanel } from './SubAgentPanel';
+import { AutoApprovalDisclosure } from '../AutoApprovalDetails';
 import styles from './ParallelAgentsGroup.module.css';
 
 interface ParallelAgentsGroupProps {
@@ -582,6 +583,14 @@ export function ParallelAgentsGroup({
                           />
                         </button>
                       )}
+                      {import.meta.env.MODE !== 'transcript' &&
+                        !documentMode &&
+                        !approvalPending &&
+                        agent.autoApproval && (
+                          <AutoApprovalDisclosure
+                            snapshot={agent.autoApproval}
+                          />
+                        )}
                       {!approvalPending &&
                         (!subagentDetails || documentMode) &&
                         isExpanded && (

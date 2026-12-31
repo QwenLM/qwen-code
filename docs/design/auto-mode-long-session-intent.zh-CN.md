@@ -30,7 +30,8 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 给定长度为 `L` 的完整会话历史 `history` 和 `recentWindowSize = MAX_TRANSCRIPT_MESSAGES`（40）：
 
-- 当 `L <= recentWindowSize` 或 `recentWindowSize <= 0` 时，不存在窗口外消息，提取返回空快照（`EMPTY_EARLIER_USER_INTENT`）。
+- 有效窗口被夹紧为 `Math.min(floor(recentWindowSize), MAX_TRANSCRIPT_MESSAGES)`，调用方传入更大值时不会在提取前缀与固定 40 条 transcript 切片之间产生空隙。
+- 当 `L <= windowSize` 或 `recentWindowSize <= 0`（或非有限值）时，不存在窗口外消息，提取返回空快照（`EMPTY_EARLIER_USER_INTENT`）。
 - 否则，`windowStart = L - recentWindowSize` 与 `getHistoryTail(recentWindowSize, false)`（`[windowStart, L)`）精确互补：既无重叠，也无空隙。
 - 在**完整 `history`**（而非截断后的前缀切片）上计算 `startIndex = getStartupContextLength(history, { includeCompressed: true })`。这样即便出现压缩摘要位于索引 1（在 `windowStart` 之前）而配对的模型确认回复跨入近期窗口（例如 `L = 42`）的边界场景，依然能完整识别整个压缩前缀并排除模型生成的 `<state_snapshot>` 摘要。
 - 仅扫描 `history[startIndex .. windowStart - 1]`。
@@ -53,8 +54,8 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 对保留的文本 part 执行清洗：
 
-1. 调用 `stripClosedSystemReminderBlocks(text)` 仅剥离成对闭合的 IDE 前置 `<system-reminder>...</system-reminder>` 块，不误截断包含未闭合 `<system-reminder>` 字面量的真实用户正文；随后对 `trim` 后的正文（含去除可选 `[User message received during tool execution]:` 前缀后的文本）再次执行非用户信封校验，防止前置系统提醒或 mid-turn 投递标签绕过信封排除。
-2. 调用 `redactAsyncUserReplies(text)` 将 `<ask_user_reply>` 替换为 `[Clarification omitted. Do not infer permission.]`。若该 part 含 `<ask_user_reply>` 且去掉脱敏占位符及可选的 `[User message received during tool execution]:` 前缀后无实质用户文本，则丢弃该 part，避免占用早期意图名额。
+1. 调用 `stripClosedSystemReminderBlocks(text)` 仅剥离成对闭合的 IDE 前置 `<system-reminder>...</system-reminder>` 块，不误截断包含未闭合 `<system-reminder>` 字面量的真实用户正文；随后对 `trim` 后的正文（含去除可选 `[User message received during tool execution]:` 前缀后的文本）再次执行非用户信封校验，防止前置系统提醒或 mid-turn 投递标签绕过信封排除。净化器直接导入生产者持有的标签与谓词（`SYSTEM_REMINDER_OPEN/CLOSE`、`isSessionReferencesPartText`、`CLARIFICATION_OMITTED_PLACEHOLDER`、`EARLIER_USER_INTENT_TAIL_PREFIX`），不再维护本地字面量副本。
+2. 调用 `redactAsyncUserReplies(text)` 将 `<ask_user_reply>` 替换为共享的 `CLARIFICATION_OMITTED_PLACEHOLDER`。若该 part 含 `<ask_user_reply>` 且去掉脱敏占位符及可选的 `[User message received during tool execution]:` 前缀后无实质用户文本，则丢弃该 part，避免占用早期意图名额。
 
 由于过滤按 part 级别执行而非整条丢弃含 `functionResponse` 的条目，工具执行期间合并到工具结果条目中的真实用户插话约束（例如 `"stop, do not push"`）会被保留，同时 `functionResponse` 载荷会被彻底丢弃。
 
@@ -87,13 +88,16 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 ## 涉及文件
 
-- `packages/core/src/permissions/classifier-transcript.ts`：预算常量、类型、`extractEarlierUserIntent`、纵深防御 `formatEarlierUserIntentContent` 及 `buildClassifierContents` 可选第 5 参数。
+- `packages/core/src/permissions/classifier-transcript.ts`：预算常量、类型、夹紧窗口的 `extractEarlierUserIntent`、纵深防御 `formatEarlierUserIntentContent`、`buildClassifierContents` 可选第 5 参数、供离线分类器导出的净化函数与共享 `EARLIER_USER_INTENT_TAIL_PREFIX`。
+- `packages/core/src/services/session-reference-context.ts`：导出生产者持有的 `isSessionReferencesPartText` 谓词。
+- `packages/core/src/permissions/trusted-user-answers.ts`：导出 `CLARIFICATION_OMITTED_PLACEHOLDER`。
 - `packages/core/src/core/llm-chat.ts`：新增原地扫描的 `getEarlierUserIntent`。
 - `packages/core/src/core/client.ts`：新增兼容 mock chat 的 `getEarlierUserIntent` 转发。
 - `packages/core/src/permissions/classifier.ts`：`ClassifierInput` 增加可选 `earlierUserIntent` 并转发给 `buildClassifierContents`。
 - `packages/core/src/permissions/autoMode.ts`：`EvaluateAutoModeInput` 增加可选 `earlierUserIntent`，`prepareAutoModeEvaluation` 采集并转发给 `classifyAction`。
 - `packages/cli/src/acp-integration/session/session-auto-approval.ts`：原样透传已准备的分类器上下文（含 `earlierUserIntent`），并修正与 `Session` 对齐的运行时导入及异步取消类型。
-- `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、安全排除、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、共享 `prepareAutoModeEvaluation -> evaluateAutoMode` 透传路径及缺方法测试替身。
+- `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、窗口夹紧、零克隆/零修改读取、安全排除（含生产者渲染的会话引用）、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、共享 `prepareAutoModeEvaluation -> evaluateAutoMode` 透传路径及缺方法测试替身。
+- `packages/core/src/core/tool-call-permission.test.ts`：驱动真实 `evaluateToolCallInAutoMode` 包装层，用超 40 条历史断言分类器请求以窗口外意图块开头；ACP `session-auto-approval.ts` 的转发通过展开已准备分类器上下文做结构性覆盖。
 - `docs/design/auto-mode-long-session-intent.md` 与 `docs/design/auto-mode-long-session-intent.zh-CN.md`：中英文双语设计文档。
 
 ## 风险与权衡
@@ -112,7 +116,8 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
   4. 工具执行期间合并在 `functionResponse` 条目中的用户插话约束被保留，而工具结果被彻底剥离。
   5. 条数上限、单条字符上限（含 UTF-16 代理对安全）和总字符上限严格生效，且优先保留最新约束与初始任务。
   6. 后续窗口外和窗口内撤销指令按清晰时间顺序排在早期授权之后。
-  7. `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` 端到端接线通过共享展开路径与显式入参透传 `earlierUserIntent`，仅传 `messages` 时不存在隐藏侧信道，并保持 `llmClient` / `chat` 测试替身缺少 `getEarlierUserIntent` 的向后兼容。
+  7. `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` 端到端接线通过共享展开路径与显式入参透传 `earlierUserIntent`，仅传 `messages` 时不存在隐藏侧信道，保持 `llmClient` / `chat` 测试替身缺少 `getEarlierUserIntent` 的向后兼容，并由 `tool-call-permission.test.ts` 钉住真实 `evaluateToolCallInAutoMode` 包装层。
+  8. 提取会将过大的调用方窗口夹紧到 `MAX_TRANSCRIPT_MESSAGES`，且不会克隆或修改历史条目/part 引用。
 - `npm run build`、`npm run typecheck`、Prettier、Oxlint 与 ESLint 对所有改动和新增文件全部通过。
 
 ## 未决问题

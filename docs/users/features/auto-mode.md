@@ -327,7 +327,9 @@ Auto Mode protects you from getting stuck:
 - After **two consecutive classifier service failures**, actions that need the
   classifier go straight to manual approval for **30 seconds**, even if you
   choose **Allow once** each time. Cancellation, oversized conversations and
-  local prompt errors don't count as service failures.
+  local prompt errors don't count as service failures. Overlapping reviews are
+  judged in the order they started, so a success that started before a failure
+  does not clear it.
 - After the pause, the next eligible action uses the normal classifier. Other
   actions needing classification still ask while that review runs. A valid
   decision (including a block) restores normal reviews. Another service failure
