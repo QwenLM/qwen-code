@@ -134,14 +134,21 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
-  it('keeps the node interpreter outside roots even when the CLI is elsewhere', async () => {
-    const workspace = path.join(root, 'workspace');
-    await fs.writeFile(
-      file,
-      `[Service]\nExecStart="${workspace}/node" /opt/cli.js worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
-    );
-    await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
-  });
+  it.each(['node', 'nodejs'])(
+    'keeps the %s interpreter outside roots even when the CLI is elsewhere',
+    async (program) => {
+      const workspace = path.join(root, 'workspace');
+      await fs.writeFile(
+        file,
+        `[Service]\nExecStart="${workspace}/${program}" /opt/cli.js worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+      );
+      await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+      await expect(assertRunnerDisconnected(configPath)).rejects.toThrow(
+        /runner disable/,
+      );
+      await add(path.join(root, 'other'));
+    },
+  );
 
   it('protects transient units in the user runtime directory', async () => {
     const runtime = path.join(root, 'runtime');
@@ -201,6 +208,12 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
   });
 
   it.each([
+    'Environment=LD_PRELOAD=/opt/tool.so',
+    'Environment=LD_LIBRARY_PATH=/opt/lib',
+    'Environment=NODE_OPTIONS=--require=/opt/module',
+    'Environment=NODE_PATH=/opt/modules',
+    'Environment=BASH_ENV=/opt/startup',
+    'Environment=ENV=/opt/startup',
     'Environment=PATH=%h/bin',
     'Environment=PATH=/opt/%u/bin',
     'Environment=PATH=relative:/usr/bin',

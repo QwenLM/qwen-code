@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { promises as nodeFsPromises } from 'node:fs';
 import os from 'node:os';
@@ -23,6 +24,7 @@ vi.mock('node:child_process', () => ({
 import {
   LAUNCHD_LABEL,
   SYSTEMD_UNIT_NAME,
+  getPersonalWorkerServiceStatus,
   getPersonalWorkerServiceTarget,
   installPersonalWorkerService,
   getInstalledWorkerConfigPath,
@@ -61,6 +63,33 @@ async function makeHomeAndConfig(prefix: string) {
 }
 
 describe('personal worker service rollback and log buffer', () => {
+  it('uses only system directories for systemctl and streaming journalctl', async () => {
+    const { home } = await makeHomeAndConfig('worker-service-path-');
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'linux',
+      homedir: home,
+      env: {},
+    };
+    spawnMocks.execFile.mockImplementationOnce((_cmd, _args, _opts, done) =>
+      done(null, 'LoadState=not-found\n', ''),
+    );
+    spawnMocks.spawn.mockImplementationOnce(() => {
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit('exit', 0));
+      return child;
+    });
+    await getPersonalWorkerServiceStatus({ env });
+    await readPersonalWorkerServiceLogs({ env, follow: true });
+    for (const [mock, command] of [
+      [spawnMocks.execFile, 'systemctl'],
+      [spawnMocks.spawn, 'journalctl'],
+    ] as const) {
+      const [name, , options] = mock.mock.calls[0];
+      expect(name).toBe(command);
+      expect(options.env?.PATH).toBe('/usr/bin:/bin');
+    }
+  });
+
   it('passes a 32 MiB maxBuffer to execFile for journalctl non-follow logs', async () => {
     const largeOutput = `${'worker log line\n'.repeat(140_000)}`;
     expect(largeOutput.length).toBeGreaterThan(2 * 1024 * 1024);
@@ -79,6 +108,9 @@ describe('personal worker service rollback and log buffer', () => {
       env: { platform: 'linux', homedir: home, env: {} },
     });
     expect(res.output.length).toBeGreaterThan(2 * 1024 * 1024);
+    expect(spawnMocks.execFile.mock.calls[0][2].env?.PATH).toBe(
+      '/usr/bin:/bin',
+    );
     expect(spawnMocks.execFile).toHaveBeenCalledWith(
       'journalctl',
       ['--user', '-u', SYSTEMD_UNIT_NAME, '-n', '10000', '--no-pager'],

@@ -100,12 +100,24 @@ interface ServiceTarget extends ServiceIdentity {
 
 const COMMAND_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 
+// Never search a worker workspace, virtualenv or caller-provided PATH for
+// systemd tools. Preserve the login environment used to reach the user bus.
+export function serviceCommandEnv(command: string) {
+  return command === 'systemctl' || command === 'journalctl'
+    ? { ...process.env, PATH: '/usr/bin:/bin' }
+    : process.env;
+}
+
 const defaultRunCommand: CommandRunner = (command, args) =>
   new Promise<CommandRunResult>((resolve) => {
     execFile(
       command,
       args,
-      { encoding: 'utf8', maxBuffer: COMMAND_MAX_BUFFER_BYTES },
+      {
+        encoding: 'utf8',
+        maxBuffer: COMMAND_MAX_BUFFER_BYTES,
+        env: serviceCommandEnv(command),
+      },
       (error, stdout, stderr) => {
         const code = error ? error.code : 0;
         resolve({
@@ -124,7 +136,10 @@ const defaultRunStreamingCommand: StreamingCommandRunner = (
   signal,
 ) =>
   new Promise<number>((resolve, reject) => {
-    const child = spawn(command, args, { stdio: 'inherit' });
+    const child = spawn(command, args, {
+      stdio: 'inherit',
+      env: serviceCommandEnv(command),
+    });
     const onAbort = () => !child.killed && child.kill('SIGTERM');
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });

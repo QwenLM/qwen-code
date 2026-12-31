@@ -21,6 +21,7 @@ import {
   escapeSystemdArg,
   escapeSystemdEnvValue,
   getPersonalWorkerServiceTarget,
+  serviceCommandEnv,
 } from './personal-worker-service.js';
 
 const unit = 'qwen-worker-runner.service';
@@ -29,9 +30,7 @@ const exec = promisify(execFile);
 async function runSystemctl(args: string[], timeout: number) {
   try {
     const { stdout } = await exec('systemctl', ['--user', ...args], {
-      // Pairing and service management can run from inside a worker root.
-      // Never search its cwd, virtualenv or other caller-supplied directories.
-      env: { ...process.env, PATH: '/usr/bin:/bin' },
+      env: serviceCommandEnv('systemctl'),
       timeout,
     });
     return stdout.trim();
