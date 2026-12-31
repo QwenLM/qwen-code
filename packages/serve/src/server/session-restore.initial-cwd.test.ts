@@ -13,6 +13,12 @@ import {
   GitWorktreeService,
   writeWorktreeSessionMarker,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import type { SessionArchiveCoordinator } from './session-archive.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
@@ -37,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   readDanglingPromptReconciliationTarget: vi.fn(),
   readRecentPromptTerminals: vi.fn(),
   sidecarPath: '',
+  chatsDir: '',
   readCreationMetadata: vi.fn(),
 }));
 
@@ -52,6 +59,7 @@ vi.mock('../workspace-runtime-storage.js', () => ({
   ) => fn(),
   createWorkspaceRuntimeSessionService: () => ({
     getWorktreeSessionPath: () => mocks.sidecarPath,
+    getChatsDirForArchiveState: () => mocks.chatsDir,
     readCreationMetadata: mocks.readCreationMetadata,
   }),
 }));
@@ -196,7 +204,10 @@ function createFakeBridge(opts?: {
 function makeRuntime(
   workspaceCwd: string,
   bridge: ReturnType<typeof createFakeBridge>['bridge'],
-  overrides: { trusted?: boolean } = {},
+  overrides: {
+    trusted?: boolean;
+    effectiveEnv?: Readonly<NodeJS.ProcessEnv>;
+  } = {},
 ): WorkspaceRuntime {
   return {
     workspaceId: 'ws-1',
@@ -205,7 +216,7 @@ function makeRuntime(
     trusted: overrides.trusted ?? true,
     provenance: 'workspace',
     bridge,
-    env: { effectiveEnv: {} },
+    env: { effectiveEnv: overrides.effectiveEnv ?? {} },
   } as unknown as WorkspaceRuntime;
 }
 
@@ -220,6 +231,7 @@ const requestedSessionIdAdmission = {
 beforeEach(() => {
   vi.clearAllMocks();
   clearRepoTopLevelCacheForTesting();
+  mocks.chatsDir = '';
   mocks.resolveSessionIdForRestore.mockResolvedValue(SESSION_ID);
   mocks.assertSessionRestorable.mockResolvedValue(undefined);
   mocks.readCreationMetadata.mockResolvedValue({});
@@ -749,4 +761,190 @@ describe('session-restore worktree initialCwd, same-dir skip, and repoTop cache'
       acquireSpy.mockRestore();
     }
   });
+
+  it.each(['load', 'resume'] as const)(
+    'restores non-worktree subdirectory sessions with initialCwd and respects trust, sandbox, and worktree gates (%s)',
+    async (action) => {
+      const root = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'session-restore-subdir-cwd-')),
+      );
+      tempDirs.push(root);
+      const qwenHome = path.join(root, 'qwen-home');
+      const workspaceDir = path.join(root, 'repo');
+      const subdir = path.join(workspaceDir, 'sessions', SESSION_ID);
+      const privateSubdir = path.join(workspaceDir, 'private', 'sub');
+      const chatsDir = path.join(root, 'chats');
+      await fs.mkdir(qwenHome, { recursive: true });
+      await fs.mkdir(subdir, { recursive: true });
+      await fs.mkdir(privateSubdir, { recursive: true });
+      await fs.mkdir(chatsDir, { recursive: true });
+      mocks.sidecarPath = path.join(root, 'absent.worktree.json');
+      mocks.chatsDir = chatsDir;
+      const baseEnv: Readonly<NodeJS.ProcessEnv> = { QWEN_HOME: qwenHome };
+
+      const runRestore = async (opts?: {
+        honorInitialCwd?: boolean;
+        trusted?: boolean;
+        effectiveEnv?: Readonly<NodeJS.ProcessEnv>;
+        executionSandbox?: ExecutionSandboxSettings;
+        clientId?: string;
+      }) => {
+        const fake = createFakeBridge({
+          honorInitialCwd: opts?.honorInitialCwd ?? true,
+        });
+        const res = await restoreSessionCore({
+          action,
+          runtime: makeRuntime(workspaceDir, fake.bridge, {
+            trusted: opts?.trusted,
+            effectiveEnv: opts?.effectiveEnv ?? baseEnv,
+          }),
+          workspaceCwd: workspaceDir,
+          sessionId: SESSION_ID,
+          archiveCoordinator,
+          requestedSessionIdAdmission,
+          assertRuntimeGenerationOpen: undefined,
+          daemonLog: undefined,
+          materializeLiveConversationDirectory: undefined,
+          historyPageSize: undefined,
+          liveReplayMode: undefined,
+          compactedReplayMode: undefined,
+          clientId: opts?.clientId ?? 'client-1',
+          approvalMode: undefined,
+          restoreSource: {},
+          isCancelled: () => false,
+          ...(opts?.executionSandbox
+            ? { executionSandbox: opts.executionSandbox }
+            : {}),
+        });
+        const calls = action === 'load' ? fake.loadCalls : fake.resumeCalls;
+        return { res, calls, bridge: fake.bridge };
+      };
+
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(chatsDir, SESSION_ID),
+        subdir,
+        workspaceDir,
+      );
+
+      const honored = await runRestore({ honorInitialCwd: true });
+      expect(honored.res.kind).toBe('restored');
+      if (honored.res.kind !== 'restored') return;
+      expect(honored.res.session.currentCwd).toBe(subdir);
+      expect(honored.calls[0]).toMatchObject({
+        initialCwd: { path: subdir, allowedRoots: [workspaceDir] },
+      });
+      expect(honored.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+
+      // Older child ignoring initialCwd falls back to changeSessionCwd.
+      const fallback = await runRestore({ honorInitialCwd: false });
+      expect(fallback.res.kind).toBe('restored');
+      if (fallback.res.kind !== 'restored') return;
+      expect(fallback.res.session.currentCwd).toBe(subdir);
+      expect(fallback.bridge.changeSessionCwd).toHaveBeenCalledWith(
+        SESSION_ID,
+        { path: subdir, allowedRoots: [workspaceDir] },
+      );
+
+      // Omitted under tools.executionSandbox, restrictive seatbelt, or untrusted runtime.
+      for (const opts of [
+        {
+          executionSandbox: {
+            filesystem: 'workspace-write',
+            network: 'closed',
+          } as ExecutionSandboxSettings,
+        },
+        {
+          effectiveEnv: {
+            ...baseEnv,
+            SEATBELT_PROFILE: 'restrictive-open',
+          },
+        },
+        { trusted: false },
+      ]) {
+        const gated = await runRestore(opts);
+        expect(gated.res.kind).toBe('restored');
+        expect(gated.calls[0]?.['initialCwd']).toBeUndefined();
+        expect(gated.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+      }
+
+      // Folder trust enabled: untrusted nested subdir restores at workspace root,
+      // while a trusted subdir still forwards initialCwd.
+      await fs.writeFile(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+      );
+      await fs.writeFile(
+        path.join(qwenHome, 'trustedFolders.json'),
+        JSON.stringify({
+          [workspaceDir]: TrustLevel.TRUST_FOLDER,
+          [path.join(workspaceDir, 'private')]: TrustLevel.DO_NOT_TRUST,
+        }),
+      );
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(chatsDir, SESSION_ID),
+        privateSubdir,
+        workspaceDir,
+      );
+      const untrustedSub = await runRestore();
+      expect(untrustedSub.res.kind).toBe('restored');
+      expect(untrustedSub.calls[0]?.['initialCwd']).toBeUndefined();
+      expect(untrustedSub.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(chatsDir, SESSION_ID),
+        subdir,
+        workspaceDir,
+      );
+      const trustedSub = await runRestore();
+      expect(trustedSub.res.kind).toBe('restored');
+      expect(trustedSub.calls[0]).toMatchObject({
+        initialCwd: { path: subdir, allowedRoots: [workspaceDir] },
+      });
+
+      // Reset user settings to test worktree/containment exclusions cleanly.
+      await fs.writeFile(path.join(qwenHome, 'settings.json'), '{}');
+
+      const outside = path.join(root, 'outside');
+      const defaultWt = path.join(workspaceDir, '.qwen', 'worktrees', 'wt1');
+      const customWt = path.join(workspaceDir, '.worktrees', 'wt2');
+      await fs.mkdir(outside, { recursive: true });
+      await fs.mkdir(defaultWt, { recursive: true });
+      await fs.mkdir(customWt, { recursive: true });
+      const linkSub = path.join(workspaceDir, 'sessions', 'escape');
+      await fs.symlink(outside, linkSub, 'junction');
+      for (const candidate of [
+        { cwd: linkSub, projectRoot: workspaceDir },
+        { cwd: subdir, projectRoot: outside },
+        { cwd: defaultWt, projectRoot: workspaceDir },
+      ]) {
+        writeSessionCwdSidecar(
+          sessionCwdSidecarPath(chatsDir, SESSION_ID),
+          candidate.cwd,
+          candidate.projectRoot,
+        );
+        const ignored = await runRestore();
+        expect(ignored.res.kind).toBe('restored');
+        expect(ignored.calls[0]?.['initialCwd']).toBeUndefined();
+        expect(ignored.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+      }
+
+      // Custom worktree.root excludes BOTH <ws>/<custom-root>/* AND default .qwen/worktrees/*.
+      await fs.mkdir(path.join(workspaceDir, '.qwen'), { recursive: true });
+      await fs.writeFile(
+        path.join(workspaceDir, '.qwen', 'settings.json'),
+        JSON.stringify({ worktree: { root: '.worktrees' } }),
+      );
+      for (const wtDir of [customWt, defaultWt]) {
+        writeSessionCwdSidecar(
+          sessionCwdSidecarPath(chatsDir, SESSION_ID),
+          wtDir,
+          workspaceDir,
+        );
+        const gatedWt = await runRestore();
+        expect(gatedWt.res.kind).toBe('restored');
+        expect(gatedWt.calls[0]?.['initialCwd']).toBeUndefined();
+        expect(gatedWt.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+      }
+    },
+  );
 });

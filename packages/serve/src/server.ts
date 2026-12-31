@@ -3401,6 +3401,7 @@ export function createServeApp(
         workspaceRegistry,
         archiveCoordinator,
         requestedSessionIdAdmission,
+        executionSandbox: deps.executionSandbox,
         isClosing: () => runtimeStopsClosing,
         events: inbox.current,
         daemonLog,
@@ -4567,11 +4568,12 @@ export function createServeApp(
   });
   // The PR watch's in-process wake shares this instance with the routes: a
   // second tracker would not see these reservations and could restore over one.
-  (
-    app.locals as {
-      requestedSessionIdAdmission?: RequestedSessionIdAdmission;
-    }
-  ).requestedSessionIdAdmission = requestedSessionIdAdmission;
+  const restoreAppLocals = app.locals as {
+    requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+    executionSandbox?: ExecutionSandboxSettings;
+  };
+  restoreAppLocals.requestedSessionIdAdmission = requestedSessionIdAdmission;
+  restoreAppLocals.executionSandbox = deps.executionSandbox;
   // Same reason: a live-conversation restore throws without this, so the wake
   // would report every session in such a workspace unavailable.
   if (liveConversationWorkspaceForRoutes) {
@@ -5046,6 +5048,7 @@ export function createServeApp(
           sourceId: request.sourceId,
         },
         isCancelled: () => runtimeStopsClosing,
+        executionSandbox: deps.executionSandbox,
       });
       if (result.kind !== 'restored') {
         throw new Error('Scheduled session restore was cancelled');

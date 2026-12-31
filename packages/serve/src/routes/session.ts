@@ -9746,6 +9746,7 @@ export function registerSessionRoutes(
     daemonLog,
     materializeLiveConversationDirectory:
       deps.materializeLiveConversationDirectory,
+    executionSandbox: deps.executionSandbox,
   });
 
   app.post(

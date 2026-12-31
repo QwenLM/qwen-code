@@ -327,16 +327,19 @@ async function verifyHistorySessionWithIndex(
     typeof head.cwd !== 'string'
   )
     throw new SessionNotFoundError(id);
-  const worktree =
+  const hashDiffers =
     getProjectHash(head.cwd) !== getProjectHash(history.workspaceCwd);
-  if (worktree) {
-    const trees = path.join(history.workspaceCwd, '.qwen', 'worktrees');
+  const trees = path.join(history.workspaceCwd, '.qwen', 'worktrees');
+  const worktree =
+    hashDiffers &&
+    path.resolve(head.cwd) === head.cwd &&
+    isWithinRoot(head.cwd, trees);
+  if (hashDiffers) {
     const service = new SessionService(history.workspaceCwd, {
       runtimeBaseDir: history.sessionRuntimeBaseDir,
     });
     if (
       path.resolve(head.cwd) !== head.cwd ||
-      !isWithinRoot(head.cwd, trees) ||
       !(await service.readSessionHeadOwnership(id, state))
     )
       throw new SessionNotFoundError(id);

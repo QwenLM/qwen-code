@@ -1121,6 +1121,7 @@ export function createColdRecoverySessionRestorer(shared: {
   ) => RestoreSessionCoreInput['assertRuntimeGenerationOpen'];
   readonly daemonLog: RestoreSessionCoreInput['daemonLog'];
   readonly materializeLiveConversationDirectory: RestoreSessionCoreInput['materializeLiveConversationDirectory'];
+  readonly executionSandbox?: RestoreSessionCoreInput['executionSandbox'];
 }): (params: {
   runtime: WorkspaceRuntime;
   sessionId: string;
@@ -1147,6 +1148,7 @@ export function createColdRecoverySessionRestorer(shared: {
       approvalMode: undefined,
       restoreSource: {},
       isCancelled,
+      executionSandbox: shared.executionSandbox,
     });
 }
 

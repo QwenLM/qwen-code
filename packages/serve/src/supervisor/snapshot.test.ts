@@ -394,6 +394,110 @@ it('projects only visible worktree dialogue across multi-block UTF-8 records', a
   expect((await read()).lastReply).toBeUndefined();
 });
 
+it('projects subdirectory and worktree-subdirectory dialogue while rejecting unattached worktree paths', async () => {
+  const subdir = join(row.workspaceCwd, 'sessions', row.sessionId);
+  await writeFile(
+    file,
+    record('user', 'sub goal', { cwd: subdir }) +
+      record('assistant', 'sub reply', { cwd: subdir }),
+  );
+  const snapshot = await readSelectedSnapshot('secondary', chats, row);
+  expect(snapshot).toMatchObject({
+    incomplete: false,
+    goal: 'sub goal',
+    lastReply: 'sub reply',
+  });
+
+  // Worktree-attached sessions relocated into a subdirectory of their worktree stay projected.
+  const wtRoot = join(row.workspaceCwd, '.qwen', 'worktrees', 'active-wt');
+  const wtSub = join(wtRoot, 'packages', 'core');
+  row.worktree = { path: wtRoot, slug: 'active-wt', branch: 'feat' };
+  await writeFile(
+    file,
+    record('user', 'wt sub goal', { cwd: wtSub }) +
+      record('assistant', 'wt sub reply', { cwd: wtSub }),
+  );
+  expect(await readSelectedSnapshot('secondary', chats, row)).toMatchObject({
+    incomplete: false,
+    goal: 'wt sub goal',
+    lastReply: 'wt sub reply',
+  });
+  row.worktree = undefined;
+
+  // Unattached default worktree root is rejected under both default and custom worktree.root.
+  const detachedWorktree = join(
+    row.workspaceCwd,
+    '.qwen',
+    'worktrees',
+    'detached',
+  );
+  await writeFile(
+    file,
+    record('user', 'wt goal', { cwd: detachedWorktree }) +
+      record('assistant', 'wt reply', { cwd: detachedWorktree }),
+  );
+  expect(
+    (await readSelectedSnapshot('secondary', chats, row)).lastReply,
+  ).toBeUndefined();
+  expect(
+    (
+      await readSelectedSnapshot(
+        'secondary',
+        chats,
+        row,
+        undefined,
+        undefined,
+        'agents/worktrees',
+      )
+    ).lastReply,
+  ).toBeUndefined();
+
+  // Custom worktree.root rejects detached custom worktrees while keeping ordinary subdirs projected.
+  const customDetached = join(
+    row.workspaceCwd,
+    'agents',
+    'worktrees',
+    'detached',
+  );
+  await writeFile(
+    file,
+    record('user', 'custom wt goal', { cwd: customDetached }) +
+      record('assistant', 'custom wt reply', { cwd: customDetached }),
+  );
+  expect(
+    (
+      await readSelectedSnapshot(
+        'secondary',
+        chats,
+        row,
+        undefined,
+        undefined,
+        'agents/worktrees',
+      )
+    ).lastReply,
+  ).toBeUndefined();
+
+  await writeFile(
+    file,
+    record('user', 'sub goal custom', { cwd: subdir }) +
+      record('assistant', 'sub reply custom', { cwd: subdir }),
+  );
+  expect(
+    await readSelectedSnapshot(
+      'secondary',
+      chats,
+      row,
+      undefined,
+      undefined,
+      'agents/worktrees',
+    ),
+  ).toMatchObject({
+    incomplete: false,
+    goal: 'sub goal custom',
+    lastReply: 'sub reply custom',
+  });
+});
+
 it('does not reuse a reply across boundaries, invalid sources, unfinished turns or corruption', async () => {
   const start =
     record('tool_result', 'x'.repeat(70000)) +

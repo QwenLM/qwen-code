@@ -176,6 +176,31 @@ describe('episode-backfill ownership', () => {
     const worktree = createFixture(join(dir, 'episodes-worktree.json'));
     expect(await worktree.backfill(request)).toEqual(ONE);
     expect(worktree.store.list().items[0]!.workspaceId).toBe('ws-b');
+    writeFileSync(
+      cwdPath,
+      JSON.stringify({
+        version: 1,
+        cwd: join(projectB, 'sessions', sessionId),
+        projectRoot: projectB,
+      }),
+      { mode: 0o600 },
+    );
+    const subdirAnchored = createFixture(join(dir, 'episodes-subdir.json'));
+    expect(await subdirAnchored.backfill(request)).toEqual(ONE);
+    expect(subdirAnchored.store.list().items[0]!.workspaceId).toBe('ws-b');
+    writeFileSync(
+      cwdPath,
+      JSON.stringify({
+        version: 1,
+        cwd: join(projectB, 'sessions', sessionId),
+      }),
+      { mode: 0o600 },
+    );
+    const subdirUnanchored = createFixture(
+      join(dir, 'episodes-subdir-unanchored.json'),
+    );
+    expect(await subdirUnanchored.backfill(request)).toEqual(ZERO);
+    expect(subdirUnanchored.store.list().items).toEqual([]);
     rmSync(cwdPath);
     const ambiguous = createFixture(join(dir, 'episodes-ambiguous.json'));
     expect(await ambiguous.backfill(request)).toEqual(ZERO);

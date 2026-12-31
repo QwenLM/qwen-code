@@ -8,8 +8,9 @@ import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, opendir, type FileHandle } from 'node:fs/promises';
 import { projectUserTranscriptForDisplay } from '@qwen-code/qwen-code-core/utils/transcript-records.js';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isTurnResultRecordPayload,
@@ -20,13 +21,20 @@ import {
   openNoFollowWithParentIdentity,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
+import {
+  DEFAULT_WORKTREE_ROOT_SEGMENTS,
+  parseWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { isValidSessionId } from '../support/config/session-id.js';
 import {
   redactHandoffText,
   jsonSerializedByteLength,
 } from '../managed-local-fork-extractor.js';
 import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
-import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
+import {
+  INVALID_WORKTREE_ROOT_SENTINEL,
+  resolveRuntimeWorktreeRootSetting,
+} from '../server/worktree-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { goalBytes, omission, replyBytes, suspect } from './excerpt.js';
 
@@ -191,12 +199,49 @@ function visibleText(record: ChatRecord, evidence: { analysisOnly: boolean }) {
   return /<\/?(?:qwen:|system-reminder)/i.test(text) ? '' : text;
 }
 
+function recordCwdMatchesRow(
+  recordCwd: string,
+  row: BridgeSessionSummary,
+  worktreeRoot?: string,
+): boolean {
+  if (recordCwd === row.workspaceCwd || recordCwd === row.worktree?.path) {
+    return true;
+  }
+  if (!isAbsolute(recordCwd) || resolve(recordCwd) !== recordCwd) {
+    return false;
+  }
+  if (row.worktree) {
+    return isWithinRoot(recordCwd, row.worktree.path);
+  }
+  if (
+    worktreeRoot === INVALID_WORKTREE_ROOT_SENTINEL ||
+    !isWithinRoot(recordCwd, row.workspaceCwd) ||
+    isWithinRoot(
+      recordCwd,
+      join(row.workspaceCwd, ...DEFAULT_WORKTREE_ROOT_SEGMENTS),
+    )
+  ) {
+    return false;
+  }
+  let excludedRoot: string;
+  try {
+    excludedRoot = join(
+      row.workspaceCwd,
+      ...parseWorktreeRoot(worktreeRoot).segments,
+    );
+  } catch {
+    return false;
+  }
+  return !isWithinRoot(recordCwd, excludedRoot);
+}
+
 async function scan(
   file: FileHandle,
   size: number,
   previousSize: number,
   row: BridgeSessionSummary,
   signal?: AbortSignal,
+  worktreeRoot?: string,
 ) {
   let request: string | undefined;
   let reply: string | undefined;
@@ -210,7 +255,7 @@ async function scan(
     if (
       record.sessionId !== row.sessionId ||
       !record.cwd ||
-      (record.cwd !== row.workspaceCwd && record.cwd !== row.worktree?.path) ||
+      !recordCwdMatchesRow(record.cwd, row, worktreeRoot) ||
       !['system', 'user', 'assistant', 'tool_result'].includes(record.type)
     )
       throw new Error('Unrelated transcript record');
@@ -309,6 +354,7 @@ async function readTail(
   row: BridgeSessionSummary,
   previous?: CachedScan,
   signal?: AbortSignal,
+  worktreeRoot?: string,
 ): Promise<CachedScan | undefined> {
   const path = join(chats, `${row.sessionId}.jsonl`);
   try {
@@ -329,6 +375,7 @@ async function readTail(
         path,
         row.workspaceCwd,
         row.worktree?.path,
+        worktreeRoot,
         String(current.dev),
         String(current.ino),
       ]);
@@ -349,6 +396,7 @@ async function readTail(
               prior && !isFailedScan(prior) ? prior.size : 0,
               row,
               signal,
+              worktreeRoot,
             )),
           };
         } catch {
@@ -494,8 +542,15 @@ export async function readSelectedSnapshot(
   row: BridgeSessionSummary,
   cache?: SnapshotCache,
   signal?: AbortSignal,
+  worktreeRoot?: string,
 ): Promise<SupervisorSnapshot> {
-  const cached = await readTail(chats, row, cache?.get(row.sessionId), signal);
+  const cached = await readTail(
+    chats,
+    row,
+    cache?.get(row.sessionId),
+    signal,
+    worktreeRoot,
+  );
   const evidence = cached && !isFailedScan(cached) ? cached : undefined;
   if (cache) {
     cache.delete(row.sessionId);
@@ -545,13 +600,14 @@ export function createSupervisorSnapshotCollector(runtime: WorkspaceRuntime) {
       }
     }
     generationGuard?.assertOpen();
+    const worktreeRoot = resolveRuntimeWorktreeRootSetting(runtime);
     const page = await listWorkspaceSessionsForResponse(
       bridge,
       workspaceCwd,
       { size: PAGE_SIZE, cursor, archiveState: 'active' },
       {
         runtimeBaseDir,
-        worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+        worktreeRoot,
         paginateMerged: true,
         allowSidecarWrite: false,
       },
@@ -566,7 +622,13 @@ export function createSupervisorSnapshotCollector(runtime: WorkspaceRuntime) {
         !isValidSessionId(row.sessionId)
       )
         continue;
-      const cached = await readTail(chats, row, cache.get(row.sessionId));
+      const cached = await readTail(
+        chats,
+        row,
+        cache.get(row.sessionId),
+        undefined,
+        worktreeRoot,
+      );
       if (cached) next.set(row.sessionId, cached);
       const evidence = cached && !isFailedScan(cached) ? cached : undefined;
       snapshots.push(

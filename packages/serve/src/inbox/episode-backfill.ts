@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { dirname, sep } from 'node:path';
 import {
+  cwdSidecarMatchesProject,
   readSessionCwdSidecar,
   sessionCwdSidecarPath,
 } from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
@@ -467,7 +468,16 @@ function readSidecarOwnership(
       sessionId,
     ),
   );
-  return sidecar ? cwdBelongsToWorkspace(sidecar.cwd, workspaceCwd) : undefined;
+  if (!sidecar) return undefined;
+  return (
+    cwdBelongsToWorkspace(sidecar.cwd, workspaceCwd) ||
+    cwdSidecarMatchesProject(
+      sidecar,
+      sidecar.cwd,
+      getProjectHash(workspaceCwd),
+      getProjectHash,
+    )
+  );
 }
 
 function collectSidecarCandidates(

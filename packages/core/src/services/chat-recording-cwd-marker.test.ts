@@ -138,4 +138,89 @@ describe('syncSessionCwdMarker', () => {
     expect(key).toBeUndefined();
     expect(readSessionCwdSidecar(filePath)).toBeUndefined();
   });
+
+  it('persists storage projectRoot when distinct from cwd and omits it when identical', () => {
+    const filePath = sessionCwdSidecarPath(path.join(dir, 'chats'), sessionId);
+    const subCwd = '/workspace/demo/sessions/s1';
+    const anchoredStorage = {
+      getProjectDir: () => dir,
+      getProjectRoot: () => cwd,
+    };
+    const keyWithRoot = syncSessionCwdMarker({
+      storage: anchoredStorage,
+      sessionId,
+      cwd: subCwd,
+      cachedKey: undefined,
+      managed: false,
+    });
+    expect(keyWithRoot).toBeDefined();
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+      projectRoot: cwd,
+    });
+
+    const keyEqual = syncSessionCwdMarker({
+      storage: anchoredStorage,
+      sessionId,
+      cwd,
+      cachedKey: keyWithRoot,
+      managed: false,
+    });
+    expect(keyEqual).not.toBe(keyWithRoot);
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd,
+    });
+  });
+
+  it('invalidates the cache key and rewrites the sidecar when only getProjectRoot changes', () => {
+    const filePath = sessionCwdSidecarPath(path.join(dir, 'chats'), sessionId);
+    const subCwd = '/workspace/demo/sessions/s1';
+    const keyNoRoot = syncSessionCwdMarker({
+      storage: { getProjectDir: () => dir },
+      sessionId,
+      cwd: subCwd,
+      cachedKey: undefined,
+      managed: false,
+    });
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+    });
+
+    const keyRootA = syncSessionCwdMarker({
+      storage: {
+        getProjectDir: () => dir,
+        getProjectRoot: () => '/workspace/demo',
+      },
+      sessionId,
+      cwd: subCwd,
+      cachedKey: keyNoRoot,
+      managed: false,
+    });
+    expect(keyRootA).not.toBe(keyNoRoot);
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+      projectRoot: '/workspace/demo',
+    });
+
+    const keyRootB = syncSessionCwdMarker({
+      storage: {
+        getProjectDir: () => dir,
+        getProjectRoot: () => '/workspace/demo-other',
+      },
+      sessionId,
+      cwd: subCwd,
+      cachedKey: keyRootA,
+      managed: false,
+    });
+    expect(keyRootB).not.toBe(keyRootA);
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+      projectRoot: '/workspace/demo-other',
+    });
+  });
 });

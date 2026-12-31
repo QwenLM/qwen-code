@@ -29,6 +29,10 @@ import {
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { stableSessionArtifactId } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import * as historyReplay from './support/acp-integration/session/history-replay-page.js';
@@ -874,4 +878,34 @@ it('checks transcript ownership and rechecks live owners before sending attachme
   expect(result.body.code).toBe('session_workspace_conflict');
   expect(result.text).not.toContain('private note');
   expect(result.text).not.toContain(root);
+});
+
+it('reads anchored subdirectory persisted history while rejecting unanchored subdirectory transcripts', async () => {
+  const activeSub = path.join(cwd, 'sessions', first);
+  const archivedSub = path.join(cwd, 'sessions', second);
+  const unanchoredSub = path.join(cwd, 'sessions', third);
+  write(first, false, activeSub);
+  writeSessionCwdSidecar(sessionCwdSidecarPath(chats, first), activeSub, cwd);
+  write(second, true, archivedSub);
+  writeSessionCwdSidecar(
+    sessionCwdSidecarPath(path.join(chats, 'archive'), second),
+    archivedSub,
+    cwd,
+  );
+  write(third, false, unanchoredSub);
+
+  for (const query of ['', '?view=organized', '/search?q=hello']) {
+    const { body } = await getHistory('/sessions' + query).expect(200);
+    expect(JSON.stringify(body)).toContain(first);
+    expect(JSON.stringify(body)).not.toContain(second);
+    expect(JSON.stringify(body)).not.toContain(third);
+  }
+  const archived = await getHistory('/sessions?archiveState=archived').expect(
+    200,
+  );
+  expect(archived.body.sessions).toMatchObject([{ sessionId: second }]);
+  await getHistory(`/session/${first}/transcript`).expect(200);
+  await getHistory(`/session/${first}/turn-index`).expect(200);
+  await getHistory(`/session/${second}/transcript`).expect(409);
+  await getHistory(`/session/${third}/transcript`).expect(404);
 });

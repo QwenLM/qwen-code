@@ -14,6 +14,7 @@ import type {
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import type {
   InboxAgentModelPool,
   InboxAgentSettings,
@@ -123,6 +124,7 @@ export interface InboxRuntimeExecutorFactoryDeps {
   workspaceRegistry: WorkspaceRegistry;
   archiveCoordinator: SessionArchiveCoordinator;
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+  executionSandbox?: ExecutionSandboxSettings;
   isClosing?: () => boolean;
   events: () => readonly InboxEvent[];
   daemonLog?: DaemonLogger;
@@ -902,6 +904,7 @@ export function createInboxRuntimeExecutorDeps(
     workspaceRegistry,
     archiveCoordinator,
     requestedSessionIdAdmission,
+    executionSandbox,
     isClosing,
     events,
     daemonLog,
@@ -1027,6 +1030,7 @@ export function createInboxRuntimeExecutorDeps(
                   sourceId: targetId,
                 },
                 isCancelled: () => isClosing?.() === true,
+                executionSandbox,
               });
               if (result.kind !== 'restored') {
                 throw new Error('Session restore was cancelled');

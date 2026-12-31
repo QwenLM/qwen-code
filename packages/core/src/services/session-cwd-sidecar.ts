@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '../utils/no-follow-open.js';
+import { isSubpath } from '../utils/paths.js';
 
 /**
  * Durable evidence of a session's current working directory, stored beside
@@ -22,6 +23,12 @@ import { openSyncNoFollow } from '../utils/no-follow-open.js';
 export interface SessionCwdSidecar {
   version: 1;
   cwd: string;
+  /**
+   * Storage anchor (`config.storage.getProjectRoot()`) when distinct from
+   * `cwd`, e.g. sessions launched in a workspace subdirectory via
+   * `workingDir` / `initialCwd`.
+   */
+  projectRoot?: string;
 }
 
 export const SESSION_CWD_SIDECAR_SUFFIX = '.cwd.json';
@@ -76,27 +83,98 @@ export function readSessionCwdSidecar(
   if (typeof parsed !== 'object' || parsed === null) return undefined;
   const record = parsed as Record<string, unknown>;
   const cwd = typeof record['cwd'] === 'string' ? record['cwd'].trim() : '';
-  if (record['version'] !== 1 || cwd.length === 0 || !path.isAbsolute(cwd)) {
+  if (
+    record['version'] !== 1 ||
+    cwd.length === 0 ||
+    cwd.includes('\0') ||
+    !path.isAbsolute(cwd)
+  ) {
     return undefined;
+  }
+  const rawProjectRoot = record['projectRoot'];
+  if (rawProjectRoot !== undefined) {
+    const projectRoot =
+      typeof rawProjectRoot === 'string' ? rawProjectRoot.trim() : '';
+    if (
+      projectRoot.length === 0 ||
+      projectRoot.includes('\0') ||
+      !path.isAbsolute(projectRoot)
+    ) {
+      return undefined;
+    }
+    return { version: 1, cwd, projectRoot };
   }
   return { version: 1, cwd };
 }
 
+/**
+ * Checks whether a persisted cwd sidecar anchors `recordCwd` to the project
+ * identified by `projectHash`. Accepts an exact match on the sidecar's `cwd`
+ * or a `recordCwd` contained under the sidecar's project anchor
+ * (`sidecar.projectRoot ?? sidecar.cwd`, covering both in-place subdirectory
+ * relocation and `/cd` back to the workspace root) while rejecting
+ * cross-workspace collisions and unanchored subdirectory sidecars.
+ */
+export function cwdSidecarMatchesProject(
+  sidecar: SessionCwdSidecar | undefined,
+  recordCwd: string,
+  projectHash: string,
+  hashOf: (dir: string) => string,
+): boolean {
+  if (!sidecar) return false;
+  const anchor = sidecar.projectRoot ?? sidecar.cwd;
+  if (hashOf(anchor) !== projectHash) return false;
+  if (hashOf(sidecar.cwd) === hashOf(recordCwd)) return true;
+  if (!path.isAbsolute(recordCwd)) return false;
+  const resolvedAnchor = path.resolve(anchor);
+  const resolvedRecord = path.resolve(recordCwd);
+  if (isSubpath(resolvedAnchor, resolvedRecord)) return true;
+  try {
+    const realRoot = fs.realpathSync(anchor);
+    if (realRoot !== resolvedAnchor) {
+      return isSubpath(realRoot, resolvedRecord);
+    }
+  } catch {
+    // Non-existent project root falls back to lexical check above.
+  }
+  return false;
+}
+
 /** Best-effort: a failed marker write must not fail transcript persistence. */
-export function writeSessionCwdSidecar(filePath: string, cwd: string): boolean {
+export function writeSessionCwdSidecar(
+  filePath: string,
+  cwd: string,
+  projectRoot?: string,
+): boolean {
   const normalized = cwd.trim();
-  if (normalized.length === 0 || !path.isAbsolute(normalized)) return false;
+  if (
+    normalized.length === 0 ||
+    normalized.includes('\0') ||
+    !path.isAbsolute(normalized)
+  )
+    return false;
+  let normalizedProjectRoot: string | undefined;
+  if (projectRoot !== undefined) {
+    const trimmed = projectRoot.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.includes('\0') ||
+      !path.isAbsolute(trimmed)
+    )
+      return false;
+    if (trimmed !== normalized) {
+      normalizedProjectRoot = trimmed;
+    }
+  }
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    atomicWriteFileSync(
-      filePath,
-      `${JSON.stringify(
-        { version: 1, cwd: normalized } satisfies SessionCwdSidecar,
-        null,
-        2,
-      )}\n`,
-      { mode: 0o600, noFollow: true },
-    );
+    const payload: SessionCwdSidecar = normalizedProjectRoot
+      ? { version: 1, cwd: normalized, projectRoot: normalizedProjectRoot }
+      : { version: 1, cwd: normalized };
+    atomicWriteFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
+      mode: 0o600,
+      noFollow: true,
+    });
     return true;
   } catch {
     return false;
@@ -115,6 +193,7 @@ export function copySessionCwdSidecar(
   return writeSessionCwdSidecar(
     sessionCwdSidecarPath(chatsDir, targetSessionId),
     source.cwd,
+    source.projectRoot,
   );
 }
 
