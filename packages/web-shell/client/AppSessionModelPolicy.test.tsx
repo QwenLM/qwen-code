@@ -28,6 +28,14 @@ it.each([false, true])(
       current: { modelId: 'alpha(openai)' },
       providers: [],
     };
+    // A session-less draft targets the workspace the picker displays (the
+    // primary, #16992), so the agent default must come from that workspace's
+    // providers for the omitted-vs-explicit distinction to hold.
+    mockWorkspace.capabilities = {
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
     mockSessionActions.createSession.mockImplementation(async () => {
       mockConnection.sessionId = 'session-created';
       return { sessionId: 'session-created', startupConfigApplied: true };

@@ -99,6 +99,15 @@ describe('App command palette workspace wiring', () => {
     renderApp();
     await flush();
 
+    // The session-less draft starts in the workspace the picker displays
+    // (the primary); the leftover connection context is not inherited (#16992).
+    expect(testState.latestCommandPalette?.selectedWorkspaceCwd).toBe(
+      '/tmp/project',
+    );
+    await act(async () => {
+      testState.latestCommandPalette?.onSelectWorkspace?.('/work/secondary');
+      await flush();
+    });
     expect(testState.latestCommandPalette?.selectedWorkspaceCwd).toBe(
       '/work/secondary',
     );

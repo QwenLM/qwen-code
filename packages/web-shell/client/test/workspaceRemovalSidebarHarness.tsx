@@ -346,6 +346,7 @@ export interface RenderSidebarOverrides {
   activePage?: Parameters<typeof WebShellSidebarComponent>[0]['activePage'];
   primaryNav?: Parameters<typeof WebShellSidebarComponent>[0]['primaryNav'];
   selectedWorkspaceCwd?: string;
+  draftWorkspaceCwd?: string;
   onSelectWorkspace?: (cwd: string | undefined) => void;
   onError?: (error: unknown, message: string) => void;
   onOpenGoals?: () => void;
@@ -471,6 +472,7 @@ export function setupWorkspaceRemovalSidebarSuite(
             onStandaloneNotice={overrides.onStandaloneNotice}
             onError={overrides.onError ?? (() => {})}
             selectedWorkspaceCwd={overrides.selectedWorkspaceCwd}
+            draftWorkspaceCwd={overrides.draftWorkspaceCwd}
             onSelectWorkspace={overrides.onSelectWorkspace}
             onOpenAddWorkspace={overrides.onOpenAddWorkspace}
             newWorkspaceLabeled={overrides.newWorkspaceLabeled}

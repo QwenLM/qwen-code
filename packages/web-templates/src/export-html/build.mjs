@@ -1020,7 +1020,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_334;
+// Merging main 40370ac804f (wave 30.12 re-ride; main alone measures
+// 2,197,826 JS bytes / 2,074,783 CSS bytes on this host's macOS arm64
+// Node 26.13.0) with the draft workspace resolution measures 2,197,826
+// JS bytes (+0) and 2,074,783 component CSS bytes (+0), third-party top
+// inputs unchanged and the forbidden-input guard passing. Re-track with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_826;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
