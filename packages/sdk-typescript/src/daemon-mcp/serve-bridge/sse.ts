@@ -160,14 +160,15 @@ function collectPromptEvent(
   const hasText = typeof text === 'string' && text.length > 0;
   if ('_meta' in update || (hasText && collector.legacyAnswerReady === false)) {
     collector.resolve();
-    // Only standalone collectors lack an HTTP response boundary. A final
-    // usage-bearing answer is their terminal signal; empty usage is not.
+    // Standalone collectors also receive final text with an empty metadata
+    // object. Metadata-only frames can still be intermediate round markers.
     if (
       !collector.legacyBlockingResponse &&
       hasText &&
       typeof meta === 'object' &&
       meta !== null &&
-      Object.hasOwn(meta, 'usage')
+      !Array.isArray(meta) &&
+      (Object.hasOwn(meta, 'usage') || Object.keys(meta).length === 0)
     ) {
       completePromptCollector(collector);
     }

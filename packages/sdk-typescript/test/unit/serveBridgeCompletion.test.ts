@@ -33,7 +33,7 @@ const turnComplete: DaemonEvent = {
   data: { promptId: 'prompt', stopReason: 'end_turn' },
 };
 
-async function start(events: DaemonEvent[], end = false) {
+async function start(events: DaemonEvent[], end = false, standalone = false) {
   let finish!: () => void;
   const pending = new Promise<void>((resolve) => {
     finish = resolve;
@@ -57,7 +57,7 @@ async function start(events: DaemonEvent[], end = false) {
   startEventStream(state, 'session');
   const stream = state.eventStreams.get('session')!;
   const collector = createPromptCollector();
-  collector.promptId = 'prompt';
+  if (!standalone) collector.promptId = 'prompt';
   stream.activeCollector = collector;
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -66,6 +66,62 @@ async function start(events: DaemonEvent[], end = false) {
 }
 
 describe('completed serve bridge prompt collectors', () => {
+  it.each(['text', 'eof', 'error', 'cleanup', 'cancel'])(
+    'keeps a standalone answer with empty metadata after %s',
+    async (action) => {
+      const events: DaemonEvent[] = [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'completed answer' },
+              _meta: {},
+            },
+          },
+        },
+      ];
+      if (action === 'text') {
+        events.push({
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'next turn' },
+            },
+          },
+        });
+      } else if (action === 'error') {
+        events.push({
+          v: 1,
+          type: 'session_update',
+          data: { update: { sessionUpdate: 'error' } },
+        });
+      }
+      const { state, collector, finish } = await start(
+        events,
+        action === 'eof',
+        true,
+      );
+      try {
+        if (action === 'cleanup') stopEventStream(state, 'session');
+        if (action === 'cancel') {
+          const cancel = agentTools(state).find(
+            (entry) => entry.name === 'prompt_cancel',
+          )!;
+          await cancel.handler({}, undefined);
+        }
+        expect(collector.texts).toEqual(['completed answer']);
+        expect(collector.completed).toBe(true);
+        expect(collector.interrupted).toBeUndefined();
+      } finally {
+        finish();
+      }
+    },
+  );
+
   it('ignores text after the terminal event', async () => {
     const { collector, finish } = await start([
       finalChunk,
