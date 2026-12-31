@@ -6,7 +6,7 @@
  */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { LocalWorkersContext, LocalWorkersPage } from './LocalWorkersPage';
 
@@ -53,7 +53,6 @@ async function renderPage(
         </LocalWorkersContext.Provider>
       </I18nProvider>,
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
   });
 }
 
@@ -64,21 +63,8 @@ async function clickRefresh(label = 'Refresh') {
   expect(button).toBeDefined();
   await act(async () => {
     button!.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
   });
 }
-
-it('renders 404 as neutral unsupported', async () => {
-  await renderPage(async (path) => {
-    if (path.startsWith('/v1/personal-workers/nodes')) {
-      return new Response(null, { status: 404 });
-    }
-    return Response.json(opsBody());
-  });
-  expect(host.textContent).toContain('Device management is not enabled');
-  expect(host.querySelector('[role="alert"]')).toBeNull();
-  expect(host.textContent).not.toContain('Failed to load remote compute nodes');
-});
 
 it('renders 200 empty as empty rather than unsupported or failure', async () => {
   await renderPage(async (path) =>
@@ -98,6 +84,114 @@ it('treats a 503 nodes response as a failure alert', async () => {
       : Response.json(opsBody()),
   );
   expect(host.querySelector('[role="alert"]')).not.toBeNull();
+});
+
+it('shows the latest result when an unsupported gateway fails and recovers', async () => {
+  let status = 404;
+  await renderPage(async (path) => {
+    if (!path.startsWith('/v1/personal-workers/nodes'))
+      return Response.json(opsBody());
+    return status === 200
+      ? Response.json({ nodes: [] })
+      : new Response(null, { status });
+  });
+  expect(host.textContent).toContain('Device management is not enabled');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  status = 503;
+  await clickRefresh();
+  expect(host.querySelector('[role="alert"]')?.textContent ?? '').toContain(
+    '503',
+  );
+  expect(host.textContent).not.toContain('Device management is not enabled');
+  status = 200;
+  await clickRefresh();
+  expect(host.textContent).toContain('No paired devices');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('ignores repeat activation while loading and allows retry after timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    let nodeCalls = 0;
+    let opsCalls = 0;
+    await renderPage(async (path) => {
+      if (!path.startsWith('/v1/personal-workers/nodes')) {
+        opsCalls++;
+        return Response.json(opsBody());
+      }
+      if (++nodeCalls === 1) return new Promise<Response>(() => {});
+      return Response.json({ nodes: [] });
+    });
+    const button = host.querySelector<HTMLButtonElement>(
+      'button[aria-disabled="true"]',
+    )!;
+    button.focus();
+    await act(async () => button.click());
+    expect(nodeCalls).toBe(1);
+    expect(opsCalls).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      'timed out',
+    );
+    expect(document.activeElement).toBe(button);
+    await clickRefresh();
+    expect(nodeCalls).toBe(2);
+    expect(opsCalls).toBe(2);
+    expect(host.textContent).toContain('No paired devices');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('only retains devices from the current requester on failure', async () => {
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? Response.json({ nodes: [{ nodeId: 'n1', displayName: 'Old device' }] })
+      : Response.json(opsBody()),
+  );
+  expect(host.textContent).toContain('Old device');
+  await renderPage(async (path) =>
+    path.startsWith('/v1/personal-workers/nodes')
+      ? new Response(null, { status: 503 })
+      : Response.json(opsBody()),
+  );
+  expect(host.textContent).not.toContain('Old device');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('503');
+});
+
+it('hides stale diagnostics after a failure and while retrying', async () => {
+  let calls = 0;
+  const retry = Promise.withResolvers<Response>();
+  await renderPage(async (path) => {
+    if (path.startsWith('/v1/personal-workers/nodes'))
+      return Response.json({ nodes: [] });
+    calls++;
+    if (calls === 1)
+      return Response.json(
+        opsBody([
+          { id: 'p', pid: 0, state: 'INTENT', alive: false, version: 1 },
+        ]),
+      );
+    if (calls === 2) return new Response(null, { status: 503 });
+    return retry.promise;
+  });
+  expect(host.querySelector('summary')?.textContent).toContain(
+    'Pending starts 1',
+  );
+  await clickRefresh();
+  expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  expect(host.textContent).not.toContain('Pending starts');
+  await clickRefresh();
+  expect(host.textContent).not.toContain('Pending starts');
+  expect(host.querySelector('details [role="status"]')?.textContent).toBe(
+    'Refreshing…',
+  );
+  await act(async () => retry.resolve(Response.json(opsBody())));
+  expect(host.textContent).toContain(
+    'No persisted durable workers recorded yet.',
+  );
 });
 
 it('refreshes devices while diagnostics are still pending', async () => {

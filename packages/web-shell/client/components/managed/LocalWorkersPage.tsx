@@ -11,6 +11,7 @@ import {
   formatWorkerGatewayError,
   useComputeNodesMessages,
 } from './compute-nodes/compute-nodes-messages';
+import { withWorkerTimeout } from './compute-nodes/personal-worker-binding';
 import {
   formatPersonalWorkerNodeStateLabel,
   formatWorkerPlatform,
@@ -21,7 +22,7 @@ import { WorkerResourceSummary } from './compute-nodes/PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 import {
   createWorkerGatewayClient,
-  type WorkerGatewayNode,
+  type ListNodesResult,
 } from './compute-nodes/worker-gateway-client';
 import {
   formatManagedBytes,
@@ -267,53 +268,60 @@ function Workers({
   const L = workerLabels(language);
   const computeCopy = useComputeNodesMessages();
   const workspaceCopy = useWorkerWorkspaceMessages();
-  const [nodes, setNodes] = useState<readonly WorkerGatewayNode[]>([]);
-  const [nodesLoaded, setNodesLoaded] = useState(false);
-  const [nodesLoading, setNodesLoading] = useState(true);
-  const [nodesError, setNodesError] = useState<string | null>(null);
-  const [nodesSupported, setNodesSupported] = useState(true);
   const [revision, setRevision] = useState(0);
+  const [snapshot, setSnapshot] = useState<{
+    requester: ManagedOpsRequester;
+    revision: number;
+    result?: ListNodesResult;
+    error?: unknown;
+  }>();
+  const current = snapshot?.requester === requester ? snapshot : undefined;
+  const nodes = current?.result?.nodes ?? [];
+  const nodesLoading = current?.revision !== revision;
   useEffect(() => {
     const controller = new AbortController();
-    const { signal } = controller;
-    setNodesLoading(true);
-    void createWorkerGatewayClient({ request: requester })
-      .listNodes({ signal, includeRevoked: true })
-      .then(
-        (result) => {
-          if (signal.aborted) return;
-          setNodesLoading(false);
-          setNodesLoaded(true);
-          setNodesSupported(result.supported);
-          setNodes(result.supported ? result.nodes : []);
-          setNodesError(null);
-        },
-        (err: unknown) => {
-          if (signal.aborted) return;
-          setNodesLoading(false);
-          setNodesError(
-            formatWorkerGatewayError(err, computeCopy, L.loadFailed),
-          );
-        },
-      );
+    setSnapshot((previous) =>
+      previous?.requester === requester ? previous : undefined,
+    );
+    const client = createWorkerGatewayClient({ request: requester });
+    void withWorkerTimeout(controller.signal, (signal) =>
+      client.listNodes({ signal, includeRevoked: true }),
+    ).then(
+      (result) => {
+        if (controller.signal.aborted) return;
+        setSnapshot({ requester, revision, result });
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        setSnapshot((previous) => ({
+          requester,
+          revision,
+          result: previous?.result,
+          error,
+        }));
+      },
+    );
     return () => controller.abort();
-  }, [requester, revision, computeCopy, L.loadFailed]);
+  }, [requester, revision]);
   const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => {
     sectionRef.current?.focus({ preventScroll: true });
   }, []);
-  const { status, refresh, error, hidden } = useManagedLocalOps({
+  const { status, refresh, loading, error, hidden } = useManagedLocalOps({
     enabled: true,
     requester,
   });
-  const workers = status?.workers;
-  const diagnosticsFailed = Boolean(
-    error ||
-      hidden ||
-      workers?.error ||
-      (status && !Array.isArray(workers?.items)),
-  );
-  const items = Array.isArray(workers?.items) ? workers.items : [];
+  const workers = loading ? undefined : status?.workers;
+  const diagnosticsFailed =
+    !loading &&
+    Boolean(
+      error ||
+        hidden ||
+        workers?.error ||
+        (status && !Array.isArray(workers?.items)),
+    );
+  const items =
+    !diagnosticsFailed && Array.isArray(workers?.items) ? workers.items : [];
   const live = new Map<number, typeof items>();
   const pendingItems: typeof items = [];
   const historyItems: typeof items = [];
@@ -386,6 +394,7 @@ function Workers({
             variant="outline"
             size="sm"
             onClick={() => {
+              if (nodesLoading) return;
               setRevision((value) => value + 1);
               refresh();
             }}
@@ -433,15 +442,23 @@ function Workers({
               })}
             </ul>
           )}
-          {nodesLoading && !nodesLoaded ? (
+          {nodesLoading && !nodes.length ? (
             <p role="status">{L.loading}</p>
-          ) : !nodesSupported ? (
-            <p role="status">{L.unsupported}</p>
-          ) : nodesError ? (
+          ) : current && 'error' in current ? (
             <p role="alert" className="text-destructive">
-              {L.loadFailed} · {nodesError}
+              {L.loadFailed} ·{' '}
+              {current.error instanceof DOMException &&
+              current.error.name === 'TimeoutError'
+                ? computeCopy.errTimeout
+                : formatWorkerGatewayError(
+                    current.error,
+                    computeCopy,
+                    L.loadFailed,
+                  )}
             </p>
-          ) : !nodes.length && nodesLoaded ? (
+          ) : current?.result?.supported === false ? (
+            <p role="status">{L.unsupported}</p>
+          ) : !nodes.length ? (
             <p role="status">{L.empty}</p>
           ) : null}
         </div>
