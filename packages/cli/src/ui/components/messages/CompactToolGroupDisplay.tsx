@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useContext, type FC } from 'react';
-import { SettingsContext } from '../../contexts/SettingsContext.js';
+import type { FC } from 'react';
+import { useShowToolCallDetails } from '../../hooks/use-show-tool-call-details.js';
 import {
   buildToolSummary,
   getActiveToolHint,
@@ -121,9 +121,7 @@ export const CompactToolGroupDisplay: FC<
   explicitlyExpanded = false,
   allowReadPreview = true,
 }) => {
-  const hideDetails =
-    useContext(SettingsContext)?.merged.ui?.showToolCallDetails === false &&
-    !explicitlyExpanded;
+  const hideDetails = !useShowToolCallDetails() && !explicitlyExpanded;
   if (toolCalls.length === 0) return null;
 
   const overallStatus = getOverallStatus(toolCalls);

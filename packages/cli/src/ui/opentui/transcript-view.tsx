@@ -100,6 +100,7 @@ import { ToolCallStatus, type ArenaAgentCardData } from '../types.js';
 import { isHistoryItemVisibleAfterRestore } from '../types.js';
 import { t } from '../../i18n/index.js';
 import {
+  allCallsSucceeded,
   buildToolSummary,
   isCollapsibleTool,
   isSubagentToolEntry,
@@ -687,9 +688,7 @@ function projectCompactToolGroups(
       compactToolSummary: buildToolSummary(
         compact,
         false,
-        group.tools.every((tool) => tool.status === ToolCallStatus.Success)
-          ? width - STATUS_INDICATOR_WIDTH
-          : 0,
+        allCallsSucceeded(group.tools) ? width - STATUS_INDICATOR_WIDTH : 0,
       ),
     };
     projected.push(presentation);

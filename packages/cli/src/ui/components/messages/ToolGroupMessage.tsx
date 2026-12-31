@@ -5,7 +5,10 @@
  */
 
 import type React from 'react';
-import { isSubagentToolEntry } from '../../utils/tool-group-summary.js';
+import {
+  allCallsSucceeded,
+  isSubagentToolEntry,
+} from '../../utils/tool-group-summary.js';
 import { Box, Text } from 'ink';
 import type { DOMElement } from 'ink';
 import { useMemo, useRef } from 'react';
@@ -539,12 +542,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
         toolCalls={collapsibleTools}
         contentWidth={contentWidth}
         explicitlyExpanded={explicitlyExpanded}
-        allowReadPreview={
-          !isPending &&
-          inlineToolCalls.every(
-            (tool) => tool.status === ToolCallStatus.Success,
-          )
-        }
+        allowReadPreview={!isPending && allCallsSucceeded(inlineToolCalls)}
       />
     ) : null;
 

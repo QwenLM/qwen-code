@@ -111,6 +111,28 @@ describe('ProcessSummary', () => {
     expect(lastFrame()).toContain('Thought for 5s · click to expand');
   });
 
+  it.each([
+    [122, ''],
+    [123, ' · 很长的中文路径/README.md, +1 more'],
+    [127, ' · 很长的中文路径/{README.md, README.md}'],
+  ] as const)(
+    'reserves both hints for an expanded interactive row at %i cells',
+    (width, preview) => {
+      const { lastFrame } = render(
+        <ProcessSummary
+          item={item}
+          width={width}
+          expanded
+          interactive
+          onToggle={vi.fn()}
+        />,
+      );
+      expect(lastFrame()).toContain(
+        `Read 2 files, ran 1 command${preview} · Thought for 5s · click to collapse · ctrl+o for details`,
+      );
+    },
+  );
+
   it('omits file names when tool details are hidden even on a wide row', () => {
     const settings = {
       merged: { ui: { showToolCallDetails: false } },

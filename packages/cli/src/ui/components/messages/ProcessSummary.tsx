@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useContext, useRef } from 'react';
+import { useRef } from 'react';
 import { Box, Text, getFrameController, useStdout, type DOMElement } from 'ink';
 import type { ProcessHistoryItem } from '../../utils/process-history.js';
 import { buildToolSummary } from '../../utils/tool-group-summary.js';
 import { theme } from '../../semantic-colors.js';
-import { SettingsContext } from '../../contexts/SettingsContext.js';
+import { useShowToolCallDetails } from '../../hooks/use-show-tool-call-details.js';
 import { useMouseEvents } from '../../hooks/useMouseEvents.js';
 import { useMouseTrackingEnabled } from '../../hooks/use-mouse-tracking-enabled.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
@@ -96,8 +96,7 @@ export function ProcessSummary({
   );
   const details = expanded && clickable ? ` · ${t('ctrl+o for details')}` : '';
   const suffix = `${duration} · ${action}${details}`;
-  const hideDetails =
-    useContext(SettingsContext)?.merged.ui?.showToolCallDetails === false;
+  const hideDetails = !useShowToolCallDetails();
   const summaryWidth = width - getCachedStringWidth(marker + suffix);
   return (
     <Box ref={ref} marginX={2} marginTop={1} width={width} height={1}>

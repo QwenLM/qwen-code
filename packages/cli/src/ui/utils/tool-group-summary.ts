@@ -218,15 +218,20 @@ export function getActiveToolHint(
   return undefined;
 }
 
+export function allCallsSucceeded(
+  tools: readonly IndividualToolCallDisplay[],
+): boolean {
+  return tools.every((tool) => tool.status === ToolCallStatus.Success);
+}
+
 function readPathPreview(
   reads: IndividualToolCallDisplay[],
   width: number,
 ): string {
-  if (width <= 0) return '';
+  if (width <= 0 || !allCallsSucceeded(reads)) return '';
 
   const paths: string[] = [];
   for (const read of reads) {
-    if (read.status !== ToolCallStatus.Success) return '';
     const path = safeDescription(read.description);
     if (!path) return '';
     paths.push(path);
