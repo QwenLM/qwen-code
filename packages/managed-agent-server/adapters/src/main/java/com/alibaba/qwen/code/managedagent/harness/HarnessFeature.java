@@ -21,6 +21,7 @@ enum HarnessFeature {
     MODEL_CONFIGURATION("session-model-config/1", null),
     REASONING_EFFORT("reasoning-effort/1", null),
     HOST_MODEL_CATALOG("host-model-catalog/1", MODEL_SELECTION),
+    MODEL_REASONING("model-reasoning/1", MODEL_SELECTION),
     SHELL_ENVIRONMENT("shell-environment/1", null),
     HOST_INSTRUCTIONS("host-instructions/1", null),
     DISABLED_SKILLS("disabled-skills/1", null),

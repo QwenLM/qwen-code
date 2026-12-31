@@ -17,7 +17,7 @@ T0.1 在 MySQL 8.4.6 上构造了 100 条到期定义排在未到期定义之后
 
 ## 2. 设计
 
-在 V26 schedule projection 中增加 nullable `next_fire_at BIGINT UNSIGNED`，并将其加入 schedule scan index。它表示 scanner 覆盖 watermark 之后的下一个 canonical UTC minute slot，不是业务状态。`NULL` 表示尚未初始化或需要重新计算。
+在 V27 schedule projection 中增加 nullable `next_fire_at BIGINT UNSIGNED`，并将其加入 schedule scan index。它表示 scanner 覆盖 watermark 之后的下一个 canonical UTC minute slot，不是业务状态。`NULL` 表示尚未初始化或需要重新计算。
 
 索引先按 `state` 和 `is_enabled` 做等值匹配，随后依照到期页的 `(next_fire_at, schedule_id, tenant_id)` 顺序排列，最后放置 `lease_until`。续页查询逐列比较游标，即使大量规则在同一时间槽到期，MySQL 也能从游标位置开始读取。不同租户的规则 ID 相同时，由租户 ID 确定先后顺序。
 
@@ -56,7 +56,7 @@ Cron/timezone 变化时重置 `armed_at`，避免新定义重放旧定义已经�
 
 ## 5. 文件与测试
 
-生产改动仅限 V26 schema、schema projection、ledger contract/row mapper/query/store、`CronSlots` 和 `AutomationScanner`。公共 automation model 和 route 不暴露该内部 hint。
+生产改动仅限 V27 schema、schema projection、ledger contract/row mapper/query/store、`CronSlots` 和 `AutomationScanner`。公共 automation model 和 route 不暴露该内部 hint。
 
 增加以下定向测试：
 
@@ -72,7 +72,7 @@ Cron/timezone 变化时重置 `armed_at`，避免新定义重放旧定义已经�
 
 ## 6. Schema 策略
 
-启用新扫描器前执行增量迁移 V26。V1 及其摘要保持冻结。存量记录的提示初始为空，由扫描器逐步初始化。启用新扫描器前应先停止旧版写入进程，因为旧版在修改定义时不会清除已计算的提示。
+启用新扫描器前执行增量迁移 V27。V1 及其摘要保持冻结。存量记录的提示初始为空，由扫描器逐步初始化。启用新扫描器前应先停止旧版写入进程，因为旧版在修改定义时不会清除已计算的提示。
 
 ## 7. 验收标准
 

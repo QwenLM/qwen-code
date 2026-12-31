@@ -23,7 +23,11 @@ import {
   type WorkspaceHost,
 } from '../../config/workspace-hosts';
 import { useI18n } from '../../i18n';
+import { treeRowFocusHandlers } from '../sidebar/SelectableSessionRow';
+import { SessionTreeToggleButton } from '../sidebar/SessionTreeControls';
+import type { SessionTreeRenderOptions } from '../sidebar/sessionTree';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
+import { getScheduledTaskRunTitle } from '../sidebar/scheduled-task-session-groups';
 import { WorkspaceSection } from '../sidebar/WorkspaceSection';
 import {
   resolveSessionSortState,
@@ -32,6 +36,7 @@ import {
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { HostLabel } from './HostLabel';
+import { SessionTitle } from '../../sidebar-core/SessionRow';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
 
 const GROUP_LABEL_CLASS =
@@ -368,10 +373,12 @@ function LiveHostWorkspace({
             )
           : undefined
       }
-      renderSession={(session) => (
+      renderSession={(session, options) => (
         <FanoutSessionRow
           key={session.sessionId}
           session={session}
+          taskLabel={options?.taskLabel}
+          tree={options?.taskLabel === undefined ? undefined : options.tree}
           onOpen={() => openSession(session)}
         />
       )}
@@ -433,9 +440,13 @@ function SnapshotHostWorkspaceRow({
  */
 function FanoutSessionRow({
   session,
+  taskLabel,
+  tree,
   onOpen,
 }: {
   session: DaemonSessionSummary;
+  taskLabel: string | undefined;
+  tree: SessionTreeRenderOptions | undefined;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
@@ -448,7 +459,13 @@ function FanoutSessionRow({
     : `${label} · ${session.sessionId.slice(0, 8)}`;
   return (
     <div
-      className={sidebarStyles.sessionRow}
+      className={
+        tree?.depth === 1
+          ? `${sidebarStyles.sessionRow} ${sidebarStyles.sessionTreeRow}`
+          : sidebarStyles.sessionRow
+      }
+      data-session-tree-depth={tree?.depth}
+      data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
       role="button"
       tabIndex={0}
       title={title}
@@ -457,6 +474,7 @@ function FanoutSessionRow({
         if (event.key === 'Enter') onOpen();
       }}
       onMouseEnter={(event) => measureSessionTitleScroll(event.currentTarget)}
+      {...treeRowFocusHandlers<HTMLDivElement>(tree)}
     >
       {session.isPinned && (
         <PinIcon
@@ -467,9 +485,14 @@ function FanoutSessionRow({
           data-testid="fanout-pinned-session"
         />
       )}
-      <span className={sidebarStyles.sessionText} data-web-shell-session-title>
-        <span className={sidebarStyles.sessionTextInner}>{label}</span>
-      </span>
+      <SessionTitle {...getScheduledTaskRunTitle(label, taskLabel)} />
+      {tree?.childCount ? (
+        <SessionTreeToggleButton
+          tree={tree}
+          className={sidebarStyles.sessionTreeToggle}
+          dotClassName={sidebarStyles.sessionTreeCountBadgeDot}
+        />
+      ) : null}
     </div>
   );
 }

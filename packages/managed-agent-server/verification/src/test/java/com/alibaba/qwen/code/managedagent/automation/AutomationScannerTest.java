@@ -972,6 +972,7 @@ class AutomationScannerTest {
         assertThat(scanner.tick(T0)).isZero();
         String otherTenant = "second-" + UUID.randomUUID().toString().substring(0, 25);
         long due = T0 + MINUTE;
+        // Force a tie to exercise the final cursor key. Generated IDs normally differ across tenants.
         jdbc.update("UPDATE ma_schedule SET tenant_id = ?, schedule_id = ?"
                 + " WHERE tenant_id = ? AND schedule_id = ?", otherTenant, first.id(), tenant, second.id());
         try {

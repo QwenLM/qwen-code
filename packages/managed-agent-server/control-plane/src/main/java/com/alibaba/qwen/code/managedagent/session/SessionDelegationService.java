@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Answer;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Dispatch;
-import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
@@ -118,7 +117,8 @@ public class SessionDelegationService {
             throw refused(SessionDelegationStore.STOP_REQUESTED, "The delegation was stopped before it started.");
         }
         Source source = delegations.source(tenantId, sessionId);
-        if (!settings.getHarness().isCrossWorkspaceDelegationEnabled() || !mayDelegate(source)) {
+        if (!settings.getHarness().isCrossWorkspaceDelegationEnabled()
+                || source == null || !source.mayDelegate()) {
             throw refused("delegation_unavailable", "This Session cannot delegate work to another Workspace.");
         }
         if (!harness.supportsCrossWorkspaceDelegation()) {
@@ -146,12 +146,6 @@ public class SessionDelegationService {
         sessions.createDelegatedSession(tenantId, acting, new DelegationOrigin(sessionId, childRunId, others),
                 targetWorkspaceId, launch.path("name").textValue(), launch.required("prompt").textValue(),
                 approvalMode(tenantId, sessionId));
-    }
-
-    private static boolean mayDelegate(Source source) {
-        return source != null && "ACTIVE".equals(source.status()) && source.workspaceId() != null
-                && WorkspaceToolProfiles.isPublicShell(source.toolProfile())
-                && !source.ownerOnly() && !source.child() && !source.delegated();
     }
 
     private void requireAccess(String tenantId, String person, String workspaceId) {
