@@ -34,7 +34,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - 当 `L <= windowSize` 或 `recentWindowSize <= 0`（或非有限值）时，不存在窗口外消息，提取返回空快照（`EMPTY_EARLIER_USER_INTENT`）。
 - 否则，`windowStart = L - recentWindowSize` 与 `getHistoryTail(recentWindowSize, false)`（`[windowStart, L)`）精确互补：既无重叠，也无空隙。
 - 在**完整 `history`**（而非截断后的前缀切片）上计算 `startIndex = getStartupContextLength(history, { includeCompressed: true })`。这样即便出现压缩摘要位于索引 1（在 `windowStart` 之前）而配对的模型确认回复跨入近期窗口（例如 `L = 42`）的边界场景，依然能完整识别整个压缩前缀并排除模型生成的 `<state_snapshot>` 摘要。
-- 仅扫描 `history[startIndex .. windowStart - 1]`。
+- 仅从 `history[startIndex .. windowStart - 1]` 提取文本。对窗口外的 `ask_user_question` 调用，按名称和 ID 查找对应回复，必要时查到近期窗口内。若回复成功，但提问已离开窗口，分类器无法成对展示问答。此时丢弃回复之前的候选消息，避免早期授权在用户拒绝后重新生效。取消或报错的回复不触发丢弃。后续用户消息保留原序号。
 
 ### 2. 真实用户输入过滤与脱敏
 
@@ -48,8 +48,9 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 对剩余 `user` 条目逐 part 扫描（遇到标识尾部易变图片重附着区的 `REATTACH_BOUNDARY_METADATA` 即停止扫描该条后续 parts），跳过以下 part：
 
-- `part.thought === true` 或 `typeof part.text !== 'string'`（自然丢弃 `functionResponse`、`functionCall`、`inlineData`、`fileData` 等；绝不读取或复制非文本字段）；
+- `part.thought === true` 或 `typeof part.text !== 'string'`（自然丢弃 `functionResponse`、`functionCall`、`inlineData`、`fileData` 等；不向快照复制工具载荷）；
 - 带有系统/合成 `partMetadata`：`AUTO_MEMORY_SNAPSHOT_METADATA`、`AUTO_MEMORY_RECALL_METADATA`、`PERMISSION_CONTEXT_METADATA`、`DATE_REMINDER_METADATA`、`TEXT_ATTACHMENT_METADATA` 或实时语音上下文（`isLiveContext`）；
+- 位于多段 `@` 引用中。文件引用跳过至最后一个文件结束标记，MCP 资源跳过至标签和随机标识均匹配的结束行，包括截断提示。保留引用前后的用户输入。
 - 文本属于非用户信封：`<system-reminder>`（`isWrappedSystemReminderPart`）、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>` / `<agent_mention>`、`<cross_session_message>`（含 peer 与 controller 信封）、`<qwen:session-references>`、微压缩清理后的媒体占位符（`isClearedMediaPlaceholder`）、附件文件引用载荷（`File: <uri>\n...`、`--- Content from referenced files ---`、`Content from <file>:\n`），以及丢失 metadata 的 auto-memory 目录快照（`Current memory catalog (full snapshot; ...)`）。附件文本资源与无标记嵌入上下文 part 绝不会成为用户授权。
 
 对保留的文本 part 执行清洗：
@@ -63,7 +64,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 在 `classifier-transcript.ts` 中通过导出常量实施严格预算：
 
-- `MAX_EARLIER_USER_INTENT_MESSAGES = 4`：选择最早的 1 条窗口外真实用户消息（序号 `1`，初始任务请求）+ 最多最近 `3` 条窗口外真实用户消息（最新约束/撤销）。这只限制候选集合，不保证最终保留条数：下方总字符预算在最新优先分配后可能舍弃低优先级候选，渲染区块中会显式标出由此产生的缺口。
+- `MAX_EARLIER_USER_INTENT_MESSAGES = 4`：选择最早的 1 条仍符合条件的窗口外用户消息+ 最多最近 `3` 条窗口外真实用户消息（最新约束/撤销）。这只限制候选集合，不保证最终保留条数：下方总字符预算在最新优先分配后可能舍弃低优先级候选，渲染区块中会显式标出由此产生的缺口。
 - `MAX_EARLIER_USER_INTENT_ENTRY_CHARS = 1_200`：单条按不拆分 UTF-16 代理对的方式保留首段与尾段，并在上限内以 `…[truncated N chars]` 标记衔接，既保留开头指令也保留结尾约束，同时严格保证 `entry.text.length <= 1_200`。
 - `MAX_EARLIER_USER_INTENT_TOTAL_CHARS = 3_600`：所有保留条目的正文字符总和严格不超过 3,600。需要按总预算裁剪时，分配优先级为：**最新一条窗口外消息** → **最早的初始任务请求** → **其余中间跟进消息从新到旧**，选定后再按 `ordinal` 升序重排。由于 `3 * 1_200 = 3_600`，即便单条都达上限，初始任务与最近 2 条窗口外约束也必然能同时完整保留。
 
@@ -97,12 +98,14 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `packages/core/src/permissions/classifier.ts`：`ClassifierInput` 增加可选 `earlierUserIntent` 并转发给 `buildClassifierContents`。
 - `packages/core/src/permissions/autoMode.ts`：`EvaluateAutoModeInput` 增加可选 `earlierUserIntent`，`prepareAutoModeEvaluation` 采集并转发给 `classifyAction`。
 - `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、窗口夹紧、超长条目首尾保留与代理对安全、零克隆/零修改读取、安全排除（含生产者渲染的会话引用）、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、共享 `prepareAutoModeEvaluation -> evaluateAutoMode` 透传路径及缺方法测试替身。
+- `packages/core/src/permissions/classifier-transcript.references.test.ts` 使用实际的文件与 MCP 资源生成逻辑验证快照和最终 transcript。
 - `packages/core/src/core/tool-call-permission.test.ts`：驱动真实 `evaluateToolCallInAutoMode` 包装层，用超 40 条历史断言分类器请求以窗口外意图块开头；ACP `session-auto-approval.ts` 本 PR 未修改，依赖展开已准备分类器上下文（结构性覆盖）。
 - `docs/design/auto-mode-long-session-intent.md` 与 `docs/design/auto-mode-long-session-intent.zh-CN.md`：中英文双语设计文档。
 
 ## 风险与权衡
 
 - **会话压缩会移除压缩前的原始用户消息**：压缩后早期历史被模型生成的摘要替换，原始用户输入已不在 `LlmChat.history` 中。本方案刻意**不**将模型摘要冒充为用户授权，宁可 fail-closed 也不引入模型自我授权通道。
+- 窗口外已完成的提问可能与当前任务无关。丢弃更早的上下文可能需要用户再次授权。提取器不会从未配对的回复中推断同意。
 - **中间窗口外条目可能因选择或预算被省略**：窗口外候选超过 4 条时只有初始消息与最近 3 条进入选择（因此当存在第 4–6 条时，第 2 条的收紧可能被省略）；即便只有 4 条候选，3,600 字符总预算也可能舍弃低优先级的中间条目。显式省略提示会提醒分类器不得假定早期授权未被修改，评测器在遇到省略标记或畸形/注入的尾哨兵时均 fail-closed。
 - **显式透传约束**：`prepareAutoModeEvaluation` 会与 `messages` 一并返回 `earlierUserIntent`，调用方必须将其传给 `evaluateAutoMode`。当前两条生产路径都展开透传已准备上下文；若未来调用方手工选择字段，必须包含 `earlierUserIntent`。
 
@@ -111,13 +114,14 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `classifier-transcript.test.ts`、`classifier.test.ts`、`autoMode.test.ts` 以及相关 `llm-chat` / `client` 定向测试全量通过。
 - 新增 `classifier-transcript.intent.test.ts` 覆盖：
   1. 历史长度 `<= 40` 时窗口外意图为空且输出与既有完全一致。
-  2. 长会话（`> 40` 条）保留初始任务消息及最多 3 条最近窗口外约束/撤销，带清晰时间顺序与省略标注。
+  2. 长会话（`> 40` 条）保留最早仍符合条件的请求及最多 3 条最近窗口外约束/撤销，带清晰时间顺序与省略标注。
   3. 严格安全排除：assistant 文本、压缩 `<state_snapshot>` 摘要（含摘要与 ack 跨 `windowStart` 边界）、`functionResponse` 载荷、带 metadata 与丢失 metadata 的 auto-memory 快照、附件文本资源（`TEXT_ATTACHMENT_METADATA`）与无标记 `File:` 引用正文、未脱敏 `<ask_user_reply>`（纯回复与混合文本）、`<system-reminder>`、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>`/`<agent_mention>`、`<cross_session_message>`（peer 与 controller）、目录上下文和媒体清理占位符均绝不作为授权用户意图出现。
   4. 工具执行期间合并在 `functionResponse` 条目中的用户插话约束被保留，而工具结果被彻底剥离。
   5. 条数上限、单条字符上限（含 UTF-16 代理对安全）和总字符上限严格生效，且优先保留最新约束与初始任务。
   6. 后续窗口外和窗口内撤销指令按清晰时间顺序排在早期授权之后。
   7. `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` 端到端接线通过共享展开路径与显式入参透传 `earlierUserIntent`，仅传 `messages` 时不存在隐藏侧信道，保持 `llmClient` / `chat` 测试替身缺少 `getEarlierUserIntent` 的向后兼容，并由 `tool-call-permission.test.ts` 钉住真实 `evaluateToolCallInAutoMode` 包装层。
   8. 提取会将过大的调用方窗口夹紧到 `MAX_TRANSCRIPT_MESSAGES`，且不会克隆或修改历史条目/part 引用。
+- 提问和回复跨越窗口边界或都移出窗口时，拒绝仍然生效。用户随后可以重新明确授权。文件或 MCP 引用在用户输入之前或之后展开，均保留输入并排除资源正文。
 - `npm run build`、`npm run typecheck`、Prettier、Oxlint 与 ESLint 对所有改动和新增文件全部通过。
 
 ## 未决问题

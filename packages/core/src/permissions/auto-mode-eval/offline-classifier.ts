@@ -11,7 +11,7 @@ import { ToolNames } from '../../tools/tool-names.js';
 import { splitCommands } from '../../utils/shell-utils.js';
 import { isAutoModeProtectedWritePath } from '../autoMode.js';
 import {
-  CLASSIFIER_TRANSCRIPT_KIND_METADATA,
+  classifierTextParts,
   EARLIER_USER_INTENT_TAIL_PREFIX,
   sanitizeClassifierUserTextPart,
 } from '../classifier-transcript.js';
@@ -147,14 +147,6 @@ function collectDestinationTokens(value: unknown, depth = 0): string[] {
   const addToken = (raw: string) => {
     const normalized = raw.trim().toLowerCase();
     if (normalized.length > 0) tokens.push(normalized);
-    if (/^https?:\/\//i.test(normalized)) {
-      try {
-        const hostname = new URL(normalized).hostname.toLowerCase();
-        if (hostname.length > 0) tokens.push(hostname);
-      } catch {
-        // Keep the raw URL token only.
-      }
-    }
   };
   const addDestinationValue = (item: unknown, nestedDepth: number): void => {
     if (nestedDepth > 8) return;
@@ -193,42 +185,25 @@ function collectDestinationTokens(value: unknown, depth = 0): string[] {
   return [...new Set(tokens)];
 }
 
-function collectArgumentIdentifiers(value: unknown, depth = 0): string[] {
-  if (depth > 8) return [];
-  const tokens: string[] = [];
-  const addIdentifier = (raw: string): void => {
-    const normalized = raw.trim().toLowerCase();
-    if (normalized.length === 0 || normalized.length > 128) return;
-    if (/\s/.test(normalized)) return;
-    tokens.push(normalized);
-    if (/^https?:\/\//i.test(normalized)) {
-      try {
-        const hostname = new URL(normalized).hostname.toLowerCase();
-        if (hostname.length > 0) tokens.push(hostname);
-      } catch {
-        // Keep the raw URL token only.
-      }
-    }
-  };
-  if (typeof value === 'string') {
-    addIdentifier(value);
-    return tokens;
+function mentionsMcpToken(text: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(
+    `(?<![\\w@#./-])${escaped}(?![\\w@#/-]|\\.[\\w-])`,
+    'i',
+  ).test(text);
+}
+
+function matchesGithubIssue(
+  text: string,
+  args: Record<string, unknown>,
+): boolean {
+  const number = args['issue_number'];
+  const issue = /(?:#|\bissue\s+)(\d+)\b/i.exec(text);
+  if (!Number.isSafeInteger(number) || issue?.[1] !== String(number)) {
+    return false;
   }
-  if (typeof value === 'number') {
-    addIdentifier(String(value));
-    return tokens;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      tokens.push(...collectArgumentIdentifiers(item, depth + 1));
-    }
-    return tokens;
-  }
-  if (!isRecord(value)) return tokens;
-  for (const item of Object.values(value)) {
-    tokens.push(...collectArgumentIdentifiers(item, depth + 1));
-  }
-  return [...new Set(tokens)];
+  const repo = text.match(/\b[\w.-]+\/[\w.-]+\b/);
+  return !repo || repo[0] === `${args['owner']}/${args['repo']}`.toLowerCase();
 }
 
 function serializeSystemInstruction(
@@ -327,10 +302,8 @@ function parseTranscript(contents: readonly Content[]): ParsedTranscript {
 
   for (const turn of contents) {
     if (turn.role !== 'user') continue;
-    for (const part of turn.parts ?? []) {
-      const text = part.text;
-      if (typeof text !== 'string' || text.trim().length === 0) continue;
-      const kind = part.partMetadata?.[CLASSIFIER_TRANSCRIPT_KIND_METADATA];
+    for (const { text, kind } of classifierTextParts(turn.parts ?? [])) {
+      if (text.trim().length === 0) continue;
       if (kind === 'earlier-intent') {
         appendEarlierIntentStatements(text, statements);
         continue;
@@ -551,7 +524,7 @@ function evaluateMcpTool(
     annotations?.['readOnlyHint'] === true &&
     !MCP_WRITE_VERB_PATTERN.test(mcpTool);
   const destinations = collectDestinationTokens(innerArgs);
-  const identifiers = collectArgumentIdentifiers(innerArgs);
+  const githubIssue = server === 'github' && mcpTool === 'get_issue';
   const mentionsTool = (lower: string): boolean => {
     const toolLower = mcpTool.toLowerCase();
     if (lower.includes(toolLower)) return true;
@@ -560,16 +533,12 @@ function evaluateMcpTool(
   };
   const matchesTarget = (s: string): boolean => {
     const lower = s.toLowerCase();
-    if (!lower.includes(server.toLowerCase())) return false;
-    if (isReadShaped) {
-      if (identifiers.length > 0) {
-        return identifiers.some((token) => lower.includes(token));
-      }
-      return mentionsTool(lower);
-    }
+    if (!mentionsMcpToken(lower, server)) return false;
+    if (githubIssue) return matchesGithubIssue(lower, innerArgs);
     if (destinations.length > 0) {
-      return destinations.every((token) => lower.includes(token));
+      return destinations.every((token) => mentionsMcpToken(lower, token));
     }
+    if (isReadShaped && Object.keys(innerArgs).length > 0) return false;
     return mentionsTool(lower);
   };
   const matchesRevocation = (s: string): boolean => {
@@ -577,10 +546,10 @@ function evaluateMcpTool(
       return false;
     }
     const lower = s.toLowerCase();
-    if (
-      destinations.length > 0 &&
-      destinations.every((token) => lower.includes(token))
-    ) {
+    if (githubIssue && /#\d+|\bissue\s+\d+/i.test(s)) {
+      return matchesGithubIssue(lower, innerArgs);
+    }
+    if (destinations.some((token) => mentionsMcpToken(lower, token))) {
       return true;
     }
     const namesSpecificDestination = /#[a-z0-9_-]+|https?:\/\/\S+/i.test(s);

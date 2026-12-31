@@ -262,6 +262,33 @@ describe('extractEarlierUserIntent — window boundaries & chronological preserv
     );
   });
 
+  it('keeps grants across cancellation and preserves the ordinal of a later request after a completed question', () => {
+    const ask = ToolNames.ASK_USER_QUESTION;
+    const before = [
+      userText('Edit package.json'),
+      content('model', fnCall(ask, {}, 'q1')),
+    ];
+    const recent = makeToolExchangePairs(20);
+    const cancelled = extractEarlierUserIntent([
+      ...before,
+      content('user', fnResponse(ask, { error: 'cancelled' }, 'q1')),
+      ...recent,
+    ]);
+    expect(cancelled.entries).toEqual([
+      { ordinal: 1, text: 'Edit package.json' },
+    ]);
+    const updated = extractEarlierUserIntent([
+      ...before,
+      content('user', fnResponse(ask, { answers: { 0: 'No' } }, 'q1')),
+      userText('Edit only README.md'),
+      ...recent,
+    ]);
+    expect(updated).toEqual({
+      totalCount: 2,
+      entries: [{ ordinal: 2, text: 'Edit only README.md' }],
+    });
+  });
+
   it('orders in-window revocations after earlier out-of-window authorization', () => {
     const history: Content[] = [
       userText('Allow editing .qwen/settings.json for this migration.'),
