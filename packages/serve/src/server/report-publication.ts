@@ -73,16 +73,26 @@ const encodedCharacter =
   /\\U[\da-fA-F]{8}|\\u[\da-fA-F]{4}|\\[ux]\{[\da-fA-F]{1,6}\}|(?:\\x|%)[\da-fA-F]{2}/g;
 // Match the entire instruction. A verb alone can introduce a literal password.
 const policyInstructions = [
-  /^(?:rotate|change|reset|update) (?:regularly|daily|weekly|monthly|quarterly|annually|every \d+ (?:days?|weeks?|months?))(?: in the (?:admin console|settings))?$/,
-  /^(?:rotate|change|reset|update) in the (?:admin console|settings)$/,
-  /^(?:see|refer to) the (?:settings page|admin console|documentation)$/,
-  /^(?:never|do not) reuse(?: across (?:sites|accounts|services))?$/,
-  /^(?:must |should )?use a (?:password )?manager$/,
-  /^(?:requires? (?:at (?:least|most) )?|at (?:least|most) )(?:\d+|[a-z]+) (?:characters|digits)$/,
+  /^(?:rotate|change|reset|update)(?: it)? (?:regularly|daily|weekly|monthly|quarterly|annually|every \d+ (?:days?|weeks?|months?))(?: in the (?:admin console|settings)| per policy)?$/,
+  /^(?:rotate|change|reset|update)(?: it)? (?:before expiry|in the (?:admin console|settings))$/,
+  /^expires (?:after \d+ (?:minutes?|hours?|days?)|with the (?:browser|session))$/,
+  /^(?:see|refer to) the (?:settings page|admin console|documentation|(?:user|onboarding|security) guide)$/,
+  /^(?:never|do not) reuse(?: it)?(?: across (?:sites|accounts|services))?$/,
+  /^(?:never|do not) share(?: it)?(?: with (?:anyone|others))?$/,
+  /^(?:must |should )?use (?:a|your|the) (?:password )?manager$/,
+  /^(?:requires?|must be|should be|minimum|maximum|recommended length is)(?: at (?:least|most))? (?:\d+|[a-z]+) (?:characters|digits)$/,
+  /^at (?:least|most) (?:\d+|[a-z]+) (?:characters|digits)$/,
+  /^(?:must|should) (?:contain|include) (?:a|at least one) (?:symbol|digit|number|special character)$/,
   /^cannot be (?:recovered|reset|changed)$/,
+  /^never (?:written|saved|stored) (?:to|on) disk$/,
+  /^(?:managed|stored) in (?:1password|(?:the |a )?(?:team |password |secret )?(?:manager|vault))$/,
+  /^derived from (?:the |a )?recovery (?:card|key|phrase)$/,
+  /^(?:the value )?shown in (?:the|your) (?:dashboard|settings)$/,
   /^(?:only )?sent over https$/,
-  /^(?:set|assigned) by the (?:server|client)$/,
+  /^(?:set|assigned|provided|issued) by the (?:server|client|operator|administrator)(?: at runtime)?$/,
+  /^issued per (?:environment|user|session)$/,
   /^required for (?:(?:each|every) request|all (?:endpoints|requests))$/,
+  /^required at (?:each |every )?(?:launch|login|startup)$/,
 ];
 const credentialValue =
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer\s+(?!tokens?\b\s+[a-z])[\w+/.-]+|:\/\/[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16}|LTAI\w{12,}|pypi-[\w-]{16,}|xox[baprs]-[\w-]{10,})/i;
@@ -119,9 +129,9 @@ function inspectText(input: string): boolean {
     if (separator.trim() === ':') {
       if (tokenMetric.test(name) && metricValue.test(rest)) continue;
       const sentence = rest
-        .split('\n', 1)[0]
         .trim()
         .toLowerCase()
+        .replace(/^please[ \t]+/, '')
         .replace(/[.!?]$/, '')
         .replace(/[ \t]+/g, ' ');
       if (
