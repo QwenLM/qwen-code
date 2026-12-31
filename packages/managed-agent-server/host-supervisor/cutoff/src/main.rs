@@ -66,7 +66,13 @@ enum Loss {
     Invalid,
 }
 
-fn watch(gate: &Gate, mut control: UnixStream, ready: mpsc::Sender<()>) -> io::Result<Loss> {
+struct LossReport {
+    kind: Loss,
+    before_freeze: Instant,
+    after_freeze: Instant,
+}
+
+fn watch(gate: &Gate, mut control: UnixStream, ready: mpsc::Sender<()>) -> io::Result<LossReport> {
     let result = (|| loop {
         let Some(wait) = gate.deadline.checked_duration_since(Instant::now()) else {
             return Ok(Loss::Expired);
@@ -88,8 +94,15 @@ fn watch(gate: &Gate, mut control: UnixStream, ready: mpsc::Sender<()>) -> io::R
             Err(e) => return Err(e),
         }
     })();
-    gate.freeze()?;
-    result
+    let before_freeze = Instant::now();
+    let frozen = gate.freeze();
+    let after_freeze = Instant::now();
+    frozen?;
+    result.map(|kind| LossReport {
+        kind,
+        before_freeze,
+        after_freeze,
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -127,13 +140,13 @@ fn exercise(case: Case) -> io::Result<()> {
             Case::ControlHalf => manager.shutdown(Shutdown::Write)?,
             Case::Disconnect | Case::DataHalf => drop(manager),
         }
-        let loss = watcher.join().unwrap()?;
+        let report = watcher.join().unwrap()?;
         if case == Case::Silent {
-            assert_eq!(loss, Loss::Expired);
-            assert!(Instant::now() >= gate.deadline);
+            assert_eq!(report.kind, Loss::Expired);
+            assert!(report.before_freeze >= gate.deadline);
         } else {
-            assert_eq!(loss, Loss::Eof);
-            assert!(Instant::now() < gate.deadline);
+            assert_eq!(report.kind, Loss::Eof);
+            assert!(report.after_freeze < gate.deadline);
         }
         for endpoint in [&mut a, &mut b] {
             endpoint.set_nonblocking(true)?;
@@ -147,7 +160,8 @@ fn exercise(case: Case) -> io::Result<()> {
         assert!(!gate.grant());
         assert!(gate.admit()?.is_none());
         println!(
-            "{case:?}: {loss:?}, EOF x2, EPIPE x2, sealed at {:?}",
+            "{case:?}: {:?}, EOF x2, EPIPE x2, checks completed in {:?}",
+            report.kind,
             start.elapsed()
         );
         Ok(())
@@ -171,11 +185,30 @@ mod tests {
         let (mut manager, control) = UnixStream::pair()?;
         manager.write_all(b"?G")?;
         let (ready, ack) = mpsc::channel();
-        assert_eq!(watch(&gate, control, ready)?, Loss::Invalid);
+        assert_eq!(watch(&gate, control, ready)?.kind, Loss::Invalid);
         assert!(ack.try_recv().is_err());
         assert!(!gate.grant());
         assert!(gate.admit()?.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn delayed_join_does_not_change_when_cutoff_happened() -> io::Result<()> {
+        let (mut manager, control) = UnixStream::pair()?;
+        let gate = Gate::new(Instant::now() + Duration::from_millis(300));
+        let (ready, ack) = mpsc::channel();
+        thread::scope(|scope| {
+            let watcher = scope.spawn(|| watch(&gate, control, ready));
+            manager.write_all(b"G")?;
+            ack.recv_timeout(Duration::from_secs(1)).unwrap();
+            let (_a, _b) = gate.admit()?.unwrap();
+            drop(manager);
+            thread::sleep(Duration::from_millis(400));
+            let report = watcher.join().unwrap()?;
+            assert_eq!(report.kind, Loss::Eof);
+            assert!(report.after_freeze < gate.deadline);
+            Ok(())
+        })
     }
 
     #[test]
