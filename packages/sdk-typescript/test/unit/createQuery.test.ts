@@ -167,6 +167,7 @@ describe('query()', () => {
     expect(JSON.parse(write.mock.calls[0][0])).toMatchObject({
       type: 'user',
       session_id: forkId,
+      message: { role: 'user', content: 'hello' },
     });
   });
 
