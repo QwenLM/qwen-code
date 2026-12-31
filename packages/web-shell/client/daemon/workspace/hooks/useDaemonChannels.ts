@@ -30,7 +30,12 @@ interface WorkspaceChannelsResource extends DaemonChannelsResource {
 
 interface DaemonChannelsOptions extends DaemonResourceOptions {
   workspaceCwd?: string;
-  /** Identity of the current authorization for catalog reads. */
+  /**
+   * Stable identity token for the current catalog authorization. Keep the same
+   * reference while it is unchanged, and pass a new reference when trust,
+   * workspace, or client changes. An unmemoized object retriggers autoLoad on
+   * every render and never matches the stored result.
+   */
   catalogScope?: object;
   /**
    * This tab's daemon-registered client id. QR-login routes use it to attribute

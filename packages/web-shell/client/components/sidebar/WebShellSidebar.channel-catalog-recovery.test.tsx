@@ -170,3 +170,40 @@ it.each([
     expect(group('DingTalk')).not.toBeNull();
   },
 );
+
+it('discards the catalog when the daemon client changes', async () => {
+  sidebar.enableChannelOrganization();
+  sidebar.setChannelCatalog();
+  const originalCatalog = channelState.data!;
+  const nextLoad = Promise.withResolvers<typeof originalCatalog>();
+  channelActions.loadChannels
+    .mockReset()
+    .mockResolvedValueOnce(originalCatalog)
+    .mockReturnValueOnce(nextLoad.promise);
+  active.sessions.push({
+    sessionId: 'channel-session',
+    displayName: 'A channel session',
+    workspaceCwd: '/tmp/project',
+    sourceType: 'channel',
+    sourceId: 'ding-one',
+  });
+  const group = () => container.querySelector('section[aria-label="DingTalk"]');
+  const originalClient = workspace.client;
+  try {
+    sidebar.renderSidebar();
+    await sidebar.ensureWorkspaceExpanded('project');
+    await sidebar.switchSessionSource('Channels');
+    expect(group()).not.toBeNull();
+    expect(channelActions.loadChannels).toHaveBeenCalledOnce();
+
+    workspace.client = { ...originalClient };
+    sidebar.renderSidebar();
+    expect(group()).toBeNull();
+    expect(channelActions.loadChannels).toHaveBeenCalledTimes(2);
+
+    await act(async () => nextLoad.resolve(originalCatalog));
+    expect(group()).not.toBeNull();
+  } finally {
+    workspace.client = originalClient;
+  }
+});

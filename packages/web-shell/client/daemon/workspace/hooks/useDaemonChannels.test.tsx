@@ -223,6 +223,31 @@ describe('useDaemonChannels', () => {
     expect(result?.loading).toBe(false);
   });
 
+  it('discards a previous scope error while a new scope is pending', async () => {
+    actions.loadChannels
+      .mockRejectedValueOnce(new Error('revoked-scope failure'))
+      .mockReturnValueOnce(
+        new Promise<ReturnType<typeof channelData>>(() => {}),
+      );
+    let scope = { trusted: true };
+    let result: ReturnType<typeof useDaemonChannels> | undefined;
+
+    function TestComponent() {
+      result = useDaemonChannels({ autoLoad: true, catalogScope: scope });
+      return null;
+    }
+
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(result?.error?.message).toBe('revoked-scope failure');
+    expect(result?.data).toBeUndefined();
+
+    scope = { trusted: true };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(actions.loadChannels).toHaveBeenCalledTimes(2);
+    expect(result?.error).toBeUndefined();
+    expect(result?.data).toBeUndefined();
+  });
+
   it('stays idle with safe defaults until explicitly loaded', async () => {
     let result: ReturnType<typeof useDaemonChannels> | undefined;
 
