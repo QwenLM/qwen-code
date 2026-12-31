@@ -182,20 +182,35 @@ function ManagedSurfaceDecisionsContent() {
   );
 }
 
-export function ManagedSurfaceDecisionsDialog() {
+export function getManagedSurfaceDecisionsTitle(
+  language: WebShellLanguage,
+): string {
+  return localized(TEXT.title, language);
+}
+
+export function ManagedSurfaceDecisionsDialog({
+  open,
+  onOpenChange,
+}: {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+} = {}) {
   const { language, t } = useI18n();
+  const controlled = open !== undefined;
   return (
-    <Dialog>
-      <DialogTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-managed-surface-decisions-trigger
-        >
-          {localized(TEXT.title, language)}
-        </Button>
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {!controlled && (
+        <DialogTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-managed-surface-decisions-trigger
+          >
+            {localized(TEXT.title, language)}
+          </Button>
+        </DialogTrigger>
+      )}
       <DialogContent
         className="max-h-[calc(85vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
         data-managed-surface-decisions

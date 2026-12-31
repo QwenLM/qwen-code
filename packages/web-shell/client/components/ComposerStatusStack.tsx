@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { GoalStatusStrip, type GoalStatusStripProps } from './GoalStatusStrip';
 import { hasVisibleGoal } from '../utils/goalGate';
 import { QueuedPromptDisplay } from './QueuedPromptDisplay';
@@ -9,7 +9,8 @@ import {
 import styles from './ComposerStatusStack.module.css';
 
 export interface ComposerStatusStackProps {
-  queued: ComponentProps<typeof QueuedPromptDisplay>;
+  queued?: ComponentProps<typeof QueuedPromptDisplay>;
+  queuedContent?: ReactNode;
   goal?: GoalStatusStripProps;
   compression?: ComposerCompressionStripProps;
 }
@@ -19,11 +20,16 @@ export interface ComposerStatusStackProps {
 // `hasVisibleGoal` so `data-has-goal` cannot claim a goal the strip hides.
 export function ComposerStatusStack({
   queued,
+  queuedContent,
   goal,
   compression,
 }: ComposerStatusStackProps) {
   const hasQueued =
-    queued.prompts.length > 0 || (queued.shellCommands?.length ?? 0) > 0;
+    Boolean(queuedContent) ||
+    Boolean(
+      queued &&
+        (queued.prompts.length > 0 || (queued.shellCommands?.length ?? 0) > 0),
+    );
   const hasGoal = hasVisibleGoal(goal?.snapshot.goal);
   return (
     <div
@@ -32,7 +38,7 @@ export function ComposerStatusStack({
       data-has-queued={hasQueued ? 'true' : undefined}
       data-has-goal={hasGoal ? 'true' : undefined}
     >
-      <QueuedPromptDisplay {...queued} />
+      {queuedContent ?? (queued ? <QueuedPromptDisplay {...queued} /> : null)}
       {hasGoal && goal && <GoalStatusStrip {...goal} />}
       {compression && <ComposerCompressionStrip {...compression} />}
     </div>

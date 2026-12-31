@@ -1094,4 +1094,63 @@ describe('ChatEditor mobile sheet and context placement', () => {
       restoreMedia();
     }
   });
+
+  it('renders modeMenuAction inside the approval-mode dropdown with count, disabled state, and close handoff', () => {
+    const onSelectAction = vi.fn();
+    const container = renderChatEditor({
+      currentMode: 'default',
+      availableModes: ['default', 'auto-edit'],
+      visibleToolbarActions: ['approvalMode'],
+      modeMenuAction: {
+        label: 'Permission rules',
+        count: 3,
+        disabled: false,
+        onSelect: onSelectAction,
+      },
+    });
+    const modeButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mode-button]',
+    )!;
+    act(() => modeButton.click());
+    const item = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-permission-rules-item]',
+    )!;
+    expect(item).not.toBeNull();
+    expect(item.disabled).toBe(false);
+    expect(item.textContent).toContain('Permission rules');
+    expect(
+      item.querySelector('[data-web-shell-permission-rules-count]')
+        ?.textContent,
+    ).toBe('3');
+    act(() => item.click());
+    expect(onSelectAction).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-web-shell-mode-popover]')).toBeNull();
+
+    const disabledSelect = vi.fn();
+    const disabledContainer = renderChatEditor({
+      currentMode: 'default',
+      availableModes: ['default', 'auto-edit'],
+      visibleToolbarActions: ['approvalMode'],
+      modeMenuAction: {
+        label: 'Permission rules',
+        count: 0,
+        disabled: true,
+        onSelect: disabledSelect,
+      },
+    });
+    act(() =>
+      disabledContainer
+        .querySelector<HTMLButtonElement>('[data-web-shell-mode-button]')!
+        .click(),
+    );
+    const disabledItem = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-permission-rules-item]',
+    )!;
+    expect(disabledItem.disabled).toBe(true);
+    expect(
+      disabledItem.querySelector('[data-web-shell-permission-rules-count]'),
+    ).toBeNull();
+    act(() => disabledItem.click());
+    expect(disabledSelect).not.toHaveBeenCalled();
+  });
 });

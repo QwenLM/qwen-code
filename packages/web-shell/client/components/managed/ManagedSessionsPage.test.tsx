@@ -407,6 +407,44 @@ describe('ManagedSessionsPage', () => {
     });
   }
 
+  const clickEnvToggle = () =>
+    act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-environment-toggle]',
+        )!
+        .click();
+      await flush();
+    });
+
+  async function clickHeaderMenuItem(label: string) {
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-context-header"] button[aria-haspopup="menu"]',
+    )!;
+    await act(async () =>
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      ),
+    );
+    const item = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((node) => node.textContent === label)!;
+    expect(item).toBeDefined();
+    await act(async () => {
+      item.click();
+      await flush();
+    });
+  }
+
+  const openCapabilities = async (sessionId: string | undefined) => {
+    if (sessionId) return clickHeaderMenuItem('Managed capabilities');
+    const trigger = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Managed capabilities',
+    )!;
+    expect(trigger).toBeDefined();
+    await act(async () => trigger.click());
+  };
+
   it.each([undefined, 's1'] as const)(
     'opens the static Managed capability inventory from session %s without new requests',
     async (sessionId) => {
@@ -414,11 +452,7 @@ describe('ManagedSessionsPage', () => {
       const calls = Object.values(mocks.client).map(
         (method) => method.mock.calls.length,
       );
-      const trigger = [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Managed capabilities',
-      );
-      expect(trigger).toBeDefined();
-      await act(async () => trigger!.click());
+      await openCapabilities(sessionId);
       expect(document.querySelectorAll('[data-managed-surface]')).toHaveLength(
         35,
       );
@@ -438,11 +472,7 @@ describe('ManagedSessionsPage', () => {
         const calls = Object.values(mocks.client).map(
           (method) => method.mock.calls.length,
         );
-        const trigger = [...container.querySelectorAll('button')].find(
-          (button) => button.textContent === 'Managed capabilities',
-        );
-        expect(trigger).toBeDefined();
-        await act(async () => trigger!.click());
+        await openCapabilities(sessionId);
         expect(
           document.querySelectorAll('[data-managed-surface]'),
         ).toHaveLength(35);
@@ -462,11 +492,7 @@ describe('ManagedSessionsPage', () => {
     const calls = Object.values(mocks.client).map(
       (method) => method.mock.calls.length,
     );
-    const trigger = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Managed capabilities',
-    );
-    expect(trigger).toBeDefined();
-    await act(async () => trigger!.click());
+    await openCapabilities('s1');
     expect(document.querySelectorAll('[data-managed-surface]')).toHaveLength(
       35,
     );
@@ -478,7 +504,7 @@ describe('ManagedSessionsPage', () => {
   });
 
   it('keeps all toolbar actions wrappable when narrow layouts use long translations', async () => {
-    await render('s1', 'ru');
+    await render(undefined, 'ru');
     const newButton = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Новая управляемая задача',
     );
@@ -589,11 +615,7 @@ describe('ManagedSessionsPage', () => {
       const navigation = home ? null : undefined;
       await render('s1', language, provider, navigation, false);
       expect(getContextUsage).not.toHaveBeenCalled();
-      const button = [...container.querySelectorAll('button')].find(
-        (item) => item.textContent === title,
-      );
-      expect(button).toBeDefined();
-      await act(async () => button!.click());
+      await clickHeaderMenuItem(title);
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
         'model-a',
       );
@@ -638,10 +660,10 @@ describe('ManagedSessionsPage', () => {
         }),
       );
       await render('s1');
-      const button = [...container.querySelectorAll('button')].find(
-        (item) => item.textContent === 'Terminal',
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Terminal"]',
       );
-      expect(button !== undefined).toBe(shown);
+      expect(button !== null).toBe(shown);
     },
   );
 
@@ -793,8 +815,8 @@ describe('ManagedSessionsPage', () => {
       }),
     );
     await render('s1');
-    const button = [...container.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Terminal',
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Terminal"]',
     );
     await act(async () => {
       button!.click();
@@ -850,7 +872,7 @@ describe('ManagedSessionsPage', () => {
       }),
     );
     await render('s1');
-    await click('Session diagnostics');
+    await clickHeaderMenuItem('Session diagnostics');
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       'model-a',
     );
@@ -1755,11 +1777,7 @@ describe('ManagedSessionsPage', () => {
       )
       .mockResolvedValue({ sessions: [canRename('Stored name')] });
     await render('s1');
-    await act(async () => {
-      [...container.querySelectorAll('button')]
-        .find((button) => button.textContent === 'Rename')!
-        .click();
-    });
+    await clickHeaderMenuItem('Rename');
     const input = document.querySelector<HTMLInputElement>(
       'input[aria-label="Rename"]',
     )!;
@@ -4131,7 +4149,7 @@ describe('ManagedSessionsPage', () => {
             .click();
           await flush();
         });
-      await click('Session tasks');
+      await clickEnvToggle();
       await click('Child Agent · 01234567');
       await click('View child Session');
       expect(mocks.client.getTranscript).toHaveBeenCalledWith(
@@ -4193,7 +4211,7 @@ describe('ManagedSessionsPage', () => {
           .find((button) => button.textContent === text)!
           .click();
       });
-    await click('Session tasks');
+    await clickEnvToggle();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await render('s1', 'en', provider, undefined, false);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -4220,7 +4238,9 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain(
       'Cancellation result is unconfirmed.',
     );
-    expect(document.activeElement?.textContent).toBe('Session tasks');
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-web-shell-environment-toggle]'),
+    );
   });
 
   it.each([false, true])(
@@ -4269,7 +4289,7 @@ describe('ManagedSessionsPage', () => {
             .click();
           await flush();
         });
-      await click('Session tasks');
+      await clickEnvToggle();
       if (detail) {
         await click('Child Agent · 01234567');
         expect(document.body.textContent).toContain('Back to tasks');
@@ -4425,7 +4445,10 @@ describe('ManagedSessionsPage', () => {
     );
     mocks.restoreEditorDraft.mockReturnValue('Keep this draft');
     await render('s1');
-    expect(container.textContent).toContain('services/api');
+    const workspaceIcon = container.querySelector<HTMLElement>(
+      '[data-testid="chat-header-workspace"]',
+    )!;
+    expect(workspaceIcon.getAttribute('aria-label')).toContain('ws');
     expect(container.textContent).not.toContain('Change directory');
     expect(
       document.querySelector('[data-testid="managed-cwd-control"]'),
@@ -5722,8 +5745,8 @@ describe('ManagedSessionsPage', () => {
     );
     await render(undefined);
     await render('s1');
-    const button = [...container.querySelectorAll('button')].find(
-      (node) => node.textContent === 'Outputs',
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle right panel"]',
     );
     expect(button).toBeTruthy();
     await act(async () => {
@@ -6131,14 +6154,16 @@ describe('ManagedSessionsPage', () => {
     });
     await render('bound');
     expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
+      container.querySelector('[data-managed-workspace-binding]'),
+    ).toBeNull();
+    expect(
+      container
+        .querySelector('[data-testid="chat-header-workspace"]')
+        ?.getAttribute('aria-label'),
     ).toContain('ws-a');
-    expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).toContain('services/api');
-    expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).toContain('You cannot send messages in this Session');
+    expect(container.textContent).toContain(
+      'You cannot send messages in this Session',
+    );
     expect(container.querySelector('[data-managed-progress]')).toBeNull();
     expect(container.querySelector('textarea')).toBeNull();
     expect(container.textContent).not.toContain('Preparing environment');
@@ -6162,21 +6187,6 @@ describe('ManagedSessionsPage', () => {
     }
   });
 
-  it('keeps the labeled Workspace lines in the standalone layout', async () => {
-    mocks.client.getSession.mockResolvedValue(
-      summary('bound', {
-        workspace: { workspaceId: 'ws-a', cwdRelative: 'services/api' },
-      }),
-    );
-    await render('bound');
-    const binding = container.querySelector('[data-managed-workspace-binding]');
-    expect(binding?.textContent).toContain('Bound Workspace');
-    expect(binding?.textContent).toContain('Relative directory');
-    expect(binding?.textContent).toContain('ws-a');
-    expect(binding?.textContent).toContain('services/api');
-    expect(binding?.querySelector('summary')).toBeNull();
-  });
-
   it('lets the creator send a later Turn to a bound Session', async () => {
     mocks.client.getSession.mockResolvedValue(
       summary('bound', {
@@ -6192,11 +6202,16 @@ describe('ManagedSessionsPage', () => {
     await render('bound');
 
     expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).toContain('ws-a');
+      container.querySelector('[data-managed-workspace-binding]'),
+    ).toBeNull();
     expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).not.toContain('You cannot send messages in this Session');
+      container
+        .querySelector('[data-testid="chat-header-workspace"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('ws-a');
+    expect(container.textContent).not.toContain(
+      'You cannot send messages in this Session',
+    );
     expect(container.querySelector('textarea')).not.toBeNull();
     await input('Run it again');
     await click('Send');
@@ -6993,7 +7008,7 @@ describe('ManagedSessionsPage', () => {
       container.querySelector('textarea')?.getAttribute('aria-label'),
     ).toBe('向托管 Agent 发送消息');
     expect(container.textContent).toContain('新建托管任务');
-    expect(container.textContent).toContain('执行环境: 已就绪');
+    expect(container.textContent).toContain('刷新');
     expect(container.textContent).toContain('已完成');
     expect(container.textContent).not.toContain('Completed');
   });
@@ -8925,7 +8940,14 @@ describe('ManagedSessionsPage', () => {
         await flush();
       });
     };
-    await click('Outputs');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )!
+        .click();
+      await flush();
+    });
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     let complete!: (value: ManagedAgentSessionSummary) => void;
     mocks.client.getSession.mockImplementationOnce(

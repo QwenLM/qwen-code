@@ -774,11 +774,12 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
       captured.editorProps?.onSelectMode?.('yolo');
     });
     expect(approvalSubmit).not.toHaveBeenCalled();
+    expect(captured.editorProps?.modeMenuAction?.disabled).toBe(true);
     expect(
       [...document.querySelectorAll('button')].find(
         (button) => button.textContent === 'Permission rules',
-      )?.disabled,
-    ).toBe(true);
+      ),
+    ).toBeUndefined();
     expect(
       document
         .querySelector('[data-testid="mock-chat-editor"]')

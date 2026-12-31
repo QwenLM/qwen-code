@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { SettingsIcon } from 'lucide-react';
+import { SettingsIcon, SlidersHorizontalIcon } from 'lucide-react';
 import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
 import type { DaemonReasoningControls } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
@@ -56,6 +56,13 @@ import {
 } from './use-composer-hover';
 import styles from './ChatEditor.module.css';
 
+export interface ToolbarModeMenuAction {
+  readonly label: string;
+  readonly count?: number;
+  readonly disabled?: boolean;
+  readonly onSelect: () => void;
+}
+
 export function ToolbarPopover({
   open,
   items,
@@ -74,6 +81,7 @@ export function ToolbarPopover({
   onSelectEffort,
   compact = false,
   modePopover = false,
+  modeMenuAction,
   onSelectCloseAutoFocus,
   itemTooltipMount,
   modelPicker,
@@ -101,6 +109,7 @@ export function ToolbarPopover({
   ) => SelectionResult;
   compact?: boolean;
   modePopover?: boolean;
+  modeMenuAction?: ToolbarModeMenuAction;
   onSelectCloseAutoFocus?: () => void;
   itemTooltipMount?: WebShellUnavailableModelTooltipMount;
   modelPicker?: WebShellModelPickerOptions;
@@ -349,6 +358,42 @@ export function ToolbarPopover({
         onToggleSort={toggleSortMode}
       />
       {dropdownItems}
+      {modePopover && modeMenuAction && (
+        <div
+          className="-mx-2 mt-1 shrink-0 border-t px-2 pt-1"
+          data-web-shell-mode-menu-footer=""
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={modeMenuAction.disabled}
+            data-web-shell-permission-rules-item=""
+            className="w-full justify-between gap-2 px-2 text-xs font-normal text-foreground pointer-coarse:min-h-11"
+            onClick={() => {
+              if (modeMenuAction.disabled) return;
+              handoffRef.current = true;
+              onOpenChange(false);
+              modeMenuAction.onSelect();
+            }}
+          >
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <SlidersHorizontalIcon
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span className="truncate">{modeMenuAction.label}</span>
+            </span>
+            {modeMenuAction.count !== undefined && modeMenuAction.count > 0 && (
+              <span
+                className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground"
+                data-web-shell-permission-rules-count=""
+              >
+                {modeMenuAction.count}
+              </span>
+            )}
+          </Button>
+        </div>
+      )}
       {pickerContext && manageModels && (
         <div className="-mx-2 mt-1 shrink-0 border-t px-2 pt-1">
           <Button

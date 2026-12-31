@@ -213,10 +213,13 @@ for (const width of [1280, 390]) {
         .getByRole('button', { name: 'Retry the same request' })
         .click();
     }
-    await expect(
-      page.locator('[data-managed-workspace-binding]'),
-    ).toContainText('ws-b');
-    await expect(page.locator('[data-managed-model]')).toContainText('agent-b');
+    await expect(page.getByTestId('chat-header-workspace')).toHaveAttribute(
+      'aria-label',
+      /ws-b|Project B/,
+    );
+    await expect(page.locator('[data-web-shell-model-button]')).toContainText(
+      'agent-b',
+    );
     expect(requests).toHaveLength(width === 390 ? 2 : 1);
     expect(requests[0]).toMatchObject({
       agentId: 'agent-b',

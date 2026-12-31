@@ -269,4 +269,15 @@ describe('ComposerStatusStack', () => {
       ).toBeGreaterThan(0);
     }
   });
+
+  it('renders custom queuedContent with data-has-queued="true" when queued is omitted', () => {
+    render({
+      queuedContent: (
+        <section data-web-shell-queued-prompts="">Managed queued item</section>
+      ),
+    });
+    const node = stack();
+    expect(node.getAttribute('data-has-queued')).toBe('true');
+    expect(node.textContent).toContain('Managed queued item');
+  });
 });

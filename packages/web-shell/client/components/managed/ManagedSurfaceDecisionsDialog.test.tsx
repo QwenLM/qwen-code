@@ -662,4 +662,27 @@ describe('ManagedSurfaceDecisionsDialog', () => {
     expect(portal.querySelectorAll('[data-managed-surface]')).toHaveLength(35);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('supports controlled open state without rendering a built-in trigger', async () => {
+    const onOpenChange = vi.fn();
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSurfaceDecisionsDialog
+              open={true}
+              onOpenChange={onOpenChange}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(
+      container.querySelector('[data-managed-surface-decisions-trigger]'),
+    ).toBeNull();
+    expect(portal.querySelectorAll('[data-managed-surface]')).toHaveLength(35);
+    await click(portal.querySelector('[data-slot="dialog-close"]')!);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

@@ -259,9 +259,11 @@ test.describe('Managed standalone V5/V6 P0 regressions (mobile)', () => {
     await expect(approval).toContainText(
       'Which targets should verification cover?',
     );
-    // Static workspace chrome yields its height to the decision card on narrow
-    // mobile so the Submit control stays inside the viewport across engines.
-    await expect(page.locator('[data-managed-workspace-binding]')).toBeHidden();
+    // Workspace metadata is folded into ChatContextHeader instead of rendering a
+    // standalone binding banner, leaving vertical room for the decision card.
+    await expect(page.locator('[data-managed-workspace-binding]')).toHaveCount(
+      0,
+    );
     const submitBtn = approval.getByRole('button', { name: /Submit/i });
     await expect(submitBtn).toBeVisible();
     const transcriptHeight = await page.evaluate(() => {

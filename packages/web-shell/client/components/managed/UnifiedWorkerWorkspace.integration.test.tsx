@@ -812,18 +812,38 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
     });
     await flushMicrotasks();
 
-    const bindingBox = host.querySelector('[data-managed-workspace-binding]')!;
-    expect(bindingBox.getAttribute('data-workspace-execution')).toBe(
+    expect(host.querySelector('[data-managed-workspace-binding]')).toBeNull();
+    const standaloneWorkspaceIcon = host.querySelector<HTMLElement>(
+      '[data-testid="chat-header-workspace"]',
+    )!;
+    expect(
+      standaloneWorkspaceIcon.getAttribute('data-workspace-execution'),
+    ).toBe('remote-worker');
+    expect(
+      host.querySelector('[data-testid="chat-header-workspace-remote-icon"]'),
+    ).not.toBeNull();
+    const standaloneBadge = host.querySelector(
+      '[data-testid="managed-session-workspace-badge"]',
+    )!;
+    expect(standaloneBadge.getAttribute('data-workspace-execution')).toBe(
       'remote-worker',
     );
-    expect(
-      bindingBox.querySelector('[data-testid="managed-standalone-worker-host"]')
-        ?.textContent,
-    ).toContain('MacBook Pro');
-    expect(
-      bindingBox.querySelector('[data-testid="managed-standalone-worker-path"]')
-        ?.textContent,
-    ).toContain('/Users/wenshao/git/fastjson2/core');
+    expect(standaloneBadge.textContent).toBe('MacBook Pro');
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        standaloneWorkspaceIcon.dispatchEvent(
+          new Event('pointermove', { bubbles: true }),
+        );
+        vi.advanceTimersByTime(350);
+      });
+      const tooltipText =
+        portal.querySelector('[role="tooltip"]')?.textContent ?? '';
+      expect(tooltipText).toContain('MacBook Pro');
+      expect(tooltipText).toContain('/Users/wenshao/git/fastjson2/core');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders execution badges with data-slot="execution-badge" in WorkspaceSelector and SessionSortSheet, and syncs RemoteComputeNodesCard mutations (C2, S6)', async () => {

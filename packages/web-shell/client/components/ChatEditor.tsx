@@ -232,7 +232,7 @@ import {
   resolveToolbarModelLabel,
 } from './toolbarDropdown';
 import { ModelIcon, type ModelPickerContext } from './ToolbarDropdownRow';
-import { ToolbarPopover } from './ToolbarPopover';
+import { ToolbarPopover, type ToolbarModeMenuAction } from './ToolbarPopover';
 import styles from './ChatEditor.module.css';
 import popoverStyles from './GitModePopover.module.css';
 
@@ -332,6 +332,7 @@ interface ChatEditorProps {
   availableModes?: readonly string[];
   planMode?: boolean;
   modeControlsDisabled?: boolean;
+  modeMenuAction?: ToolbarModeMenuAction;
   planControlsDisabled?: boolean;
   onTogglePlan?: () => void;
   sessionWorkflowEnabled?: boolean;
@@ -1405,6 +1406,7 @@ export const ChatEditor = memo(
       availableModes = EXECUTION_APPROVAL_MODES,
       planMode = false,
       modeControlsDisabled = false,
+      modeMenuAction,
       planControlsDisabled = modeControlsDisabled,
       onTogglePlan,
       currentModel = '',
@@ -3609,6 +3611,7 @@ export const ChatEditor = memo(
             <ToolbarPopover
               compact={compactOverlays}
               modePopover
+              modeMenuAction={modeMenuAction}
               open={modeDropdownOpen && !modeControlGone}
               items={modeItems}
               activeId={currentMode}

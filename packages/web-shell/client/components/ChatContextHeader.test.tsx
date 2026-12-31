@@ -932,4 +932,24 @@ describe('ChatContextHeader', () => {
     expect(slot?.className).toContain(styles.location);
     expect(slot?.matches(':empty')).toBe(true);
   });
+
+  it('renders renderTrailingAction at the trailing edge of actions with the shared action class', () => {
+    const view = mount({
+      rightPanelAvailable: true,
+      renderTrailingAction: (actionClassName) => (
+        <button
+          type="button"
+          className={actionClassName}
+          data-testid="trailing-more"
+        >
+          More
+        </button>
+      ),
+    });
+    const actions = view.querySelector(`.${styles.actions}`)!;
+    const trailing = actions.querySelector('[data-testid="trailing-more"]')!;
+    expect(trailing).not.toBeNull();
+    expect(trailing.className).toContain(styles.action);
+    expect(actions.lastElementChild).toBe(trailing);
+  });
 });

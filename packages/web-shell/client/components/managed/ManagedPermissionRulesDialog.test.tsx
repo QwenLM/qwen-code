@@ -171,3 +171,55 @@ it('closes and returns focus through the shared ref-aware trigger after saving',
   expect(portal.querySelector('[role="dialog"]')).toBeNull();
   expect(document.activeElement).toBe(container.querySelector('button'));
 });
+
+it('supports controlled open state without rendering a built-in trigger button', async () => {
+  save.mockResolvedValue(true);
+  const onOpenChange = vi.fn();
+  const renderControlled = async (
+    open: boolean,
+    revision = 0,
+    current: ManagedPermissionRules = rules,
+  ) => {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedPermissionRulesDialog
+              open={open}
+              onOpenChange={onOpenChange}
+              rules={current}
+              revision={revision}
+              disabled={false}
+              busy={false}
+              onSave={save}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+  };
+
+  await renderControlled(false);
+  expect(container.querySelector('button')).toBeNull();
+  expect(portal.querySelector('[role="dialog"]')).toBeNull();
+
+  await renderControlled(true);
+  expect(portal.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(portal.querySelectorAll('textarea')[0]?.value).toBe('Read');
+
+  await fill(2, 'Bash(rm *)');
+  await renderControlled(true, 1);
+  await submit();
+  expect(save).not.toHaveBeenCalled();
+  expect(portal.textContent).toContain('changed elsewhere');
+
+  await click('Reload policies');
+  await fill(2, 'Bash(rm *)');
+  await submit();
+  expect(save).toHaveBeenCalledWith({
+    allow: ['Read'],
+    ask: [],
+    deny: ['Bash(rm *)'],
+  });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+});

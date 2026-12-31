@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -24,6 +24,10 @@ export function ManagedPermissionRulesDialog({
   busy,
   errorCode,
   onSave,
+  open: controlledOpen,
+  onOpenChange,
+  onCloseAutoFocus,
+  showTrigger = controlledOpen === undefined,
 }: {
   rules?: ManagedPermissionRules;
   revision: number;
@@ -31,10 +35,16 @@ export function ManagedPermissionRulesDialog({
   busy: boolean;
   errorCode?: string;
   onSave: (rules: ManagedPermissionRules) => Promise<boolean | undefined>;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
+  showTrigger?: boolean;
 }) {
   const { t } = useI18n();
   const id = useId();
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const controlled = controlledOpen !== undefined;
+  const open = controlled ? controlledOpen : uncontrolledOpen;
   const [basis, setBasis] = useState(revision);
   const [draft, setDraft] = useState({ allow: '', ask: '', deny: '' });
   const reset = () => {
@@ -44,6 +54,22 @@ export function ManagedPermissionRulesDialog({
       deny: rules?.deny.join('\n') ?? '',
     });
     setBasis(revision);
+  };
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setDraft({
+        allow: rules?.allow.join('\n') ?? '',
+        ask: rules?.ask.join('\n') ?? '',
+        deny: rules?.deny.join('\n') ?? '',
+      });
+      setBasis(revision);
+    }
+    wasOpenRef.current = open;
+  }, [open, rules, revision]);
+  const setOpenState = (value: boolean) => {
+    if (!controlled) setUncontrolledOpen(value);
+    onOpenChange?.(value);
   };
   let parsed: ManagedPermissionRules | undefined;
   try {
@@ -73,15 +99,20 @@ export function ManagedPermissionRulesDialog({
       open={open}
       onOpenChange={(value) => {
         if (value) reset();
-        setOpen(value);
+        setOpenState(value);
       }}
     >
-      <DialogTrigger asChild>
-        <Button type="button" variant="outline" size="sm" disabled={disabled}>
-          {t('managed.permissionRules.title')}
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-xl">
+      {showTrigger && (
+        <DialogTrigger asChild>
+          <Button type="button" variant="outline" size="sm" disabled={disabled}>
+            {t('managed.permissionRules.title')}
+          </Button>
+        </DialogTrigger>
+      )}
+      <DialogContent
+        className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <DialogHeader>
           <DialogTitle>{t('managed.permissionRules.title')}</DialogTitle>
           <DialogDescription>
@@ -93,7 +124,7 @@ export function ManagedPermissionRulesDialog({
             event.preventDefault();
             if (!canSave || !parsed) return;
             void onSave(parsed).then((saved) => {
-              if (saved) setOpen(false);
+              if (saved) setOpenState(false);
             });
           }}
           className="space-y-3"

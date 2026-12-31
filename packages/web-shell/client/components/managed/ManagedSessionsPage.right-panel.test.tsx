@@ -156,16 +156,6 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     for (let i = 0; i < 40; i++) await Promise.resolve();
   };
 
-  function buttonByText(label: string) {
-    return [
-      ...document.body.querySelectorAll<HTMLButtonElement>('button'),
-    ].find(
-      (node) =>
-        node.textContent?.trim() === label ||
-        node.getAttribute('aria-label') === label,
-    );
-  }
-
   it('floats the right panel as a drawer without adding a dock column while the wide task panel is open', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 1400,
@@ -192,7 +182,9 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       await flush();
     });
 
-    const outputsButton = buttonByText('Outputs');
+    const outputsButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle right panel"]',
+    );
     expect(outputsButton).toBeTruthy();
     await act(async () => {
       outputsButton!.click();
@@ -209,7 +201,9 @@ describe('ManagedSessionsPage right-panel wiring', () => {
 
     // Open the wide task panel: it owns the 360px dock column, so the right
     // panel must float as a drawer instead of double-docking.
-    const tasksButton = buttonByText('Session tasks');
+    const tasksButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-environment-toggle]',
+    );
     expect(tasksButton).toBeTruthy();
     await act(async () => {
       tasksButton!.click();
@@ -257,7 +251,9 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       await flush();
     });
 
-    const outputsButton = buttonByText('Outputs');
+    const outputsButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle right panel"]',
+    );
     expect(outputsButton).toBeTruthy();
     await act(async () => {
       outputsButton!.click();
@@ -303,11 +299,19 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       await flush();
     });
     await act(async () => {
-      buttonByText('Outputs')!.click();
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )!
+        .click();
       await flush();
     });
     await act(async () => {
-      buttonByText('Session tasks')!.click();
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-environment-toggle]',
+        )!
+        .click();
       await flush();
     });
     const aside = document.body.querySelector(
@@ -766,7 +770,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     });
 
     const deliverablesBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="managed-deliverables-trigger"]',
+      '[data-web-shell-artifacts-entry]',
     )!;
     expect(deliverablesBtn).toBeTruthy();
 
@@ -812,9 +816,10 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       document.body.querySelector('[data-managed-tool-result="res-item-1"]'),
     ).toBeNull();
 
-    // Opening the right panel via header trigger closes ManagedDeliverablePanel.
-    const rightPanelTrigger = [...container.querySelectorAll('button')].find(
-      (btn) => btn.textContent?.trim() === 'Outputs',
+    // Toggling right panel via header trigger closes ManagedDeliverablePanel,
+    // and clicking again opens ManagedRightPanel.
+    const rightPanelTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle right panel"]',
     )!;
     await act(async () => {
       rightPanelTrigger.click();
@@ -823,6 +828,10 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(
       document.body.querySelector('[data-testid="managed-deliverable-panel"]'),
     ).toBeNull();
+    await act(async () => {
+      rightPanelTrigger.click();
+      await flush();
+    });
     expect(
       document.body.querySelector('aside[aria-label="Right panel"]'),
     ).toBeTruthy();
@@ -877,7 +886,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     });
 
     const deliverablesBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="managed-deliverables-trigger"]',
+      '[data-web-shell-artifacts-entry]',
     )!;
     await act(async () => {
       deliverablesBtn.click();
@@ -1065,7 +1074,9 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       await flush();
     });
 
-    const outputsButton = buttonByText('Outputs');
+    const outputsButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle right panel"]',
+    );
     expect(outputsButton).toBeTruthy();
     outputsButton!.focus();
     await act(async () => {

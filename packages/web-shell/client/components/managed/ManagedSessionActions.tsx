@@ -13,6 +13,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { DialogShell } from '../dialogs/DialogShell';
@@ -51,6 +52,7 @@ export function managedSessionActions(
 export function ManagedSessionActions({
   session,
   sidebar = false,
+  triggerClassName,
   lifecycle,
   exporting,
   state,
@@ -58,13 +60,21 @@ export function ManagedSessionActions({
   onExport,
   onConfirm,
   onRename,
+  onDiagnostics,
+  diagnosticsLabel,
+  onBtw,
+  onRecap,
+  recapLabel,
   onHooks,
   onGit,
   onBindPr,
   onRefreshPrs,
+  onCapabilities,
+  capabilitiesLabel,
 }: {
   session: ManagedAgentSessionSummary;
   sidebar?: boolean;
+  triggerClassName?: string;
   lifecycle: boolean;
   exporting?: boolean;
   state?: ManagedLifecycleState;
@@ -75,10 +85,17 @@ export function ManagedSessionActions({
   onExport?: (sessionId: string, format: 'html' | 'md') => void;
   onConfirm: (sessionId: string) => void;
   onRename?: () => void;
+  onDiagnostics?: (trigger: HTMLButtonElement | null) => void;
+  diagnosticsLabel?: string;
+  onBtw?: () => void;
+  onRecap?: () => void;
+  recapLabel?: string;
   onHooks?: () => void;
   onGit?: (trigger: HTMLButtonElement | null) => void;
   onBindPr?: (trigger: HTMLButtonElement | null) => void;
   onRefreshPrs?: () => void;
+  onCapabilities?: () => void;
+  capabilitiesLabel?: string;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const gitMenu = useManagedGitMenu();
@@ -88,17 +105,20 @@ export function ManagedSessionActions({
     ([key, value]) => key.startsWith('session') && value === true,
   );
   const sheet = useContext(ManagedSheetContext);
-  if (
-    !actions.length &&
-    !onExport &&
-    !state &&
-    !onRename &&
-    !onHooks &&
-    !onGit &&
-    !onBindPr &&
-    !onRefreshPrs
-  )
-    return null;
+  const hasSessionSpecificItems = Boolean(
+    actions.length ||
+      onExport ||
+      state ||
+      onRename ||
+      onDiagnostics ||
+      onBtw ||
+      onRecap ||
+      onHooks ||
+      onGit ||
+      onBindPr ||
+      onRefreshPrs,
+  );
+  if (!hasSessionSpecificItems && !onCapabilities) return null;
   const disabled = Boolean(state?.canConfirm || state?.busy);
   const confirm =
     state?.canConfirm && !state.busy && (canManage || state.status !== 'failed')
@@ -198,12 +218,22 @@ export function ManagedSessionActions({
             aria-label={`${t('managed.sessionActions')}: ${session.title}`}
             title={t('sidebar.moreActions')}
           />
+        ) : triggerClassName ? (
+          <button
+            type="button"
+            className={triggerClassName}
+            aria-label={`${t('managed.sessionActions')}: ${session.title}`}
+            title={t('sidebar.moreActions')}
+          >
+            <MoreHorizontalIcon aria-hidden="true" />
+          </button>
         ) : (
           <Button
             type="button"
             size="icon-sm"
             variant="ghost"
             aria-label={`${t('managed.sessionActions')}: ${session.title}`}
+            title={t('sidebar.moreActions')}
           >
             <MoreHorizontalIcon aria-hidden="true" />
           </Button>
@@ -212,15 +242,40 @@ export function ManagedSessionActions({
       <DropdownMenuContent
         align="end"
         className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
-        {...(onGit && gitMenu.menuProps)}
+        {...gitMenu.menuProps}
       >
         {onRename && (
-          <DropdownMenuItem disabled={disabled} onSelect={onRename}>
+          <DropdownMenuItem
+            disabled={disabled}
+            onSelect={() => {
+              gitMenu.beginHandoff();
+              onRename();
+            }}
+          >
             {t('sidebar.rename')}
           </DropdownMenuItem>
         )}
+        {onDiagnostics && diagnosticsLabel && (
+          <DropdownMenuItem
+            onSelect={() => {
+              gitMenu.beginHandoff();
+              onDiagnostics(triggerRef.current);
+            }}
+          >
+            {diagnosticsLabel}
+          </DropdownMenuItem>
+        )}
+        {onBtw && <DropdownMenuItem onSelect={onBtw}>BTW</DropdownMenuItem>}
+        {onRecap && recapLabel && (
+          <DropdownMenuItem onSelect={onRecap}>{recapLabel}</DropdownMenuItem>
+        )}
         {onHooks && (
-          <DropdownMenuItem onSelect={onHooks}>
+          <DropdownMenuItem
+            onSelect={() => {
+              gitMenu.beginHandoff();
+              onHooks();
+            }}
+          >
             {t('workspaceHooks.title')}
           </DropdownMenuItem>
         )}
@@ -235,7 +290,12 @@ export function ManagedSessionActions({
           </DropdownMenuItem>
         )}
         {onBindPr && (
-          <DropdownMenuItem onSelect={() => onBindPr(triggerRef.current)}>
+          <DropdownMenuItem
+            onSelect={() => {
+              gitMenu.beginHandoff();
+              onBindPr(triggerRef.current);
+            }}
+          >
             {t('sessionsOverview.bindPr')}
           </DropdownMenuItem>
         )}
@@ -261,7 +321,12 @@ export function ManagedSessionActions({
           <DropdownMenuItem
             key={action}
             disabled={disabled}
-            onSelect={() => onAction(session, action)}
+            onSelect={() => {
+              if (['close', 'close_archive', 'delete'].includes(action)) {
+                gitMenu.beginHandoff();
+              }
+              onAction(session, action);
+            }}
           >
             {t(`managed.lifecycle.${action}`)}
           </DropdownMenuItem>
@@ -287,6 +352,20 @@ export function ManagedSessionActions({
               <span className="text-xs leading-snug text-muted-foreground">
                 {t('managed.exportMarkdownDescription')}
               </span>
+            </DropdownMenuItem>
+          </>
+        )}
+        {onCapabilities && capabilitiesLabel && (
+          <>
+            {hasSessionSpecificItems && <DropdownMenuSeparator />}
+            <DropdownMenuItem
+              data-managed-surface-decisions-trigger
+              onSelect={() => {
+                gitMenu.beginHandoff();
+                onCapabilities();
+              }}
+            >
+              {capabilitiesLabel}
             </DropdownMenuItem>
           </>
         )}
