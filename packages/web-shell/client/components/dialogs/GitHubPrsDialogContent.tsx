@@ -32,6 +32,7 @@ import type {
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestsQuery,
   DaemonSessionPrActivity,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { ManagedPrListTimeout } from '../managed/managed-pr-list-timeout';
@@ -427,7 +428,7 @@ function PullRequestRow({
 }
 
 const PR_URL_PATH_PATTERN =
-  /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/;
+  /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/i;
 
 function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
   if (!url) return undefined;
@@ -440,9 +441,10 @@ function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
     if (!match) return undefined;
     // `host`, not `hostname`: a non-default port names a distinct endpoint that
     // the backend's canonicalGhRepoHost keeps, while default ports are elided.
+    // Even github.com must be explicit when the workspace sets GH_HOST.
     const host = parsed.host.toLowerCase();
-    const ownerRepo = `${match[1]}/${match[2]}`;
-    return host === 'github.com' ? ownerRepo : `${host}/${ownerRepo}`;
+    const canonicalHost = host === 'www.github.com' ? 'github.com' : host;
+    return `${canonicalHost}/${match[1]}/${match[2]}`;
   } catch {
     return undefined;
   }
@@ -573,6 +575,8 @@ export function GitHubPrsContentInner({
   supportsRefresh,
   readOnly,
   linksByPrUrl,
+  stackSessions,
+  onReload,
   activityByPrUrl = EMPTY_ACTIVITY_MAP,
   recordBoundSession,
 }: Omit<GitHubPrsContentProps, 'adapter'> & {
@@ -584,6 +588,8 @@ export function GitHubPrsContentInner({
   renderPrRowActions?: (args: PrRowActionsRenderArgs) => ReactNode;
   supportsRefresh: boolean;
   readOnly: boolean;
+  stackSessions?: readonly DaemonSessionSummary[];
+  onReload?: () => void;
   linksByPrUrl: ReadonlyMap<string, readonly LinkedPrSession[]>;
   activityByPrUrl?: ReadonlyMap<string, DaemonSessionPrActivity>;
   recordBoundSession?: (prUrl: string, sessionId: string) => void;
@@ -595,6 +601,7 @@ export function GitHubPrsContentInner({
   const watchIndex = autofixCtx?.watchIndex;
 
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
+  const [loadedQueryKey, setLoadedQueryKey] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<PrsLoadError | null>(null);
@@ -720,6 +727,25 @@ export function GitHubPrsContentInner({
     serverAuthor !== undefined ||
     committedSearch !== undefined ||
     limit !== PR_LIST_DEFAULT_LIMIT;
+  const currentListQueryKey = [
+    workspaceCwd,
+    stateFilter,
+    serverAuthor ?? '',
+    committedSearch ?? '',
+    limit,
+  ].join('\u0000');
+  const listedPrsComplete =
+    loading ||
+    loadedQueryKey !== currentListQueryKey ||
+    list?.workspaceCwd !== workspaceCwd ||
+    list.available !== true
+      ? false
+      : list.truncated === true ||
+          serverAuthor !== undefined ||
+          committedSearch !== undefined ||
+          stateFilter !== 'open'
+        ? undefined
+        : true;
   const negotiated =
     githubPrListCache === true && !hasExplicitQuery && limit === 30;
   const [entry, setEntry] = useState<{
@@ -856,6 +882,13 @@ export function GitHubPrsContentInner({
         setRefreshError(null);
       }
 
+      const requestedQueryKey = [
+        workspaceCwd,
+        stateFilter,
+        serverAuthor ?? '',
+        committedSearch ?? '',
+        limit,
+      ].join('\u0000');
       const query: PrListQuery = {
         ...(negotiated
           ? {
@@ -945,6 +978,18 @@ export function GitHubPrsContentInner({
           }
           listRef.current = result;
           setList(result);
+          setLoadedQueryKey(requestedQueryKey);
+          setSelectedPr((prev) => {
+            if (!prev) return prev;
+            const updated = result.pullRequests.find((candidate) =>
+              matchesTargetPullRequest(
+                candidate,
+                prev.number,
+                prev.url || undefined,
+              ),
+            );
+            return updated ?? prev;
+          });
           setNow(Date.now() / 1000);
           setError(null);
           setRefreshError(null);
@@ -1151,7 +1196,8 @@ export function GitHubPrsContentInner({
 
   const handleRefresh = useCallback(() => {
     loadPullRequests('refresh');
-  }, [loadPullRequests]);
+    onReload?.();
+  }, [loadPullRequests, onReload]);
 
   const notice =
     timedOut || background ? (
@@ -1165,6 +1211,11 @@ export function GitHubPrsContentInner({
         {notice}
         <GitHubPrDetailViewContent
           pr={selectedPr}
+          stackSessions={stackSessions}
+          listedPrs={
+            list?.workspaceCwd === workspaceCwd ? list.pullRequests : undefined
+          }
+          listedPrsComplete={listedPrsComplete}
           workspaceCwd={workspaceCwd}
           repo={selectedPrRepo}
           now={now}

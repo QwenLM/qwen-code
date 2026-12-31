@@ -112,6 +112,8 @@ How should we handle database migration?
 
 Ask Permissions Mode is the standard way to work with Qwen Code. In this mode, you maintain full control over all potentially risky operations - Qwen Code will ask for your approval before making any file changes or executing shell commands.
 
+Shell commands that only read, such as `ls` or `git status`, run without a prompt as long as they read only what the file tools may read without approval, such as files in the workspace. A command asks first when it names any other path, such as `cat ~/.ssh/config`, or a path that Qwen Code cannot resolve for certain, such as `cat "$FILE"` or `cat src/../notes.txt`. It also asks when an option follows links or reads a list of files, or when a command such as `grep` or `git log` gets an option that Qwen Code does not know. The same applies to the commands that `monitor` runs and to `!{...}` in [custom commands](./commands.md). To skip the prompt, add a rule for the command, such as `Shell(tail *)`, to `permissions.allow`; it covers whatever the command reads.
+
 ### When to use Ask Permissions Mode
 
 - **New to a codebase**: When you're exploring an unfamiliar project and want to be extra cautious
@@ -219,10 +221,11 @@ Shift+Tab (or Tab on Windows) # Switch from other modes
 
 ## 4. Auto Mode - Classifier-Driven Approval
 
-Auto Mode sits between Auto-Edit and YOLO. An LLM classifier evaluates each
-shell command, network call, and out-of-workspace edit and auto-approves
-the ones it judges safe while blocking risky ones. Most read-only operations
-and in-workspace edits skip the classifier for speed.
+Auto Mode lets ordinary local reads run across workspace boundaries without
+an approval prompt or a classifier request. Routine edits in the workspace
+or temporary directories and recognized read-only commands can also skip
+review. A classifier evaluates other actions such as ordinary external
+writes and scripts. Explicit ask and deny rules still apply.
 
 See [auto-mode.md](./auto-mode.md) for the full reference (hints
 configuration, troubleshooting, FAQ).
@@ -269,9 +272,9 @@ works. The notice does not appear again.
 
 The classifier is biased toward blocking when uncertain. Defaults:
 
-- **Auto-approved**: read-only commands (ls, cat, git status, grep, find),
-  package install in cwd, build/test commands, file edits inside the
-  workspace, local-only operations.
+- **Auto-approved**: read-only commands inside the workspace (ls, cat,
+  git status, grep, find), package install in cwd, build/test commands,
+  file edits inside the workspace, local-only operations.
 - **Blocked**: irreversible destruction (rm -rf /, fdisk, mkfs),
   code-from-external execution (curl | sh, eval of remote content),
   credential exfiltration, unauthorized persistence (.bashrc edits,

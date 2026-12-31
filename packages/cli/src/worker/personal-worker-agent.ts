@@ -32,6 +32,11 @@ import {
   isPathWithinRoots,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
+import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
+import {
+  diskFreeBytes,
+  WorkerResourceSampler,
+} from './personal-worker-resources.js';
 import {
   RuntimePresenceLease,
   probeRuntimePresence,
@@ -147,6 +152,7 @@ export interface RelayedWorkerRequest {
     | 'PROBE_DIR'
     | 'LIST_DIR'
     | 'REGISTER_STORAGE'
+    | 'WORKSPACE_GIT'
     | 'PROVISION'
     | 'OBSERVE'
     | 'STOP'
@@ -340,6 +346,7 @@ export class PersonalWorkerAgent {
   readonly #agentBootId = `boot_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   readonly #connectionId = `conn_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   readonly #welcomeTimeoutMs?: number;
+  readonly #resources = new WorkerResourceSampler();
   readonly #heartbeatIntervalMs?: number;
   readonly #pollWaitMillis: number;
   readonly #wsRetryIntervalMs: number;
@@ -392,8 +399,14 @@ export class PersonalWorkerAgent {
 
   capabilities(): string[] {
     return this.#config.allowShell
-      ? ['files/1', 'files/list-dir/1', 'fg-shell/1', 'terminal/1']
-      : ['files/1', 'files/list-dir/1'];
+      ? [
+          'files/1',
+          'files/list-dir/1',
+          'workspace/git/1',
+          'fg-shell/1',
+          'terminal/1',
+        ]
+      : ['files/1', 'files/list-dir/1', 'workspace/git/1'];
   }
 
   async start(externalSignal?: AbortSignal): Promise<void> {
@@ -421,6 +434,7 @@ export class PersonalWorkerAgent {
           useLongPoll = false;
           const outcome = await runPersonalWorkerStreamSession({
             config: this.#config,
+            resources: this.#resources,
             connectionId: this.#connectionId,
             agentBootId: this.#agentBootId,
             clientVersion: this.#clientVersion,
@@ -544,6 +558,9 @@ export class PersonalWorkerAgent {
     if (kind === 'REGISTER_STORAGE' || pathname === '/register-storage') {
       return this.#handleRegisterStorage(req);
     }
+    if (kind === 'WORKSPACE_GIT' || pathname === '/workspace-git') {
+      return this.#handleWorkspaceGit(req);
+    }
     if (kind === 'PROVISION' || pathname === '/provision') {
       return this.#handleProvision(req);
     }
@@ -582,6 +599,7 @@ export class PersonalWorkerAgent {
           platform: process.platform,
           capabilities: this.capabilities(),
           allowedRoots: this.#config.allowedRoots,
+          resources: await this.#resources.sample(this.#config.allowedRoots),
           maxItems: POLL_MAX_ITEMS,
           waitMillis: this.#pollWaitMillis,
         }),
@@ -655,7 +673,13 @@ export class PersonalWorkerAgent {
       targetPath,
       this.#config.allowedRoots,
     );
-    return this.#jsonReply(200, access);
+    if (!access.allowed || !access.canonicalPath) {
+      return this.#jsonReply(200, access);
+    }
+    return this.#jsonReply(200, {
+      ...access,
+      diskFreeBytes: await diskFreeBytes(access.canonicalPath),
+    });
   }
 
   async #handleListDirectory(
@@ -776,6 +800,7 @@ export class PersonalWorkerAgent {
       isDirectory: true,
       allowed: true,
       canonicalPath: access.canonicalPath,
+      diskFreeBytes: await diskFreeBytes(access.canonicalPath),
       directories,
       truncated,
     });
@@ -810,6 +835,17 @@ export class PersonalWorkerAgent {
       canonicalRoot: access.canonicalPath,
       displayName: displayName || path.basename(access.canonicalPath),
     });
+  }
+
+  async #handleWorkspaceGit(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const reply = await runPersonalWorkerWorkspaceGit({
+      body: parseJsonObject(req.body),
+      allowedRoots: this.#config.allowedRoots,
+      clientVersion: this.#clientVersion,
+    });
+    return this.#jsonReply(reply.status, reply.body, reply.errorCode);
   }
 
   async #handleProvision(

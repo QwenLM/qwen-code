@@ -608,10 +608,18 @@ describe('App defaultMobileComposerCollapsed', () => {
         '[data-testid="mock-use-skill"]',
       );
     expect(useSkillButton).not.toBeNull();
+    editorInsertText.mockClear();
+    testState.prompt = 'unsent draft';
     act(() => {
       useSkillButton!.click();
     });
     await flush();
+    expect(editorInsertText).toHaveBeenCalledExactlyOnceWith('/my-skill ', {
+      position: 'start',
+      suppressSessionSuggestion: true,
+    });
+    expect(testState.prompt).toBe('unsent draft');
+    testState.prompt = '';
     expect(composerWrapper(welcomeView.container).className).not.toContain(
       'composerHidden',
     );
