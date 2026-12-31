@@ -206,7 +206,7 @@ describe('SessionStatusIcon glyphs', () => {
     },
   );
 
-  it('renders a dual-track circle + arc ring for running status without hardcoded stroke-width overrides', () => {
+  it('renders a dual-track running ring with shared stroke width and animation classes', () => {
     act(() => {
       root.render(<SessionStatusIcon kind="running" label="Running" />);
     });
@@ -218,6 +218,11 @@ describe('SessionStatusIcon glyphs', () => {
     const path = svg!.querySelector('path');
     expect(circle).not.toBeNull();
     expect(path).not.toBeNull();
+    expect(svg!.getAttribute('stroke-width')).toBe('1.7');
+    const svgClass = svg!.getAttribute('class');
+    expect(svgClass).toContain('animate-spin');
+    expect(svgClass).toContain('[animation-duration:1.15s]');
+    expect(svgClass).toContain('motion-reduce:animate-none');
     expect(circle!.getAttribute('stroke-width')).toBeNull();
     expect(path!.getAttribute('stroke-width')).toBeNull();
   });

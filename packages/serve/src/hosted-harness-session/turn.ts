@@ -102,6 +102,7 @@ import {
   parseHostedTurnSettings,
   readHostedHostInstructions,
   readHostedTurnSettings,
+  readHostedWakeSettings,
 } from '../hosted-turn-settings.js';
 import {
   finishHostedTurnTiming,
@@ -249,7 +250,17 @@ export async function hostedTurnSettings(
   promptId: string,
 ): Promise<ManagedTurnSettings> {
   return await readHostedTurnSettings(session.managed, promptId, () =>
-    Promise.resolve(session.stores?.turnSettings(promptId)),
+    readHostedWakeSettings(session, promptId),
+  );
+}
+
+/** The model of a Turn that was not just admitted here. */
+export async function hostedTurnModelSelection(
+  session: HostedSession,
+  promptId: string,
+): Promise<HostedModelSelection | undefined> {
+  return await readHostedTurnModelSelection(session.managed, promptId, () =>
+    readHostedWakeSettings(session, promptId),
   );
 }
 
@@ -502,7 +513,7 @@ export async function startHostedRecoveredTurn(
   }
   try {
     recoveredModelId = (
-      await readHostedTurnModelSelection(session.managed, resume.promptId)
+      await hostedTurnModelSelection(session, resume.promptId)
     )?.modelId;
   } catch {
     // Let executeHostedTurn surface invalid admission records through its normal error path.
@@ -1363,10 +1374,7 @@ export async function executeHostedTurn(
                   publicChildModelRoute: session.publicChildModelRoute,
                   modelSelection: admitted
                     ? admitted.modelSelection
-                    : await readHostedTurnModelSelection(
-                        session.managed,
-                        promptId,
-                      ),
+                    : await hostedTurnModelSelection(session, promptId),
                   extensionInstructions: session.extensionContext,
                   agentInstructions: await readHostedAgentInstructions(
                     session.agentDefinition,

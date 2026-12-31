@@ -24,7 +24,7 @@ import {
 import type { ManagedExtensionPin } from './managed-extension-package.js';
 import {
   parseManagedTurnSettings,
-  type ManagedTurnSettings,
+  type ManagedWakeTurnSettings,
 } from './managed-turn-settings.js';
 import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
@@ -371,8 +371,8 @@ export interface HttpManagedSessionStores {
   supportsSuspensionPlacementRelease(): boolean;
   /** Whether a sealed writer may hand a running Turn to another Harness. */
   supportsStepHandOver(): boolean;
-  /** The host's settings of a Turn this Harness started itself. */
-  turnSettings(inputId: string): Promise<ManagedTurnSettings>;
+  /** What the Store froze for a Turn this Harness started itself. */
+  turnSettings(inputId: string): Promise<ManagedWakeTurnSettings>;
   /** Whether events:ingest accepts anchored ephemeral text deltas. */
   supportsEphemeralTextDeltas(): boolean;
   readonly journalStore: ManagedSessionJournalStore;
@@ -1829,30 +1829,43 @@ class ManagedSessionStoreHttpClient {
     };
   }
 
-  async turnSettings(inputId: string): Promise<ManagedTurnSettings> {
-    if (!this.grant?.turnSettings && !this.grant?.shellEnvironment) return {};
+  async turnSettings(inputId: string): Promise<ManagedWakeTurnSettings> {
+    const answered = () =>
+      this.grant?.turnSettings ||
+      this.grant?.shellEnvironment ||
+      this.grant?.wakeModelSelection;
+    if (!answered()) return {};
     await this.assertWritable();
-    const { turnSettings, shellEnvironment, writerGeneration } =
+    const { turnSettings, wakeModelSelection, writerGeneration } =
       this.requireGrant();
-    if (!turnSettings && !shellEnvironment) return {};
+    if (!answered()) return {};
+    const shared = turnSettings || wakeModelSelection;
     const value = await this.json(
       // A Store from before the shared query answers the environment alone.
-      turnSettings ? '/turn-settings:query' : '/shell-environment:query',
+      shared ? '/turn-settings:query' : '/shell-environment:query',
       'POST',
       {
         workspaceId: this.sessionKey.workspaceId,
         writerId: this.writerId,
         writerGeneration,
         inputId,
+        ...(wakeModelSelection ? { modelSelection: true } : {}),
       },
     );
-    return parseManagedTurnSettings(
-      turnSettings
-        ? asRecord(value, 'turn settings')
-        : value === null
-          ? {}
-          : { shellEnvironment: value },
-    );
+    if (!shared)
+      return parseManagedTurnSettings(
+        value === null ? {} : { shellEnvironment: value },
+      );
+    const settings = asRecord(value, 'turn settings');
+    return {
+      ...parseManagedTurnSettings(settings),
+      ...(settings['modelSelection'] === undefined
+        ? {}
+        : { modelSelection: settings['modelSelection'] }),
+      ...(settings['modelUnavailable'] === true
+        ? { modelUnavailable: true }
+        : {}),
+    };
   }
 
   async skillGrants(
@@ -4379,6 +4392,7 @@ class ManagedSessionStoreHttpClient {
         stepHandOver: renewed.stepHandOver,
         shellEnvironment: renewed.shellEnvironment,
         turnSettings: renewed.turnSettings,
+        wakeModelSelection: renewed.wakeModelSelection,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,
