@@ -16,6 +16,8 @@ Back up `cron/<project-hash>/` under the [runtime directory](../configuration/se
 
 When upgrading, stop older processes and keep `tmp/<project-hash>/` until the new version has loaded each project's schedule. Qwen Code moves the files automatically on first access. An existing schedule under `cron/` takes precedence, including an empty schedule. Once migrated, schedules survive a restore that excludes `tmp/`.
 
+Check the schedule before deleting the old directory. If a file is a symbolic link or its identity cannot be verified, Qwen Code leaves it in place for manual recovery. If an older process wrote a newer copy, look for `scheduled_tasks.json.<id>.superseded` and its deletion history in the old directory. Review those files before clearing `tmp/`.
+
 ## Workspace in Web Shell
 
 The **Scheduled Tasks** page shows each task's workspace on its card. When creating or editing a task, the **Workspace** field shows where it runs. With a single workspace, this field is read-only; if an embedded Web Shell has a workspace fixed by its host, it also displays **Fixed by host**. Hover over the workspace label to see its full path.

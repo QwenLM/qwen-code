@@ -912,29 +912,6 @@ describe('CronScheduler', () => {
       await expectTakeover();
     });
 
-    it('restores a migrated schedule after restarting without the tmp tree', async () => {
-      const lastFiredAt = Date.now();
-      const task = diskTask('migrated', {
-        lastFiredAt,
-        runs: [{ at: lastFiredAt, kind: 'scheduled' }],
-      });
-      await writeRaw(legacyFile(), JSON.stringify([task]));
-      const state = { version: 2, watermark: 4, entries: [['removed', 4]] };
-      await writeRaw(`${legacyFile()}.deletions`, JSON.stringify(state));
-      await scheduler.enableDurable('session-1');
-      expect(jobIds()).toEqual([task.id]);
-      await settle(scheduler);
-      await fs.rm(path.join(tmpDir, 'tmp'), { recursive: true });
-
-      scheduler = new CronScheduler(tmpDir);
-      await scheduler.enableDurable('session-2');
-      expect(await lockedBy()).toBe('session-2');
-      expect(jobIds()).toEqual([task.id]);
-      expect(await readCronTasks(tmpDir)).toEqual([task]);
-      const sidecar = `${getCronFilePath(tmpDir)}.deletions`;
-      expect(JSON.parse(await fs.readFile(sidecar, 'utf8'))).toEqual(state);
-    });
-
     it('re-enables under a new sessionId after stop', async () => {
       await scheduler.enableDurable('session-1');
       scheduler.stop();
@@ -2888,6 +2865,34 @@ describe('CronScheduler', () => {
 
       const fired = startAndTick();
       expect(fired).toHaveLength(0);
+    });
+
+    it('yields to the new owner after tmp cleanup and can take over again', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(at(10, 30));
+      await load([diskTask('shared')]);
+      const other = new CronScheduler(tmpDir);
+      try {
+        await fs.rm(path.join(tmpDir, 'tmp'), { recursive: true });
+        await other.enableDurable('session-2');
+        expect(await lockedBy()).toBe('session-2');
+        const first = collectFires();
+        const second = collectFires(other);
+        for (const owner of [scheduler, other]) owner.tick(at(10, 31, 59));
+        expect(first).toHaveLength(0);
+        expect(second.map((job) => job.id)).toEqual(['shared']);
+        await settle(other);
+        await vi.advanceTimersByTimeAsync(5050);
+        await vi.waitFor(async () =>
+          expect(await lockedBy()).toBe('session-1'),
+        );
+        await vi.waitFor(() => {
+          scheduler.tick(at(10, 32, 59));
+          expect(first.map((job) => job.id)).toEqual(['shared']);
+        });
+      } finally {
+        await settle(other);
+      }
     });
 
     it('takes over via the lock probe after the owner releases the lock', async () => {

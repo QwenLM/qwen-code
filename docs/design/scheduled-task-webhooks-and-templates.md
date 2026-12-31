@@ -26,7 +26,7 @@ This design adds both capabilities within the `qwen serve` + `@qwen-code/sdk` + 
 
 ### Non-Goals
 
-- No changes to `packages/core` (`cron-tasks.json` schema stays unchanged; webhook credentials never enter core cron tools).
+- No changes to `packages/core` (`scheduled_tasks.json` schema stays unchanged; webhook credentials never enter core cron tools).
 - No changes to `packages/managed-agent-server` or Managed OpenAPI contracts (`scheduled_task_webhooks` is registered as `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`).
 - No outbound webhook delivery or third-party OAuth app registration.
 

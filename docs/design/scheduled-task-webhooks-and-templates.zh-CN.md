@@ -26,7 +26,7 @@
 
 ### 非目标
 
-- 不修改 `packages/core`（`cron-tasks.json` 结构零变更，Webhook 密钥不进入 core 的 `cron_list` 等模型工具）。
+- 不修改 `packages/core`（`scheduled_tasks.json` 结构零变更，Webhook 密钥不进入 core 的 `cron_list` 等模型工具）。
 - 不修改 `packages/managed-agent-server` 或 Managed OpenAPI 合同（在 `capability-parity.ts` 中显式声明为 `NO_MANAGED_EQUIVALENT`）。
 - 不实现出站 Webhook 推送或第三方平台 OAuth 应用托管。
 

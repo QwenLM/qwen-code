@@ -6,15 +6,18 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, readFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Mutex } from 'async-mutex';
 
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
-import { openNoFollow, openSyncNoFollow } from '../utils/no-follow-open.js';
+import {
+  isUnverifiableIdentityError,
+  openNoFollow,
+} from '../utils/no-follow-open.js';
 import { getProjectHash } from '../utils/paths.js';
 import { Storage } from '../config/storage.js';
+import { matchesCronLock } from './cronTasksLock.js';
 
 // Shared with the daemon's session-creation cap (standalone-sessions.ts uses
 // this constant for its `modelServiceId`) so a model service id accepted for a
@@ -619,12 +622,11 @@ export function getCronFilePath(projectRoot: string): string {
   return getCronFilePaths(projectRoot).filePath;
 }
 
-async function fileExists(filePath: string): Promise<boolean> {
+async function statIfPresent(filePath: string) {
   try {
-    await fs.lstat(filePath);
-    return true;
+    return await fs.lstat(filePath);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
 }
@@ -632,21 +634,27 @@ async function fileExists(filePath: string): Promise<boolean> {
 // Check tmp first so that a concurrent migration cannot hide both paths.
 export async function hasCronTasksFile(projectRoot: string): Promise<boolean> {
   const { filePath, legacyPath } = getCronFilePaths(projectRoot);
-  return (await fileExists(legacyPath)) || (await fileExists(filePath));
+  return Boolean(
+    (await statIfPresent(legacyPath)) ?? (await statIfPresent(filePath)),
+  );
 }
 
 async function readRegularFile(filePath: string): Promise<Buffer | undefined> {
   const handle = await openNoFollow(filePath, { nonBlocking: true }).catch(
     (error) => {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code === 'ENOENT' ||
+        code === 'ELOOP' ||
+        isUnverifiableIdentityError(error)
+      )
+        return undefined;
       throw error;
     },
   );
   if (!handle) return undefined;
   try {
-    if (!(await handle.stat()).isFile()) {
-      throw new Error(`Expected a regular file at ${filePath}`);
-    }
+    if (!(await handle.stat()).isFile()) return undefined;
     return await handle.readFile();
   } finally {
     await handle.close();
@@ -666,24 +674,60 @@ async function migrateLegacyFiles(
   assertCanCommit: () => void,
 ): Promise<void> {
   const oldHistory = `${legacyPath}.deletions`;
-  if (await fileExists(filePath)) {
-    // A crash can leave the source behind after publication. Only a valid durable
-    // schedule supersedes the old pair. Never mix in stale deletion history.
-    if (!(await fileExists(legacyPath))) return;
+  const durable = await statIfPresent(filePath);
+  const legacy = await statIfPresent(legacyPath);
+  if (durable && !legacy) return;
+
+  // Apply the same no-follow check on later cleanup as on first import.
+  // A separately mounted tmp may be unverifiable even when cron is not.
+  const tasks = legacy?.isFile()
+    ? await readRegularFile(legacyPath)
+    : undefined;
+  if (legacy && !tasks) {
+    if (!durable) {
+      // eslint-disable-next-line no-console -- identify skipped user data for manual recovery
+      console.warn(
+        `Cannot safely import ${legacyPath}. The source was left in place for recovery.`,
+      );
+    }
+    return;
+  }
+  const history = await statIfPresent(oldHistory);
+  const deletions = history?.isFile()
+    ? await readRegularFile(oldHistory)
+    : undefined;
+
+  if (durable && legacy) {
+    // Only a valid durable schedule supersedes the old pair. Never mix in
+    // stale deletion history, even if the published schedule is empty.
+    if (history && !deletions) return;
     const current = await readRegularFile(filePath);
     if (!current) return;
     parseCronTasks(current.toString('utf8'), filePath);
     assertCanCommit();
+    // A still-running older binary may have written after publication.
+    // Keep its pair recoverable, outside the paths eligible for migration.
+    if (
+      legacy.mtimeMs > durable.mtimeMs ||
+      (history && history.mtimeMs > durable.mtimeMs)
+    ) {
+      const saved = `${legacyPath}.${randomUUID()}.superseded`;
+      if (history) await fs.rename(oldHistory, `${saved}.deletions`);
+      await fs.rename(legacyPath, saved);
+      // eslint-disable-next-line no-console -- surface a conflicting write from an older process
+      console.warn(
+        `Newer legacy scheduled tasks saved at ${saved}. Stop older processes and review this copy before clearing tmp.`,
+      );
+      return;
+    }
     await fs.rm(oldHistory, { force: true });
     await fs.rm(legacyPath, { force: true });
     return;
   }
-  const tasks = await readRegularFile(legacyPath);
   if (tasks) parseCronTasks(tasks.toString('utf8'), legacyPath);
-  if (await fileExists(oldHistory)) {
-    if (!(await fileExists(`${filePath}.deletions`))) {
-      const deletions = await readRegularFile(oldHistory);
-      if (deletions) await write(deletions, '.deletions');
+  if (deletions) {
+    if (!(await statIfPresent(`${filePath}.deletions`))) {
+      await write(deletions, '.deletions');
     }
     assertCanCommit();
     await fs.rm(oldHistory, { force: true });
@@ -743,8 +787,8 @@ export async function readCronTasks(
   // Another process may have finished migrating while we checked tmp.
   const reread = async () => (await readCronTasksFile(paths.filePath)) ?? [];
   if (
-    (await fileExists(paths.legacyPath)) ||
-    (await fileExists(`${paths.legacyPath}.deletions`))
+    (await statIfPresent(paths.legacyPath)) ||
+    (await statIfPresent(`${paths.legacyPath}.deletions`))
   ) {
     return withCronUpdateLock(paths, reread);
   }
@@ -847,21 +891,7 @@ async function acquireUpdateLock(lockPath: string) {
   const token = `${process.pid}:${randomUUID()}`;
   // A tmp cleanup can remove our lock while another process recreates it.
   // Verify ownership at commit and release, even for a lock with the same PID.
-  function owned(): boolean {
-    try {
-      const fd = openSyncNoFollow(lockPath, { nonBlocking: true });
-      try {
-        return (
-          fstatSync(fd).size === token.length &&
-          readFileSync(fd, 'utf8') === token
-        );
-      } finally {
-        closeSync(fd);
-      }
-    } catch {
-      return false;
-    }
-  }
+  const owned = () => matchesCronLock(lockPath, token);
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
   const deadline = Date.now() + UPDATE_LOCK_TIMEOUT_MS;
 

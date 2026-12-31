@@ -4,13 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, type PathLike } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import { getProjectHash } from '../utils/paths.js';
+import { CronScheduler } from './cronScheduler.js';
+import { getLockFilePath } from './cronTasksLock.js';
 import {
   addCronTask,
   getCronFilePath,
@@ -94,6 +96,10 @@ describe('durable scheduled task storage', () => {
     expect(await readCronTasks(tmpDir)).toEqual([task]);
     expect(await fs.readFile(file, 'utf8')).toBe(raw);
     expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(v3);
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+      expect((await fs.stat(`${file}.deletions`)).mode & 0o777).toBe(0o600);
+    }
     const observed = vi.fn();
     await updateCronTasks(tmpDir, (tasks) => tasks, {
       observeDeletionIds: ['old'],
@@ -101,6 +107,40 @@ describe('durable scheduled task storage', () => {
     });
     expect(observed).toHaveBeenCalledWith(new Map([['old', 7]]), history);
     expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
+  });
+
+  it('restores a migrated schedule and reacquires ownership after restarting without tmp', async () => {
+    const now = Date.now();
+    const scheduled = {
+      ...task,
+      createdAt: now,
+      lastFiredAt: now,
+      runs: [{ at: now, kind: 'scheduled' }],
+    };
+    await fs.writeFile(legacy, JSON.stringify([scheduled]));
+    await fs.writeFile(`${legacy}.deletions`, state);
+    const lock = getLockFilePath(tmpDir);
+    for (const session of ['first', 'restart']) {
+      const scheduler = new CronScheduler(tmpDir);
+      try {
+        await scheduler.enableDurable(session);
+        expect(scheduler.list().map((job) => job.id)).toEqual([task.id]);
+        expect(JSON.parse(await fs.readFile(lock, 'utf8')).sessionId).toBe(
+          session,
+        );
+      } finally {
+        scheduler.destroy();
+        await vi.waitFor(async () => {
+          await expect(fs.access(lock)).rejects.toMatchObject({
+            code: 'ENOENT',
+          });
+        });
+      }
+      if (session === 'first')
+        await fs.rm(path.join(tmpDir, 'tmp'), { recursive: true });
+    }
+    expect(await readCronTasks(tmpDir)).toEqual([scheduled]);
+    expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(state);
   });
 
   it('migrates before a first delete and advances the existing watermark', async () => {
@@ -151,6 +191,27 @@ describe('durable scheduled task storage', () => {
     expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
   });
 
+  it('sets aside a newer legacy pair without reimporting a deleted task', async () => {
+    await writeCronTasks(tmpDir, []);
+    await fs.utimes(file, 1, 1);
+    await seedLegacy();
+    await updateCronTasks(tmpDir, (tasks) => tasks);
+    expect(await readCronTasks(tmpDir)).toEqual([]);
+    const dir = path.dirname(legacy);
+    const saved = (await fs.readdir(dir)).find((name) =>
+      name.endsWith('.superseded'),
+    );
+    expect(saved).toBeDefined();
+    expect(await fs.readFile(path.join(dir, saved!), 'utf8')).toBe(raw);
+    expect(
+      await fs.readFile(path.join(dir, `${saved}.deletions`), 'utf8'),
+    ).toBe(state);
+    await expect(fs.access(legacy)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(`${file}.deletions`)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
   it('finishes source cleanup after a crash between publication and unlink', async () => {
     await seedLegacy();
     await fs.mkdir(path.dirname(file), { recursive: true });
@@ -196,14 +257,56 @@ describe('durable scheduled task storage', () => {
     });
   });
 
-  it('unlinks a stale symlink without following it when deleting a migrated task', async () => {
+  it('can update on an inode-zero volume without following unverifiable legacy files', async () => {
+    await seedLegacy();
+    await fs.utimes(legacy, 1, 1);
+    await fs.utimes(`${legacy}.deletions`, 1, 1);
+    vi.stubEnv('QWEN_RUNTIME_DIR', tmpDir);
+    vi.resetModules();
+    vi.doMock('node:fs', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs')>();
+      const volume = {
+        ...actual,
+        constants: { ...actual.constants, O_NOFOLLOW: undefined },
+        lstatSync: (path: PathLike) =>
+          Object.assign(actual.lstatSync(path), { ino: 0 }),
+        promises: {
+          ...actual.promises,
+          lstat: async (filePath: PathLike) => {
+            const stat = await actual.promises.lstat(filePath);
+            // Only tmp is on an inode-zero volume. The published file can be verified.
+            return filePath === legacy ? Object.assign(stat, { ino: 0 }) : stat;
+          },
+        },
+      };
+      return { ...volume, default: volume };
+    });
+    try {
+      const cron = await import('./cronTasksFile.js');
+      expect(await cron.readCronTasks(tmpDir)).toEqual([]);
+      const fresh = { ...task, id: 'new' };
+      await cron.updateCronTasks(tmpDir, () => [fresh]);
+      await cron.updateCronTasks(tmpDir, (tasks) => tasks);
+      expect(await cron.readCronTasks(tmpDir)).toEqual([fresh]);
+      await expect(fs.access(`${legacy}.lock`)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(await fs.readFile(legacy, 'utf8')).toBe(raw);
+      expect(await fs.readFile(`${legacy}.deletions`, 'utf8')).toBe(state);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('leaves a legacy symlink and its target intact when deleting a migrated task', async () => {
     await writeCronTasks(tmpDir, [task]);
     const other = path.join(tmpDir, 'other.json');
     await fs.writeFile(other, 'keep');
     await fs.symlink(other, legacy);
     expect((await fs.lstat(legacy)).isSymbolicLink()).toBe(true);
     expect(await removeCronTasks(tmpDir, ['test001'])).toBe(1);
-    await expect(fs.lstat(legacy)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await fs.lstat(legacy)).isSymbolicLink()).toBe(true);
     expect(await fs.readFile(other, 'utf8')).toBe('keep');
     expect(await readCronTasks(tmpDir)).toEqual([]);
   });
@@ -233,13 +336,38 @@ describe('durable scheduled task storage', () => {
     });
   });
 
-  it('declines to import a symlink from tmp', async () => {
+  it('leaves an unsafe source in tmp without blocking reads and writes', async () => {
     const outside = path.join(tmpDir, 'other.json');
     await fs.writeFile(outside, JSON.stringify([task]));
     await fs.symlink(outside, legacy);
-    await expect(readCronTasks(tmpDir)).rejects.toMatchObject({
-      code: 'ELOOP',
-    });
+    await fs.writeFile(`${legacy}.deletions`, state);
+    expect(await readCronTasks(tmpDir)).toEqual([]);
+    const fresh = { ...task, id: 'fresh' };
+    await addCronTask(tmpDir, fresh);
+    expect(await readCronTasks(tmpDir)).toEqual([fresh]);
     expect((await fs.lstat(legacy)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(outside, 'utf8')).toBe(raw);
+    expect(await fs.readFile(`${legacy}.deletions`, 'utf8')).toBe(state);
+  });
+
+  it('leaves a symlinked deletion file available for repair', async () => {
+    const other = path.join(tmpDir, 'history');
+    await fs.writeFile(other, state);
+    await fs.symlink(other, `${legacy}.deletions`);
+    expect(await readCronTasks(tmpDir)).toEqual([]);
+    await addCronTask(tmpDir, task);
+    expect(await readCronTasks(tmpDir)).toEqual([task]);
+    expect((await fs.lstat(`${legacy}.deletions`)).isSymbolicLink()).toBe(true);
+    await expect(fs.access(`${file}.deletions`)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('skips a non-regular legacy entry even on subsequent updates', async () => {
+    await fs.mkdir(legacy);
+    await addCronTask(tmpDir, task);
+    await removeCronTasks(tmpDir, [task.id]);
+    expect(await readCronTasks(tmpDir)).toEqual([]);
+    expect((await fs.lstat(legacy)).isDirectory()).toBe(true);
   });
 });

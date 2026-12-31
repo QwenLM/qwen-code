@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  getCronFilePath,
   readCronTasks,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -108,6 +109,41 @@ describe('scheduled-task keepalive', () => {
       }
     },
   );
+
+  it('binds a newly written durable task before the next heartbeat', async () => {
+    const runtimeBaseDir = path.join(scratch, 'pinned');
+    const file = Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+      getCronFilePath(workspace),
+    );
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const spawnOrAttach = vi.fn(async () => ({ sessionId: 'new-session' }));
+    const keepalive = startScheduledTaskKeepalive({
+      bridge: { ...bridge, spawnOrAttach },
+      boundWorkspace: workspace,
+      runtimeBaseDir,
+      intervalMs: 60_000,
+    });
+    try {
+      await fsp.writeFile(file, JSON.stringify([task({ id: 'unbound' })]));
+      await vi.waitFor(
+        () => {
+          expect(spawnOrAttach).toHaveBeenCalledWith(
+            expect.objectContaining({ sourceId: 'unbound' }),
+          );
+          expect(keepalive.activeWork).toBe(false);
+        },
+        { timeout: 2500 },
+      );
+      const [bound] = await Storage.runWithResolvedRuntimeBaseDir(
+        runtimeBaseDir,
+        () => readCronTasks(workspace),
+      );
+      expect(bound?.sessionId).toBe('new-session');
+      expect(spawnOrAttach).toHaveBeenCalledTimes(1);
+    } finally {
+      keepalive.stop();
+    }
+  });
 
   it('heartbeats each distinct bound session, skipping unbound tasks', async () => {
     const onTasksRead = vi.fn();
