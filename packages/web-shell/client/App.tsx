@@ -25393,6 +25393,7 @@ export function App({
     null,
   );
   useDaemonPromptSettled((event) => {
+    if (event.queued) return;
     const takeBack = cancelledPromptTakeBackRef.current;
     if (
       !takeBack ||
@@ -28549,6 +28550,7 @@ export function App({
       : undefined,
     items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
+    sideTaskLiveStateEnabled: daemonAvailable,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
