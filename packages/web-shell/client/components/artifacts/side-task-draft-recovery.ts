@@ -59,7 +59,7 @@ export function serializeSideTaskTab(
 export function getBlockedSideTaskCloseMessage(
   draft: SideTaskDraftState,
   removed: boolean,
-): 'sideTask.creating' | 'queue.sendingNow' | undefined {
+): 'sideTask.creating' | 'sideTask.closeBlocked' | undefined {
   const { creating, pending, preparing } = draft;
   if (
     removed ||
@@ -68,14 +68,15 @@ export function getBlockedSideTaskCloseMessage(
   ) {
     return undefined;
   }
-  return creating ? 'sideTask.creating' : 'queue.sendingNow';
+  return creating ? 'sideTask.creating' : 'sideTask.closeBlocked';
 }
 
 export function getSideTaskCloseTabIds(
   tabs: readonly ArtifactPanelTab[],
   requestedIds: ReadonlySet<string>,
   removedSessionIds: ReadonlySet<string>,
-  onBlocked: (message: 'sideTask.creating' | 'queue.sendingNow') => void,
+  onBlocked: (message: 'sideTask.creating' | 'sideTask.closeBlocked') => void,
+  onAbandonChild?: (sessionId: string, workspaceCwd?: string) => void,
 ): ReadonlySet<string> {
   let tabIds: ReadonlySet<string> | undefined;
   for (const tab of tabs) {
@@ -91,9 +92,42 @@ export function getSideTaskCloseTabIds(
       onBlocked(blocked);
       continue;
     }
+    if (tab.draft.childUnavailable && tab.sessionId) {
+      onAbandonChild?.(tab.sessionId, tab.workspaceCwd);
+    }
     if (!tab.sessionId) discardSideTaskDraftTab(tab.id, tab.draft.discard);
   }
   return tabIds ?? requestedIds;
+}
+
+interface SideTaskWorkspaceClient {
+  archiveSessionsData?: (
+    ids: string[],
+    options?: { requireIdle?: boolean },
+  ) => Promise<unknown>;
+  workspaceByCwd?: (cwd: string) => SideTaskWorkspaceClient | undefined;
+}
+
+export function archiveAbandonedSideTaskChild(
+  workspace: { client?: SideTaskWorkspaceClient } | undefined,
+  workspaceCwd: string | undefined,
+  sessionId: string | undefined,
+): void {
+  if (!sessionId) return;
+  const client = workspace?.client;
+  if (!client) return;
+  try {
+    const runtime = workspaceCwd?.trim()
+      ? client.workspaceByCwd?.(workspaceCwd)
+      : client;
+    const archive = runtime?.archiveSessionsData;
+    if (!archive) return;
+    void Promise.resolve(
+      archive.call(runtime, [sessionId], { requireIdle: true }),
+    ).catch(() => undefined);
+  } catch {
+    // Best-effort cleanup of an inaccessible child; recovery/close still proceeds.
+  }
 }
 
 export function canRecoverSideTaskDraft(

@@ -39,6 +39,7 @@ export interface SideTaskDraftState {
   discard?: () => void;
   choices?: Choices;
   creating?: Promise<void | { error: unknown }>;
+  createError?: unknown;
   preparing?: boolean;
   childUnavailable?: boolean;
   recovered?: SideTaskPendingPayload;
@@ -105,13 +106,12 @@ export function useSideTaskFirstSubmit(options: {
       editor.restoreInputAnnotations?.(metadata.inputAnnotations);
     if (pending.editOnly) return;
     draft.preparing = true;
-    const expectedTexts =
-      shellCommand !== undefined ? [shellCommand, text] : [text];
+    const expectedText = editor.getText();
     const commit = () => {
       if (
         !mounted.current ||
         latest.current.sessionId !== sessionId ||
-        !expectedTexts.includes(editor.getText())
+        editor.getText() !== expectedText
       )
         return;
       editor.clearText(

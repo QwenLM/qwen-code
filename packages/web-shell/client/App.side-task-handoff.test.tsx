@@ -64,6 +64,20 @@ async function openDraft() {
   return { draft: tab.draft, id: tab.id, title: tab.title, rerender, unmount };
 }
 
+it('clears shell mode through the app editor fixture handle', async () => {
+  renderApp();
+  await flush();
+  const handle = testState.latestChatEditorHandle!;
+  act(() => handle.editShellCommand('echo hi'));
+  expect(handle.isShellMode()).toBe(true);
+  act(() => handle.clearText({ exitShellMode: true }));
+  expect(handle.isShellMode()).toBe(false);
+  expect(testState.prompt).toBe('');
+  act(() => handle.setText('plain'));
+  expect(handle.isShellMode()).toBe(false);
+  expect(handle.getText()).toBe('plain');
+});
+
 it('restores an unsubmitted draft tab and its scoped composer draft after reload', async () => {
   const { id, unmount } = await openDraft();
   const storageKey = 'qwen-code-web-shell-right-panel-state';
@@ -92,6 +106,8 @@ it('restores an unsubmitted draft tab and its scoped composer draft after reload
   const draftKey = getComposerDraftStorageKey(undefined, id)!;
   localStorage.setItem(draftKey, 'unsent after reload');
   unmount();
+  testState.captureArtifactPanelOnly = false;
+  testState.prompt = '';
   renderApp({ rightPanel: { items: ['sideTask', 'terminal'] } });
   await flush();
   const restored = panel().tabs.find((tab) => tab.id === id);
@@ -100,9 +116,14 @@ it('restores an unsubmitted draft tab and its scoped composer draft after reload
     kind: 'side_task',
     parentSessionId: 'session-1',
   });
-  expect(restored?.kind === 'side_task' ? restored.draft : undefined).toEqual(
-    {},
-  );
+  if (restored?.kind !== 'side_task') throw Error('missing restored draft');
+  expect(restored.draft?.recovered).toBeUndefined();
+  expect(restored.draft?.pending).toBeUndefined();
+  expect(
+    document.querySelector('[data-testid="side-task-draft"]'),
+  ).not.toBeNull();
+  expect(testState.latestChatEditorProps?.draftScopeKey).toBe(id);
+  expect(testState.prompt).toBe('unsent after reload');
   expect(localStorage.getItem(draftKey)).toBe('unsent after reload');
   expect(mockWorkspace.client.createSideTaskSession).not.toHaveBeenCalled();
   act(() => panel().onCloseTab(id));
@@ -113,6 +134,8 @@ it('restores an unsubmitted draft tab and its scoped composer draft after reload
 
 it('allows closing a pending draft whose child connection became unavailable', async () => {
   const { draft, id } = await openDraft();
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
   draft.pending = {
     sessionId: 'gone',
     text: 'unsent',
@@ -125,10 +148,16 @@ it('allows closing a pending draft whose child connection became unavailable', a
   act(() => panel().onCloseTab(id));
   await flush();
   expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
+  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
+    ['gone'],
+    { requireIdle: true },
+  );
 });
 
 it('recovers an unavailable child handoff as an editable draft with attachments', async () => {
   const { id } = await openDraft();
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
   const pending = {
     sessionId: 'gone',
     text: '',
@@ -143,6 +172,10 @@ it('recovers an unavailable child handoff as an editable draft with attachments'
   });
   await flush();
   expect(recovered).toBe(true);
+  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
+    ['gone'],
+    { requireIdle: true },
+  );
   const restored = panel().tabs.find((tab) => tab.id === id);
   if (restored?.kind !== 'side_task') throw Error('missing recovered draft');
   expect(restored.sessionId).toBeUndefined();
@@ -190,7 +223,23 @@ it('does not persist sessionless prompted side-task tabs', async () => {
   const stored = JSON.parse(
     localStorage.getItem('qwen-code-web-shell-right-panel-state') ?? '{}',
   );
+  const prompted = panel().tabs.find((tab) => tab.kind === 'side_task');
+  expect(prompted).toMatchObject({
+    kind: 'side_task',
+    parentSessionId: 'session-1',
+  });
+  expect(prompted?.sessionId).toBeUndefined();
+  expect(
+    prompted?.kind === 'side_task' ? prompted.initialPrompt : undefined,
+  ).toContain('explain this');
   expect(JSON.stringify(stored)).not.toContain('"kind":"side_task"');
+  act(() => panel().onSideTaskCreated!(prompted!.id, 'child-a'));
+  await flush();
+  const storedBound = JSON.parse(
+    localStorage.getItem('qwen-code-web-shell-right-panel-state') ?? '{}',
+  );
+  expect(JSON.stringify(storedBound)).toContain('"kind":"side_task"');
+  expect(JSON.stringify(storedBound)).not.toContain('explain this');
   expect(mockWorkspace.client.createSideTaskSession).not.toHaveBeenCalled();
 });
 

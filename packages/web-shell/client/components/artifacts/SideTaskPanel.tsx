@@ -422,6 +422,11 @@ function SideTaskSession({
           <pre className="max-h-64 max-w-full select-text overflow-auto whitespace-pre-wrap text-foreground">
             {pending.text}
           </pre>
+          {pending.images?.length ? (
+            <span className="max-w-full truncate text-xs text-foreground">
+              {t('queue.imageCount', { count: pending.images.length })}
+            </span>
+          ) : null}
           {pending.files?.length ? (
             <span className="max-w-full truncate text-xs text-foreground">
               {pending.files.map((file) => file.name).join(', ')}

@@ -185,16 +185,10 @@ import {
   type VoiceStatusRevision,
 } from '../voice/voice-workspace-target';
 import {
-  getLocalCommands,
-  localizeBuiltinDescriptions,
-  skillDescriptionKey,
-} from '../constants/localCommands';
-import { mergeCommands } from '../hooks/daemonSessionMappers';
-import {
   availableSessionSkillInfos,
   visibleComposerSkills,
 } from '../utils/appSkills';
-import { getCommandDisplayCategory } from '../utils/commandDisplay';
+import { buildComposerCommands } from '../utils/composerCommands';
 import {
   useSessionCatalogController,
   useDaemonActivePromptBridge,
@@ -2358,49 +2352,29 @@ export function ChatPane({
   // submitted (via sendPrompt), so e.g. `/clear` clears this pane's session, not
   // the outer one. The approval-mode and model pickers likewise drive this
   // session's own actions; the SDK reflects the change back on `connection`.
-  const commands = useMemo(() => {
-    return localizeBuiltinDescriptions(
-      mergeCommands(
-        { hiddenCommands, hiddenSlashCommandScope },
-        connection.commands ?? [],
-        getLocalCommands(t, { subscriptionAvailable }),
-      ),
+  const commands = useMemo(
+    () =>
+      buildComposerCommands({
+        t,
+        connectionCommands: connection.commands ?? [],
+        localCommandOptions: { subscriptionAvailable },
+        visibility: { hiddenCommands, hiddenSlashCommandScope },
+        backendCaps,
+        backendCompressContext,
+        allowAdd: modelManagementPolicy.allowAdd,
+        subscriptionAvailable,
+      }),
+    [
+      connection.commands,
+      hiddenCommands,
+      hiddenSlashCommandScope,
+      backendCaps,
+      backendCompressContext,
+      modelManagementPolicy.allowAdd,
+      subscriptionAvailable,
       t,
-      { allowCompressInstructions: !backendCompressContext },
-    )
-      .filter(
-        (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
-      )
-      .filter(
-        (command) =>
-          subscriptionAvailable ||
-          !['logout', 'upgrade'].includes(command.name) ||
-          Boolean(command.source && command.source !== 'builtin-command'),
-      )
-      .filter(
-        (command) =>
-          modelManagementPolicy.allowAdd ||
-          !isModelSetupCommand(`/${command.name}`, connection.commands),
-      )
-      .map((command) => {
-        if (getCommandDisplayCategory(command) !== 'skill') return command;
-        const skillKey = skillDescriptionKey(command.name);
-        if (!skillKey) return command;
-        return {
-          ...command,
-          description: t(skillKey),
-        };
-      });
-  }, [
-    connection.commands,
-    hiddenCommands,
-    hiddenSlashCommandScope,
-    backendCaps,
-    backendCompressContext,
-    modelManagementPolicy.allowAdd,
-    subscriptionAvailable,
-    t,
-  ]);
+    ],
+  );
   const skills = useMemo(
     () =>
       visibleComposerSkills(

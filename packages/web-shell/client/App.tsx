@@ -388,13 +388,12 @@ import {
 } from './hooks/pasted-image-uploads';
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
-  canRecoverSideTaskDraft,
+  archiveAbandonedSideTaskChild,
   getSideTaskCloseTabIds,
   parseSideTaskPersistedTab,
-  recoverSideTaskDraftTabs,
   serializeSideTaskTab,
-  type SideTaskPendingPayload,
 } from './components/artifacts/side-task-draft-recovery';
+import { useSideTaskDraftRecovery } from './hooks/useSideTaskDraftRecovery';
 import {
   ComposerTaskChips,
   useCancelComposerTask,
@@ -6453,22 +6452,12 @@ export function App({
       t,
     ],
   );
-  const recoverSideTaskDraft = useCallback(
-    (tabId: string, pending: SideTaskPendingPayload) => {
-      const savedTabs = Array.from(
-        artifactPanelStateBySessionRef.current.values(),
-        (state) => state.tabs,
-      );
-      if (
-        !canRecoverSideTaskDraft(artifactPanelTabsRef.current, savedTabs, tabId)
-      )
-        return false;
-      setArtifactPanelTabs((tabs) =>
-        recoverSideTaskDraftTabs(tabs, tabId, pending),
-      );
-      return true;
-    },
-    [],
+  const recoverSideTaskDraft = useSideTaskDraftRecovery(
+    artifactPanelTabsRef,
+    artifactPanelStateBySessionRef,
+    setArtifactPanelTabs,
+    workspace,
+    connection.workspaceCwd,
   );
   const createEmptySideTask = useCallback(() => {
     const created = createSideTask({ draft: true });
@@ -9640,6 +9629,8 @@ export function App({
         tabIds,
         removedSideTaskSessionIdsRef.current,
         (message) => pushToast('info', t(message)),
+        (sessionId, cwd) =>
+          archiveAbandonedSideTaskChild(workspace, cwd, sessionId),
       );
       for (const tab of artifactPanelTabsRef.current) {
         if (closingIds.has(tab.id) && tab.kind === 'terminal') {
@@ -9688,6 +9679,7 @@ export function App({
       pushToast,
       resetEmptyArtifactPanel,
       t,
+      workspace,
     ],
   );
   const closeArtifactPanelTab = useCallback(

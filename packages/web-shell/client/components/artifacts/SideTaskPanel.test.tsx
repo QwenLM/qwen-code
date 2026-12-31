@@ -212,9 +212,12 @@ it('shows pending text when the child connection is unavailable', async () => {
   const draft = {
     pending: {
       sessionId: 'side-session-1',
-      text: 'recover this message',
+      text: '',
       choices: {},
-      images: undefined,
+      images: [
+        { data: 'AQID', media_type: 'image/png' },
+        { data: 'BAUG', media_type: 'image/png' },
+      ],
       files: [{ name: 'notes.txt', media_type: 'text/plain', text: 'notes' }],
       metadata: undefined,
     },
@@ -228,7 +231,7 @@ it('shows pending text when the child connection is unavailable', async () => {
   expect(container.textContent).toContain(
     'Failed to send the side-task question',
   );
-  expect(container.textContent).toContain('recover this message');
+  expect(container.textContent).toContain('(+2 images)');
   expect(container.textContent).toContain('notes.txt');
   expect(draft.childUnavailable).toBe(true);
   const edit = [...container.querySelectorAll('button')].find(

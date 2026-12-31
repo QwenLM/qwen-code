@@ -12,6 +12,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { getComposerDraftStorageKey } from '../../hooks/composer-draft-storage';
 import type { ChatEditor } from '../ChatEditor';
 import { SideTaskDraft } from './SideTaskDraft';
+import { getBlockedSideTaskCloseMessage } from './side-task-draft-recovery';
 import {
   useSideTaskFirstSubmit,
   type SideTaskDraftState,
@@ -20,10 +21,13 @@ import {
 const parent = {
   sessionId: 'parent',
   capabilities: { features: ['session_shell_command'] },
+  currentMode: undefined as string | undefined,
+  planExecutionMode: undefined as string | undefined,
   commands: [] as Array<{
     name: string;
     description: string;
-    source: string;
+    source?: string;
+    argumentHint?: string;
   }>,
   skills: [] as string[],
   models: [{ id: 'model' }],
@@ -45,12 +49,15 @@ const customizationState = vi.hoisted(() => ({
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => parent,
 }));
-vi.mock('../../customization', () => ({
+vi.mock('../../customization', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../customization')>()),
   useWebShellCustomization: () => customizationState.value,
-  resolveWebShellBackendCapabilities: () => ({ approval: true, plan: true }),
 }));
 vi.mock('../../hooks/useApprovalModes', () => ({
   useApprovalModes: () => ['default', 'auto'],
+}));
+vi.mock('../../hooks/useSubscriptionLogout', () => ({
+  useSubscriptionLogout: () => ({ available: false, handleCommand: vi.fn() }),
 }));
 vi.mock('../../i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../i18n')>()),
@@ -76,6 +83,9 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   parent.sessionId = 'parent';
+  parent.capabilities.features = ['session_shell_command'];
+  parent.currentMode = undefined;
+  parent.planExecutionMode = undefined;
   parent.commands = [];
   parent.skills = [];
   customizationState.value = {};
@@ -236,11 +246,15 @@ it('filters setup commands only when model management disallows additions', () =
     { name: 'help', description: 'Help', source: 'builtin-command' },
   ];
   const restricted = mount({});
-  expect(editor.commands.map((c) => c.name)).toEqual(['help']);
+  expect(editor.commands.map((c) => c.name)).not.toContain('auth');
+  expect(editor.commands.map((c) => c.name)).toEqual(
+    expect.arrayContaining(['help', 'plan']),
+  );
   restricted.unmount();
-  const allowed = mount({}, vi.fn(), { modelManagement: { allowAdd: true } });
-  expect(editor.commands.map((c) => c.name)).toEqual(['auth', 'help']);
-  expect(allowed.props.modelManagement.allowAdd).toBe(true);
+  mount({}, vi.fn(), { modelManagement: { allowAdd: true } });
+  expect(editor.commands.map((c) => c.name)).toEqual(
+    expect.arrayContaining(['auth', 'help', 'plan']),
+  );
 });
 
 it('hides host-hidden commands and skills in the draft', () => {
@@ -257,24 +271,64 @@ it('hides host-hidden commands and skills in the draft', () => {
   };
   const scoped = mount({}, vi.fn(), { modelManagement: { allowAdd: true } });
   expect(scoped.props.createSession).not.toHaveBeenCalled();
-  expect(editor.commands.map((c) => c.name)).toEqual(['help', 'other']);
-  expect(editor.skills?.map((skill) => skill.name)).toEqual(['other', 'help']);
+  expect(editor.commands.map((c) => c.name)).not.toContain('auth');
+  expect(editor.commands.map((c) => c.name)).not.toContain('secret');
+  expect(editor.commands.map((c) => c.name)).toEqual(
+    expect.arrayContaining(['help', 'other']),
+  );
+  expect(editor.skills?.map((skill) => skill.name)).toEqual(['help', 'other']);
   scoped.unmount();
   customizationState.value = {
     hiddenCommands: new Set(['auth', 'secret', 'solo']),
     hiddenSlashCommandScope: 'builtins',
   };
   mount({}, vi.fn(), { modelManagement: { allowAdd: true } });
-  expect(editor.commands.map((c) => c.name)).toEqual([
-    'help',
-    'secret',
-    'other',
-  ]);
+  expect(editor.commands.map((c) => c.name)).not.toContain('auth');
+  expect(editor.commands.map((c) => c.name)).toEqual(
+    expect.arrayContaining(['help', 'secret', 'other']),
+  );
   expect(editor.skills?.map((skill) => skill.name)).toEqual([
-    'secret',
-    'other',
     'help',
+    'other',
+    'secret',
   ]);
+});
+
+it('shares local command and capability filtering with the composer pipeline', () => {
+  parent.commands = [];
+  const first = mount({});
+  expect(editor.commands.map((c) => c.name)).toEqual(
+    expect.arrayContaining(['help', 'plan']),
+  );
+  first.unmount();
+  customizationState.value = {
+    backendCapabilities: { plan: false, contextUsage: false },
+  };
+  mount({});
+  expect(editor.commands.map((c) => c.name)).toContain('help');
+  expect(editor.commands.map((c) => c.name)).not.toContain('plan');
+  expect(editor.commands.map((c) => c.name)).not.toContain('context');
+});
+
+it('maps mixed-case skill hints into sorted skill entries', () => {
+  parent.commands = [
+    {
+      name: 'Review',
+      description: 'Review code',
+      argumentHint: '<path>',
+      source: 'skill',
+    },
+  ];
+  parent.skills = ['zeta', 'review', 'alpha'];
+  mount({});
+  expect(editor.skills?.map((skill) => skill.name)).toEqual([
+    'alpha',
+    'review',
+    'zeta',
+  ]);
+  expect(editor.skills?.find((skill) => skill.name === 'review')).toMatchObject(
+    { description: 'Review code', argumentHint: '<path>' },
+  );
 });
 
 it('copies shell metadata into the child handoff', async () => {
@@ -295,18 +349,51 @@ it('copies shell metadata into the child handoff', async () => {
   expect(draft.pending?.metadata).toMatchObject({ shellMode: true });
 });
 
-it('keeps attachments in the draft when shell submission is rejected', () => {
-  const { props } = mount({});
+it('keeps attachments in the draft when shell submission is rejected', async () => {
+  const draft: SideTaskDraftState = {};
+  const create = vi.fn().mockResolvedValue({ sessionId: 'child' });
+  const { props } = mount(draft, create);
   expect(
     editor.onSubmit('!ls', images, files, vi.fn(), { shellMode: true }),
   ).toBe(false);
   expect(editor.onSubmit('!echo hello', images, files, vi.fn())).toBe(false);
-  expect(props.createSession).not.toHaveBeenCalled();
-  expect(props.onImageIngestionNotice).toHaveBeenCalledTimes(2);
+  expect(
+    editor.onSubmit('!ls', undefined, undefined, vi.fn(), {
+      inputAnnotations: [{} as never],
+    }),
+  ).toBe(false);
+  expect(create).not.toHaveBeenCalled();
+  expect(props.onImageIngestionNotice).toHaveBeenCalledTimes(3);
   expect(props.onImageIngestionNotice).toHaveBeenCalledWith(
     'warning',
     'composerShell.attachmentsUnsupported',
   );
+  act(() => {
+    editor.onSubmit('!echo\nnext', images, files, vi.fn());
+  });
+  await act(async () => {
+    await draft.creating;
+  });
+  expect(create).toHaveBeenCalledOnce();
+  expect(props.onImageIngestionNotice).toHaveBeenCalledTimes(3);
+});
+
+it('treats shell-looking text as a prompt when the parent lacks shell support', async () => {
+  parent.capabilities.features = [];
+  const draft: SideTaskDraftState = {};
+  const create = vi.fn().mockResolvedValue({ sessionId: 'child' });
+  const { props } = mount(draft, create);
+  expect(editor.shellModeEnabled).toBe(false);
+  act(() => {
+    expect(
+      editor.onSubmit('!ls', images, files, vi.fn(), { shellMode: true }),
+    ).toBe(false);
+  });
+  await act(async () => {
+    await draft.creating;
+  });
+  expect(create).toHaveBeenCalledOnce();
+  expect(props.onImageIngestionNotice).not.toHaveBeenCalled();
 });
 
 it('rejects submission when the draft belongs to a different parent session', () => {
@@ -332,6 +419,92 @@ it('restores pre-populated draft choices when mounted again', () => {
     mode: 'auto',
     plan: true,
   });
+});
+
+it('derives plan and mode from the parent when draft choices are empty', () => {
+  parent.currentMode = 'plan';
+  parent.planExecutionMode = 'auto';
+  const withParent = mount({});
+  expect(editor.planMode).toBe(true);
+  expect(editor.currentMode).toBe('auto');
+  withParent.unmount();
+  parent.currentMode = undefined;
+  parent.planExecutionMode = undefined;
+  mount({});
+  expect(editor.planMode).toBe(false);
+  expect(editor.currentMode).toBe('default');
+});
+
+it('restores a recovered shell-mode handoff through the shell input path', () => {
+  const recovered = {
+    sessionId: 'gone',
+    text: '!echo hi',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: { shellMode: true },
+  };
+  const draft: SideTaskDraftState = {
+    choices: recovered.choices,
+    recovered,
+  };
+  mount(draft);
+  expect(editorHandle.editShellCommand).toHaveBeenCalledWith('echo hi', {
+    focus: false,
+  });
+  expect(editorHandle.setText).not.toHaveBeenCalled();
+  expect(draft.recovered).toBeUndefined();
+});
+
+it('blocks closing while creating, pending or preparing and honors bypasses', () => {
+  const pending = {
+    sessionId: 'child',
+    text: 'question',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  expect(
+    getBlockedSideTaskCloseMessage({ creating: Promise.resolve() }, false),
+  ).toBe('sideTask.creating');
+  expect(getBlockedSideTaskCloseMessage({ pending }, false)).toBe(
+    'sideTask.closeBlocked',
+  );
+  expect(getBlockedSideTaskCloseMessage({ preparing: true }, false)).toBe(
+    'sideTask.closeBlocked',
+  );
+  expect(getBlockedSideTaskCloseMessage({ pending }, true)).toBeUndefined();
+  expect(
+    getBlockedSideTaskCloseMessage({ pending, childUnavailable: true }, false),
+  ).toBeUndefined();
+  expect(getBlockedSideTaskCloseMessage({}, false)).toBeUndefined();
+});
+
+it('clears a rejected create after unmount and reports it on remount', async () => {
+  const deferred = Promise.withResolvers<{ sessionId: string }>();
+  const draft: SideTaskDraftState = {};
+  const create = vi.fn().mockReturnValue(deferred.promise);
+  const onError = vi.fn();
+  const first = mount(draft, create, { onError });
+  act(() => {
+    editor.onSubmit('question', undefined, undefined, vi.fn());
+  });
+  expect(draft.creating).toBeDefined();
+  first.unmount();
+  const error = new Error('late rejection');
+  await act(async () => {
+    deferred.reject(error);
+    await Promise.resolve();
+  });
+  expect(draft.creating).toBeUndefined();
+  expect(getBlockedSideTaskCloseMessage(draft, false)).toBeUndefined();
+  expect(onError).not.toHaveBeenCalled();
+  const remounted = mount(draft, create, { onError });
+  expect(remounted.getByRole('alert').textContent).toBe(
+    'sideTask.createFailed',
+  );
+  expect(onError).toHaveBeenCalledWith(error, 'sideTask.createFailed');
 });
 
 it('shows creating state and reports failure when remounted with a pending create', async () => {
@@ -497,6 +670,7 @@ it('restores shell mode after failed setup and clears it once on accepted shell 
     expect.any(Error),
     'sideTask.promptFailed',
   );
+  expect(failed.options.draft.preparing).toBe(false);
 
   const accepted = handoff();
   accepted.options.draft.pending = {
@@ -620,6 +794,53 @@ it('does not clear the child editor when submission declines or mode switch fail
     expect.any(Error),
     'sideTask.promptFailed',
   );
+  expect(refused.options.draft.preparing).toBe(false);
+});
+
+it('clears the child editor when setText restores a reply-quote body', async () => {
+  const { options, run, editor } = handoff();
+  const quoted =
+    '> [Quoted reply](qwen-quote://v1/abc)\n> quoted body\n\nmy question';
+  options.draft.pending!.text = quoted;
+  editor.getText = () => 'my question';
+  await act(async () => {
+    run();
+  });
+  expect(editor.setText).toHaveBeenCalledWith(quoted, { focus: false });
+  expect(editor.clearText).toHaveBeenCalledOnce();
+  expect(editor.clearAttachments).toHaveBeenCalledOnce();
+});
+
+it('restores edit-only payloads even while the child pane is blocked', () => {
+  const { options, run, editor } = handoff();
+  options.blocked = true;
+  options.draft.pending = {
+    sessionId: 'child',
+    text: 'recover me',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+    editOnly: true,
+  };
+  run();
+  expect(options.draft.pending).toBeUndefined();
+  expect(editor.setText).toHaveBeenCalledWith('recover me', { focus: false });
+  expect(options.submit).not.toHaveBeenCalled();
+});
+
+it('suppresses preparation failures after the child pane unmounts', async () => {
+  const { options, run, editor } = handoff();
+  const setting = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValue(setting.promise);
+  const view = run();
+  expect(editor.setText).toHaveBeenCalled();
+  view.unmount();
+  await act(async () => {
+    setting.reject(new Error('late failure'));
+    await Promise.resolve();
+  });
+  expect(options.reportError).not.toHaveBeenCalled();
 });
 
 it('clears child text and attachments once after an accepted submission', async () => {

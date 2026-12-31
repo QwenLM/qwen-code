@@ -3396,6 +3396,10 @@ describe('ChatPane', () => {
       g.resolve({});
       await g.promise;
     });
+    expect(latestChatEditorProps.disabled).toBe(false);
+    expect(latestChatEditorProps.modeControlsDisabled).toBe(false);
+    expect(latestChatEditorProps.modelControlsDisabled).toBe(false);
+    expect(latestChatEditorProps.workflowModePending).toBe(false);
   });
   it('keeps the pane editable after a 413 and names only on admitted retry', async () => {
     const onError = vi.fn();
@@ -3419,16 +3423,12 @@ describe('ChatPane', () => {
     const retry = testid('pane-failed-prompt-retry');
     expect(retry).not.toBeNull();
     expect(retry?.getAttribute('data-failed-status')).toBe('failed');
-    sendPrompt.mockRejectedValueOnce(
-      new DaemonHttpError(413, undefined, 'Too large'),
-    );
+    sendPrompt.mockRejectedValueOnce(new DaemonHttpError(413, undefined, ''));
     await act(async () => testid('pane-failed-prompt-retry')!.click());
+    expect(onFirstPromptAdmitted).not.toHaveBeenCalled();
     await act(async () => testid('pane-failed-prompt-retry')!.click());
     expect(sendPrompt).toHaveBeenCalledTimes(3);
-    act(() => {
-      sendPromptAdmit!();
-      sendPromptAdmit!();
-    });
+    act(() => (sendPromptAdmit!(), sendPromptAdmit!()));
     expect(onFirstPromptAdmitted).toHaveBeenCalledOnce();
   });
 

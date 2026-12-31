@@ -3014,6 +3014,8 @@ export const ZH: Messages = {
     : {
         'sideTask.recoverDraftBlocked':
           '请先完成或关闭现有的侧边任务草稿，再恢复此消息。',
+        'sideTask.closeBlocked':
+          '请等待侧边任务创建或发送完成后再关闭此标签页。',
         'sideTask.draftHint':
           '首次发送时才会创建侧边任务，继承父会话当时的上下文。两个会话共用工作目录。',
       }),

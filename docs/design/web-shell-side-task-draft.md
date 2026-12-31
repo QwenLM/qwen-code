@@ -8,7 +8,7 @@ Opening a manual side task currently allocates a daemon session on mount, even i
 
 ## Design
 
-- `App.tsx` focuses a parent-local draft tab on repeated opens. `ArtifactPanel` carries transient handoff state in memory. Manual session-less draft tab metadata is serialized with a stable ID so its separately stored composer draft can be restored after reload; prompted eager tabs, their payloads and pending handoffs are not serialized. `SideTaskPanel` explains that the first send inherits the parent context and shares its working directory.
+- `App.tsx` focuses a parent-local draft tab on repeated opens. `ArtifactPanel` carries transient handoff state in memory. Manual session-less draft tab metadata is serialized with a stable ID so its separately stored composer draft can be restored after reload. Prompted eager tabs are not serialized while session-less, so their `initialPrompt` payload is never persisted; once bound to a child, they retain the existing restore-by-ID tab record without the prompt payload. Pending handoffs are not serialized. `SideTaskPanel` explains that the first send inherits the parent context and shares its working directory.
 - Use `ChatEditor` with a separate draft scope. Model and approval choices are local until a child connects. Do not upload attachments to the parent. A rejected create leaves the editor intact; concurrent submissions share one allocation.
 - Bind the child ID before delivery. Pass the submission once to the connected child’s `ChatPane` so command policy, media, naming, admission and explicit retry use the normal pane path. Never turn a manual submission into a replayable `initialPrompt`. A failed delivery must not cause another allocation or automatic retry.
 

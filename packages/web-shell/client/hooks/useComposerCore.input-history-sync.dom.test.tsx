@@ -81,6 +81,23 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let latest: UseComposerCoreReturn | null = null;
 
+function mockDesktopDevice() {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => true,
+  })) as unknown as typeof window.matchMedia;
+  Object.defineProperty(navigator, 'maxTouchPoints', {
+    value: 0,
+    configurable: true,
+  });
+}
+
 function mockTouchDevice() {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: query === TOUCH_COMPOSER_QUERY,
@@ -206,6 +223,27 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(latest!.getText()).toBe('draft A');
     await openTab('tab-b');
     expect(latest!.getText()).toBe('draft B');
+  });
+
+  it('isolates and restores draftScopeKey drafts on desktop', async () => {
+    mockDesktopDevice();
+    const cwd = '/repo/side-task-desktop';
+    const openTab = (draftScopeKey: string) =>
+      mount({
+        sessionId: undefined,
+        atWorkspaceCwd: cwd,
+        draftScopeKey,
+        shellModeEnabled: false,
+      });
+    await openTab('tab-a');
+    act(() => latest!.setText('desktop draft A'));
+    await openTab('tab-b');
+    expect(latest!.getText()).toBe('');
+    act(() => latest!.setText('desktop draft B'));
+    await openTab('tab-a');
+    expect(latest!.getText()).toBe('desktop draft A');
+    await openTab('tab-b');
+    expect(latest!.getText()).toBe('desktop draft B');
   });
 
   it('restores a saved welcome draft in the selected workspace without submitting', async () => {

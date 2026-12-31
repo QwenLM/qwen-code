@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   resolveWebShellBackendCapabilities,
@@ -20,11 +20,17 @@ import {
   getComposerDraftStorageKey,
   loadComposerDraft,
 } from '../../hooks/composer-draft-storage';
+import { useSubscriptionLogout } from '../../hooks/useSubscriptionLogout';
 import { useI18n } from '../../i18n';
 import {
   isModelSetupCommand,
   resolveModelManagement,
 } from '../../modelManagement';
+import {
+  availableSessionSkillInfos,
+  visibleComposerSkills,
+} from '../../utils/appSkills';
+import { buildComposerCommands } from '../../utils/composerCommands';
 import { isVisibleComposerModel } from '../../utils/composerModels';
 import { nextApprovalMode } from '../../utils/planMode';
 import { ChatEditor } from '../ChatEditor';
@@ -52,26 +58,32 @@ export function SideTaskDraft({
 }: SideTaskPanelProps & { draft: SideTaskDraftState }) {
   const { t } = useI18n();
   const parent = useConnection();
-  const customization = useWebShellCustomization();
-  const { allowedApprovalModes, backendCapabilities } = customization;
-  const hiddenCommands = (
-    customization as { hiddenCommands?: ReadonlySet<string> }
-  ).hiddenCommands;
-  const hiddenSlashCommandScope = (
-    customization as { hiddenSlashCommandScope?: 'all' | 'builtins' }
-  ).hiddenSlashCommandScope;
-  const isHidden = (name: string, source?: string) =>
-    hiddenCommands?.has(name.trim().replace(/^\/+/, '').toLowerCase()) ===
-      true &&
-    (hiddenSlashCommandScope !== 'builtins' || source === 'builtin-command');
-  const caps = resolveWebShellBackendCapabilities(backendCapabilities);
+  const {
+    allowedApprovalModes,
+    backendCapabilities,
+    hiddenCommands,
+    hiddenSlashCommandScope,
+  } = useWebShellCustomization();
+  const caps = useMemo(
+    () => resolveWebShellBackendCapabilities(backendCapabilities),
+    [backendCapabilities],
+  );
+  const { available: subscriptionAvailable } = useSubscriptionLogout({
+    t,
+    workspaceCwd,
+    isBlocked: () => false,
+    onBlocked: () => false,
+    onNotice: () => {},
+    onError: () => {},
+  });
   const shellEnabled =
     parent.capabilities?.features.includes(SESSION_SHELL_COMMAND_FEATURE) ===
     true;
   const modes = useApprovalModes(workspaceCwd, allowedApprovalModes);
   const editor = useRef<EditorHandle>(null);
   const [busy, setBusy] = useState(Boolean(draft.creating));
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(draft.createError !== undefined);
+  const reportedErrorRef = useRef<unknown>(undefined);
   const [choices, setChoices] = useState(draft.choices ?? {});
   const choose = (patch: typeof choices) => {
     if (draft.creating) return;
@@ -90,20 +102,36 @@ export function SideTaskDraft({
     ? models.find((model) => model.id === choices.model)?.reasoningPreview
     : parent.reasoning;
   const allowAdd = resolveModelManagement(modelManagement).allowAdd;
-  const visibleCommands = (parent.commands ?? [])
-    .filter((command) => !isHidden(command.name, command.source))
-    .filter(
-      (command) =>
-        allowAdd || !isModelSetupCommand(`/${command.name}`, parent.commands),
-    );
-  const visibleSkills = parent.skills
-    ?.filter((name) => !isHidden(name))
-    .map((name) => ({
-      name,
-      description:
-        parent.commands?.find((command) => command.name === name)
-          ?.description ?? '',
-    }));
+  const visibleCommands = useMemo(
+    () =>
+      buildComposerCommands({
+        t,
+        connectionCommands: parent.commands ?? [],
+        localCommandOptions: { subscriptionAvailable },
+        visibility: { hiddenCommands, hiddenSlashCommandScope },
+        backendCaps: caps,
+        backendCompressContext: caps.compressContext,
+        allowAdd,
+        subscriptionAvailable,
+      }),
+    [
+      t,
+      parent.commands,
+      subscriptionAvailable,
+      hiddenCommands,
+      hiddenSlashCommandScope,
+      caps,
+      allowAdd,
+    ],
+  );
+  const visibleSkills = useMemo(
+    () =>
+      visibleComposerSkills(
+        availableSessionSkillInfos(parent.skills ?? [], visibleCommands),
+        { hiddenCommands, hiddenSlashCommandScope },
+      ),
+    [parent.skills, visibleCommands, hiddenCommands, hiddenSlashCommandScope],
+  );
   useEffect(() => {
     const recovered = draft.recovered;
     const instance = editor.current;
@@ -138,20 +166,30 @@ export function SideTaskDraft({
     };
   }, [draft, tabId, failed]);
   useEffect(() => {
-    if (!busy || !draft.creating) return;
+    const creating = draft.creating;
+    if (!busy || !creating) return;
     let active = true;
-    void draft.creating.then((result) => {
-      if (!active || !result) return;
-      const { error } = result;
-      draft.creating = undefined;
+    void creating.then((result) => {
+      if (draft.creating === creating) draft.creating = undefined;
+      const error =
+        result && typeof result === 'object' && 'error' in result
+          ? result.error
+          : undefined;
+      if (error !== undefined) draft.createError = error;
+      if (!active) return;
       setBusy(false);
-      setFailed(true);
-      onError?.(error, t('sideTask.createFailed'));
+      if (error !== undefined) setFailed(true);
     });
     return () => {
       active = false;
     };
-  }, [busy, draft, onError, t]);
+  }, [busy, draft]);
+  useEffect(() => {
+    if (!failed || draft.createError === undefined) return;
+    if (reportedErrorRef.current === draft.createError) return;
+    reportedErrorRef.current = draft.createError;
+    onError?.(draft.createError, t('sideTask.createFailed'));
+  }, [failed, draft, onError, t]);
   return (
     <div
       className="flex h-full min-w-0 flex-col gap-3 overflow-auto p-3"
@@ -257,6 +295,8 @@ export function SideTaskDraft({
             );
             return false;
           }
+          draft.createError = undefined;
+          reportedErrorRef.current = undefined;
           setFailed(false);
           setBusy(true);
           draft.creating = createSession(tabId, parentSessionId, title).then(
@@ -273,10 +313,15 @@ export function SideTaskDraft({
                 choices,
               };
               draft.creating = undefined;
+              draft.createError = undefined;
               onCreated(tabId, sessionId);
               commit?.();
             },
-            (error: unknown) => ({ error }),
+            (error: unknown) => {
+              draft.creating = undefined;
+              draft.createError = error;
+              return { error };
+            },
           );
           return false;
         }}
