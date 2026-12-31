@@ -24,6 +24,7 @@ import {
   PERSONAL_WORKER_BASE_RUNTIME_PATHS,
   PERSONAL_WORKER_SHELL_RUNTIME_PATHS,
 } from '@qwen-code/serve/managed-runtime-worker-routes.js';
+import { WORKSPACE_CAPABILITY_DIGEST } from '@qwen-code/serve/managed-workspace-activation.js';
 import {
   assertPersonalWorkerShellTransportSecure,
   evaluateDirectoryAccess,
@@ -241,6 +242,7 @@ interface PendingProvisionEntry {
 }
 
 interface ManagedLocalRuntime {
+  readonly filesStorageId?: string;
   readonly runtimeInstanceId: string;
   readonly runtimeIncarnation: string;
   readonly leaseId: string;
@@ -428,6 +430,25 @@ export class PersonalWorkerAgent {
       }
     }
 
+    const reportLeases = (message: unknown) => {
+      if (message !== 'worker.listFiles' || !process.connected) return;
+      const leases = [];
+      for (const {
+        filesStorageId,
+        leaseId,
+        runtimeInstanceId,
+      } of this.#runtimes.values()) {
+        if (filesStorageId)
+          leases.push({
+            storageId: filesStorageId,
+            leaseId,
+            runtimeInstanceId,
+          });
+      }
+      process.send?.({ type: 'worker.files', leases }, () => {});
+    };
+    if (process.env['QWEN_MANAGED_WORKER_IPC'] === '1')
+      process.on('message', reportLeases);
     let useLongPoll = this.#preferLongPoll;
     let nextWsRetryAt = 0;
     let reconnectDelayMs = this.#initialReconnectDelayMs;
@@ -518,6 +539,7 @@ export class PersonalWorkerAgent {
         }
       }
     } finally {
+      process.off('message', reportLeases);
       reportGateway('offline');
       externalSignal?.removeEventListener('abort', onExternalAbort);
       await this.stop();
@@ -1088,6 +1110,11 @@ export class PersonalWorkerAgent {
 
     presence.publishRuntimeUrl(handle.ready.url);
     const record: ManagedLocalRuntime = {
+      filesStorageId:
+        boot.isolationClass === 'session' &&
+        boot.capabilityDigest === WORKSPACE_CAPABILITY_DIGEST
+          ? boot.storageId
+          : undefined,
       runtimeInstanceId: boot.runtimeInstanceId,
       runtimeIncarnation: boot.runtimeIncarnation,
       leaseId: boot.leaseId,

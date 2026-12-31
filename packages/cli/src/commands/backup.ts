@@ -35,6 +35,7 @@ import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { diagnoseBackup } from './backup-doctor.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
+import { backupStatus, configuredStatus } from './backup-status.js';
 import { commandMetadata } from './command-metadata.js';
 
 async function sourceRoots(needsContext: boolean) {
@@ -269,7 +270,6 @@ function keyOptions(args: Argv) {
   return args
     .option('key-file', {
       type: 'string',
-      demandOption: true,
       describe:
         'Absolute path to an independently saved private 32-byte binary recovery key',
     })
@@ -285,12 +285,15 @@ function keyOptions(args: Argv) {
     });
 }
 
-function common(args: Argv) {
+function repositoryOptions(args: Argv) {
   return keyOptions(args).option('repository-id', {
     type: 'string',
-    demandOption: true,
     describe: '32 lowercase hexadecimal characters',
   });
+}
+
+function common(args: Argv) {
+  return repositoryOptions(args).demandOption(['key-file', 'repository-id']);
 }
 
 type Options = {
@@ -307,6 +310,7 @@ type Options = {
       managedDataDir?: string;
     }
   | { action: 'list'; from: string }
+  | { action: 'status'; from: string }
   | { action: 'doctor'; from: string; restoreParent?: string }
   | {
       action: 'restore';
@@ -317,7 +321,19 @@ type Options = {
     }
 );
 
-async function run(options: Options) {
+function writeResult(result: unknown) {
+  return new Promise<void>((resolve, reject) =>
+    process.stdout.write(`${JSON.stringify(result)}\n`, 'utf8', (error) =>
+      error ? reject(error) : resolve(),
+    ),
+  );
+}
+
+async function run(options: Exclude<Options, { action: 'status' }>) {
+  await execute(options);
+}
+
+async function execute(options: Options) {
   const { action, repositoryId, keyFile, ossRegion, ossCredentialsFile } =
     options;
   const target = 'from' in options ? options.from : options.to;
@@ -579,6 +595,8 @@ async function run(options: Options) {
         );
         if (!result.ok) process.exitCode = 1;
         break;
+      case 'status':
+        return backupStatus(service);
       case 'list':
         step = 'list snapshots';
         result = await service.list((id) => {
@@ -630,11 +648,7 @@ async function run(options: Options) {
         throw new Error('Unknown backup action');
     }
     step = 'write result';
-    await new Promise<void>((resolve, reject) =>
-      process.stdout.write(`${JSON.stringify(result)}\n`, 'utf8', (error) =>
-        error ? reject(error) : resolve(),
-      ),
-    );
+    return await writeResult(result);
   } catch (cause) {
     // OSS hides transport diagnostics, which is the only thing that can carry
     // a credential or provider text. Argument validation is composed here from
@@ -663,6 +677,7 @@ export const backupCommand: CommandModule = {
         'Initialize a new repository with an existing or new recovery key',
         (y) =>
           keyOptions(y)
+            .demandOption('key-file')
             .option('to', location)
             .option('repository-id', {
               type: 'string',
@@ -704,6 +719,59 @@ export const backupCommand: CommandModule = {
         'List authenticated snapshots',
         (y) => common(y).option('from', location),
         (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'status',
+        'Summarize authenticated manifests only; use doctor to verify data blocks',
+        (y) =>
+          repositoryOptions(y)
+            .option('from', { ...location, demandOption: false })
+            .option('backup-config', {
+              type: 'string',
+              requiresArg: true,
+              describe: 'Private owner configuration instead of --from',
+            })
+            .conflicts('backup-config', [
+              'from',
+              'repository-id',
+              'key-file',
+              'oss-region',
+              'oss-credentials-file',
+            ]),
+        async ({ backupConfig, from, repositoryId, keyFile, ...args }) => {
+          let targets;
+          if (backupConfig !== undefined) {
+            try {
+              const { roots } = await sourceRoots(false);
+              targets = await configuredStatus(backupConfig, [
+                ...Object.values(roots),
+                path.join(roots.memoryRoot, USER_AUTO_MEMORY_DIRNAME),
+              ]);
+            } catch {
+              throw new Error('Cannot load private --backup-config');
+            }
+          } else {
+            if (!from || !repositoryId || !keyFile)
+              throw new Error(
+                'Specify --from, --repository-id and --key-file or --backup-config',
+              );
+            const result = await execute({
+              ...args,
+              action: 'status',
+              from,
+              repositoryId,
+              keyFile,
+            }).catch(() => undefined);
+            targets = [result ?? { status: 'unavailable' }];
+          }
+          if (
+            targets.some(
+              ({ status }) => !['available', 'fresh'].includes(status),
+            )
+          )
+            process.exitCode = 1;
+          await writeResult({ verification: 'manifests-only', targets });
+        },
       )
       .command(
         'doctor',

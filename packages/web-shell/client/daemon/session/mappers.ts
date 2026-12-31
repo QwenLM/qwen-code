@@ -809,6 +809,13 @@ export function updateConnectionFromDaemonEvent(
   event: DaemonEvent,
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
 ): void {
+  const data = getRecord(event.data);
+  if (
+    (event.type === 'turn_complete' || event.type === 'turn_error') &&
+    data?.['queuedOnly'] === true
+  ) {
+    return;
+  }
   if (event.type === 'session_update') {
     const update = getRecord(getRecord(event.data)?.['update']);
     const sessionUpdateType = getString(update, 'sessionUpdate');

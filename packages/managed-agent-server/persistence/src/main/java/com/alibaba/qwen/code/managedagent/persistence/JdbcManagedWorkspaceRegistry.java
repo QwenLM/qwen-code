@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
@@ -97,6 +98,20 @@ public class JdbcManagedWorkspaceRegistry
 
     public boolean externalShellAvailable() {
         return externalShellActivation.getAsBoolean();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public String externalCreationProfile(String tenantId, String actorId, String workspaceId, boolean shellEnabled) {
+        var binding = resolveForRead(tenantId, actorId, new WorkspaceSelection(workspaceId, ".")).binding();
+        if (!isExternal(binding)) {
+            return null;
+        }
+        if (shellEnabled && ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(
+                this, binding, WorkspaceToolProfiles.SHELL)) {
+            return WorkspaceToolProfiles.SHELL;
+        }
+        return ExternalWorkspaceSessionPolicies.defaultProfile(this, binding);
     }
 
     public boolean externalExtensionsAvailable() {
