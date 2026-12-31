@@ -140,6 +140,16 @@ describe('session-background-status', () => {
       }),
     ).toBe('2026-12-14T09:00:00Z');
 
+    expect(
+      resolveLastChatTimestamp({
+        lastUserPromptAt: 'not-a-timestamp',
+        recencyAt: '2026-12-14T09:00:00Z',
+      }),
+    ).toBe('2026-12-14T09:00:00Z');
+
+    expect(
+      resolveLastChatTimestamp({ lastUserPromptAt: 'not-a-timestamp' }),
+    ).toBeUndefined();
     expect(resolveLastChatTimestamp({})).toBeUndefined();
   });
 });

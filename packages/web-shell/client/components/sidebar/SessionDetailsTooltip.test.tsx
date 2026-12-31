@@ -260,6 +260,14 @@ describe('SessionDetailsTooltip', () => {
     [{}, false, 'Idle', null, null],
     // The unread dot outranks a stale running cue and echoes the static blue dot.
     [{ hasActivePrompt: true }, true, 'Finished', 'unread', 'sessionStatusDot'],
+    // Concurrent work names the live activity while retaining the unread dot.
+    [
+      { hasActivePrompt: true, hasRunningBackgroundTasks: true },
+      true,
+      'Main chat running · Background tasks running',
+      'unread',
+      'sessionStatusDot',
+    ],
     // The background icon outranks the unread dot, in the popover as on the row.
     [
       { hasRunningBackgroundTasks: true },

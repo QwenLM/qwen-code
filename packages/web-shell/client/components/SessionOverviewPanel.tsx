@@ -1032,7 +1032,7 @@ function SessionOverviewPanelInner({
           ...sessionByIdentity.get(getSessionIdentity(card)),
           sessionId: card.sessionId,
           workspaceCwd: card.workspaceCwd,
-          hasActivePrompt: card.hasActivePrompt || card.status === 'running',
+          hasActivePrompt: card.hasActivePrompt,
           hasRunningBackgroundTasks: card.hasRunningBackgroundTasks,
           hasTurnError: card.status === 'error',
           isWaitingForPermission: card.status === 'needsApproval',
