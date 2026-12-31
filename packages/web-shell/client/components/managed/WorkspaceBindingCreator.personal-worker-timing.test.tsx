@@ -12,7 +12,10 @@ import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
-import { notifyManagedWorkspaceRemoval } from './local-workspace-managed-import-state';
+import {
+  notifyManagedWorkspaceRefresh,
+  notifyManagedWorkspaceRemoval,
+} from './local-workspace-managed-import-state';
 import type {
   DirectoryListResult,
   WorkerGatewayNode,
@@ -177,7 +180,7 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     sessionStorage.clear();
   });
 
-  it('clears a removed draft target without switching to the local default', async () => {
+  async function renderSelectedWorker() {
     const key = `qwen-managed-workspace-selection:${provider.storageKey}`;
     const workspaceId = 'pw_0123456789abcdef';
     sessionStorage.setItem(key, workspaceId);
@@ -189,6 +192,23 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     });
     provider.workspaceBinding = { ...provider.workspaceBinding!, get };
     await renderDialog();
+    return { key, workspaceId, get, list: provider.workspaceBinding.list };
+  }
+
+  it('refreshes on background imports without treating a restored ID as removed', async () => {
+    const { key, workspaceId, list } = await renderSelectedWorker();
+    expect(list).toHaveBeenCalledTimes(1);
+    await act(async () => notifyManagedWorkspaceRefresh(provider.storageKey));
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      notifyManagedWorkspaceRefresh(provider.storageKey, workspaceId),
+    );
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(sessionStorage.getItem(key)).toBe(workspaceId);
+  });
+
+  it('clears a removed draft target without switching to the local default', async () => {
+    const { key, workspaceId, get } = await renderSelectedWorker();
     expect(get).toHaveBeenCalledTimes(1);
     await act(async () => {
       notifyManagedWorkspaceRemoval(provider.storageKey, workspaceId);

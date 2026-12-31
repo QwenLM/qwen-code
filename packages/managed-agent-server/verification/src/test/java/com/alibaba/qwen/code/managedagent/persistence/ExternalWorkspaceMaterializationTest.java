@@ -1558,6 +1558,13 @@ class ExternalWorkspaceMaterializationTest {
         mvc.perform(operator(route).content(remove)).andExpect(status().isOk());
         assertThat(registry.listReadable("tenant", "owner", null, 10)).isEmpty();
         assertThat(registry.findReadable("tenant", "owner", "personal").canCreateSession()).isFalse();
+        var discovery = new WorkspaceDiscoveryController(new WorkspaceDiscoveryService(registry, json), null, properties, null);
+        var owner = new TenantContext("tenant", "owner");
+        assertThatThrownBy(() -> discovery.webShellGet(owner, new WorkspaceDiscoveryController.GetRequest("personal")))
+                .isInstanceOfSatisfying(com.alibaba.qwen.code.managedagent.exception.ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(404));
+        assertThat(discovery.webShellGet(owner, new WorkspaceDiscoveryController.GetRequest("personal", true))
+                .getBody().state()).isEqualTo("removed");
         assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE session_id = 'history'", String.class)).isEqualTo("ARCHIVED");
         assertThat(registrations.find("tenant", "personal")).isEmpty();
         conflict(() -> store.materialize("tenant", "personal", "Before", "owner", "personal", null), "external_workspace_conflict");
@@ -1660,6 +1667,24 @@ class ExternalWorkspaceMaterializationTest {
                 "external_workspace_conflict");
         assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'legacyw'", String.class))
                 .isEqualTo("UserJavaName");
+    }
+
+    @Test
+    void workerRegistrationRecoversOnlyMatchingLegacyStorage() {
+        var identity = new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-storage-only", 1);
+        var original = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(
+                "personal", "/personal/personal", "/personal/personal", "session", "owner", true));
+        registrations.registerExternalStorage("tenant", "lost:storage", original);
+        registrations.updateExternalStorageCapabilities("tenant", "provider", "personal", true);
+        String key = "pw-storage-" + "a".repeat(32);
+        var changed = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(
+                "personal", "/personal/personal", "/personal/personal", "workspace", "owner", true));
+        conflict(() -> registrations.registerExternalStorage("tenant", key, changed), "alias_conflict");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isZero();
+        var recovered = registrations.registerExternalStorage("tenant", key, original);
+        assertThat(registrations.registerExternalStorage("tenant", key, original)).isEqualTo(recovered);
+        assertThat(registrations.find("tenant", "personal").orElseThrow().foregroundShellSupported()).isTrue();
+        conflict(() -> registrations.registerExternalStorage("tenant", key, changed), "idempotency_conflict");
     }
 
     @Test

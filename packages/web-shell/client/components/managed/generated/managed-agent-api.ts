@@ -6085,6 +6085,8 @@ export interface components {
         };
         WebShellWorkspaceGetRequest: {
             workspaceId: string;
+            /** @default false */
+            includeRemoved?: boolean;
         };
         WebShellWorkspaceGitHubCredentialSetRequest: {
             workspaceId: string;

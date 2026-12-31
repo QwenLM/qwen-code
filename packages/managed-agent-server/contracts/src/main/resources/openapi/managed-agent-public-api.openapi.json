@@ -23659,7 +23659,8 @@
         "additionalProperties": false,
         "required": ["workspaceId"],
         "properties": {
-          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "includeRemoved": { "type": "boolean", "default": false }
         },
         "x-qwen-implementation-status": "partial"
       },

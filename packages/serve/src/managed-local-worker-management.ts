@@ -449,6 +449,8 @@ async function javaOperatorPost(
   return response.status;
 }
 
+class WorkspaceConflictError extends Error {}
+
 async function confirmJavaWorkspace(
   java: WorkerJavaOptions,
   workspace: WorkerWorkspace,
@@ -463,6 +465,17 @@ async function confirmJavaWorkspace(
   );
   if (state !== 'absent') return state;
   const baseKey = `pw-reg-${workspace.workspaceId}`;
+  // Use Gateway's first-registration key so Java can verify a legacy binding.
+  // Rebinds keep their existing receipt keys.
+  const storageKey =
+    workspace.registrationRevision === 1
+      ? `pw-storage-${createHash('sha256')
+          .update(
+            `${tenantId}\0${workspace.physicalKey}\0${workspace.workspaceId}`,
+          )
+          .digest('hex')
+          .slice(0, 32)}`
+      : `${baseKey}:storage`;
   const storage = await javaOperatorPost(
     java,
     tenantId,
@@ -481,11 +494,12 @@ async function confirmJavaWorkspace(
         privateOwnerActorId: actorId,
         ownerSelfRecovery: true,
       },
-      idempotencyKey: `${baseKey}:storage`,
+      idempotencyKey: storageKey,
       requestId: randomUUID(),
     },
   );
-  if (storage !== 200 && storage !== 409) {
+  if (storage === 409) throw new WorkspaceConflictError();
+  if (storage !== 200) {
     throw new Error('Java workspace registration failed');
   }
   const materialized = await javaOperatorPost(
@@ -885,7 +899,9 @@ export function mountManagedLocalWorkerManagement(
             java,
             tenantId,
             actorId,
-            { workspaceId },
+            payload.operation === 'remove'
+              ? { workspaceId, includeRemoved: true }
+              : { workspaceId },
             signal,
           );
           if (
@@ -911,15 +927,7 @@ export function mountManagedLocalWorkerManagement(
               },
               signal,
             );
-            if (status === 409) {
-              res.status(409).json({
-                error: {
-                  code: 'workspace_conflict',
-                  message: 'Workspace conflict',
-                },
-              });
-              return;
-            }
+            if (status === 409) throw new WorkspaceConflictError();
             if (status !== 200)
               throw new Error('Java workspace management failed');
             headers['X-Qwen-Workspace-Revision'] = String(
@@ -1137,7 +1145,16 @@ export function mountManagedLocalWorkerManagement(
           return;
         }
         res.json(action ? workspaceResult(result, payload.operation) : result);
-      } catch {
+      } catch (error) {
+        if (error instanceof WorkspaceConflictError) {
+          res.status(409).json({
+            error: {
+              code: 'workspace_conflict',
+              message: 'Workspace conflict',
+            },
+          });
+          return;
+        }
         const code = signal.aborted
           ? 'worker_gateway_timeout'
           : 'worker_gateway_request_failed';

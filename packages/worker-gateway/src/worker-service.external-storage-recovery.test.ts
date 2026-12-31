@@ -147,7 +147,7 @@ describe('WorkerService external storage receipt recovery', () => {
     );
   });
 
-  it('converges legacy partial storage under a lost client key through Java materialize', async () => {
+  it('only materializes a legacy registration after Java confirms matching storage', async () => {
     const store = new SqliteGatewayStore(':memory:');
     cleanups.push(() => store.close());
     const keys: string[] = [];
@@ -162,9 +162,12 @@ describe('WorkerService external storage receipt recovery', () => {
       hasActiveStream: () => true,
       providerId: 'worker-gateway',
       javaClient: {
-        registerExternalStorage: async ({ idempotencyKey }) => {
+        registerExternalStorage: async ({ idempotencyKey, isolationClass }) => {
           keys.push(idempotencyKey);
-          throw new GatewayError(409, 'alias_conflict', 'Already registered');
+          if (isolationClass !== 'session') {
+            throw new GatewayError(409, 'alias_conflict', 'Already registered');
+          }
+          return {};
         },
         materializeExternalWorkspace: async ({ idempotencyKey }) => {
           keys.push(idempotencyKey);
@@ -183,6 +186,10 @@ describe('WorkerService external storage receipt recovery', () => {
       nodeId,
       path: '/repo',
     };
+    await expect(
+      service.registerWorkspace({ ...request, isolationClass: 'workspace' }),
+    ).rejects.toMatchObject({ status: 409, code: 'alias_conflict' });
+    expect(service.listWorkspaces('tenant', 'owner')).toEqual([]);
     const first = await service.registerWorkspace({
       ...request,
       idempotencyKey: 'client-key-a',
@@ -198,7 +205,8 @@ describe('WorkerService external storage receipt recovery', () => {
     expect(retry.displayName).toBe('AdoptedCurrentName');
     const storageKey = `pw-storage-${sha256Hex(`tenant\0${first.physicalKey}\0${first.workspaceId}`).slice(0, 32)}`;
     const matKey = `pw-workspace-${sha256Hex(`tenant\0${first.physicalKey}\0${first.workspaceId}`).slice(0, 32)}`;
-    expect(keys).toEqual([storageKey, matKey]);
+    expect(first.isolationClass).toBe('session');
+    expect(keys).toEqual([storageKey, storageKey, matKey]);
     expect(service.listWorkspaces('tenant', 'owner')).toHaveLength(1);
   });
 

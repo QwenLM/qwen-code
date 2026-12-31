@@ -516,11 +516,13 @@ async function inspect(
       changed: paths.size + untrackedListing.count,
     };
     if (operation === 'diff') {
-      for (const entry of tokens) {
-        const info = await lstat(join(root, entry.slice(3)), {
+      for (const path of paths) {
+        const info = await lstat(join(root, path), {
           bigint: true,
         }).catch((error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') return undefined;
+          // A tracked file can be deleted by replacing its parent with a file.
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+            return undefined;
           throw error;
         });
         if (info?.isFile() && info.nlink !== 1n) throw new Error();
