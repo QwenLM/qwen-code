@@ -417,8 +417,8 @@ export function findRoutingProvider(
   return match && { id: match[0], modelId };
 }
 
-function normalizeRecordedEndpoint(value: unknown): string {
-  return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+function normalizeRecordedEndpoint(value: string): string {
+  return value.trim().replace(/\/+$/, '');
 }
 
 /**
@@ -452,16 +452,26 @@ export function findRecordedModel(
   const candidates = protocolProviders.filter(([, provider]) =>
     providerHasModel(provider, endpointModelId),
   );
-  const endpoint = normalizeRecordedEndpoint(recorded.baseUrl);
-  const exact = endpoint
-    ? candidates.find(
-        ([, provider]) =>
-          normalizeRecordedEndpoint(provider['baseUrl']) === endpoint,
-      )
-    : undefined;
+  const endpoint = recorded.baseUrl?.trim() ?? '';
+  const normalizedEndpoint = normalizeRecordedEndpoint(endpoint);
+  const exactEndpoint = (baseUrl: string) => baseUrl.trim() === endpoint;
+  const equivalentEndpoint = (baseUrl: string) =>
+    normalizeRecordedEndpoint(baseUrl) === normalizedEndpoint;
+  const isAvailable = (key: string) =>
+    !protocol || (availableModelKeys?.has(key) ?? true);
+  const providerAt = (matchesEndpoint: (baseUrl: string) => boolean) =>
+    candidates.find(
+      ([id, provider]) =>
+        typeof provider['baseUrl'] === 'string' &&
+        matchesEndpoint(provider['baseUrl']) &&
+        isAvailable(`${id}/${endpointModelId}`),
+    );
   if (!recorded.authType) {
+    const atAddress = endpoint
+      ? (providerAt(exactEndpoint) ?? providerAt(equivalentEndpoint))
+      : undefined;
     const match =
-      exact ?? (candidates.length === 1 ? candidates[0] : undefined);
+      atAddress ?? (candidates.length === 1 ? candidates[0] : undefined);
     if (!match && protocol && candidates.length > 1) {
       const keys = candidates.map(([id]) => `${id}/${modelId}`);
       // Let the kernel keep its startup choice when the configured model matches.
@@ -481,22 +491,26 @@ export function findRecordedModel(
     return match && `${match[0]}/${modelId}`;
   }
 
-  const modelAt = (endpoint: string) => {
+  const modelAt = (matchesEndpoint: (baseUrl: string) => boolean) => {
     const matching = routes.filter(
-      ({ id, authType, baseUrl }) =>
+      ({ id, authType, baseUrl, key }) =>
         id === modelId &&
         authType === protocol &&
-        normalizeRecordedEndpoint(baseUrl) === endpoint,
+        matchesEndpoint(baseUrl) &&
+        isAvailable(key),
     );
     return (matching.find((route) => route.matchesLegacyApiKey) ?? matching[0])
       ?.key;
   };
   if (endpoint) {
-    const registered = modelAt(endpoint);
-    if (registered) return registered;
-    if (exact) return `${exact[0]}/${endpointModelId}`;
+    for (const matchesEndpoint of [exactEndpoint, equivalentEndpoint]) {
+      const registered = modelAt(matchesEndpoint);
+      if (registered) return registered;
+      const candidate = providerAt(matchesEndpoint);
+      if (candidate) return `${candidate[0]}/${endpointModelId}`;
+    }
   }
-  const implicit = modelAt('');
+  const implicit = modelAt((baseUrl) => baseUrl === '');
   if (implicit) return implicit;
 
   const fallback = findRoutingProvider(

@@ -101,4 +101,45 @@ describe('findRecordedModel', () => {
       'custom/shared',
     );
   });
+
+  it('keeps the credentials of the exact recorded address', () => {
+    const baseUrl = 'http://shared/v1';
+    const settings = {
+      modelProviders: {
+        openai: [
+          { id: 'shared', baseUrl: `${baseUrl}/`, envKey: 'SLASH_KEY' },
+          { id: 'shared', baseUrl, envKey: 'EXACT_KEY' },
+        ],
+      },
+    };
+    const lookup = createModelLookup({
+      ...settings,
+      providers: viewProviders(settings),
+    });
+
+    expect(
+      findRecordedModel(lookup, {
+        modelId: 'shared',
+        authType: 'openai',
+        baseUrl,
+      }),
+    ).toBe('openai-2/shared');
+  });
+
+  it('uses a registered provider when an unavailable provider matches the recorded address exactly', () => {
+    const baseUrl = 'http://shared/v1';
+    const lookup = createModelLookup({
+      providers: {
+        unavailable: { baseUrl, model: 'shared' },
+        gateway: { baseUrl: `${baseUrl}/`, model: 'shared' },
+      },
+    });
+
+    expect(
+      findRecordedModel(
+        { ...lookup, availableModelKeys: new Set(['gateway/shared']) },
+        { modelId: 'shared', authType: 'openai', baseUrl },
+      ),
+    ).toBe('gateway/shared');
+  });
 });
