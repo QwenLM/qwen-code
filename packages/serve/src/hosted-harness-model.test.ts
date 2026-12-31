@@ -4328,7 +4328,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       modelConfig: async () => sessionModelConfig as never,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9]).toMatchObject({
       modelConfiguration: sessionModelConfig,
@@ -4348,7 +4348,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // loadCliConfig alone leaves no content generator; without initialize +
     // refreshAuth the side query always reports unavailable (the dead gate).
@@ -4374,7 +4374,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       model: { id: 'definition-model' },
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // With no digest the fire must pin the definition model exactly like the
     // turn does; reverting the pin to undefined leaves switchModel uncalled.
@@ -4385,13 +4385,55 @@ describe('createHostedLoopFireClassifier', () => {
     );
   });
 
+  it('reviews on the model selected for the turn', async () => {
+    const switchModel = vi.fn(async () => undefined);
+    const model = { authType: 'test-auth', isRuntimeModel: false };
+    state.config['getAllConfiguredModels'] = () => [
+      { ...model, id: 'definition-model' },
+      { ...model, id: 'session-model' },
+    ];
+    state.config['switchModel'] = switchModel;
+    vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+      shouldBlock: false,
+      reason: '',
+      model: 'classifier',
+      stage: 'fast',
+      durationMs: 1,
+    });
+    const modelSelection = vi.fn(async (_turnId: string) => ({
+      modelId: 'session-model',
+      revision: 2,
+    }));
+    const classifyFire = createHostedLoopFireClassifier({
+      cwd: '/workspace',
+      sessionId: input.sessionId,
+      model: { id: 'definition-model' },
+      modelSelection,
+    });
+    await expect(classifyFire(fireInput, 'loop:1')).resolves.toMatchObject({
+      allowed: true,
+    });
+    expect(modelSelection).toHaveBeenCalledWith('loop:1');
+    expect(switchModel.mock.calls).toEqual([
+      ['test-auth', 'session-model', expect.anything()],
+    ]);
+
+    // Without its model the content stays unreviewed and is held back.
+    modelSelection.mockRejectedValueOnce(new Error('model_unavailable'));
+    await expect(classifyFire(fireInput, 'loop:2')).resolves.toMatchObject({
+      allowed: false,
+      unavailable: true,
+    });
+    expect(classifier.classifyAction).toHaveBeenCalledOnce();
+  });
+
   it('a classifier that cannot be built reports unavailable, not a denial (M12)', async () => {
     vi.mocked(loadCliConfig).mockRejectedValueOnce(new Error('config boom'));
     const classifyFire = createHostedLoopFireClassifier({
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });
@@ -4405,7 +4447,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.unavailable).toBe(true);
     // A persistent build/auth failure must be diagnosable, not silent (N-3).
     expect(log).toHaveBeenCalledWith(expect.stringContaining('config boom'));
@@ -4424,7 +4466,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });

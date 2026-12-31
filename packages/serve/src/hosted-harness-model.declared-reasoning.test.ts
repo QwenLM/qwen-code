@@ -16,6 +16,7 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import {
   HostedReasoningEffortUnsupportedError,
+  createHostedLoopFireClassifier,
   runHostedHarnessTextTurn,
 } from './hosted-harness-model.js';
 import type {
@@ -258,6 +259,26 @@ describe('Hosted Harness declared reasoning', () => {
       ]);
       if (models[0]!.id === MODEL || defaults)
         for (const body of requests) expect(body['custom']).toBe('kept');
+    });
+  });
+
+  it('reviews a loop fire on the selected model with its declaration', async () => {
+    configure([{ id: 'gateway-model' }, { id: MODEL }]);
+    await createHostedLoopFireClassifier({
+      cwd: tempDir,
+      sessionId: randomUUID(),
+      model: { id: 'gateway-model' },
+      modelSelection: async () => ({
+        modelId: MODEL,
+        revision: 1,
+        hostCatalog: true,
+        reasoning: { profile: 'openai-effort', ...TIERS },
+        reasoningEffort: 'none',
+      }),
+    })({ delaySeconds: 0, prompt: 'tick', reason: 'review' }, 'loop:1');
+    expect(requests[0]).toMatchObject({
+      model: MODEL,
+      reasoning_effort: 'none',
     });
   });
 

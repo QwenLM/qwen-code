@@ -39,6 +39,10 @@ import {
 import { withSessionMessageConsumption } from '../hosted-session-message-session.js';
 import { hasHostedCleanupDebt } from '../hosted-turn-cleanup.js';
 import {
+  readHostedHostInstructions,
+  readHostedWakeSettings,
+} from '../hosted-turn-settings.js';
+import {
   isHostedWakeContinuationId,
   readHostedWakeContinuation,
 } from '../hosted-wake-continuation.js';
@@ -68,6 +72,12 @@ import {
   settleCrashedWakeTurnAftermath,
   unsettledInputs,
 } from './wake-recovery.js';
+
+/** A Store that cannot answer now says nothing about what it stores. */
+const isTransientStoreFault = (cause: unknown) =>
+  cause instanceof ManagedSessionStoreTransportError ||
+  (cause instanceof ManagedSessionStoreHttpError &&
+    (cause.status === 429 || cause.status >= 500));
 
 export function installHostedWakeScheduler({
   session,
@@ -127,6 +137,7 @@ export function installHostedWakeScheduler({
     // recovery retries on the busy cadence, and seven hundred
     // identical lines an hour hide the one that matters.
     const deferredWakeRecovery = new Set<string>();
+    const deferredWakeSettings = new Set<string>();
     const settleInterruptedChannelWake = async (
       turn: HostedMonitorWakeTurn,
     ): Promise<'settled' | 'held' | 'busy' | false> => {
@@ -398,6 +409,25 @@ export function installHostedWakeScheduler({
                   (await session.childAgents!.cancelledNotification(
                     turn.notificationTurnId,
                   ))))),
+          readSettings: async (turnId) => {
+            try {
+              const { hostInstructionsRef } = await readHostedWakeSettings(
+                session,
+                turnId,
+              );
+              await readHostedHostInstructions(session, hostInstructionsRef);
+            } catch (cause) {
+              // The Turn reads them again and reports any other failure.
+              if (!isTransientStoreFault(cause)) return;
+              if (!deferredWakeSettings.has(turnId)) {
+                deferredWakeSettings.add(turnId);
+                writeStderrLineSafe(
+                  `qwen serve: Wake turn ${turnId} waits for the Store to answer its settings: ${String(cause)}`,
+                );
+              }
+              throw new MonitorWakeTransientReadError(String(cause), { cause });
+            }
+          },
           needsRecovery: monitorWakeNeedsRecovery,
           // F5/direction (a): channel turns interrupted mid-flight get
           // terminal settlement from their own funnel; monitor turns
@@ -432,12 +462,7 @@ export function installHostedWakeScheduler({
               // so the pump retries it. Any other rejection is fixed in
               // the journal and would fail every pass: the Turn takes the
               // crash path instead, as it did before it could resume.
-              if (
-                cause instanceof ManagedSessionStoreTransportError ||
-                (cause instanceof ManagedSessionStoreHttpError &&
-                  (cause.status === 429 || cause.status >= 500))
-              )
-                throw cause;
+              if (isTransientStoreFault(cause)) throw cause;
               writeStderrLineSafe(
                 `qwen serve: Interrupted wake turn ${turn.turnId} cannot resume its approval wait: ${String(cause)}`,
               );
