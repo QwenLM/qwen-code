@@ -387,7 +387,7 @@ export function registerHostedLifecycleRoutes({
           cwd: session.cwd,
           sources: [
             ...(session.monitors ? ['monitor'] : []),
-            ...(session.childAgents ? ['child_agent'] : []),
+            ...(session.childAgents ? CHILD_NOTIFICATION_SOURCES : []),
             ...(session.messages ? [SESSION_MESSAGE_INPUT_SOURCE] : []),
             ...(session.automations ? [AUTOMATION_INPUT_SOURCE] : []),
             ...(session.channels ? [CHANNEL_INPUT_SOURCE] : []),

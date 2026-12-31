@@ -29,6 +29,7 @@ class ManagedStoreDecompositionTest {
             MessageHandoffReader.class,
             MessageHandoffRewind.class,
             AgentSessionPolicies.class,
+            SessionModelChanges.class,
             AgentSessionCommands.class,
             AgentLifecycleOperations.class,
             AgentSessionAdmissions.class,
@@ -107,7 +108,7 @@ class ManagedStoreDecompositionTest {
                 findSessionWorktree/2:- findSessionWorktrees/2:- insertSessionCommand/10::REQUIRED:DEFAULT:false
                 insertSessionCommand/11::REQUIRED:DEFAULT:false
                 insertSessionCommand/12::REQUIRED:DEFAULT:false
-                insertSessionCommand/14::REQUIRED:DEFAULT:false
+                insertSessionCommand/15::REQUIRED:DEFAULT:false
                 insertWorkspaceSessionCommand/1::REQUIRED:DEFAULT:false insertInternalTeamLeadSessionCommand/6::REQUIRED:DEFAULT:false findWorkspaceCreateReplay/4:-
                 replayWorkspaceSessionCommand/4::REQUIRED:DEFAULT:false
                 insertChildSessionCommand/8::REQUIRED:DEFAULT:false insertChildSessionCommand/9::REQUIRED:DEFAULT:false findChildWorkspaceCwd/3:-
@@ -142,7 +143,7 @@ class ManagedStoreDecompositionTest {
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
                 findLatestTurns/2:- findModelContexts/2:- modelOptions/0:- modelOptions/2:- modelOptions/3:-
                 findModelSelections/2:- findTurnModelSelection/3:- findTurnModelSnapshot/3:- findSessionModelSnapshot/2:-
-                changeSessionModel/8::REQUIRED:DEFAULT:false changeSessionModel/10::REQUIRED:DEFAULT:false changeSessionModel/11::REQUIRED:DEFAULT:false
+                changeSessionModel/8::REQUIRED:DEFAULT:false changeSessionModel/11::REQUIRED:DEFAULT:false changeSessionModelDirectly/8::REQUIRED:DEFAULT:false
                 findApprovalSelections/2:- findApprovalOwners/3:- findTurnApprovalSelection/3:-
                 changeSessionApproval/9::REQUIRED:DEFAULT:false changeSessionApproval/11::REQUIRED:DEFAULT:false changeSessionApproval/12::REQUIRED:DEFAULT:false
                 changeSessionApproval/15::REQUIRED:DEFAULT:false listTurns/5:- findTurnSummary/3:-
