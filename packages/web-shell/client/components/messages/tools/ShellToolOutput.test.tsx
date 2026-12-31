@@ -81,10 +81,16 @@ function result(overrides: Record<string, unknown> = {}) {
 }
 
 describe('shell result presentation', () => {
-  it('shows captured output without a live ring in documents', () => {
-    const view = render(tool('Compiling', { status: 'in_progress' }), true);
-    expect(view.textContent).toContain('Compiling');
-    expect(view.querySelector('.animate-spin')).toBeNull();
+  it('omits the live ring from HTML exports while keeping the running status', () => {
+    vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
+    try {
+      const view = render(tool('Compiling', { status: 'in_progress' }));
+      expect(view.textContent).toContain('Running');
+      expect(view.querySelector('.animate-spin')).toBeNull();
+      expect(view.querySelector('circle[stroke-opacity="0.22"]')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('renders a lightweight background-shell summary in document mode', () => {
