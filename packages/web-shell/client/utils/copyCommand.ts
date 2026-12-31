@@ -1,10 +1,15 @@
 import type { Message } from '../adapters/types';
+import { isTurnStartMessage } from '../components/artifacts/attach-turn-outputs';
 import {
   sessionUsesAutofixPr,
   stripLeakedAutofixPrAnswerJson,
 } from '../components/messages/autofix-pr-answer-json';
 import { isStreamingSettled } from '../components/messages/streaming-settlement';
 import { writeClipboardText } from './clipboard';
+import {
+  isShellCompletionAckRow,
+  shellAckRowFromMessage,
+} from './shellCompletionAck';
 
 interface FencedCodeBlock {
   lang: string | null;
@@ -376,21 +381,46 @@ function getLastAssistantOutput(
   messages: readonly Message[],
   options: CopyFromLastAssistantOptions,
 ): string | null {
+  const rows = messages.map(shellAckRowFromMessage);
   const stripAutofix = sessionUsesAutofixPr(messages);
   const isResponding = options.isResponding ?? true;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.role === 'assistant' && message.content) {
-      const settled =
-        options.isMessageSettled?.(message) ??
-        isStreamingSettled(message, isResponding);
-      return stripAutofix &&
-        settled &&
-        message.parentToolCallId === undefined &&
-        message.agentMessage === undefined
-        ? stripLeakedAutofixPrAnswerJson(message.content)
-        : message.content;
+    if (message.role !== 'assistant' || !message.content) continue;
+    let turnStart = -1;
+    for (let j = i - 1; j >= 0; j--) {
+      if (isTurnStartMessage(messages[j])) {
+        turnStart = j;
+        break;
+      }
     }
+    // Bound the span at the turn's own end, not the transcript's: rows of
+    // later turns are not a continuation of this one.
+    let turnEnd = messages.length - 1;
+    for (let j = i + 1; j < messages.length; j++) {
+      if (isTurnStartMessage(messages[j])) {
+        turnEnd = j - 1;
+        break;
+      }
+    }
+    // A workspace agent's reply is content of its own, never the turn's
+    // answer: the collapse path's deliverable rule excludes it, and /copy
+    // must not copy what the collapsed turn does not show.
+    if (rows[i]!.isAgentReply) continue;
+    // The collapse path shows the turn's main answer, not a bookkeeping
+    // reply to a background shell completion; /copy must agree with it.
+    if (isShellCompletionAckRow(rows, i, turnStart, turnEnd)) {
+      continue;
+    }
+    const settled =
+      options.isMessageSettled?.(message) ??
+      isStreamingSettled(message, isResponding);
+    return stripAutofix &&
+      settled &&
+      message.parentToolCallId === undefined &&
+      message.agentMessage === undefined
+      ? stripLeakedAutofixPrAnswerJson(message.content)
+      : message.content;
   }
   return null;
 }
