@@ -47,6 +47,7 @@ import { normalizeContent } from '../utils/textUtils.js';
 import { expandHomeDir } from '../utils/paths.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 import { findGitRoot } from '../utils/gitUtils.js';
+import { isLinkedWorktreeOfBase } from '../utils/workspace-artifact-path.js';
 import { isPathInsideWorktreeRoot } from '../utils/worktree-root.js';
 import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
@@ -707,9 +708,17 @@ export class SkillManager {
   ): Promise<string[]> {
     const registry = this.activationRegistry;
     if (!registry || filePaths.length === 0) return [];
+    // Tools resolve a relative argument against the session directory, while
+    // the registry anchors `paths:` globs at the project-skills root — which a
+    // subdirectory session binds somewhere else. Resolve here so the relative
+    // and absolute spellings of one file activate the same skills.
+    const sessionRoot = this.config.getProjectRoot();
     const newlyAcrossPaths = new Set<string>();
     for (const filePath of filePaths) {
-      for (const name of await registry.matchAndConsume(filePath)) {
+      const touchedPath = path.isAbsolute(filePath)
+        ? filePath
+        : path.resolve(sessionRoot, filePath);
+      for (const name of await registry.matchAndConsume(touchedPath)) {
         newlyAcrossPaths.add(name);
       }
     }
@@ -1148,6 +1157,12 @@ export class SkillManager {
     // Worktrees are created under the repository top level, which is an
     // ancestor of the bound workspace when a session binds a subdirectory.
     const repoRoot = findGitRoot(workspaceRoot) ?? workspaceRoot;
+    // A registered worktree may be checked out anywhere inside the
+    // repository, so the configured `worktree.root` shape alone cannot
+    // identify one; the `.git` file git marks a linked checkout with can.
+    if (isLinkedWorktreeOfBase(sessionRoot, repoRoot)) {
+      return sessionRoot;
+    }
     try {
       return isPathInsideWorktreeRoot(
         sessionRoot,

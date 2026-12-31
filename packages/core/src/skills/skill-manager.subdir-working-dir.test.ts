@@ -133,6 +133,50 @@ describe('SkillManager workspace anchor for subdirectory workingDir', () => {
     expect(skillManager.isSkillActive(conditionalSkill!)).toBe(true);
   });
 
+  it('resolves relative activation inputs against the session directory, not the workspace anchor', async () => {
+    const wsRoot = createTempDir('qwen-skill-rel-');
+    const subDir = path.join(wsRoot, 'sessions', 'sess-1');
+    fs.mkdirSync(path.join(subDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(wsRoot, 'src'), { recursive: true });
+    const sessionFile = path.join(subDir, 'src', 'app.ts');
+    const workspaceFile = path.join(wsRoot, 'src', 'app.ts');
+    for (const file of [sessionFile, workspaceFile]) {
+      fs.writeFileSync(file, 'export const ok = true;\n', 'utf8');
+    }
+
+    writeSkill(wsRoot, '.qwen', 'ws-src-skill', 'paths:\n  - "src/**/*.ts"\n');
+    writeSkill(
+      wsRoot,
+      '.qwen',
+      'session-src-skill',
+      'paths:\n  - "sessions/**/*.ts"\n',
+    );
+
+    const config = new Config({
+      sessionId: 'subdir-skill-relative-activation-test',
+      targetDir: subDir,
+      cwd: subDir,
+      storageTargetDir: wsRoot,
+      debugMode: false,
+      model: 'test-model',
+      trustedFolder: true,
+    });
+
+    const skillManager = new SkillManager(config);
+    await skillManager.refreshCache();
+
+    // `edit({ file_path: 'src/app.ts' })` touches the session's own file, which
+    // the tools resolve against the session directory.
+    expect(await skillManager.matchAndActivateByPath('src/app.ts')).toEqual([
+      'session-src-skill',
+    ]);
+    // The absolute spelling of a workspace file still reaches the workspace
+    // skill, so the two spellings of one file cannot disagree.
+    expect(await skillManager.matchAndActivateByPath(workspaceFile)).toEqual([
+      'ws-src-skill',
+    ]);
+  });
+
   it('checks the home-directory guard against storageTargetDir rather than targetDir', async () => {
     const homeDir = os.homedir();
     const wsRoot = createTempDir('qwen-skill-home-guard-');
