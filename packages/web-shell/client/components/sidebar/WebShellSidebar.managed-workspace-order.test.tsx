@@ -344,6 +344,43 @@ describe('WebShellSidebar hybrid local + managed workspace ordering', () => {
     );
   });
 
+  it('omits removed projects still present in the cached daemon order', async () => {
+    daemonGetOrder.mockResolvedValue({
+      cwds: ['/tmp/alpha-local', '/tmp/removed', '/tmp/zulu-local'],
+    });
+    await renderHybrid(makeManagedProvider());
+    await dragBefore(zulu, alpha);
+    expect(daemonSetOrder).toHaveBeenCalledExactlyOnceWith([
+      '/tmp/zulu-local',
+      '/tmp/alpha-local',
+    ]);
+    expect(combinedOrderInDom()).toEqual([zulu, alpha, beta, delta]);
+    expect(managedSetOrder).not.toHaveBeenCalled();
+  });
+
+  it('preserves the previous layout when unmount cancels a managed save', async () => {
+    const provider = makeManagedProvider();
+    const key = slotsKey(provider);
+    const initial = JSON.stringify(['local', 'managed', 'managed', 'local']);
+    localStorage.setItem(key, initial);
+    managedSetOrder.mockImplementationOnce(
+      (_, { signal }: { signal: AbortSignal }) =>
+        new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason)),
+        ),
+    );
+    await renderHybrid(provider);
+    await dragBefore(delta, alpha);
+    expect(combinedOrderInDom()).toEqual([delta, alpha, beta, zulu]);
+    expect(managedSetOrder).toHaveBeenCalledOnce();
+    await act(async () => root.render(null));
+    expect(managedSetOrder.mock.calls[0]![1].signal.aborted).toBe(true);
+    expect(localStorage.getItem(key)).toBe(initial);
+    expect(onError).not.toHaveBeenCalled();
+    await renderHybrid(provider);
+    expect(combinedOrderInDom()).toEqual([alpha, beta, delta, zulu]);
+  });
+
   it('still saves local reorders when loading managed order fails', async () => {
     managedGetOrder.mockRejectedValueOnce(new Error('order unavailable'));
     await renderHybrid(makeManagedProvider());

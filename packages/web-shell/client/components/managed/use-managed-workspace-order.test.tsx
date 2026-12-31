@@ -109,8 +109,8 @@ describe('useManagedWorkspaceOrder', () => {
     renderHook({ serverSupported: true });
     await flushReact();
 
-    let p1!: Promise<void>;
-    let p2!: Promise<void>;
+    let p1!: Promise<boolean>;
+    let p2!: Promise<boolean>;
     act(() => {
       p1 = current.saveOrder(['ws-a', 'ws-b']);
       p2 = current.saveOrder(['ws-c', 'ws-a', 'ws-b']);
@@ -118,13 +118,13 @@ describe('useManagedWorkspaceOrder', () => {
     expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
     await act(async () => {
       first.resolve(['ws-a', 'ws-b']);
-      await p1;
+      expect(await p1).toBe(true);
     });
     // Earlier response must not overwrite the newer optimistic order.
     expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
     await act(async () => {
       second.resolve(['ws-c', 'ws-a', 'ws-b']);
-      await p2;
+      expect(await p2).toBe(true);
     });
     expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
   });
@@ -150,7 +150,7 @@ describe('useManagedWorkspaceOrder', () => {
     expect(current.canReorder).toBe(false);
     expect(onError).toHaveBeenCalledOnce();
     await act(async () => {
-      await current.saveOrder(['ws-a']);
+      expect(await current.saveOrder(['ws-a'])).toBe(false);
     });
     expect(setOrder).not.toHaveBeenCalled();
   });

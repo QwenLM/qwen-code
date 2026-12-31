@@ -1709,7 +1709,7 @@ export function WebShellSidebar({
   const {
     order: workspaceOrder,
     canReorder: localCanReorder,
-    saveOrderChecked: saveLocalOrderChecked,
+    saveOrder: saveLocalOrder,
   } = useWorkspaceOrder({
     client: workspace.client,
     scope: workspaceOrderScope,
@@ -2887,9 +2887,8 @@ export function WebShellSidebar({
   } = useMixedWorkspaceOrder({
     scope: workspaceOrderScope,
     hasManagedSource: dualSource,
-    localOrder: workspaceOrder,
     localCanReorder,
-    saveLocalOrderChecked,
+    saveLocalOrder,
     managedOrderHandle: managedOrder,
     onError: reportWorkspaceOrderError,
   });

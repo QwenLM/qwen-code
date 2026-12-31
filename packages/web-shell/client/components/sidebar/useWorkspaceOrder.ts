@@ -60,7 +60,7 @@ export function useWorkspaceOrder({
 
   const canReorder = state.owner === owner && state.ready && !state.saving;
   const order = state.owner === owner ? state.order : [];
-  const saveOrderChecked = useCallback(
+  const saveOrder = useCallback(
     async (next: string[]): Promise<boolean> => {
       if (!canReorder || pendingOwner.current === owner) return false;
       pendingOwner.current = owner;
@@ -84,12 +84,6 @@ export function useWorkspaceOrder({
     },
     [canReorder, owner, state.order, serverEnabled, client, scope],
   );
-  const saveOrder = useCallback(
-    async (next: string[]): Promise<void> => {
-      await saveOrderChecked(next);
-    },
-    [saveOrderChecked],
-  );
 
-  return { order, canReorder, saveOrder, saveOrderChecked };
+  return { order, canReorder, saveOrder };
 }

@@ -31,9 +31,8 @@ describe('useMixedWorkspaceOrder', () => {
       current = useMixedWorkspaceOrder({
         scope: 'https://daemon.example',
         hasManagedSource: hasManaged,
-        localOrder: [LOCAL_B, LOCAL_A],
         localCanReorder: true,
-        saveLocalOrderChecked: saveLocal,
+        saveLocalOrder: saveLocal,
         managedOrderHandle:
           (options.withHandle ?? hasManaged) ? managedHandle : undefined,
         onError,
@@ -58,7 +57,7 @@ describe('useMixedWorkspaceOrder', () => {
       ready: true,
       canReorder: true,
       serverEnabled: true,
-      saveOrder: vi.fn(async (next: readonly string[]) => [...next]),
+      saveOrder: vi.fn(async () => true),
     };
     vi.spyOn(Storage.prototype, 'setItem');
   });
@@ -136,6 +135,15 @@ describe('useMixedWorkspaceOrder', () => {
     expect(managedHandle.saveOrder).not.toHaveBeenCalled();
     expect(current.slots).toEqual([]);
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('saves local paths when the provider has no workspace binding', async () => {
+    render({ withHandle: false });
+    await act(async () => {
+      await current.saveOrder([LOCAL_A, LOCAL_B], [LOCAL_B, LOCAL_A], LOCAL_B);
+    });
+    expect(saveLocal).toHaveBeenCalledExactlyOnceWith(['/b', '/a']);
+    expect(current.slots).toEqual([]);
   });
 
   it('ignores a layout move until the managed provider scope is known', async () => {

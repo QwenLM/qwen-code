@@ -1,6 +1,6 @@
 # Managed workspace sidebar ordering
 
-[简体中文](2026-12-31-managed-workspace-order.zh-CN.md)
+[English](2026-12-31-managed-workspace-order.md) | [简体中文](2026-12-31-managed-workspace-order.zh-CN.md)
 
 ## Problem and scope
 
@@ -10,10 +10,10 @@ The original sidebar filled label-sorted local slots with daemon-ranked director
 
 - `WorkspaceOrderController` exposes POST `/api/agent/web-shell/v1/workspaces/order/query` and `/set` with `workspaceIds`, advertised by `capabilities.workspaceOrder`. `ManagedWorkspaceOrderStore` stores a tenant/actor preference in V29 `ma_actor_workspace_order`, deduplicates and filters unreadable or removed IDs on write and rechecks visibility on read, accepting up to 1000 IDs within a 1 MiB payload. Missing actors receive 401; a lost concurrent race returns 409. Last write wins; reload retrieves the order, not live synchronization. Only older servers use provider-scoped browser fallback. An empty server list resets ranks.
 - Local directories stay with the daemon. `use-mixed-workspace-order.ts` stores only repeated `local` / `managed` tags under a browser key scoped to daemon and provider. Never forward local paths to Java. No migration of experimental identity lists.
-- `MixedWorkspaceList.tsx` and `SessionSortMenu.tsx` use the same projection: default label slots, then saved slots filled from each independently ranked source. Skip excess slots, append remaining rows, and do not rewrite storage on discovery. On reorder, an unloaded ID keeps its saved index.
+- `MixedWorkspaceList.tsx` and `SessionSortMenu.tsx` use the same projection: default label slots, then saved slots filled from each independently ranked source. Skip excess slots, append remaining rows, and do not rewrite storage on discovery. When reordering, preserve the saved indices of managed IDs on unloaded pages. The local list is complete, so send only current project paths to the daemon. Local projects can still be reordered when the provider has no workspace binding.
 
 ## Interaction and acceptance
 
-`ManagedWorkspaceNavigation` handles drops inside the React portal. Drag and Move up/down move one row; compare visible subsequences before and after. A layout-only move sends no writes. Otherwise persist only the changed source and commit the layout on success. On failure restore the previous display without compensating writes. A failed source read must not block the other source. Disable reordering during search and filtering.
+`ManagedWorkspaceNavigation` handles drops inside the React portal. Drag and Move up/down move one row; compare visible subsequences before and after. A layout-only move sends no writes. Otherwise persist only the changed source and commit the layout on success. If the write fails or is canceled, preserve the previous layout and restore the previous order without compensating writes. A failed source read must not block the other source. Disable reordering during search and filtering.
 
-Verify both drop directions, touch actions, reload, account isolation, pagination, empty ranks, and failed writes. Test Java contract, ACL and migration separately. Cross-device layout and concurrent edit merging are out of scope. No open decisions.
+Verify both drop directions, touch actions, reload, account isolation, pagination, empty ranks, local reordering without workspace binding and after removal, and failed or canceled writes. Test Java contract, ACL and migration separately. Cross-device layout and concurrent edit merging are out of scope. No open decisions.

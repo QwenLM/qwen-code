@@ -30,17 +30,15 @@ function source(key: string): WorkspaceSlot {
 export function useMixedWorkspaceOrder({
   scope,
   hasManagedSource,
-  localOrder,
   localCanReorder,
-  saveLocalOrderChecked,
+  saveLocalOrder,
   managedOrderHandle: managed,
   onError,
 }: {
   scope: string;
   hasManagedSource: boolean;
-  localOrder: readonly string[];
   localCanReorder: boolean;
-  saveLocalOrderChecked: (next: string[]) => Promise<boolean>;
+  saveLocalOrder: (next: string[]) => Promise<boolean>;
   managedOrderHandle?: ManagedSidebarWorkspaceOrder;
   onError: (error: unknown) => void;
 }) {
@@ -65,9 +63,7 @@ export function useMixedWorkspaceOrder({
   const saveOrder = useCallback(
     async (before: readonly string[], next: string[], moved: string) => {
       if (active.current !== owner || pending.current === owner) return;
-      if (!hasManagedSource) return void (await saveLocalOrderChecked(next));
-      // Without a provider scope the layout has no place to live.
-      if (!managed) return;
+      if (!hasManagedSource) return void (await saveLocalOrder(next));
       const kind = source(moved);
       if (kind === 'managed' ? !managed?.canReorder : !localCanReorder) return;
       const sequence = (keys: readonly string[]) =>
@@ -79,17 +75,20 @@ export function useMixedWorkspaceOrder({
       const changed = ids.some((id, i) => id !== previous[i]);
       const nextSlots = next.map(source);
       const movedSlot = nextSlots.some((tag, i) => tag !== source(before[i]!));
+      // Without a provider scope the layout has no place to live.
+      if (movedSlot && !managed) return;
       pending.current = owner;
       setLayout({ owner, slots: movedSlot ? nextSlots : slots, saving: true });
       let success = false;
       try {
         if (changed) {
-          if (kind === 'managed' && managed)
-            await managed.saveOrder(replaceVisibleOrder(ids, managed.order));
-          else if (
-            !(await saveLocalOrderChecked(replaceVisibleOrder(ids, localOrder)))
-          )
-            return;
+          const saved =
+            kind === 'local'
+              ? await saveLocalOrder(ids)
+              : await managed?.saveOrder(
+                  replaceVisibleOrder(ids, managed.order),
+                );
+          if (!saved) return;
         }
         success = true;
         if (key && movedSlot) {
@@ -116,8 +115,7 @@ export function useMixedWorkspaceOrder({
       hasManagedSource,
       managed,
       localCanReorder,
-      localOrder,
-      saveLocalOrderChecked,
+      saveLocalOrder,
       key,
       slots,
       onError,

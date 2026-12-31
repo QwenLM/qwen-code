@@ -117,7 +117,7 @@ export interface ManagedSidebarWorkspaceOrder {
   readonly ready: boolean;
   readonly canReorder: boolean;
   readonly serverEnabled: boolean;
-  readonly saveOrder: (next: readonly string[]) => Promise<void>;
+  readonly saveOrder: (next: readonly string[]) => Promise<boolean>;
 }
 
 export interface ManagedSidebarSnapshot {

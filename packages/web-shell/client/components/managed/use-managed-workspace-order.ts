@@ -80,7 +80,7 @@ export function useManagedWorkspaceOrder({
     loaded: boolean;
   }>();
   const committedRef = useRef<string[]>([]);
-  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const saveChainRef = useRef(Promise.resolve(true));
   const saveSeqRef = useRef(0);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
@@ -90,7 +90,7 @@ export function useManagedWorkspaceOrder({
     if (source.serverSupported === undefined) return;
     const controller = new AbortController();
     const { signal } = controller;
-    saveChainRef.current = Promise.resolve();
+    saveChainRef.current = Promise.resolve(true);
     const finish = (order: string[], loaded: boolean) => {
       if (signal.aborted) return;
       committedRef.current = order;
@@ -117,7 +117,7 @@ export function useManagedWorkspaceOrder({
   const order = current?.order ?? EMPTY_ORDER;
   const saveOrder = useCallback(
     async (nextRaw: readonly string[]) => {
-      if (!signal || signal.aborted) return;
+      if (!signal || signal.aborted) return false;
       const next = normalizeOrderKeys(nextRaw);
       const saveSeq = ++saveSeqRef.current;
       const publish = (order: string[]) => {
@@ -127,28 +127,29 @@ export function useManagedWorkspaceOrder({
       };
       publish(next);
       const persist = saveChainRef.current.then(async () => {
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
         try {
           if (serverEnabled && source.workspaceBinding?.setOrder) {
             const saved = await source.workspaceBinding.setOrder(next, {
               clientId: source.clientId,
               signal,
             });
-            if (signal.aborted) return;
+            if (signal.aborted) return false;
             committedRef.current = normalizeOrderKeys(saved);
             publish(committedRef.current);
           } else {
             writeManagedWorkspaceOrder(source.scope, next);
             committedRef.current = next;
           }
+          return true;
         } catch (error) {
-          if (signal.aborted) return;
+          if (signal.aborted) return false;
           publish(committedRef.current);
           onErrorRef.current?.(error);
           throw error;
         }
       });
-      saveChainRef.current = persist.catch(() => {});
+      saveChainRef.current = persist.catch(() => false);
       return persist;
     },
     [signal, source, serverEnabled],
