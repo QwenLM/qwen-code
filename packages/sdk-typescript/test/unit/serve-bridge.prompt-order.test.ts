@@ -53,7 +53,16 @@ function start(
   options: {
     blocking?: boolean;
     legacyMode?:
-      'rounds' | 'silent' | 'cancel' | 'attributed' | 'eof' | 'error' | 'live';
+      | 'rounds'
+      | 'silent'
+      | 'cancel'
+      | 'attributed'
+      | 'eof'
+      | 'error'
+      | 'live'
+      | 'disconnect'
+      | 'cleanup';
+    legacyAnswer?: 'plain' | 'combined' | 'partial' | 'empty';
     foreignTerminal?: boolean;
     acceptAfterTerminal?: boolean;
     endAfterTerminal?: boolean;
@@ -110,17 +119,30 @@ function start(
           return;
         }
         if (
+          options.legacyMode === 'disconnect' ||
+          options.legacyMode === 'cleanup' ||
           options.legacyMode === 'eof' ||
           options.legacyMode === 'error' ||
           options.legacyMode === 'live' ||
           options.legacyMode === 'rounds' ||
           options.legacyMode === 'cancel'
         ) {
-          yield textFrame('round one');
-          yield textFrame('', { usage: { output: 2 } });
+          const meta = { usage: { output: 2 } };
+          if (options.legacyAnswer === 'combined') {
+            yield textFrame('round one', meta);
+          } else {
+            if (options.legacyAnswer !== 'empty') yield textFrame('round one');
+            if (options.legacyAnswer !== 'partial') yield textFrame('', meta);
+          }
           middle.resolve();
           if (options.legacyMode === 'cancel') await tail.promise;
-          if (options.legacyMode === 'error') {
+          if (options.legacyMode === 'disconnect') {
+            terminalEmitted.resolve();
+            throw new Error('controlled SSE disconnect');
+          }
+          if (options.legacyMode === 'cleanup') {
+            stopEventStream(state, 'session');
+          } else if (options.legacyMode === 'error') {
             yield {
               v: 1,
               type: 'session_update',
@@ -362,20 +384,65 @@ it.each([true, false])(
   },
 );
 
-it.each(['eof', 'error'] as const)(
-  'interrupts a legacy reply on %s after intermediate usage',
+it.each(['eof', 'error', 'disconnect', 'cleanup', 'cancel'] as const)(
+  'keeps a completed legacy reply on %s for both usage frame shapes',
   async (legacyMode) => {
     for (const acceptAfterTerminal of [true, false]) {
-      const run = start({ blocking: true, legacyMode, acceptAfterTerminal });
-      try {
-        const result = await run.result;
-        expect(result.isError).toBe(true);
-        expect(JSON.parse(result.content[0]!.text)).toMatchObject({
-          response: 'round one',
-          stop_reason: 'interrupted',
+      for (const legacyAnswer of ['plain', 'combined'] as const) {
+        const run = start({
+          blocking: true,
+          legacyMode,
+          legacyAnswer,
+          acceptAfterTerminal,
         });
-      } finally {
-        stopEventStream(run.state, 'session');
+        try {
+          if (legacyMode === 'cancel') {
+            vi.spyOn(run.state.client, 'cancel').mockResolvedValue(undefined);
+            await run.middle.promise;
+            await agentTools(run.state)
+              .find((entry) => entry.name === 'prompt_cancel')!
+              .handler({}, undefined);
+            run.tail.resolve();
+          }
+          const result = await run.result;
+          expect(result.isError).not.toBe(true);
+          const payload = JSON.parse(result.content[0]!.text);
+          expect(payload).toMatchObject({
+            response: 'round one',
+            stop_reason: 'end_turn',
+          });
+          expect(payload).not.toHaveProperty('warning');
+        } finally {
+          run.tail.resolve();
+          stopEventStream(run.state, 'session');
+        }
+      }
+    }
+  },
+);
+
+it.each(['eof', 'error'] as const)(
+  'interrupts an unfinished legacy reply on %s',
+  async (legacyMode) => {
+    for (const acceptAfterTerminal of [true, false]) {
+      for (const legacyAnswer of ['partial', 'empty'] as const) {
+        const run = start({
+          blocking: true,
+          legacyMode,
+          legacyAnswer,
+          acceptAfterTerminal,
+        });
+        try {
+          const result = await run.result;
+          expect(result.isError).toBe(true);
+          expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+            response:
+              legacyAnswer === 'partial' ? 'round one' : '(no text received)',
+            stop_reason: 'interrupted',
+          });
+        } finally {
+          stopEventStream(run.state, 'session');
+        }
       }
     }
   },
@@ -407,6 +474,7 @@ it.each(['silent', 'cancel'] as const)(
     const run = start({
       blocking: true,
       legacyMode,
+      legacyAnswer: 'partial',
       acceptAfterTerminal: legacyMode === 'cancel',
     });
     try {

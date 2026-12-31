@@ -224,6 +224,7 @@ export function agentTools(state: BridgeState): any[] {
           collector.legacyAnswerReady &&
           !collector.interrupted
         ) {
+          completePromptCollector(collector);
           return formatJsonResult({ ok: true, sessionId });
         }
         // Record cancellation in stream order before awaiting the daemon.

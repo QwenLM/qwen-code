@@ -50,7 +50,9 @@ export interface PromptCollector {
   error?: Error;
   /** The daemon has returned a blocking response without a turn ID. */
   legacyBlockingResponse?: boolean;
-  /** Main answer text arrived at or after the latest legacy round marker. */
+  /** Main text may precede a separate empty usage frame. */
+  legacyHasMainText?: boolean;
+  /** A blocking reply has both main text and a collection signal. */
   legacyAnswerReady?: boolean;
   /** Set only by a terminal event or a successful, fully collected prompt reply. */
   completed?: boolean;

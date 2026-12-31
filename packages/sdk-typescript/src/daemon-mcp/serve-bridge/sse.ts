@@ -54,6 +54,11 @@ export function interruptPromptCollector(
     collector.pendingEvents.push(cause);
     return;
   }
+  // Buffered and live shutdowns must agree during the blocking reply drain.
+  if (collector.legacyBlockingResponse && collector.legacyAnswerReady) {
+    completePromptCollector(collector);
+    return;
+  }
   collector.interrupted = true;
   collector.resolve();
 }
@@ -67,14 +72,7 @@ export function bindPromptCollector(
   collector.pendingEvents = undefined;
   collector.promptId = promptId;
   for (const event of pending) {
-    if (
-      event === null &&
-      collector.legacyBlockingResponse &&
-      collector.legacyAnswerReady &&
-      !collector.interrupted
-    ) {
-      completePromptCollector(collector);
-    } else if (event === 'cancel' || event === null) {
+    if (event === 'cancel' || event === null) {
       interruptPromptCollector(collector);
     } else {
       collectPromptEvent(collector, event);
@@ -154,7 +152,10 @@ function collectPromptEvent(
     (Object.hasOwn(meta, 'parentToolCallId') ||
       Object.hasOwn(meta, 'subagentType'))
   ) {
-    if (collector.legacyBlockingResponse) collector.legacyAnswerReady = false;
+    if (collector.legacyBlockingResponse) {
+      collector.legacyHasMainText = false;
+      collector.legacyAnswerReady = false;
+    }
     return;
   }
   const hasText = typeof text === 'string' && text.length > 0;
@@ -173,14 +174,18 @@ function collectPromptEvent(
       completePromptCollector(collector);
     }
   }
-  // An empty round marker invalidates earlier text as evidence of a final
-  // answer. Keep collecting until the blocking response drain finishes.
-  if (
-    collector.legacyBlockingResponse &&
-    collector.resolved &&
-    (hasText || '_meta' in update)
-  ) {
-    collector.legacyAnswerReady = hasText;
+  // The daemon can send usage separately after the main answer. Keep
+  // collecting subsequent rounds until the blocking response drain ends.
+  if (collector.legacyBlockingResponse) {
+    if (hasText) collector.legacyHasMainText = true;
+    if (collector.resolved && (hasText || '_meta' in update)) {
+      const usage =
+        typeof meta === 'object' &&
+        meta !== null &&
+        Object.hasOwn(meta, 'usage');
+      collector.legacyAnswerReady =
+        hasText || (usage && collector.legacyHasMainText === true);
+    }
   }
 }
 
@@ -246,14 +251,6 @@ export function startEventStream(state: BridgeState, sessionId: string): void {
           );
         }
         collectPromptEvent(stream.activeCollector, event);
-      }
-      const collector = stream.activeCollector;
-      if (
-        collector?.legacyBlockingResponse &&
-        collector.legacyAnswerReady &&
-        !abortCtrl.signal.aborted
-      ) {
-        completePromptCollector(collector);
       }
     } catch (err) {
       // A failed connection is not a clean EOF during pending replay.
