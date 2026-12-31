@@ -327,66 +327,73 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
     });
   });
 
-  it('records policy approval for a pending AUTO allow', async () => {
-    const permissionManager = {
-      hasRelevantRules: vi.fn().mockReturnValue(true),
-      evaluate: vi.fn().mockResolvedValue('allow'),
-      hasMatchingAskRule: vi.fn().mockReturnValue(false),
-      findMatchingDenyRule: vi.fn(),
-    };
-    const harness = createHarness(askingTool(), {
-      getPermissionManager: () => permissionManager,
-      getToolRegistry: () => makeToolRegistry(undefined),
-    });
-    const request = toolRequest(
-      'pending-protected-write',
-      ToolNames.SHELL,
-      { command: 'cat report.csv' },
-      'prompt-pending-protected-write',
-    );
-    const invocation = {
-      params: request.args,
-      getDefaultPermission: vi.fn().mockResolvedValue('ask'),
-    } as unknown as ToolInvocation<Record<string, unknown>, ToolResult>;
-    (harness.scheduler as unknown as { toolCalls: ToolCall[] }).toolCalls = [
-      {
-        status: 'awaiting_approval',
-        request,
-        tool: {} as AnyDeclarativeTool,
-        invocation,
-        startTime: Date.now(),
-        confirmationDetails: {
-          type: 'exec',
-          title: 'Confirm shell command',
-          command: 'cat report.csv',
-          rootCommand: 'cat',
-          onConfirm: vi.fn(),
-        } as ToolCallConfirmationDetails,
-      },
-    ];
+  it.each([
+    ['policy', false],
+    ['allow-rule', true],
+  ] as const)(
+    'records %s approval for a pending AUTO allow',
+    async (source, explicitAllow) => {
+      const permissionManager = {
+        hasRelevantRules: vi.fn().mockReturnValue(true),
+        evaluate: vi.fn().mockResolvedValue('allow'),
+        hasMatchingAskRule: vi.fn().mockReturnValue(false),
+        findMatchingDenyRule: vi.fn(),
+        hasMatchingAllowRule: vi.fn().mockResolvedValue(explicitAllow),
+      };
+      const harness = createHarness(askingTool(), {
+        getPermissionManager: () => permissionManager,
+        getToolRegistry: () => makeToolRegistry(undefined),
+      });
+      const request = toolRequest(
+        'pending-protected-write',
+        ToolNames.SHELL,
+        { command: 'cat report.csv' },
+        'prompt-pending-protected-write',
+      );
+      const invocation = {
+        params: request.args,
+        getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+      } as unknown as ToolInvocation<Record<string, unknown>, ToolResult>;
+      (harness.scheduler as unknown as { toolCalls: ToolCall[] }).toolCalls = [
+        {
+          status: 'awaiting_approval',
+          request,
+          tool: {} as AnyDeclarativeTool,
+          invocation,
+          startTime: Date.now(),
+          confirmationDetails: {
+            type: 'exec',
+            title: 'Confirm shell command',
+            command: 'cat report.csv',
+            rootCommand: 'cat',
+            onConfirm: vi.fn(),
+          } as ToolCallConfirmationDetails,
+        },
+      ];
 
-    await (
-      harness.scheduler as unknown as {
-        autoApproveCompatiblePendingTools: (
-          signal: AbortSignal,
-          triggeringCallId: string,
-          isActive: () => boolean,
-        ) => Promise<void>;
-      }
-    ).autoApproveCompatiblePendingTools(
-      new AbortController().signal,
-      'approved-sibling',
-      () => true,
-    );
+      await (
+        harness.scheduler as unknown as {
+          autoApproveCompatiblePendingTools: (
+            signal: AbortSignal,
+            triggeringCallId: string,
+            isActive: () => boolean,
+          ) => Promise<void>;
+        }
+      ).autoApproveCompatiblePendingTools(
+        new AbortController().signal,
+        'approved-sibling',
+        () => true,
+      );
 
-    expect(runSideQueryMock).not.toHaveBeenCalled();
-    expect(lastBatch(harness.onToolCallsUpdate)[0]?.autoApproval).toMatchObject(
-      {
-        source: 'policy',
+      expect(runSideQueryMock).not.toHaveBeenCalled();
+      expect(
+        lastBatch(harness.onToolCallsUpdate)[0]?.autoApproval,
+      ).toMatchObject({
+        source,
         result: 'approved',
         stages: [],
-      },
-    );
-    expect(lastBatch(harness.onToolCallsUpdate)[0]?.status).toBe('scheduled');
-  });
+      });
+      expect(lastBatch(harness.onToolCallsUpdate)[0]?.status).toBe('scheduled');
+    },
+  );
 });

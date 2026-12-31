@@ -247,10 +247,20 @@ describe('BaseLlmClient', () => {
         { name: 'respond_in_schema', args: { color: 'blue' } },
       ]);
       const onResponse = vi.fn();
+      const localConfig = {
+        ...mockConfig,
+        getModel: vi.fn().mockReturnValue('resolved-model'),
+        getFastModel: vi.fn().mockReturnValue('resolved-model'),
+      } as unknown as Mocked<Config>;
+      const localClient = new BaseLlmClient(mockContentGenerator, localConfig);
 
-      await client.generateJson({ ...defaultOptions, onResponse });
+      await localClient.generateJson({
+        ...defaultOptions,
+        model: 'fast',
+        onResponse,
+      });
 
-      expect(onResponse).toHaveBeenCalledWith('test-model', usage);
+      expect(onResponse).toHaveBeenCalledWith('resolved-model', usage);
     });
 
     it('should respect configuration overrides', async () => {
