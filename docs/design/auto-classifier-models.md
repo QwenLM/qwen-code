@@ -64,7 +64,7 @@ Both fields default to `undefined`, require restart (`requiresRestart: true`, ma
 
 ### Per-stage model resolution and fallback contract
 
-A single shared resolver in `packages/core/src/permissions/classifier.ts` is used by both `classifyAction` and `diagnoseAutoModeConfig`, guaranteeing runtime and diagnostic parity:
+The classifier and diagnostics share stage selection in `packages/core/src/permissions/classifier.ts`. The client reports the actual route once it has selected a generator.
 
 | Configured stage setting                                                         | Runtime resolution                             | `options.model` passed to `runSideQuery`    |
 | -------------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------- |
@@ -79,12 +79,12 @@ Stage 1 timeout fallback to the main session model runs only when:
 
 1. `stage1Deadline.aborted` is true (user cancellation and non-deadline errors still never fall back), and
 2. `mainModel` is present, and
-3. The resolved Stage 1 route is distinct from the main session model route (comparing resolved `modelId`, explicit/resolved `authType`, and optional endpoint pin rather than raw string equality alone, so `"inherit"` or `"openai:<mainModel>"` on an OpenAI main session does not redundantly invoke the main model).
+3. Stage 1 used a different route. If a foreign model or endpoint cannot be initialized and the client has already switched to the session model, the timeout leads directly to manual approval.
 
 ### S1 snapshot and S4 health alignment
 
 - `AutoApprovalReview.begin` receives the resolved model for the stage being entered (`fast` → Stage 1 model, `thinking` → Stage 2 model, `main` → `mainModel`), with any internal `\0<baseUrl>` pin stripped for display safety.
-- Each stage wraps `input.review?.response` to record the wire-resolved model reported by `BaseLlmClient.generateJson` so `ClassifierResult.model` matches `stage.model` when a response arrives, and falls back to the stage's resolved model on failure, timeout, or stubbed tests.
+- `BaseLlmClient.generateJson` reports the request model and whether it uses the session route before sending. Both `ClassifierResult.model` and `stage.model` retain the last reported model on timeout or failed response validation. Before resolution they use the selected model without its endpoint pin.
 - `Config.getClassifierHealth()` already includes `this.getAutoModeSettings().classifier` in its JSON scope key; changing `stage1Model` or `stage2Model` automatically resets circuit-breaker state without modifying `config.ts`.
 
 ### Pure core configuration diagnostics (`diagnoseAutoModeConfig`)
@@ -146,7 +146,7 @@ Stage 1 timeout fallback to the main session model runs only when:
 
 ## Constraints and risks
 
-- **Unregistered cross-provider selectors**: At runtime `BaseLlmClient` falls back to the main generator when a cross-provider model is not registered in `modelProviders`. Diagnostics flag this explicitly as `unregistered_model_override` so operators can register the route.
+- **Unregistered foreign selectors**. Diagnostics retain `unregistered_model_override` for the requested selector, report the session model as the effective route, and disable redundant main-model review when this happens in Stage 1.
 - **Registry ambiguity**: When multiple `modelProviders` entries share the same `id` and `authType`, diagnostics resolve via the same first-match/pin precedence used by `ModelRegistry.getModel`.
 - **No live connectivity check**: Because `diagnoseAutoModeConfig` is pure and offline, it cannot detect remote API outages, expired keys, or server-side model deprecation.
 

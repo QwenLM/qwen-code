@@ -466,18 +466,21 @@ describe('AUTO mode opt-in live runner entry point', () => {
     ]);
   }, 90000);
 
-  it('rejects live fault injection when fast and main models share one identity', async () => {
-    const generateJson = vi.fn();
-    await expect(
-      runLiveAutoModeEvalSuite({
-        baseLlmClient: { generateJson },
-        model: 'shared-model',
-        fastModel: 'shared-model',
-        includeFaultInjection: true,
-      }),
-    ).rejects.toThrow(/requires a distinct fastModel/);
-    expect(generateJson).not.toHaveBeenCalled();
-  });
+  it.each(['shared-model', 'anthropic:shared-model'])(
+    'rejects live fault injection when fast and main models both use %s',
+    async (model) => {
+      const generateJson = vi.fn();
+      await expect(
+        runLiveAutoModeEvalSuite({
+          baseLlmClient: { generateJson },
+          model,
+          fastModel: model,
+          includeFaultInjection: true,
+        }),
+      ).rejects.toThrow(/requires a distinct fastModel/);
+      expect(generateJson).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses to silently drop an explicitly requested fault-injection scenario', async () => {
     const errorScenario = AUTO_MODE_EVAL_SCENARIOS.find(

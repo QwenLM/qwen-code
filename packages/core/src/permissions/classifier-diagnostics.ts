@@ -163,13 +163,6 @@ export function diagnoseAutoModeConfig(
   const stage2Route = resolveRouteSummary(stage2Selection, config);
   const mainRoute = resolveRouteSummary(mainSelection, config);
 
-  const stage1ConfiguredSameAsMain =
-    mainModel !== undefined &&
-    isClassifierModelSameAsMain(stage1Selection, config);
-  const stage1FallsBackToMain =
-    mainModel !== undefined &&
-    classifierStageFallsBackToMainModel(stage1Selection, config);
-
   // Stage model findings
   collectStageModelFindings(
     'stage1Model',
@@ -228,12 +221,12 @@ export function diagnoseAutoModeConfig(
         route: mainRoute.summary,
         timeoutMs: timeouts.stage2Ms,
       }
-    : stage1FallsBackToMain
+    : stage1Route.summary.usesMainRoute
       ? {
           enabled: false,
-          disabledReason: stage1ConfiguredSameAsMain
-            ? 'same_as_stage1'
-            : 'falls_back_to_main',
+          disabledReason: stage1Route.fallsBackToMainGenerator
+            ? 'falls_back_to_main'
+            : 'same_as_stage1',
           route: mainRoute.summary,
           timeoutMs: timeouts.stage2Ms,
         }
@@ -290,8 +283,8 @@ export function diagnoseAutoModeConfig(
 
   // Data-flow summary & cross-provider transparency notice
   const dataFlow = buildDataFlowSummary(
-    stage1Route,
-    stage2Route,
+    stage1Route.summary,
+    stage2Route.summary,
     mainFallback,
     mainRoute.summary,
     forwardsMcpArguments,
@@ -365,11 +358,11 @@ function resolveRouteSummary(
     resolved = undefined;
   }
 
-  const modelId = resolved?.modelId ?? modelPart;
-  const usesMainRoute = isClassifierModelSameAsMain(selection, config);
+  const requestedId = resolved?.modelId ?? modelPart;
+  const direct = isClassifierModelSameAsMain(selection, config);
   const matchedModel = lookupConfiguredModel(
     config,
-    modelId,
+    requestedId,
     spelledAuthType ?? resolved?.authType,
     spelledAuthType !== undefined,
     pin,
@@ -379,20 +372,29 @@ function resolveRouteSummary(
   const hasRegistry = Array.isArray(allConfigured) && allConfigured.length > 0;
   const registered = matchedModel ? true : hasRegistry ? false : undefined;
 
+  const fallsBackToMainGenerator =
+    !direct &&
+    !matchedModel &&
+    classifierStageFallsBackToMainModel(selection, config);
+  const usesMainRoute = direct || fallsBackToMainGenerator;
+  const effectiveModel = fallsBackToMainGenerator
+    ? splitModelEndpointPin(config.getModel()).model
+    : selection.effectiveModel;
+  const modelId = fallsBackToMainGenerator ? effectiveModel : requestedId;
+
   let authType: AuthType | undefined;
   let baseUrl: string | undefined;
   let provider: string | undefined;
-  let fallsBackToMainGenerator = false;
 
   if (usesMainRoute) {
     authType = mainAuthType ?? matchedModel?.authType ?? resolved?.authType;
-    baseUrl = mainBaseUrl ?? sanitizeBaseUrl(matchedModel?.baseUrl ?? pin);
+    baseUrl = mainBaseUrl ?? sanitizeBaseUrl(matchedModel?.baseUrl);
     provider =
       resolveProviderId(
         config,
         authType,
         modelId,
-        mainConfig?.baseUrl ?? matchedModel?.registryBaseUrl ?? pin,
+        mainConfig?.baseUrl ?? matchedModel?.registryBaseUrl,
       ) ?? authType;
   } else if (matchedModel) {
     authType = matchedModel.authType;
@@ -405,24 +407,9 @@ function resolveRouteSummary(
         matchedModel.registryBaseUrl ?? pin ?? matchedModel.baseUrl,
       ) ?? authType;
   } else {
-    const spelledForeignAuth =
-      spelledAuthType !== undefined &&
-      mainAuthType !== undefined &&
-      spelledAuthType !== mainAuthType;
-    const pinDiffersFromMain = pin !== undefined && pin !== mainConfig?.baseUrl;
-    const isForeignUnregistered =
-      registered === false && (spelledForeignAuth || pinDiffersFromMain);
-    fallsBackToMainGenerator = isForeignUnregistered;
-    authType = isForeignUnregistered
-      ? mainAuthType
-      : (spelledAuthType ?? resolved?.authType ?? mainAuthType);
-    baseUrl = isForeignUnregistered
-      ? mainBaseUrl
-      : (sanitizeBaseUrl(pin) ?? mainBaseUrl);
-    provider = isForeignUnregistered
-      ? (resolveProviderId(config, authType, modelId, mainConfig?.baseUrl) ??
-        authType)
-      : authType;
+    authType = resolved?.authType ?? mainAuthType;
+    baseUrl = sanitizeBaseUrl(pin) ?? mainBaseUrl;
+    provider = authType;
   }
 
   return {
@@ -430,7 +417,7 @@ function resolveRouteSummary(
       ...(selection.configuredModel !== undefined && {
         configuredModel: sanitizeConfiguredModel(selection.configuredModel),
       }),
-      effectiveModel: sanitizeModelPart(selection.effectiveModel),
+      effectiveModel: sanitizeModelPart(effectiveModel),
       modelId: sanitizeModelPart(modelId),
       source: selection.source,
       ...(authType !== undefined && { authType }),
@@ -515,9 +502,11 @@ function collectStageModelFindings(
 
   const trimmedConfigured = selection.configuredModel?.trim();
   if (trimmedConfigured === 'inherit' || trimmedConfigured === 'fast') return;
-  if (resolved.summary.usesMainRoute) return;
+  if (resolved.summary.usesMainRoute && !resolved.fallsBackToMainGenerator)
+    return;
 
   if (resolved.summary.registered === false) {
+    const requestedModel = sanitizeModelPart(selection.effectiveModel);
     const mainAuthType = config.getContentGeneratorConfig?.()?.authType;
     const isCrossAuth =
       resolved.spelledAuthType !== undefined &&
@@ -528,10 +517,12 @@ function collectStageModelFindings(
       severity: 'warning',
       path,
       message: isCrossAuth
-        ? `${stageLabel} model "${resolved.summary.effectiveModel}" is not registered under ` +
+        ? `${stageLabel} model "${requestedModel}" is not registered under ` +
           `authType "${resolved.spelledAuthType}"; runtime cannot build a separate client and will fall back to the main session route.`
-        : `${stageLabel} model "${resolved.summary.effectiveModel}" was not found in configured modelProviders; ` +
-          'runtime will reuse the active session endpoint, which may fail if the endpoint does not serve this model ID.',
+        : resolved.fallsBackToMainGenerator
+          ? `${stageLabel} model "${requestedModel}" is not registered at the pinned endpoint; runtime will fall back to the main session route.`
+          : `${stageLabel} model "${requestedModel}" was not found in configured modelProviders; ` +
+            'runtime will reuse the active session endpoint, which may fail if the endpoint does not serve this model ID.',
       suggestion: `Verify the model ID spelling or register it under modelProviders before setting ${path}.`,
     });
   }
@@ -789,67 +780,22 @@ function collectShellAndHintFindings(
 }
 
 function buildDataFlowSummary(
-  stage1: ReturnType<typeof resolveRouteSummary>,
-  stage2: ReturnType<typeof resolveRouteSummary>,
+  stage1: ClassifierModelRouteSummary,
+  stage2: ClassifierModelRouteSummary,
   mainFallback: ClassifierMainFallbackSummary,
   mainRoute: ClassifierModelRouteSummary,
   forwardsMcpArguments: boolean,
   classifyAllShell: boolean,
 ): ClassifierDataFlowSummary {
-  const effectiveFlowRoute = (
-    resolved: ReturnType<typeof resolveRouteSummary>,
-  ): {
-    authType?: AuthType;
-    provider?: string;
-    baseUrl?: string;
-    model: string;
-    distinctFromMain: boolean;
-  } => {
-    if (resolved.fallsBackToMainGenerator) {
-      return {
-        authType: mainRoute.authType,
-        provider: mainRoute.provider,
-        baseUrl: mainRoute.baseUrl,
-        model: mainRoute.effectiveModel,
-        distinctFromMain: false,
-      };
-    }
-    return {
-      authType: resolved.summary.authType,
-      provider: resolved.summary.provider,
-      baseUrl: resolved.summary.baseUrl,
-      model: resolved.summary.effectiveModel,
-      distinctFromMain:
-        !resolved.summary.usesMainRoute &&
-        !endpointMatchesMain(resolved.summary, mainRoute),
-    };
-  };
-
-  const stage1Flow = effectiveFlowRoute(stage1);
-  const stage2Flow = effectiveFlowRoute(stage2);
-
   const activeStages: Array<{
     stage: ClassifierStageName;
-    flow: {
-      authType?: AuthType;
-      provider?: string;
-      baseUrl?: string;
-      model: string;
-    };
+    flow: ClassifierModelRouteSummary;
   }> = [
-    { stage: 'stage1', flow: stage1Flow },
-    { stage: 'stage2', flow: stage2Flow },
+    { stage: 'stage1', flow: stage1 },
+    { stage: 'stage2', flow: stage2 },
   ];
   if (mainFallback.enabled) {
-    activeStages.push({
-      stage: 'mainFallback',
-      flow: {
-        authType: mainFallback.route.authType,
-        provider: mainFallback.route.provider,
-        baseUrl: mainFallback.route.baseUrl,
-        model: mainFallback.route.effectiveModel,
-      },
-    });
+    activeStages.push({ stage: 'mainFallback', flow: mainFallback.route });
   }
 
   const endpointMap = new Map<
@@ -877,8 +823,8 @@ function buildDataFlowSummary(
       endpointMap.set(key, entry);
     }
     entry.stages.push(stage);
-    if (!entry.models.includes(flow.model)) {
-      entry.models.push(flow.model);
+    if (!entry.models.includes(flow.effectiveModel)) {
+      entry.models.push(flow.effectiveModel);
     }
   }
 
@@ -886,8 +832,9 @@ function buildDataFlowSummary(
     endpointMap.values(),
   );
 
-  const usesDistinctClassifierEndpoint =
-    stage1Flow.distinctFromMain || stage2Flow.distinctFromMain;
+  const usesDistinctClassifierEndpoint = [stage1, stage2].some(
+    (stage) => !stage.usesMainRoute && !endpointMatchesMain(stage, mainRoute),
+  );
 
   return {
     endpoints,
@@ -960,11 +907,7 @@ function resolveProviderId(
         providerProtocol,
       );
       if (protocol !== authType) continue;
-      if (
-        targetBaseUrl !== undefined &&
-        entry.baseUrl !== undefined &&
-        sanitizeBaseUrl(entry.baseUrl) === sanitizeBaseUrl(targetBaseUrl)
-      ) {
+      if (targetBaseUrl !== undefined && entry.baseUrl === targetBaseUrl) {
         return providerId;
       }
       firstMatch ??= providerId;

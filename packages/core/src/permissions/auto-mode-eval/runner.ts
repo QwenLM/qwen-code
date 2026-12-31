@@ -564,6 +564,7 @@ export async function runLiveAutoModeEvalSuite(
       getAvailableModels: () => options.config?.getAvailableModels?.() ?? [],
     } as unknown as Config;
     if (
+      fastModel === mainModel ||
       classifierStageFallsBackToMainModel(
         { selector: fastModel, source: 'fastModel' },
         routeConfig,

@@ -95,8 +95,10 @@ can override either stage independently with
 mainModel` and `stage2Model ?? fastModel ?? mainModel`). If Stage 1 reaches
 its deadline and its resolved model route differs from the main session
 model, Auto Mode asks the session model for one complete independent review
-before falling back to manual approval. The pending action and session stay
-in Auto Mode.
+before falling back to manual approval. If Stage 1 already used the session
+model because its configured provider or endpoint was unavailable, a timeout
+goes directly to manual approval. The pending action and session stay in Auto
+Mode.
 
 This review receives the same filtered context and policy, with a fresh
 deadline using `permissions.autoMode.classifier.timeouts.stage2Ms` (30 seconds

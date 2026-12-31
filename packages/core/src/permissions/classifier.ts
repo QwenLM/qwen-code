@@ -236,7 +236,9 @@ export async function classifyAction(
   const stage1Signal = AbortSignal.any([input.signal, stage1Deadline]);
 
   let stage1: Stage1Response;
-  let stage1ReportedModel: string | undefined;
+  const stage1Route: StageRoute = {
+    model: classifierSettings.stage1.effectiveModel,
+  };
   try {
     input.review?.begin(
       'fast',
@@ -244,9 +246,7 @@ export async function classifyAction(
       input.signal,
     );
     stage1 = (await runSideQuery<Stage1Response>(input.config, {
-      onResponse: trackStageResponse(input.review, (model) => {
-        stage1ReportedModel = model;
-      }),
+      ...trackStageRoute(input.review, stage1Route),
       contents,
       schema: STAGE1_SCHEMA,
       systemInstruction: stage1SystemPrompt,
@@ -276,6 +276,7 @@ export async function classifyAction(
     if (
       stage1Deadline.aborted &&
       mainModel &&
+      !stage1Route.usesMainRoute &&
       !classifierStageFallsBackToMainModel(
         classifierSettings.stage1,
         input.config,
@@ -289,14 +290,12 @@ export async function classifyAction(
       debugLogger.warn(
         `Stage 1 deadline reached; reviewing stage=main model=${mainModelLabel}`,
       );
-      let mainReportedModel: string | undefined;
+      const mainRoute: StageRoute = { model: mainModelLabel };
       try {
         mainSignal.throwIfAborted();
         input.review?.begin('main', mainModelLabel, input.signal);
         const result = await runSideQuery<Stage2Response>(input.config, {
-          onResponse: trackStageResponse(input.review, (model) => {
-            mainReportedModel = model;
-          }),
+          ...trackStageRoute(input.review, mainRoute),
           contents,
           schema: STAGE2_SCHEMA,
           systemInstruction: baseSystemPrompt + MAIN_MODEL_SUFFIX,
@@ -316,10 +315,9 @@ export async function classifyAction(
         });
         mainSignal.throwIfAborted();
         input.review?.end('completed');
-        const resolvedMainModel = mainReportedModel ?? mainModelLabel;
         debugLogger.debug(
           `${result.shouldBlock ? 'BLOCK' : 'ALLOW'} stage=main ` +
-            `model=${resolvedMainModel} durationMs=${Date.now() - overallStart}`,
+            `model=${mainRoute.model} durationMs=${Date.now() - overallStart}`,
         );
         return {
           shouldBlock: result.shouldBlock,
@@ -327,7 +325,7 @@ export async function classifyAction(
             ? sanitizeClassifierReason(result.reason)
             : '',
           thinking: result.thinking,
-          model: resolvedMainModel,
+          model: mainRoute.model,
           durationMs: Date.now() - overallStart,
           stage: 'main',
         };
@@ -339,7 +337,7 @@ export async function classifyAction(
           mainError,
           'main',
           overallStart,
-          mainReportedModel ?? mainModelLabel,
+          mainRoute.model,
           mainSignal,
         );
       }
@@ -349,24 +347,22 @@ export async function classifyAction(
       err,
       'fast',
       overallStart,
-      stage1ReportedModel ?? classifierSettings.stage1.effectiveModel,
+      stage1Route.model,
       stage1Signal,
     );
   }
 
   if (!stage1.shouldBlock) {
-    const stage1Model =
-      stage1ReportedModel ?? classifierSettings.stage1.effectiveModel;
     // Audit-trail at debug level (off by default, on when investigating
     // "why was this dangerous command allowed"). Info would be noise on
     // every non-fast-path AUTO call; debug is grep-able when needed.
     debugLogger.debug(
-      `ALLOW stage=fast model=${stage1Model} tool=${input.toolName} durationMs=${Date.now() - overallStart}`,
+      `ALLOW stage=fast model=${stage1Route.model} tool=${input.toolName} durationMs=${Date.now() - overallStart}`,
     );
     return {
       shouldBlock: false,
       reason: '',
-      model: stage1Model,
+      model: stage1Route.model,
       durationMs: Date.now() - overallStart,
       stage: 'fast',
     };
@@ -379,7 +375,9 @@ export async function classifyAction(
   ]);
 
   let stage2: Stage2Response;
-  let stage2ReportedModel: string | undefined;
+  const stage2Route: StageRoute = {
+    model: classifierSettings.stage2.effectiveModel,
+  };
   try {
     input.review?.begin(
       'thinking',
@@ -387,9 +385,7 @@ export async function classifyAction(
       input.signal,
     );
     stage2 = (await runSideQuery<Stage2Response>(input.config, {
-      onResponse: trackStageResponse(input.review, (model) => {
-        stage2ReportedModel = model;
-      }),
+      ...trackStageRoute(input.review, stage2Route),
       contents,
       schema: STAGE2_SCHEMA,
       systemInstruction: baseSystemPrompt + STAGE2_SUFFIX,
@@ -428,21 +424,19 @@ export async function classifyAction(
       reason: 'Stage 1 flagged this as risky; stage 2 review was unavailable.',
       unavailable: true,
       serviceFailure: isServiceFailure(err, stage2Signal),
-      model: stage2ReportedModel ?? classifierSettings.stage2.effectiveModel,
+      model: stage2Route.model,
       durationMs: Date.now() - overallStart,
       stage: 'thinking',
     };
   }
 
-  const stage2Model =
-    stage2ReportedModel ?? classifierSettings.stage2.effectiveModel;
   // Audit-trail at debug level for the stage-2 verdict — both ALLOW
   // (where stage 1 flagged but stage 2 cleared) and the implicit BLOCK
   // (stage 2 confirmed). The reason+thinking already carry the full
   // explanation; this line just makes the verdict grep-able.
   debugLogger.debug(
     `${stage2.shouldBlock ? 'BLOCK' : 'ALLOW'} stage=thinking ` +
-      `model=${stage2Model} tool=${input.toolName} durationMs=${Date.now() - overallStart}`,
+      `model=${stage2Route.model} tool=${input.toolName} durationMs=${Date.now() - overallStart}`,
   );
   return {
     shouldBlock: stage2.shouldBlock,
@@ -450,7 +444,7 @@ export async function classifyAction(
     // main model's tool-error message; sanitize at the boundary.
     reason: stage2.shouldBlock ? sanitizeClassifierReason(stage2.reason) : '',
     thinking: stage2.thinking,
-    model: stage2Model,
+    model: stage2Route.model,
     durationMs: Date.now() - overallStart,
     stage: 'thinking',
   };
@@ -728,13 +722,28 @@ export function classifierStageFallsBackToMainModel(
   return foreignAuth || pinDiffers;
 }
 
-function trackStageResponse(
+interface StageRoute {
+  model: string;
+  usesMainRoute?: boolean;
+}
+
+function trackStageRoute(
   review: AutoApprovalReview | undefined,
-  onModel: (model: string) => void,
-): (model: string, usage?: GenerateContentResponseUsageMetadata) => void {
-  return (model, usage) => {
-    onModel(model);
+  route: StageRoute,
+) {
+  function onResponse(
+    model: string,
+    usage?: GenerateContentResponseUsageMetadata,
+  ) {
+    route.model = model;
     review?.response(model, usage);
+  }
+  return {
+    onRouteResolved(model: string, usesMainRoute: boolean) {
+      route.usesMainRoute = usesMainRoute;
+      onResponse(model);
+    },
+    onResponse,
   };
 }
 

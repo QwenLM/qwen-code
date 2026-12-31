@@ -64,7 +64,7 @@
 
 ### 分阶段模型解析与回退契约
 
-`packages/core/src/permissions/classifier.ts` 提供统一解析函数，供 `classifyAction` 与 `diagnoseAutoModeConfig` 共同调用，确保运行时路由与诊断结果完全一致：
+分类器与诊断共用 `packages/core/src/permissions/classifier.ts` 中的阶段模型选择逻辑。客户端选定生成器后报告实际路由。
 
 | 阶段配置值                                                          | 运行时解析结果                            | 传入 `runSideQuery` 的 `options.model`                |
 | ------------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------- |
@@ -79,12 +79,12 @@ Stage 1 超时触发主会话模型复核的条件为同时满足：
 
 1. `stage1Deadline.aborted` 为真（用户取消与非超时错误依然不触发回退）；
 2. 主会话模型 `mainModel` 存在；
-3. 解析出的 Stage 1 路由与主会话模型路由不同（比较解析后的 `modelId`、显式或解析出的 `authType` 以及可选端点锚定，而非仅做原始字符串比较；因此配置 `"inherit"` 或在 OpenAI 主会话上配置 `"openai:<mainModel>"` 不会重复调用主模型）。
+3. Stage 1 使用了不同于主会话的路由。若跨供应商模型或指定端点初始化失败，客户端已切换到主会话模型，超时后直接转人工审批。
 
 ### S1 快照与 S4 健康状态对齐
 
 - `AutoApprovalReview.begin` 接收当前进入阶段的解析模型（`fast` → Stage 1 模型、`thinking` → Stage 2 模型、`main` → `mainModel`），展示前剥离内部 `\0<baseUrl>` 端点后缀以保证输出安全。
-- 各阶段包装 `input.review?.response`，记录 `BaseLlmClient.generateJson` 实际发往接口的模型名，使有响应时 `ClassifierResult.model` 与 `stage.model` 严格一致；在失败、超时或未触发回调的测试场景下使用该阶段解析模型。
+- `BaseLlmClient.generateJson` 在发送请求前报告请求模型及是否使用主会话路由。超时或响应校验失败时，`ClassifierResult.model` 和 `stage.model` 均保留最后一次报告的模型。路由解析前，两者使用已剥离端点后缀的阶段模型。
 - `Config.getClassifierHealth()` 的 JSON 作用域键已包含 `this.getAutoModeSettings().classifier`；修改 `stage1Model` 或 `stage2Model` 会自动隔离并重置熔断退避状态，无需改动 `config.ts`。
 
 ### 纯 core 配置诊断（`diagnoseAutoModeConfig`）
@@ -146,7 +146,7 @@ Stage 1 超时触发主会话模型复核的条件为同时满足：
 
 ## 约束与风险
 
-- **未注册的跨 provider 选择器**：当跨 provider 模型未在 `modelProviders` 中注册时，`BaseLlmClient` 运行时会回退到主会话 generator。诊断通过 `unregistered_model_override` 显式提醒用户注册路由。
+- **未注册的跨供应商或跨端点选择器**。诊断保留针对原选择器的 `unregistered_model_override` 告警，将主会话模型报告为实际路由。若发生在 Stage 1，则禁用重复的主模型复核。
 - **注册表同名条目歧义**：同一 `authType` 下存在多个同 `id` 条目时，诊断遵循与 `ModelRegistry.getModel` 一致的优先匹配/端点锚定规则。
 - **不做在线连通性探测**：因为 `diagnoseAutoModeConfig` 保持纯函数与离线执行，无法感知远端 API 故障、凭据过期或服务端模型下线。
 

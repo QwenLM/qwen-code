@@ -303,6 +303,26 @@ describe('diagnoseAutoModeConfig', () => {
     expect(JSON.stringify(modelHalfUrl)).not.toContain('bob');
   });
 
+  it('matches providers before removing endpoint query parameters', () => {
+    const id = 'shared';
+    const baseUrl = 'https://example.org/v1?zone=b';
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        autoMode: { classifier: { stage1Model: `openai:shared\0${baseUrl}` } },
+        configuredModels: [
+          { id, label: 'Shared', authType: AuthType.USE_OPENAI, baseUrl },
+        ],
+        modelProviders: {
+          providerA: [{ id, baseUrl: 'https://example.org/v1?zone=a' }],
+          providerB: [{ id, baseUrl }],
+        },
+        providerProtocol: { providerA: 'openai', providerB: 'openai' },
+      }),
+    );
+    expect(report.stages.stage1.provider).toBe('providerB');
+    expect(JSON.stringify(report)).not.toContain('?zone=');
+  });
+
   it.each([
     '//host/v1/user:sekret@evil/v1',
     'https://user:sekret/x@host/v1',
@@ -495,6 +515,12 @@ describe('diagnoseAutoModeConfig', () => {
         message: expect.stringContaining('voiceOnly'),
       }),
     );
+    expect(report.stages.stage1).toMatchObject({
+      registered: false,
+      usesMainRoute: true,
+      effectiveModel: 'qwen-max',
+      modelId: 'qwen-max',
+    });
     // Unregistered cross-authType override falls back to main generator at runtime,
     // so dataFlow must not emit a contradictory cross_provider_data_flow notice.
     expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(false);
@@ -835,6 +861,9 @@ describe('diagnoseAutoModeConfig', () => {
 
     expect(report.stages.stage1).toMatchObject({
       registered: false,
+      usesMainRoute: true,
+      effectiveModel: 'qwen-max',
+      modelId: 'qwen-max',
       baseUrl: 'https://main.example.com/v1',
     });
     expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(false);
