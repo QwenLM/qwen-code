@@ -360,6 +360,10 @@ ledger rows. It claims existing rows with the claim columns the child relay uses
 No claim is needed before a row exists, because the unique key makes a repeated
 dispatch harmless. The two durations are proposed constants.
 
+A scan takes the 50 rows with a target that have been due the longest. Every look puts
+the next look at that row off, so delegations that run for a long time do not keep the
+relay from newer ones.
+
 When the target Turn completes, the relay checks access once more. The owner of A's
 Session and the acting person must both still be able to read B. `READER` is enough
 here, because such a person can open the result in B. If either cannot, no text from
