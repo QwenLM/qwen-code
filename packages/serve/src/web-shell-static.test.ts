@@ -305,6 +305,13 @@ describe('public PWA HTTP routes', () => {
     expect(response.text).toContain(
       '<meta name="qwen-managed-app" content="true">',
     );
+    expect(response.text).not.toContain('qwen-local-team');
+    const team = express();
+    mountWebShellAssets(team, directory, [], false, 'team');
+    const page = await request(team).get('/').expect(200);
+    expect(page.text).toContain('qwen-local-team');
+    expect(page.text).toContain('qwen-managed-app');
+    expect(page.headers['etag']).not.toBe(response.headers['etag']);
     expect(response.headers['cache-control']).toBe('no-cache');
     expect(response.headers['content-security-policy']).not.toContain(
       'attacker.example',

@@ -33,16 +33,16 @@ describe('shared option definitions stay in sync with core', () => {
     );
   });
 
-  it('explains how implicit auto and explicit default differ for qwen -p', () => {
+  it('explains the default modes of qwen and qwen -p', () => {
     const { description } = DEFAULT_COMMAND_OPTIONS['approval-mode'];
     expect(description).toContain(
-      'In trusted folders, qwen and qwen -p default to auto unless configured otherwise',
+      'In trusted folders, qwen defaults to auto and qwen -p to default, unless configured otherwise',
     );
     expect(description).toContain(
       'read local files outside the workspace without asking',
     );
     expect(description).toContain(
-      '--approval-mode default, qwen -p declines reads that need confirmation',
+      'In default, qwen -p declines calls that need confirmation',
     );
   });
 

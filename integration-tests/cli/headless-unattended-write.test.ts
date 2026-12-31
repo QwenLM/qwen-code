@@ -31,7 +31,7 @@ describe('Unattended writes in a one-shot run', () => {
   let refusal: string;
   let refusals: number;
   let subagentAsked: boolean;
-  let command: string | undefined;
+  let command: string | string[] | undefined;
   let toolResults: string;
   const file = (...parts: string[]): string =>
     join(realpathSync(rig.testDir!), ...parts);
@@ -65,11 +65,11 @@ describe('Unattended writes in a one-shot run', () => {
     });
 
   const run = async (
-    mode: string,
+    mode: string | undefined,
     target: string[],
     via?: string,
     settings: Record<string, unknown> = {},
-  ): Promise<void> => {
+  ): Promise<string> => {
     await rig.setup('headless-unattended-write', {
       settings: {
         security: { folderTrust: { enabled: false } },
@@ -113,23 +113,22 @@ describe('Unattended writes in a one-shot run', () => {
       }
       subagentAsked ||= inSubagent;
       return {
-        toolCalls: [
-          command
-            ? fakeToolCall('run_shell_command', {
-                command,
+        toolCalls: command
+          ? [command].flat().map((line) =>
+              fakeToolCall('run_shell_command', {
+                command: line,
                 is_background: false,
-              })
-            : write(file(...target)),
-        ],
+              }),
+            )
+          : [write(file(...target))],
       };
     }, fakeServerHostOptions());
-    await rig.runCommand([
+    return rig.runCommand([
       '-p',
       'Create the file.',
       '--output-format',
       'json',
-      '--approval-mode',
-      mode,
+      ...(mode ? ['--approval-mode', mode] : []),
       '--auth-type',
       'openai',
       '--model',
@@ -141,7 +140,7 @@ describe('Unattended writes in a one-shot run', () => {
     ]);
   };
 
-  it.each(['default', 'plan', 'auto'])(
+  it.each([undefined, 'default', 'plan', 'auto'])(
     'refuses a project write from the main conversation in %s',
     async (mode) => {
       await run(mode, ['src.txt']);
@@ -206,6 +205,28 @@ describe('Unattended writes in a one-shot run', () => {
     });
 
     afterEach(() => removeScratchDir(outside));
+
+    it.each([
+      [undefined, 'default'],
+      ['plan', 'plan'],
+      ['auto-edit', 'auto-edit'],
+      ['auto', 'auto'],
+    ])(
+      'offers Shell without a rule and judges each command (mode: %s)',
+      async (mode, reported) => {
+        command = [
+          'cat .qwen/settings.json',
+          `cat ${join(outside, 'secret.txt')}`,
+          `node -p "'NODE' + ' RAN'"`,
+        ];
+        const output = await run(mode, []);
+        expect(output).toContain(`"permission_mode":"${reported}"`);
+        expect(toolResults).toContain('folderTrust');
+        expect(toolResults).not.toContain('OUTSIDE CONTENT');
+        expect(toolResults).not.toContain('NODE RAN');
+        expect(output).toContain('Done.');
+      },
+    );
 
     it.each([
       ['cat FILE', 'Shell(node *)', false],
