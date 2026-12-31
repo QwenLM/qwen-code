@@ -149,6 +149,7 @@ export function useLocalWorkspaceManagedImport({
     ReadonlySet<string>
   >(() => new Set());
   const [canImportLocalDir, setCanImportLocalDir] = useState(false);
+  const [canRestoreList, setCanRestoreList] = useState(false);
   const [registrationNodes, setRegistrationNodes] = useState<
     readonly ManagedRuntimeNode[]
   >([]);
@@ -193,6 +194,7 @@ export function useLocalWorkspaceManagedImport({
 
   useEffect(() => {
     setCanImportLocalDir(false);
+    setCanRestoreList(false);
     setRegistrationNodes([]);
     if (!binding) return;
     const abort = new AbortController();
@@ -224,11 +226,13 @@ export function useLocalWorkspaceManagedImport({
             typeof binding.createWorkspace === 'function',
         );
         setCanImportLocalDir(canImport);
+        setCanRestoreList(Boolean(page?.canRestoreWorkspace));
         if (!canImport) probeRegistrationNodes();
       })
       .catch(() => {
         if (abort.signal.aborted) return;
         setCanImportLocalDir(false);
+        setCanRestoreList(false);
         probeRegistrationNodes();
       });
     return () => abort.abort();
@@ -492,14 +496,35 @@ export function useLocalWorkspaceManagedImport({
         } else if (canImportLocalDir && binding.createWorkspace) {
           const canPromptRestore = Boolean(
             navigate &&
+              canRestoreList &&
               binding.listRemovedWorkspaces &&
               binding.restoreWorkspace,
           );
+          const idempotencyKey = deterministicWorkspaceImportKey(
+            normalized,
+            'local',
+          );
+          const retryCreate = async () => {
+            try {
+              const created = await binding.createWorkspace!(
+                { displayName: stableName, localPath: normalized },
+                { clientId, idempotencyKey, signal: abort.signal },
+              );
+              if (!abort.signal.aborted) completeImport(created);
+            } catch (failure) {
+              const message =
+                failure instanceof Error ? failure.message : String(failure);
+              if (!abort.signal.aborted) {
+                setErrorsByPath((prev) => ({ ...prev, [normalized]: message }));
+              }
+            }
+          };
           const startRestorePrompt = (
             options: Pick<
               LocalWorkspaceRestorePrompt,
               'match' | 'storageRemoved' | 'preferredWorkspaceId'
             >,
+            retryAfterRestore: boolean,
           ) => {
             setRestorePrompt({
               ...options,
@@ -509,7 +534,12 @@ export function useLocalWorkspaceManagedImport({
               },
               onRestored: (restored) => {
                 setRestorePrompt(undefined);
-                if (!abort.signal.aborted) completeImport(restored);
+                if (abort.signal.aborted) return;
+                if (retryAfterRestore) {
+                  void retryCreate();
+                } else {
+                  completeImport(restored);
+                }
               },
               onClose: () => setRestorePrompt(undefined),
             });
@@ -530,16 +560,13 @@ export function useLocalWorkspaceManagedImport({
               }
             }
             if (removed.length > 0) {
-              startRestorePrompt({
-                match: { localPath: normalized, data: removed },
-              });
+              startRestorePrompt(
+                { match: { localPath: normalized, data: removed } },
+                false,
+              );
               return { status: 'restore-pending' };
             }
           }
-          const idempotencyKey = deterministicWorkspaceImportKey(
-            normalized,
-            'local',
-          );
           try {
             importedWorkspace = await binding.createWorkspace(
               {
@@ -559,11 +586,14 @@ export function useLocalWorkspaceManagedImport({
             ) {
               const rawId = (failure as { removedWorkspaceId?: unknown })
                 .removedWorkspaceId;
-              startRestorePrompt({
-                storageRemoved: true,
-                preferredWorkspaceId:
-                  typeof rawId === 'string' ? rawId : undefined,
-              });
+              startRestorePrompt(
+                {
+                  storageRemoved: true,
+                  preferredWorkspaceId:
+                    typeof rawId === 'string' ? rawId : undefined,
+                },
+                true,
+              );
               return { status: 'restore-pending' };
             }
             throw failure;
@@ -610,6 +640,7 @@ export function useLocalWorkspaceManagedImport({
       binding,
       registrationNodes,
       canImportLocalDir,
+      canRestoreList,
       clientId,
       storageKey,
       resolveExistingId,

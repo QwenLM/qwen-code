@@ -52,6 +52,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managed.workspaceRemovedList': 'Removed workspaces',
   'managed.workspaceBackToDirectory': 'Back to directory path',
   'managed.workspaceRemovedEmpty': 'No removed workspaces.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `The selected workspace (${v?.['name'] ?? ''}) is no longer available. Please select another workspace.`,
   'managed.workspaceSelectionFallbackNotice': (v) =>
     `The selected workspace (${v?.['name'] ?? ''}) is no longer available. Switched to the default workspace.`,
   'managed.workspaceStorageRemovedHint':
@@ -323,6 +325,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managed.workspaceRemovedList': '削除済みのワークスペース',
   'managed.workspaceBackToDirectory': 'ディレクトリ入力に戻る',
   'managed.workspaceRemovedEmpty': '削除されたワークスペースはありません。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `選択したワークスペース（${v?.['name'] ?? ''}）は利用できなくなりました。別のワークスペースを選択してください。`,
   'managed.workspaceSelectionFallbackNotice': (v) =>
     `選択したワークスペース（${v?.['name'] ?? ''}）は利用できなくなったため、デフォルトのワークスペースに切り替えました。`,
   'managed.workspaceStorageRemovedHint':
@@ -600,6 +604,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.workspaceRemovedList': '已移除的工作区',
   'managed.workspaceBackToDirectory': '返回目录输入',
   'managed.workspaceRemovedEmpty': '没有已移除的工作区。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `所选工作区（${v?.['name'] ?? ''}）已不可用，请选择其他工作区。`,
   'managed.workspaceSelectionFallbackNotice': (v) =>
     `所选工作区（${v?.['name'] ?? ''}）已不可用，已切换到默认工作区。`,
   'managed.workspaceStorageRemovedHint':
@@ -862,6 +868,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.workspaceRemovedList': '已移除的工作區',
   'managed.workspaceBackToDirectory': '返回目錄輸入',
   'managed.workspaceRemovedEmpty': '沒有已移除的工作區。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `所選工作區（${v?.['name'] ?? ''}）已不可用，請選擇其他工作區。`,
   'managed.workspaceSelectionFallbackNotice': (v) =>
     `所選工作區（${v?.['name'] ?? ''}）已不可用，已切換到預設工作區。`,
   'managed.workspaceStorageRemovedHint':
@@ -1126,6 +1134,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managed.workspaceRemovedList': 'Удалённые рабочие области',
   'managed.workspaceBackToDirectory': 'Назад к вводу каталога',
   'managed.workspaceRemovedEmpty': 'Нет удалённых рабочих пространств.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `Выбранное рабочее пространство (${v?.['name'] ?? ''}) больше недоступно. Выберите другое рабочее пространство.`,
   'managed.workspaceSelectionFallbackNotice': (v) =>
     `Выбранное рабочее пространство (${v?.['name'] ?? ''}) больше недоступно. Выполнено переключение на рабочее пространство по умолчанию.`,
   'managed.workspaceStorageRemovedHint':
@@ -1403,6 +1413,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managed.workspaceRemovedList': 'مساحات العمل المُزالة',
   'managed.workspaceBackToDirectory': 'العودة إلى إدخال المسار',
   'managed.workspaceRemovedEmpty': 'لا توجد مساحات عمل محذوفة.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `مساحة العمل المحددة (${v?.['name'] ?? ''}) لم تعد متاحة. يرجى اختيار مساحة عمل أخرى.`,
   'managed.workspaceSelectionFallbackNotice': (v) =>
     `مساحة العمل المحددة (${v?.['name'] ?? ''}) لم تعد متاحة. تم التبديل إلى مساحة العمل الافتراضية.`,
   'managed.workspaceStorageRemovedHint':

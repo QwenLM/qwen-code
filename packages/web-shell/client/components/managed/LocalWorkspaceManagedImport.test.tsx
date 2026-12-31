@@ -594,6 +594,7 @@ describe('LocalWorkspaceManagedImport', () => {
           data: [],
           supported: true,
           canImportLocalDirectory: true,
+          canRestoreWorkspace: true,
         })),
         get: vi.fn(async () => restoredWs),
         createWorkspace,
@@ -673,6 +674,7 @@ describe('LocalWorkspaceManagedImport', () => {
           data: [],
           supported: true,
           canImportLocalDirectory: true,
+          canRestoreWorkspace: true,
         })),
         get: vi.fn(async () => createdWs),
         createWorkspace,
@@ -727,12 +729,13 @@ describe('LocalWorkspaceManagedImport', () => {
     expect(restoreWorkspace).not.toHaveBeenCalled();
   });
 
-  it('handles workspace_storage_removed from createWorkspace via the restore prompt', async () => {
+  it('retries createWorkspace after storage-removed restore instead of linking the child path to the parent workspace', async () => {
     const parent = { workspaceId: 'mws-parent', displayName: 'Parent Dir' };
-    const restoredWs = makeManagedWorkspace('mws-parent', 'Parent Dir');
+    const restoredParent = makeManagedWorkspace('mws-parent', 'Parent Dir');
+    const createdChild = makeManagedWorkspace('mws-child', 'child');
     const createWorkspace = vi
       .fn()
-      .mockRejectedValue(
+      .mockRejectedValueOnce(
         new JavaManagedAgentHttpError(
           409,
           'workspace_storage_removed',
@@ -741,13 +744,14 @@ describe('LocalWorkspaceManagedImport', () => {
           undefined,
           'mws-parent',
         ),
-      );
+      )
+      .mockResolvedValueOnce(createdChild);
     const listRemovedWorkspaces = vi
       .fn()
       .mockImplementation(async (req: { localPath?: string }) =>
         req.localPath ? { data: [] } : { data: [parent] },
       );
-    const restoreWorkspace = vi.fn(async () => restoredWs);
+    const restoreWorkspace = vi.fn(async () => restoredParent);
     const provider = {
       storageKey: 'test-managed-restore-storage-409',
       workspaceBinding: {
@@ -756,8 +760,9 @@ describe('LocalWorkspaceManagedImport', () => {
           data: [],
           supported: true,
           canImportLocalDirectory: true,
+          canRestoreWorkspace: true,
         })),
-        get: vi.fn(async () => restoredWs),
+        get: vi.fn(async () => restoredParent),
         createWorkspace,
         listRemovedWorkspaces,
         restoreWorkspace,
@@ -795,16 +800,148 @@ describe('LocalWorkspaceManagedImport', () => {
     );
     fireEvent.click(restoreButton);
     await waitFor(() =>
-      expect(onSelectManagedWorkspace).toHaveBeenCalledWith('mws-parent'),
+      expect(onSelectManagedWorkspace).toHaveBeenCalledWith('mws-child'),
     );
     expect(restoreWorkspace).toHaveBeenCalledWith(
       { workspaceId: 'mws-parent' },
       expect.anything(),
     );
+    expect(createWorkspace).toHaveBeenCalledTimes(2);
+    expect(createWorkspace).toHaveBeenLastCalledWith(
+      { displayName: expect.any(String), localPath: '/work/parent/child' },
+      expect.objectContaining({ clientId: expect.any(String) }),
+    );
     expect(
       readStoredManagedImportLinks(provider.storageKey)['/work/parent/child']
         ?.workspaceId,
-    ).toBe('mws-parent');
+    ).toBe('mws-child');
+    await waitFor(() => expect(latest!.getActionState(repo.cwd)).toBe('open'));
+    expect(latest!.getError(repo.cwd)).toBeUndefined();
+  });
+
+  it('skips restore prompts when canRestoreWorkspace capability is false', async () => {
+    const createdWs = makeManagedWorkspace('mws-fresh-cap', 'repo-nocap');
+    const createWorkspace = vi.fn(async () => createdWs);
+    const listRemovedWorkspaces = vi.fn().mockResolvedValue({
+      data: [{ workspaceId: 'mws-hidden', displayName: 'Old' }],
+    });
+    const restoreWorkspace = vi.fn();
+    const provider = {
+      storageKey: 'test-managed-restore-cap-off',
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list: vi.fn(async () => ({
+          data: [],
+          supported: true,
+          canImportLocalDirectory: true,
+          canRestoreWorkspace: false,
+        })),
+        get: vi.fn(async () => createdWs),
+        createWorkspace,
+        listRemovedWorkspaces,
+        restoreWorkspace,
+        createEmpty: vi.fn(),
+      },
+    } as unknown as ManagedAgentProvider;
+    const repo = makeLocalWorkspace({
+      cwd: '/work/repo-nocap',
+      displayName: 'repo-nocap',
+    });
+    let latest: LocalWorkspaceManagedImportController | undefined;
+
+    render(
+      <ImportHarness
+        provider={provider}
+        repo={repo}
+        onSelectManagedWorkspace={vi.fn()}
+        onController={(controller) => {
+          latest = controller;
+        }}
+      />,
+    );
+    await waitFor(() => expect(latest?.enabled).toBe(true));
+    await act(async () => {
+      const outcome = await latest!.openOrImportWorkspace(repo);
+      expect(outcome).toEqual({
+        status: 'imported',
+        workspaceId: 'mws-fresh-cap',
+      });
+    });
+    expect(listRemovedWorkspaces).not.toHaveBeenCalled();
+    expect(createWorkspace).toHaveBeenCalledTimes(1);
+    expect(latest!.restorePrompt).toBeUndefined();
+  });
+
+  it('does not write a link when the post-restore create retry still fails', async () => {
+    const parent = { workspaceId: 'mws-parent2', displayName: 'Parent Dir' };
+    const restoredParent = makeManagedWorkspace('mws-parent2', 'Parent Dir');
+    const conflict = () =>
+      new JavaManagedAgentHttpError(
+        409,
+        'workspace_storage_removed',
+        'Parent storage still removed',
+        undefined,
+        undefined,
+        'mws-parent2',
+      );
+    const createWorkspace = vi.fn(async () => {
+      throw conflict();
+    });
+    const listRemovedWorkspaces = vi
+      .fn()
+      .mockImplementation(async (req: { localPath?: string }) =>
+        req.localPath ? { data: [] } : { data: [parent] },
+      );
+    const restoreWorkspace = vi.fn(async () => restoredParent);
+    const provider = {
+      storageKey: 'test-managed-restore-retry-fail',
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list: vi.fn(async () => ({
+          data: [],
+          supported: true,
+          canImportLocalDirectory: true,
+          canRestoreWorkspace: true,
+        })),
+        get: vi.fn(async () => restoredParent),
+        createWorkspace,
+        listRemovedWorkspaces,
+        restoreWorkspace,
+        createEmpty: vi.fn(),
+      },
+    } as unknown as ManagedAgentProvider;
+    const repo = makeLocalWorkspace({
+      cwd: '/work/parent2/child',
+      displayName: 'child2',
+    });
+    let latest: LocalWorkspaceManagedImportController | undefined;
+
+    render(
+      <ImportHarness
+        provider={provider}
+        repo={repo}
+        onController={(controller) => {
+          latest = controller;
+        }}
+      />,
+    );
+    await waitFor(() => expect(latest?.enabled).toBe(true));
+    await act(async () => {
+      await latest!.openOrImportWorkspace(repo);
+    });
+    const restoreButton = await screen.findByRole('button', {
+      name: 'Restore workspace',
+    });
+    fireEvent.click(restoreButton);
+    await waitFor(() =>
+      expect(latest!.getError(repo.cwd)).toContain(
+        'Parent storage still removed',
+      ),
+    );
+    expect(createWorkspace).toHaveBeenCalledTimes(2);
+    expect(
+      readStoredManagedImportLinks(provider.storageKey)['/work/parent2/child'],
+    ).toBeUndefined();
   });
 
   it('provides all managed-import message keys across all 5 locales and keeps transcript stubs empty', () => {
