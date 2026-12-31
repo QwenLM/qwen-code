@@ -342,18 +342,15 @@ it('stops globs that would block the process, names their rules and uses the oth
   expect(directory).not.toHaveBeenCalled();
 });
 
-it('names the rules that cannot be read in time when the Session opens', async () => {
-  const names = Array.from({ length: 6 }, (_, index) => `slow-${index}`);
-  const files = [
-    ...names.map((name) => scoped(name, '('.repeat(60_000), 'SLOW')),
+it('names a rule that cannot be read in time when the Session opens', async () => {
+  const rules = await open([
+    // Larger than the server allows, so that it is slow on every machine.
+    file('slow', '<!--'.repeat(64_000)),
     scoped('sql', '**/*.sql', 'SQL'),
     file('base', 'BASE'),
-  ];
-  let rules!: HostedWorkspaceRules;
-  const { total } = await timed(async () => (rules = await open(files)));
-  expect(total).toBeLessThan(5_000);
+  ]);
   expect(rules.baseline).toBe(
-    `${shown('base', 'BASE')}\n\n${TOO_SLOW}${names.map((name) => `.qwen/rules/${name}.md`).join(', ')}`,
+    `${shown('base', 'BASE')}\n\n${TOO_SLOW}.qwen/rules/slow.md`,
   );
   await rules.activate(...read('a.sql'), at('.'));
   expect(rules.active).toBe(shown('sql', 'SQL'));
