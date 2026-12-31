@@ -4,7 +4,7 @@ ALTER TABLE ma_schedule
         COMMENT 'Next cron slot hint in Unix epoch milliseconds; nullable and rebuildable.';
 
 CREATE INDEX idx_ma_schedule_scan_due
-    ON ma_schedule (state, is_enabled, next_fire_at, lease_until, gmt_modified, schedule_id);
+    ON ma_schedule (state, is_enabled, next_fire_at, schedule_id, tenant_id, lease_until);
 
 CREATE INDEX idx_ma_occurrence_backlog
     ON ma_schedule_occurrence (outcome, gmt_create);

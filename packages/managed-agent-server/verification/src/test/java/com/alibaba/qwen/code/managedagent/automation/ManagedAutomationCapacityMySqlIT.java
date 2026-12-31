@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcAutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.DueCursor;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -165,6 +167,24 @@ class ManagedAutomationCapacityMySqlIT {
         scanner.scan();
         assertThat(store.findFiringSchedules(NOW, PAGE)).singleElement()
                 .satisfies(row -> assertThat(row.scheduleId()).isEqualTo("schedule-0"));
+    }
+
+    @Test
+    void dueCursorResumesWithinATieThenContinuesToTheNextSlot() {
+        try (var db = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(db.source());
+            JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(db.source());
+            seed(jdbc, 4);
+            jdbc.update("UPDATE ma_schedule SET tenant_id = 'second', schedule_id = 'schedule-1'"
+                    + " WHERE schedule_id = 'schedule-0'");
+            jdbc.update("UPDATE ma_schedule SET next_fire_at = ?, schedule_id = 'schedule-0'"
+                    + " WHERE schedule_id = 'schedule-3'", T0 + 120_000);
+            var store = new JdbcAutomationLedgerStore(jdbc);
+            var cursor = new DueCursor(T0 + 60_000, "schedule-1", "capacity");
+            var page = store.findArmed(T0 + 120_000, PAGE, Set.of(), Set.of(), false, cursor);
+            assertThat(page).extracting(row -> row.tenantId() + "/" + row.scheduleId())
+                    .containsExactly("second/schedule-1", "capacity/schedule-2", "capacity/schedule-0");
+        }
     }
 
     @Test

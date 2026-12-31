@@ -19,6 +19,8 @@ T0.1 在 MySQL 8.4.6 上构造了 100 条到期定义排在未到期定义之后
 
 在 V24 schedule projection 中增加 nullable `next_fire_at BIGINT UNSIGNED`，并将其加入 schedule scan index。它表示 scanner 覆盖 watermark 之后的下一个 canonical UTC minute slot，不是业务状态。`NULL` 表示尚未初始化或需要重新计算。
 
+索引先按 `state` 和 `is_enabled` 做等值匹配，随后依照到期页的 `(next_fire_at, schedule_id, tenant_id)` 顺序排列，最后放置 `lease_until`。续页查询逐列比较游标，即使大量规则在同一时间槽到期，MySQL 也能从游标位置开始读取。不同租户的规则 ID 相同时，由租户 ID 确定先后顺序。
+
 `findArmed(now, limit)` 在保留 live/enabled/unblocked/lease 条件的同时，只有在 hint 为 null 或不晚于 `now` 时才返回。`findFiringSchedules` 保持独立，确保带有未解决 firing Occurrence 的 disabled/retired 定义仍能恢复。
 
 Scanner 使用现有 Java cron evaluator 及其 DST 语义计算 hint。不在 SQL 中计算，也不通过固定周期相加。当前窗口完成决策后，根据 watermark 的 coverage boundary，寻找严格晚于该边界的第一个 slot。尽可能通过 fenced 写入同时更新 watermark 和 hint；旧属主失去 Fence 后不能更新任一字段。
@@ -63,6 +65,8 @@ Cron/timezone 变化时重置 `armed_at`，避免新定义重放旧定义已经�
 - Catch-up 在 coverage boundary 之后推进 hint；
 - Hint 为 null 或未来值时 firing recovery 仍可见；
 - T0.1 MySQL 候选发现证明 hint 初始化后到期行出现在首页。
+
+在本地 MySQL 8.4.13 上，10 万条已启用、无租约的有效规则在同一分钟到期时，`EXPLAIN ANALYZE` 显示原查询取前 100 条需要全表扫描和排序。只调整索引、保留行值比较时，查询 `schedule-90000` 之后的一页仍读取 90,101 行。改为逐列比较后，首页和续页都通过到期索引读取 100 行，无需排序。只有 100 条规则到期时，首页也读取了 100 行。这些数字仅描述该数据集上的到期查询。过滤有租约或已阻塞的规则时可能需要读取更多行。
 
 ## 6. Schema 策略
 

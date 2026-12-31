@@ -964,6 +964,20 @@ class AutomationScannerTest {
     }
 
     @Test
+    void reservesOneInTenPlacesForInitializationWhenDueRowsFillThePage() {
+        for (int i = 0; i < 20; i++) {
+            define("* * * * *", "allow", "none", null, true);
+        }
+        assertThat(scanner.tick(T0)).isZero();
+        var first = define("0 12 * * *", "allow", "none", null, true);
+        var second = define("0 12 * * *", "allow", "none", null, true);
+        var page = ledger.findArmed(T0 + MINUTE, 20);
+        assertThat(page).hasSize(20).filteredOn(row -> row.nextFireAt() == null)
+                .extracting(ScheduleRow::scheduleId)
+                .containsExactlyInAnyOrder(first.id(), second.id());
+    }
+
+    @Test
     void blocksADefinitionWhoseZoneStopsResolving() {
         PublicAutomation automation = define("* * * * *", "skip", "none", null,
                 true);
@@ -1298,9 +1312,14 @@ class AutomationScannerTest {
                 true);
         String id = automation.id();
         String key = "schedule:2026-06-01T10:01:00Z";
+        HookedConnector slow = new HookedConnector(fake);
+        slow.onFire = body -> clock.addAndGet(7_000);
+        var firstAttempt = new AutomationScanner(ledger, slow, settings,
+                clock::get, "slow-first-attempt");
         fake.failNextFire = new HarnessFailure("answer lost");
         clock.set(T0 + MINUTE + 1_000);
-        assertThat(scanner.tick(clock.get())).isEqualTo(0);
+        assertThat(firstAttempt.tick(clock.get())).isZero();
+        assertThat(clock.get()).isEqualTo(T0 + MINUTE + 8_000);
         JdbcAutomationLedgerStore.OccurrenceRow claim = ledger.findOccurrence(
                 tenant, id, key).orElseThrow();
         assertThat(claim.outcome()).isEqualTo(JdbcAutomationLedgerStore.OUTCOME_FIRING);

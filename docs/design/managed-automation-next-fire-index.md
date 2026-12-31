@@ -19,6 +19,8 @@ The T0.1 MySQL baseline on 8.4.6 measured the current `findArmed` query with 100
 
 Add nullable `next_fire_at BIGINT UNSIGNED` to the V24 schedule projection and include it in the schedule scan index. It stores the next canonical UTC minute slot after the scanner's covered watermark, not business state. `NULL` means the hint has not been initialized or must be recomputed.
 
+After the equality keys `state` and `is_enabled`, the index follows the due page order `(next_fire_at, schedule_id, tenant_id)`, with `lease_until` last. The continuation query compares each key explicitly so MySQL can start at the cursor even when many schedules share a slot. The tenant key breaks ties between schedules with the same ID.
+
 `findArmed(now, limit)` admits a row when its hint is null or no later than `now`, while retaining the existing live/enabled/unblocked/lease predicates. `findFiringSchedules` remains independent so disabled or retired definitions with an unresolved firing occurrence continue recovery.
 
 The scanner computes the hint with the existing Java cron evaluator and its DST semantics. It does not compute the value in SQL or by adding a fixed period. After the current window is decided and the watermark coverage boundary is derived, it finds the first slot strictly after that boundary. The fenced write updates watermark and hint together when possible; stale owners cannot update either field.
@@ -63,6 +65,8 @@ Add focused tests for:
 - catch-up advancing the hint after the covered boundary;
 - firing recovery remaining visible when the hint is null or in the future;
 - T0.1 MySQL candidate discovery showing due rows on the first page after the hint is populated.
+
+On local MySQL 8.4.13, `EXPLAIN ANALYZE` for 100,000 live, enabled, unleased schedules due at the same minute showed a table scan and sort for the original 100-row first page. Reordering the index alone still read 90,101 rows for the page after `schedule-90000` with the row-value comparison. With the explicit comparisons, both pages read 100 rows using the due index without a sort. The first page also read 100 rows when only 100 schedules were due. These counts describe the due query in this fixture. Filtering leased or blocked rows can require additional reads.
 
 ## 6. Schema policy
 

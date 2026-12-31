@@ -225,11 +225,13 @@ final class AutomationScheduleQueries {
         }
         var dueArgs = new ArrayList<>(args);
         dueArgs.add(now);
-        String seek = after == null ? "" : " AND (next_fire_at, schedule_id, tenant_id) > (?, ?, ?)";
+        String seek = "";
         if (after != null) {
-            dueArgs.add(after.at());
-            dueArgs.add(after.scheduleId());
-            dueArgs.add(after.tenantId());
+            // MySQL 8.4 filters a row-value comparison after scanning the preceding keys.
+            seek = " AND (next_fire_at > ? OR (next_fire_at = ? AND (schedule_id > ?"
+                    + " OR (schedule_id = ? AND tenant_id > ?))))";
+            dueArgs.addAll(List.of(after.at(), after.at(), after.scheduleId(),
+                    after.scheduleId(), after.tenantId()));
         }
         dueArgs.add(limit);
         var due = jdbc.query(sql + " AND next_fire_at <= ?" + seek
