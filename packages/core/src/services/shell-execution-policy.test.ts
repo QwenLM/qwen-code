@@ -11,6 +11,7 @@ import {
   EXECUTION_POLICY_BWRAP_PATH_ENV,
   EXECUTION_POLICY_ENABLED_ENV,
   EXECUTION_POLICY_FILESYSTEM_ENV,
+  EXECUTION_POLICY_MASKED_PATHS_ENV,
   EXECUTION_POLICY_OPERATOR_ENV_KEYS,
   EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV,
   EXECUTION_POLICY_TEMP_DIR_ENV,
@@ -125,6 +126,123 @@ describe('shell-execution-policy', () => {
         [EXECUTION_POLICY_WRITABLE_PATHS_ENV]: '/workspace/sessions/s1',
       },
     };
+
+    it('masks files and directories after binding outputs and before chdir', () => {
+      const file = '/workspace/private, notes:1';
+      const dir = '/workspace/config';
+      const env = {
+        [EXECUTION_POLICY_ENABLED_ENV]: '1',
+        [EXECUTION_POLICY_MASKED_PATHS_ENV]: JSON.stringify([file, dir, file]),
+        [EXECUTION_POLICY_WRITABLE_PATHS_ENV]: '/workspace/out',
+      };
+      const wrapped = wrapCommandWithExecutionPolicy(
+        { ...baseLaunch, env },
+        undefined,
+        linuxDeps({
+          processEnv: env,
+          statSync: ((p: string) => ({
+            ...fakeStat(),
+            isDirectory: () => p === dir,
+            nlink: 1,
+          })) as unknown as typeof import('node:fs').statSync,
+        }),
+      );
+      expect(wrapped.env[EXECUTION_POLICY_MASKED_PATHS_ENV]).toBeUndefined();
+      expect(
+        wrapped.args.slice(
+          wrapped.args.indexOf('--bind'),
+          wrapped.args.indexOf('--chdir'),
+        ),
+      ).toEqual([
+        '--bind',
+        '/workspace/out',
+        '/workspace/out',
+        '--ro-bind',
+        '/dev/null',
+        file,
+        '--tmpfs',
+        dir,
+        '--remount-ro',
+        dir,
+      ]);
+    });
+
+    it.each(['not json', 'null', 'true', '[2]'])(
+      'rejects invalid mask configuration %s',
+      (raw) => {
+        expect(() =>
+          resolveCommandExecutionPolicyFromEnv({
+            [EXECUTION_POLICY_ENABLED_ENV]: '1',
+            [EXECUTION_POLICY_MASKED_PATHS_ENV]: raw,
+          }),
+        ).toThrow();
+      },
+    );
+
+    it('rejects ambiguous and conflicting masks before creating directories', () => {
+      const mkdirSync = vi.fn();
+      const policy: CommandExecutionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: ['/out'],
+        tempCwdSubdir: 'scratch',
+        failClosed: true,
+      };
+      const deps = linuxDeps({
+        mkdirSync: mkdirSync as unknown as typeof import('node:fs').mkdirSync,
+        canonicalizePath: (p) => (p === '/link' ? '/original' : p),
+        statSync: ((p: string) => ({
+          ...fakeStat(),
+          isDirectory: () => false,
+          nlink: p === '/hardlink' ? 2 : 1,
+        })) as unknown as typeof import('node:fs').statSync,
+      });
+      for (const maskedPaths of [
+        ['/'],
+        ['relative'],
+        ['/proc/x'],
+        ['/tmp/x'],
+        ['/dev/null'],
+        ['/sys'],
+        ['/workspace'],
+        ['/out'],
+        ['/out/x'],
+        ['/a', '/a/b'],
+        ['/a/b', '/a'],
+        ['/link'],
+        ['/hardlink'],
+        ['/x/../secret'],
+        [baseLaunch.cwd + '/scratch/private'],
+      ]) {
+        expect(() =>
+          wrapCommandWithExecutionPolicy(
+            baseLaunch,
+            { ...policy, maskedPaths },
+            deps,
+          ),
+        ).toThrow(/maskedPaths/);
+      }
+      expect(mkdirSync).not.toHaveBeenCalled();
+    });
+
+    it.each(['darwin', 'win32'] as const)(
+      'never silently drops masks on %s',
+      (platform) => {
+        expect(() =>
+          wrapCommandWithExecutionPolicy(
+            baseLaunch,
+            {
+              enabled: true,
+              filesystem: 'read-only',
+              writablePaths: [],
+              maskedPaths: ['/private'],
+              failClosed: false,
+            },
+            { platform },
+          ),
+        ).toThrow(/not supported/);
+      },
+    );
 
     it('is a zero-side-effect no-op when disabled across all platforms', () => {
       for (const platform of ['linux', 'darwin', 'win32'] as const) {

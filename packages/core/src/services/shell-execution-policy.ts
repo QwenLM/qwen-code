@@ -16,6 +16,8 @@ export const EXECUTION_POLICY_FILESYSTEM_ENV =
   'QWEN_CODE_EXECUTION_POLICY_FILESYSTEM';
 export const EXECUTION_POLICY_SESSION_ROOT_ENV =
   'QWEN_CODE_EXECUTION_POLICY_SESSION_ROOT';
+export const EXECUTION_POLICY_MASKED_PATHS_ENV =
+  'QWEN_CODE_EXECUTION_POLICY_MASKED_PATHS';
 export const EXECUTION_POLICY_WRITABLE_PATHS_ENV =
   'QWEN_CODE_EXECUTION_POLICY_WRITABLE_PATHS';
 export const EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV =
@@ -33,6 +35,7 @@ export const EXECUTION_POLICY_OPERATOR_ENV_KEYS = Object.freeze([
   EXECUTION_POLICY_ENABLED_ENV,
   EXECUTION_POLICY_FILESYSTEM_ENV,
   EXECUTION_POLICY_SESSION_ROOT_ENV,
+  EXECUTION_POLICY_MASKED_PATHS_ENV,
   EXECUTION_POLICY_WRITABLE_PATHS_ENV,
   EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV,
   EXECUTION_POLICY_WRITABLE_ROOTS_ENV,
@@ -68,6 +71,8 @@ export interface CommandExecutionPolicy {
   readonly sessionRoot?: string;
   /** Existing absolute files or directories, disjoint from other mounts. */
   readonly writablePaths: readonly string[];
+  /** Existing canonical paths obscured only inside the command's mount namespace. */
+  readonly maskedPaths?: readonly string[];
   /** Relative subdirectories under `sessionRoot` (or `cwd`) granted write access. */
   readonly writableCwdSubdirs?: readonly string[];
   /**
@@ -268,6 +273,12 @@ export function resolveCommandExecutionPolicyFromEnv(
     );
   }
 
+  const rawMasks = env[EXECUTION_POLICY_MASKED_PATHS_ENV];
+  // Use JSON so path delimiters, commas and spaces remain literal.
+  const masks: unknown = rawMasks === undefined ? [] : JSON.parse(rawMasks);
+  if (!Array.isArray(masks) || !masks.every((p) => typeof p === 'string')) {
+    throw new Error('maskedPaths must be a JSON array of absolute paths.');
+  }
   const rawSessionRoot = env[EXECUTION_POLICY_SESSION_ROOT_ENV]?.trim();
   const writablePaths = splitDelimitedList(
     env[EXECUTION_POLICY_WRITABLE_PATHS_ENV],
@@ -287,6 +298,7 @@ export function resolveCommandExecutionPolicyFromEnv(
     filesystem: 'read-only',
     ...(rawSessionRoot ? { sessionRoot: rawSessionRoot } : {}),
     writablePaths: Object.freeze(writablePaths),
+    ...(masks.length ? { maskedPaths: Object.freeze(masks) } : {}),
     ...(writableCwdSubdirs.length > 0
       ? { writableCwdSubdirs: Object.freeze(writableCwdSubdirs) }
       : {}),
@@ -441,7 +453,7 @@ export function wrapCommandWithExecutionPolicy(
 
   const platform = runtimeDeps.platform ?? os.platform();
   if (platform !== 'linux') {
-    if (policy.failClosed) {
+    if (policy.failClosed || policy.maskedPaths?.length) {
       throw new Error(
         `Command execution policy is not supported on platform "${platform}" (fail-closed).`,
       );
@@ -583,6 +595,51 @@ export function wrapCommandWithExecutionPolicy(
     }
   }
 
+  // Resolve before mkdir. A host must keep mount sources and ancestors
+  // stable until launch. Never allow a later writable bind to expose a mask.
+  const maskArgs: string[] = [];
+  const masks = new Set<string>();
+  const mounts = ['/dev', '/proc', '/sys', ...allWritableDirs];
+  if (canonicalTempDir) mounts.push('/tmp');
+  for (const target of policy.maskedPaths ?? []) {
+    assertValidPosixAbsolutePath(target, 'maskedPaths entry');
+    if (
+      target === '/' ||
+      path.posix.resolve(target) !== target ||
+      deps.canonicalizePath(target) !== target
+    ) {
+      throw new Error(
+        'maskedPaths must be canonical, non-root paths without symlinks.',
+      );
+    }
+    if (masks.has(target)) continue;
+    if (
+      [canonicalCwd, canonicalBaseDir, bwrap].some((p) =>
+        isPosixContainedPath(target, p, false),
+      ) ||
+      [...mounts, ...masks].some(
+        (p) =>
+          isPosixContainedPath(target, p, false) ||
+          isPosixContainedPath(p, target, false),
+      )
+    ) {
+      throw new Error(
+        'maskedPaths must not cover the working directory or overlap other mounts.',
+      );
+    }
+    const info = deps.statSync(target);
+    if (info.isDirectory()) {
+      maskArgs.push('--tmpfs', target, '--remount-ro', target);
+    } else if (info.isFile() && info.nlink === 1) {
+      maskArgs.push('--ro-bind', '/dev/null', target);
+    } else {
+      throw new Error(
+        'maskedPaths require directories or single-link regular files.',
+      );
+    }
+    masks.add(target);
+  }
+
   // Static grants can be files. Do not guess their type by creating a directory.
   for (const entry of uniqueWritablePaths) {
     if (!dirsToCreate.has(entry)) {
@@ -623,6 +680,7 @@ export function wrapCommandWithExecutionPolicy(
   }
 
   bwrapArgs.push(
+    ...maskArgs,
     '--chdir',
     canonicalCwd,
     '--',
