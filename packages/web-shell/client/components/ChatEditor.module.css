@@ -1947,11 +1947,26 @@
 }
 
 /* Keep the hidden submit button's footprint unless Live Voice fills it. */
-.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden]):not(
-    :has([data-web-shell-live-inline-trigger])
-  )::after {
-  content: '';
-  flex: 0 0 32px;
+.sendSlot {
+  display: none;
+}
+
+.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden])
+  .sendSlot {
+  display: block;
+  flex: 0 0 var(--toolbar-submit-placeholder-width, 32px);
+}
+
+.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden]):has(
+    [data-web-shell-live-inline-trigger]
+  )
+  .sendSlot {
+  display: none;
+}
+
+:global([data-web-shell-care-mode='true']) .toolbarRight {
+  /* Care Mode uses a 44px submit button plus its 4px start margin. */
+  --toolbar-submit-placeholder-width: 48px;
 }
 
 .editorShell[data-web-shell-compact-composer] .toolbarRight {

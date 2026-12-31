@@ -2887,8 +2887,7 @@ export const ChatEditor = memo(
     const effort = reasoning ? getReasoningStatusLabel(reasoning, t) : '';
     const effortSuffix = effort ? ` · ${effort}` : '';
     const normalizedModelChipLabel = modelLabel + effortSuffix;
-    const hasModelEffort =
-      !isMobile && showModelAction && Boolean(effortSuffix);
+    const hasModelEffort = !isMobile && showModelAction && effortSuffix !== '';
     const modelName = isMobile ? (
       normalizedModelChipLabel
     ) : (
@@ -4440,6 +4439,9 @@ export const ChatEditor = memo(
                 ? t('stream.cancelArmed')
                 : ''}
             </span>
+            {!isMobile && !isSimple && showModelAction && (
+              <span aria-hidden="true" className={styles.sendSlot} />
+            )}
           </div>
         </div>
       </>
