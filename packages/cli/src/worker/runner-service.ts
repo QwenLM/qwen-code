@@ -219,7 +219,10 @@ const systemdEscapes: Record<string, string> = {
 
 // Read systemd command arguments without invoking a shell. Hex and octal
 // escapes encode bytes, so decode UTF-8 only after assembling the whole word.
-function systemdArguments(command: string): string[] {
+function systemdArguments(
+  command: string,
+  onUnclosedQuote: () => never = refuseAmbiguousConfig,
+): string[] {
   const args: string[] = [];
   let quote: string | undefined;
   let word: Buffer[] = [];
@@ -251,7 +254,7 @@ function systemdArguments(command: string): string[] {
       word.push(Buffer.from(token));
     }
   }
-  if (quote) refuseAmbiguousConfig();
+  if (quote) onUnclosedQuote();
   return args;
 }
 
@@ -352,6 +355,7 @@ export function assertRunnerPaths(
 function assertPrivatePaths(
   privatePaths: readonly unknown[],
   roots: readonly string[],
+  resolvePath = resolvePhysicalConfigPath,
 ) {
   if (!roots.length) return;
   const canonicalRoots = roots.map(resolvePhysicalConfigPath);
@@ -361,7 +365,7 @@ function assertPrivatePaths(
       if (typeof p !== 'string' || !path.isAbsolute(p)) return true;
       if (isPathWithinRoots(path.resolve(p), lexicalRoots)) return true;
       try {
-        return isPathWithinRoots(resolvePhysicalConfigPath(p), canonicalRoots);
+        return isPathWithinRoots(resolvePath(p), canonicalRoots);
       } catch (cause) {
         throw new Error(
           `Cannot check runner path ${p}. Check permissions and symlinks before changing worker roots.`,
@@ -421,11 +425,6 @@ function checkInstalledSearchPath(
   roots: readonly string[],
   file: string,
 ) {
-  const ambiguous = (): never => {
-    throw new Error(
-      `Cannot determine the executable search path in ${file}. Use a single literal absolute PATH before adding worker roots.`,
-    );
-  };
   let seen = false;
   for (const line of lines) {
     const directive =
@@ -434,9 +433,14 @@ function checkInstalledSearchPath(
       );
     if (!directive) continue;
     const [, name, value] = directive;
+    const ambiguous = (): never => {
+      throw new Error(
+        `Cannot determine the executable search path in ${file}. Check the ${name} directive and use a single literal absolute PATH before adding worker roots.`,
+      );
+    };
     if (name === 'EnvironmentFile' || name === 'ExecSearchPath') ambiguous();
     if (name === 'Environment' && !value.trim()) ambiguous();
-    for (const assignment of systemdArguments(value)) {
+    for (const assignment of systemdArguments(value, ambiguous)) {
       if (name !== 'Environment') {
         if (assignment === 'PATH' || assignment.startsWith('PATH='))
           ambiguous();
@@ -512,6 +516,20 @@ function dropInNames() {
   return names;
 }
 
+// An inherited unit directory may be unsearchable. For candidate locations
+// only, resolve the accessible prefix and reserve the remaining path by name.
+// An existing but unreadable unit still fails inspection in handleUnitReadError.
+function resolveUnitCandidate(file: string): string {
+  try {
+    return resolvePhysicalConfigPath(file);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    const parent = path.dirname(file);
+    if (parent === file || (code !== 'EACCES' && code !== 'EPERM')) throw error;
+    return path.join(resolveUnitCandidate(parent), path.basename(file));
+  }
+}
+
 // Protect all potential overrides, including paths which do not exist yet.
 // A drop-in in the user's directory can change a unit installed elsewhere.
 export function assertRunnerUnitPaths(
@@ -526,6 +544,7 @@ export function assertRunnerUnitPaths(
       return [dir, file, ...overrides.map((name) => path.join(dir, name))];
     }),
     roots,
+    resolveUnitCandidate,
   );
 }
 
@@ -565,7 +584,6 @@ export async function checkRunnerPairing(
     if (await inspectUnit(file, configPath, addedRoots, requireDisconnected))
       inspected.add(file);
   }
-  if (addedRoots && inspected.size) assertRunnerUnitPaths(addedRoots, files);
   const manager = await serviceState().catch(() => undefined);
   if (manager?.['DropInPaths']) refuseDropIn();
   if (
@@ -588,6 +606,9 @@ export async function checkRunnerPairing(
       if (entries?.some((entry) => entry.endsWith('.conf'))) refuseDropIn();
     }
   }
+  // A unit may be temporarily hidden by directory permissions. Reserve the
+  // search locations even if the user bus is offline and no unit was readable.
+  if (addedRoots) assertRunnerUnitPaths(addedRoots, files);
 }
 
 function refuseDropIn(): never {

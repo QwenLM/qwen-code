@@ -62,6 +62,27 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
+  it('protects transient units in the user runtime directory', async () => {
+    const runtime = path.join(root, 'runtime');
+    vi.stubEnv('XDG_RUNTIME_DIR', runtime);
+    await install();
+    await expect(
+      add(path.join(runtime, 'systemd', 'transient')),
+    ).rejects.toThrow(/outside worker roots/);
+    await add(path.join(runtime, 'other'));
+  });
+
+  it('identifies the unit and directive for unterminated environment quotes', async () => {
+    await install("Environment=MSG=don't ask");
+    const error = await add(path.join(root, 'workspace')).catch(
+      (cause: Error) => cause.message,
+    );
+    expect(error).toContain('executable search path');
+    expect(error).toContain(file);
+    expect(error).toContain('Environment');
+    expect(error).not.toContain("don't ask");
+  });
+
   it('protects unit and drop-in paths in all search directories even before they exist', async () => {
     const shared = path.join(root, 'shared');
     vi.stubEnv('XDG_CONFIG_DIRS', shared);
@@ -213,6 +234,16 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       const blocked = path.join(root, 'foreign');
       vi.stubEnv('XDG_CONFIG_DIRS', blocked);
       const failure = Object.assign(new Error('unreachable'), { code });
+      const native = realpathSync.native;
+      vi.spyOn(realpathSync, 'native').mockImplementation((file) => {
+        if (
+          String(file).startsWith(
+            path.join(blocked, 'systemd', 'user') + path.sep,
+          )
+        )
+          throw failure;
+        return native(file);
+      });
       const { realpath, readdir, lstat } = fs;
       const check = (file: unknown) => {
         if (String(file).startsWith(blocked)) throw failure;
@@ -230,6 +261,10 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
         return readdir(file, options);
       });
       await assertRunnerDisconnected('/tmp/other.json');
+      await expect(add(path.join(blocked, 'systemd', 'user'))).rejects.toThrow(
+        /outside worker roots/,
+      );
+      await add(path.join(root, 'workspace'));
     },
   );
 
