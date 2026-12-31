@@ -379,6 +379,7 @@ function LiveHostWorkspace({
           session={session}
           taskLabel={options?.taskLabel}
           tree={options?.taskLabel === undefined ? undefined : options.tree}
+          isTouchActions={isTouchActions}
           onOpen={() => openSession(session)}
         />
       )}
@@ -442,11 +443,13 @@ function FanoutSessionRow({
   session,
   taskLabel,
   tree,
+  isTouchActions,
   onOpen,
 }: {
   session: DaemonSessionSummary;
   taskLabel: string | undefined;
   tree: SessionTreeRenderOptions | undefined;
+  isTouchActions: boolean;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
@@ -459,11 +462,16 @@ function FanoutSessionRow({
     : `${label} · ${session.sessionId.slice(0, 8)}`;
   return (
     <div
-      className={
-        tree?.depth === 1
-          ? `${sidebarStyles.sessionRow} ${sidebarStyles.sessionTreeRow}`
-          : sidebarStyles.sessionRow
-      }
+      className={[
+        sidebarStyles.sessionRow,
+        tree?.depth === 1 && sidebarStyles.sessionTreeRow,
+        tree &&
+          (tree.depth === 1 || tree.childCount > 0) &&
+          !isTouchActions &&
+          sidebarStyles.compactTreeRow,
+      ]
+        .filter(Boolean)
+        .join(' ')}
       data-session-tree-depth={tree?.depth}
       data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
       role="button"
