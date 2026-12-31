@@ -19,7 +19,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { copyFile, open } from 'node:fs/promises';
+import { copyFile, mkdtemp, open } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -82,6 +82,21 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
+});
+
+it('discards a file preview if the tracked file changes during inspection', async () => {
+  write('a.txt', 'first\n');
+  commit();
+  write('a.txt', 'second\n');
+  vi.mocked(mkdtemp).mockImplementationOnce(async () => {
+    write('a.txt', 'third version\n');
+    return mkdtempSync(join(tmpdir(), 'git-read-test-'));
+  });
+  await expect(
+    read({ operation: 'diffFile', path: 'a.txt' }),
+  ).rejects.toMatchObject({
+    code: 'workspace_git_unavailable',
+  });
 });
 
 it('matches daemon counts, numstat, deletions, renames and hunks without refreshing the index or refs', async () => {

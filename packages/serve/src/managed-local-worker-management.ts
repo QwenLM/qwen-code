@@ -431,7 +431,7 @@ async function javaOperatorPost(
   path: string,
   payload: Record<string, unknown>,
   signal = AbortSignal.timeout(15_000),
-): Promise<number> {
+): Promise<{ status: number; code?: string }> {
   const body = JSON.stringify(payload);
   const response = await fetch(`${java.internalUrl}${path}`, {
     method: 'POST',
@@ -445,8 +445,11 @@ async function javaOperatorPost(
     },
     body,
   });
+  if (response.status === 409) {
+    return { status: 409, code: await gatewayErrorCode(response) };
+  }
   await response.body?.cancel();
-  return response.status;
+  return { status: response.status };
 }
 
 class WorkspaceConflictError extends Error {}
@@ -464,45 +467,43 @@ async function confirmJavaWorkspace(
     actorId,
   );
   if (state !== 'absent') return state;
-  const baseKey = `pw-reg-${workspace.workspaceId}`;
-  // Use Gateway's first-registration key so Java can verify a legacy binding.
-  // Rebinds keep their existing receipt keys.
-  const storageKey =
-    workspace.registrationRevision === 1
-      ? `pw-storage-${createHash('sha256')
-          .update(
-            `${tenantId}\0${workspace.physicalKey}\0${workspace.workspaceId}`,
-          )
-          .digest('hex')
-          .slice(0, 32)}`
-      : `${baseKey}:storage`;
-  const storage = await javaOperatorPost(
-    java,
-    tenantId,
-    '/internal/managed-workspaces/v1/storage:register-external',
-    {
-      identity: {
-        providerId: workspace.providerId,
-        physicalKey: workspace.physicalKey,
-        registrationRevision: workspace.registrationRevision,
+  const bindingHash = createHash('sha256')
+    .update(`${tenantId}\0${workspace.physicalKey}\0${workspace.workspaceId}`)
+    .digest('hex')
+    .slice(0, 32);
+  const register = (idempotencyKey: string) =>
+    javaOperatorPost(
+      java,
+      tenantId,
+      '/internal/managed-workspaces/v1/storage:register-external',
+      {
+        identity: {
+          providerId: workspace.providerId,
+          physicalKey: workspace.physicalKey,
+          registrationRevision: workspace.registrationRevision,
+        },
+        alias: {
+          tenantWorkspaceId: workspace.workspaceId,
+          aliasPath: workspace.virtualMountRoot,
+          mountRoot: workspace.virtualMountRoot,
+          isolationClass: workspace.isolationClass,
+          privateOwnerActorId: actorId,
+          ownerSelfRecovery: true,
+        },
+        idempotencyKey,
+        requestId: randomUUID(),
       },
-      alias: {
-        tenantWorkspaceId: workspace.workspaceId,
-        aliasPath: workspace.virtualMountRoot,
-        mountRoot: workspace.virtualMountRoot,
-        isolationClass: workspace.isolationClass,
-        privateOwnerActorId: actorId,
-        ownerSelfRecovery: true,
-      },
-      idempotencyKey: storageKey,
-      requestId: randomUUID(),
-    },
-  );
-  if (storage === 409) throw new WorkspaceConflictError();
-  if (storage !== 200) {
+    );
+  let storage = await register(`pw-storage-${bindingHash}`);
+  // Older Serve versions registered rebinds under a different receipt key.
+  if (workspace.registrationRevision > 1 && storage.code === 'alias_conflict') {
+    storage = await register(`pw-reg-${workspace.workspaceId}:storage`);
+  }
+  if (storage.status === 409) throw new WorkspaceConflictError();
+  if (storage.status !== 200) {
     throw new Error('Java workspace registration failed');
   }
-  const materialized = await javaOperatorPost(
+  const { status: materialized } = await javaOperatorPost(
     java,
     tenantId,
     '/internal/managed-workspaces/v1/workspace:materialize-external',
@@ -510,7 +511,7 @@ async function confirmJavaWorkspace(
       registeredAliasId: workspace.workspaceId,
       displayName: workspace.displayName,
       ownerActorId: actorId,
-      idempotencyKey: `${baseKey}:workspace`,
+      idempotencyKey: `pw-workspace-${bindingHash}`,
       requestId: randomUUID(),
     },
   );
@@ -641,7 +642,7 @@ export function mountManagedLocalWorkerManagement(
     if (foregroundShellSupported === undefined) return;
     const update = writes.then(async () => {
       synced.delete(workspaceId);
-      const status = await javaOperatorPost(
+      const { status } = await javaOperatorPost(
         java,
         tenantId,
         '/internal/managed-workspaces/v1/storage:update-capabilities',
@@ -915,7 +916,7 @@ export function mountManagedLocalWorkerManagement(
             return;
           }
           if (action[2] === 'manage') {
-            const status = await javaOperatorPost(
+            const { status } = await javaOperatorPost(
               java,
               tenantId,
               '/internal/managed-workspaces/v1/workspace:manage-external',

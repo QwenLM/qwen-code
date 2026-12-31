@@ -70,11 +70,12 @@ function visible(state = 'active') {
       return Response.json({ workspaceId, state });
     });
 }
-function expectStateQueryIncludesRemoved() {
-  const body: unknown = JSON.parse(
-    String(upstream.mock.calls[1]?.[1]?.body ?? '{}'),
+function expectStateQuery(includeRemoved: boolean) {
+  const [url, init] = upstream.mock.calls[1]!;
+  expect(url).toBe(`${java.url}/api/agent/web-shell/v1/workspaces/get`);
+  expect(JSON.parse(String(init?.body))).toEqual(
+    includeRemoved ? { workspaceId, includeRemoved: true } : { workspaceId },
   );
-  expect(body).toMatchObject({ includeRemoved: true });
 }
 function post(route: string, body: object) {
   return request(app)
@@ -117,9 +118,7 @@ it('checks the owned binding and signed Java visibility before Git and projects 
       },
     },
   ]);
-  expect(upstream.mock.calls[1]?.[0]).toBe(
-    `${java.url}/api/agent/web-shell/v1/workspaces/get`,
-  );
+  expectStateQuery(false);
   expect(
     new Headers(upstream.mock.calls[1]?.[1]?.headers).get('X-Qwen-Signature'),
   ).toMatch(/^v1=/);
@@ -176,23 +175,57 @@ it('blocks foreign bindings, missing grants and archived Git', async () => {
   expect(upstream).toHaveBeenCalledTimes(5);
 });
 
-it('keeps the original storage receipt key when backfilling a later revision', async () => {
-  upstream
-    .mockResolvedValueOnce(Response.json(workspace))
-    .mockResolvedValueOnce(new Response(null, { status: 404 }))
-    .mockResolvedValueOnce(Response.json({}))
-    .mockResolvedValueOnce(Response.json({}))
-    .mockResolvedValueOnce(Response.json({ workspaceId, state: 'active' }));
-  await request(app)
-    .post('/v1/personal-workers/workspaces')
-    .set('Authorization', 'Bearer test')
-    .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
-    .expect(200, workspace);
-  expect(JSON.parse(String(upstream.mock.calls[2]?.[1]?.body))).toMatchObject({
-    idempotencyKey: `pw-reg-${workspaceId}:storage`,
-    identity: { registrationRevision: 7 },
-  });
-});
+it.each(['gateway', 'legacy', 'conflict'])(
+  'checks the storage receipt before backfilling revision 7 (%s)',
+  async (prior) => {
+    const hash = '4df27e7d55ee88634c6c279d0d067609';
+    const conflict = (code: string) =>
+      Response.json({ error: { code } }, { status: 409 });
+    upstream
+      .mockResolvedValueOnce(Response.json(workspace))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    if (prior !== 'gateway') {
+      upstream.mockResolvedValueOnce(conflict('alias_conflict'));
+    }
+    upstream
+      .mockResolvedValueOnce(
+        prior === 'conflict'
+          ? conflict('idempotency_conflict')
+          : Response.json({}),
+      )
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({ workspaceId, state: 'active' }));
+    await request(app)
+      .post('/v1/personal-workers/workspaces')
+      .set('Authorization', 'Bearer test')
+      .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
+      .expect(prior === 'conflict' ? 409 : 200);
+    const body = (index: number) =>
+      JSON.parse(String(upstream.mock.calls[index]?.[1]?.body)) as Record<
+        string,
+        unknown
+      >;
+    expect(body(2)).toMatchObject({
+      idempotencyKey: `pw-storage-${hash}`,
+      identity: { registrationRevision: 7 },
+    });
+    if (prior !== 'gateway') {
+      expect(body(3)).toMatchObject({
+        idempotencyKey: `pw-reg-${workspaceId}:storage`,
+        identity: body(2)['identity'],
+        alias: body(2)['alias'],
+      });
+    }
+    if (prior === 'conflict') {
+      expect(upstream).toHaveBeenCalledTimes(4);
+      return;
+    }
+    expect(body(prior === 'gateway' ? 3 : 4)).toMatchObject({
+      registeredAliasId: workspaceId,
+      idempotencyKey: `pw-workspace-${hash}`,
+    });
+  },
+);
 
 it('finishes interrupted removal on explicit rebind without reusing the old ID', async () => {
   const id = 'pw_48d13e299c41507e';
@@ -214,7 +247,7 @@ it('finishes interrupted removal on explicit rebind without reusing the old ID',
     .set('Authorization', 'Bearer test')
     .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
     .expect(200, next);
-  expectStateQueryIncludesRemoved();
+  expectStateQuery(true);
   expect(upstream.mock.calls[2]).toMatchObject([
     `${gateway}${path}/manage`,
     {
@@ -279,7 +312,7 @@ it('treats remove of a workspace already removed in both stores as idempotent 20
       Response.json({ workspaceId: workspace.workspaceId, state: 'removed' }),
     );
   await post('manage', { operation: 'remove' }).expect(200, { ok: true });
-  expectStateQueryIncludesRemoved();
+  expectStateQuery(true);
   expect(upstream).toHaveBeenCalledTimes(2);
 });
 
@@ -416,6 +449,7 @@ it('renames through the operator first, then forwards only server-fenced data', 
     ownerActorId: 'other',
     requestId: 'other',
   }).expect(200, { ok: true });
+  expectStateQuery(false);
   expect(upstream.mock.calls[2]).toMatchObject([
     `${java.internalUrl}/internal/managed-workspaces/v1/workspace:manage-external`,
     {
@@ -464,7 +498,7 @@ it('retries a transient removal failure without refreshing the binding revision'
     200,
     { ok: true },
   );
-  expectStateQueryIncludesRemoved();
+  expectStateQuery(true);
   expect(
     JSON.parse(String(upstream.mock.calls[2]?.[1]?.body)),
   ).not.toHaveProperty('displayName');

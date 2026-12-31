@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
+import { workspaceIdentity } from './personal-worker-git-legacy.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
 
 vi.mock('node:child_process', { spy: true });
@@ -456,5 +457,20 @@ describe('PersonalWorkerWorkspaceGit', () => {
     });
     expect(capReply.status).toBe(200);
     expect(JSON.parse(capReply.body ?? '{}')).toEqual({ workspaceGit: 1 });
+
+    const { markerId } = await workspaceIdentity(repoDir);
+    const legacy = await noShellAgent.handleRequest({
+      requestId: 'req-legacy',
+      kind: 'WORKSPACE_GIT',
+      method: 'POST',
+      path: '/workspace-git',
+      headers: {},
+      body: JSON.stringify({ path: repoDir, markerId, operation: 'status' }),
+    });
+    expect(legacy.status).toBe(200);
+    expect(JSON.parse(legacy.body ?? '{}')).toEqual({
+      branch: 'main',
+      changed: 0,
+    });
   });
 });
