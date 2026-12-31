@@ -793,16 +793,23 @@ export class PermissionManager {
     };
 
     const cwd = ctx.cwd ?? this.config.getCwd?.();
-    const rest =
+    if (
       cwd !== undefined &&
       ctx.command !== undefined &&
-      ctx.shellReadCommand === undefined &&
-      this.evaluateSingle({ ...ctx, command: subCommands[0] }) === 'default'
-        ? await skipRedundantDirectoryChange(ctx.command, subCommands, cwd)
-        : null;
-    if (rest) {
-      subCommands = rest.parts;
-      ctx = { ...ctx, command: rest.command };
+      ctx.shellReadCommand === undefined
+    ) {
+      const firstDecision = this.evaluateSingle({
+        ...ctx,
+        command: subCommands[0],
+      });
+      const rest =
+        firstDecision === 'default' || firstDecision === 'allow'
+          ? await skipRedundantDirectoryChange(ctx.command, subCommands, cwd)
+          : null;
+      if (rest) {
+        subCommands = rest.parts;
+        ctx = { ...ctx, command: rest.command };
+      }
     }
 
     let mostRestrictive: ResolvedDecision = 'allow';

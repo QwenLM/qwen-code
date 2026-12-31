@@ -1553,18 +1553,25 @@ export function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
 
 /** Whether a command is a `cd` into the directory it already runs in. */
 function staysInDirectory(command: SyntaxNode, cwd: string): boolean {
-  const [target, ...others] = getArgumentNodes(command);
-  if (getCommandName(command) !== 'cd' || !target || others.length > 0) {
-    return false;
-  }
-  if (collectDescendants(target, SHELL_EXPANSION_TYPES).length > 0) {
+  const args = getArgumentNodes(command);
+  const [target] = args;
+  if (
+    getCommandName(command) !== 'cd' ||
+    !target ||
+    args.length !== 1 ||
+    !isSimpleShellCommand(command, args) ||
+    !['word', 'raw_string', 'string'].includes(target.type) ||
+    !hasOnlyAllowedArgumentExpansions(target, () => false)
+  ) {
     return false;
   }
   const directory = getWordValue(target);
   // CDPATH can lead any other relative path elsewhere.
+  // In an absolute path, Bash can follow a link before a parent component.
   return (
     directory === '.' ||
     (path.isAbsolute(directory) &&
+      !directory.split(/[\\/]/).includes('..') &&
       path.resolve(directory) === path.resolve(cwd))
   );
 }
@@ -1579,17 +1586,20 @@ export async function skipRedundantDirectoryChange(
   cwd: string,
 ): Promise<{ command: string; parts: string[] } | null> {
   const [first, ...others] = parts;
-  if (!first || !/^cd\s/.test(first)) return null;
+  if (!first || !/^cd[ \t]/.test(first)) return null;
   const text = command.trimStart();
   const rest =
     text.startsWith(first) &&
     /^\s*&&\s*([\s\S]+)$/.exec(text.slice(first.length))?.[1];
   if (!rest) return null;
-  const tree = await parseShellCommand(first);
+  const tree = await parseShellCommand(first).catch(() => null);
+  if (!tree) return null;
   try {
-    const [node] = tree.rootNode.namedChildren;
-    return !tree.rootNode.hasError &&
-      tree.rootNode.namedChildCount === 1 &&
+    const { rootNode } = tree;
+    const [node] = rootNode.namedChildren;
+    return !rootNode.hasError &&
+      getShellTreeMismatch(rootNode, first) === undefined &&
+      rootNode.namedChildCount === 1 &&
       node?.type === 'command' &&
       staysInDirectory(node, cwd)
       ? { command: rest, parts: others }
