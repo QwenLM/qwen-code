@@ -10,7 +10,26 @@ export interface TeamCopy {
   gate: {
     teamAccount: string;
     workspaces: string;
-    memberNotice: string;
+  };
+  workspace: {
+    active: string;
+    draining: string;
+    removed: string;
+    NONE: string;
+    READER: string;
+    OPERATOR: string;
+    OWNER: string;
+    save: string;
+    revoke: string;
+    manage: string;
+    access: string;
+    saved: string;
+    created: (sessionId: string) => string;
+    empty: string;
+    canCreate: string;
+    cannotCreate: string;
+    create: string;
+    loadMore: string;
   };
   login: {
     checking: string;
@@ -89,8 +108,26 @@ const EN: TeamCopy = {
   gate: {
     teamAccount: 'Team & account',
     workspaces: 'Workspaces',
-    memberNotice:
-      'This preview supports account management only. Workspace access is not available yet.',
+  },
+  workspace: {
+    active: 'Active',
+    draining: 'Draining',
+    removed: 'Removed',
+    NONE: 'No access',
+    READER: 'Reader',
+    OPERATOR: 'Operator',
+    OWNER: 'Owner',
+    save: 'Save',
+    revoke: 'Revoke',
+    manage: 'Manage access',
+    access: 'Access',
+    saved: 'Access saved.',
+    created: (id) => `Empty session created: ${id}`,
+    empty: 'No authorized workspaces',
+    canCreate: 'Can create sessions',
+    cannotCreate: 'Cannot create sessions',
+    create: 'Create empty session',
+    loadMore: 'Load more',
   },
   login: {
     checking: 'Checking sign-in status…',
@@ -173,7 +210,26 @@ const ZH_CN: TeamCopy = {
   gate: {
     teamAccount: '团队与账号',
     workspaces: '工作区',
-    memberNotice: '当前预览版仅开放个人账号管理，工作区尚未开放。',
+  },
+  workspace: {
+    active: '活跃',
+    draining: '排空中',
+    removed: '已移除',
+    NONE: '未授权',
+    READER: '只读',
+    OPERATOR: '操作员',
+    OWNER: '所有者',
+    save: '保存',
+    revoke: '撤权',
+    manage: '管理权限',
+    access: '权限',
+    saved: '权限已保存。',
+    created: (id) => `已创建空会话：${id}`,
+    empty: '暂无授权工作区',
+    canCreate: '可创建会话',
+    cannotCreate: '不可创建会话',
+    create: '创建空会话',
+    loadMore: '加载更多',
   },
   login: {
     checking: '正在检查登录状态…',
@@ -252,7 +308,26 @@ const ZH_TW: TeamCopy = {
   gate: {
     teamAccount: '團隊與帳號',
     workspaces: '工作區',
-    memberNotice: '目前預覽版僅開放個人帳號管理，工作區尚未開放。',
+  },
+  workspace: {
+    active: '使用中',
+    draining: '正在清空',
+    removed: '已移除',
+    NONE: '未授權',
+    READER: '唯讀',
+    OPERATOR: '操作員',
+    OWNER: '擁有者',
+    save: '儲存',
+    revoke: '撤銷權限',
+    manage: '管理權限',
+    access: '權限',
+    saved: '已儲存權限。',
+    created: (id) => `已建立空白工作階段：${id}`,
+    empty: '目前沒有已授權的工作區',
+    canCreate: '可建立工作階段',
+    cannotCreate: '無法建立工作階段',
+    create: '建立空白工作階段',
+    loadMore: '載入更多',
   },
   login: {
     checking: '正在檢查登入狀態…',
@@ -331,8 +406,26 @@ const JA: TeamCopy = {
   gate: {
     teamAccount: 'チームとアカウント',
     workspaces: 'ワークスペース',
-    memberNotice:
-      'このプレビューでは個人アカウント管理のみ利用できます。ワークスペースはまだ利用できません。',
+  },
+  workspace: {
+    active: '稼働中',
+    draining: '停止処理中',
+    removed: '削除済み',
+    NONE: 'アクセス権なし',
+    READER: '閲覧者',
+    OPERATOR: '操作者',
+    OWNER: '所有者',
+    save: '保存',
+    revoke: '権限を取り消す',
+    manage: '権限を管理',
+    access: 'アクセス権',
+    saved: '権限を保存しました。',
+    created: (id) => `空のセッションを作成しました：${id}`,
+    empty: 'アクセスできるワークスペースはありません',
+    canCreate: 'セッションを作成できます',
+    cannotCreate: 'セッションを作成できません',
+    create: '空のセッションを作成',
+    loadMore: 'さらに読み込む',
   },
   login: {
     checking: 'ログイン状態を確認しています…',
@@ -419,8 +512,26 @@ const RU: TeamCopy = {
   gate: {
     teamAccount: 'Команда и аккаунт',
     workspaces: 'Рабочие области',
-    memberNotice:
-      'В этом предпросмотре доступно только управление личным аккаунтом. Доступ к рабочим областям пока недоступен.',
+  },
+  workspace: {
+    active: 'Активна',
+    draining: 'Завершение работы',
+    removed: 'Удалена',
+    NONE: 'Нет доступа',
+    READER: 'Читатель',
+    OPERATOR: 'Оператор',
+    OWNER: 'Владелец',
+    save: 'Сохранить',
+    revoke: 'Отозвать доступ',
+    manage: 'Управление доступом',
+    access: 'Доступ',
+    saved: 'Права доступа сохранены.',
+    created: (id) => `Создана пустая сессия: ${id}`,
+    empty: 'Нет доступных рабочих областей',
+    canCreate: 'Можно создавать сессии',
+    cannotCreate: 'Нельзя создавать сессии',
+    create: 'Создать пустую сессию',
+    loadMore: 'Загрузить ещё',
   },
   login: {
     checking: 'Проверка состояния входа…',
@@ -505,8 +616,26 @@ const AR: TeamCopy = {
   gate: {
     teamAccount: 'الفريق والحساب',
     workspaces: 'مساحات العمل',
-    memberNotice:
-      'تدعم هذه المعاينة إدارة الحساب الشخصي فقط. الوصول إلى مساحات العمل غير متاح بعد.',
+  },
+  workspace: {
+    active: 'نشطة',
+    draining: 'جارٍ إيقافها',
+    removed: 'تمت إزالتها',
+    NONE: 'لا توجد صلاحية',
+    READER: 'قارئ',
+    OPERATOR: 'مشغّل',
+    OWNER: 'مالك',
+    save: 'حفظ',
+    revoke: 'سحب الصلاحية',
+    manage: 'إدارة الصلاحيات',
+    access: 'الصلاحية',
+    saved: 'تم حفظ الصلاحيات.',
+    created: (id) => `تم إنشاء جلسة فارغة: ${id}`,
+    empty: 'لا توجد مساحات عمل مصرح بها',
+    canCreate: 'يمكن إنشاء جلسات',
+    cannotCreate: 'لا يمكن إنشاء جلسات',
+    create: 'إنشاء جلسة فارغة',
+    loadMore: 'تحميل المزيد',
   },
   login: {
     checking: 'جارٍ التحقق من حالة تسجيل الدخول…',

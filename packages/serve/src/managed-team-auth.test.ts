@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PassThrough } from 'node:stream';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -52,7 +53,10 @@ function fixture(needsSetup = false) {
       accounts.set(id, { ...user, enabled });
     }),
   };
-  const { router, resolve } = createTeamAuth(users as TeamUsers, 'initial');
+  const { router, resolve, trackSocket } = createTeamAuth(
+    users as TeamUsers,
+    'initial',
+  );
   const api = request(express().use('/team', router));
   async function login(user = member): Promise<string> {
     const res = await api
@@ -62,10 +66,47 @@ function fixture(needsSetup = false) {
     expect(res.body).toEqual({ user, token: expect.any(String) });
     return res.body.token;
   }
-  return { api, users, resolve, login, accounts };
+  return { api, users, resolve, login, accounts, trackSocket };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it('closes idle sockets at session expiry without another request', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const { login, trackSocket } = fixture();
+  const token = await login(admin);
+  const socket = new PassThrough();
+  expect(trackSocket(token, socket)).toBe(true);
+  vi.advanceTimersByTime(12 * 3600_000 - 1);
+  expect(socket.destroyed).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(socket.destroyed).toBe(true);
+  expect(trackSocket(token, new PassThrough())).toBe(false);
+});
+
+it('closes only the logged-out session, then all remaining sockets on password change', async () => {
+  const { api, login, trackSocket } = fixture();
+  const first = await login(admin);
+  const second = await login(admin);
+  const sockets = [new PassThrough(), new PassThrough(), new PassThrough()];
+  trackSocket(first, sockets[0]);
+  trackSocket(second, sockets[1]);
+  trackSocket(second, sockets[2]);
+  await api
+    .post('/team/auth/logout')
+    .auth(first, { type: 'bearer' })
+    .expect(204);
+  expect(sockets.map((s) => s.destroyed)).toEqual([true, false, false]);
+  await api
+    .put('/team/auth/password')
+    .auth(second, { type: 'bearer' })
+    .send({ currentPassword: password, password: 'replacement' })
+    .expect(204);
+  expect(sockets.every((s) => s.destroyed)).toBe(true);
+});
 
 it('requires the bootstrap bearer, serializes setup and never accepts it as a session', async () => {
   const { api, users, resolve } = fixture(true);

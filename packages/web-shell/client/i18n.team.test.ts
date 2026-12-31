@@ -38,8 +38,8 @@ describe('agent team panel i18n catalog parity', () => {
 
 function flatten(copy: TeamCopy) {
   const strings: Record<string, string> = {};
-  for (const section of ['gate', 'login', 'account', 'members'] as const) {
-    for (const [key, value] of Object.entries(copy[section])) {
+  for (const [section, labels] of Object.entries(copy)) {
+    for (const [key, value] of Object.entries(labels)) {
       strings[`${section}.${key}`] =
         typeof value === 'function'
           ? (value as (username: string) => string)('alice')

@@ -5,12 +5,17 @@
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Duplex } from 'node:stream';
 import express, { type Request, type Response } from 'express';
 import {
   reachesPasswordComparison,
   type TeamUser,
   type TeamUsers,
 } from './managed-team-users.js';
+import {
+  mountTeamWorkspaces,
+  type TeamWorkspaceConfig,
+} from './managed-team-workspaces.js';
 
 const statuses = new Map([
   ['invalid_input', 400],
@@ -39,9 +44,21 @@ function publicUser({ actorId, username, role, enabled }: TeamUser) {
 
 const MAX_CONCURRENT_LOGINS_PER_ADDRESS = 4;
 
-export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
+export function createTeamAuth(
+  users: TeamUsers,
+  bootstrapToken: string,
+  workspace?: TeamWorkspaceConfig,
+) {
   const router: express.Router = express.Router();
-  const sessions = new Map<string, { actorId: string; expires: number }>();
+  const sessions = new Map<
+    string,
+    {
+      actorId: string;
+      expires: number;
+      sockets: Set<Duplex>;
+      timer?: NodeJS.Timeout;
+    }
+  >();
   const failures = new Map<string, { count: number; expires: number }>();
   const activeLogins = new Map<string, number>();
   const bootstrap = Buffer.from(bootstrapToken);
@@ -80,13 +97,39 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     if (!session) return undefined;
     const user = users.get(session.actorId);
     if (session.expires > Date.now() && user?.enabled) return user;
-    sessions.delete(token);
+    invalidate(token);
     return undefined;
+  }
+
+  function invalidate(token: string) {
+    const session = sessions.get(token);
+    if (!session) return;
+    sessions.delete(token);
+    clearTimeout(session.timer);
+    for (const socket of session.sockets) socket.destroy();
+  }
+
+  function trackSocket(token: string, socket: Duplex): boolean {
+    const session = sessions.get(token);
+    if (!session || !resolve(token)) return false;
+    session.timer ??= setTimeout(
+      () => invalidate(token),
+      session.expires - Date.now(),
+    ).unref();
+    session.sockets.add(socket);
+    socket.once('close', () => {
+      session.sockets.delete(socket);
+      if (!session.sockets.size) {
+        clearTimeout(session.timer);
+        delete session.timer;
+      }
+    });
+    return true;
   }
 
   function revoke(actorId: string) {
     for (const [token, session] of sessions) {
-      if (session.actorId === actorId) sessions.delete(token);
+      if (session.actorId === actorId) invalidate(token);
     }
   }
 
@@ -94,12 +137,13 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     if (!user?.enabled) throw new Error('invalid_credentials');
     const now = Date.now();
     for (const [token, session] of sessions) {
-      if (session.expires <= now) sessions.delete(token);
+      if (session.expires <= now) invalidate(token);
     }
     const token = randomBytes(32).toString('base64url');
     sessions.set(token, {
       actorId: user.actorId,
       expires: now + 12 * 60 * 60_000,
+      sockets: new Set(),
     });
     res.json({ user: publicUser(user), token });
   }
@@ -251,7 +295,7 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
   router.post(
     '/auth/logout',
     authenticated((req, res) => {
-      sessions.delete(bearer(req));
+      invalidate(bearer(req));
       res.sendStatus(204);
     }),
   );
@@ -303,6 +347,7 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
       res.sendStatus(204);
     }, true),
   );
+  if (workspace) mountTeamWorkspaces(router, users, resolve, workspace);
   router.use((_req, res) => {
     res.status(404).json({ error: 'not_found' });
   });
@@ -317,7 +362,7 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     res.status(status ?? 500).json({ error: status ? code : 'internal_error' });
   };
   router.use(handleError);
-  return { router, resolve };
+  return { router, resolve, trackSocket };
 }
 
 export type TeamAuth = ReturnType<typeof createTeamAuth>;

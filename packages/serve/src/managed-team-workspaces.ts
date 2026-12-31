@@ -1,0 +1,119 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { Router } from 'express';
+import { z } from 'zod';
+import { signedManagedHeaders } from './managed-local-signed-headers.js';
+import type { ManagedLocalWebOptions } from './managed-local-web.js';
+import type { TeamUser, TeamUsers } from './managed-team-users.js';
+
+const workspaceId = z.string().trim().min(1).max(256);
+const selection = z.strictObject({ workspaceId });
+const assignment = selection.extend({
+  actorId: z.uuidv4(),
+  role: z.enum(['READER', 'OPERATOR', 'NONE']),
+});
+const page = z.strictObject({
+  limit: z.number().int().min(1).max(50),
+  cursor: z.string().max(4096).nullish(),
+});
+const create = selection.extend({ idempotencyKey: z.uuidv4() });
+
+export type TeamWorkspaceConfig = Pick<
+  ManagedLocalWebOptions,
+  'javaUrl' | 'tenantId' | 'signingKey' | 'actorId' | 'agentId'
+>;
+export function mountTeamWorkspaces(
+  router: Router,
+  users: TeamUsers,
+  resolve: (token: string) => TeamUser | undefined,
+  config: TeamWorkspaceConfig,
+) {
+  const prefix = '/api/agent/web-shell/v1';
+  function route(
+    endpoint: string,
+    path: string,
+    schema: z.ZodType,
+    adminOnly = false,
+  ) {
+    router.post(endpoint, async (req, res) => {
+      const user = resolve(
+        /^Bearer +([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '',
+      );
+      if (!user?.enabled) {
+        res.status(401).json({ error: 'invalid_credentials' });
+        return;
+      }
+      if (
+        adminOnly &&
+        (user.role !== 'ADMIN' || user.actorId !== config.actorId)
+      ) {
+        res.status(403).json({ error: 'forbidden' });
+        return;
+      }
+      const input = schema.safeParse(req.body);
+      if (!input.success) {
+        res.status(400).json({ error: 'invalid_input' });
+        return;
+      }
+      if (schema === assignment) {
+        const { actorId, role } = assignment.parse(input.data);
+        const target = users.get(actorId);
+        if (target?.role !== 'MEMBER' || (!target.enabled && role !== 'NONE')) {
+          res.status(400).json({ error: 'invalid_input' });
+          return;
+        }
+      }
+      let payload = input.data;
+      if (schema === create) {
+        const { workspaceId, idempotencyKey } = create.parse(input.data);
+        payload = {
+          agentId: config.agentId,
+          idempotencyKey,
+          workspace: { workspaceId },
+        };
+      }
+      const body = Buffer.from(JSON.stringify(payload));
+      const response = await fetch(new URL(path, config.javaUrl), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...signedManagedHeaders({
+            method: 'POST',
+            path,
+            body,
+            signingKey: config.signingKey,
+            tenantId: config.tenantId,
+            actorId: user.actorId,
+          }),
+        },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        res.status(response.status).json({ error: 'workspace_request_failed' });
+        return;
+      }
+      res.status(response.status).json(await response.json());
+    });
+  }
+  route('/workspaces/query', `${prefix}/workspaces/query`, page);
+  route('/workspaces/sessions/create', `${prefix}/sessions/create`, create);
+  route(
+    '/workspaces/members/query',
+    `/internal/managed-workspaces/v1/members/query`,
+    selection,
+    true,
+  );
+  route(
+    '/workspaces/members/set',
+    `/internal/managed-workspaces/v1/members/set`,
+    assignment,
+    true,
+  );
+}
