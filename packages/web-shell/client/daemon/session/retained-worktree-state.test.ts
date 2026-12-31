@@ -50,4 +50,21 @@ describe('createRetainedWorktreeTracker', () => {
     });
     expect(connection.transcriptTooLarge).toBeUndefined();
   });
+
+  it('treats a retained failure from an earlier load generation as stale', () => {
+    const pendingSessionLoadIdRef = { current: 7 };
+    const tracker = createRetainedWorktreeTracker(
+      pendingSessionLoadIdRef,
+      { current: undefined },
+      () => {},
+    );
+    tracker.track({ kind: 'workspace', cwd: '/secondary' }, 'session-b');
+    pendingSessionLoadIdRef.current += 1;
+    const error = new DaemonHttpError(
+      409,
+      { code: 'worktree_restore_unavailable', sessionId: 'session-b' },
+      'retained',
+    );
+    expect(tracker.resolve(error, true, 'session-b')).toBe('stale');
+  });
 });
