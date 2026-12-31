@@ -610,8 +610,10 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
 
   async invalidateReadCache(paths?: readonly string[]): Promise<void> {
     if (paths) {
-      for (const filePath of paths)
+      for (const filePath of paths) {
+        if (this.settings.resolveAttachmentRead?.(filePath)) continue;
         this.readHashes.delete(this.remotePath(filePath));
+      }
     } else {
       this.readHashes.clear();
     }

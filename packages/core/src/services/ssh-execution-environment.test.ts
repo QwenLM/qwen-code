@@ -180,6 +180,13 @@ describe('SshExecutionEnvironment', () => {
     expect(transport.request).not.toHaveBeenCalled();
     expect((await read()).llmContent).toBe(files.get(remoteFile));
     expect(transport.request).toHaveBeenCalledOnce();
+
+    await environment.invalidateReadCache([file, remoteFile]);
+    expect(load).toHaveBeenCalledOnce();
+    await expectNeedsRead(ToolNames.WRITE_FILE, {
+      file_path: remoteFile,
+      content: 'overwrite',
+    });
   });
 
   it('bounds attachment output and never retries a failed attachment read on SSH', async () => {
