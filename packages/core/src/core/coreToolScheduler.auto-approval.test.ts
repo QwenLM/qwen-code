@@ -19,10 +19,10 @@ import {
 import { MockTool } from '../test-utils/mock-tool.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { ToolNames } from '../tools/tool-names.js';
+import type { ToolCallRequestInfo } from '../index.js';
 import type {
   AnyDeclarativeTool,
   ToolCallConfirmationDetails,
-  ToolCallRequestInfo,
   ToolInvocation,
   ToolResult,
 } from '../tools/tools.js';
