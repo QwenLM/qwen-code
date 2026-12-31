@@ -29,6 +29,12 @@ import type {
   SessionLoadUpdatesResult,
   SessionTranscriptPage,
 } from '@qwen-code/acp-protocol/child/families/history.js';
+import {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+} from '@qwen-code/acp-protocol/child/load-replay.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   SERVE_STATUS_EXT_METHODS,
@@ -70,6 +76,12 @@ export const SESSION_TRANSCRIPT_MAX_FILE_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES = 16 * 1024 * 1024;
 export const UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES = 64 * 1024 * 1024 - 4 * 1024;
+export {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  LOAD_REPLAY_VERSION,
+};
 export const ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET = 65_536;
 
 const USER_PROMPT_SUBMIT_CONTEXT_OPEN = '<qwen:user-prompt-submit-context>';
@@ -3249,9 +3261,6 @@ export async function handleSessionStats(
   });
 }
 
-export const LOAD_REPLAY_BULK_MODE = 'bulk';
-export const LOAD_REPLAY_VERSION = 1 as const;
-export const LOAD_REPLAY_MAX_UPDATES = 10_000;
 export const LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES = 16 * 1024;
 
 export interface LoadReplayPayload {
@@ -3261,6 +3270,77 @@ export interface LoadReplayPayload {
   readonly hasMore?: boolean;
   readonly partial?: true;
   readonly replayError?: string;
+}
+
+export async function loadSessionTranscriptRecords(
+  sessionId: string,
+  cwd: string | undefined,
+  host: SessionDataHost,
+): Promise<readonly ProjectedChatRecord[] | undefined> {
+  const normalizedId = normalizeSessionId(sessionId);
+  const loaded = await loadProjectedTranscript(normalizedId, cwd, host, {
+    flushLive: true,
+  });
+  return loaded?.projected.records;
+}
+
+export function selectVisibleHistoryRecords(
+  records: readonly ProjectedChatRecord[],
+  hideInheritedHistory: boolean,
+): ProjectedChatRecord[] {
+  return hideInheritedHistory
+    ? records.filter((record) => record.forkedFrom === undefined)
+    : [...records];
+}
+
+export function appendRecoveredShellNoticesToReplayPayload<
+  TNotice extends { readonly update: SessionUpdate },
+>(
+  payload: LoadReplayPayload,
+  notices: readonly TNotice[],
+  options: {
+    readonly maxBytes?: number;
+    readonly maxUpdates?: number;
+  } = {},
+): {
+  readonly payload: LoadReplayPayload;
+  readonly includedNotices: TNotice[];
+  readonly overflowNotices: TNotice[];
+} {
+  if (notices.length === 0) {
+    return { payload, includedNotices: [], overflowNotices: [] };
+  }
+  const maxBytes =
+    options.maxBytes ??
+    UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES - LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES;
+  const maxUpdates = options.maxUpdates ?? LOAD_REPLAY_MAX_UPDATES;
+  let updates = [...payload.updates];
+  const includedNotices: TNotice[] = [];
+  const overflowNotices: TNotice[] = [];
+  let bytesExhausted = false;
+  for (const notice of notices) {
+    if (bytesExhausted || updates.length >= maxUpdates) {
+      overflowNotices.push(notice);
+      continue;
+    }
+    const nextUpdates = [...updates, notice.update];
+    const nextBytes = Buffer.byteLength(
+      JSON.stringify({ ...payload, updates: nextUpdates }),
+      'utf8',
+    );
+    if (nextBytes <= maxBytes) {
+      updates = nextUpdates;
+      includedNotices.push(notice);
+    } else {
+      bytesExhausted = true;
+      overflowNotices.push(notice);
+    }
+  }
+  return {
+    payload: includedNotices.length > 0 ? { ...payload, updates } : payload,
+    includedNotices,
+    overflowNotices,
+  };
 }
 
 export async function buildSessionLoadReplayPayload(
@@ -3528,9 +3608,13 @@ export async function handleSessionLoadUpdates(
     loaded.projected.complete &&
     !busyBeforeRead &&
     !isSessionBusy(host, sessionId);
+  const visibleRecords = selectVisibleHistoryRecords(
+    loaded.projected.records,
+    host.shouldHideInheritedHistory?.(sessionId) === true,
+  );
   const updates =
-    loaded.projected.records.length > 0
-      ? projectRecordsToSessionUpdates(loaded.projected.records, {
+    visibleRecords.length > 0
+      ? projectRecordsToSessionUpdates(visibleRecords, {
           finalizeDangling,
         })
       : [];
