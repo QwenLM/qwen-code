@@ -135,6 +135,22 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       expect.any(AbortSignal),
     );
   });
+  it('keeps the combined stop window within the systemctl timer budget', async () => {
+    const max = Math.floor(2_147_483_647 / 1000) - 300 - 30;
+    for (const overrides of [
+      { drainTimeoutSeconds: max - 29 },
+      { shutdownGraceSeconds: 1e21 },
+      { drainTimeoutSeconds: 1e21 },
+    ]) {
+      await writeManager(overrides);
+      await expect(parse('enable', ...args)).rejects.toThrow(/stop window/);
+    }
+    expect(service).not.toHaveBeenCalled();
+    await writeManager({ drainTimeoutSeconds: max - 30 });
+    await parse('enable', ...args);
+    expect(service.mock.calls[0][2]).toBe(max);
+  });
+
   it('validates Fleet storage settings without starting a standalone manager', async () => {
     await writeManager({ storage: { mode: 'soft', bytes: 1024 } });
     await parse('enable', ...args);

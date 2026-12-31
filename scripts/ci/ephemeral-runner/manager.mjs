@@ -26,6 +26,9 @@ const FLEET_LOG = new RegExp(
   `^qwen-(${FLEET_POOL_PATTERN})-\\d+-(?:orphan|${INSTANCE_ID_PATTERN})-`,
 );
 const MAX_SLOTS = 64;
+// The CLI adds 300 s for systemd cleanup and 30 s for systemctl to return.
+// Keep the combined deadline within Node's signed 32-bit timer limit.
+const MAX_STOP_WINDOW_SECONDS = Math.floor(2_147_483_647 / 1000) - 300 - 30;
 const releasedLockTokens = new Set();
 
 const sleep = (ms) =>
@@ -251,6 +254,14 @@ export function validateManagerConfig(c) {
       (!Number.isFinite(c.stallAlertSeconds) || c.stallAlertSeconds < 1))
   )
     throw new Error('Invalid manager configuration');
+  if (
+    Math.ceil((c.drainTimeoutSeconds ?? 0) + c.shutdownGraceSeconds) >
+    MAX_STOP_WINDOW_SECONDS
+  ) {
+    throw new Error(
+      `Invalid manager configuration: the combined drain and shutdown stop window must not exceed ${MAX_STOP_WINDOW_SECONDS} seconds.`,
+    );
+  }
   const positive = (n) => Number.isSafeInteger(n) && n > 0;
   if (
     (c.minFreeInodes !== undefined &&

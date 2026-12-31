@@ -347,7 +347,9 @@ A refused retirement keeps the container draining and restarts the idle window:
 assigned, 403/404/429 is an unknown answer subject to the same pool budget,
 and any other failure fails closed.
 The drain window is added to `shutdownGraceSeconds`, which remains the final
-forced-cleanup bound; keep the sum below the unit's `TimeoutStopSec` (the
+forced-cleanup bound. The combined window cannot exceed 2,147,153 seconds.
+This leaves 300 seconds for systemd cleanup and 30 seconds for the stop command
+within the CLI timer limit. Keep the sum below the unit's `TimeoutStopSec` (the
 supplied unit allows 55 minutes). A job that outlives the window is stopped and
 the slot logs `drain window elapsed`, so size the window against the longest
 routed job. JIT labels are read-only, so removing the scheduling label is not an

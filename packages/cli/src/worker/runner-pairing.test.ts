@@ -93,6 +93,29 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
+  it.each(['XDG_CONFIG_DIRS', 'XDG_DATA_HOME', 'XDG_DATA_DIRS'])(
+    'inspects user.control below %s',
+    async (key) => {
+      const shared = path.join(root, 'shared');
+      vi.stubEnv(key, shared);
+      file = path.join(shared, 'systemd', 'user.control', unit);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await install();
+      await expect(assertRunnerDisconnected(configPath)).rejects.toThrow(file);
+    },
+  );
+
+  it('reserves split-usr units and system-wide control directories', async () => {
+    for (const dir of [
+      '/lib/systemd/user',
+      '/lib/systemd/user.control',
+      '/etc/systemd/user.control',
+      '/run/systemd/user.control',
+    ]) {
+      await expect(add(dir)).rejects.toThrow(/outside worker roots/);
+    }
+  });
+
   it('isolates fixture units from existing units outside the fixture root', async () => {
     const sibling = await fs.mkdtemp(root + '-other-');
     try {
@@ -147,12 +170,27 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       const workspace = path.join(root, 'workspace');
       await fs.writeFile(
         file,
-        `[Service]\nExecStart=/usr/bin/env ${name}=${workspace}/bin:/usr/bin /bin/qwen worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/usr/bin/env ${name}=${workspace}/bin:/usr/bin /bin/qwen worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
       );
       await expect(add(workspace)).rejects.toThrow(
-        name === 'PATH' ? /outside worker roots/ : /cannot determine/i,
+        name === 'PATH'
+          ? /outside worker roots/
+          : /Cannot determine the pairing/,
       );
       if (name === 'PATH') await add(path.join(root, 'elsewhere'));
+    },
+  );
+
+  it.each(['relative:/usr/bin', ':', '/usr/bin:', ''])(
+    'refuses non-absolute env wrapper PATH %j even with a service PATH',
+    async (search) => {
+      await fs.writeFile(
+        file,
+        `[Service]\nEnvironment=PATH=/bin\nExecStart=/usr/bin/env PATH=${search} /bin/qwen worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+      );
+      await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+        /Cannot determine the pairing/,
+      );
     },
   );
 
@@ -401,6 +439,16 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'Environment=PYTHONPATH=relative',
     'EnvironmentFile=-/etc/runner',
     'ExecSearchPath=/opt/bin',
+    'BindPaths=/opt/tools:/usr/bin',
+    'BindReadOnlyPaths=/opt/tools:/usr/bin',
+    'RootDirectory=/opt/runner',
+    'RootImage=/opt/runner.raw',
+    'PrivateUsers=yes',
+    'MountAPIVFS=yes',
+    'MountImages=/opt/runner.raw:/opt',
+    'TemporaryFileSystem=/usr',
+    'ExtensionImages=/opt/tools.raw',
+    'ExtensionDirectories=/opt/tools',
     'PassEnvironment=LANG PATH',
     'PassEnvironment=HOME',
     'PassEnvironment=NODE_EXTRA_CA_CERTS',

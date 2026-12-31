@@ -529,6 +529,17 @@ function checkInstalledSearchPath(
       continue;
     }
     if (!inService) continue;
+    // A service-specific filesystem can give a validated absolute path a
+    // different meaning than it has from the CLI's mount namespace.
+    const remap =
+      /^\s*(BindPaths|BindReadOnlyPaths|RootDirectory|RootImage|PrivateUsers|MountAPIVFS|MountImages|TemporaryFileSystem|ExtensionImages|ExtensionDirectories)\s*=/.exec(
+        line,
+      );
+    if (remap) {
+      throw new Error(
+        `Cannot verify runner paths in ${file}. Check the ${remap[1]} directive and remove filesystem overrides before adding worker roots.`,
+      );
+    }
     const directive =
       /^\s*(Environment|EnvironmentFile|ExecSearchPath|PassEnvironment|UnsetEnvironment)\s*=(.*)$/s.exec(
         line,
@@ -604,6 +615,7 @@ function userUnitPaths() {
     '/usr/share',
     '/usr/local/lib',
     '/usr/lib',
+    '/lib',
   ];
   const target = unitPath();
   const files = new Set([target]);
@@ -613,7 +625,6 @@ function userUnitPaths() {
   for (const home of [os.homedir(), loginHome()]) {
     if (!home) continue;
     roots.push(path.join(home, '.config'), path.join(home, '.local/share'));
-    control(path.join(home, '.config', 'systemd'));
   }
   const uid = process.getuid?.();
   for (const runtime of [
@@ -622,7 +633,6 @@ function userUnitPaths() {
   ]) {
     if (!runtime || !path.isAbsolute(runtime)) continue;
     roots.push(runtime);
-    control(path.join(runtime, 'systemd'));
     for (const dir of [
       'transient',
       'generator.early',
@@ -633,8 +643,9 @@ function userUnitPaths() {
     }
   }
   for (const root of roots) {
-    if (root && path.isAbsolute(root))
-      files.add(path.join(root, 'systemd', 'user', unit));
+    if (!root || !path.isAbsolute(root)) continue;
+    files.add(path.join(root, 'systemd', 'user', unit));
+    control(path.join(root, 'systemd'));
   }
   return files;
 }
