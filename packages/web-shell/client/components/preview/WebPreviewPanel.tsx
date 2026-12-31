@@ -181,6 +181,8 @@ export function WebPreviewPanel({
       }
       setBridgeSession(undefined);
       setReadySession(undefined);
+    } else {
+      setBridgeFailed(false);
     }
     setRevision((value) => value + 1);
   }
@@ -309,10 +311,16 @@ export function WebPreviewPanel({
     if (!inspecting) return undefined;
     let disposed = false;
     const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.composedPath?.()[0] ?? event.target;
+      const addressHasDraft =
+        target instanceof HTMLInputElement &&
+        target.dataset.webPreviewAddress === 'true' &&
+        target.dataset.webPreviewDraft === 'true';
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
         isImeComposingEscape(event) ||
+        addressHasDraft ||
         !panelRef.current ||
         panelRef.current.closest('[hidden]')
       ) {
@@ -322,7 +330,6 @@ export function WebPreviewPanel({
         dispatchOverlayEscape(event);
         return;
       }
-      const target = event.composedPath?.()[0] ?? event.target;
       if (hasOpenOverlaySurface(portalRoot, target)) return;
       const cancelInspect = () => {
         if (disposed || event.defaultPrevented) return;
