@@ -95,8 +95,8 @@ class ManagedSessionImportStoreControllerTest {
                 credentials, properties, txManager);
         var stagingGc = new SessionImportStagingGc(importStore, providerOf(objects), properties, JSON);
         var coordinator = new SessionImportCoordinator(
-                importStore, providerOf(objects), providerOf(null), credentials, properties,
-                JSON, providerOf(stagingGc));
+                importStore, providerOf(objects), providerOf(null), providerOf(sessionStore),
+                credentials, properties, JSON, providerOf(stagingGc));
         var controller = new ManagedSessionImportStoreController(coordinator);
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new ApiExceptionHandler())
@@ -187,6 +187,20 @@ class ManagedSessionImportStoreControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.cancelled").value(false))
                 .andExpect(jsonPath("$.leaseUntil").isNumber());
+
+        // Out-of-bounds batchIndex / invalid totalBatches -> 400 invalid_public_batch.
+        String badBatchBody = JSON.writeValueAsString(Map.of(
+                "workspaceId", WORKSPACE,
+                "claimGeneration", gen,
+                "batchIndex", 1,
+                "totalBatches", 1));
+        mvc.perform(post("/internal/managed-session-store/v1/session-imports/{id}/public-batches", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(badBatchBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("invalid_public_batch"));
 
         // Valid public-batches commit.
         String batchBody = JSON.writeValueAsString(Map.ofEntries(

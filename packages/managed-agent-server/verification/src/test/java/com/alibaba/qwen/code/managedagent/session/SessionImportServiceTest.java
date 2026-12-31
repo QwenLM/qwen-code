@@ -48,6 +48,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -265,11 +266,16 @@ public class SessionImportServiceTest {
         assertThat(objects.abortedUploads.get()).isZero();
 
         // Replaying initiate creates a speculative multipart upload and must immediately abort the unused duplicate.
+        String importId = initiated.view().importId();
+        String key = stagingKeyOf(importId);
+        String uploadId = uploadIdOf(importId);
         InitiateView replayed = service.initiate(TENANT, ACTOR, "idem-mp-1", req);
         assertThat(replayed.replayed()).isTrue();
         assertThat(objects.abortedUploads.get()).isEqualTo(1);
+        assertThat(objects.abortedUploadKeys).doesNotContain(key + "#" + uploadId);
+        assertThat(replayed.view().upload().urls())
+                .allSatisfy(url -> assertThat(url.url()).contains("uploadId=" + uploadId));
 
-        String importId = initiated.view().importId();
         UploadPlan refreshed = service.refreshUploadUrls(TENANT, ACTOR, importId, List.of(3, 1, 3));
         assertThat(refreshed.urls()).extracting(SessionImportService.UploadUrl::partNumber)
                 .containsExactly(1, 3);
@@ -281,8 +287,6 @@ public class SessionImportServiceTest {
                         .isEqualTo("invalid_part_numbers"));
 
         // Stage the 3 parts and complete via start().
-        String key = stagingKeyOf(importId);
-        String uploadId = uploadIdOf(importId);
         objects.putPart(key, uploadId, 1, part1, "etag-1");
         objects.putPart(key, uploadId, 2, part2, "etag-2");
         objects.putPart(key, uploadId, 3, part3, "etag-3");
@@ -294,6 +298,53 @@ public class SessionImportServiceTest {
         assertThat(started.replayed()).isFalse();
         assertThat(started.view().phase()).isEqualTo("queued");
         assertThat(objects.objectSize(key)).isEqualTo(totalBytes);
+        byte[] expectedAssembled = new byte[(int) totalBytes];
+        System.arraycopy(part1, 0, expectedAssembled, 0, part1.length);
+        System.arraycopy(part2, 0, expectedAssembled, part1.length, part2.length);
+        System.arraycopy(part3, 0, expectedAssembled, part1.length + part2.length, part3.length);
+        assertThat(objects.blobs.get(key)).isEqualTo(expectedAssembled);
+    }
+
+    @Test
+    void refreshUploadUrlsSupportsSinglePutWithinLiveWindow() {
+        InitiateView initiated = service.initiate(TENANT, ACTOR, "idem-single-refresh",
+                singlePutRequest(256L, null));
+        String importId = initiated.view().importId();
+
+        UploadPlan refreshed = service.refreshUploadUrls(TENANT, ACTOR, importId, List.of(1));
+        assertThat(refreshed.mode()).isEqualTo(SessionImportService.UPLOAD_MODE_SINGLE_PUT);
+        assertThat(refreshed.partCount()).isEqualTo(1);
+        assertThat(refreshed.urls()).hasSize(1);
+        assertThat(refreshed.urls().getFirst().partNumber()).isEqualTo(1);
+        assertThat(refreshed.urls().getFirst().expiresAt()).isLessThanOrEqualTo(initiated.view().expiresAt());
+
+        UploadPlan refreshedEmpty = service.refreshUploadUrls(TENANT, ACTOR, importId, List.of());
+        assertThat(refreshedEmpty.urls()).hasSize(1);
+
+        assertThatThrownBy(() -> service.refreshUploadUrls(TENANT, ACTOR, importId, List.of(2)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("invalid_part_numbers"));
+    }
+
+    @Test
+    void startAllowsBuiltInAgentRevisionBumpWithoutExplicitClientRevision() throws Exception {
+        properties.setAgentRevision("1");
+        byte[] payload = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        InitiateView initiated = service.initiate(TENANT, ACTOR, "idem-rev-bump", new InitiateRequest(
+                "qwen-code", null, "Built-in Revision Bump", new WorkspaceSelection(WORKSPACE_ID, "."),
+                null, "default", SessionImportService.SOURCE_FORMAT_V1, payload.length, null, null));
+        String importId = initiated.view().importId();
+        objects.putIfAbsent(stagingKeyOf(importId), payload);
+
+        // Deployment bumps agentRevision between initiate and start.
+        properties.setAgentRevision("2");
+        StartView started = service.start(TENANT, ACTOR, importId, new StartRequest(null, null));
+        assertThat(started.view().phase()).isEqualTo("queued");
+        ImportRecord record = importStore.findById(TENANT, importId).orElseThrow();
+        assertThat(jdbc.queryForObject(
+                "SELECT agent_revision FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, TENANT, record.sessionId())).isEqualTo("2");
     }
 
     @Test
@@ -375,6 +426,36 @@ public class SessionImportServiceTest {
                     assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
                 });
 
+        // External workspace with shell allowed rejects custom non-external definition and default yolo mode.
+        when(workspaces.externalFilesAllowed(extBinding)).thenReturn(true);
+        when(workspaces.externalShellAllowed(extBinding)).thenReturn(true);
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-ext-custom", new InitiateRequest(
+                "custom-agent", null, null, new WorkspaceSelection("ws-ext-blocked", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
+                });
+        properties.getHarness().setApprovalMode("yolo");
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-ext-yolo", new InitiateRequest(
+                "qwen-code", "1", null, new WorkspaceSelection("ws-ext-blocked", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
+                });
+        // Explicit asking approval mode succeeds on external shell workspace.
+        InitiateView extShellOk = service.initiate(TENANT, ACTOR, "idem-ext-default-ok", new InitiateRequest(
+                "qwen-code", "1", null, new WorkspaceSelection("ws-ext-blocked", "."),
+                null, "default", SessionImportService.SOURCE_FORMAT_V1, 64L, null, null));
+        assertThat(extShellOk.view().phase()).isEqualTo("awaiting_upload");
+        properties.getHarness().setApprovalMode("default");
+        service.cancel(TENANT, ACTOR, extShellOk.view().importId());
+
         // Valid custom AgentDefinition initiates and starts cleanly.
         InitiateView ok = service.initiate(TENANT, ACTOR, "idem-custom-ok", new InitiateRequest(
                 "custom-agent", null, "Custom", new WorkspaceSelection(WORKSPACE_ID, "."),
@@ -394,10 +475,30 @@ public class SessionImportServiceTest {
                 importStore, providerOf(objects), workspaces, providerOf(definitions),
                 policyStore, harness, properties, new RequestDigests(), JSON,
                 providerOf(coordinator), providerOf(stagingGc), pastClock);
-        InitiateView initiated = pastService.initiate(TENANT, ACTOR, "idem-exp-1", new InitiateRequest(
+        InitiateRequest expiredMultipartReq = new InitiateRequest(
                 "qwen-code", "1", null, null, null, null,
-                SessionImportService.SOURCE_FORMAT_V1, 2048L, null, null));
+                SessionImportService.SOURCE_FORMAT_V1, 2048L, null, null);
+        InitiateView initiated = pastService.initiate(TENANT, ACTOR, "idem-exp-1", expiredMultipartReq);
         String importId = initiated.view().importId();
+
+        // Replaying initiate after upload deadline does not mint fresh presigned URLs (multipart and single_put).
+        int presignsBeforeReplay = objects.presignCalls.get();
+        InitiateView expiredReplay = service.initiate(TENANT, ACTOR, "idem-exp-1", expiredMultipartReq);
+        assertThat(expiredReplay.replayed()).isTrue();
+        assertThat(expiredReplay.view().phase()).isEqualTo("expired");
+        assertThat(expiredReplay.view().upload()).isNull();
+        assertThat(objects.presignCalls.get()).isEqualTo(presignsBeforeReplay);
+
+        InitiateRequest expiredSingleReq = new InitiateRequest(
+                "qwen-code", "1", null, null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, 512L, null, null);
+        pastService.initiate(TENANT, ACTOR, "idem-exp-single-1", expiredSingleReq);
+        int presignsBeforeSingleReplay = objects.presignCalls.get();
+        InitiateView expiredSingleReplay = service.initiate(TENANT, ACTOR, "idem-exp-single-1", expiredSingleReq);
+        assertThat(expiredSingleReplay.replayed()).isTrue();
+        assertThat(expiredSingleReplay.view().phase()).isEqualTo("expired");
+        assertThat(expiredSingleReplay.view().upload()).isNull();
+        assertThat(objects.presignCalls.get()).isEqualTo(presignsBeforeSingleReplay);
 
         assertThatThrownBy(() -> service.refreshUploadUrls(TENANT, ACTOR, importId, List.of(1)))
                 .isInstanceOf(ManagedAgentException.class)
@@ -464,8 +565,10 @@ public class SessionImportServiceTest {
     public static final class InMemoryMultipartObjectStore implements ToolPublicationObjectStore {
         public final Map<String, byte[]> blobs = new ConcurrentHashMap<>();
         public final Map<String, Map<Integer, PartData>> uploads = new ConcurrentHashMap<>();
+        public final Set<String> abortedUploadKeys = ConcurrentHashMap.newKeySet();
         public final List<String> deletedKeys = new CopyOnWriteArrayList<>();
         public final AtomicInteger abortedUploads = new AtomicInteger();
+        public final AtomicInteger presignCalls = new AtomicInteger();
 
         record PartData(byte[] bytes, String etag) {
         }
@@ -475,7 +578,12 @@ public class SessionImportServiceTest {
         }
 
         public void putPart(String key, String uploadId, int partNumber, byte[] bytes, String etag) {
-            uploads.computeIfAbsent(key + "#" + uploadId, ignored -> new ConcurrentHashMap<>())
+            String composite = key + "#" + uploadId;
+            if (abortedUploadKeys.contains(composite)) {
+                throw new ToolPublicationStorageException(
+                        ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchUpload"));
+            }
+            uploads.computeIfAbsent(composite, ignored -> new ConcurrentHashMap<>())
                     .put(partNumber, new PartData(bytes.clone(), etag));
         }
 
@@ -486,6 +594,7 @@ public class SessionImportServiceTest {
 
         @Override
         public URI presign(String key, String method, Instant expiresAt) {
+            presignCalls.incrementAndGet();
             return URI.create("https://oss.example.test/" + key + "?method=" + method
                     + "&expires=" + expiresAt.toEpochMilli());
         }
@@ -499,13 +608,19 @@ public class SessionImportServiceTest {
 
         @Override
         public URI presignPart(String key, String uploadId, int partNumber, Instant expiresAt) {
+            presignCalls.incrementAndGet();
             return URI.create("https://oss.example.test/" + key + "?uploadId=" + uploadId
                     + "&partNumber=" + partNumber + "&expires=" + expiresAt.toEpochMilli());
         }
 
         @Override
         public void completeMultipartUpload(String key, String uploadId, List<CompletedPart> parts) {
-            Map<Integer, PartData> staged = uploads.remove(key + "#" + uploadId);
+            String composite = key + "#" + uploadId;
+            if (abortedUploadKeys.contains(composite)) {
+                throw new ToolPublicationStorageException(
+                        ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchUpload"));
+            }
+            Map<Integer, PartData> staged = uploads.remove(composite);
             if (staged == null) {
                 throw new ToolPublicationStorageException(
                         ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("NoSuchUpload"));
@@ -524,7 +639,9 @@ public class SessionImportServiceTest {
 
         @Override
         public void abortMultipartUpload(String key, String uploadId) {
-            uploads.remove(key + "#" + uploadId);
+            String composite = key + "#" + uploadId;
+            uploads.remove(composite);
+            abortedUploadKeys.add(composite);
             abortedUploads.incrementAndGet();
         }
 

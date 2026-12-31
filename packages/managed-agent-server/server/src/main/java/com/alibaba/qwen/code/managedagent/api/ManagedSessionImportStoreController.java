@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent.api;
 
-import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellShellResult;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.CompleteCommand;
@@ -182,13 +181,11 @@ public class ManagedSessionImportStoreController {
             @PathVariable String importId,
             @RequestHeader(value = CLAIM_GENERATION_HEADER, required = false) String claimGenerationHeader,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @RequestHeader(value = ManagedSessionStoreModels.WRITER_TOKEN_HEADER, required = false)
-                    String writerToken,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader) {
         long claimGeneration = parseClaimGeneration(claimGenerationHeader);
         ByteRange range = parseRangeHeader(rangeHeader);
         SourceStream opened = coordinator.openSource(
-                tenant.tenantId(), importId, claimGeneration, authorization, writerToken, range);
+                tenant.tenantId(), importId, claimGeneration, authorization, range);
         long contentLength = opened.end() - opened.start() + 1L;
         StreamingResponseBody body = output -> {
             try (InputStream input = opened.stream()) {
@@ -217,8 +214,6 @@ public class ManagedSessionImportStoreController {
             TenantContext tenant,
             @PathVariable String importId,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @RequestHeader(value = ManagedSessionStoreModels.WRITER_TOKEN_HEADER, required = false)
-                    String writerToken,
             @Valid @RequestBody HeartbeatRequest request) {
         Phase phase = Phase.fromWire(request.phase());
         if (phase == null) {
@@ -227,7 +222,7 @@ public class ManagedSessionImportStoreController {
         }
         HeartbeatResult result = coordinator.heartbeat(
                 tenant.tenantId(), importId, request.claimGeneration(), request.workspaceId(),
-                authorization, writerToken,
+                authorization,
                 new HeartbeatCommand(
                         phase,
                         request.processedBytes(),
@@ -243,13 +238,11 @@ public class ManagedSessionImportStoreController {
             TenantContext tenant,
             @PathVariable String importId,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @RequestHeader(value = ManagedSessionStoreModels.WRITER_TOKEN_HEADER, required = false)
-                    String writerToken,
             @Valid @RequestBody PublicBatchRequest request) {
         PublicBatchCommand command = toPublicBatchCommand(request);
         PublicBatchResult result = coordinator.commitPublicBatch(
                 tenant.tenantId(), importId, request.claimGeneration(), request.workspaceId(),
-                authorization, writerToken, command);
+                authorization, command);
         return new PublicBatchResponse(
                 result.nextPublicBatchIndex(), result.lastPublicSequence(), result.replayed());
     }
@@ -259,12 +252,10 @@ public class ManagedSessionImportStoreController {
             TenantContext tenant,
             @PathVariable String importId,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @RequestHeader(value = ManagedSessionStoreModels.WRITER_TOKEN_HEADER, required = false)
-                    String writerToken,
             @Valid @RequestBody CompleteRequest request) {
         ImportRecord completed = coordinator.complete(
                 tenant.tenantId(), importId, request.claimGeneration(), request.workspaceId(),
-                authorization, writerToken,
+                authorization,
                 new CompleteCommand(
                         request.sourceSha256(),
                         request.totalBytes(),
@@ -285,12 +276,10 @@ public class ManagedSessionImportStoreController {
             TenantContext tenant,
             @PathVariable String importId,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @RequestHeader(value = ManagedSessionStoreModels.WRITER_TOKEN_HEADER, required = false)
-                    String writerToken,
             @Valid @RequestBody FailRequest request) {
         ImportRecord updated = coordinator.fail(
                 tenant.tenantId(), importId, request.claimGeneration(), request.workspaceId(),
-                authorization, writerToken,
+                authorization,
                 request.failureCode(), request.message(), request.retryable(), request.diagnostics());
         return Map.of("state", updated.state().toLowerCase(Locale.ROOT),
                 "phase", updated.phase().wireValue());
@@ -334,6 +323,12 @@ public class ManagedSessionImportStoreController {
     }
 
     private static PublicBatchCommand toPublicBatchCommand(PublicBatchRequest request) {
+        if (request.totalBatches() < 1
+                || request.batchIndex() < 0
+                || request.batchIndex() >= request.totalBatches()) {
+            throw new ManagedAgentException(400, "invalid_public_batch",
+                    "batchIndex must be between 0 and totalBatches - 1 with totalBatches >= 1.");
+        }
         List<ImportedTurn> turns = new ArrayList<>();
         if (request.turns() != null) {
             for (TurnPayload turn : request.turns()) {

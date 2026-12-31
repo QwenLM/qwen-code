@@ -283,9 +283,17 @@
       "en": "How long the automation scanner waits between the end of one tick and the start of the next. Startup refuses a non-positive value when automation is enabled. A plain number is milliseconds.",
       "zh": "自动化扫描器从一轮扫描结束到下一轮开始之间等待的时长。开启自动化时，非正值启动时拒绝。不带单位的数字按毫秒计。"
     },
+    "qwen.managed-agent.automation.scanner-pages-per-scan": {
+      "en": "Maximum candidate pages per scheduled scan, up to 100 definitions per page. A full queue stops paging. Must be positive when automation is enabled.",
+      "zh": "每轮定时扫描最多读取的候选页数，每页最多 100 条定义。扫描队列满时停止翻页。开启自动化时必须为正数。"
+    },
+    "qwen.managed-agent.automation.scanner-queue-capacity": {
+      "en": "Maximum waiting tasks in each of the scan and delivery pools. Rejected work remains eligible for a later scan. Must be positive when automation is enabled.",
+      "zh": "扫描池和投递池各自的最大排队任务数。被拒绝的工作留待后续扫描。开启自动化时必须为正数。"
+    },
     "qwen.managed-agent.automation.scanner-threads": {
-      "en": "How many definition rows one scanner tick works in parallel; the tick waits for all of them before the next tick starts. Because a lease is not counted from the tick's start (see `qwen.managed-agent.automation.lease`), a long tick hands out no already-expired lease. Startup refuses a value below 1 when `qwen.managed-agent.automation.enabled` is true.",
-      "zh": "单个扫描轮次并行处理的定义行数；该轮会等待所有行处理完毕，下一轮才开始。由于租约不是从本轮开始时起算（见 `qwen.managed-agent.automation.lease`），扫描轮次再长也不会发放已经过期的租约。`qwen.managed-agent.automation.enabled` 为 true 时，小于 1 的值启动时拒绝。"
+      "en": "Worker threads in each of the scan and delivery pools. Scheduled scans return after submission without waiting for delivery. Leases start at claim time. Must be positive when automation is enabled.",
+      "zh": "扫描池和投递池各自的工作线程数。定时扫描提交后即返回，不等待投递完成。租约从认领时开始计算。开启自动化时必须为正数。"
     },
     "qwen.managed-agent.channels.claim-lease": {
       "en": "How long a channel adapter's claim on an outbound delivery stays valid without a receipt. Once it lapses, the reconcile pass records the delivery's outcome as unknown and never resends it automatically. A plain number is seconds.",
@@ -341,8 +349,8 @@
       "zh": "存储的 AgentDefinition 可在 `model.id` 中指定的模型 ID，以逗号分隔；定义中指定其他模型的 Session 会在准入时被拒绝。每个 ID 应对应 Harness 中配置的一个模型提供方路由。为空时只接受未指定模型的定义。"
     },
     "qwen.managed-agent.definition-tool-profiles": {
-      "en": "The hosted tool profiles a stored AgentDefinition may select in `tools`, as a comma-separated list (such as `hosted-workspace-files/1`, `hosted-workspace-files/4`, `hosted-workspace-shell/1`, `hosted-workspace-shell/4` or `hosted-workspace-mcp/1`); a Session whose definition selects another profile is refused at admission. The internal `hosted-workspace-team-lead/1` and `hosted-workspace-team-lead/2` profiles, Shell profiles other than `hosted-workspace-shell/1`, `hosted-workspace-shell/3` and `hosted-workspace-shell/4`, and a Shell profile whose approval mode is `yolo` are always refused. Preflight checks that the Harness supports each listed profile.",
-      "zh": "存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 以外的 Shell 配置，以及审批模式为 `yolo` 的 Shell 配置始终被拒绝。预检会确认 Harness 支持所列的每个配置。"
+      "en": "The hosted tool profiles a stored AgentDefinition may select in `tools`, as a comma-separated list (such as `hosted-workspace-files/1`, `hosted-workspace-files/4`, `hosted-workspace-shell/1`, `hosted-workspace-shell/4` or `hosted-workspace-mcp/1`); a Session whose definition selects another profile is refused at admission. The internal `hosted-workspace-team-lead/1` and `hosted-workspace-team-lead/2` profiles, Shell profiles other than `hosted-workspace-shell/1`, `hosted-workspace-shell/3`, `hosted-workspace-shell/4` and `hosted-workspace-external-shell/1`, and a local Shell profile whose approval mode is `yolo` are always refused. A stored definition on `hosted-workspace-external-shell/1` must keep an asking initial policy: the definition is admitted, but creating a Session with a compiled `yolo` mode is refused, and the Session owner may select Full Access afterwards when the Harness advertises `external-shell-approval-selection/1`. Preflight checks that the Harness supports each listed profile.",
+      "zh": "存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 与 `hosted-workspace-external-shell/1` 以外的 Shell 配置，以及审批模式为 `yolo` 的本地 Shell 配置始终被拒绝。`hosted-workspace-external-shell/1` 上的存储定义必须保持询问式初始策略：定义本身可发布，但以编译出的 `yolo` 模式创建 Session 会被拒绝；Harness 声明 `external-shell-approval-selection/1` 后，会话所有者可在之后选用完全访问。预检会确认 Harness 支持所列的每个配置。"
     },
     "qwen.managed-agent.deliverables.max-concurrent-reads": {
       "en": "How many deliverable content downloads this server process serves at once; a download beyond that gets HTTP 429 `deliverable_read_limit` with `Retry-After: 1`.",
@@ -1175,8 +1183,8 @@
       "zh": "开启私有 `external-workspace` binding 归属者确认丢失恢复（`confirm-reattach`）的部署侧门禁（双重门禁之一）。默认 false。即使开启，也仅放行 `registration_json` 显式声明 `privateOwnerActorId`（且与调用方一致）与 `ownerSelfRecovery: true` 的 `EXTERNAL` 存储；存在活跃或未落定执行时保持围栏拒绝，绝不静默重放。参见 [外部工作区伴生底座设计](../design/2026-12-21-managed-external-workspace-companion.zh-CN.md)。"
     },
     "qwen.managed-agent.session-import.enabled": {
-      "en": "Whether cloud-native JSONL Session import is enabled. Defaults to false. Requires both `qwen.managed-agent.session-store.enabled=true` and configured object storage (`qwen.managed-agent.object-storage.enabled=true`). See the [Cloud Managed Agent JSONL Session Import design](../design/2026-12-19-managed-cloud-jsonl-session-import.md).",
-      "zh": "是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。"
+      "en": "Whether cloud-native JSONL Session import is enabled. Defaults to false. Requires `qwen.managed-agent.session-store.enabled=true`, `qwen.managed-agent.session-resources.enabled=true`, and configured object storage (`qwen.managed-agent.object-storage.enabled=true`). See the [Cloud Managed Agent JSONL Session Import design](../design/2026-12-19-managed-cloud-jsonl-session-import.md).",
+      "zh": "是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true`、`qwen.managed-agent.session-resources.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。"
     },
     "qwen.managed-agent.session-import.max-import-bytes": {
       "en": "Maximum accepted source JSONL byte size per Session import, up to 1 GiB (`1073741824`).",

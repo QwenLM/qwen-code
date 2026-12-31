@@ -1,0 +1,46 @@
+.root,
+.page {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  color: var(--foreground);
+}
+.root {
+  overflow: auto;
+}
+.account > * + * {
+  margin-block-start: 1.5rem;
+}
+.nav {
+  display: flex;
+  gap: 1rem;
+  padding: 0 1rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.nav button {
+  background: none;
+  border: 0;
+  color: inherit;
+  padding: 0.65rem 0;
+  font: inherit;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.nav button[aria-pressed='true'] {
+  border-color: currentColor;
+  font-weight: 600;
+}
+.shell,
+.account {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.account {
+  padding: clamp(0.75rem, 3vw, 2rem);
+}
+.account > * {
+  max-width: 60rem;
+  margin-inline: auto;
+}

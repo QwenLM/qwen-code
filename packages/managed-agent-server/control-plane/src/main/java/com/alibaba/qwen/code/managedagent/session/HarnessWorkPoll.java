@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -661,9 +662,10 @@ public class HarnessWorkPoll implements SmartLifecycle {
             }
             boolean fresh = !waiter.checked().getAndSet(true)
                     || nanoClock.getAsLong() - waiter.arrived() < CLAIM_FRESH_NANOS;
+            Boolean[] operatorDrainingCache = new Boolean[1];
             Offers offers;
             try {
-                offers = offers(waiter.poll(), fresh);
+                offers = offers(waiter.poll(), fresh, operatorDrainingCache);
             } catch (RuntimeException failure) {
                 LOG.warn("work poll attempt failed instance={} failure={}", waiter.poll().instanceId(),
                         failure.getMessage(), failure);
@@ -685,10 +687,12 @@ public class HarnessWorkPoll implements SmartLifecycle {
             }
             List<RequestItem> importItems = List.of();
             SessionImportWorkSource imports = this.sessionImports;
-            if (imports != null && importing(waiter.poll())) {
+            if (imports != null && importing(waiter.poll(), operatorDrainingCache)) {
                 try {
-                    importItems = imports.claimForPoll(waiter.poll().instanceId(), waiter.poll().bootId(),
-                            Math.min(waiter.poll().freeImportSlots(), MAX_IMPORTS));
+                    if (imports.hasDueImports()) {
+                        importItems = imports.claimForPoll(waiter.poll().instanceId(), waiter.poll().bootId(),
+                                Math.min(waiter.poll().freeImportSlots(), MAX_IMPORTS));
+                    }
                 } catch (RuntimeException failure) {
                     LOG.warn("work poll could not claim session imports instance={} failure={}",
                             waiter.poll().instanceId(), failure.getMessage(), failure);
@@ -721,11 +725,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
         }
     }
 
-    private Offers offers(Poll poll, boolean fresh) {
-        ManagedOpsAuditPort audit = this.opsAuditPort;
-        boolean operatorDraining = audit != null && audit.isHarnessDraining(poll.instanceId());
-        boolean acceptsNew = !operatorDraining
-                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
+    private Offers offers(Poll poll, boolean fresh, Boolean[] operatorDrainingCache) {
         List<ClaimOffer> offers = new ArrayList<>();
         boolean answer = false;
         // Re-offering an existing reservation is recovery, not new-work admission:
@@ -747,7 +747,9 @@ public class HarnessWorkPoll implements SmartLifecycle {
             }
         }
         int remaining = poll.freeSlots() - offers.size();
-        if (!acceptsNew || remaining <= 0) {
+        if (remaining <= 0
+                || !harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId())
+                || isOperatorDraining(poll.instanceId(), operatorDrainingCache)) {
             return new Offers(offers, answer);
         }
         // Re-offers and requests still leave while another poll claims.
@@ -861,12 +863,27 @@ public class HarnessWorkPoll implements SmartLifecycle {
 
     /** Whether this poller takes cloud JSONL Session imports now. */
     private boolean importing(Poll poll) {
-        ManagedOpsAuditPort audit = this.opsAuditPort;
-        boolean operatorDraining = audit != null && audit.isHarnessDraining(poll.instanceId());
-        return sessionImports != null && !operatorDraining
+        return importing(poll, null);
+    }
+
+    private boolean importing(Poll poll, @Nullable Boolean[] operatorDrainingCache) {
+        return sessionImports != null
                 && poll.freeImportSlots() != null && poll.freeImportSlots() > 0
                 && poll.features().contains(SessionImportWorkSource.FEATURE)
-                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
+                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId())
+                && !isOperatorDraining(poll.instanceId(), operatorDrainingCache);
+    }
+
+    private boolean isOperatorDraining(String instanceId, @Nullable Boolean[] cache) {
+        if (cache != null && cache[0] != null) {
+            return cache[0];
+        }
+        ManagedOpsAuditPort audit = this.opsAuditPort;
+        boolean draining = audit != null && audit.isHarnessDraining(instanceId);
+        if (cache != null) {
+            cache[0] = draining;
+        }
+        return draining;
     }
 
     private static List<RequestItem> mergeItems(List<RequestItem> base, List<RequestItem> extra) {

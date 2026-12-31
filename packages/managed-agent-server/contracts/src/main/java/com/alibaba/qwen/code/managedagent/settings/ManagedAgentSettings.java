@@ -383,6 +383,8 @@ public interface ManagedAgentSettings {
         public int getMaxSlotsPerTick();
         public int getConcurrency();
         public int getScannerThreads();
+        public int getScannerQueueCapacity();
+        public int getScannerPagesPerScan();
     }
     public interface Channels {
         public boolean isEnabled();

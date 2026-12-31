@@ -1,10 +1,12 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SessionImportConfiguration;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.HeartbeatCommand;
@@ -16,6 +18,10 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionImportStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore.DefinitionRevision;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionImportStore;
 import com.alibaba.qwen.code.managedagent.session.SessionImportServiceTest.InMemoryMultipartObjectStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -28,6 +34,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -36,6 +43,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -43,7 +51,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SessionImportCoordinatorAndGcTest {
@@ -97,7 +113,7 @@ class SessionImportCoordinatorAndGcTest {
         credentials = new WriterCredentialPolicy(properties);
         stagingGc = new SessionImportStagingGc(store, providerOf(objects), properties, JSON);
         coordinator = new SessionImportCoordinator(
-                store, providerOf(objects), providerOf(null), credentials, properties,
+                store, providerOf(objects), providerOf(null), providerOf(null), credentials, properties,
                 JSON, providerOf(stagingGc), Clock.systemUTC());
 
         var placements = mock(HarnessPlacementStore.class);
@@ -270,6 +286,8 @@ class SessionImportCoordinatorAndGcTest {
         failDelete.set(false);
         assertThat(flakyGc.sweep()).isEqualTo(1);
         assertThat(store.findStagingCleanupCandidates(10)).isEmpty();
+        assertThat(objects.abortedUploads.get()).isGreaterThanOrEqualTo(1);
+        assertThat(objects.uploads).doesNotContainKey(keyExpired + "#" + uploadId);
         assertThat(objects.blobs).doesNotContainKey(keyExpired);
         assertThat(objects.blobs).containsKey(keyActive);
         assertThat(store.findById(TENANT, "imp_gc_active").orElseThrow().state()).isEqualTo("PENDING");
@@ -304,7 +322,7 @@ class SessionImportCoordinatorAndGcTest {
         assertThat(JSON.readTree(claim2.getFirst().body()).path("claimGeneration").asLong()).isEqualTo(2L);
 
         // Superseded gen-1 token is fenced with 409 import_claim_superseded.
-        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen1, "ws-1", gen1Bearer, null,
+        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen1, "ws-1", gen1Bearer,
                 new HeartbeatCommand(Phase.INDEXING, 1L, content.length, 0, 1, 0)))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> {
@@ -353,7 +371,7 @@ class SessionImportCoordinatorAndGcTest {
         long gen = body.path("claimGeneration").asLong();
         String bearer = "Bearer " + body.path("importToken").asText();
 
-        ImportRecord failed = coordinator.fail(TENANT, importId, gen, "ws-1", bearer, null,
+        ImportRecord failed = coordinator.fail(TENANT, importId, gen, "ws-1", bearer,
                 "import_format_unsupported", "Bad line 1", false, null);
         assertThat(failed.state()).isEqualTo("FAILED");
         assertThat(failed.attemptCount()).isEqualTo(1);
@@ -363,6 +381,116 @@ class SessionImportCoordinatorAndGcTest {
                 Long.class, TENANT, sessionId)).isNotNull();
         assertThat(objects.blobs).doesNotContainKey(stagingKey);
         assertThat(store.findStagingCleanupCandidates(10)).isEmpty();
+    }
+
+    @Test
+    void customDefinitionPublishesInstructionAndSkillRefsKeepingDispatchUnder64KiB() throws Exception {
+        String agentId = "agent_" + "a".repeat(32);
+        String digest = "b".repeat(64);
+        String largeInstructions = "I".repeat(64 * 1024);
+        String defJson = JSON.writeValueAsString(Map.of(
+                "instructions", largeInstructions,
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", "hosted-workspace-files/1")),
+                "skills", List.of(Map.of("name", "demo-skill", "description", "Demo", "body", "S".repeat(2048)))));
+        assertThat(defJson.getBytes(StandardCharsets.UTF_8).length).isGreaterThan(64 * 1024);
+
+        ManagedAgentDefinitionStore defs = mock(ManagedAgentDefinitionStore.class);
+        when(defs.find(TENANT, agentId, 2L)).thenReturn(Optional.of(
+                new DefinitionRevision(agentId, 2L, digest, defJson, 100L)));
+        ManagedSessionStore sessionStore = mock(ManagedSessionStore.class);
+        when(sessionStore.publishAgentInstructions(eq(TENANT), eq("ws-1"), anyString(), eq(largeInstructions)))
+                .thenReturn(new ToolResultResourceRef(
+                        "agent-instructions-" + "1".repeat(64), "managed-agent-instructions",
+                        1, largeInstructions.length(), "1".repeat(64)));
+        when(sessionStore.publishAgentSkills(eq(TENANT), eq("ws-1"), anyString(), anyList()))
+                .thenReturn(new ToolResultResourceRef(
+                        "agent-skills-" + "2".repeat(64), "managed-agent-skills",
+                        1, 2100, "2".repeat(64)));
+
+        var defCoordinator = new SessionImportCoordinator(
+                store, providerOf(objects), providerOf(defs), providerOf(sessionStore),
+                credentials, properties, JSON, providerOf(stagingGc), Clock.systemUTC());
+
+        String importId = "imp_def_large_001";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/file.jsonl";
+        byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("agentId", agentId);
+        req.put("pinnedAgentRevision", "2");
+        req.put("pinnedToolProfile", "hosted-workspace-files/1");
+        req.put("pinnedApprovalMode", "default");
+        req.put("stagingKey", stagingKey);
+        req.put("uploadMode", "single_put");
+        req.put("expectedBytes", content.length);
+        req.put("workspaceId", "ws-1");
+        req.put("cwdRelative", ".");
+        store.initiate(new InitiateCommand(
+                importId, TENANT, ACTOR, "ws-1", "idem-" + importId,
+                "sha256:" + importId, JSON.writeValueAsString(req),
+                System.currentTimeMillis() + 3_600_000L, 10));
+        ContextBinding binding = new ContextBinding(TENANT, "ws-1", 1L, "storage-0", ".", "cfg", 1L);
+        store.startImport(TENANT, ACTOR, importId, new StartSessionSpec(
+                sessionId, agentId, "2", digest, "Custom Large", "default", "hosted-workspace-files/1",
+                ACTOR, ACTOR, false, binding, "cfg", "pol",
+                null, null, null, null, null, false, "sha256:start-" + importId, content.length, null));
+
+        var claimed = defCoordinator.claimForPoll("pod-1", "boot-1", 1);
+        assertThat(claimed).hasSize(1);
+        JsonNode payload = JSON.readTree(claimed.getFirst().body());
+        JsonNode definitionNode = payload.path("sessionConfig").path("definition");
+        assertThat(JSON.writeValueAsBytes(definitionNode).length)
+                .isLessThanOrEqualTo(SessionImportCoordinator.MAX_SESSION_CONFIG_DEFINITION_BYTES);
+        assertThat(definitionNode.path("toolProfile").asText()).isEqualTo("hosted-workspace-files/1");
+        assertThat(definitionNode.path("agentDefinition").path("agentId").asText()).isEqualTo(agentId);
+        assertThat(definitionNode.path("agentDefinition").path("revision").asText()).isEqualTo("2");
+        assertThat(definitionNode.path("agentDefinition").path("digest").asText()).isEqualTo(digest);
+        assertThat(definitionNode.path("agentDefinition").path("instructionsRef").path("kind").asText())
+                .isEqualTo("managed-agent-instructions");
+        assertThat(definitionNode.path("agentDefinition").path("skillsRef").path("kind").asText())
+                .isEqualTo("managed-agent-skills");
+    }
+
+    @Test
+    void workPollSkipsDrainProbeWithoutImportFeatureAndSkipsClaimWhenNoDueImports() throws Exception {
+        SessionImportStore spyStore = spy(store);
+        var spyCoordinator = new SessionImportCoordinator(
+                spyStore, providerOf(objects), providerOf(null), providerOf(null),
+                credentials, properties, JSON, providerOf(stagingGc), Clock.systemUTC());
+        workPoll.useSessionImports(spyCoordinator);
+
+        ManagedOpsAuditPort audit = mock(ManagedOpsAuditPort.class);
+        workPoll.configureOpsAuditPort(audit);
+
+        // Poller without hosted-session-import/1 and freeSlots=0 must not probe operator drain.
+        var noFeatureReply = workPoll.poll("harness-token", new HarnessWorkPoll.Poll(
+                "pod-1", "boot-1", DIGEST, BASE_FEATURES, 0, 0, CAPABILITIES, 0, null, null, null, 2))
+                .get(5, TimeUnit.SECONDS);
+        assertThat(noFeatureReply.requests()).isEmpty();
+        verify(audit, never()).isHarnessDraining("pod-1");
+
+        // Import-capable poller with nothing queued gates on hasDueImports() and never runs claimDueImports().
+        var emptyQueueReply = workPoll.poll("harness-token", new HarnessWorkPoll.Poll(
+                "pod-1", "boot-1", DIGEST, IMPORT_FEATURES, 0, 0, CAPABILITIES, 0, null, null, null, 2))
+                .get(5, TimeUnit.SECONDS);
+        assertThat(emptyQueueReply.requests()).isEmpty();
+        verify(spyStore, never()).claimDueImports(anyString(), anyLong(), anyInt());
+    }
+
+    @Test
+    void startupConfigurationRequiresSessionResourcesEnabled() {
+        var config = new SessionImportConfiguration();
+        var props = new ManagedAgentProperties();
+        props.getSessionImport().setEnabled(true);
+        props.getSessionStore().setEnabled(true);
+        props.getSessionResources().setEnabled(false);
+
+        assertThatThrownBy(() -> config.sessionImportStagingGcRunner(
+                stagingGc, props, providerOf(objects), mock(ThreadPoolTaskScheduler.class)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("qwen.managed-agent.session-resources.enabled");
     }
 
     private void seedQueuedImport(String importId, String sessionId, String workspaceId,

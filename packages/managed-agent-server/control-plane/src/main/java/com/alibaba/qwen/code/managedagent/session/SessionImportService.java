@@ -22,6 +22,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionImportStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -292,6 +293,12 @@ public class SessionImportService {
             storedRequest.put("agentRevision", request.agentRevision());
         }
         storedRequest.put("pinnedAgentRevision", target.agentRevision());
+        if (target.toolProfile() != null) {
+            storedRequest.put("pinnedToolProfile", target.toolProfile());
+        }
+        if (target.approvalMode() != null) {
+            storedRequest.put("pinnedApprovalMode", target.approvalMode());
+        }
         if (title != null) {
             storedRequest.put("title", title);
         }
@@ -344,21 +351,24 @@ public class SessionImportService {
         }
 
         ImportRecord record = admission.record();
+        if (record.phase() == Phase.AWAITING_UPLOAD
+                && record.deadline() != null && record.deadline() <= clock.millis()) {
+            store.expireAwaitingUploads(SessionImportStagingGc.SWEEP_BATCH_SIZE);
+            record = store.findForActor(tenantId, validatedActor, record.importId()).orElse(record);
+        }
         UploadPlan uploadPlan = record.phase() == Phase.AWAITING_UPLOAD
+                && (record.deadline() == null || record.deadline() > clock.millis())
                 ? buildInitialUploadPlan(record, objects, importSettings)
                 : null;
         return new InitiateView(toView(record, uploadPlan), admission.replayed());
     }
 
-    /** Refreshes short-lived presigned part PUT URLs for an awaiting multipart import. */
-    public UploadPlan refreshUploadUrls(String tenantId, String actorId, String importId, List<Integer> partNumbers) {
+    /** Refreshes short-lived presigned PUT URLs for an awaiting single_put or multipart import. */
+    public UploadPlan refreshUploadUrls(String tenantId, String actorId, String importId,
+            @Nullable List<Integer> partNumbers) {
         ManagedAgentSettings.SessionImport importSettings = requireEnabled();
         ToolPublicationObjectStore objects = requireObjectStore();
         String validatedActor = requireActor(tenantId, actorId);
-        if (partNumbers == null || partNumbers.isEmpty() || partNumbers.size() > MAX_REFRESH_PART_COUNT) {
-            throw new ManagedAgentException(400, "invalid_part_numbers",
-                    "partNumbers must contain between 1 and " + MAX_REFRESH_PART_COUNT + " entries.");
-        }
         ImportRecord record = requireActorRecord(tenantId, validatedActor, importId);
         if (record.phase() == Phase.EXPIRED
                 || (record.phase() == Phase.AWAITING_UPLOAD
@@ -372,14 +382,41 @@ public class SessionImportService {
         }
         JsonNode req = parseJson(record.requestJson());
         String uploadMode = textOrNull(req, "uploadMode");
-        if (!UPLOAD_MODE_MULTIPART.equals(uploadMode)) {
-            throw new ManagedAgentException(400, "session_import_not_multipart",
-                    "Only multipart Session imports support part URL refresh.");
-        }
         String stagingKey = textOrNull(req, "stagingKey");
-        String uploadId = textOrNull(req, "multipartUploadId");
         int partCount = req.path("partCount").asInt(0);
         int partSizeBytes = req.path("partSizeBytes").asInt(0);
+        if (UPLOAD_MODE_SINGLE_PUT.equals(uploadMode)) {
+            if (partNumbers != null && !partNumbers.isEmpty()) {
+                if (partNumbers.size() > MAX_REFRESH_PART_COUNT) {
+                    throw new ManagedAgentException(400, "invalid_part_numbers",
+                            "partNumbers must contain between 1 and " + MAX_REFRESH_PART_COUNT + " entries.");
+                }
+                for (Integer partNumber : partNumbers) {
+                    if (partNumber == null || partNumber != 1) {
+                        throw new ManagedAgentException(400, "invalid_part_numbers",
+                                "Each partNumber must be 1 for single_put Session imports.");
+                    }
+                }
+            }
+            if (StringUtils.isBlank(stagingKey)) {
+                throw new IllegalStateException("Session import staging metadata is incomplete.");
+            }
+            int effectiveSize = partSizeBytes > 0 ? partSizeBytes : req.path("expectedBytes").asInt(0);
+            Instant expiresAt = presignExpiry(record.deadline(), importSettings);
+            URI signed = presignSinglePut(objects, stagingKey, expiresAt);
+            return new UploadPlan(UPLOAD_MODE_SINGLE_PUT, effectiveSize, 1, List.of(
+                    new UploadUrl(1, signed.toString(), "PUT",
+                            Map.of("Content-Type", "application/octet-stream"), expiresAt.toEpochMilli())));
+        }
+        if (!UPLOAD_MODE_MULTIPART.equals(uploadMode)) {
+            throw new ManagedAgentException(400, "session_import_not_multipart",
+                    "Unsupported Session import upload mode for URL refresh.");
+        }
+        if (partNumbers == null || partNumbers.isEmpty() || partNumbers.size() > MAX_REFRESH_PART_COUNT) {
+            throw new ManagedAgentException(400, "invalid_part_numbers",
+                    "partNumbers must contain between 1 and " + MAX_REFRESH_PART_COUNT + " entries.");
+        }
+        String uploadId = textOrNull(req, "multipartUploadId");
         if (StringUtils.isBlank(stagingKey) || StringUtils.isBlank(uploadId) || partCount < 1) {
             throw new IllegalStateException("Multipart Session import metadata is incomplete.");
         }
@@ -453,8 +490,9 @@ public class SessionImportService {
         // Re-validate Workspace/Agent/Model permissions right before admission (TOCTOU defense).
         String agentId = textOrNull(reqNode, "agentId");
         String pinnedAgentRevision = textOrNull(reqNode, "pinnedAgentRevision");
-        String agentRevision = pinnedAgentRevision != null
-                ? pinnedAgentRevision : textOrNull(reqNode, "agentRevision");
+        String agentRevision = "qwen-code".equals(agentId)
+                ? textOrNull(reqNode, "agentRevision")
+                : (pinnedAgentRevision != null ? pinnedAgentRevision : textOrNull(reqNode, "agentRevision"));
         String workspaceId = textOrNull(reqNode, "workspaceId");
         String cwdRelative = textOrNull(reqNode, "cwdRelative");
         WorkspaceSelection workspaceSelection = workspaceId == null
@@ -603,8 +641,27 @@ public class SessionImportService {
             toolProfile = compiled.toolProfile();
         }
 
+        boolean externalWorkspace = resolvedBinding != null && workspaces.isExternal(resolvedBinding.binding());
+        if (digest != null) {
+            if (externalWorkspace) {
+                if (!WorkspaceToolProfiles.isExternal(toolProfile)
+                        || !externalProfileAllowedOrRefuse(resolvedBinding.binding(), toolProfile)) {
+                    throw new ManagedAgentException(409, "workspace_execution_unavailable",
+                            "Workspace execution is unavailable for this external workspace.");
+                }
+            } else if (WorkspaceToolProfiles.isExternal(toolProfile)) {
+                throw new ManagedAgentException(409, "workspace_execution_unavailable",
+                        "External workspace tool profile requires an external workspace.");
+            }
+        }
+
         String effectiveApprovalMode = resolveApprovalMode(
                 toolProfile, digest != null, compiledApprovalMode, requestedApprovalMode);
+        if (externalWorkspace
+                && !WorkspaceToolProfiles.admitsExternalApprovalMode(toolProfile, effectiveApprovalMode)) {
+            throw new ManagedAgentException(409, "workspace_execution_unavailable",
+                    "Approval mode '" + effectiveApprovalMode + "' is not available for this external workspace.");
+        }
         String effectiveModelId = resolveModelId(tenantId, actorId, requestedModelId);
 
         return new ResolvedTarget(agentId, resolvedRevision, digest,
@@ -618,10 +675,10 @@ public class SessionImportService {
         }
         ContextBinding context = binding.binding();
         if (workspaces.isExternal(context)) {
-            if (workspaces.externalShellAllowed(context)) {
+            if (externalProfileAllowedOrRefuse(context, WorkspaceToolProfiles.EXTERNAL_SHELL)) {
                 return WorkspaceToolProfiles.EXTERNAL_SHELL;
             }
-            if (workspaces.externalFilesAllowed(context)) {
+            if (externalProfileAllowedOrRefuse(context, WorkspaceToolProfiles.EXTERNAL_FILES)) {
                 return WorkspaceToolProfiles.EXTERNAL_FILES;
             }
             throw new ManagedAgentException(409, "workspace_execution_unavailable",
@@ -631,6 +688,19 @@ public class SessionImportService {
             return WorkspaceToolProfiles.SHELL;
         }
         return WorkspaceToolProfiles.FILES;
+    }
+
+    private boolean externalProfileAllowedOrRefuse(ContextBinding context, @Nullable String profile) {
+        if (!WorkspaceToolProfiles.isExternal(profile)) {
+            return false;
+        }
+        try {
+            return WorkspaceToolProfiles.isExternalShell(profile)
+                    ? workspaces.externalShellAllowed(context)
+                    : workspaces.externalFilesAllowed(context);
+        } catch (RuntimeBrokerException unreadable) {
+            return false;
+        }
     }
 
     private String resolveApprovalMode(@Nullable String toolProfile, boolean pinnedDefinition,
@@ -873,9 +943,13 @@ public class SessionImportService {
 
     private Instant presignExpiry(@Nullable Long deadlineMs, ManagedAgentSettings.SessionImport importSettings) {
         long now = clock.millis();
+        if (deadlineMs != null && deadlineMs <= now) {
+            throw new ManagedAgentException(410, "session_import_expired",
+                    "Session import upload window has expired.");
+        }
         long ttlMs = positiveMillis(importSettings.getPresignTtl(), Duration.ofMinutes(15));
         long target = now + ttlMs;
-        if (deadlineMs != null && deadlineMs > now) {
+        if (deadlineMs != null) {
             target = Math.min(target, deadlineMs);
         }
         return Instant.ofEpochMilli(target);

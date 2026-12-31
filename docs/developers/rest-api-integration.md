@@ -289,6 +289,19 @@ in the internal [session lifecycle notes](./daemon/08-session-lifecycle.md#conte
 | [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                                   | Tools reported by the live ACP child; without one, the response has `acpChannelLive: false`, `tools: []`, and a `not_started` error |
 | [`GET /workspaces/:workspace/github/prs/:number/discussion-summary`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion-summary) | On-demand read-only PR verification report summary, unresolved review threads, and recent comments via the host `gh` CLI            |
 
+### Session reports
+
+| Route                                                                                      | Purpose                                                            |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| [`GET /session/:id/report`](./qwen-serve-protocol.md#get-sessionidreport)                  | Read the persisted analysis-report draft and its revision          |
+| [`PUT /session/:id/report`](./qwen-serve-protocol.md#put-sessionidreport)                  | Compare-and-swap save a v1 report snapshot                         |
+| [`DELETE /session/:id/report`](./qwen-serve-protocol.md#delete-sessionidreport)            | Delete or explicitly discard a draft while preserving its revision |
+| [`POST /session/:id/report/preview`](./qwen-serve-protocol.md#post-sessionidreportpreview) | Render the saved revision as self-contained HTML                   |
+
+The TypeScript client exposes these operations through `DaemonClient.sessionReport`.
+The route is `persisted-workspace` scoped and does not fall back to the primary
+workspace.
+
 ## Minimal flow
 
 **1. Preflight.** Read `workspaceCwd` (so you can omit `cwd` on create) and

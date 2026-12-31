@@ -4062,6 +4062,11 @@ describe('useSlashCommandProcessor', () => {
       vi.spyOn(mockConfig, 'getProjectRoot').mockReturnValueOnce(
         '/test/project',
       );
+      // Auto-skill usage is recorded against the project-skills anchor, which
+      // reads the bound workspace root from `storage`, not `getProjectRoot()`.
+      vi.spyOn(mockConfig.storage, 'getProjectRoot').mockReturnValue(
+        '/test/project',
+      );
       const skillCmd = createTestCommand(
         {
           name: 'review-skill',
@@ -4534,6 +4539,9 @@ describe('useSlashCommandProcessor', () => {
 
     it('records successful stacked project auto-skills as used', async () => {
       vi.spyOn(mockConfig, 'getProjectRoot').mockReturnValue('/test/project');
+      vi.spyOn(mockConfig.storage, 'getProjectRoot').mockReturnValue(
+        '/test/project',
+      );
       const skillA = {
         ...createSkillCommand('feat-dev', 'a'),
         skillDetail: {
