@@ -4715,8 +4715,16 @@ button.livePendingSession:hover {
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
-  color: var(--warning-color);
-  background: color-mix(in srgb, var(--warning-color) 15%, transparent);
+  color: color-mix(
+    in srgb,
+    var(--session-background-color) 45%,
+    var(--sidebar-foreground)
+  );
+  background: color-mix(
+    in srgb,
+    var(--session-background-color) 10%,
+    transparent
+  );
 }
 
 .sessionBackgroundTagConcurrent {

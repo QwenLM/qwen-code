@@ -347,9 +347,13 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
     .toBeGreaterThan(0);
   const row = marker.locator('xpath=ancestor::*[@role="button"][1]');
   const title = row.locator('[data-web-shell-session-title]');
-  const dotBox = await marker.boundingBox();
+  await expect(marker).toHaveText('BG');
+  await expect(
+    row.locator('[data-web-shell-session-status-icon="background"]'),
+  ).toHaveCount(0);
+  const tagBox = await marker.boundingBox();
   const titleBox = await title.boundingBox();
-  expect(dotBox!.x + dotBox!.width).toBeLessThanOrEqual(titleBox!.x);
+  expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(tagBox!.x);
   await expect(marker).toHaveCSS('animation-name', 'none');
   await expect(marker.locator('svg')).toHaveCSS('animation-name', 'none');
   await expect(

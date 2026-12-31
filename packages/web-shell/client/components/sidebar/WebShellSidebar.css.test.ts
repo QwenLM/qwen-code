@@ -1059,15 +1059,11 @@ describe('background status tag stylesheet contract', () => {
     );
   });
 
-  it('derives the warning pill text and tint from one bare token', () => {
-    // Two different fallbacks for the same token let the text and its tint
-    // diverge once a host omits --warning-color. The sibling card pill uses the
-    // bare token, so this rule follows it rather than a second convention.
+  it('mixes background work teal with the sidebar foreground for readable text', () => {
     const tag = declsOf('.sessionBackgroundTag');
-    expect(tag.get('color')).toBe('var(--warning-color)');
-    expect(tag.get('background')).toBe(
-      'color-mix(in srgb, var(--warning-color) 15%, transparent)',
-    );
+    expect(tag.get('color')).toContain('var(--session-background-color)');
+    expect(tag.get('color')).toContain('var(--sidebar-foreground)');
+    expect(tag.get('background')).toContain('var(--session-background-color)');
   });
 });
 

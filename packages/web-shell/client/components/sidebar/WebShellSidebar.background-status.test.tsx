@@ -189,8 +189,11 @@ describe('WebShellSidebar background status readability', () => {
     const row = findRow('PR Watch Background');
     expect(row).toBeDefined();
     expect(
-      row!.querySelector('[data-web-shell-session-background-running]'),
-    ).not.toBeNull();
+      row!.querySelector('[data-web-shell-session-status-icon="background"]'),
+    ).toBeNull();
+    expect(
+      row!.querySelectorAll('[aria-label*="Background tasks running"]'),
+    ).toHaveLength(1);
     const tag = row!.querySelector(
       '[data-web-shell-session-background-tag="background-only"]',
     );
@@ -329,13 +332,30 @@ describe('WebShellSidebar background status readability', () => {
         hasTurnError: true,
         activeWorkState: 'idle' as const,
       };
-      active.sessions = [bgOnly, approval, errored];
+      const parallel = {
+        ...bgOnly,
+        sessionId: 'parallel',
+        displayName: 'Detailed Parallel',
+        hasActivePrompt: true,
+      };
+      active.sessions = [bgOnly, approval, errored, parallel];
       active.data = active.sessions;
 
       renderSidebar({ containerWidth: 260 }, 'en');
       await flushSidebar();
 
+      const parallelRow = findRow('Detailed Parallel')!;
+      expect(getByRole(parallelRow, 'img', { name: 'Running' })).toBeTruthy();
+      expect(
+        getByRole(parallelRow, 'img', { name: 'Background tasks also running' })
+          .textContent,
+      ).toBeTruthy();
       const bgRow = findRow('Detailed BG Only');
+      expect(
+        bgRow?.querySelector(
+          '[data-web-shell-session-status-icon="background"]',
+        ),
+      ).toBeNull();
       expect(
         bgRow?.querySelector(
           '[data-web-shell-session-background-tag="background-only"]',
