@@ -29,8 +29,11 @@ import {
   useManagedWorktreeReason,
   useManagedWorktreeText,
 } from './managed-worktree-messages';
+import { UploadIcon } from 'lucide-react';
 import { ManagedSessionWorktrees } from './ManagedSessionWorktrees';
 import { ManagedWorktreePopover } from './ManagedWorktreePopover';
+import { ImportJsonlSessionDialog } from './ImportJsonlSessionDialog';
+import { useManagedSessionImportMessages } from './managed-session-import-messages';
 import { ChatEditor } from '../ChatEditor';
 import type { WebShellModelRouteHealth } from '../model-health';
 import type {
@@ -348,7 +351,7 @@ export function WorkspaceBindingCreator({
   onSelectDaemonWorkspace?: (workspace: WorkspaceSelectorOption) => void;
   creationOnly?: boolean;
   clientId: string;
-  onCreated: (sessionId: string, workspaceId: string) => void;
+  onCreated: (sessionId: string, workspaceId?: string) => void;
   onAbandoned?: () => void;
   workspaceId?: string;
   guardedWorkspaceRef?: Ref<string | null>;
@@ -508,6 +511,8 @@ export function WorkspaceBindingCreator({
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
   const [optionsRevision, setOptionsRevision] = useState(0);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const importMessages = useManagedSessionImportMessages();
   const skillsSourceRef = useRef(creationSkills);
   skillsSourceRef.current = creationSkills;
   const encoding = useRef(false);
@@ -1600,6 +1605,16 @@ export function WorkspaceBindingCreator({
 
   const currentOptions =
     sessionOptions?.scope === optionsScope ? sessionOptions : undefined;
+  const sessionImportAvailable =
+    Boolean(provider.sessionImports) &&
+    currentOptions?.sessionImportSupported === true;
+  const importApprovalModes = useMemo(
+    () =>
+      currentOptions?.availableApprovalModes.filter(
+        isManagedInitialApprovalMode,
+      ),
+    [currentOptions?.availableApprovalModes],
+  );
   const choiceHere = modeChoice?.scope === modeScope ? modeChoice : undefined;
   const approvalMode =
     choiceHere &&
@@ -3044,6 +3059,18 @@ export function WorkspaceBindingCreator({
               {t('managed.newWorkspaceTitle')}
             </Button>
           )}
+          {sessionImportAvailable && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={loading || busy || workspaceCreating}
+              data-testid="managed-import-jsonl-trigger"
+              onClick={() => setImportDialogOpen(true)}
+            >
+              <UploadIcon aria-hidden="true" className="size-3.5" />
+              {importMessages.entryButton}
+            </Button>
+          )}
           {nextCursor && (
             <Button
               type="button"
@@ -3127,6 +3154,21 @@ export function WorkspaceBindingCreator({
                     <WelcomeHeader {...welcomeProps} />
                   )}
                   {renderWelcomeFooter?.(welcomeProps)}
+                  {sessionImportAvailable && interactive && (
+                    <div className="mt-3 mb-5 flex justify-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || workspaceCreating || Boolean(pending)}
+                        data-testid="managed-import-jsonl-trigger"
+                        onClick={() => setImportDialogOpen(true)}
+                      >
+                        <UploadIcon aria-hidden="true" className="size-3.5" />
+                        {importMessages.entryButton}
+                      </Button>
+                    </div>
+                  )}
                 </>
               );
             })()}
@@ -3320,6 +3362,16 @@ export function WorkspaceBindingCreator({
                       },
                     ]
                   : []),
+                ...(sessionImportAvailable
+                  ? [
+                      {
+                        key: 'import-jsonl-session',
+                        disabled: busy || workspaceCreating || Boolean(pending),
+                        onSelect: () => setImportDialogOpen(true),
+                        label: importMessages.entryButton,
+                      },
+                    ]
+                  : []),
                 {
                   key: 'refresh',
                   onSelect: () => setRevision((value) => value + 1),
@@ -3385,7 +3437,8 @@ export function WorkspaceBindingCreator({
                 Boolean(directoryPicker) ||
                 registrationOpen ||
                 worktreesOpen ||
-                worktreePopoverOpen
+                worktreePopoverOpen ||
+                importDialogOpen
               }
               isPreparing={composerPreparing}
               placeholderText={
@@ -3442,6 +3495,32 @@ export function WorkspaceBindingCreator({
           workspaceId={selected}
           open
           onOpenChange={setWorktreesOpen}
+        />
+      )}
+      {provider.sessionImports && (
+        <ImportJsonlSessionDialog
+          open={interactive && !creationOnly && importDialogOpen}
+          onOpenChange={setImportDialogOpen}
+          sessionImports={provider.sessionImports}
+          clientId={clientId}
+          agentId={agentId}
+          interactive={interactive}
+          workspaces={items}
+          defaultWorkspaceId={selected || undefined}
+          defaultCwdRelative={cwdRelative}
+          models={
+            currentOptions?.modelSelectionSupported
+              ? (catalogModels ?? undefined)
+              : undefined
+          }
+          defaultModelId={selectedCatalogModel?.modelId}
+          availableApprovalModes={importApprovalModes}
+          defaultApprovalMode={
+            isManagedInitialApprovalMode(displayedApprovalMode)
+              ? displayedApprovalMode
+              : undefined
+          }
+          onImported={onCreated}
         />
       )}
       {interactive && !creationOnly && cwdDraft !== undefined && (
