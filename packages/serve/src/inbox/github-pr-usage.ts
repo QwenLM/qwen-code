@@ -52,6 +52,48 @@ function parseUsage(text: string): ParsedUsage | undefined {
   }
 }
 
+function extractTailUsage(text: string): ParsedUsage | undefined {
+  let searchEnd = text.length;
+  while (searchEnd > 0) {
+    const index = text.lastIndexOf('"usage"', searchEnd - 1);
+    if (index < 0) return undefined;
+    searchEnd = index;
+    let backslashes = 0;
+    for (let i = index - 1; i >= 0 && text.charAt(i) === '\\'; i--)
+      backslashes++;
+    if (backslashes % 2 === 1) continue;
+    let pos = index + '"usage"'.length;
+    while (pos < text.length && /\s/.test(text.charAt(pos))) pos++;
+    if (text.charAt(pos) !== ':') continue;
+    pos++;
+    while (pos < text.length && /\s/.test(text.charAt(pos))) pos++;
+    if (text.charAt(pos) !== '{') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let end = pos; end < text.length; end++) {
+      const ch = text.charAt(end);
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          const parsed = parseUsage(`{"usage":${text.slice(pos, end + 1)}}`);
+          if (parsed) return parsed;
+          break;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 function mergeUsage(
   previous: ParsedUsage | undefined,
   next: ParsedUsage | undefined,
@@ -120,15 +162,22 @@ export function createPrBudget(options: {
     let decoder = new TextDecoder();
     let pending = '';
     let overflow = false;
+    let truncated = false;
+    let flushed = false;
     function consume(part: string, end: boolean) {
+      if (!stream) {
+        if (pending.length + part.length > MAX_CHARS) truncated = true;
+        pending = (pending + part).slice(-MAX_CHARS);
+        if (!end) return;
+        last = parseUsage(pending);
+        if (!last && truncated) last = extractTailUsage(pending);
+        pending = '';
+        return;
+      }
       if (pending.length + part.length > MAX_CHARS) overflow = true;
       if (!overflow) pending += part;
       if (!end) return;
-      if (overflow) {
-        if (!stream) last = undefined;
-      } else if (!stream) {
-        last = parseUsage(pending);
-      } else if (pending.startsWith('data:')) {
+      if (!overflow && pending.startsWith('data:')) {
         last = mergeUsage(last, parseUsage(pending.slice(5)));
       }
       pending = '';
@@ -150,6 +199,7 @@ export function createPrBudget(options: {
         },
         flush(callback) {
           consume(decoder.decode(), true);
+          flushed = true;
           callback();
         },
       });
@@ -159,10 +209,8 @@ export function createPrBudget(options: {
     const record = (refused: boolean) => {
       if (settled) return;
       settled = true;
-      if (!refused) {
-        if (!meter.writableFinished && !overflow && pending.length > 0) {
-          last = undefined;
-        }
+      const truncatedWithoutUsage = !refused && !last && truncated && flushed;
+      if (!refused && !truncatedWithoutUsage) {
         if (!last) {
           usage.unknownRequests++;
           usage.inputTokens = null;
@@ -189,19 +237,20 @@ export function createPrBudget(options: {
           usage.totalTokens = add(usage.totalTokens, last.total);
         }
       }
-      const request = refused
-        ? {
-            inputTokens: null,
-            outputTokens: null,
-            cachedTokens: null,
-            totalTokens: null,
-          }
-        : {
-            inputTokens: last?.input ?? null,
-            outputTokens: last?.output ?? null,
-            cachedTokens: last?.cached ?? null,
-            totalTokens: last?.total ?? null,
-          };
+      const request =
+        refused || truncatedWithoutUsage
+          ? {
+              inputTokens: null,
+              outputTokens: null,
+              cachedTokens: null,
+              totalTokens: null,
+            }
+          : {
+              inputTokens: last?.input ?? null,
+              outputTokens: last?.output ?? null,
+              cachedTokens: last?.cached ?? null,
+              totalTokens: last?.total ?? null,
+            };
       try {
         appendFileSync(
           options.usageFile,
@@ -239,6 +288,8 @@ export function createPrBudget(options: {
         decoder = new TextDecoder();
         pending = '';
         overflow = false;
+        truncated = false;
+        flushed = false;
         last = undefined;
         meter = createMeter();
       },

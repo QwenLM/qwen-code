@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { lstat, readlink, symlink, unlink } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createPrBudget } from './github-pr-usage.js';
 
@@ -264,6 +264,8 @@ export async function listenPrFlash(
           deadline.abort();
           res.destroy();
         }, requestTimeoutMs);
+        let received = 0;
+        let emptyBody = false;
         try {
           if (stream) {
             const existing = forwarded['stream_options'];
@@ -280,7 +282,7 @@ export async function listenPrFlash(
           }
           const response = await fetch(target, {
             method: 'POST',
-            redirect: 'error',
+            redirect: 'manual',
             signal: AbortSignal.any([controller.signal, deadline.signal]),
             headers: {
               authorization: `Bearer ${apiKey}`,
@@ -315,10 +317,27 @@ export async function listenPrFlash(
               (responseStream ? 'text/event-stream' : 'application/json'),
           );
           const source = Readable.from(response.body);
-          await pipeline(source, charge.meter, res, { end: false });
+          const counter = new Transform({
+            transform(chunk: Buffer, _encoding, callback) {
+              received += chunk.length;
+              callback(null, chunk);
+            },
+          });
+          await pipeline(source, counter, charge.meter, res, { end: false });
+          emptyBody = received === 0;
         } finally {
           clearTimeout(timer);
-          charge.finish();
+          if (emptyBody) charge.refuse();
+          else charge.finish();
+        }
+        if (emptyBody) {
+          if (!res.headersSent && !res.destroyed) {
+            res.removeHeader('content-type');
+            res.writeHead(502).end();
+          } else {
+            res.destroy();
+          }
+          return;
         }
         res.end();
       } catch (error) {

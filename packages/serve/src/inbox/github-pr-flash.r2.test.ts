@@ -419,21 +419,40 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
-  'treats a 2xx response without a body as a refusal',
+  'treats body-less and empty-bodied 2xx responses as refusals',
   async ({ onTestFinished }) => {
     const f = await fixture();
     onTestFinished(f.close);
+    const empty = (headers: Record<string, string> = {}) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.close();
+          },
+        }),
+        { status: 200, headers },
+      );
+    const ok = '{"usage":{"total_tokens":1}}';
     f.upstream
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(new Response('{"usage":{"total_tokens":1}}'));
-    expect(await f.send()).toEqual({ status: 502, body: '' });
-    expect(f.onBudgetDenied).not.toHaveBeenCalled();
-    expect(await f.send()).toMatchObject({ status: 200 });
-    expect(f.snapshots[0]).toMatchObject({
-      requests: 1,
+      .mockResolvedValueOnce(empty())
+      .mockResolvedValueOnce(empty({ 'content-length': '0' }))
+      .mockResolvedValueOnce(new Response(ok));
+    for (let index = 0; index < 3; index++) {
+      expect(await f.send()).toEqual({ status: 502, body: '' });
+      expect(f.snapshots[index]).toMatchObject({
+        requests: index + 1,
+        unknownRequests: 0,
+        totalTokens: 0,
+      });
+    }
+    expect(await f.send()).toEqual({ status: 200, body: ok });
+    expect(f.snapshots[3]).toMatchObject({
+      requests: 4,
       unknownRequests: 0,
-      totalTokens: 0,
+      totalTokens: 1,
     });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
   },
 );
 
@@ -489,7 +508,8 @@ it.skipIf(process.platform === 'win32')(
     const f = await fixture(3, 20);
     onTestFinished(f.close);
     const frame =
-      'data: {"usage":{"prompt_tokens":2,"completion_tokens":3}}\n\n';
+      'data: {"usage":{"prompt_tokens":2,"completion_tokens":3}}\n\n' +
+      'data: [DONE]';
     f.upstream.mockResolvedValueOnce(
       sse(
         new ReadableStream({
@@ -773,7 +793,7 @@ it.skipIf(process.platform === 'win32')(
       'fixture',
       { maxRequests: 1, maxTokens: 20, usageFile: join(dir, 'usage.jsonl') },
     );
-    expect(() => statSync(lockPath)).toThrow();
+    expect(() => lstatSync(lockPath)).toThrow();
     expect(statSync(join(dir, 'model.sock')).isSocket()).toBe(true);
   },
 );

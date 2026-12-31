@@ -6,7 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -231,6 +231,76 @@ it.skipIf(process.platform === 'win32')(
         '{"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}',
       ),
     );
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'measures usage in a non-stream JSON reply larger than the inspection bound',
+  async ({ onTestFinished }) => {
+    const f = await fixture();
+    onTestFinished(f.close);
+    const body = JSON.stringify({
+      choices: [
+        { message: { role: 'assistant', content: 'x'.repeat(1_200_000) } },
+      ],
+      usage: { prompt_tokens: 6, completion_tokens: 4, total_tokens: 10 },
+    });
+    expect(body.length).toBeGreaterThan(1024 * 1024);
+    f.upstream
+      .mockResolvedValueOnce(
+        new Response(body, {
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('{"usage":{"total_tokens":1}}'));
+    expect(await f.send()).toEqual({ status: 200, body });
+    expect(f.snapshots[0]).toMatchObject({
+      requests: 1,
+      unknownRequests: 0,
+      totalTokens: 10,
+    });
+    expect(f.records[0].request).toEqual({
+      inputTokens: 6,
+      outputTokens: 4,
+      cachedTokens: null,
+      totalTokens: 10,
+    });
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'releases the slot when a truncated JSON tail has no usage',
+  async ({ onTestFinished }) => {
+    const f = await fixture(3, 50);
+    onTestFinished(f.close);
+    const body = JSON.stringify({
+      choices: [
+        { message: { role: 'assistant', content: 'x'.repeat(1_200_000) } },
+      ],
+    });
+    f.upstream
+      .mockResolvedValueOnce(
+        new Response(body, {
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('{"usage":{"total_tokens":1}}'));
+    expect(await f.send()).toEqual({ status: 200, body });
+    expect(f.snapshots[0]).toMatchObject({
+      requests: 1,
+      unknownRequests: 0,
+      totalTokens: 0,
+    });
+    expect(f.records[0].request).toEqual({
+      inputTokens: null,
+      outputTokens: null,
+      cachedTokens: null,
+      totalTokens: null,
+    });
     expect(await f.send()).toMatchObject({ status: 200 });
     expect(f.onBudgetDenied).not.toHaveBeenCalled();
   },
@@ -464,7 +534,7 @@ it.skipIf(process.platform === 'win32')(
         },
       ),
     ).rejects.toThrow('EADDRINUSE');
-    expect(() => statSync(join(dir, 'model.sock.lock'))).toThrow();
+    expect(() => lstatSync(join(dir, 'model.sock.lock'))).toThrow();
     await cleanup.stop();
     cleanup.stop = await listenPrFlash(
       dir,
@@ -664,6 +734,7 @@ it.skipIf(process.platform === 'win32')(
         authorization: 'Bearer fixture',
         'content-type': 'application/json',
       });
+      expect(upstream.mock.calls[0]?.[1]?.redirect).toBe('manual');
       expect(upstream.mock.calls[0]?.[1]?.body).toBe(
         '{"model":"example-flash"}',
       );
