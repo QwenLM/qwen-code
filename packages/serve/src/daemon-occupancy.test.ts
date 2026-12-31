@@ -192,6 +192,21 @@ describe('daemon occupancy snapshots', () => {
     expect(readDaemonOccupancy(entry)).toBeUndefined();
   });
 
+  it("never reads another namespace's sample for the same port, PID and start time", async () => {
+    const local = {
+      ...entry,
+      record: { ...entry.record, pidNamespace: 'pid:[1]' },
+    };
+    stop = startDaemonOccupancyPublisher(local, () => occupancy(1), vi.fn());
+    await vi.waitFor(() => expect(readDaemonOccupancy(local)?.total).toBe(1));
+
+    const foreign = {
+      ...local,
+      record: { ...local.record, pidNamespace: 'pid:[2]' },
+    };
+    expect(readDaemonOccupancy(foreign)).toBeUndefined();
+  });
+
   it('reclaims only the previous local and exited daemon sample on port reuse', async () => {
     const previousRecord = { ...entry.record, pidNamespace: 'pid:[1]' };
     const previous = {

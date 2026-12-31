@@ -13,7 +13,7 @@ import * as loadUndiciModule from '../utils/load-undici.js';
 import { describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import {
-  removeDaemonDiscovery,
+  readDaemonDiscovery,
   writeDaemonDiscovery,
   type DaemonDiscoveryEntry,
 } from '../../daemon-discovery.js';
@@ -294,18 +294,13 @@ describe('daemon cleanup command', () => {
     const { record } = makeEntry(4170);
     const entry = { record, path: writeDaemonDiscovery(record, dir) };
     const stop = startDaemonOccupancyPublisher(entry, getSseOccupancy, vi.fn());
-    const removeStaleDiscovery = vi
-      .fn(() =>
-        removeDaemonDiscovery(record.port, { dir, expectedPid: record.pid }),
-      )
-      .mockReturnValueOnce(false);
+    const probeHealth = vi.fn(async () => 'stale' as const);
     const removeToken = vi.fn();
     const fetchImpl = vi.fn<typeof fetch>();
     const err: string[] = [];
     const deps = {
       readDiscoveries: () => ({ entries: [entry] }),
-      probeHealth: async () => 'stale' as const,
-      removeStaleDiscovery,
+      probeHealth,
       removeToken,
       fetchImpl,
       env: {},
@@ -315,20 +310,44 @@ describe('daemon cleanup command', () => {
 
     try {
       await vi.waitFor(() => expect(readDaemonOccupancy(entry)).toBeDefined());
+      const sample = fs
+        .readdirSync(dir)
+        .find(
+          (name) => name.startsWith('occupancy-') && name.endsWith('.json'),
+        )!;
+      const stage = path.join(
+        dir,
+        `${sample}.12345678-1234-4234-8234-123456789abc.tmp`,
+      );
+      fs.writeFileSync(stage, 'fixture');
 
       expect(await runDaemonCleanupCommand({ dryRun: true }, deps)).toBe(1);
-      expect(removeStaleDiscovery).not.toHaveBeenCalled();
+      expect(readDaemonDiscovery(record.port, dir)?.record).toEqual(record);
       expect(readDaemonOccupancy(entry)).toBeDefined();
+      expect(fs.existsSync(stage)).toBe(true);
 
+      const replacement = {
+        ...record,
+        serviceStartedAt: '2026-10-19T00:01:00.000Z',
+      };
+      probeHealth.mockImplementationOnce(async () => {
+        writeDaemonDiscovery(replacement, dir);
+        return 'stale';
+      });
       expect(await runDaemonCleanupCommand({}, deps)).toBe(1);
+      expect(readDaemonDiscovery(record.port, dir)?.record).toEqual(
+        replacement,
+      );
       expect(removeToken).not.toHaveBeenCalled();
       expect(readDaemonOccupancy(entry)).toBeDefined();
+      expect(fs.existsSync(stage)).toBe(true);
 
+      writeDaemonDiscovery(record, dir);
       expect(await runDaemonCleanupCommand({}, deps)).toBe(1);
-      expect(removeStaleDiscovery).toHaveBeenCalledTimes(2);
       expect(removeToken).toHaveBeenCalledTimes(1);
       expect(removeToken).toHaveBeenCalledWith(4170, 12345);
       expect(readDaemonOccupancy(entry)).toBeUndefined();
+      expect(fs.existsSync(stage)).toBe(false);
       expect(fs.existsSync(entry.path)).toBe(false);
       expect(fetchImpl).not.toHaveBeenCalled();
       expect(err.join('\n')).toContain('removed stale discovery record');

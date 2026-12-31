@@ -18,9 +18,11 @@ import {
 import {
   currentPidNamespace,
   daemonDiscoveryFilePath,
+  daemonPidNamespaceMatches,
+  isProcessAlive,
   isValidDaemonDiscoveryRecord,
 } from './daemon-discovery.js';
-import { pruneExitedDaemonOccupancy } from './daemon-occupancy.js';
+import { removeDaemonOccupancyFiles } from './daemon-occupancy.js';
 
 export const DEFAULT_DISCOVERY_MIN_AGE_MS = 60 * 60 * 1000;
 export const DEFAULT_CORRUPT_DISCOVERY_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -155,7 +157,14 @@ async function removeRegularFileUnchanged(
     return;
   }
   try {
-    beforeUnlink?.();
+    if (beforeUnlink) {
+      beforeUnlink();
+      const latest = await lstat(filePath);
+      if (latest.dev !== current.dev || latest.ino !== current.ino) {
+        result.skipped++;
+        return;
+      }
+    }
     await unlink(filePath);
     result.removed++;
     result.removedPaths.push(filePath);
@@ -191,7 +200,7 @@ export async function cleanupStaleDaemonDiscoveryFiles(
   const minAgeMs = options.minAgeMs ?? DEFAULT_DISCOVERY_MIN_AGE_MS;
   const corruptMinAgeMs =
     options.corruptMinAgeMs ?? DEFAULT_CORRUPT_DISCOVERY_MIN_AGE_MS;
-  const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
+  const isPidAlive = options.isPidAlive ?? isProcessAlive;
   const now = options.now ?? Date.now;
   const dryRun = options.dryRun === true;
 
@@ -257,17 +266,13 @@ export async function cleanupStaleDaemonDiscoveryFiles(
       continue;
     }
 
-    if (pid === currentPid || isPidAlive(pid) || ageMs < minAgeMs) {
-      result.skipped++;
-      continue;
-    }
-
     const recordNamespace = record?.['pidNamespace'];
     if (
-      recordNamespace !== undefined &&
-      (typeof recordNamespace !== 'string' ||
-        currentNamespace === undefined ||
-        recordNamespace !== currentNamespace)
+      pid === currentPid ||
+      ageMs < minAgeMs ||
+      (recordNamespace !== undefined && typeof recordNamespace !== 'string') ||
+      !daemonPidNamespaceMatches(recordNamespace, currentNamespace) ||
+      isPidAlive(pid)
     ) {
       result.skipped++;
       continue;
@@ -275,18 +280,17 @@ export async function cleanupStaleDaemonDiscoveryFiles(
 
     result.matched++;
     if (!dryRun) {
-      await removeRegularFileUnchanged(filePath, read.stat, result, () => {
-        if (
-          isValidDaemonDiscoveryRecord(record) &&
-          daemonDiscoveryFilePath(record.port, options.daemonDir) === filePath
-        ) {
-          // Keep the discovery identity available until its sidecars are pruned.
-          pruneExitedDaemonOccupancy(
-            { record, path: filePath },
-            currentNamespace,
-          );
-        }
-      });
+      const clearOccupancy =
+        isValidDaemonDiscoveryRecord(record) &&
+        daemonDiscoveryFilePath(record.port, options.daemonDir) === filePath
+          ? () => removeDaemonOccupancyFiles({ record, path: filePath })
+          : undefined;
+      await removeRegularFileUnchanged(
+        filePath,
+        read.stat,
+        result,
+        clearOccupancy,
+      );
     }
   }
   return result;

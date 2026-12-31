@@ -6,6 +6,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import * as fsp from 'node:fs/promises';
+import { createServer } from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -1178,6 +1179,7 @@ describe('qwen daemon command', () => {
         managedLocal: { enabled: true as const, managedOnly: true },
       },
       { ...entry(4173).record, pidNamespace: 'pid:[1]' },
+      entry(4174).record,
     ];
     vi.mocked(isProcessAlive).mockImplementation(
       (pid) => pid === records[3]!.pid,
@@ -1226,6 +1228,16 @@ describe('qwen daemon command', () => {
         samplePath,
         JSON.stringify({ ...sample, asOf: oldAsOf }),
       );
+      const deadSample = (
+        await fsp.readdir(path.dirname(entries[1]!.path))
+      ).find(
+        (name) => name.startsWith('occupancy-4171-') && name.endsWith('.json'),
+      )!;
+      const deadStage = path.join(
+        path.dirname(entries[1]!.path),
+        `${deadSample}.12345678-1234-4234-8234-123456789abc.tmp`,
+      );
+      await fsp.writeFile(deadStage, 'fixture');
 
       await run('--offline', '--json');
       const rows = stdout.mock.calls
@@ -1258,6 +1270,7 @@ describe('qwen daemon command', () => {
           status: 'unchecked',
           streamOccupancy: { total: 1, stale: true, asOf: oldAsOf },
         },
+        { port: 4174, status: 'unchecked', streamOccupancy: null },
       ]);
       stdout.mockClear();
       await run('--offline');
@@ -1278,11 +1291,15 @@ describe('qwen daemon command', () => {
       await expect(fsp.stat(entries[1]!.path)).resolves.toBeDefined();
 
       await run('--prune', '--json');
-      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
       await expect(fsp.stat(entries[1]!.path)).rejects.toMatchObject({
         code: 'ENOENT',
       });
       expect(readDaemonOccupancy(entries[1]!)).toBeUndefined();
+      await expect(fsp.stat(deadStage)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(fsp.stat(entries[4]!.path)).resolves.toBeDefined();
       expect(readDaemonOccupancy(entries[0]!)).toBeDefined();
     } finally {
       await Promise.all(stopPublishers.map((stop) => stop()));
@@ -1294,8 +1311,89 @@ describe('qwen daemon command', () => {
     }
   });
 
+  it('opens no TCP connection for offline text or JSON status', async () => {
+    const dir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-offline-loopback-'),
+    );
+    vi.stubEnv('QWEN_RUNTIME_DIR', dir);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const requests: Array<string | undefined> = [];
+    let connections = 0;
+    const server = createServer((request, response) => {
+      requests.push(request.url);
+      response.end('ok');
+    });
+    server.on('connection', () => connections++);
+    let stopPublisher: (() => Promise<void>) | undefined;
+    const run = (...args: string[]) =>
+      yargs([])
+        .exitProcess(false)
+        .fail(false)
+        .command(daemonCommand)
+        .parseAsync(['daemon', 'status', ...args]);
+    const output = () =>
+      stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const { port } = server.address() as { port: number };
+      const record: DaemonDiscoveryRecord = {
+        ...entry(port).record,
+        pid: process.pid,
+        pidNamespace: 'pid:[1]',
+        primaryWorkspace: dir,
+        workspaces: [dir],
+      };
+      const discovery = { record, path: writeDaemonDiscovery(record) };
+      stopPublisher = startDaemonOccupancyPublisher(
+        discovery,
+        getSseOccupancy,
+        vi.fn(),
+      );
+      await vi.waitFor(() =>
+        expect(readDaemonOccupancy(discovery)?.total).toBe(0),
+      );
+      vi.mocked(isProcessAlive).mockReturnValue(true);
+
+      await run('--offline');
+      expect(output()).toContain('Listener slots: 0 (as of ');
+      expect(connections).toBe(0);
+      expect(requests).toEqual([]);
+      stdout.mockClear();
+      await run('--offline', '--json');
+      expect(JSON.parse(output())).toMatchObject({
+        port,
+        status: 'unchecked',
+        streamOccupancy: { total: 0 },
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(connections).toBe(0);
+      expect(requests).toEqual([]);
+
+      stdout.mockClear();
+      await run('--json');
+      expect(JSON.parse(output())).toMatchObject({ port, status: 'running' });
+      expect(connections).toBe(1);
+      expect(requests).toEqual(['/health']);
+    } finally {
+      stdout.mockRestore();
+      vi.mocked(isProcessAlive).mockReset();
+      vi.unstubAllEnvs();
+      if (server.listening) {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+      }
+      await stopPublisher?.();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === 'win32')(
-    'removes the occupancy file after force-stopping a daemon',
+    'removes the occupancy and its staging file after force-stopping a daemon',
     async () => {
       const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-force-stop-'));
       vi.stubEnv('QWEN_RUNTIME_DIR', dir);
@@ -1338,6 +1436,14 @@ describe('qwen daemon command', () => {
         await vi.waitFor(() => {
           expect(readDaemonOccupancy(discovery)).toBeDefined();
         });
+        const daemonDir = path.dirname(discovery.path);
+        const sample = (await fsp.readdir(daemonDir)).find(
+          (name) => name.startsWith('occupancy-') && name.endsWith('.json'),
+        )!;
+        const matching = `${sample}.12345678-1234-4234-8234-123456789abc.tmp`;
+        const unrelated = `${sample}.unrelated.tmp`;
+        await fsp.writeFile(path.join(daemonDir, matching), 'fixture');
+        await fsp.writeFile(path.join(daemonDir, unrelated), 'fixture');
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         const stopped = yargs([])
           .exitProcess(false)
@@ -1352,7 +1458,7 @@ describe('qwen daemon command', () => {
           [record.pid, 'SIGKILL'],
         ]);
         expect(process.exitCode).toBe(exitCode);
-        expect(await fsp.readdir(path.dirname(discovery.path))).toEqual([]);
+        expect(await fsp.readdir(daemonDir)).toEqual([unrelated]);
       } finally {
         vi.useRealTimers();
         kill.mockRestore();

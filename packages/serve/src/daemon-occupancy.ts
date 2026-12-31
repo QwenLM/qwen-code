@@ -9,7 +9,12 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { renameWithRetry } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
-import type { DaemonDiscoveryEntry } from './daemon-discovery.js';
+import {
+  daemonDiscoveryIdentity,
+  daemonPidNamespaceMatches,
+  isProcessAlive,
+  type DaemonDiscoveryEntry,
+} from './daemon-discovery.js';
 import type { StreamOccupancySnapshot } from './sse-occupancy.js';
 
 const SNAPSHOT_VERSION = 1;
@@ -26,14 +31,7 @@ export interface DaemonOccupancySample {
 
 function snapshotPath({ record, path: discoveryPath }: DaemonDiscoveryEntry) {
   const identity = createHash('sha256')
-    .update(
-      JSON.stringify([
-        record.port,
-        record.pid,
-        record.serviceStartedAt ?? record.startedAt,
-        record.pidNamespace,
-      ]),
-    )
+    .update(daemonDiscoveryIdentity(record))
     .digest('hex')
     .slice(0, 32);
   return path.join(
@@ -98,35 +96,18 @@ export function readDaemonOccupancy(
   };
 }
 
-export function removeDaemonOccupancy(entry: DaemonDiscoveryEntry): void {
+function removeSnapshot(target: string): void {
   try {
-    fs.rmSync(snapshotPath(entry), { force: true });
+    fs.rmSync(target, { force: true });
   } catch {
     // The remaining file is only addressable by its original discovery record.
   }
 }
 
-export function pruneExitedDaemonOccupancy(
-  entry: DaemonDiscoveryEntry,
-  currentNamespace: string | undefined,
-): void {
-  const { pid, pidNamespace } = entry.record;
-  // A missing PID only proves exit when it can be resolved here.
-  if (
-    pidNamespace !== currentNamespace ||
-    (process.platform === 'linux' && currentNamespace === undefined)
-  ) {
-    return;
-  }
-  try {
-    process.kill(pid, 0);
-    return;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
-  }
-
-  removeDaemonOccupancy(entry);
+/** Remove sidecars for an instance whose exit the caller has confirmed. */
+export function removeDaemonOccupancyFiles(entry: DaemonDiscoveryEntry): void {
   const target = snapshotPath(entry);
+  removeSnapshot(target);
   const dir = path.dirname(target);
   const prefix = `${path.basename(target)}.`;
   let files: fs.Dirent[];
@@ -146,9 +127,22 @@ export function pruneExitedDaemonOccupancy(
       try {
         fs.unlinkSync(path.join(dir, file.name));
       } catch {
-        // A stale temporary file must not prevent daemon startup.
+        // Removal is best-effort, as with the snapshot itself.
       }
     }
+  }
+}
+
+export function pruneExitedDaemonOccupancy(
+  entry: DaemonDiscoveryEntry,
+  currentNamespace: string | undefined,
+): void {
+  const { pid, pidNamespace } = entry.record;
+  if (
+    daemonPidNamespaceMatches(pidNamespace, currentNamespace) &&
+    !isProcessAlive(pid)
+  ) {
+    removeDaemonOccupancyFiles(entry);
   }
 }
 
@@ -204,7 +198,7 @@ export function startDaemonOccupancyPublisher(
       clearInterval(timer);
       // The process exit handler cannot await I/O. A graceful close also
       // joins any rename already in flight and clears its result.
-      removeDaemonOccupancy(entry);
+      removeSnapshot(target);
       stopping = pending
         ? pending.then(() => fsp.rm(target, { force: true }).catch(() => {}))
         : Promise.resolve();

@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isZombie } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import {
   getGlobalQwenDirLite,
   isFullyQualifiedPath,
@@ -133,6 +134,15 @@ export function daemonDiscoveryFilePath(
   dir: string = resolveDaemonDiscoveryDir(),
 ): string {
   return path.join(dir, `${RECORD_PREFIX}${port}${RECORD_SUFFIX}`);
+}
+
+export function daemonDiscoveryIdentity(record: DaemonDiscoveryRecord): string {
+  return JSON.stringify([
+    record.port,
+    record.pid,
+    record.serviceStartedAt ?? record.startedAt,
+    record.pidNamespace,
+  ]);
 }
 
 export function daemonTokenFilePath(
@@ -453,6 +463,17 @@ export function currentPidNamespace(): string | undefined {
   }
 }
 
+/** Require a known matching namespace before treating a missing PID as exit. */
+export function daemonPidNamespaceMatches(
+  recordNamespace: string | undefined,
+  currentNamespace: string | undefined,
+): boolean {
+  return (
+    recordNamespace === currentNamespace &&
+    (process.platform !== 'linux' || currentNamespace !== undefined)
+  );
+}
+
 /**
  * Atomically publish `record` at `daemon-<port>.json`. The directory is
  * private (0700) and the file is private (0600) on POSIX. Returns the path
@@ -634,17 +655,18 @@ export function createDaemonDiscoveryTracker(options: {
       return written;
     },
     remove(removeOptions) {
-      if (!recordPath) return;
+      if (!recordPath || !published) return;
+      const record = published;
       recordPath = undefined;
       published = undefined;
       try {
         const port = options.getPort();
-        removeDaemonDiscovery(port, {
+        const removed = removeDaemonDiscovery(port, {
           dir: options.dir,
-          expectedPid: process.pid,
+          expectedRecord: record,
         });
-        if (!removeOptions?.preserveToken) {
-          removeDaemonToken(port, process.pid, options.dir);
+        if (removed && !removeOptions?.preserveToken) {
+          removeDaemonToken(port, record.pid, options.dir);
         }
       } catch {
         // Best-effort: a stale record is pruned by `qwen daemon status`.
@@ -709,30 +731,37 @@ export function readDaemonDiscoveries(
 }
 
 /**
- * Remove the record for `port`. When `expectedPid` is given, a record owned
- * by another process is left untouched — a restarted daemon must not delete
- * the record a concurrent instance just published.
+ * Remove the record for `port`. An expected record also distinguishes
+ * replacement service images and PID namespaces that reuse the same PID.
  */
 export function removeDaemonDiscovery(
   port: number,
   options: {
     dir?: string;
     expectedPid?: number;
+    expectedRecord?: DaemonDiscoveryRecord;
   } = {},
 ): boolean {
   const dir = options.dir ?? resolveDaemonDiscoveryDir();
   const target = daemonDiscoveryFilePath(port, dir);
-  if (options.expectedPid !== undefined) {
+  const { expectedPid, expectedRecord } = options;
+  if (expectedPid !== undefined || expectedRecord !== undefined) {
     try {
+      const before = fs.lstatSync(target);
+      if (!before.isFile()) return false;
       const parsed: unknown = JSON.parse(fs.readFileSync(target, 'utf8'));
       if (
         !isValidDaemonDiscoveryRecord(parsed) ||
-        parsed.pid !== options.expectedPid
+        (expectedPid !== undefined && parsed.pid !== expectedPid) ||
+        (expectedRecord !== undefined &&
+          daemonDiscoveryIdentity(parsed) !==
+            daemonDiscoveryIdentity(expectedRecord))
       ) {
         return false;
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      const after = fs.lstatSync(target);
+      if (before.dev !== after.dev || before.ino !== after.ino) return false;
+    } catch {
       return false;
     }
   }
@@ -745,12 +774,14 @@ export function removeDaemonDiscovery(
   }
 }
 
+/** Treat an unconfirmed exit as alive for daemon cleanup. */
 export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return true;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
-    // EPERM means the process exists but belongs to another user.
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    // A permission or probe failure does not establish that the daemon exited.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
   }
+  return !isZombie(pid);
 }

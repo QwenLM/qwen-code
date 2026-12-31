@@ -36,6 +36,7 @@ import * as path from 'node:path';
 import type { CommandModule, Argv } from 'yargs';
 import {
   currentPidNamespace,
+  daemonPidNamespaceMatches,
   isProcessAlive,
   readDaemonDiscoveries,
   readDaemonToken,
@@ -50,7 +51,7 @@ import {
 } from '../../daemon-discovery.js';
 import {
   readDaemonOccupancy,
-  removeDaemonOccupancy,
+  removeDaemonOccupancyFiles,
   type DaemonOccupancySample,
 } from '../../daemon-occupancy.js';
 import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
@@ -302,7 +303,10 @@ function sanitize(value: string): string {
 export async function probeHealth(
   record: DaemonDiscoveryRecord,
 ): Promise<DaemonHealth> {
-  const pidResolvable = pidResolvableHere(record, currentPidNamespace());
+  const pidResolvable = daemonPidNamespaceMatches(
+    record.pidNamespace,
+    currentPidNamespace(),
+  );
   try {
     await fetch(new URL('/health', record.url), {
       signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
@@ -1300,8 +1304,16 @@ async function handleStart(argv: StartArgs): Promise<void> {
 function removeDaemonFiles(entry: DaemonDiscoveryEntry): boolean {
   const { port, pid } = entry.record;
   const dir = path.dirname(entry.path);
-  if (!removeDaemonDiscovery(port, { dir, expectedPid: pid })) return false;
-  removeDaemonOccupancy(entry);
+  if (
+    !daemonPidNamespaceMatches(
+      entry.record.pidNamespace,
+      currentPidNamespace(),
+    ) ||
+    !removeDaemonDiscovery(port, { dir, expectedRecord: entry.record })
+  ) {
+    return false;
+  }
+  removeDaemonOccupancyFiles(entry);
   removeDaemonToken(port, pid, dir);
   return true;
 }
@@ -1319,7 +1331,8 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
     rows = entries.map((entry) => {
       const { record } = entry;
       const processGone =
-        pidResolvableHere(record, namespace) && !isProcessAlive(record.pid);
+        daemonPidNamespaceMatches(record.pidNamespace, namespace) &&
+        !isProcessAlive(record.pid);
       const sample = readDaemonOccupancy(entry);
       return {
         entry,
