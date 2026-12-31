@@ -114,14 +114,19 @@ const patchedHistoryPushState: History['pushState'] = function (
   notifyHistoryWrite();
 };
 
+function installHistoryWriteTracking(): void {
+  if (historyTrackingInstalled) return;
+  nativeHistoryReplaceState = History.prototype.replaceState;
+  nativeHistoryPushState = History.prototype.pushState;
+  History.prototype.replaceState = patchedHistoryReplaceState;
+  History.prototype.pushState = patchedHistoryPushState;
+  historyTrackingInstalled = true;
+}
+
+if (typeof History !== 'undefined') installHistoryWriteTracking();
+
 function trackHistoryWrites(record: HistoryWriteRecorder): () => void {
-  if (!historyTrackingInstalled) {
-    nativeHistoryReplaceState = History.prototype.replaceState;
-    nativeHistoryPushState = History.prototype.pushState;
-    History.prototype.replaceState = patchedHistoryReplaceState;
-    History.prototype.pushState = patchedHistoryPushState;
-    historyTrackingInstalled = true;
-  }
+  if (!historyTrackingInstalled) installHistoryWriteTracking();
   historyWriteRecorders.add(record);
   return () => {
     historyWriteRecorders.delete(record);
@@ -304,6 +309,10 @@ export function WebShellNavigationBoundary({
   const externalKey = JSON.stringify(externalTarget);
   const previousExternalKey = useRef(externalKey);
   const externalRequestIdRef = useRef(0);
+  const latestExternalRequestRef = useRef({
+    key: externalKey,
+    target: externalTarget,
+  });
 
   const commit = useCallback(
     (
@@ -388,6 +397,10 @@ export function WebShellNavigationBoundary({
   useEffect(() => {
     if (!enabled) return;
     if (previousExternalKey.current !== externalKey) {
+      const target = externalTarget;
+      const requestKey = externalKey;
+      latestExternalRequestRef.current = { key: requestKey, target };
+      const requestId = ++externalRequestIdRef.current;
       if (
         JSON.stringify(sessionRoute(externalTarget)) ===
           JSON.stringify(sessionRoute(current.current.target)) &&
@@ -397,19 +410,21 @@ export function WebShellNavigationBoundary({
         previousExternalKey.current = externalKey;
         return;
       }
-      const target = externalTarget;
-      const requestKey = externalKey;
-      const requestId = ++externalRequestIdRef.current;
       runNavigationWithGuard(
         () => {
-          if (externalRequestIdRef.current === requestId)
-            previousExternalKey.current = requestKey;
+          if (externalRequestIdRef.current !== requestId) {
+            const latest = latestExternalRequestRef.current;
+            previousExternalKey.current = latest.key;
+            pendingSession.current = { sessionId: latest.target.sessionId };
+            commit(sessionRoute(latest.target), latest.target, 'replace');
+            return;
+          }
+          previousExternalKey.current = requestKey;
           pendingSession.current = { sessionId: target.sessionId };
           commit(sessionRoute(target), target, 'replace');
         },
         () => {
-          if (externalRequestIdRef.current === requestId)
-            previousExternalKey.current = requestKey;
+          previousExternalKey.current = latestExternalRequestRef.current.key;
         },
       );
     }

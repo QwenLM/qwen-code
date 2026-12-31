@@ -934,22 +934,8 @@ async function scanSkillFiles(
         continue;
       }
       try {
-        if (normalizeSkillFilePath(relativePath) !== relativePath) {
-          if (options.rejectUnsafe) {
-            fileError(
-              'unsafe_skill_path',
-              `Unsafe skill file path: ${relativePath}`,
-            );
-          }
-          continue;
-        }
+        if (normalizeSkillFilePath(relativePath) !== relativePath) continue;
       } catch {
-        if (options.rejectUnsafe) {
-          fileError(
-            'unsafe_skill_path',
-            `Unsafe skill file path: ${relativePath}`,
-          );
-        }
         continue;
       }
       const absolutePath = path.join(directory, entry.name);
