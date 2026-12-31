@@ -12,17 +12,24 @@ import { useArtifactPanelSurfaceFocus } from './useArtifactPanelSurfaceFocus';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(cleanupReact);
 
-function Surface({ floating }: { floating: boolean }) {
+function Surface({
+  floating,
+  fullscreen,
+}: {
+  floating: boolean;
+  fullscreen: boolean;
+}) {
   const ref = useRef<HTMLDivElement | null>(null);
   const onKeyDown = useArtifactPanelSurfaceFocus({
-    artifactPanelFullscreen: true,
+    artifactPanelFullscreen: fullscreen,
     useFloatingArtifactPanel: floating,
   });
   return (
     <div ref={ref} tabIndex={-1} onKeyDown={onKeyDown}>
+      <div role="group" data-testid="lead" tabIndex={-1} />
       <button type="button">first</button>
       <button type="button">second</button>
-      <div role="group" tabIndex={-1}>
+      <div role="group" data-testid="detail" tabIndex={-1}>
         <button type="button">detail</button>
       </div>
       <button type="button">last</button>
@@ -48,10 +55,12 @@ function ShadowSurface({ floating }: { floating: boolean }) {
     const tree = document.createElement('div');
     tree.setAttribute('role', 'tree');
     tree.tabIndex = -1;
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.textContent = 'row';
-    tree.append(row);
+    for (const label of ['row 1', 'row 2']) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.textContent = label;
+      tree.append(row);
+    }
     shadow.append(tree);
   }, []);
   return (
@@ -67,8 +76,16 @@ function ShadowSurface({ floating }: { floating: boolean }) {
   );
 }
 
-function mount(floating: boolean) {
-  const container = mountReact(<Surface floating={floating} />);
+function mount({
+  floating,
+  fullscreen = true,
+}: {
+  floating: boolean;
+  fullscreen?: boolean;
+}) {
+  const container = mountReact(
+    <Surface floating={floating} fullscreen={fullscreen} />,
+  );
   const surface = container.firstElementChild as HTMLElement;
   const buttons = surface.querySelectorAll<HTMLButtonElement>('button');
   return {
@@ -76,8 +93,9 @@ function mount(floating: boolean) {
     surface,
     first: buttons[0]!,
     second: buttons[1]!,
-    detail: surface.querySelector<HTMLElement>('[role="group"]')!,
+    detail: surface.querySelector<HTMLElement>('[data-testid="detail"]')!,
     last: buttons[3]!,
+    lead: surface.querySelector<HTMLElement>('[data-testid="lead"]')!,
     tail: surface.querySelector<HTMLElement>('[data-testid="tail"]')!,
   };
 }
@@ -97,15 +115,22 @@ function pressTab(target: HTMLElement, init: KeyboardEventInit = {}) {
 }
 
 describe('useArtifactPanelSurfaceFocus', () => {
+  it('does not trap Tab in a docked non-fullscreen surface', () => {
+    const { last } = mount({ floating: false, fullscreen: false });
+    last.focus();
+    expect(pressTab(last)).toBe(false);
+    expect(document.activeElement).toBe(last);
+  });
+
   it('leaves programmatic focus inside a docked fullscreen control native', () => {
-    const { detail } = mount(false);
+    const { detail } = mount({ floating: false });
     detail.focus();
     expect(pressTab(detail)).toBe(false);
     expect(document.activeElement).toBe(detail);
   });
 
   it('wraps only at the edges of a docked fullscreen surface', () => {
-    const { first, last } = mount(false);
+    const { first, last } = mount({ floating: false });
     last.focus();
     expect(pressTab(last)).toBe(true);
     expect(document.activeElement).toBe(first);
@@ -114,8 +139,25 @@ describe('useArtifactPanelSurfaceFocus', () => {
     expect(document.activeElement).toBe(last);
   });
 
+  it('recovers Tab from non-candidate wrappers in a docked fullscreen surface', () => {
+    const { first, last, lead, tail } = mount({ floating: false });
+    tail.focus();
+    expect(pressTab(tail)).toBe(true);
+    expect(document.activeElement).toBe(first);
+    lead.focus();
+    expect(pressTab(lead, { shiftKey: true })).toBe(true);
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('wraps Shift+Tab from the focused docked fullscreen surface', () => {
+    const { surface, last } = mount({ floating: false });
+    surface.focus();
+    expect(pressTab(surface, { shiftKey: true })).toBe(true);
+    expect(document.activeElement).toBe(last);
+  });
+
   it('owns every interior Tab in a floating drawer', () => {
-    const { first, second, last, detail, tail } = mount(true);
+    const { first, second, last, detail, tail } = mount({ floating: true });
     first.focus();
     expect(pressTab(first)).toBe(true);
     expect(document.activeElement).toBe(second);
@@ -131,7 +173,7 @@ describe('useArtifactPanelSurfaceFocus', () => {
   });
 
   it('ignores modified and already-handled key presses', () => {
-    const { first } = mount(true);
+    const { first } = mount({ floating: true });
     first.focus();
     expect(pressTab(first, { altKey: true })).toBe(false);
     const handled = new KeyboardEvent('keydown', {
@@ -164,5 +206,18 @@ describe('useArtifactPanelSurfaceFocus', () => {
       expect(pressTab(lightGroup)).toBe(false);
       cleanupReact();
     }
+  });
+
+  it('steps between shadow-root rows in a floating drawer', () => {
+    const container = mountReact(<ShadowSurface floating />);
+    const surface = container.firstElementChild as HTMLElement;
+    const shadow = surface.querySelector<HTMLElement>(
+      '[data-testid="tree-host"]',
+    )?.shadowRoot;
+    const rows = shadow?.querySelectorAll<HTMLButtonElement>('button') ?? [];
+    expect(rows).toHaveLength(2);
+    rows[0]!.focus();
+    expect(pressTab(rows[0]!)).toBe(true);
+    expect(shadow?.activeElement).toBe(rows[1]);
   });
 });
