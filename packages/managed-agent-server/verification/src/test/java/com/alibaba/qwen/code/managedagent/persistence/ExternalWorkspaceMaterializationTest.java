@@ -1647,6 +1647,27 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void removalGatesSchedulesOnLifecycleStateRatherThanEnabledFlag() {
+        for (String state : List.of("retired", "live")) {
+            boolean enabled = state.equals("retired");
+            String id = "sched-" + state;
+            registerPrivate(id, 1);
+            jdbc.update("INSERT INTO ma_schedule (tenant_id, schedule_id, session_id, workspace_id, actor_id,"
+                            + " record_revision, definition_revision, definition_digest, goal, cron, timezone,"
+                            + " session_mode, overlap, catch_up, catch_up_limit, is_enabled, state, armed_at,"
+                            + " fence, gmt_create, gmt_modified) VALUES ('tenant', ?, ?, ?, 'owner', 1, 1, ?,"
+                            + " 'goal', '0 2 * * *', 'UTC', 'persistent', 'skip', 'none', NULL, ?, ?, 1, 0, 1, 1)",
+                    id + "-row", "session-" + id, id, "0".repeat(64), enabled, state);
+            if (enabled) {
+                store.manage("tenant", id, "owner", "remove", null, "remove-" + id);
+            } else {
+                conflict(() -> store.manage("tenant", id, "owner", "remove", null, "remove-" + id),
+                        "external_workspace_conflict");
+            }
+        }
+    }
+
+    @Test
     void deterministicMaterializeKeyReplayKeepsCurrentNameForOwnerOnly() {
         registrations.registerExternalStorage("tenant", "personal:storage", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", 1),

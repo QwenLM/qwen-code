@@ -19,6 +19,10 @@ describe('private path rules', () => {
     ])
       expect(isUnsafeIndexPath(entry, 'win32')).toBe(true);
     expect(isUnsafeIndexPath('src/.gitignore', 'win32')).toBe(false);
+    expect(isUnsafeIndexPath('back\\slash.txt', 'linux')).toBe(false);
+    expect(isUnsafeIndexPath('ctrl\x01char.txt', 'linux')).toBe(false);
+    expect(isUnsafeIndexPath('a:b.txt', 'linux')).toBe(false);
+    expect(isUnsafeIndexPath('back\\slash.txt', 'win32')).toBe(true);
     expect(isUnsafeIndexPath('.git./config', 'darwin')).toBe(false);
   });
 

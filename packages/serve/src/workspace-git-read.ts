@@ -798,11 +798,8 @@ export function isUnsafeIndexPath(
   entry: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  if (entry.startsWith('/') || /^[a-z]:/i.test(entry)) return true;
-  for (const ch of entry) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (code <= 0x1f || code === 0x7f || ch === '\\') return true;
-  }
+  if (entry.startsWith('/') || (platform === 'win32' && /^[a-z]:/i.test(entry)))
+    return true;
   return entry
     .split('/')
     .some(
@@ -810,7 +807,8 @@ export function isUnsafeIndexPath(
         segment === '' ||
         segment === '.' ||
         segment === '..' ||
-        isGitDirectorySegment(segment, platform),
+        isGitDirectorySegment(segment, platform) ||
+        (platform === 'win32' && segment.includes('\\')),
     );
 }
 

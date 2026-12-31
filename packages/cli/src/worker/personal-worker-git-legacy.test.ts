@@ -385,7 +385,10 @@ describe('personal worker workspace Git', () => {
       expect(JSON.parse(oversized.body!).diff).toContain(
         'untracked files omitted from diff preview',
       );
-      expect((await read()).status).toBe(200);
+      await rm(join(root, 'a-large.txt'));
+      await writeFile(join(root, 'back\\slash.txt'), 'one\n');
+      git('add', 'back\\slash.txt');
+      expect((await read('diff')).status).toBe(200);
     },
   );
   it('refuses to lazily fetch a missing promisor blob from a real partial clone while a positive control fetches', async () => {

@@ -31,7 +31,7 @@ function refuse(code = 'unavailable'): never {
 // Win32 strips trailing dots/spaces per component, resolves 8.3 aliases such
 // as GIT~1 and splits ADS suffixes at the colon, so those names reach .git too.
 function windowsBase(lower: string): string {
-  return lower.replace(/[. ]+$/, '').split(':', 1)[0] ?? '';
+  return lower.split(':', 1)[0]?.replace(/[. ]+$/, '') ?? '';
 }
 
 export function isGitDirectorySegment(

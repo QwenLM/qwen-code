@@ -299,7 +299,7 @@ public final class ExternalWorkspaceMaterializationStore {
                 + " WHERE b.tenant_id = ? AND b.workspace_id = ? AND e.execution_state NOT IN ('SETTLED','ABANDONED')"
                 + " LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
         require(jdbc.queryForList("SELECT 1 FROM ma_schedule WHERE tenant_id = ? AND workspace_id = ?"
-                + " AND is_enabled = TRUE LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
+                + " AND state <> 'retired' LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
         var sessionRows = jdbc.queryForList("SELECT session_id, status FROM ma_session WHERE tenant_id = ?"
                 + " AND (workspace_id = ? OR workspace_storage_id = ?) ORDER BY session_id FOR UPDATE",
                 tenant, workspace, workspace);

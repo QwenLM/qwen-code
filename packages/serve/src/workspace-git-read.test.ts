@@ -1030,3 +1030,13 @@ it('never converts a broken index into clean status or echoes diagnostics', asyn
     cause: 'git_exit',
   });
 });
+it.skipIf(process.platform === 'win32')(
+  'still summarizes repositories tracking backslash or control names',
+  async () => {
+    write('back\\slash.txt', 'one\n');
+    write('ctrl\x01name.txt', 'one\n');
+    commit();
+    expect(await read({ operation: 'status' })).toBeTruthy();
+    expect(await read({ operation: 'diff' })).toBeTruthy();
+  },
+);

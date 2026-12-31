@@ -23,6 +23,7 @@ import { isWorkspaceFilePath } from '@qwen-code/serve/managed-workspace-files.js
 import {
   copyIndex,
   execGit,
+  isUnsafeIndexPath,
   linkPrivateEntry,
 } from '@qwen-code/serve/workspace-git-read.js';
 import type { RelayedWorkerRequest } from './personal-worker-agent.js';
@@ -573,7 +574,7 @@ async function inspect(
     );
     const cachedPaths = cachedBytes.toString('utf8').split('\0');
     for (const entry of cachedPaths) {
-      if (entry && !isWorkspaceFilePath(entry)) throw new Error();
+      if (entry && isUnsafeIndexPath(entry)) throw new Error();
     }
     const git = (...args: string[]) => runGit(MAX_BYTES, ...args);
     const [statusBytes, untrackedListing] = await Promise.all([
