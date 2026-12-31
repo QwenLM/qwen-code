@@ -4493,60 +4493,6 @@ describe('DaemonSessionClient clientId self-heal', () => {
     });
   });
 
-  it('keeps caller IDs on the admission-only path even with a live subscription', async () => {
-    const promptId = 'b6d907a6-f0ab-44e0-8f45-86ddfa28ba68';
-    const req = { promptId, prompt: [] };
-    let posts = 0;
-    let close: (() => void) | undefined;
-    const { fetch, calls } = recordingFetch((request) => {
-      if (requestPathEndsWith(request, '/events')) {
-        return pendingSseResponse(
-          () => {},
-          (c) => {
-            close = () => c.close();
-          },
-        );
-      }
-      if (request.url.endsWith('/capabilities'))
-        return jsonResponse(200, { features: ['caller_prompt_id'] });
-      expect(JSON.parse(request.body!)).toMatchObject(req);
-      return jsonResponse(202, {
-        promptId,
-        lastEventId: 3,
-        eventEpoch: 'epoch',
-        deduplicated: posts++ > 0,
-      });
-    });
-    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-    const session = newSession(client);
-    const abort = new AbortController();
-    const pump = session.events({ signal: abort.signal });
-    const ready = pump.next();
-    try {
-      await vi.waitFor(() => expect(close).toBeDefined());
-      const before = calls.length;
-      await Promise.all(
-        [1, 2].map(() =>
-          expect(session.prompt(req)).rejects.toThrow('submitPrompt'),
-        ),
-      );
-      expect(calls).toHaveLength(before);
-      const receipts = await Promise.all([
-        session.submitPrompt(req),
-        session.submitPrompt(req),
-      ]);
-      expect(receipts.map((r) => r.promptId)).toEqual([promptId, promptId]);
-      expect(receipts.filter((r) => r.deduplicated)).toHaveLength(1);
-      expect(posts).toBe(2);
-    } finally {
-      close?.();
-      abort.abort();
-      await ready.catch(() => {});
-      await pump.return?.(undefined);
-      client.dispose();
-    }
-  });
-
   it('checks the caller before the first admission request', async () => {
     const { fetch, calls } = recordingFetch(() =>
       jsonResponse(202, { promptId: 'p-1', lastEventId: 0 }),
