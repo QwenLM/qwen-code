@@ -102,7 +102,7 @@ public interface ManagedAgentSettings {
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
         public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
-        /** Lets a Session hand a task to a new Session of another Workspace. */
+        /** Lets a Session hand a task to a Session of another Workspace. */
         public default boolean isCrossWorkspaceDelegationEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
