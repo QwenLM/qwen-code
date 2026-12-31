@@ -202,6 +202,23 @@ it('rejects invalid writes before changing disk or sessions', async () => {
   expect(fanout).not.toHaveBeenCalled();
 });
 
+it('defaults a permission change without a scope to the current workspace', async () => {
+  const { cwd, server, fanout } = await setup();
+  const ack = await server.extMethod(methods.workspaceChange, {
+    v: 1,
+    revision: 1,
+    kind: 'permissions',
+    tightening: false,
+    cwd,
+  });
+  expect(ack).toEqual({ v: 1, revision: 1, acknowledged: true });
+  expect(fanout).toHaveBeenCalledWith({
+    cwd,
+    scopes: ['permissions'],
+    onBusy: 'skip',
+  });
+});
+
 it('only acknowledges successful permission changes without writing on siblings', async () => {
   const { cwd, file, server, fanout } = await setup();
   const change = {
