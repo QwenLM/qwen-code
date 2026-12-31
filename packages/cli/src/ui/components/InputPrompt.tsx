@@ -32,6 +32,7 @@ import { useInputHistory } from '../hooks/useInputHistory.js';
 import type { TextBuffer } from './shared/text-buffer.js';
 import { logicalPosToOffset } from './shared/text-buffer.js';
 import { cpSlice, cpLen } from '../utils/textUtils.js';
+import { getPromptHorizontalMargin } from '../utils/layoutUtils.js';
 import { renderSoftwareCursor } from '../utils/software-cursor.js';
 import { handleBtwViewKey } from '../utils/btw-view.js';
 import { useShellHistory } from '../hooks/useShellHistory.js';
@@ -2519,16 +2520,15 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     return () => onSuggestionsOverlayChange?.(false);
   }, [suggestionsOverlayActive, onSuggestionsOverlayChange]);
 
+  const horizontalMargin = getPromptHorizontalMargin(
+    uiState.terminalWidth ?? 80,
+  );
   const suggestionsNode = hasRenderableSuggestions ? (
     <SuggestionsDisplay
       suggestions={suggestionDisplayProps.suggestions}
       activeIndex={suggestionDisplayProps.activeIndex}
       isLoading={suggestionDisplayProps.isLoading}
-      width={
-        shouldFloatSuggestions
-          ? Math.max(1, suggestionsWidth - 4)
-          : suggestionsWidth
-      }
+      width={suggestionsWidth}
       scrollOffset={suggestionDisplayProps.scrollOffset}
       userInput={buffer.text}
       mode={
@@ -2588,17 +2588,26 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           <Box
             position="absolute"
             bottom="100%"
-            left={2}
-            width={suggestionsWidth}
+            left={0}
+            width="100%"
             maxHeight={Math.max(3, uiState.terminalHeight - 7)}
             overflow="hidden"
             flexDirection="column"
-            borderStyle="round"
-            borderColor={theme.border.default}
+            paddingX={horizontalMargin}
             backgroundColor="default"
-            paddingX={1}
           >
-            {suggestionsNode}
+            <Box
+              flexDirection="column"
+              borderStyle="single"
+              borderTop={true}
+              borderBottom={false}
+              borderLeft={false}
+              borderRight={false}
+              borderColor={theme.border.default}
+              backgroundColor="default"
+            >
+              {suggestionsNode}
+            </Box>
           </Box>
         )}
         <BaseTextInput

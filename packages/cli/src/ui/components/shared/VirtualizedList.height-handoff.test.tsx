@@ -29,6 +29,11 @@ describe('VirtualizedList height handoff across key transitions', () => {
     const ref: { current: VirtualizedListRef<TestItem> | null } = {
       current: null,
     };
+    const transitionViewportStates: Array<{
+      id: number;
+      isInViewport: boolean;
+    }> = [];
+    let recordingTransition = false;
 
     function Harness({ items }: { items: TestItem[] }) {
       const listRef = useRef<VirtualizedListRef<TestItem>>(null);
@@ -46,13 +51,18 @@ describe('VirtualizedList height handoff across key transitions', () => {
             estimatedItemHeight={() => 2}
             initialScrollIndex={SCROLL_TO_ITEM_END}
             containerHeight={10}
-            renderItem={({ item }) => (
-              <Box flexDirection="column">
-                {item.text.split('\n').map((line, i) => (
-                  <Text key={i}>{line}</Text>
-                ))}
-              </Box>
-            )}
+            renderItem={({ item, isInViewport }) => {
+              if (recordingTransition) {
+                transitionViewportStates.push({ id: item.id, isInViewport });
+              }
+              return (
+                <Box flexDirection="column">
+                  {item.text.split('\n').map((line, i) => (
+                    <Text key={i}>{line}</Text>
+                  ))}
+                </Box>
+              );
+            }}
           />
         </Box>
       );
@@ -79,15 +89,25 @@ describe('VirtualizedList height handoff across key transitions', () => {
     expect(lastFrame()).not.toContain('banner-1');
 
     // Commit the pending item under a new history id: without height handoff
-    // its height would drop from 18 to estimatedItemHeight (2), collapsing
-    // scrollHeight to 7 and flashing the top banner on the transition frame.
+    // its height would drop from 18 to estimatedItemHeight (2) on the initial
+    // pre-measurement render, collapsing scrollHeight to 7 and marking the
+    // top banner in-viewport on the transition frame.
     const committedItems: TestItem[] = [
       { id: 1, text: 'banner-1\nbanner-2\nbanner-3\nbanner-4\nbanner-5' },
       { id: 2, text: longBody },
     ];
+    recordingTransition = true;
     act(() => {
       rerender(<Harness items={committedItems} />);
     });
+    recordingTransition = false;
+
+    expect(
+      transitionViewportStates.some((s) => s.id === 1 && s.isInViewport),
+    ).toBe(false);
+    expect(transitionViewportStates.find((s) => s.id === 2)?.isInViewport).toBe(
+      true,
+    );
 
     const duringTransition = ref.current?.getScrollState();
     expect(duringTransition?.scrollHeight).toBe(23);
