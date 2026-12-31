@@ -2816,7 +2816,10 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               t('thinking.running')
             ) : commands ? (
-              <LiveCommandSummary commands={commands} />
+              <LiveCommandSummary
+                commands={commands}
+                workspaceCwd={workspaceCwd}
+              />
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}

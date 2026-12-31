@@ -108,8 +108,10 @@ function clock(seconds: number) {
 
 export function LiveCommandSummary({
   commands,
+  workspaceCwd,
 }: {
   commands: NonNullable<ReturnType<typeof liveCommands>>;
+  workspaceCwd?: string;
 }) {
   const { t } = useI18n();
   const now = useSharedNow(
@@ -121,7 +123,7 @@ export function LiveCommandSummary({
         const description =
           seconds === undefined
             ? getShellToolSemanticDescription(tool)
-            : getWaitReason(tool);
+            : getWaitReason(tool, workspaceCwd);
         const formattedDescription = description
           ? sanitizeControlChars(truncateText(description, 120))
           : undefined;

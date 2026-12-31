@@ -756,7 +756,10 @@ export function getShellToolSemanticDescription(tool: ACPToolCall): string {
 }
 
 // describeCommand has already matched a literal lowercase sleep command.
-export function getWaitReason(tool: ACPToolCall): string | undefined {
+export function getWaitReason(
+  tool: ACPToolCall,
+  workspaceCwd?: string,
+): string | undefined {
   const description = getShellToolSemanticDescription(tool).replace(
     /\s+/g,
     ' ',
@@ -766,7 +769,11 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
     return undefined;
   const core = command.split(' #', 1)[0];
   const normalizeEcho = (text: string) =>
-    text.replaceAll('`', '').replace(/\s+/g, ' ').trim().toLowerCase();
+    text
+      .replace(/[`\u200b]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
   const candidate = normalizeEcho(description).replace(
     /^(?:shell(?: command| 命令)?|bash|run_shell_command|execute_command|运行命令|執行命令)(?: ?[:：] ?| )/,
     '',
@@ -774,8 +781,12 @@ export function getWaitReason(tool: ACPToolCall): string | undefined {
   if (!candidate.startsWith(core)) return description;
   let suffix = candidate.slice(core.length);
   const directory = getStringArg(tool.args, 'directory');
-  const marker = ` ${normalizeEcho(`[in ${directory}]`)}`;
-  if (directory && suffix.startsWith(marker)) {
+  const marker =
+    directory &&
+    [directory, pathForDisplay(directory, workspaceCwd)]
+      .map((path) => ` ${normalizeEcho(`[in ${path}]`)}`)
+      .find((prefix) => suffix.startsWith(prefix));
+  if (marker) {
     suffix = suffix.slice(marker.length);
   } else {
     suffix = suffix.replace(/^ \[in (?:[a-z]:|\.{1,2}|~)?[/\\][^\]]*\]/, '');

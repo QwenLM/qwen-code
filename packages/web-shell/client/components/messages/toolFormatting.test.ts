@@ -56,6 +56,13 @@ describe('getWaitReason', () => {
     'Bash：`sleep 6` [in ~/src] [timeout: 9000ms]',
     'Bash sleep 6',
     '`sleep 6`',
+    '运行命令：\u200bsleep 6 # private',
+    'sleep 6\u200b',
+    'sleep 6 [background]',
+    'Bash: `sleep 6` [in /tmp] [background]',
+    'Bash: sleep 6 [in c:\\repo] [timeout: 9000ms]',
+    'Shell: sleep 6 [in ./src] [timeout: 9000ms]',
+    'sleep 6 [in ../build]',
     'sleep 6 [timeout: 9000ms]',
     'Bash: `sleep 6` [in /tmp] [timeout: 9000ms]',
     'Shell: `Sleep 6 # private`',
@@ -66,6 +73,24 @@ describe('getWaitReason', () => {
       getWaitReason({ ...wait, args: { command, description } }),
     ).toBeUndefined();
   });
+
+  it.each(['/workspace', '/outside/fixtures', '/workspace/src/[slug]'])(
+    'rejects the actual formatted directory echo for %s',
+    (directory) => {
+      const args = { command: 'sleep 6', directory };
+      const description = getToolSummaryDescription(
+        { ...wait, args },
+        '/workspace',
+      );
+      expect(description).toContain('sleep 6 [in ');
+      expect(
+        getWaitReason(
+          { ...wait, args: { ...args, description } },
+          '/workspace',
+        ),
+      ).toBeUndefined();
+    },
+  );
 
   it.each(['./src/[slug]', 'src/`docs`'])(
     'matches the supplied directory %s',
@@ -80,6 +105,7 @@ describe('getWaitReason', () => {
   it.each([
     'Briefly sleep 30s for DNS propagation',
     'sleep 30 [in case CI is slow]',
+    '等待\u200b部署完成',
     'sleep 30 [in .NET build]',
     'sleep 30 [in ~6 seconds]',
     'sleep 30 seconds before retrying',

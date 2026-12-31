@@ -88,6 +88,29 @@ it('replaces the icon and visible running label only while collapsed', () => {
   expect(button.querySelector('[class*="liveCommands"]')).toBeNull();
 });
 
+it('hides the copied directory label only in the matching workspace', () => {
+  const args = {
+    command: 'sleep 6',
+    directory: '/workspace/project/packages/web-shell',
+    description: 'sleep 6 [in packages/web-shell]',
+  };
+  const tools = [{ ...wait, args }];
+  function label(workspaceCwd: string) {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ToolGroup tools={tools} workspaceCwd={workspaceCwd} />
+        </I18nProvider>,
+      ),
+    );
+    return container.querySelector('[data-waiting]')!;
+  }
+  expect(label('/workspace').textContent).toContain(args.description);
+  const row = label('/workspace/project');
+  expect(row.textContent).toContain('Waiting');
+  expect(row.outerHTML).not.toMatch(/sleep 6|packages\/web-shell|sr-only/);
+});
+
 it('truncates and escapes the visible wait reason', () => {
   const description = `A\u202e${'x'.repeat(119)}`;
   const button = render({ ...wait, args: { ...wait.args, description } });
