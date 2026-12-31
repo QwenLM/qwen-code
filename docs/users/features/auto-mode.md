@@ -291,11 +291,12 @@ Auto Mode protects you from getting stuck:
   service failure doubles the pause up to five minutes. There are no background
   checks.
 - Separately, after **2 consecutive unavailable** results (classifier API
-  failures), later calls skip the known-broken classifier and go directly to
-  manual approval, even after the 30-second pause. The first unavailable result
-  already asks; the threshold avoids repeatedly waiting for classifier retries.
-  Rejecting the prompt leaves this guard active; approving a fallback, allowing
-  an action, or switching modes clears the consecutive counters.
+  failures, an oversized transcript, or a failed prompt build), later calls skip
+  the known-broken classifier and go directly to manual approval, even after the
+  30-second pause. The first unavailable result already asks; the threshold
+  avoids repeatedly waiting for classifier retries. Rejecting the prompt leaves
+  this guard active; approving a fallback, allowing an action, or switching
+  modes clears the consecutive counters.
 
 The pause applies only to the current session and model configuration. Switching
 approval modes resets it. Existing manual approval rules and denial limits still
