@@ -534,6 +534,28 @@ class SkipDetector {
     return null;
   }
 
+  private getterReturnTruth(node: t.Node | null | undefined): boolean | null {
+    const fn = this.unwrap(node);
+    if (!fn) return null;
+    if (
+      fn.type !== 'ArrowFunctionExpression' &&
+      fn.type !== 'FunctionExpression' &&
+      fn.type !== 'ObjectMethod'
+    ) {
+      return null;
+    }
+    const body = fn.body;
+    if (body.type !== 'BlockStatement') {
+      return this.truthiness(body, new Set());
+    }
+    if (body.body.length === 0) return false;
+    if (body.body.length === 1 && body.body[0]!.type === 'ReturnStatement') {
+      const arg = body.body[0]!.argument;
+      return arg ? this.truthiness(arg, new Set()) : false;
+    }
+    return null;
+  }
+
   private descriptorValueTruth(
     expr: t.Node | null | undefined,
     visiting = new Set<t.Node>(),
@@ -567,7 +589,8 @@ class SkipDetector {
           const key = this.staticKeyName(prop.key, prop.computed);
           if (key === 'value' || key === 'get' || key === 'set') {
             defined = true;
-            truthy = true;
+            truthy =
+              key === 'get' ? this.getterReturnTruth(prop) !== false : true;
           }
           continue;
         }
@@ -577,7 +600,10 @@ class SkipDetector {
           const lines = new Set<number>();
           defined = true;
           truthy = this.truthiness(prop.value, lines);
-        } else if (key === 'get' || key === 'set') {
+        } else if (key === 'get') {
+          defined = true;
+          truthy = this.getterReturnTruth(prop.value) !== false;
+        } else if (key === 'set') {
           defined = true;
           truthy = true;
         }
