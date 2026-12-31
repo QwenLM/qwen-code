@@ -57,7 +57,7 @@ export function isChannelWebhookRequest(req: Request): boolean {
 export function createDeferredServeWebhookAuth(options: {
   bootstrapApp: Application;
   opts: ServeOptions;
-  daemonLog: DaemonLogger;
+  daemonLog: Pick<DaemonLogger, 'warn'>;
   resolveSource: (channelName: string) => ChannelWebhookConfigSource;
   loadRuntime: () => Promise<ChannelWebhookConfigRuntime>;
   inbox: { settings: unknown; env: Readonly<NodeJS.ProcessEnv> };

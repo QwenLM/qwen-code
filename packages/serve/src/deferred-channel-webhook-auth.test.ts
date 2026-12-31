@@ -4,16 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHmac } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Request, Response } from 'express';
+import type { Application, Request, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDeferredChannelWebhookAuth,
+  createDeferredServeWebhookAuth,
   isChannelWebhookRequest,
   type ChannelWebhookConfigRuntime,
 } from './deferred-channel-webhook-auth.js';
+import { disposeRateLimiters } from './rate-limit.js';
+import type { ServeOptions } from './types.js';
+
+const PR_WEBHOOK_PATH = '/channels/github/webhooks/pull_request';
 
 vi.mock('./inbox/github-pr-service.js', () => ({
   startGitHubPrService: vi.fn(),
@@ -31,13 +37,20 @@ function createMockRequest(
   path: string,
   secret?: string,
   method = 'POST',
+  options: { signature?: string; body?: Buffer } = {},
 ): Request {
+  const headers: Record<string, string | undefined> = {
+    'x-qwen-webhook-secret': secret,
+    'x-hub-signature-256': options.signature,
+  };
   return {
     method,
     path,
     ip: '127.0.0.1',
-    get: (name: string) =>
-      name.toLowerCase() === 'x-qwen-webhook-secret' ? secret : undefined,
+    complete: true,
+    readable: false,
+    body: options.body ?? Buffer.alloc(0),
+    get: (name: string) => headers[name.toLowerCase()],
   } as unknown as Request;
 }
 
@@ -46,12 +59,39 @@ function createMockResponse(
 ) {
   const json = vi.fn();
   const status = vi.fn().mockReturnValue({ json });
+  const sendStatus = vi.fn();
   const res = {
     headersSent: flags.headersSent ?? false,
     writableEnded: flags.writableEnded ?? false,
     status,
+    sendStatus,
   } as unknown as Response;
-  return { res, status, json };
+  return { res, status, json, sendStatus };
+}
+
+async function createOperatorHome() {
+  const home = await mkdtemp(join(tmpdir(), 'pr-webhook-auth-'));
+  const secret = 's'.repeat(64);
+  await writeFile(
+    join(home, 'github-pr-operator.json'),
+    JSON.stringify({
+      secret,
+      image: `sha256:${'a'.repeat(64)}`,
+      bundleDir: '/bundle',
+      flashCatalog: {},
+    }),
+    { mode: 0o600 },
+  );
+  return { home, secret };
+}
+
+function signedPrRequest(secret: string, body: Buffer, signature?: string) {
+  return createMockRequest(PR_WEBHOOK_PATH, undefined, 'POST', {
+    signature:
+      signature ??
+      `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+    body,
+  });
 }
 
 describe('deferred-channel-webhook-auth', () => {
@@ -204,7 +244,127 @@ describe('deferred-channel-webhook-auth', () => {
       code: 'rate_limit_exceeded',
       tier: 'mutation',
     });
+    expect(daemonLog.warn).not.toHaveBeenCalled();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'installs and applies the cold pre-auth limiter through the serve wrapper',
+    async () => {
+      const { home, secret } = await createOperatorHome();
+      const bootstrapApp = { locals: {} } as unknown as Application;
+      try {
+        const loadRuntime = vi.fn<() => Promise<ChannelWebhookConfigRuntime>>();
+        const daemonLog = { warn: vi.fn() };
+        const auth = createDeferredServeWebhookAuth({
+          bootstrapApp,
+          opts: {
+            hostname: '127.0.0.1',
+            port: 4170,
+            mode: 'http-bridge',
+            rateLimit: true,
+            rateLimitMutation: 1,
+          } as ServeOptions,
+          daemonLog,
+          resolveSource: () => ({ workspaceCwd: home }),
+          loadRuntime,
+          inbox: {
+            settings: { githubPrTasks: { enabled: true } },
+            env: { QWEN_HOME: home },
+          },
+        });
+        const body = Buffer.from('{"action":"synchronize"}');
+        const first = createMockResponse();
+        await expect(
+          auth(signedPrRequest(secret, body), first.res),
+        ).resolves.toBe(true);
+        expect(first.sendStatus).not.toHaveBeenCalled();
+        const second = createMockResponse();
+        await expect(
+          auth(signedPrRequest(secret, body), second.res),
+        ).resolves.toBe(false);
+        expect(second.status).toHaveBeenCalledWith(429);
+        expect(loadRuntime).not.toHaveBeenCalled();
+        expect(daemonLog.warn).not.toHaveBeenCalledWith(
+          'deferred webhook auth failed',
+          expect.anything(),
+        );
+      } finally {
+        disposeRateLimiters([bootstrapApp]);
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'accepts a valid HMAC PR delivery in the deferred gate',
+    async () => {
+      const { home, secret } = await createOperatorHome();
+      try {
+        const loadRuntime = vi.fn<() => Promise<ChannelWebhookConfigRuntime>>();
+        const daemonLog = { warn: vi.fn() };
+        const auth = createDeferredChannelWebhookAuth(
+          () => ({ workspaceCwd: home }),
+          loadRuntime,
+          daemonLog,
+          {
+            settings: { githubPrTasks: { enabled: true } },
+            env: { QWEN_HOME: home },
+          },
+        );
+        const response = createMockResponse();
+        await expect(
+          auth(
+            signedPrRequest(secret, Buffer.from('{"action":"synchronize"}')),
+            response.res,
+          ),
+        ).resolves.toBe(true);
+        expect(loadRuntime).not.toHaveBeenCalled();
+        expect(response.status).not.toHaveBeenCalled();
+        expect(response.sendStatus).not.toHaveBeenCalled();
+        expect(daemonLog.warn).not.toHaveBeenCalled();
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a wrong PR signature in the deferred gate without the generic path',
+    async () => {
+      const { home, secret } = await createOperatorHome();
+      try {
+        const loadRuntime = vi.fn<() => Promise<ChannelWebhookConfigRuntime>>();
+        const daemonLog = { warn: vi.fn() };
+        const auth = createDeferredChannelWebhookAuth(
+          () => ({ workspaceCwd: home }),
+          loadRuntime,
+          daemonLog,
+          {
+            settings: { githubPrTasks: { enabled: true } },
+            env: { QWEN_HOME: home },
+          },
+        );
+        const response = createMockResponse();
+        await expect(
+          auth(
+            signedPrRequest(
+              secret,
+              Buffer.from('{"action":"synchronize"}'),
+              `sha256=${'0'.repeat(64)}`,
+            ),
+            response.res,
+          ),
+        ).resolves.toBe(false);
+        expect(response.sendStatus).toHaveBeenCalledWith(401);
+        expect(response.status).not.toHaveBeenCalled();
+        expect(response.json).not.toHaveBeenCalled();
+        expect(loadRuntime).not.toHaveBeenCalled();
+        expect(daemonLog.warn).not.toHaveBeenCalled();
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('fails closed with 401 when the PR operator file is unavailable', async () => {
     const home = await mkdtemp(join(tmpdir(), 'pr-webhook-auth-'));

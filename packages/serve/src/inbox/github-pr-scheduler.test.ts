@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeGitHubPrTask, type GitHubPrTaskAction } from './events.js';
 import {
   GitHubPrScheduler,
+  MAX_RECHECK_ATTEMPTS,
   type GitHubPrSchedulerOptions,
 } from './github-pr-scheduler.js';
 import {
@@ -336,6 +337,64 @@ describe('GitHubPrScheduler', () => {
     expect(checks).toHaveBeenCalledTimes(2);
     expect(run).toHaveBeenCalledOnce();
     expect(await readFile(file, 'utf8')).not.toContain('sensitive');
+  });
+
+  it('bounds transient recheck retries and parks the task as a guard failure', async () => {
+    const realSetTimeout = setTimeout;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const flush = async () => {
+      for (let i = 0; i < 4; i++)
+        await new Promise((resolve) => realSetTimeout(resolve, 5));
+    };
+    try {
+      const recheck = vi.fn<GitHubPrSchedulerOptions['recheck']>(async () => {
+        throw new Error('permanent');
+      });
+      const run = vi.fn<GitHubPrSchedulerOptions['run']>(async () => {});
+      scheduler = await GitHubPrScheduler.recover({
+        file,
+        maxConcurrentTasks: 1,
+        recheck,
+        run,
+      });
+      await scheduler.enqueue(push('a'), 'flash');
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(1);
+      expect(scheduler.snapshot().tasks[0]).toMatchObject({
+        state: 'queued',
+        reason: 'guard',
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(500);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(500);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await flush();
+      expect(recheck).toHaveBeenCalledTimes(MAX_RECHECK_ATTEMPTS);
+      expect(scheduler.snapshot().tasks[0]).toMatchObject({
+        state: 'blocked',
+        reason: 'guard',
+      });
+      expect(run).not.toHaveBeenCalled();
+      await scheduler.dispose();
+      await flush();
+      const ledger = await readFile(file, 'utf8');
+      expect(JSON.parse(ledger).tasks[0]).toMatchObject({
+        state: 'blocked',
+        reason: 'guard',
+      });
+      expect(ledger).not.toContain('permanent');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fails closed on guard verdicts and does not persist raw worker errors', async () => {

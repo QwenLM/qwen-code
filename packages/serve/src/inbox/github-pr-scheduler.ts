@@ -21,6 +21,8 @@ import {
   saveGitHubPrLedger,
 } from './github-pr-store.js';
 
+export const MAX_RECHECK_ATTEMPTS = 5;
+
 export type GitHubPrRunTask = GitHubPrTask & {
   taskId: string;
   modelServiceId: string;
@@ -323,7 +325,18 @@ export class GitHubPrScheduler {
     } catch {
       if (this.stopped || signal.aborted || task.state !== 'queued') return;
       const attempt = (this.attempts.get(taskId) ?? 0) + 1;
+      if (attempt >= MAX_RECHECK_ATTEMPTS) {
+        this.attempts.delete(taskId);
+        task.state = 'blocked';
+        task.reason = 'guard';
+        return this.persist();
+      }
       this.attempts.set(taskId, attempt);
+      let marked = false;
+      if (task.reason === undefined) {
+        task.reason = 'guard';
+        marked = true;
+      }
       const delay =
         attempt === 1 ? 0 : Math.min(60_000, 1_000 * 2 ** (attempt - 2));
       const timer = setTimeout(() => {
@@ -333,6 +346,7 @@ export class GitHubPrScheduler {
       }, delay);
       timer.unref();
       this.retries.set(taskId, timer);
+      if (marked) await this.persist();
       return;
     }
     this.attempts.delete(taskId);
@@ -346,6 +360,7 @@ export class GitHubPrScheduler {
     }
     task.state = 'running';
     delete task.sessionId;
+    delete task.reason;
     await this.persist();
     if (this.stopped) return;
     let failed = false;
