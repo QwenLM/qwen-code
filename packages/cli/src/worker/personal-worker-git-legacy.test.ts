@@ -129,12 +129,11 @@ describe('personal worker workspace Git', () => {
       changed: 2,
     });
   });
-  it.each([
+  for (const [name, flag] of [
     ['reftable', '--ref-format=reftable'],
     ['sha256', '--object-format=sha256'],
-  ])(
-    'reads %s checkouts through the private overlay',
-    async (name, flag, ctx) => {
+  ]) {
+    it(`reads ${name} checkouts through the private overlay`, async (ctx) => {
       await rm(join(root, '.git'), { recursive: true, force: true });
       try {
         git('init', '-q', flag);
@@ -147,8 +146,8 @@ describe('personal worker workspace Git', () => {
       await writeFile(join(root, 'a.txt'), 'after\n');
       expect(JSON.parse((await read()).body!)).toMatchObject({ changed: 1 });
       expect(JSON.parse((await read('diff')).body!).diff).toContain('+after');
-    },
-  );
+    });
+  }
   it('handles unborn HEAD, renames, and missing repositories without parent discovery', async () => {
     expect(JSON.parse((await read('diff')).body!)).toEqual({
       branch: 'main',
