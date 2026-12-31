@@ -7,12 +7,12 @@ import jdk.net.ExtendedSocketOptions;
 import jdk.net.UnixDomainPrincipal;
 
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
-import java.nio.channels.Channel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
@@ -87,19 +87,12 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
     }
 
     private final Endpoint pin;
-    private synchronized boolean begin(Runnable disconnect) {
-        if (revoke != null || stopped.getCount() == 0) {
-            return false;
-        }
-        revoke = Objects.requireNonNull(disconnect);
-        deadline = System.nanoTime() + LIMIT;
-        return true;
-    }
-
     private final CountDownLatch first = new CountDownLatch(1);
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final CountDownLatch closed = new CountDownLatch(1);
-    private volatile Channel active;
+    private ServerSocketChannel listener;
+    private SocketChannel active;
+    private Selector selector;
     private volatile Thread watchdog;
     private Thread closingThread;
     private volatile long deadline;
@@ -110,17 +103,29 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
         this.pin = pin;
     }
 
+    private synchronized boolean begin(Runnable disconnect, ServerSocketChannel boundListener) {
+        if (revoke != null || stopped.getCount() == 0) {
+            return false;
+        }
+        revoke = Objects.requireNonNull(disconnect);
+        listener = boundListener;
+        deadline = System.nanoTime() + LIMIT;
+        watchdog = Thread.ofVirtual().name("clone-management-deadline").start(this::watch);
+        return true;
+    }
+
     @Override
     public AutoCloseable subscribe(Binding binding, Consumer<Proof> renew, Runnable disconnect) {
-        if (!begin(disconnect)) {
+        if (!begin(disconnect, null)) {
             disconnect.run();
             return null;
         }
+        long startupDeadline = deadline;
         boolean ready = false;
         try {
             require(binding.equals(pin.binding()));
             Thread.ofVirtual().name("clone-management-client").start(() -> receive(renew));
-            ready = first.await(LIMIT, TimeUnit.NANOSECONDS) && delivered && live();
+            ready = first.await(startupDeadline - System.nanoTime(), TimeUnit.NANOSECONDS) && delivered && live();
             return ready ? this : null;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -135,8 +140,7 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
     }
 
     private void receive(Consumer<Proof> renew) {
-        try (SocketChannel socket = SocketChannel.open(StandardProtocolFamily.UNIX)) {
-            watch(socket);
+        try (SocketChannel socket = openSocket()) {
             pin.check();
             socket.connect(UnixDomainSocketAddress.of(pin.path()));
             pin.authenticate(socket, false);
@@ -146,7 +150,7 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
                 UUID challenge = UUID.randomUUID();
                 byte[] request = ByteBuffer.allocate(prefix.length + 16).put(prefix)
                         .putLong(challenge.getMostSignificantBits()).putLong(challenge.getLeastSignificantBits()).array();
-                beginExchange();
+                beginExchange(sequence);
                 long tick = System.nanoTime();
                 require(live());
                 write(socket, ByteBuffer.wrap(request));
@@ -173,12 +177,12 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
         return new Proof(binding, sequence, tick, ttl);
     }
 
-    private static void idle(SocketChannel socket, long expiry) throws IOException {
+    private void idle(SocketChannel socket, long expiry) throws IOException {
         socket.configureBlocking(false);
-        try (var selector = Selector.open()) {
-            socket.register(selector, SelectionKey.OP_READ);
+        try (var ready = openSelector()) {
+            socket.register(ready, SelectionKey.OP_READ);
             long wait = Math.min(TimeUnit.SECONDS.toNanos(1), (expiry - System.nanoTime()) / 2);
-            require(wait > 0 && selector.select(Math.max(1, TimeUnit.NANOSECONDS.toMillis(wait))) == 0
+            require(wait > 0 && ready.select(Math.max(1, TimeUnit.NANOSECONDS.toMillis(wait))) == 0
                     && !Thread.currentThread().isInterrupted());
         } finally {
             socket.configureBlocking(true);
@@ -187,13 +191,12 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
 
     void serve(ServerSocketChannel listener, Authority authority, Runnable disconnect) {
         boolean started = false;
-        try (listener) {
-            if (!begin(disconnect)) {
+        try {
+            started = begin(disconnect, listener);
+            if (!started) {
                 disconnect.run();
                 return;
             }
-            started = true;
-            watch(listener);
             require(authority != null);
             pin.check();
             require(UnixDomainSocketAddress.of(pin.path()).equals(listener.getLocalAddress()));
@@ -204,7 +207,7 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
                     byte[] prefix = pin.prefix(sequence);
                     byte[] request = read(socket, prefix.length + 16).array();
                     require(Arrays.equals(prefix, 0, prefix.length, request, 0, prefix.length));
-                    beginExchange();
+                    beginExchange(sequence);
                     pin.check();
                     long tick = System.nanoTime();
                     long ttl = Math.min(MAX_TTL, authority.remainingNanos(pin));
@@ -218,52 +221,83 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
         } finally {
             if (started) {
                 close();
+            } else if (this.listener != listener) {
+                closeTransport(listener);
             }
         }
     }
 
     private SocketChannel nextClient(ServerSocketChannel listener) throws IOException {
-        while (live()) {
-            SocketChannel candidate = listener.accept();
-            active = candidate;
-            try {
-                require(live());
-                pin.authenticate(candidate, true);
-                return candidate;
-            } catch (IOException | RuntimeException refused) {
-                active = listener;
-                candidate.close();
+        try (var ready = openSelector()) {
+            listener.configureBlocking(false);
+            listener.register(ready, SelectionKey.OP_ACCEPT);
+            while (live()) {
+                ready.select();
+                require(!Thread.currentThread().isInterrupted());
+                ready.selectedKeys().clear();
+                SocketChannel candidate = acceptReady(listener);
+                if (candidate == null) {
+                    continue;
+                }
+                try {
+                    pin.authenticate(candidate, true);
+                    return candidate;
+                } catch (IOException | RuntimeException refused) {
+                    candidate.close();
+                }
             }
         }
         throw new IOException("Clone management refused");
     }
 
-    private void watch(Channel channel) throws IOException {
-        active = channel;
+    private synchronized SocketChannel openSocket() throws IOException {
         require(live());
-        watchdog = Thread.ofVirtual().name("clone-management-deadline").start(() -> {
-            while (live()) {
-                LockSupport.parkNanos(deadline - System.nanoTime());
-            }
-            close();
-        });
+        active = SocketChannel.open(StandardProtocolFamily.UNIX);
+        return active;
     }
 
-    private void beginExchange() throws IOException {
+    private synchronized Selector openSelector() throws IOException {
         require(live());
-        deadline = System.nanoTime() + LIMIT;
-        LockSupport.unpark(watchdog);
+        selector = Selector.open();
+        return selector;
+    }
+
+    private synchronized SocketChannel acceptReady(ServerSocketChannel listener) throws IOException {
+        require(live());
+        // The listener is nonblocking so accept and socket ownership can change under the same lock as close.
+        active = listener.accept();
+        return active;
+    }
+
+    private void watch() {
+        while (live()) {
+            LockSupport.parkNanos(deadline - System.nanoTime());
+        }
+        close();
+    }
+
+    private void beginExchange(long sequence) throws IOException {
+        long now = System.nanoTime();
+        require(live(now));
+        if (sequence > 1) {
+            deadline = now + LIMIT;
+            LockSupport.unpark(watchdog);
+        }
     }
 
     private void advance(long tick, long ttl) throws IOException {
         long now = System.nanoTime();
-        require(live() && now - tick >= 0 && now - tick < ttl);
+        require(live(now) && now - tick >= 0 && now - tick < ttl);
         deadline = now + Math.min(LIMIT, ttl - (now - tick));
         LockSupport.unpark(watchdog);
     }
 
     private boolean live() {
-        return stopped.getCount() != 0 && deadline - System.nanoTime() > 0;
+        return live(System.nanoTime());
+    }
+
+    private boolean live(long now) {
+        return stopped.getCount() != 0 && deadline - now > 0;
     }
 
     private static ByteBuffer read(SocketChannel socket, int size) throws IOException {
@@ -283,6 +317,17 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
     private static void require(boolean allowed) throws IOException {
         if (!allowed) {
             throw new IOException("Clone management refused");
+        }
+    }
+
+    private static void closeTransport(Closeable transport) {
+        try {
+            if (transport != null) {
+                transport.close();
+            }
+        } catch (IOException | RuntimeException failure) {
+            System.getLogger(CloneManagement.class.getName()).log(System.Logger.Level.WARNING,
+                    "Clone management cleanup unconfirmed");
         }
     }
 
@@ -318,14 +363,9 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
         try {
             first.countDown();
             LockSupport.unpark(watchdog);
-            try {
-                if (active != null) {
-                    active.close();
-                }
-            } catch (IOException | RuntimeException failure) {
-                System.getLogger(CloneManagement.class.getName()).log(System.Logger.Level.WARNING,
-                        "Clone management cleanup unconfirmed");
-            }
+            closeTransport(selector);
+            closeTransport(listener);
+            closeTransport(active);
             try {
                 if (revoke != null) {
                     revoke.run();
