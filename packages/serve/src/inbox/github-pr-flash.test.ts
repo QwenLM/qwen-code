@@ -317,6 +317,41 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
+  'keeps the larger usage object when a malformed oversized JSON body is unclosed',
+  async ({ onTestFinished }) => {
+    const f = await fixture(3, 1000);
+    onTestFinished(f.close);
+    const body =
+      `{"choices":[{"message":{"role":"assistant","content":"${'x'.repeat(1_200_000)}"}}],` +
+      '"usage":{"prompt_tokens":100,"completion_tokens":200,' +
+      `"bloat":"${'z'.repeat(300)}","total_tokens":300},` +
+      '"echo":{"usage":{"prompt_tokens":1,"completion_tokens":2,' +
+      '"total_tokens":99999}';
+    f.upstream
+      .mockResolvedValueOnce(
+        new Response(body, {
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('{"usage":{"total_tokens":1}}'));
+    expect(await f.send()).toEqual({ status: 200, body });
+    expect(f.snapshots[0]).toMatchObject({
+      requests: 1,
+      unknownRequests: 0,
+      totalTokens: 300,
+    });
+    expect(f.records[0].request).toEqual({
+      inputTokens: 100,
+      outputTokens: 200,
+      cachedTokens: null,
+      totalTokens: 300,
+    });
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
   'releases the slot when a truncated JSON tail has no usage',
   async ({ onTestFinished }) => {
     const f = await fixture(3, 50);
