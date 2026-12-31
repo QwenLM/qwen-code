@@ -30,6 +30,7 @@ import {
   classifyShellCommandSafetyInDirectory,
   getShellReadContextChange,
   shellOutputPartsAfterDirectoryChanges,
+  skipRedundantDirectoryChange,
 } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
@@ -774,7 +775,8 @@ export class PermissionManager {
    *   - Otherwise (including command substitution) → 'ask'
    *
    * Example: with rules `allow: [git checkout *]`
-   *   - "cd /path && git checkout -b feature" → allow (cd) + allow (rule) → allow
+   *   - "cd <cwd> && git checkout -b feature" → allow (rule), the cd is skipped
+   *   - "cd /path && git checkout -b feature" → ask, the rule may mean this directory only
    *   - "rm /path && git checkout -b feature" → ask (rm) + allow (rule) → ask
    *   - "evil-cmd && git checkout" (deny: [evil-cmd]) → deny + allow → deny
    */
@@ -789,6 +791,19 @@ export class PermissionManager {
       ask: 2,
       allow: 0,
     };
+
+    const cwd = ctx.cwd ?? this.config.getCwd?.();
+    const rest =
+      cwd !== undefined &&
+      ctx.command !== undefined &&
+      ctx.shellReadCommand === undefined &&
+      this.evaluateSingle({ ...ctx, command: subCommands[0] }) === 'default'
+        ? await skipRedundantDirectoryChange(ctx.command, subCommands, cwd)
+        : null;
+    if (rest) {
+      subCommands = rest.parts;
+      ctx = { ...ctx, command: rest.command };
+    }
 
     let mostRestrictive: ResolvedDecision = 'allow';
     // In interpreter heredocs, the rule splitter can expose directory changes

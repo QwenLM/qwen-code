@@ -1966,6 +1966,46 @@ describe('PermissionManager', () => {
       expect(await pm.evaluate(ctx)).toBe('ask');
     });
 
+    it.each([
+      ['cd CWD && safe-cmd', 'allow'],
+      ['cd "CWD" && safe-cmd', 'allow'],
+      ['cd . && safe-cmd && pwd', 'allow'],
+      ['cd . && safe-cmd; safe-cmd', 'allow'],
+      ['cd . && echo a | safe-cmd', 'allow'],
+      ['cd . && two-cmd', 'ask'],
+      ['cd . && safe-cmd && two-cmd', 'ask'],
+      ['cd . || safe-cmd', 'ask'],
+      ['cd . | safe-cmd', 'ask'],
+      ['cd . && cd /tmp && safe-cmd', 'ask'],
+      ['cd . && cd /tmp && git status', 'ask'],
+      ['cd /tmp && safe-cmd', 'ask'],
+      ['cd sub && safe-cmd', 'ask'],
+      ['cd .. && safe-cmd', 'ask'],
+      ['cd $(two-cmd) && safe-cmd', 'ask'],
+      ['cd . > out.txt && safe-cmd', 'ask'],
+    ])(
+      'skips a cd into the current directory: %s → %s',
+      async (command, expected) => {
+        pm = makePm({ permissionsAllow: ['Bash(safe-cmd *)'] });
+        const cwd = process.cwd();
+        const ctx = sh(command.replace('CWD', cwd), cwd);
+        expect(await pm.evaluate(ctx)).toBe(expected);
+      },
+    );
+
+    it.each([
+      ['permissionsDeny', 'deny'],
+      ['permissionsAsk', 'ask'],
+    ])('keeps %s rules for cd', async (rules, expected) => {
+      pm = makePm({
+        permissionsAllow: ['Bash(safe-cmd *)'],
+        [rules]: ['Bash(cd *)'],
+      });
+      expect(await pm.evaluate(sh('cd . && safe-cmd', process.cwd()))).toBe(
+        expected,
+      );
+    });
+
     it('all sub-commands allowed → allow', async () => {
       pm = makePm({
         permissionsAllow: ['Bash(safe-cmd *)', 'Bash(one-cmd *)'],
