@@ -14,12 +14,14 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -66,7 +68,7 @@ class CloneInventoryProjectionTest {
     @Test
     void rejectsIncompleteOrDivergentRounds() throws Exception {
         byte[] frame = vector();
-        for (int length : new int[] {0, 429, 849, 851, 9 * 1024 * 1024 + 1}) {
+        for (int length : new int[] {0, 429, 849, 851}) {
             assertThatThrownBy(() -> decode(Arrays.copyOf(frame, length), PIN, NAMES))
                     .isInstanceOf(IllegalArgumentException.class);
         }
@@ -75,6 +77,9 @@ class CloneInventoryProjectionTest {
             changed[offset] ^= 1;
             assertThatThrownBy(() -> decode(changed, PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
         }
+        byte[] odd = Arrays.copyOf(frame, frame.length + 1);
+        ByteBuffer.wrap(odd).putInt(4, odd.length - 8);
+        assertThatThrownBy(() -> decode(odd, PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
         var padded = ByteBuffer.allocate(852).putInt(0x43495631).putInt(844);
         padded.put(frame, 8, 421).put((byte) 0).put(frame, 429, 421).put((byte) 0);
         assertThatThrownBy(() -> decode(padded.array(), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
@@ -88,13 +93,57 @@ class CloneInventoryProjectionTest {
     }
 
     @Test
+    void checksDeclaredCountMarkerBoundsAndBirthSeconds() throws Exception {
+        byte[] full = frame(PARENT, NAMES, PARENT, PARENT, new byte[4096], 7);
+        assertThat(decode(full, PIN, NAMES).getFirst().roots().getFirst().marker().json()).hasSize(4096);
+        byte[] tooLong = frame(PARENT, NAMES, PARENT, PARENT, new byte[4097], 7);
+        assertThatThrownBy(() -> decode(tooLong, PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+
+        var wrongCount = ByteBuffer.wrap(vector()).putShort(8, (short) 2).putShort(429, (short) 2);
+        assertThatThrownBy(() -> decode(wrongCount.array(), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+        var zeroSeconds = ByteBuffer.wrap(vector()).putLong(392, 0).putLong(813, 0);
+        assertThatThrownBy(() -> decode(zeroSeconds.array(), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rejectsExcessiveLengthAndCountBeforeDecodingMarkers() {
+        byte[] invalid = frame(PARENT, NAMES, PARENT, PARENT, new byte[] {(byte) 0xff}, 7);
+        assertThatThrownBy(() -> decode(invalid, PIN, NAMES)).isInstanceOf(CharacterCodingException.class);
+
+        int half = (invalid.length - 8) / 2;
+        var oversized = ByteBuffer.allocate(9 * 1024 * 1024 + 2);
+        oversized.putInt(0x43495631).putInt(oversized.capacity() - 8);
+        oversized.put(invalid, 8, half);
+        oversized.position(8 + (oversized.capacity() - 8) / 2).put(invalid, 8, half);
+        assertThatThrownBy(() -> decode(oversized.array(), PIN, NAMES)).isInstanceOf(IllegalArgumentException.class);
+
+        ByteBuffer.wrap(invalid).putShort(8, (short) 1025).putShort(8 + half, (short) 1025);
+        assertThatThrownBy(() -> decode(invalid, PIN, Collections.nCopies(1025, NAMES.getFirst())))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void requiresStrictReceiptOrderEvenWhenTheFrameAndListAgree() throws Exception {
+        String first = "a".repeat(64);
+        String last = "b".repeat(64);
+        var sorted = List.of(first, last);
+        byte[] bytes = {1};
+        assertThat(decode(frame(PARENT, sorted, PARENT, PARENT, bytes, 7), PIN, sorted).getFirst().roots())
+                .extracting(root -> root.name()).containsExactly(first, last);
+        for (var names : List.of(List.of(last, first), List.of(first, first), List.of("A".repeat(64)))) {
+            byte[] frame = frame(PARENT, names, PARENT, PARENT, bytes, 7);
+            assertThatThrownBy(() -> decode(frame, PIN, names)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void checksBothIdenticalRoundsBeforeDiscardingMetadata() throws Exception {
         for (int offset : new int[] {8, 34, 150, 214, 354, 370, 378, 382, 384, 400, 425}) {
             byte[] frame = vector();
             frame[offset] ^= (byte) 0xff;
             frame[offset + 421] = frame[offset];
             assertThatThrownBy(() -> decode(frame, PIN, NAMES)).as("offset %s", offset)
-                    .isInstanceOfAny(IllegalArgumentException.class, java.nio.charset.CharacterCodingException.class);
+                    .isInstanceOfAny(IllegalArgumentException.class, CharacterCodingException.class);
         }
         for (long nanos : new long[] {-1, 1_000_000_000, 1L << 32}) {
             var frame = ByteBuffer.wrap(vector());
@@ -126,18 +175,21 @@ class CloneInventoryProjectionTest {
         return frame.array();
     }
 
-    private static byte[] frame(Identity parent, String name, Identity child, Identity marker, byte[] bytes, long mount) {
-        int length = 2 * (416 + bytes.length);
+    private static byte[] frame(Identity parent, List<String> names, Identity child, Identity marker, byte[] bytes,
+            long mount) {
+        int length = 2 * (142 + names.size() * (274 + bytes.length));
         var frame = ByteBuffer.allocate(length + 8).putInt(0x43495631).putInt(length);
         for (int i = 0; i < 2; i++) {
-            frame.putShort((short) 1);
+            frame.putShort((short) names.size());
             stamp(frame, parent, 0040000, 4096, mount);
             stamp(frame, parent, 0040000, 4096, mount);
-            frame.put(name.getBytes(StandardCharsets.US_ASCII));
-            stamp(frame, child, 0040000, 4096, mount);
-            stamp(frame, child, 0040000, 4096, mount);
-            stamp(frame, marker, 0100000, bytes.length, mount);
-            frame.put(bytes);
+            for (String name : names) {
+                frame.put(name.getBytes(StandardCharsets.US_ASCII));
+                stamp(frame, child, 0040000, 4096, mount);
+                stamp(frame, child, 0040000, 4096, mount);
+                stamp(frame, marker, 0100000, bytes.length, mount);
+                frame.put(bytes);
+            }
         }
         return frame.array();
     }
@@ -173,7 +225,7 @@ class CloneInventoryProjectionTest {
                 mountRegistrationId, owner, "workspace-" + name, "ACTIVE", "actor", "OWNER"));
         byte[] bytes = new ObjectMapper().writeValueAsBytes(owner);
         Path file = Files.write(child.resolve(WorkspaceStorageMarkers.FILE_NAME), bytes);
-        byte[] frame = frame(pin, name, id, identity(file), bytes, 7);
+        byte[] frame = frame(pin, List.of(name), id, identity(file), bytes, 7);
         assertThat(compare(frame, base, domain, domain, "tenant", "actor", rows)).isEqualTo(HOLD_MATCH);
         var wrongMount = List.of(new Registration(reservation, job, "LOCAL", "REGISTERED", "READY", 1, OPERATION,
                 "33333333-3333-4333-8333-333333333333", owner, "workspace-" + name, "ACTIVE", "actor", "OWNER"));
@@ -204,12 +256,12 @@ class CloneInventoryProjectionTest {
         new WorkspaceStorageMarkers(new ObjectMapper()).publish(child, owner);
         byte[] escaped = Files.readAllBytes(marker);
         assertThat(new String(escaped, StandardCharsets.UTF_8)).contains("\\uD83D\\uDC1A");
-        assertThat(compare(frame(pin, name, id, identity(marker), escaped, 7), base, domain, domain, "tenant", "actor", rows))
+        assertThat(compare(frame(pin, List.of(name), id, identity(marker), escaped, 7), base, domain, domain, "tenant", "actor", rows))
                 .isEqualTo(HOLD_MATCH);
         byte[] literal = new ObjectMapper().writeValueAsString(owner).getBytes(StandardCharsets.UTF_8);
         assertThat(new String(literal, StandardCharsets.UTF_8)).contains("🐚");
         Files.write(marker, literal);
-        assertThat(compare(frame(pin, name, id, identity(marker), literal, 7), base, domain, domain, "tenant", "actor", rows))
+        assertThat(compare(frame(pin, List.of(name), id, identity(marker), literal, 7), base, domain, domain, "tenant", "actor", rows))
                 .isEqualTo(HOLD_REJECT);
     }
 }
