@@ -976,11 +976,7 @@ export function LocalWorkspaceManagedImportDialog({
       </Dialog>
       {controller.restorePrompt && (
         <ManagedWorkspaceRestore
-          key={
-            controller.restorePrompt.match
-              ? `match:${controller.restorePrompt.match.localPath}`
-              : `removed:${controller.restorePrompt.preferredWorkspaceId ?? 'any'}`
-          }
+          key={controller.restorePrompt.id}
           binding={controller.restorePrompt.binding}
           clientId={controller.clientId}
           match={controller.restorePrompt.match}

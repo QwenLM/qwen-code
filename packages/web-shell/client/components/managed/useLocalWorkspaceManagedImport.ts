@@ -44,6 +44,7 @@ export interface LocalWorkspaceManagedImportResult {
 }
 
 export interface LocalWorkspaceRestorePrompt {
+  readonly id: string;
   readonly binding: Pick<
     NonNullable<ManagedAgentProvider['workspaceBinding']>,
     'listRemovedWorkspaces' | 'restoreWorkspace'
@@ -174,18 +175,22 @@ export function useLocalWorkspaceManagedImport({
   const catalogLoadedRef = useRef(managedCatalogLoaded);
   catalogLoadedRef.current = managedCatalogLoaded;
   const inFlightRef = useRef(new Set<string>());
+  const promptSeq = useRef(0);
   const lifecycleAbortRef = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
+    const inFlight = inFlightRef.current;
     lifecycleAbortRef.current = controller;
     setLinks(readStoredManagedImportLinks(storageKey));
     setSessionImportedIds(new Set());
     sessionImportCatalogRef.current = undefined;
     setErrorsByPath({});
+    setImportingPaths(new Set());
     setRestorePrompt(undefined);
     return () => {
       controller.abort();
+      inFlight.clear();
       if (lifecycleAbortRef.current === controller) {
         lifecycleAbortRef.current = undefined;
       }
@@ -441,6 +446,15 @@ export function useLocalWorkspaceManagedImport({
         };
       }
 
+      let promptHoldsSlot = false;
+      const releaseSlot = () => {
+        inFlightRef.current.delete(normalized);
+        setImportingPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(normalized);
+          return next;
+        });
+      };
       try {
         let importedWorkspace: ManagedAgentWorkspace | undefined;
         const registrationNode = selectRegistrationNode(registrationNodes);
@@ -557,22 +571,31 @@ export function useLocalWorkspaceManagedImport({
             >,
             retryAfterRestore: boolean,
           ) => {
+            promptHoldsSlot = true;
             setRestorePrompt({
               ...options,
+              id: `rp-${++promptSeq.current}`,
               binding: {
                 listRemovedWorkspaces: binding.listRemovedWorkspaces!,
                 restoreWorkspace: binding.restoreWorkspace!,
               },
               onRestored: (restored) => {
                 setRestorePrompt(undefined);
-                if (abort.signal.aborted) return;
+                if (abort.signal.aborted) {
+                  releaseSlot();
+                  return;
+                }
                 if (retryAfterRestore) {
                   void retryCreate();
                 } else {
                   completeImport(restored);
+                  releaseSlot();
                 }
               },
-              onClose: () => setRestorePrompt(undefined),
+              onClose: () => {
+                releaseSlot();
+                setRestorePrompt(undefined);
+              },
             });
           };
           if (canPromptRestore) {
@@ -657,13 +680,8 @@ export function useLocalWorkspaceManagedImport({
         return { status: 'failed', error: message };
       } finally {
         lifecycle?.signal.removeEventListener('abort', onLifecycleAbort);
-        inFlightRef.current.delete(normalized);
-        if (!abort.signal.aborted) {
-          setImportingPaths((prev) => {
-            const next = new Set(prev);
-            next.delete(normalized);
-            return next;
-          });
+        if (!promptHoldsSlot) {
+          releaseSlot();
         }
       }
     },
