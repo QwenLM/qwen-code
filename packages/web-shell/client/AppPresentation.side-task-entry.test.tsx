@@ -5,11 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
-import { beforeEach, expect, it } from 'vitest';
+import { act, createRef } from 'react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import type { WebShellApi } from './App';
 import {
   flush,
   mockConnection,
+  mockWorkspace,
   overloadPauseStub,
   renderApp,
   testState,
@@ -129,4 +131,121 @@ it('opens from the main chat editor', async () => {
   expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
     expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
   );
+});
+
+function setCanDockRightPanel(canDock: boolean) {
+  const original = window.matchMedia;
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: vi.fn((query: string) => ({
+      matches:
+        query.includes('min-width') && (canDock || !query.includes('1001px')),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  });
+  return () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: original,
+    });
+  };
+}
+
+async function openRightPanel(container: HTMLElement) {
+  await act(async () => {
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Toggle right panel"]',
+      )
+      ?.click();
+    await Promise.resolve();
+  });
+  await flush();
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+it('suppresses the chord and hint while the floating right panel is open', async () => {
+  const restore = setCanDockRightPanel(false);
+  try {
+    const { container } = renderApp();
+    await flush();
+    await openRightPanel(container);
+    expect(testState.latestArtifactPanelProps?.sideTasksLoading).toBe(false);
+    expect(testState.latestArtifactPanelProps?.sideTaskAvailable).toBe(true);
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+      false,
+    );
+    expect(press()).toBe(false);
+    expect(
+      testState.latestArtifactPanelProps?.tabs.some(
+        (tab) => tab.kind === 'side_task',
+      ),
+    ).not.toBe(true);
+  } finally {
+    restore();
+  }
+});
+
+it('suppresses the chord and hint while the mobile sidebar drawer is open', async () => {
+  const shellRef = createRef<WebShellApi>();
+  const { container } = renderApp({ sidebar: true, shellRef });
+  await flush();
+  await openRightPanel(container);
+  expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+    true,
+  );
+  await act(async () => {
+    shellRef.current?.openSessionDrawer();
+    await Promise.resolve();
+  });
+  await flush();
+  expect(
+    container.querySelector('[data-sidebar-shell][role="dialog"]'),
+  ).not.toBeNull();
+  expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+    false,
+  );
+  expect(press()).toBe(false);
+  expect(
+    testState.latestArtifactPanelProps?.tabs.some(
+      (tab) => tab.kind === 'side_task',
+    ),
+  ).not.toBe(true);
+});
+
+it('suppresses the chord and hint while the open panel loads side tasks', async () => {
+  const { container } = renderApp();
+  await flush();
+  mockWorkspace.client.listWorkspaceSessions.mockClear();
+  let finishCatalog: (() => void) | undefined;
+  mockWorkspace.client.listWorkspaceSessions.mockImplementation(
+    () =>
+      new Promise<never[]>((resolve) => {
+        finishCatalog = () => resolve([]);
+      }),
+  );
+  try {
+    await openRightPanel(container);
+    expect(mockWorkspace.client.listWorkspaceSessions).toHaveBeenCalled();
+    expect(finishCatalog).toBeDefined();
+    expect(testState.latestArtifactPanelProps?.sideTasksLoading).toBe(true);
+    expect(testState.latestArtifactPanelProps?.sideTaskShortcutAvailable).toBe(
+      false,
+    );
+    expect(press()).toBe(false);
+    expect(
+      testState.latestArtifactPanelProps?.tabs.some(
+        (tab) => tab.kind === 'side_task',
+      ),
+    ).not.toBe(true);
+  } finally {
+    await act(async () => {
+      finishCatalog?.();
+      await Promise.resolve();
+    });
+  }
 });

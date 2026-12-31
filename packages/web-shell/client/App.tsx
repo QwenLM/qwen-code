@@ -25810,7 +25810,8 @@ export function App({
     rightPanelItems.includes('sideTask') &&
     !interactionBlocked &&
     !approvalOverlayActive &&
-    !(overloadPaused && !managedMode) &&
+    // Managed mode is already excluded by interactionBlocked.
+    !overloadPaused &&
     // A floating right panel or the mobile sidebar drawer is modal.
     !floatingArtifactPanelVisible &&
     !mobileDrawerOpen &&
