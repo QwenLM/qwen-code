@@ -237,6 +237,38 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     );
   });
 
+  it('previews retention with only metadata GETs and fails on a missing manifest', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    const { snapshotId } = await run('create', '--to', uri, ...flags());
+    const preview = () =>
+      run('prune', '--dry-run', '--keep-last', '1', '--from', uri, ...flags());
+    const transport = vi.mocked(fetch);
+    transport.mockClear();
+    await expect(preview()).resolves.toMatchObject({
+      kept: [{ snapshotId, logicalBytes: 14 }],
+      candidates: [],
+    });
+    expect(transport).toHaveBeenCalledTimes(3);
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation(async (input, init) => {
+      if (String(input).endsWith(`/snapshots/${snapshotId}.enc`))
+        return new Response('<Error><Code>NoSuchKey</Code></Error>', {
+          status: 404,
+        });
+      return original(input, init);
+    });
+    vi.mocked(process.stdout.write).mockClear();
+    await expect(preview()).rejects.toThrow(
+      /^Backup failed to preview retention from all listed manifests\.$/,
+    );
+    expect(process.stdout.write).not.toHaveBeenCalled();
+    for (const [url, init] of transport.mock.calls) {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(String(url)).not.toContain('/objects/');
+    }
+  });
+
   it('checks OSS with GET only and discards a failed listing', async () => {
     mockOss();
     await run('init', '--to', uri, ...flags());

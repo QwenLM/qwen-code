@@ -34,6 +34,7 @@ import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { diagnoseBackup } from './backup-doctor.js';
+import { previewPrune } from './backup-prune.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { backupStatus, configuredStatus } from './backup-status.js';
 import { commandMetadata } from './command-metadata.js';
@@ -310,6 +311,7 @@ type Options = {
       managedDataDir?: string;
     }
   | { action: 'list'; from: string; stats?: boolean }
+  | { action: 'prune'; from: string; keepLast: number }
   | { action: 'status'; from: string }
   | { action: 'doctor'; from: string; restoreParent?: string }
   | {
@@ -595,6 +597,10 @@ async function execute(options: Options) {
         );
         if (!result.ok) process.exitCode = 1;
         break;
+      case 'prune':
+        step = 'preview retention from all listed manifests';
+        result = await previewPrune(service, options.keepLast);
+        break;
       case 'status':
         return backupStatus(service);
       case 'list':
@@ -729,6 +735,54 @@ export const backupCommand: CommandModule = {
               'Report logical bytes, growth and total from all listed manifests; no block verification, physical usage or OSS billing estimate',
           }),
         (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'prune',
+        'Preview retention from manifests only; never delete or verify data blocks',
+        (y) =>
+          common(y)
+            .parserConfiguration({
+              'camel-case-expansion': false,
+              'boolean-negation': false,
+              'dot-notation': false,
+            })
+            .option('from', location)
+            // A yargs boolean silently overwrites earlier occurrences.
+            .option('dry-run', {
+              demandOption: true,
+              describe: 'Required once; preview only',
+            })
+            .option('keep-last', {
+              type: 'string',
+              demandOption: true,
+              describe:
+                'Keep at least this many recent snapshots, including ties and the latest per source',
+            }),
+        (argv) => {
+          if (argv._.length !== 2)
+            throw new Error('Unexpected prune arguments');
+          const dryRun = argv['dry-run'];
+          if (dryRun !== true && dryRun !== 'true')
+            throw new Error('Pass --dry-run once and only as true');
+          const count = argv['keep-last'];
+          if (
+            typeof count !== 'string' ||
+            !/^[1-9]\d*$/.test(count) ||
+            !Number.isSafeInteger(Number(count))
+          )
+            throw new Error(
+              'Pass --keep-last once with a positive safe integer',
+            );
+          return run({
+            action: 'prune',
+            from: argv.from,
+            repositoryId: argv['repository-id'],
+            keyFile: argv['key-file'],
+            ossRegion: argv['oss-region'],
+            ossCredentialsFile: argv['oss-credentials-file'],
+            keepLast: Number(count),
+          });
+        },
       )
       .command(
         'status',
