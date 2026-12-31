@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -117,6 +118,48 @@ interface ToastHostProps {
   style?: CSSProperties;
 }
 
+function deepestActiveElement(): Element | null {
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+function focusPanelFallback(panel: HTMLElement): void {
+  const dialogSurface = panel.closest<HTMLElement>(
+    '[role="dialog"][tabindex="-1"]',
+  );
+  if (dialogSurface) {
+    dialogSurface.focus();
+    return;
+  }
+  const target =
+    panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+    panel.querySelector<HTMLElement>(
+      '[role="tab"], button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
+    );
+  target?.focus();
+}
+
+function restoreToastFocus(
+  panel: HTMLElement | null,
+  focused: { element: Element; toastId: string },
+  toasts: readonly WebShellToast[],
+): void {
+  if (focused.element.isConnected) return;
+  if (toasts.some((toast) => toast.id === focused.toastId)) return;
+  const active = deepestActiveElement();
+  if (
+    active &&
+    active !== document.body &&
+    active !== document.documentElement
+  ) {
+    return;
+  }
+  if (panel?.isConnected) focusPanelFallback(panel);
+}
+
 export function ToastHost({
   toasts,
   onDismiss,
@@ -125,14 +168,74 @@ export function ToastHost({
   style,
 }: ToastHostProps) {
   const portalRoot = useWebShellPortalRoot();
+  const panelRef = useRef<HTMLElement | null>(null);
+  const focusedRef = useRef<{ element: Element; toastId: string } | null>(null);
+  const setHostRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    const panel = node.closest<HTMLElement>('aside');
+    if (panel) panelRef.current = panel;
+  }, []);
+  useLayoutEffect(() => {
+    const focused = focusedRef.current;
+    if (!focused) return;
+    if (focused.element.isConnected) return;
+    focusedRef.current = null;
+    restoreToastFocus(panelRef.current, focused, toasts);
+  }, [toasts]);
+  useLayoutEffect(
+    () => () => {
+      const focused = focusedRef.current;
+      if (!focused) return;
+      const panel = panelRef.current;
+      queueMicrotask(() => {
+        if (!panel?.isConnected) return;
+        const active = deepestActiveElement();
+        if (
+          active &&
+          active !== document.body &&
+          active !== document.documentElement
+        ) {
+          return;
+        }
+        focusPanelFallback(panel);
+      });
+    },
+    [],
+  );
   if (toasts.length === 0) return null;
   const host = (
     <div
+      ref={setHostRef}
       className={`${styles.host} ${elevated ? styles.hostElevated : ''} ${className ?? ''}`.trim()}
       style={style}
       role="status"
       aria-live="polite"
       data-web-shell-toast-host
+      onFocus={(event) => {
+        const element = event.target;
+        if (!(element instanceof Element)) return;
+        const toastId = element
+          .closest('[data-web-shell-toast]')
+          ?.getAttribute('data-toast-id');
+        focusedRef.current = toastId ? { element, toastId } : null;
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node) {
+          if (!event.currentTarget.contains(next)) focusedRef.current = null;
+          return;
+        }
+        const element = event.target;
+        if (!(element instanceof Element)) {
+          focusedRef.current = null;
+          return;
+        }
+        queueMicrotask(() => {
+          if (focusedRef.current?.element === element && element.isConnected) {
+            focusedRef.current = null;
+          }
+        });
+      }}
     >
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onDismiss={onDismiss} />
@@ -169,6 +272,7 @@ function ToastItem({
     <div
       className={`${styles.toast} ${styles[toast.tone]}`}
       data-web-shell-toast
+      data-toast-id={toast.id}
       data-tone={toast.tone}
     >
       {toast.onOpen ? (

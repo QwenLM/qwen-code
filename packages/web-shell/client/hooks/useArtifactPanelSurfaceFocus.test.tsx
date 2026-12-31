@@ -42,10 +42,16 @@ function Surface({
   );
 }
 
-function ShadowSurface({ floating }: { floating: boolean }) {
+function ShadowSurface({
+  floating,
+  fullscreen,
+}: {
+  floating: boolean;
+  fullscreen: boolean;
+}) {
   const treeHostRef = useRef<HTMLDivElement | null>(null);
   const onKeyDown = useArtifactPanelSurfaceFocus({
-    artifactPanelFullscreen: true,
+    artifactPanelFullscreen: fullscreen,
     useFloatingArtifactPanel: floating,
   });
   useEffect(() => {
@@ -156,24 +162,30 @@ describe('useArtifactPanelSurfaceFocus', () => {
     expect(document.activeElement).toBe(last);
   });
 
-  it('owns every interior Tab in a floating drawer', () => {
-    const { first, second, last, detail, tail } = mount({ floating: true });
-    first.focus();
-    expect(pressTab(first)).toBe(true);
-    expect(document.activeElement).toBe(second);
-    last.focus();
-    expect(pressTab(last)).toBe(true);
-    expect(document.activeElement).toBe(first);
-    detail.focus();
-    expect(pressTab(detail)).toBe(false);
-    expect(document.activeElement).toBe(detail);
-    tail.focus();
-    expect(pressTab(tail)).toBe(true);
-    expect(document.activeElement).toBe(first);
-  });
+  it.each([false, true])(
+    'owns every interior Tab in a floating drawer (fullscreen=%s)',
+    (fullscreen) => {
+      const { first, second, last, detail, tail } = mount({
+        floating: true,
+        fullscreen,
+      });
+      first.focus();
+      expect(pressTab(first)).toBe(true);
+      expect(document.activeElement).toBe(second);
+      last.focus();
+      expect(pressTab(last)).toBe(true);
+      expect(document.activeElement).toBe(first);
+      detail.focus();
+      expect(pressTab(detail)).toBe(false);
+      expect(document.activeElement).toBe(detail);
+      tail.focus();
+      expect(pressTab(tail)).toBe(true);
+      expect(document.activeElement).toBe(first);
+    },
+  );
 
   it('ignores modified and already-handled key presses', () => {
-    const { first } = mount({ floating: true });
+    const { first } = mount({ floating: true, fullscreen: false });
     first.focus();
     expect(pressTab(first, { altKey: true })).toBe(false);
     const handled = new KeyboardEvent('keydown', {
@@ -190,8 +202,14 @@ describe('useArtifactPanelSurfaceFocus', () => {
   });
 
   it('continues natively across shadow-root boundaries', () => {
-    for (const floating of [false, true]) {
-      const container = mountReact(<ShadowSurface floating={floating} />);
+    for (const [floating, fullscreen] of [
+      [false, true],
+      [true, true],
+      [true, false],
+    ] as const) {
+      const container = mountReact(
+        <ShadowSurface floating={floating} fullscreen={fullscreen} />,
+      );
       const surface = container.firstElementChild as HTMLElement;
       const lightGroup = surface.querySelector<HTMLElement>(
         '[data-testid="light-group"]',
@@ -209,7 +227,7 @@ describe('useArtifactPanelSurfaceFocus', () => {
   });
 
   it('steps between shadow-root rows in a floating drawer', () => {
-    const container = mountReact(<ShadowSurface floating />);
+    const container = mountReact(<ShadowSurface floating fullscreen={false} />);
     const surface = container.firstElementChild as HTMLElement;
     const shadow = surface.querySelector<HTMLElement>(
       '[data-testid="tree-host"]',
