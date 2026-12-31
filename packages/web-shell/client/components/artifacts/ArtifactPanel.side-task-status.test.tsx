@@ -196,7 +196,7 @@ it('requires an observed terminal transition, never initial idle, missing or unk
   publish();
   expect(status()).toBeUndefined();
 });
-it('treats a missing hasTurnError field as no error', () => {
+it('does not infer completion when hasTurnError is missing', () => {
   mountReact(panel());
   const active = live({ hasActivePrompt: true });
   delete active.hasTurnError;
@@ -205,15 +205,9 @@ it('treats a missing hasTurnError field as no error', () => {
   const idle = live();
   delete idle.hasTurnError;
   publish(idle);
-  expect(status()).toBe('unread');
-  act(() =>
-    settle({ sessionId: 'child', promptId: 'failed', outcome: 'failed' }),
-  );
-  expect(status()).toBe('error');
-  publish(idle);
-  expect(status()).toBe('unread');
+  expect(status()).toBeUndefined();
 });
-it('retires a failed panel override with an idle row missing hasTurnError', () => {
+it('keeps a failed panel override when hasTurnError is missing', () => {
   mountReact(panel());
   act(() =>
     settle({ sessionId: 'child', promptId: 'failed', outcome: 'failed' }),
@@ -222,7 +216,7 @@ it('retires a failed panel override with an idle row missing hasTurnError', () =
   const idle = live();
   delete idle.hasTurnError;
   publish(idle);
-  expect(status()).toBeUndefined();
+  expect(status()).toBe('error');
 });
 it('keeps a snapshot background state over an active panel finish', () => {
   const root = mountReact(panel());
@@ -246,6 +240,80 @@ it('keeps a snapshot background state over an active panel finish', () => {
     );
   });
   expect(status()).toBe('background');
+});
+it('does not let an older snapshot attention state override a finished panel', () => {
+  const root = mountReact(panel());
+  prompt = 'streaming';
+  rerenderReact(root, panel());
+  const started = performance.now();
+  prompt = 'idle';
+  rerenderReact(root, panel());
+  act(() =>
+    settle({
+      sessionId: 'child',
+      promptId: 'turn',
+      outcome: 'completed',
+    }),
+  );
+  act(() => {
+    store.applyLiveState(
+      '/w',
+      [live({ hasActivePrompt: true, isWaitingForPermission: true })],
+      started,
+    );
+  });
+  expect(status()).toBe('unread');
+});
+it('records cancellation immediately while reconnecting', () => {
+  const root = mountReact(panel());
+  publish(live({ hasActivePrompt: true }));
+  publish(live());
+  expect(status()).toBe('unread');
+  connection.status = 'connecting';
+  rerenderReact(root, panel());
+  expect(status()).toBe('unread');
+  act(() =>
+    settle({
+      sessionId: 'child',
+      promptId: 'turn',
+      outcome: 'cancelled',
+      replay: true,
+    }),
+  );
+  expect(status()).toBeUndefined();
+  rerenderReact(root, panel(false));
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  });
+  const menuRow = Array.from(
+    document.querySelectorAll('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Build'));
+  expect(menuRow?.querySelector(icon)).toBeNull();
+});
+it('records cancellation before an active prompt transitions to idle', () => {
+  const root = mountReact(panel());
+  publish(live({ hasActivePrompt: true }));
+  prompt = 'streaming';
+  rerenderReact(root, panel());
+  expect(status()).toBe('running');
+  act(() =>
+    settle({ sessionId: 'child', promptId: 'turn', outcome: 'cancelled' }),
+  );
+  rerenderReact(root, panel(false));
+  publish(live());
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  });
+  const menuRow = Array.from(
+    document.querySelectorAll('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Build'));
+  expect(menuRow?.querySelector(icon)).toBeNull();
 });
 it('keeps a snapshot error while the open child reports no local status', () => {
   publish(live({ hasTurnError: true }));

@@ -58,6 +58,7 @@ interface SideTaskPanelProps {
   ) => Promise<{ sessionId: string; displayName?: string }>;
   onCreated: (tabId: string, sessionId: string) => void;
   onStatus?: (kind: SidebarSessionStatusKind | null | undefined) => void;
+  onCancelled?: () => void;
   onTitleChange: (
     tabId: string,
     title: string,
@@ -114,6 +115,7 @@ export function SideTaskPanel({
   createSession,
   onCreated,
   onStatus,
+  onCancelled,
   onTitleChange,
   onRightPanelOpen,
   onArtifactsChange,
@@ -150,12 +152,13 @@ export function SideTaskPanel({
       maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
       suppressOwnUserEcho
     >
-      {onStatus && (
+      {onStatus && onCancelled && (
         <SideTaskStatusBridge
           key={JSON.stringify([workspaceCwd, sessionId])}
           sessionId={sessionId}
           workspaceCwd={workspaceCwd}
           onStatus={onStatus}
+          onCancelled={onCancelled}
         />
       )}
       <SideTaskSession
@@ -270,7 +273,10 @@ function SideTaskStatusBridge({
   sessionId,
   workspaceCwd,
   onStatus,
-}: Required<Pick<SideTaskPanelProps, 'sessionId' | 'onStatus'>> & {
+  onCancelled,
+}: Required<
+  Pick<SideTaskPanelProps, 'sessionId' | 'onStatus' | 'onCancelled'>
+> & {
   workspaceCwd?: string;
 }) {
   const connection = useConnection();
@@ -317,6 +323,7 @@ function SideTaskStatusBridge({
         : event.outcome === 'completed'
           ? 'unread'
           : null;
+    if (settled === null) onCancelled();
     if (!connected) {
       pendingSettlementRef.current = { kind: settled };
       return;

@@ -15,7 +15,7 @@ The side-task menu shows titles and times. Every side-task tab uses the same ico
 
 ## Constraints and risks
 
-No extra polling, connections, persistence, sorting or changes to catalog requests, failure handling, creation, sending, references or archiving. Background updates have the existing live-state latency. An unsupported host can leave a row undecorated. Do not retain disconnected panel observations as a second history across unmounts.
+No extra polling, connections, persistence, sorting or changes to catalog requests, failure handling, creation, sending, references or archiving. Background updates have the existing live-state latency. An unsupported host can leave a row undecorated, and a missing field is not explicit non-error evidence. Do not retain disconnected panel observations as a second history across unmounts.
 
 ## Acceptance and open questions
 

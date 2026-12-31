@@ -44,6 +44,7 @@ export function useSideTaskStatus(
     at: number;
   }>();
   const cancelled = useRef(new Map<string, number>());
+  const [, setCancelledVersion] = useState(0);
   useLayoutEffect(() => {
     cancelled.current.clear();
     if (!store || !cwd) {
@@ -79,7 +80,7 @@ export function useSideTaskStatus(
           } else if (
             row.activeWorkState === 'idle' &&
             row.hasActivePrompt === false &&
-            !row.hasTurnError &&
+            row.hasTurnError === false &&
             !row.backgroundTurn &&
             (activeWork.has(id) ||
               (kinds.get(id) === 'unread' && last?.updatedAt === row.updatedAt))
@@ -103,7 +104,7 @@ export function useSideTaskStatus(
         const row = live?.get(current.id);
         if (!row || resolveSidebarSessionStatus(row, false)) return undefined;
         if (current.kind === 'unread' || current.kind === null) return current;
-        return row.activeWorkState === 'idle' && !row.hasTurnError
+        return row.activeWorkState === 'idle' && row.hasTurnError === false
           ? undefined
           : current;
       });
@@ -132,6 +133,11 @@ export function useSideTaskStatus(
     },
     [activeId],
   );
+  const onCancelled = useCallback(() => {
+    if (!activeId) return;
+    cancelled.current.set(activeId, performance.now());
+    setCancelledVersion((version) => version + 1);
+  }, [activeId]);
 
   function status(task: SideTaskListItem | SideTab) {
     if (
@@ -152,13 +158,15 @@ export function useSideTaskStatus(
       activeId === panel.id &&
       !(
         (panel.kind === 'unread' || panel.kind === null) &&
-        (snapshotKind === 'background' ||
-          snapshotKind === 'approval' ||
-          snapshotKind === 'question')
+        snapshotKind === 'background'
       )
         ? panel.kind
         : snapshotKind;
     if (kind) return { kind, label: t(labels[kind]) };
   }
-  return { status, onStatus: activeId ? onStatus : undefined };
+  return {
+    status,
+    onStatus: activeId ? onStatus : undefined,
+    onCancelled: activeId ? onCancelled : undefined,
+  };
 }
