@@ -156,7 +156,7 @@ export function startHostedEventIngest(options: {
     promptId,
     data: {
       sessionId,
-      update: {
+      update: delta.toolUpdate ?? {
         sessionUpdate:
           delta.kind === 'thought'
             ? 'agent_thought_chunk'
