@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
@@ -210,11 +211,35 @@ class CloneCoordinationTest {
             assertThat(localRevokes.get()).isOne();
             assertThat(independent.await(2, TimeUnit.SECONDS)).isTrue();
             for (var channel : channels.constructed()) {
-                verify(channel, atLeastOnce()).close();
+                verify(channel, timeout(2000).atLeastOnce()).close();
             }
             client.close();
             assertThat(localRevokes.get()).isOne();
             releaseFreeze.countDown();
+        }
+    }
+
+    @Test
+    void explicitCloseDoesNotBlockOnStuckChannelCloseLatch() throws Exception {
+        var stuckClose = new CountDownLatch(1);
+        var localRevokes = new AtomicInteger();
+        try (var ignored = mockConstruction(CloneManagement.class, (channel, context) -> {
+            when(channel.subscribe(eq(PIN), any(), any())).thenAnswer(call -> {
+                call.<Consumer<Proof>>getArgument(1).accept(new Proof(PIN, 1, System.nanoTime(), 30_000_000_000L));
+                return channel;
+            });
+            doAnswer(call -> {
+                stuckClose.await(5, TimeUnit.SECONDS);
+                return null;
+            }).when(channel).close();
+        })) {
+            var client = new CloneCoordination(relay, server, host);
+            assertThat(client.subscribe(PIN, proof -> {}, localRevokes::incrementAndGet)).isSameAs(client);
+            long start = System.nanoTime();
+            client.close();
+            assertThat(System.nanoTime() - start).isLessThan(TimeUnit.SECONDS.toNanos(2));
+            assertThat(localRevokes.get()).isOne();
+            stuckClose.countDown();
         }
     }
 
@@ -366,8 +391,8 @@ class CloneCoordinationTest {
                     verify(channels.constructed().get(base + 1), timeout(2000).atLeastOnce()).close();
                 }
                 client.close();
-                verify(channels.constructed().get(base), atLeastOnce()).close();
-                verify(channels.constructed().get(base + 1), atLeastOnce()).close();
+                verify(channels.constructed().get(base), timeout(2000).atLeastOnce()).close();
+                verify(channels.constructed().get(base + 1), timeout(2000).atLeastOnce()).close();
             }
             assertThat(channels.constructed()).hasSize(4);
         }

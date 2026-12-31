@@ -90,8 +90,8 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
                 return 0;
             }
             relayIssued = relayIssued || endpoint == relay;
-            issued = true;
-            return remaining;
+            issued = !sealed.get();
+            return issued ? remaining : 0;
         } finally {
             if (!issued) {
                 lost();
@@ -196,10 +196,13 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
             asyncSignal("clone-revoke-server", () -> supervisor.revoke(binding, Role.SERVER));
             asyncSignal("clone-cutoff", () -> supervisor.cutOff(binding));
         } finally {
-            if (revoke != null) {
-                signal(revoke);
+            try {
+                if (revoke != null) {
+                    signal(revoke);
+                }
+            } finally {
+                localRevoked.countDown();
             }
-            localRevoked.countDown();
         }
     }
 
@@ -223,8 +226,6 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     @Override
     public void close() {
         lost();
-        signal(relayChannel::close);
-        signal(serverChannel::close);
         if (revokingThread != Thread.currentThread()) {
             try {
                 localRevoked.await(5, TimeUnit.SECONDS);
