@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  normalizeDirectoryProbe,
+  normalizeResources,
+  type PersonalWorkerResources,
+} from './personal-worker-resources';
+
 export function isPairingLoopbackHost(hostname: string): boolean {
   return (
     hostname === 'localhost' ||
@@ -32,6 +38,15 @@ export interface WorkerGatewayNodeCapacity {
   readonly reportedAt?: number | null;
 }
 
+const cleanupIssues = [
+  'identity',
+  'access',
+  'timeout',
+  'local',
+  'remote',
+] as const;
+export type CleanupIssue = (typeof cleanupIssues)[number];
+
 export interface FleetStorage {
   mode: 'observe' | 'soft' | 'hard';
   quota: 'unknown' | 'unsupported' | 'configured';
@@ -54,6 +69,7 @@ export interface FleetStorage {
 }
 
 export interface WorkerGatewayNode {
+  readonly resources?: PersonalWorkerResources;
   readonly fleet?: {
     enabled: boolean;
     revision?: string;
@@ -85,6 +101,8 @@ export interface WorkerGatewayNode {
           reset?: boolean;
           cooldownMs?: number;
           cleanupFailed?: boolean;
+          pendingCleanup?: number;
+          cleanupIssue?: CleanupIssue;
         };
         slotUsage?: {
           busy: number;
@@ -160,6 +178,7 @@ export interface EnrollmentTokenResponse {
 }
 
 export interface DirectoryProbeResult {
+  readonly diskFreeBytes?: number;
   readonly exists: boolean;
   readonly isDirectory: boolean;
   readonly allowed: boolean;
@@ -524,6 +543,13 @@ export function isSafeJobText(value: unknown): value is string {
   );
 }
 
+export function isSafeRunnerRepo(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(value)
+  );
+}
+
 function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
   const fleet = value as WorkerGatewayNode['fleet'];
   if (typeof fleet?.enabled !== 'boolean') return undefined;
@@ -532,8 +558,7 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     typeof fleet.revision !== 'string' ||
     !fleet.revision ||
     !runner ||
-    typeof runner.repo !== 'string' ||
-    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(runner.repo) ||
+    !isSafeRunnerRepo(runner.repo) ||
     typeof runner.poolId !== 'string' ||
     !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(runner.poolId) ||
     !Array.isArray(runner.labels) ||
@@ -563,7 +588,7 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
       remainingMs <= 0 ||
       remainingMs > 30_000)
   )
-    return { enabled: fleet.enabled };
+    return fleet.enabled ? { enabled: true } : undefined;
   if (
     resources.storage !== undefined &&
     (!resources.storage || !validStorage(resources.storage))
@@ -622,6 +647,12 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
   ) {
     delete resources.busyRunners;
   }
+  const { budget } = resources;
+  if (budget) {
+    const { pendingCleanup, cleanupIssue } = cleanupStatus(fleet.report!);
+    if (!pendingCleanup) delete budget.pendingCleanup;
+    if (!cleanupIssue) delete budget.cleanupIssue;
+  }
   return {
     enabled: fleet.enabled,
     revision: fleet.revision,
@@ -665,6 +696,26 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
   };
 }
 
+export function cleanupStatus(
+  report: NonNullable<NonNullable<WorkerGatewayNode['fleet']>['report']>,
+) {
+  const { pendingCleanup, cleanupIssue } = report.resources.budget ?? {};
+  if (report.runner.state === 'stopped') return {};
+  return {
+    pendingCleanup:
+      pendingCleanup &&
+      Number.isSafeInteger(pendingCleanup) &&
+      pendingCleanup > 0 &&
+      pendingCleanup <= 64
+        ? pendingCleanup
+        : undefined,
+    cleanupIssue:
+      cleanupIssue && cleanupIssues.includes(cleanupIssue)
+        ? cleanupIssue
+        : undefined,
+  };
+}
+
 function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
   const readString = (key: string): string =>
     typeof raw[key] === 'string' ? (raw[key] as string) : '';
@@ -701,6 +752,7 @@ function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
   return {
     ...(raw as unknown as WorkerGatewayNode),
     fleet: normalizeFleet(raw['fleet']),
+    resources: normalizeResources(raw['resources']),
     nodeId,
     displayName: readString('displayName') || nodeId,
     status: readString('status') || 'ACTIVE',
@@ -1211,12 +1263,20 @@ export function createWorkerGatewayClient(
       if (!isRecord(parsed) || !Array.isArray(parsed['nodes'])) {
         return { supported: false, nodes: [] };
       }
+      if (
+        !parsed['nodes'].every(
+          (item) => isRecord(item) && typeof item['nodeId'] === 'string',
+        )
+      ) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid node list.',
+        );
+      }
       return {
         supported: true,
-        nodes: parsed['nodes']
-          .filter(isRecord)
-          .filter((item) => typeof item['nodeId'] === 'string')
-          .map(normalizeWorkerNode),
+        nodes: parsed['nodes'].map(normalizeWorkerNode),
       };
     },
 
@@ -1268,7 +1328,7 @@ export function createWorkerGatewayClient(
     },
 
     async setRunnerEnabled(nodeId, body, signal) {
-      return requestJson<{ enabled: boolean }>(
+      const parsed = await requestJson<unknown>(
         encodeNodePath(nodeId, '/runner'),
         {
           method: 'POST',
@@ -1276,6 +1336,14 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      if (!isRecord(parsed) || typeof parsed['enabled'] !== 'boolean') {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid runner payload.',
+        );
+      }
+      return { enabled: parsed['enabled'] };
     },
 
     async drainNode(nodeId, signal) {
@@ -1303,7 +1371,7 @@ export function createWorkerGatewayClient(
     },
 
     async probeDirectory(nodeId, path, signal) {
-      return requestJson<DirectoryProbeResult>(
+      const result = await requestJson<unknown>(
         `${API_BASE_PATH}/probe-directory`,
         {
           method: 'POST',
@@ -1311,6 +1379,13 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      if (!isRecord(result))
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid directory probe.',
+        );
+      return normalizeDirectoryProbe(result);
     },
 
     async listDirectory(nodeId, path, signal) {
@@ -1355,15 +1430,7 @@ export function createWorkerGatewayClient(
           canonicalPath: item['canonicalPath'] as string,
         }));
       return {
-        exists: result['exists'] === true,
-        isDirectory: result['isDirectory'] === true,
-        allowed: result['allowed'] === true,
-        ...(typeof result['canonicalPath'] === 'string'
-          ? { canonicalPath: result['canonicalPath'] }
-          : {}),
-        ...(typeof result['reason'] === 'string'
-          ? { reason: result['reason'] }
-          : {}),
+        ...normalizeDirectoryProbe(result),
         directories,
         truncated: result['truncated'] === true,
       };

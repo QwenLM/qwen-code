@@ -293,6 +293,11 @@ export function useSidebarActionQueue({
           title: session.displayName?.trim() || t('sidebar.untitledSession'),
           state: states[state],
           reasons,
+          manualReasons: reasons.includes('manual')
+            ? (['permission', 'question', 'needsHuman'] as const).filter(
+                (key) => matching.some((item) => item.reasons.includes(key)),
+              )
+            : undefined,
           primaryPriority: reasons[0]
             ? priority.indexOf(reasons[0])
             : priority.length,

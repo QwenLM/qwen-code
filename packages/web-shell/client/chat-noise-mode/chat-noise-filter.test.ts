@@ -361,9 +361,13 @@ describe('applyChatNoiseMode', () => {
   });
 
   describe('zen', () => {
-    it.each(['teammate', 'shell'] as const)(
-      'filters consecutive %s turns without losing message replies',
-      (kind) => {
+    it.each([
+      ['teammate', true],
+      ['teammate', false],
+      ['shell', true],
+    ] as const)(
+      'filters consecutive %s turns without losing replies (metadata: %s)',
+      (kind, withMetadata) => {
         const source = [
           itemOf(userMsg('u')),
           itemOf(assistantMsg('a', 'On it.')),
@@ -379,7 +383,7 @@ describe('applyChatNoiseMode', () => {
             itemOf(
               systemMsg(id, 'Report', {
                 source: 'background_notification_turn_started',
-                backgroundTurn,
+                ...(withMetadata ? { backgroundTurn } : {}),
                 data: backgroundTurn,
               }),
             ),

@@ -565,6 +565,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       isDirectory: true,
       allowed: true,
       canonicalPath: root,
+      diskFreeBytes: expect.any(Number),
       directories: [{ name: 'inside', canonicalPath: inside }],
       truncated: false,
     });
@@ -655,6 +656,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       isDirectory: true,
       allowed: true,
       canonicalPath: workspace,
+      diskFreeBytes: expect.any(Number),
     });
 
     const register = await wsPost(
@@ -705,6 +707,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       '/internal/managed-runtime/v2/publication:read',
       '/internal/managed-runtime/v2/publication:renew',
       '/internal/managed-runtime/v2/publication:ack',
+      '/internal/managed-runtime/v2/publication:discard',
       '/internal/managed-runtime/v2/publication:stop-drained',
     ];
     expect(ready.publication?.paths).toEqual(expectedPublicationPaths);

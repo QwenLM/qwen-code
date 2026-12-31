@@ -63,6 +63,10 @@ import {
 } from '../customization';
 import { useI18n } from '../i18n';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
+import {
+  isBackgroundMarkerOwnedByTurn,
+  isReplyTurn,
+} from '../utils/background-turn';
 import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
@@ -636,11 +640,7 @@ function findFinalAnswerIndex(
   let hasLaterWork = false;
   for (let i = end; i > start; i--) {
     const item = items[i]!;
-    if (
-      item.type === 'message' &&
-      item.message.role === 'system' &&
-      item.message.source === 'background_notification_turn_started'
-    ) {
+    if (isAnyBackgroundRoundMarker(item)) {
       hasLaterWork = false;
     } else if (isExecutionWorkStep(item)) {
       hasLaterWork = true;
@@ -741,20 +741,6 @@ function findAnswerStartIndex(
   return answerStartIdx;
 }
 
-function isReplyTurn(msg: Extract<Message, { role: 'system' }>): boolean {
-  const data = msg.data as
-    | {
-        kind?: unknown;
-        backgroundTask?: { fromSession?: unknown };
-      }
-    | undefined;
-  return (
-    msg.backgroundTurn?.kind === 'teammate' ||
-    data?.kind === 'teammate' ||
-    !!data?.backgroundTask?.fromSession
-  );
-}
-
 /**
  * A turn's hideable "steps": tool activity, plans, mid-turn assistant text,
  * non-final background notifications, and background result markers. Final
@@ -783,14 +769,10 @@ function isHideableStep(
         return !isFinalAnswer;
       }
       // Keep the sender visible when collapsing steps in a message exchange.
-      if (
-        item.message.source === 'background_notification_turn_started' &&
-        isReplyTurn(item.message)
-      ) {
-        return false;
+      if (item.message.source === 'background_notification_turn_started') {
+        return !isReplyTurn(item.message);
       }
       return (
-        item.message.source === 'background_notification_turn_started' ||
         item.message.source === 'background_task_completed' ||
         item.message.source === 'vision_bridge_notice'
       );
@@ -1999,31 +1981,52 @@ export function applyTurnCollapse(
     const answerIdx = findFinalAnswerIndex(items, start, end);
     const answerStartIdx = findAnswerStartIndex(items, start, answerIdx);
     const exchangeAnswers: Array<[number, number]> = [];
-    const keepExchangeAnswer = (from: number, to: number) => {
-      const idx = findFinalAnswerIndex(items, from, to);
+    const keepExchangeAnswer = (from: number, to: number, includeBg = true) => {
+      const idx = findFinalAnswerIndex(items, from, to, includeBg);
       if (idx >= 0) {
         exchangeAnswers.push([findAnswerStartIndex(items, from, idx), idx]);
       }
     };
-    let promptAnswerEnd: number | undefined;
+    let promptAnswerEnd = start;
     let exchangeStart = start;
     let isMessageExchange = false;
+    let segmentOwnedByTurn = true;
     for (let i = start + 1; i <= end; i++) {
       const item = items[i]!;
-      if (
-        item.type !== 'message' ||
-        item.message.role !== 'system' ||
-        item.message.source !== 'background_notification_turn_started'
-      ) {
-        continue;
-      }
+      if (!isAnyBackgroundRoundMarker(item)) continue;
       const nextIsMessage = isReplyTurn(item.message);
+      const owned =
+        !nextIsMessage &&
+        isBackgroundMarkerOwnedByTurn(
+          item.message,
+          turnId,
+          items,
+          start,
+          i - 1,
+          (toolUseId, taskId) =>
+            someTurnToolCall(
+              items,
+              start,
+              i - 1,
+              (tool) =>
+                (toolUseId !== undefined &&
+                  toolContainsCallId(tool, toolUseId)) ||
+                (taskId !== undefined &&
+                  backgroundShellTaskId(tool) === taskId),
+            ),
+        );
       if (exchangeStart === start) promptAnswerEnd = i - 1;
-      if (nextIsMessage && promptAnswerEnd !== undefined) {
-        keepExchangeAnswer(start, promptAnswerEnd);
-        promptAnswerEnd = undefined;
+      if (segmentOwnedByTurn && !isMessageExchange) {
+        if (nextIsMessage) {
+          // A relay only takes over the prompt segment, so an owned marker's
+          // own status row must not displace that segment's answer.
+          keepExchangeAnswer(start, promptAnswerEnd, false);
+        } else if (!owned) {
+          keepExchangeAnswer(exchangeStart, i - 1, false);
+        }
       }
       if (isMessageExchange) keepExchangeAnswer(exchangeStart, i - 1);
+      segmentOwnedByTurn = owned;
       exchangeStart = i;
       isMessageExchange = nextIsMessage;
     }

@@ -25,6 +25,8 @@ export default {
     '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '自動モードでこの操作を分類できませんでした{{detail}}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '自動モードでこの操作を分類できませんでした{{detail}}。手動で確認してください。',
   'Media upload failed. No video generation request was sent.':
     'メディアのアップロードに失敗しました。動画生成リクエストは送信されていません。',
   'Video submission timed out.': '動画の送信がタイムアウトしました。',
@@ -1985,6 +1987,9 @@ export default {
     'このワークスペースで有効な拡張機能はありません。すべてのインストール済みバージョンを見るには --all を使用してください。',
   'Removes unreferenced versioned extensions.':
     '参照されていないバージョン付き拡張機能を削除します。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'ローカル拡張機能の Mod を確認し、Qwen Code で動作する部分を一覧表示します。',
+  'The directory of the extension.': '拡張機能のディレクトリ。',
   'Show what would be pruned without modifying disk or store state.':
     'ディスクやストアの状態を変更せずに削除対象を表示します。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':

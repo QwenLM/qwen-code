@@ -119,6 +119,10 @@ export interface TurnControlNotifications {
       timestamp: string;
     };
   };
+  /** The first model request of the prompt goes out. */
+  [CHILD_NOTIFICATIONS.llmRequestDispatched]: {
+    params: { sessionId: string; promptId: string; dispatchedAtMs: number };
+  };
   [RETRY_STATUS_NOTIFICATION_METHOD]: { params: RetryStatusNotification };
   [CHILD_NOTIFICATIONS.terminalSequence]: {
     params: {

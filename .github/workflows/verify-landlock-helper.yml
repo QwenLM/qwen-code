@@ -10,6 +10,7 @@ on:
       - 'scripts/tests/sandbox-stdio.test.py'
       - 'scripts/tests/native-sandbox-cli.mjs'
       - 'scripts/tests/managed-private-root-bwrap-linux.test.mjs'
+      - 'scripts/tests/shell-execution-policy-bwrap-linux.test.mjs'
       - 'packages/core/src/sandbox/**'
       - 'packages/cli/src/commands/sandbox*'
       - 'packages/cli/src/config/**'
@@ -22,6 +23,7 @@ on:
       - 'packages/cli/src/utils/flush-output*'
       - 'integration-tests/fake-openai-server.ts'
       - 'packages/core/src/services/shellExecutionService.ts'
+      - 'packages/core/src/services/shell-execution-policy.ts'
       - 'packages/core/src/tools/shell.ts'
       - 'packages/cli/src/nonInteractive/io/BaseJsonOutputAdapter.ts'
       - 'esbuild.config.js'
@@ -45,6 +47,7 @@ on:
       - 'scripts/tests/sandbox-stdio.test.py'
       - 'scripts/tests/native-sandbox-cli.mjs'
       - 'scripts/tests/managed-private-root-bwrap-linux.test.mjs'
+      - 'scripts/tests/shell-execution-policy-bwrap-linux.test.mjs'
       - 'packages/core/src/sandbox/**'
       - 'packages/cli/src/commands/sandbox*'
       - 'packages/cli/src/config/**'
@@ -57,6 +60,7 @@ on:
       - 'packages/cli/src/utils/flush-output*'
       - 'integration-tests/fake-openai-server.ts'
       - 'packages/core/src/services/shellExecutionService.ts'
+      - 'packages/core/src/services/shell-execution-policy.ts'
       - 'packages/core/src/tools/shell.ts'
       - 'packages/cli/src/nonInteractive/io/BaseJsonOutputAdapter.ts'
       - 'esbuild.config.js'
@@ -101,6 +105,7 @@ jobs:
         run: 'npx vitest run src/sandbox/bwrap-relay.test.ts'
       - name: 'Verify Linux sandbox'
         run: |-
+          node --test scripts/tests/shell-execution-policy-bwrap-linux.test.mjs
           node --test scripts/tests/managed-private-root-bwrap-linux.test.mjs
           node --import tsx/esm scripts/tests/native-sandbox-cli.mjs --linux
       - name: 'Upload native CLI evidence'

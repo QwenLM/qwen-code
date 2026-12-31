@@ -1,5 +1,15 @@
 import type { DaemonSkillToggleMutation } from '@qwen-code/sdk/daemon';
 import type { SkillInfo } from '../completions/slashCompletion';
+import { isHiddenCommand, type SlashCommandVisibility } from './commandDisplay';
+
+export function visibleComposerSkills(
+  skills: SkillInfo[],
+  visibility: SlashCommandVisibility,
+): SkillInfo[] {
+  return visibility.hiddenCommands?.size
+    ? skills.filter((skill) => !isHiddenCommand(skill, visibility))
+    : skills;
+}
 
 export function availableSkillInfos(status: {
   skills?: Array<{

@@ -35,6 +35,7 @@ vi.mock('@qwen-code/serve/support/config/mcpServers.js', () => ({
 
 vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: mockIsWorkspaceTrusted,
+  loadTrustedFolders: vi.fn(() => ({ isPathTrusted: () => true })),
 }));
 
 vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({

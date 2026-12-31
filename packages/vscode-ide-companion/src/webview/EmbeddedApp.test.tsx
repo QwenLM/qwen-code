@@ -347,6 +347,12 @@ describe('EmbeddedApp host wiring', () => {
       },
     });
   });
+  it('hides unsupported built-ins without hiding workspace skills', async () => {
+    const props = await renderApp();
+    expect(props['hiddenSlashCommands']).toContain('diff');
+    expect(props['hiddenSlashCommandScope']).toBe('builtins');
+  });
+
   it('gives native account and export commands their own source', async () => {
     const props = await renderApp();
     expect(props['additionalSlashCommands']).toEqual(

@@ -68,7 +68,18 @@ export interface WorkerNodeRecord {
   readonly updatedAt: number;
 }
 
+export interface WorkerResourceSnapshot {
+  readonly sampledAt: string;
+  readonly arch?: string;
+  readonly cpuCount?: number;
+  readonly cpuPercent?: number;
+  readonly totalMemoryBytes?: number;
+  readonly availableMemoryBytes?: number;
+  readonly singleRootFreeBytes?: number;
+}
+
 export interface PublicWorkerNode {
+  readonly resources?: WorkerResourceSnapshot;
   readonly nodeId: string;
   readonly displayName: string;
   readonly status: WorkerNodeStatus;
@@ -160,6 +171,7 @@ export interface DirectoryProbeResult {
   readonly isDirectory: boolean;
   readonly allowed: boolean;
   readonly canonicalPath?: string;
+  readonly diskFreeBytes?: number;
   readonly reason?: string;
 }
 
@@ -234,4 +246,5 @@ export interface WorkerGatewayConfig {
   readonly maxPayloadBytes?: number;
   readonly sweepIntervalMs?: number;
   readonly now?: () => number;
+  readonly monotonic?: () => number;
 }

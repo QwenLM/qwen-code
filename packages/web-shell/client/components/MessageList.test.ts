@@ -3330,6 +3330,7 @@ describe('background completion markers', () => {
       'launch-ack',
       'user-2',
       'tc-user-2',
+      'second-answer',
       'steering',
       'auto-answer',
     ]);
