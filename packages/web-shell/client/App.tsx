@@ -4169,6 +4169,7 @@ export function App({
       const preserve =
         options?.exitFoldBand !== true && splitFoldedSidebarRef.current;
       const target = preserve ? sidebarCollapsedRef.current : collapsed;
+      sidebarCollapsedRef.current = target;
       const layout = sidebarLayoutRef.current;
       const root = layout?.getRootNode();
       const focused =
@@ -12090,6 +12091,18 @@ export function App({
   const { registerCloseGuard, guardLeave, runOrBlock, runPanelChange } =
     useSettingsLeaveGuard(activePanel);
   hostSwitchGuardRef.current = guardLeave;
+  const runGuardedAction = useCallback(
+    (action: () => boolean, onCancel?: () => void): boolean => {
+      let ran = false;
+      let result = true;
+      guardLeave(() => {
+        ran = true;
+        result = action();
+      }, onCancel);
+      return ran ? result : true;
+    },
+    [guardLeave],
+  );
   const [agentsNav, setAgentsNav] = useState<{
     view: 'agents' | 'squads' | 'runtime' | 'new-agent';
     request: number;
@@ -12205,8 +12218,9 @@ export function App({
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      const open = () => {
-        if (panel !== activePanelRef.current && !canLeaveRef.current()) return;
+      const open = (): boolean => {
+        if (panel !== activePanelRef.current && !canLeaveRef.current())
+          return false;
         pendingCustomPanelRef.current = null;
         splitClassificationGenerationRef.current += 1;
         const currentNavigation = navigationRef.current;
@@ -12224,11 +12238,12 @@ export function App({
             pendingCustomPanelRef,
           );
         }
+        return true;
       };
-      if (panel === 'settings') open();
-      else guardLeave(open);
+      if (panel === 'settings') return open();
+      return runGuardedAction(open);
     },
-    [guardLeave, showChat],
+    [runGuardedAction, showChat],
   );
   const {
     settingsInitialCategory,
@@ -12258,8 +12273,7 @@ export function App({
       ...hostCustomization,
       modelPicker: {
         onManageModels: ({ workspaceCwd }) => {
-          setSettingsWorkspaceCwd(workspaceCwd);
-          handleOpenModelSettings();
+          if (handleOpenModelSettings()) setSettingsWorkspaceCwd(workspaceCwd);
         },
         ...hostCustomization.modelPicker,
       },
@@ -12277,8 +12291,8 @@ export function App({
   );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
-      if (!canLeaveRef.current()) return;
-      guardLeave(() => {
+      return runGuardedAction(() => {
+        if (!canLeaveRef.current()) return false;
         splitClassificationGenerationRef.current += 1;
         setActivePanel(null);
         // Route through showChat so leaving the cockpit strips its ?view=cockpit
@@ -12288,24 +12302,26 @@ export function App({
         if (!navigationRef.current) showChat();
         setMainView(view);
         navigationRef.current?.openPage(page);
+        return true;
       });
     },
-    [guardLeave, showChat],
+    [runGuardedAction, showChat],
   );
   const openScheduledTasks = useCallback(
     () => openFullPage('scheduledTasks', 'scheduled-tasks'),
     [openFullPage],
   );
   const openWorkflows = useCallback(() => {
-    if (!projectFeaturesAvailable || !workflowsEnabled) return;
-    if (!canLeaveRef.current()) return;
-    guardLeave(() => {
+    if (!projectFeaturesAvailable || !workflowsEnabled) return false;
+    return runGuardedAction(() => {
+      if (!canLeaveRef.current()) return false;
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
       showChat();
       setMainView('workflows');
+      return true;
     });
-  }, [guardLeave, projectFeaturesAvailable, showChat, workflowsEnabled]);
+  }, [projectFeaturesAvailable, runGuardedAction, showChat, workflowsEnabled]);
   useEffect(() => {
     if (
       mainView === 'workflows' &&
@@ -12334,18 +12350,20 @@ export function App({
     }
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
-    if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
-    if (!canLeaveRef.current()) return;
-    guardLeave(() => {
+    if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable)
+      return false;
+    return runGuardedAction(() => {
+      if (!canLeaveRef.current()) return false;
       splitClassificationGenerationRef.current += 1;
       setActivePanel(null);
       if (!navigationRef.current) showChat();
       setMainView('artifacts');
       navigationRef.current?.openPage('artifacts');
+      return true;
     });
   }, [
-    guardLeave,
     projectFeaturesAvailable,
+    runGuardedAction,
     showChat,
     workspaceArtifactLibraryAvailable,
   ]);
@@ -12901,9 +12919,9 @@ export function App({
         // No classification can start past this guard, so the split decision
         // is final here: settle so pane-bound reclaim is not stranded.
         setSplitViewSettled(true);
-        return;
+        return false;
       }
-      if (!canLeaveRef.current()) return;
+      if (!canLeaveRef.current()) return false;
       if (explicitReturnTarget !== undefined) {
         splitReturnTargetRef.current = explicitReturnTarget;
       } else if (
@@ -12937,7 +12955,7 @@ export function App({
         );
         setMainView('split');
         setSplitViewSettled(true);
-        return;
+        return true;
       }
       void sanitizeSplitSessionIds(requested).then((result) => {
         settlePendingSplitOpen(generation);
@@ -12971,6 +12989,7 @@ export function App({
         setSplitSessionIds(kept);
         setMainView('split');
       });
+      return true;
     },
     [
       beginSplitClassification,
@@ -12990,8 +13009,10 @@ export function App({
       sessionIds?: readonly string[],
       explicitReturnTarget?: SplitReturnTarget,
     ) =>
-      guardLeave(() => openSplitViewInternal(sessionIds, explicitReturnTarget)),
-    [guardLeave, openSplitViewInternal],
+      runGuardedAction(() =>
+        openSplitViewInternal(sessionIds, explicitReturnTarget),
+      ),
+    [openSplitViewInternal, runGuardedAction],
   );
   const onSplitSessionIdsChangeRef = useRef(onSplitSessionIdsChange);
   onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
@@ -13008,32 +13029,32 @@ export function App({
   );
   const requestSplitWithIds = useCallback(
     (ids: string[]) => {
-      if (!externalSplitControlled) {
-        openSplitView(ids);
-        return;
+      if (externalSplitControlled) {
+        const notify = onSplitSessionIdsChangeRef.current;
+        if (!notify) return false;
+        if (!ids.some(Boolean)) {
+          notify(ids);
+          return true;
+        }
+        return runGuardedAction(() => {
+          if (!canLeaveRef.current()) return false;
+          notify(ids);
+          return true;
+        });
       }
-      const onChange = onSplitSessionIdsChangeRef.current;
-      if (!onChange) return;
-      if (!ids.some(Boolean)) {
-        onChange(ids);
-        return;
-      }
-      guardLeave(() => onChange(ids));
+      return openSplitView(ids);
     },
-    [externalSplitControlled, guardLeave, openSplitView],
+    [externalSplitControlled, openSplitView, runGuardedAction],
   );
   const requestOpenSplitView = useCallback(() => {
-    if (!projectFeaturesAvailable) return;
-    if (!externalSplitControlled) {
-      openSplitView();
-      return;
-    }
-    if (!workspaceContextActive && splitSessionIds.length === 0) return;
+    if (!projectFeaturesAvailable) return false;
+    if (!externalSplitControlled) return openSplitView();
+    if (!workspaceContextActive && splitSessionIds.length === 0) return false;
+    const notify = onSplitSessionIdsChangeRef.current;
+    if (!notify) return false;
     const requested =
       splitSessionIds.length > 0 ? splitSessionIds : splitSeedIds();
-    if (requested.length === 0) return;
-    const onChange = onSplitSessionIdsChangeRef.current;
-    if (!onChange) return;
+    if (requested.length === 0) return false;
     const controlledIds = Array.from(
       new Set((externalSplitSessionIds ?? []).filter(Boolean)),
     ).slice(0, MAX_SPLIT_PANES);
@@ -13043,10 +13064,12 @@ export function App({
     if (areSessionIdsEqual(normalizedRequested, controlledIds)) {
       const signature = externalSplitSignature;
       let ran = false;
+      let opened = false;
       const withdraw = guardLeave(() => {
         ran = true;
+        if (!canLeaveRef.current()) return;
         if (externalSplitSignatureRef.current !== signature) return;
-        openSplitViewInternal(normalizedRequested);
+        opened = openSplitViewInternal(normalizedRequested);
       });
       if (!ran && withdrawSplitGuardRef.current === null) {
         withdrawSplitGuardRef.current = withdraw;
@@ -13066,9 +13089,13 @@ export function App({
         };
         rearmSplitGuardRef.current = rearm;
       }
-      return;
+      return ran ? opened : true;
     }
-    guardLeave(() => onChange(requested));
+    return runGuardedAction(() => {
+      if (!canLeaveRef.current()) return false;
+      notify(requested);
+      return true;
+    });
   }, [
     externalSplitControlled,
     externalSplitSessionIds,
@@ -13076,6 +13103,7 @@ export function App({
     guardLeave,
     openSplitView,
     openSplitViewInternal,
+    runGuardedAction,
     splitSeedIds,
     splitSessionIds,
     projectFeaturesAvailable,
@@ -13257,16 +13285,21 @@ export function App({
         splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
         true,
       );
+      const notify = onSplitSessionIdsChangeRef.current;
+      if (externalSplitControlled && !notify) return false;
       if (!externalSplitControlled) {
         setSplitSessionIds(sessionIds);
       }
-      onSplitSessionIdsChangeRef.current?.(sessionIds);
+      notify?.(sessionIds);
+      return true;
     },
     [closeUsageTabs, externalSplitControlled],
   );
   const addSessionToSplitView = useCallback(
     (sessionId: string) => {
-      if (!isLargeScreen || !projectFeaturesAvailable) return;
+      if (!isLargeScreen || !projectFeaturesAvailable) return false;
+      if (externalSplitControlled && !onSplitSessionIdsChangeRef.current)
+        return false;
       const pending = pendingSplitOpenRef.current;
       // Only merge an opening request that navigation has not superseded.
       const previous =
@@ -13279,20 +13312,24 @@ export function App({
         previous &&
         (previous.includes(sessionId) || previous.length >= MAX_SPLIT_PANES)
       ) {
-        return;
+        return false;
       }
-      closeMobileDrawer();
       if (mainView === 'split' && previous) {
-        handleSplitPanesChange([...previous, sessionId]);
-        return;
+        if (!canLeaveRef.current()) return false;
+        if (!handleSplitPanesChange([...previous, sessionId])) return false;
+        closeMobileDrawer();
+        return true;
       }
       const requested = Array.from(
         new Set([...(previous ?? splitSeedIds()), sessionId]),
       );
-      requestSplitWithIds(requested);
+      if (!requestSplitWithIds(requested)) return false;
+      closeMobileDrawer();
+      return true;
     },
     [
       closeMobileDrawer,
+      externalSplitControlled,
       handleSplitPanesChange,
       isLargeScreen,
       mainView,
@@ -20757,13 +20794,11 @@ export function App({
         sessionActions.refreshModels(undefined, { reloadProviders: false }),
       navigateToMessage,
       openSplitView: () => {
-        closeMobileDrawer();
-        requestOpenSplitView();
+        if (requestOpenSplitView()) closeMobileDrawer();
       },
       openSessionOverview: () => {
         if (!projectFeaturesAvailable) return;
-        closeMobileDrawer();
-        openPanel('sessions');
+        if (openPanel('sessions')) closeMobileDrawer();
       },
       openSessionDrawer,
       createNewSession: () => createNewSession({ kind: 'global' }),
@@ -21095,12 +21130,15 @@ export function App({
     ],
   );
 
+  const restoredSubmitRef = RetainedUi.useRetainedSubmitRef();
   const retainedWorktree = RetainedUi.useAppRetainedWorktree(
     sessionOpenInvocationRef,
     navigation?.historyRevision,
     navigationRef,
     (error) => reportError(error, t('sessionsOverview.restoreWorktreeFailed')),
     currentSessionSummary,
+    restoredSubmitRef,
+    sessionWriteBlocked,
   );
 
   const retrySessionPreview = () => {
@@ -25941,6 +25979,7 @@ export function App({
     null,
   );
   useDaemonPromptSettled((event) => {
+    if (event.queued) return;
     const takeBack = cancelledPromptTakeBackRef.current;
     if (
       !takeBack ||
@@ -26363,18 +26402,16 @@ export function App({
   );
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
-      if (item.disabled) return;
-      if (item.renderContent && !canLeaveRef.current()) return;
-      if (item.renderContent) {
-        guardLeave(() => {
-          closeMobileDrawer();
-          openCustomSidebarPanel(item.id);
-          item.onClick?.();
-        });
-      } else {
+      if (item.disabled) return false;
+      if (item.renderContent && !canLeaveRef.current()) return false;
+      const open = () => {
         closeMobileDrawer();
+        if (item.renderContent) openCustomSidebarPanel(item.id);
         item.onClick?.();
-      }
+      };
+      if (item.renderContent) guardLeave(open);
+      else open();
+      return true;
     },
     [closeMobileDrawer, guardLeave, openCustomSidebarPanel],
   );
@@ -26420,12 +26457,14 @@ export function App({
     onActiveCustomSidebarItemChange?.(activeCustomPanelId);
   }, [activeCustomPanelId, onActiveCustomSidebarItemChange]);
   const openSessionsOverviewFromSidebar = useCallback(() => {
+    if (!openPanel('sessions')) return false;
     closeMobileDrawer();
-    openPanel('sessions');
+    return true;
   }, [closeMobileDrawer, openPanel]);
   const openSplitViewFromSidebar = useCallback(() => {
+    if (!openSplitView()) return false;
     closeMobileDrawer();
-    openSplitView();
+    return true;
   }, [closeMobileDrawer, openSplitView]);
   // The sidebar buttons' own availability gates, passed to WebShellSidebar
   // below and shared with the view hotkeys; the rail table reads the same
@@ -28022,6 +28061,7 @@ export function App({
       submitAgentChat,
     ],
   );
+  restoredSubmitRef.current = submitComposerInput;
   const { sessionAgentTail, remoteAgentPanel } = useSessionAgentSurfaces({
     sessionId: connection.sessionId,
     runs: sessionAgentRuns.runs,
@@ -29108,6 +29148,7 @@ export function App({
       : undefined,
     items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
+    sideTaskLiveStateEnabled: daemonAvailable,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
@@ -29735,6 +29776,17 @@ export function App({
             }}
             initialFocusRef={focusRefs.headingRef}
             onSettingsDirtyChange={onSettingsDirtyChange}
+            onOpenModelSettings={
+              standalone &&
+              !managedMode &&
+              projectFeaturesAvailable &&
+              modelManagementPolicy.allowAdd &&
+              hostSidebar?.footer !== false &&
+              (hostSidebar?.footer?.items?.includes('settings') ?? true) &&
+              isItemVisible('builtin:model-management', settingsPresentation)
+                ? handleOpenModelSettings
+                : undefined
+            }
           />
         );
       case 'sessions':
@@ -30478,7 +30530,7 @@ export function App({
                   containerWidth={sidebarLayoutWidth}
                   activePage={sidebarPage}
                   onOpenHome={() => {
-                    if (!canLeaveRef.current()) return;
+                    if (!canLeaveRef.current()) return false;
                     // No handleSidebarCollapsedChange here in the general
                     // case: the rail's openNavigation already restores the
                     // column when it is actually collapsed, and writing from
@@ -30503,16 +30555,16 @@ export function App({
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
                   onOpenSettings={() => {
+                    if (!openPanel('settings')) return false;
                     closeMobileDrawer();
-                    openPanel('settings');
                   }}
                   commandPalette={appCommandPalette}
                   onOpenLive={
                     liveSidebarEnabled
                       ? () => {
-                          guardLeave(() => {
+                          return runGuardedAction(() => {
+                            if (!openPanel('live')) return false;
                             closeMobileDrawer();
-                            openPanel('live');
                             // Leaving split view for a section column restores
                             // the rail column just like the Home entry does.
                             if (splitFoldedSidebarRef.current) {
@@ -30520,6 +30572,7 @@ export function App({
                                 exitFoldBand: true,
                               });
                             }
+                            return true;
                           });
                         }
                       : undefined
@@ -30528,29 +30581,31 @@ export function App({
                   onOpenAgents={
                     collaborationAvailable
                       ? (view = 'agents') => {
-                          guardLeave(() => {
+                          return runGuardedAction(() => {
+                            if (!openPanel('agents')) return false;
                             setAgentsNav((current) => ({
                               view,
                               request: current.request + 1,
                             }));
                             closeMobileDrawer();
                             setAgentsCreateScope(null);
-                            openPanel('agents');
+                            return true;
                           });
                         }
                       : undefined
                   }
                   onOpenPlugins={() => {
-                    guardLeave(() => {
+                    return runGuardedAction(() => {
+                      if (!openPanel('plugins')) return false;
                       setPluginInitialTab('extensions');
                       closeMobileDrawer();
-                      openPanel('plugins');
+                      return true;
                     });
                   }}
                   onOpenChannels={() => {
-                    guardLeave(() => {
+                    return runGuardedAction(() => {
+                      if (!openPanel('channels')) return false;
                       closeMobileDrawer();
-                      openPanel('channels');
                       if (
                         splitFoldedSidebarRef.current &&
                         channelSidebarEnabled
@@ -30559,62 +30614,70 @@ export function App({
                           exitFoldBand: true,
                         });
                       }
+                      return true;
                     });
                   }}
                   onOpenChannelEvents={
                     channelNavigationEnabled
                       ? () => {
-                          guardLeave(() => {
+                          return runGuardedAction(() => {
+                            if (!openPanel('channel-events')) return false;
                             closeMobileDrawer();
-                            openPanel('channel-events');
+                            return true;
                           });
                         }
                       : undefined
                   }
                   onOpenEventInbox={() => {
-                    guardLeave(() => {
+                    return runGuardedAction(() => {
+                      if (!openPanel('event-inbox')) return false;
                       closeMobileDrawer();
-                      openPanel('event-inbox');
+                      return true;
                     });
                   }}
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
-                          if (!canLeaveRef.current()) return;
-                          guardLeave(() => {
+                          return runGuardedAction(() => {
+                            if (!canLeaveRef.current()) return false;
                             closeMobileDrawer();
                             closePanel();
                             setManagedHome(true);
                             returnToChat();
+                            return true;
                           });
                         }
                       : undefined
                   }
                   onOpenDaemonStatus={handleOpenDaemonStatus}
                   onOpenScheduledTasks={() => {
-                    guardLeave(() => {
+                    return runGuardedAction(() => {
+                      if (!openScheduledTasks()) return false;
                       closeMobileDrawer();
-                      openScheduledTasks();
+                      return true;
                     });
                   }}
                   onOpenWorkflows={() => {
-                    guardLeave(() => {
+                    return runGuardedAction(() => {
+                      if (!openWorkflows()) return false;
                       closeMobileDrawer();
-                      openWorkflows();
+                      return true;
                     });
                   }}
                   onOpenGoals={() => {
-                    guardLeave(() => {
+                    return runGuardedAction(() => {
+                      if (!openGoals()) return false;
                       closeMobileDrawer();
-                      openGoals();
+                      return true;
                     });
                   }}
                   {...(workspaceArtifactLibraryAvailable
                     ? {
                         onOpenArtifacts: () => {
-                          guardLeave(() => {
+                          return runGuardedAction(() => {
+                            if (!openArtifacts()) return false;
                             closeMobileDrawer();
-                            openArtifacts();
+                            return true;
                           });
                         },
                       }
@@ -30665,12 +30728,12 @@ export function App({
                   // every mode, so the badge has to count them here too.
                   daemonIssues={daemonIssues}
                   onInspectOverload={() => {
+                    if (!openPanel('status')) return false;
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
                       tab: 'metrics',
                       key: prev.key + 1,
                     }));
-                    openPanel('status');
                   }}
                   loadAdmission={activeLoadAdmission}
                   hostMemory={activeHostMemory}
@@ -30692,12 +30755,12 @@ export function App({
                   }
                   showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
+                    if (!openPanel('status')) return false;
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
                       tab: 'overview',
                       key: prev.key + 1,
                     }));
-                    openPanel('status');
                   }}
                   onOverloadRefused={() => {
                     pushToast(
@@ -30923,39 +30986,32 @@ export function App({
                   workspaceOverview={sidebarOptions.workspaceOverview}
                   onOpenWorkspaceManagement={(target, workspaceCwd) => {
                     const open = () => {
-                      closeMobileDrawer();
                       if (
                         target === 'mcp' ||
                         target === 'skills' ||
                         target === 'extensions'
                       ) {
+                        if (!openPanel('plugins')) return false;
                         setPluginInitialTab(target);
                         setPluginWorkspaceCwd(workspaceCwd);
                         setPluginNavigationRequest((n) => (n ?? 0) + 1);
-                        openPanel('plugins');
-                        return;
-                      }
-                      if (target === 'channels') {
+                      } else if (target === 'channels') {
+                        if (!openPanel('channels')) return false;
                         channelNav.setChannelsWorkspaceCwd(workspaceCwd);
                         channelNav.setChannelsNavigationRequest(
                           (n) => (n ?? 0) + 1,
                         );
-                        openPanel('channels');
-                        return;
-                      }
-                      if (target === 'settings') {
+                      } else if (target === 'settings') {
+                        if (!openPanel('settings')) return false;
                         setSettingsWorkspaceCwd(workspaceCwd);
-                        openPanel('settings');
-                        return;
-                      }
-                      if (target === 'context') {
+                      } else if (target === 'context') {
                         setMemoryDialogWorkspaceCwd(workspaceCwd);
                         setShowMemoryDialog(true);
-                        return;
-                      }
-                      if (target === 'hooks') {
+                      } else if (target === 'hooks') {
                         setHooksDialogWorkspaceCwd(workspaceCwd);
                       }
+                      closeMobileDrawer();
+                      return true;
                     };
                     const leavesSettings =
                       target === 'mcp' ||
@@ -30967,14 +31023,15 @@ export function App({
                       secondarySettingsWorkspaceFor(workspaceCwd) !==
                         secondarySettingsWorkspaceCwd;
                     if (leavesSettings || switchesSettingsWorkspace) {
-                      guardLeave(open);
+                      runGuardedAction(open);
                     } else {
                       open();
                     }
                   }}
                   onOpenWorkspacesOverview={() => {
+                    if (!openPanel('workspaces')) return false;
                     closeMobileDrawer();
-                    openPanel('workspaces');
+                    return true;
                   }}
                   onNewWorktreeSession={handleNewWorktreeSession}
                   branding={sidebarOptions.branding}
@@ -33006,9 +33063,9 @@ export function App({
                           </>
                         }
                         composerRef={setEditorHandle}
-                        onComposerSubmit={submitComposerInput}
+                        onComposerSubmit={retainedWorktree?.send ?? submitComposerInput}
                         onComposerCancel={handleCancel}
-                        composerSubmitBlocked={sessionWriteBlocked}
+                        composerSubmitBlocked={retainedWorktree ? retainedWorktree.submitBlocked || rewindSyncBlocked : sessionWriteBlocked}
                         commands={commands}
                         atWorkspaceCwd={composerWorkspaceCwd}
                         composerScopeKey={resolveComposerScopeKey(
@@ -33047,7 +33104,9 @@ export function App({
                           oneShotShellMode: true,
                           onImageIngestionNotice: pushToast,
                           preparePastedImage:
-                            canInjectMidTurnMedia && !sessionWriteBlocked
+                            canInjectMidTurnMedia &&
+                            !sessionWriteBlocked &&
+                            !connection.retainedWorktree
                               ? preparePastedImage
                               : undefined,
                           onImagePreview: openImagePanel,
