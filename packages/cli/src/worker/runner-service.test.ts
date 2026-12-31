@@ -9,22 +9,27 @@ import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isolateRunnerUnits } from '../test-utils/isolate-runner-units.js';
 import { withPersonalWorkerLock } from './personal-worker-policy.js';
 import {
   assertRunnerDisconnected,
   assertRunnerPaths,
   checkRunnerPairing,
   manageRunnerService,
+  runnerRuntimeDir,
 } from './runner-service.js';
 
+const timeouts = vi.hoisted(() => new Map<string, number>());
 const run = vi.hoisted(() => vi.fn<(...args: string[]) => Promise<string>>());
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   execFile: (
     command: string,
     args: string[],
+    options: { timeout: number },
     done: (error: unknown, result?: { stdout: string }) => void,
   ) => {
+    timeouts.set(args[1], options.timeout);
     void run(command, ...args).then((stdout) => done(null, { stdout }), done);
   },
 }));
@@ -51,9 +56,11 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   let result: string;
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-service-'));
+    isolateRunnerUnits([root]);
     file = path.join(root, 'systemd', 'user', unit);
     vi.stubEnv('XDG_CONFIG_HOME', root);
     vi.stubEnv('GH_TOKEN', 'secret-value');
+    timeouts.clear();
     failures = [];
     properties = {};
     activeState = 'inactive';
@@ -207,6 +214,33 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     },
   );
 
+  it('bounds user-bus queries and keeps the full stop deadline for long drains', async () => {
+    await manageRunnerService('enable', args, 7200);
+    expect(timeouts.get('show')).toBe(5000);
+    failures.push('show');
+    await assertRunnerDisconnected('/tmp/unrelated.json');
+    for (const action of ['status', 'drain', 'disable', 'resume'] as const) {
+      await expect(manageRunnerService(action)).rejects.toThrow(
+        /systemctl --user show failed.*login session.*user bus/,
+      );
+    }
+    expect(timeouts.has('disable')).toBe(false);
+    failures = [];
+    await manageRunnerService('drain');
+    expect(timeouts.get('disable')).toBeGreaterThan(7500 * 1000);
+  });
+
+  it('explains a timeout instead of discarding the service', async () => {
+    await manageRunnerService('enable', args);
+    run.mockRejectedValueOnce(
+      Object.assign(new Error('expired'), { killed: true }),
+    );
+    await expect(manageRunnerService('disable')).rejects.toThrow(
+      /timed out.*user bus/,
+    );
+    await expect(fs.stat(file)).resolves.toBeDefined();
+  });
+
   it('allows drain and removal after an earlier run failed', async () => {
     await manageRunnerService('enable', args);
     activeState = 'failed';
@@ -296,6 +330,18 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       );
     },
   );
+
+  it('reports invalid installed paths separately from a root conflict', async () => {
+    const manager = path.join(root, 'manager.json');
+    await manageRunnerService('enable', [...args.slice(0, -1), manager]);
+    await fs.writeFile(
+      manager,
+      JSON.stringify({ stateDir: root, logDir: 'relative' }),
+    );
+    await expect(checkRunnerPairing(args[6], [root])).rejects.toThrow(
+      /Invalid runner manager configuration.*manager.json.*logDir/,
+    );
+  });
 
   it('blocks disconnect only for the exact installed configuration, even while drained', async () => {
     const config = args[6];
@@ -511,6 +557,23 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     },
   );
 
+  it('protects modules loaded by a CLI shim outside its bin directory', async () => {
+    const shim = path.join(root, 'qwen');
+    await fs.writeFile(shim, '#!/bin/sh\nexec node /opt/cli.js "$@"\n', {
+      mode: 0o755,
+    });
+    const manager = path.join(root, 'manager.json');
+    await fs.writeFile(
+      manager,
+      JSON.stringify({ stateDir: root, logDir: root }),
+    );
+    await manageRunnerService('enable', [shim, ...args.slice(2, -1), manager]);
+    await expect(
+      checkRunnerPairing(args[6], [runnerRuntimeDir()]),
+    ).rejects.toThrow(/outside worker roots/);
+    await checkRunnerPairing(args[6], [path.join(root, 'other')]);
+  });
+
   it('keeps the installed CLI and runner modules outside new roots', async () => {
     const manager = path.join(root, 'manager.json');
     await fs.writeFile(
@@ -523,6 +586,44 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
         /outside worker roots/,
       );
     }
+  });
+
+  it.each(['EACCES', 'EPERM'])(
+    'skips a non-traversable inherited unit directory (%s)',
+    async (code) => {
+      const blocked = path.join(root, 'foreign');
+      vi.stubEnv('XDG_CONFIG_DIRS', blocked);
+      const failure = Object.assign(new Error('unreachable'), { code });
+      const { realpath, readdir } = fs;
+      const check = (file: unknown) => {
+        if (String(file).startsWith(blocked)) throw failure;
+      };
+      vi.spyOn(fs, 'realpath').mockImplementation(async (file, options) => {
+        check(file);
+        return realpath(file, options);
+      });
+      vi.spyOn(fs, 'readdir').mockImplementation(async (file, options) => {
+        check(file);
+        return readdir(file, options);
+      });
+      await assertRunnerDisconnected('/tmp/other.json');
+    },
+  );
+
+  it('names an existing but unreadable unit or drop-in directory', async () => {
+    await manageRunnerService('enable', args);
+    const failure = Object.assign(new Error('permission denied'), {
+      code: 'EACCES',
+    });
+    vi.spyOn(fs, 'realpath').mockRejectedValueOnce(failure);
+    await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
+      'Cannot inspect ' + file,
+    );
+    await fs.mkdir(file + '.d');
+    vi.spyOn(fs, 'readdir').mockRejectedValueOnce(failure);
+    await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
+      'Cannot inspect ' + file + '.d',
+    );
   });
 
   it('skips a different, inaccessible pairing without ignoring a direct match', async () => {

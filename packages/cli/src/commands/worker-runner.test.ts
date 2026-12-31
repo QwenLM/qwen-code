@@ -13,7 +13,7 @@ import lockfile from 'proper-lockfile';
 import yargs from 'yargs';
 import { mockCompromisedLock } from '../test-utils/mock-compromised-lock.js';
 import { workerCommand } from './worker.js';
-import { runnerRuntimeDir } from './worker-runner.js';
+import { runnerRuntimeDir } from '../worker/runner-service.js';
 
 const service = vi.hoisted(() => vi.fn().mockResolvedValue('ok'));
 const runFleet = vi.hoisted(() => vi.fn());

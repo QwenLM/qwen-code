@@ -242,7 +242,9 @@ test('validates retired pool IDs and carries their logs back into fleet mode', a
   const fleet = () => createManager(f.config, { ...f, fleetNodeId: 'worker' });
   for (const data of ['{', '{}', '["other"]']) {
     await writeFile(archive, data);
-    await assert.rejects(fleet().cycle(1), /Invalid fleet pool state/);
+    await assert.rejects(fleet().cycle(1), {
+      message: `Invalid fleet pool state in ${archive}; manual reconciliation required`,
+    });
     assert.equal(await readFile(archive, 'utf8'), data);
   }
   const id = 'fleet-' + 'c'.repeat(32);

@@ -10,6 +10,7 @@ import { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import {
   isPathWithinRoots,
   resolvePhysicalConfigPath,
@@ -25,9 +26,26 @@ import {
 const unit = 'qwen-worker-runner.service';
 const exec = promisify(execFile);
 
-async function systemctl(...args: string[]) {
-  const { stdout } = await exec('systemctl', ['--user', ...args]);
-  return stdout.trim();
+async function runSystemctl(args: string[], timeout: number) {
+  try {
+    const { stdout } = await exec('systemctl', ['--user', ...args], {
+      timeout,
+    });
+    return stdout.trim();
+  } catch (cause) {
+    const failure = (cause as NodeJS.ErrnoException & { killed?: boolean })
+      .killed
+      ? 'timed out'
+      : 'failed';
+    throw new Error(
+      `systemctl --user ${args[0]} ${failure}. Check "systemctl --user status ${unit}" in the service owner's login session and verify the user bus is available.`,
+      { cause },
+    );
+  }
+}
+
+function systemctl(...args: string[]) {
+  return runSystemctl(args, args[0] === 'show' ? 5_000 : 30_000);
 }
 
 function marked(body: string) {
@@ -110,10 +128,19 @@ async function state(file: string) {
   return fields;
 }
 
-async function stopService(file: string, status: Record<string, string>) {
+async function stopService(
+  file: string,
+  status: Record<string, string>,
+  text: string,
+) {
   // Clear a previous failure before stopping so a new cleanup error still blocks removal.
   if (status['Result'] !== 'success') await systemctl('reset-failed', unit);
-  await systemctl('disable', '--now', unit);
+  // Allow the full stop deadline written by render(), including long drains.
+  const seconds = Number(/^TimeoutStopSec=(\d+)$/m.exec(text)?.[1] ?? 3600);
+  await runSystemctl(
+    ['disable', '--now', unit],
+    Math.min(2_147_483_647, (seconds + 30) * 1000),
+  );
   const stopped = await state(file);
   if (
     stopped['ActiveState'] !== 'inactive' ||
@@ -272,6 +299,15 @@ export function assertRunnerPaths(
   config: Record<string, unknown>,
   roots: readonly string[],
 ) {
+  for (const key of ['stateDir', 'logDir', 'dockerSocket']) {
+    const value = config?.[key];
+    if (key === 'dockerSocket' && value === undefined) continue;
+    if (typeof value !== 'string' || !path.isAbsolute(value)) {
+      throw new Error(
+        `Invalid runner manager configuration in ${managerPath}. Set ${key} to an absolute path.`,
+      );
+    }
+  }
   const privatePaths = [
     configPath,
     managerPath,
@@ -301,6 +337,15 @@ function assertPrivatePaths(
       'Keep runner code, configuration, state, logs and the Docker socket outside worker roots.',
     );
   }
+}
+
+export function runnerRuntimeDir(moduleUrl = import.meta.url) {
+  const dir = resolveBundleDir(moduleUrl);
+  if (!['commands', 'worker'].includes(path.basename(dir)))
+    return path.join(dir, 'ephemeral-runner');
+  return moduleUrl.endsWith('.ts')
+    ? path.resolve(dir, '../../../../scripts/ci/ephemeral-runner')
+    : path.resolve(dir, '../../ephemeral-runner');
 }
 
 export function assertRunnerRuntime(runtime: string, roots: readonly string[]) {
@@ -355,6 +400,30 @@ function dropInNames() {
   return names;
 }
 
+// A shell can inherit a foreign HOME or XDG path. A directory we cannot
+// traverse cannot supply a unit for this user. If the entry itself exists
+// but cannot be read, keep the pairing and report which path needs attention.
+async function handleUnitReadError(file: string, error: NodeJS.ErrnoException) {
+  if (
+    error.code === 'ENOENT' ||
+    error.code === 'ENOTDIR' ||
+    error.code === 'ELOOP'
+  )
+    return;
+  if (error.code === 'EACCES' || error.code === 'EPERM') {
+    try {
+      await fs.lstat(file);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT') return;
+    }
+  }
+  throw new Error(
+    `Cannot inspect ${file}. Check permissions in the service owner's login session before changing the pairing.`,
+    { cause: error },
+  );
+}
+
 export async function checkRunnerPairing(
   configPath: string,
   addedRoots?: readonly string[],
@@ -378,13 +447,13 @@ export async function checkRunnerPairing(
   const names = dropInNames();
   for (const file of files) {
     for (const name of names) {
+      const dir = path.join(path.dirname(file), name);
       const entries = await fs
-        .readdir(path.join(path.dirname(file), name))
-        .catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') throw error;
-          return [];
-        });
-      if (entries.some((entry) => entry.endsWith('.conf'))) refuseDropIn();
+        .readdir(dir)
+        .catch((error: NodeJS.ErrnoException) =>
+          handleUnitReadError(dir, error),
+        );
+      if (entries?.some((entry) => entry.endsWith('.conf'))) refuseDropIn();
     }
   }
 }
@@ -401,10 +470,7 @@ async function inspectUnit(
   addedRoots?: readonly string[],
 ) {
   const text = await readOwned(file, 'inspect').catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error;
-      return '';
-    },
+    (error: NodeJS.ErrnoException) => handleUnitReadError(file, error),
   );
   if (!text) return false;
   const managed = isManaged(text);
@@ -450,6 +516,9 @@ async function inspectUnit(
       );
     }
     assertRunnerPaths(configPath, managerPath, config, addedRoots);
+    // A stable QWEN_CODE_CLI launcher can be a shell shim in a separate
+    // bin directory. Protect the actual runtime used by prepare() as well.
+    assertRunnerRuntime(runnerRuntimeDir(), addedRoots);
     const entry = args[args.indexOf('worker') - 1];
     if (entry && path.isAbsolute(entry)) {
       assertPrivatePaths([entry], addedRoots);
@@ -533,7 +602,7 @@ export async function manageRunnerService(
         return `${unit}: enabled and started`;
       } catch (error) {
         if ((await readOwned(file)) !== text) throw error;
-        if (started) await stopService(file, await state(file));
+        if (started) await stopService(file, await state(file), text);
         if ((await readOwned(file)) === text) {
           await fs.unlink(file);
           await systemctl('daemon-reload');
@@ -552,13 +621,13 @@ export async function manageRunnerService(
         await systemctl('enable', unit);
       } catch (error) {
         if ((await readOwned(file)) === text) {
-          await stopService(file, await state(file));
+          await stopService(file, await state(file), text);
         }
         throw error;
       }
       return `${unit}: resumed and enabled`;
     }
-    await stopService(file, status);
+    await stopService(file, status, text);
     if (action === 'drain') return `${unit}: drained, autostart disabled`;
     signal.throwIfAborted();
     if ((await readOwned(file)) !== text) throw new Error(`${file} changed`);

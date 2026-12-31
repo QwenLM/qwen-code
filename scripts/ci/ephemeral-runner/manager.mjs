@@ -3136,13 +3136,18 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
+  function invalidPoolState(path) {
+    return new Error(
+      `Invalid fleet pool state in ${path}; manual reconciliation required`,
+    );
+  }
+
   async function readPoolFile(path) {
     try {
       return JSON.parse(await readFile(path, 'utf8'));
     } catch (error) {
       if (error.code === 'ENOENT') return undefined;
-      if (error instanceof SyntaxError)
-        throw new Error('Invalid fleet pool state');
+      if (error instanceof SyntaxError) throw invalidPoolState(path);
       throw error;
     }
   }
@@ -3158,14 +3163,14 @@ export function createManager(config, dependencies = {}) {
       typeof id === 'string' && FLEET_POOL_ID.test(id);
     const validList = (ids) =>
       ids === undefined || (Array.isArray(ids) && ids.every(isFleetPool));
+    if (!validList(archived)) throw invalidPoolState(archive);
     if (
-      !validList(archived) ||
-      (previous !== undefined &&
-        (typeof previous?.repo !== 'string' ||
-          !isFleetPool(previous.poolId) ||
-          !validList(previous.retiredPools)))
+      previous !== undefined &&
+      (typeof previous?.repo !== 'string' ||
+        !isFleetPool(previous.poolId) ||
+        !validList(previous.retiredPools))
     )
-      throw new Error('Invalid fleet pool state');
+      throw invalidPoolState(path);
 
     // A recovery probe must not claim an unmarked directory with legacy slots.
     const fleet = Boolean(

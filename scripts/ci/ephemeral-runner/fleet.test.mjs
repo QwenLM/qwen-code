@@ -717,10 +717,9 @@ test('a malformed predecessor cannot select a standalone pool for cleanup or log
         : JSON.stringify({ repo: f.config.repo, ...record });
     await writeFile(path, raw);
     const manager = createManager(f.config, { ...f, fleetNodeId: 'a' });
-    await assert.rejects(
-      manager.start({ cleanupOnly: true }),
-      /Invalid fleet pool state/,
-    );
+    await assert.rejects(manager.start({ cleanupOnly: true }), {
+      message: `Invalid fleet pool state in ${path}; manual reconciliation required`,
+    });
     assert.equal(await readFile(path, 'utf8'), raw);
   }
   assert.deepEqual(f.calls, []);

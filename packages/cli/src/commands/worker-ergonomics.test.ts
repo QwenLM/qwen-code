@@ -10,6 +10,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isolateRunnerUnits } from '../test-utils/isolate-runner-units.js';
 import yargs from 'yargs';
 import {
   loadPersonalWorkerConfig,
@@ -65,6 +66,7 @@ const tempDirs: string[] = [];
 beforeEach(() => {
   // Service fixtures must not query the host's systemd user manager.
   vi.stubEnv('PATH', '');
+  isolateRunnerUnits(tempDirs);
 });
 
 afterEach(async () => {

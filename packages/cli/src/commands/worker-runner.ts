@@ -8,7 +8,6 @@ import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Argv, CommandModule } from 'yargs';
-import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   loadPersonalWorkerConfig,
@@ -23,6 +22,7 @@ import {
   assertRunnerPaths,
   assertRunnerRuntime,
   manageRunnerService,
+  runnerRuntimeDir,
 } from '../worker/runner-service.js';
 
 const pairingRequired =
@@ -75,15 +75,6 @@ type Start = (
   signal: AbortSignal,
 ) => Promise<void>;
 
-export function runnerRuntimeDir(moduleUrl: string) {
-  const dir = resolveBundleDir(moduleUrl);
-  if (path.basename(dir) !== 'commands')
-    return path.join(dir, 'ephemeral-runner');
-  return moduleUrl.endsWith('.ts')
-    ? path.resolve(dir, '../../../../scripts/ci/ephemeral-runner')
-    : path.resolve(dir, '../../ephemeral-runner');
-}
-
 async function prepare(options: Options) {
   if (process.platform !== 'linux' || isCompiledBun()) {
     throw new Error('Runner management requires the Linux Node.js CLI.');
@@ -127,7 +118,7 @@ async function prepare(options: Options) {
     args.push(`--${key}=${value}`);
   }
 
-  const runtime = runnerRuntimeDir(import.meta.url);
+  const runtime = runnerRuntimeDir();
   assertRunnerRuntime(runtime, worker.allowedRoots);
   const {
     validateManagerConfig,
