@@ -369,6 +369,95 @@ it('starts a derived approval-mode config with fresh health', async () => {
   }
 });
 
+it('counts stage-2 failures after a stage-1 block as service failures', async () => {
+  query
+    .mockResolvedValueOnce({ shouldBlock: true, reason: 'risky' })
+    .mockRejectedValueOnce(outage)
+    .mockResolvedValueOnce({ shouldBlock: true, reason: 'risky' })
+    .mockRejectedValueOnce(outage);
+  for (let i = 0; i < 2; i++) {
+    expect(await review()).toMatchObject({
+      via: 'classifier',
+      unavailable: true,
+      shouldBlock: true,
+      stage: 'thinking',
+    });
+  }
+  expect(await review()).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(4);
+});
+
+it('treats a stage-2 response after its deadline as unavailable', async () => {
+  const deadlines: AbortController[] = [];
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  const lateAllow = () => {
+    deadlines.at(-1)?.abort();
+    return Promise.resolve(allow);
+  };
+  query
+    .mockResolvedValueOnce({ shouldBlock: true, reason: 'risky' })
+    .mockImplementationOnce(lateAllow)
+    .mockResolvedValueOnce({ shouldBlock: true, reason: 'risky' })
+    .mockImplementationOnce(lateAllow);
+  for (let i = 0; i < 2; i++) {
+    expect(await review()).toMatchObject({
+      via: 'classifier',
+      unavailable: true,
+      shouldBlock: true,
+      stage: 'thinking',
+    });
+  }
+  expect(await review()).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(4);
+});
+
+it('counts a failed main-model fallback as a service failure', async () => {
+  vi.spyOn(config, 'getFastModel').mockReturnValue('fast-model');
+  const deadlines: AbortController[] = [];
+  let call = 0;
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  query.mockImplementation(
+    (_config: unknown, options: { abortSignal: AbortSignal }) => {
+      call++;
+      if (call % 2 === 1) {
+        deadlines.at(-1)?.abort();
+        return Promise.reject(options.abortSignal.reason);
+      }
+      return Promise.reject(outage);
+    },
+  );
+  for (let i = 0; i < 2; i++) {
+    expect(await review()).toMatchObject({
+      via: 'classifier',
+      unavailable: true,
+    });
+  }
+  expect(await review()).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(4);
+});
+
+it('rejects cancellation that lands while a paused review resolves', async () => {
+  await open();
+  const controller = new AbortController();
+  vi.spyOn(config.getClassifierHealth(), 'review').mockImplementation(
+    async () => {
+      controller.abort();
+      return undefined;
+    },
+  );
+  await expect(review({ signal: controller.signal })).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+});
+
 it('ignores in-flight results invalidated when the breaker opens', async () => {
   let resolveOlder!: (value: typeof allow) => void;
   let rejectOpener!: (error: Error) => void;

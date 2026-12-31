@@ -40,7 +40,6 @@ const {
           toolName: 'agent',
           title: 'agent: investigate',
           status: 'completed',
-          kind: 'agent',
           args: { description: 'Investigate failure' },
         },
       ],
@@ -124,7 +123,7 @@ function makeRootTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
     callId: 'agent-1',
     toolName: 'agent',
     title: 'agent: investigate',
-    status: 'running',
+    status: 'in_progress',
     startTime: 10_000,
     args: { description: 'Investigate failure' },
     rawOutput: {
@@ -256,8 +255,15 @@ describe('SubagentDetail overview host integration', () => {
         stages: [],
       },
     });
+    const details = view.querySelector('details')!;
+    const summary = details.querySelector('summary')!;
+    expect(summary.textContent).toBe('Auto approval');
+    expect(details.open).toBe(false);
+    act(() => summary.click());
+    expect(details.open).toBe(true);
     expect(
-      view.querySelector('[data-testid="auto-approval-details"]')?.textContent,
+      details.querySelector('[data-testid="auto-approval-details"]')
+        ?.textContent,
     ).toContain('Manual fallback');
   });
 

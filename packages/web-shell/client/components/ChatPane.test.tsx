@@ -4643,6 +4643,29 @@ describe('ChatPane', () => {
     expect(sendPrompt).not.toHaveBeenCalled();
   });
 
+  it('dispatches one Auto notice per entry in this pane', async () => {
+    connectionState.currentMode = 'default';
+    render();
+    const select = async (mode: string, count: number) => {
+      await act(async () => latestChatEditorProps.onSelectMode(mode));
+      connectionState.currentMode = mode;
+      rerender();
+      expect(
+        transcriptDispatch.mock.calls
+          .flatMap(([events]) => events)
+          .filter(
+            (event) =>
+              event.type === 'status' &&
+              event.text.startsWith('Auto mode enabled.'),
+          ),
+      ).toHaveLength(count);
+    };
+    await select('auto', 1);
+    await select('auto', 1);
+    await select('default', 1);
+    await select('auto', 2);
+  });
+
   it("drives THIS pane's approval mode when one is picked", () => {
     render();
     act(() =>

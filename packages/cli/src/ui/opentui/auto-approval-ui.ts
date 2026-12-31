@@ -5,6 +5,7 @@
  */
 
 import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
+import { t } from '../../i18n/index.js';
 import { formatDuration, formatTokenCount } from '../utils/formatters.js';
 
 export type AutoApprovalDisplay = {
@@ -13,28 +14,34 @@ export type AutoApprovalDisplay = {
   tone: 'dim' | 'green' | 'yellow' | 'red';
 };
 
-const REVIEWING_DISPLAY_DELAY_MS = 500;
+export const autoApprovalReviewDelayMs = 500;
 
-function sourceLabel(source: string): string {
-  switch (source) {
-    case 'classifier':
-      return 'classifier';
-    case 'fast-path:shell':
-      return 'shell fast path';
-    case 'fast-path:non-shell':
-      return 'fast path';
-    case 'blocked:destructive-command':
-      return 'destructive guard';
-    case 'fallback':
-      return 'fallback';
-    case 'policy':
-      return 'policy';
-    case 'allow-rule':
-      return 'allow rule';
-    default:
-      return 'source';
-  }
-}
+const sources = {
+  classifier: 'classifier',
+  'fast-path:shell': 'shell fast path',
+  'fast-path:non-shell': 'fast path',
+  'blocked:destructive-command': 'destructive guard',
+  fallback: 'fallback',
+  policy: 'policy',
+  'allow-rule': 'allow rule',
+} satisfies Record<AutoApprovalSnapshot['source'], string>;
+
+const reasons = {
+  classifier_blocked: 'classifier blocked',
+  destructive_command: 'destructive command',
+  safety_check: 'safety check',
+  ask_rule: 'ask rule',
+  plan_mode_floor: 'plan mode',
+  org_ask_ceiling: 'organization policy',
+  classifier_unavailable: 'classifier unavailable',
+  external_write: 'external write',
+  external_read: 'external read',
+  external_directory: 'external directory',
+  classifier_blocked_retry: 'blocked retry',
+  consecutive_block: 'consecutive blocks',
+  consecutive_unavailable: 'repeatedly unavailable',
+  total_denial: 'session denial limit',
+} satisfies Record<NonNullable<AutoApprovalSnapshot['reasonCode']>, string>;
 
 function stageLabel(stage: AutoApprovalSnapshot['stages'][number]): string {
   const stageName =
@@ -43,8 +50,11 @@ function stageLabel(stage: AutoApprovalSnapshot['stages'][number]): string {
     stage.stage === 'main'
       ? stage.stage
       : 'stage';
-  const parts: string[] = [stageName];
+  const parts: string[] = [t(stageName)];
+  if (stage.status === 'unavailable' || stage.status === 'cancelled')
+    parts.push(t(stage.status));
   if (stage.model) parts.push(stage.model);
+  if (stage.status !== 'completed') return parts.join(' · ');
   const tokenParts = [
     ['input', stage.inputTokens],
     ['output', stage.outputTokens],
@@ -52,7 +62,7 @@ function stageLabel(stage: AutoApprovalSnapshot['stages'][number]): string {
   ] as const;
   const tokens = tokenParts.flatMap(([name, value]) =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-      ? [`${name} ${formatTokenCount(value)}`]
+      ? [`${t(name)} ${formatTokenCount(value)}`]
       : [],
   );
   if (tokens.length > 0) parts.push(tokens.join(', '));
@@ -63,13 +73,15 @@ function stageLabel(stage: AutoApprovalSnapshot['stages'][number]): string {
 
 function resultLabel(result: string): string {
   switch (result) {
+    case 'reviewing':
     case 'approved':
-    case 'blocked':
     case 'fallback':
     case 'cancelled':
-      return result;
+      return t(result);
+    case 'blocked':
+      return t('Blocked').toLowerCase();
     default:
-      return 'result';
+      return t('result');
   }
 }
 
@@ -77,33 +89,33 @@ export function autoApprovalDisplay(
   snapshot: AutoApprovalSnapshot,
   now = Date.now(),
 ): AutoApprovalDisplay | undefined {
-  const startedAt = snapshot.stages[0]?.startedAt;
-  if (
-    snapshot.result === 'reviewing' &&
-    (startedAt === undefined || now - startedAt < REVIEWING_DISPLAY_DELAY_MS)
-  ) {
-    return undefined;
-  }
-
-  const source = sourceLabel(snapshot.source);
-  if (snapshot.result === 'reviewing') {
+  const { source, reasonCode, result } = snapshot;
+  const label = `${t('Auto')} · ${resultLabel(result)}`;
+  if (result === 'reviewing') {
+    const startedAt = snapshot.stages[0]?.startedAt;
+    if (startedAt === undefined || now - startedAt < autoApprovalReviewDelayMs)
+      return undefined;
     const stage = snapshot.stages.at(-1);
     return {
-      label: `Auto · reviewing${stage ? ` · ${stageLabel(stage)}` : ''}`,
+      label: stage ? `${label} · ${stageLabel(stage)}` : label,
       tone: 'yellow',
     };
   }
 
   const tone =
-    snapshot.result === 'approved'
+    result === 'approved'
       ? 'green'
-      : snapshot.result === 'fallback'
+      : result === 'fallback'
         ? 'yellow'
-        : snapshot.result === 'blocked' || snapshot.result === 'cancelled'
+        : result === 'blocked' || result === 'cancelled'
           ? 'red'
           : 'dim';
   const detail = [
-    source,
+    source === 'fallback' && result === 'fallback'
+      ? undefined
+      : t(Object.hasOwn(sources, source) ? sources[source] : 'source'),
+    reasonCode &&
+      t(Object.hasOwn(reasons, reasonCode) ? reasons[reasonCode] : 'reason'),
     snapshot.durationMs === undefined
       ? undefined
       : formatDuration(snapshot.durationMs, { hideTrailingZeros: true }),
@@ -113,7 +125,7 @@ export function autoApprovalDisplay(
   ]
     .filter(Boolean)
     .join(' · ');
-  return { label: `Auto · ${resultLabel(snapshot.result)}`, detail, tone };
+  return { label, detail, tone };
 }
 
 export function autoApprovalGroupDisplay(
@@ -144,13 +156,18 @@ export function autoApprovalGroupDisplay(
   }
   if (!known) return undefined;
   return {
-    label: `Auto · ${known}/${calls.length}`,
+    label: `${t('Auto')} · ${known}/${calls.length}`,
     detail: Object.entries(counts)
       .filter(([, count]) => count)
-      .map(([result, count]) => `${count} ${result}`)
+      .map(([result, count]) => `${count} ${resultLabel(result)}`)
       .join(' · '),
-    tone: 'dim',
+    tone:
+      counts.blocked || counts.cancelled
+        ? 'red'
+        : counts.fallback || counts.reviewing
+          ? 'yellow'
+          : counts.approved === calls.length
+            ? 'green'
+            : 'dim',
   };
 }
-
-export const autoApprovalReviewDelayMs = REVIEWING_DISPLAY_DELAY_MS;

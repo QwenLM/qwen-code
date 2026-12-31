@@ -793,6 +793,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.run_shell_command': '執行命令',
   'toolName.todo_write': '任務清單',
   'toolName.get_goal': '目標',
+  'toolName.get_worker_info': 'Worker 資訊',
   'toolName.update_goal': '更新目標',
   'toolName.propose_goal': '提議目標',
   'toolName.save_memory': '儲存記憶',
@@ -2214,7 +2215,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workflowRuns.run': '執行',
   'workflowRuns.starting': '正在啟動…',
   'workflowRuns.runNamed': (v) => `執行 ${v?.name ?? ''}`,
-  'workflowRuns.startFailed': '工作流未能啟動，請重新整理後重試。',
+  'workflowRuns.startFailed':
+    '未確認啟動。請重新整理已儲存清單，檢查工作區信任狀態，並確認是否已有執行記錄。',
+  'workflowRuns.startInvalid': '工作流驗證失敗。請檢查工作流定義和輸入參數。',
+  'workflowRuns.startBusy':
+    '工作階段或服務忙碌中。請等待目前工作結束後重新整理。',
+  'workflowRuns.startAccess': '存取遭拒。請檢查登入狀態和工作區權限。',
+  'workflowRuns.startSession':
+    '工作階段無法使用。請重新連線或在此專案中開啟工作階段。',
+  'workflowRuns.startTimeout':
+    '啟動要求逾時，工作流可能已啟動。請先重新整理並查看「執行中」和「歷史」，避免重複啟動。',
+  'workflowRuns.startUnknown':
+    '無法確認是否已啟動。請檢查連線，重新整理並查看「執行中」和「歷史」，避免重複啟動。',
+  'workflowRuns.startUnsupported':
+    '目前工作階段不支援工作流參數。請重新連線後再試。',
   'scheduledTasks.reference.extension': '擴充',
   'scheduledTasks.reference.skill': '技能',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -4418,11 +4432,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'memory.status': 'Workspace 和使用者記憶檔案',
   'memory.unknown': '未知',
   'memory.write': '寫入記憶內容',
-  'mode.auto': '智慧審批',
-  'mode.auto.desc':
-    '使用分類器評估工具呼叫，安全操作自動批准，風險操作阻止或請求確認',
   'mode.auto.notice':
-    '已啟用 Auto。安全的工具呼叫會自動批准，危險呼叫會被阻止或要求確認。退出方式：Shift+Tab 或 /approval-mode default。',
+    '已啟用 Auto。安全的工具呼叫會自動批准，危險呼叫會被阻止或要求確認。若要退出 Auto，請在審批模式選單中選擇其他可用模式（如有）。',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
@@ -4473,7 +4484,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': '執行前先制定計劃',
   'plan.toggle.off': (v) => `規劃中，批准後按${v?.mode}執行。點選退出規劃。`,
@@ -4508,7 +4518,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mode.desc.plan': '僅分析，不修改檔案或執行命令',
   'mode.desc.default': '執行命令、編輯檔案或訪問外部資源前請求確認',
   'mode.desc.auto-edit': '自動批准檔案編輯，命令執行等敏感操作仍會詢問',
-  'mode.desc.auto': '自動評估工具風險，安全操作直接執行，風險操作再確認',
+  'mode.desc.auto': '自動批准安全的工具呼叫，對有風險的呼叫予以阻止或要求確認',
   'mode.desc.yolo': '自動批准所有工具呼叫，適合可信任務環境',
   'mode.select': '審批模式',
   'mode.changePending': '模式切換或計劃確認尚未完成，請稍後重試。',
@@ -5525,7 +5535,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一個 Agent 排程…',
-  'workflow.graph.notRecorded': '這次執行沒有儲存執行圖。',
+  'workflow.graph.notRecorded': '暫無 Agent 排程明細。',
   'workflow.inline.loading': '正在載入 Workflow 實時執行狀態…',
   'workflow.inline.unavailable': '當前會話中已無法讀取這次 Workflow 執行。',
   'workflow.graph.omitted': (v) =>

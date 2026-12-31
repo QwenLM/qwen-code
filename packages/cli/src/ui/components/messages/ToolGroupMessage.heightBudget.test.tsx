@@ -76,6 +76,84 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
 
   const frameLines = (frame: string) => frame.split('\n').length;
 
+  it('reserves Auto rows before allocating the remaining height to results', () => {
+    const tools = pendingBatch.slice(0, 3).map((tool, index) => ({
+      ...tool,
+      resultDisplay: index === 0 ? 'result line\n'.repeat(40) : undefined,
+    }));
+    const frameFor = (calls: IndividualToolCallDisplay[]) =>
+      renderWithArgsSetting(
+        <ToolGroupMessage
+          groupId={1}
+          toolCalls={calls}
+          contentWidth={CONTENT_WIDTH}
+          isFocused
+          isPending
+          availableTerminalHeight={AVAILABLE_TERMINAL_HEIGHT}
+        />,
+        false,
+      ).lastFrame() ?? '';
+    const frame = frameFor(
+      tools.map((tool) => ({
+        ...tool,
+        autoApproval: {
+          id: tool.callId,
+          result: 'approved',
+          source: 'policy',
+          stages: [],
+        },
+      })),
+    );
+    expect(frame.match(/Auto · approved/g)).toHaveLength(3);
+    expect(frame).toContain('result line');
+    expect(frameLines(frame)).toBe(frameLines(frameFor(tools)));
+    expect(frameLines(frame)).toBeLessThanOrEqual(AVAILABLE_TERMINAL_HEIGHT);
+  });
+
+  it.each([
+    [6, 0, true, 'Edit'],
+    [4, 2, true, 'Edit'],
+    [5, 4, false, 'Edit'],
+    [5, 3, false, 'Shell'],
+  ] as const)(
+    'fits %i parallel calls with Auto rows and %i results (args: %s, tool: %s)',
+    (size, results, showArgs, name) => {
+      const tools = pendingBatch
+        .slice(0, size)
+        .map<IndividualToolCallDisplay>((tool, index) => ({
+          ...tool,
+          name,
+          status:
+            index < results ? ToolCallStatus.Success : ToolCallStatus.Executing,
+          resultDisplay:
+            index < results ? 'result line\n'.repeat(40).trimEnd() : undefined,
+          autoApproval: {
+            id: tool.callId,
+            source: 'policy',
+            result: 'approved',
+            stages: [],
+          },
+        }));
+      const { lastFrame } = renderWithArgsSetting(
+        <ToolGroupMessage
+          groupId={1}
+          toolCalls={tools}
+          contentWidth={CONTENT_WIDTH}
+          isFocused
+          isPending
+          availableTerminalHeight={AVAILABLE_TERMINAL_HEIGHT}
+        />,
+        showArgs,
+      );
+      const frame = lastFrame() ?? '';
+      expect(frame.match(/Auto · approved/g)).toHaveLength(size);
+      if (showArgs)
+        expect(frame.match(/chars \(ctrl\+o\)/g)).toHaveLength(size);
+      if (results) expect(frame).toContain('result line');
+      expect(frameLines(frame)).toBeLessThanOrEqual(AVAILABLE_TERMINAL_HEIGHT);
+    },
+  );
+
   it('keeps a pending batch inside the terminal height with the setting on', () => {
     const { lastFrame } = renderWithArgsSetting(
       <ToolGroupMessage

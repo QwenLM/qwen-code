@@ -826,6 +826,77 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       env: NodeJS.ProcessEnv = {},
     ) => buildDaemonRestartPlan(record, options, cli, [], env);
 
+    it('checks team state before stop and forwards team mode through daemon start', async () => {
+      const root = fs.realpathSync(await makeTempDir('team-restart-'));
+      vi.stubEnv('QWEN_RUNTIME_DIR', root);
+      const dataDirectory = path.join(root, 'custom');
+      const managedLocal = {
+        enabled: true,
+        managedOnly: true,
+        team: true,
+        dataDirectory,
+      } as const;
+      const record = makeManagedRecord({
+        managedLocal,
+        managedOnlyWorkspaces: [],
+      });
+      const deps: DaemonRestartDeps = {
+        run: vi.fn(() => ({ status: 0 })),
+        entries: () => [{ path: root, record: { ...record, pid: 9999 } }],
+        hostedBy: () => false,
+        validateWorkspaces: async () => undefined,
+        rejectsToken: async () => false,
+      };
+      const restart = plan(record);
+      expect(restart.startArgs).toContain('--team');
+      expect(plan({ ...record, hostname: 'localhost' }).error).toContain(
+        'literal loopback',
+      );
+      expect(
+        plan(record, {}, { QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'enterprise' })
+          .error,
+      ).toContain('security profiles');
+      expect(
+        plan(
+          record,
+          {},
+          { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.com' },
+        ).error,
+      ).toContain('Worker Gateway');
+      await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(1);
+      const { openManagedLocalState } = await import(
+        '../../managed-local-state.js'
+      );
+      const local = await openManagedLocalState(dataDirectory, {
+        team: true,
+        cliVersion: '1.0.0',
+        runtimeFingerprint: `sha256:${'a'.repeat(64)}`,
+      });
+      await local.release();
+      const legacy = makeManagedRecord({
+        managedLocal: { enabled: true, managedOnly: true, dataDirectory },
+      });
+      await expect(runDaemonRestart(legacy, plan(legacy), deps)).resolves.toBe(
+        1,
+      );
+      expect(deps.run).not.toHaveBeenCalled();
+      await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(0);
+      expect(deps.run).toHaveBeenCalledTimes(2);
+      vi.mocked(spawn).mockReturnValueOnce(
+        Object.assign(makeFakeChild(54321), { exitCode: 2 }),
+      );
+      await runDaemonCli(restart.startArgs!.slice(2));
+      expect(vi.mocked(spawn).mock.calls[0]?.[1]).toEqual(
+        expect.arrayContaining([
+          '--managed',
+          '--managed-only',
+          '--team',
+          '--managed-data-dir',
+          dataDirectory,
+        ]),
+      );
+    });
+
     it('replays --managed-only without workspaces and skips validateWorkspaces', async () => {
       const record = makeManagedRecord({
         port: 4181,

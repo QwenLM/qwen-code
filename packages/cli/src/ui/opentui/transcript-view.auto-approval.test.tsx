@@ -199,12 +199,11 @@ describe('OpenTuiTranscriptView autoApproval', () => {
             },
           }),
         ]}
-        availableWidth={40}
+        availableWidth={100}
       />,
     );
     expect(view.container.textContent).toContain('Auto · approved');
-    expect(view.container.textContent).toContain('0');
-    expect(view.container.textContent).not.toContain('tool parameters');
+    expect(view.container.textContent).toContain('fast-model · input 0');
     view.unmount();
     vi.useRealTimers();
   });

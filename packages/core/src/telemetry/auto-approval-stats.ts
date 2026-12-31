@@ -6,7 +6,8 @@
 
 import type { AutoApprovalSnapshot } from '../permissions/auto-approval.js';
 
-export type AutoApprovalClassifierStage = 'fast' | 'thinking' | 'main';
+export type AutoApprovalClassifierStage =
+  AutoApprovalSnapshot['stages'][number]['stage'];
 
 export interface AutoApprovalStatsRecord {
   toolCallId: string;
@@ -44,21 +45,27 @@ const FAST_PATH_BY_SOURCE: Record<AutoApprovalSnapshot['source'], boolean> = {
   'fast-path:shell': true,
   'blocked:destructive-command': false,
 };
-const RESULTS = new Set<AutoApprovalSnapshot['result']>([
-  'reviewing',
-  'approved',
-  'blocked',
-  'fallback',
-  'cancelled',
-]);
-const STAGES = new Set<AutoApprovalClassifierStage>([
-  'fast',
-  'thinking',
-  'main',
-]);
-const STAGE_STATUSES = new Set<
-  AutoApprovalSnapshot['stages'][number]['status']
->(['running', 'completed', 'unavailable', 'cancelled']);
+const RESULTS: Record<AutoApprovalSnapshot['result'], true> = {
+  reviewing: true,
+  approved: true,
+  blocked: true,
+  fallback: true,
+  cancelled: true,
+};
+const STAGES: Record<AutoApprovalClassifierStage, true> = {
+  fast: true,
+  thinking: true,
+  main: true,
+};
+const STAGE_STATUSES: Record<
+  AutoApprovalSnapshot['stages'][number]['status'],
+  true
+> = {
+  running: true,
+  completed: true,
+  unavailable: true,
+  cancelled: true,
+};
 
 function isSafeNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -66,9 +73,11 @@ function isSafeNonNegativeInteger(value: unknown): value is number {
 
 function isValidStage(stage: AutoApprovalSnapshot['stages'][number]): boolean {
   return (
-    STAGES.has(stage.stage) &&
+    typeof stage?.stage === 'string' &&
+    Object.hasOwn(STAGES, stage.stage) &&
     typeof stage.model === 'string' &&
-    STAGE_STATUSES.has(stage.status) &&
+    typeof stage.status === 'string' &&
+    Object.hasOwn(STAGE_STATUSES, stage.status) &&
     isSafeNonNegativeInteger(stage.startedAt) &&
     (stage.durationMs === undefined ||
       isSafeNonNegativeInteger(stage.durationMs)) &&
@@ -89,7 +98,8 @@ function cloneSnapshot(
     snapshot.id.trim().length === 0 ||
     typeof snapshot.source !== 'string' ||
     !Object.hasOwn(FAST_PATH_BY_SOURCE, snapshot.source) ||
-    !RESULTS.has(snapshot.result) ||
+    typeof snapshot.result !== 'string' ||
+    !Object.hasOwn(RESULTS, snapshot.result) ||
     !Array.isArray(snapshot.stages) ||
     !snapshot.stages.every(isValidStage) ||
     (snapshot.durationMs !== undefined &&
@@ -133,11 +143,6 @@ export function aggregateAutoApprovalStats(
 ): AutoApprovalStats {
   const stats = createEmptyAutoApprovalStats();
   const tokenSums: AutoApprovalTokenTotals = {};
-  const tokenSeen: Record<keyof AutoApprovalTokenTotals, boolean> = {
-    inputTokens: false,
-    outputTokens: false,
-    totalTokens: false,
-  };
 
   for (const { snapshot } of records) {
     stats.reviewCount++;
@@ -166,7 +171,6 @@ export function aggregateAutoApprovalStats(
       ] as const) {
         const value = stage[key];
         if (value !== undefined) {
-          tokenSeen[key] = true;
           tokenSums[key] = (tokenSums[key] ?? 0) + value;
         }
       }
@@ -175,12 +179,7 @@ export function aggregateAutoApprovalStats(
     if (unavailable) stats.unavailableCount++;
   }
 
-  const tokens = Object.fromEntries(
-    (Object.keys(tokenSums) as Array<keyof AutoApprovalTokenTotals>)
-      .filter((key) => tokenSeen[key])
-      .map((key) => [key, tokenSums[key]]),
-  ) as AutoApprovalTokenTotals;
-  if (Object.keys(tokens).length) stats.tokens = tokens;
+  if (Object.keys(tokenSums).length) stats.tokens = tokenSums;
   return stats;
 }
 
