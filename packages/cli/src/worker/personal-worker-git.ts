@@ -114,10 +114,10 @@ async function validDiffPath(
   return true;
 }
 
-async function verifyReftable(gitDir: string): Promise<void> {
+async function verifyReftable(gitDir: string): Promise<boolean> {
   const reftableDir = path.join(gitDir, 'reftable');
   const dirInfo = await lstatOptional(reftableDir);
-  if (!dirInfo) return;
+  if (!dirInfo) return false;
   requireValid(
     dirInfo.isDirectory() && (await fs.realpath(reftableDir)) === reftableDir,
   );
@@ -144,6 +144,7 @@ async function verifyReftable(gitDir: string): Promise<void> {
   } finally {
     await handle.close();
   }
+  return true;
 }
 
 async function findRepositoryRoot(
@@ -182,6 +183,7 @@ async function checkoutIdentity(repoRoot: string): Promise<string> {
     requireValid(info.isDirectory() && (await fs.realpath(dir)) === dir);
     identity.push(`${dirRel}:${info.dev}:${info.ino}:${info.birthtimeNs}`);
   }
+  const hasReftable = await verifyReftable(gitDir);
   for (const optDirRel of [
     'objects/info',
     'objects/pack',
@@ -191,6 +193,8 @@ async function checkoutIdentity(repoRoot: string): Promise<string> {
     const dir = path.join(gitDir, optDirRel);
     const info = await lstatOptional(dir);
     if (info) {
+      // Git uses a regular placeholder file here for reftable repositories.
+      if (hasReftable && optDirRel === 'refs/heads' && info.isFile()) continue;
       requireValid(info.isDirectory() && (await fs.realpath(dir)) === dir);
     }
   }
@@ -219,7 +223,6 @@ async function checkoutIdentity(repoRoot: string): Promise<string> {
   ]) {
     requireValid(!(await lstatOptional(path.join(gitDir, forbidden))));
   }
-  await verifyReftable(gitDir);
   return JSON.stringify(identity);
 }
 
@@ -485,6 +488,7 @@ export async function runPersonalWorkerWorkspaceGit(options: {
         const readResult = await readerFn(repoRoot, query, deadline, {
           allowOverriddenHooksPath: true,
           allowOfflinePartialClone: true,
+          verifyHeadAndIndex: true,
         });
         gitResult =
           readResult.operation === query.operation

@@ -147,7 +147,8 @@ Personal Worker Agent (#handleWorkspaceGit -> runPersonalWorkerWorkspaceGit)
   - `status` / `diff` / `diffFile` / `log`：
     - 从 `cwd` 向上查找到 `canonicalRoot` 边界寻找 `.git`（未找到返回 `workspace_git_not_repository`）。
     - 校验 `.git` 为真实目录（拒绝符号链接或外部 `gitdir:` 指针），检查 `objects`/`refs`/`HEAD`、拒绝 `commondir`/`alternates`/`http-alternates`、校验 `reftable/tables.list`，并在执行前后校验关键元数据文件结构身份（不遍历全部松散对象，避免在大型开发者仓库中因 >20,000 条目误失败）。
-    - 复用 `@qwen-code/serve/workspace-git-read.js` 的 `readWorkspaceGit`，并传入显式只读选项 `{ allowOverriddenHooksPath: true, allowOfflinePartialClone: true }`。所有危险配置项（`filter.*`、`include.*`、`includeIf.*`、`core.worktree`、`core.attributesfile`、`core.excludesfile`、`core.fsmonitor`、`diff.external`、`diff.orderfile`、`diff.*.command`、`diff.*.textconv`、`merge.*.driver`）仍严格拒绝；`core.hooksPath` 由命令行 `-c core.hooksPath=<devNull>` 中和，partial clone 懒拉取由 `GIT_NO_LAZY_FETCH=1` + `GIT_ALLOW_PROTOCOL=""` 中和。`LOCAL`/`SSH_LOCAL` 的默认严格策略保持不变。
+    - 仅当 reftable 布局校验通过时，允许 Git 在 `refs/heads` 使用普通占位文件。在复制索引前和读取结束后比对 HEAD 实际指向的提交及 `HEAD`、`index`、`reftable/tables.list` 的文件签名。若发生变化，返回 `workspace_git_unavailable`，便于重试并读取一致的仓库状态。
+    - 复用 `@qwen-code/serve/workspace-git-read.js` 的 `readWorkspaceGit`，并传入显式只读选项 `{ allowOverriddenHooksPath: true, allowOfflinePartialClone: true, verifyHeadAndIndex: true }`。所有危险配置项（`filter.*`、`include.*`、`includeIf.*`、`core.worktree`、`core.attributesfile`、`core.excludesfile`、`core.fsmonitor`、`diff.external`、`diff.orderfile`、`diff.*.command`、`diff.*.textconv`、`merge.*.driver`）仍严格拒绝；`core.hooksPath` 由命令行 `-c core.hooksPath=<devNull>` 中和，partial clone 懒拉取由 `GIT_NO_LAZY_FETCH=1` + `GIT_ALLOW_PROTOCOL=""` 中和。`LOCAL`/`SSH_LOCAL` 的默认严格策略保持不变。
 
 ## 4. 安全与失败语义
 

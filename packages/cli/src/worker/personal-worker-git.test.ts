@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -15,9 +15,11 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
+
+vi.mock('node:child_process', { spy: true });
 
 const tempDirs: string[] = [];
 
@@ -43,8 +45,8 @@ function git(cwd: string, ...args: string[]): string {
   });
 }
 
-function initRepo(dir: string): void {
-  git(dir, 'init', '-q', '-b', 'main');
+function initRepo(dir: string, ...initArgs: string[]): void {
+  git(dir, 'init', '-q', '-b', 'main', ...initArgs);
   git(dir, 'config', '--local', 'user.name', 'Test Author');
   git(dir, 'config', '--local', 'user.email', 'test@example.com');
   mkdirSync(join(dir, 'packages', 'app'), { recursive: true });
@@ -57,13 +59,100 @@ function initRepo(dir: string): void {
   git(dir, 'commit', '-q', '-m', 'initial commit');
 }
 
+async function readGit(root: string, operation: string) {
+  const reply = await runPersonalWorkerWorkspaceGit({
+    body: {
+      protocolVersion: 1,
+      canonicalRoot: root,
+      cwdRelative: '.',
+      git: {
+        protocolVersion: 1,
+        operation,
+        ...(operation === 'diffFile' ? { path: 'README.md' } : {}),
+      },
+    },
+    allowedRoots: [root],
+    clientVersion: '0.35.1',
+  });
+  return reply.body['git'];
+}
+
 afterEach(() => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
 describe('PersonalWorkerWorkspaceGit', () => {
+  it('reads a reftable checkout and still validates tables.list', async () => {
+    const root = createTempDir('pw-git-reftable-');
+    initRepo(root, '--ref-format=reftable');
+    writeFileSync(join(root, 'README.md'), 'changed\n');
+    expect(await readGit(root, 'status')).toMatchObject({
+      data: { branch: 'main', unstaged: 1 },
+    });
+    expect(await readGit(root, 'diff')).toMatchObject({
+      data: { filesCount: 1, files: [{ path: 'README.md' }] },
+    });
+    expect(await readGit(root, 'diffFile')).toMatchObject({
+      data: { hunks: [{ lines: ['-hello', '+changed'] }] },
+    });
+    expect(await readGit(root, 'log')).toMatchObject({
+      data: { entries: [{ subject: 'initial commit' }] },
+    });
+    writeFileSync(join(root, '.git/reftable/tables.list'), 'bad/path.ref\n');
+    expect(await readGit(root, 'status')).toMatchObject({
+      error: { code: 'workspace_git_scope_invalid' },
+    });
+  });
+
+  it.each(['index', 'branch tip', 'commit'])(
+    'discards status if the %s changes after the index copy',
+    async (change) => {
+      const root = createTempDir('pw-git-status-');
+      initRepo(root);
+      writeFileSync(join(root, 'new.txt'), 'new\n');
+      const real =
+        await vi.importActual<typeof import('node:child_process')>(
+          'node:child_process',
+        );
+      let changed = false;
+      vi.mocked(spawn).mockImplementation((cmd, args, opts) => {
+        if (!changed && args.includes('status')) {
+          if (change === 'branch tip') {
+            const oid = git(
+              root,
+              'commit-tree',
+              'HEAD^{tree}',
+              '-p',
+              'HEAD',
+              '-m',
+              'next',
+            );
+            git(root, 'update-ref', 'refs/heads/main', oid.trim());
+          } else {
+            git(root, 'add', 'new.txt');
+            if (change === 'commit') git(root, 'commit', '-qm', 'next');
+          }
+          changed = true;
+        }
+        return real.spawn(cmd, args, opts);
+      });
+      const result = await readGit(root, 'status');
+      expect(changed).toBe(true);
+      expect(result).toMatchObject({
+        error: { code: 'workspace_git_unavailable' },
+      });
+      expect(await readGit(root, 'status')).toMatchObject({
+        data: {
+          staged: change === 'index' ? 1 : 0,
+          untracked: change === 'branch tip' ? 1 : 0,
+        },
+      });
+    },
+  );
+
   it('supports capabilities, status, diff, diffFile, and log including subdirectories and Husky/partialClone config', async () => {
     const allowedRoot = createTempDir('pw-git-allowed-');
     const repoDir = join(allowedRoot, 'repo');
