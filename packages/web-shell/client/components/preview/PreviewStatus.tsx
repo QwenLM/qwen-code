@@ -46,7 +46,9 @@ export function PreviewStatus({
           ? t('webPreview.waitingBridge')
           : loading && !slow
             ? t('webPreview.loadingFrame')
-            : !capturing && t('webPreview.checkFrame')}
+            : !capturing && slow
+              ? t('webPreview.checkFrame')
+              : null}
       </p>
       <p>
         {t(

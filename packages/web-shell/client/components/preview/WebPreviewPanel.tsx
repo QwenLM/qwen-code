@@ -150,6 +150,9 @@ export function WebPreviewPanel({
     setDiagnosticsOpen(mode === 'console');
     setBridgeFailed(false);
     setDirectLoaded(false);
+    if (currentRouteHref) {
+      setReplayHref(currentRouteHref);
+    }
     setCaptureTarget(targetKey);
   }
 
@@ -158,16 +161,32 @@ export function WebPreviewPanel({
     setCaptureTarget(undefined);
     setInspecting(false);
     setDiagnosticsOpen(false);
-    setHistory(emptyHistory);
-    setReplayHref(undefined);
+    setDiagnostics({ current: [] });
+    setDiagnosticRound('current');
+    setDiagnosticFilter('all');
+    if (!failed) {
+      setHistory(emptyHistory);
+      setReplayHref(undefined);
+    }
   }, []);
 
   function reload(index: number) {
     setDirectLoaded(false);
     if (bridgeEnabled) {
+      const route = history.routes[index];
       if (bridgeReady) {
-        setHistory({ ...history, index });
-        setReplayHref(history.routes[index]);
+        setHistory({
+          ...history,
+          index: route !== undefined ? index : history.index,
+        });
+      }
+      if (route !== undefined) {
+        setReplayHref(route);
+        if (route !== currentRouteHref) {
+          setDiagnostics({ current: [] });
+          setDiagnosticRound('current');
+          setDiagnosticFilter('all');
+        }
       }
       setBridgeSession(undefined);
       setReadySession(undefined);
@@ -306,7 +325,17 @@ export function WebPreviewPanel({
   useEffect(() => {
     if (!inspecting) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        (event.target instanceof Element &&
+          event.target.closest('[data-slot="popover-content"]')) ||
+        document.querySelector('[data-slot="popover-content"]')
+      ) {
+        return;
+      }
       event.preventDefault();
       setInspecting(false);
     };
@@ -383,7 +412,7 @@ export function WebPreviewPanel({
     (sum, item) => (item.kind === 'console-warn' ? sum : sum + item.count),
     0,
   );
-  const activeDisplayUrl = (bridgeReady && currentRouteHref) || urlHref || '';
+  const activeDisplayUrl = (bridgeEnabled && currentRouteHref) || urlHref || '';
 
   return (
     <section
@@ -392,11 +421,14 @@ export function WebPreviewPanel({
       aria-label={t('webPreview.title')}
     >
       <PreviewAddress
-        key={targetKey}
         entry={state.url}
         href={activeDisplayUrl}
         baseUrl={baseUrl}
         onOpen={(href) => {
+          if (href === activeDisplayUrl) {
+            reload(history.index);
+            return;
+          }
           setDirectLoaded(false);
           setBridgeFailed(false);
           setHistory(emptyHistory);
@@ -407,7 +439,7 @@ export function WebPreviewPanel({
         }}
       />
       <div className="flex shrink-0 flex-wrap items-center gap-1">
-        {bridgeReady && (
+        {bridgeReady && history.routes.length > 1 && (
           <PreviewHistory
             index={history.index}
             count={history.routes.length}
@@ -447,6 +479,7 @@ export function WebPreviewPanel({
                 if (!bridgeEnabled) {
                   startCapture('inspect');
                 } else {
+                  setCaptureMode('inspect');
                   setInspecting((value) => !value);
                 }
               }}
@@ -463,7 +496,10 @@ export function WebPreviewPanel({
                 title={t('webPreview.diagnosticsHint')}
                 onClick={() => {
                   if (!bridgeEnabled) startCapture('console');
-                  else setDiagnosticsOpen((value) => !value);
+                  else {
+                    setCaptureMode('console');
+                    setDiagnosticsOpen((value) => !value);
+                  }
                 }}
               >
                 <AlertTriangleIcon />
