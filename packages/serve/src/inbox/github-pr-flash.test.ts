@@ -464,6 +464,16 @@ it.skipIf(process.platform === 'win32')(
         },
       ),
     ).rejects.toThrow('EADDRINUSE');
+    expect(() => statSync(join(dir, 'model.sock.lock'))).toThrow();
+    await cleanup.stop();
+    cleanup.stop = await listenPrFlash(
+      dir,
+      'flash',
+      new URL('https://example.invalid/v1'),
+      'fixture',
+      { maxRequests: 1, maxTokens: 20, usageFile: join(dir, 'usage.jsonl') },
+    );
+    expect(typeof cleanup.stop).toBe('function');
     const status = await new Promise<number>((resolve, reject) => {
       const req = request(
         { socketPath, method: 'POST', path: '/v1/chat/completions' },

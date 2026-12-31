@@ -340,10 +340,50 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
+  'falls back to the request stream flag when upstream content-type is absent',
+  async ({ onTestFinished }) => {
+    const f = await fixture(4, 100);
+    onTestFinished(f.close);
+    const sseBody =
+      'data: {"usage":{"prompt_tokens":2,"completion_tokens":3}}\n\n';
+    const jsonBody = JSON.stringify({
+      usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+    });
+    const noHeader = (body: string) =>
+      new Response(new TextEncoder().encode(body));
+    f.upstream
+      .mockResolvedValueOnce(noHeader(sseBody))
+      .mockResolvedValueOnce(noHeader(jsonBody))
+      .mockResolvedValueOnce(noHeader(jsonBody));
+    expect(await f.sendResponse(true)).toMatchObject({
+      status: 200,
+      body: sseBody,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    expect(await f.sendResponse(false)).toMatchObject({
+      status: 200,
+      body: jsonBody,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(f.snapshots[1]).toMatchObject({
+      requests: 2,
+      unknownRequests: 0,
+      inputTokens: 4,
+      outputTokens: 4,
+      cachedTokens: null,
+      totalTokens: 8,
+    });
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
   'times out a stalled request body before admission',
   async ({ onTestFinished }) => {
     const f = await fixture(3, 20, 100);
     onTestFinished(f.close);
+    const startedAt = Date.now();
     const outcome = await new Promise<string>((resolve) => {
       const req = request(
         {
@@ -365,6 +405,7 @@ it.skipIf(process.platform === 'win32')(
       req.on('error', () => resolve('req-error'));
       req.write('{"model":"flash"');
     });
+    expect(Date.now() - startedAt).toBeLessThan(3000);
     expect(['status:408', 'aborted', 'res-error', 'req-error']).toContain(
       outcome,
     );
@@ -843,18 +884,38 @@ it.skipIf(process.platform === 'win32')(
       headers: Record<string, string> = {},
     ) =>
       new Promise<{ status?: number; body: string }>((resolve, reject) => {
+        let status: number | undefined;
+        let body = '';
+        let responseEnded = false;
+        let requestClosed = false;
+        let settled = false;
+        const finish = () => {
+          if (settled || !responseEnded || !requestClosed) return;
+          settled = true;
+          resolve({ status, body });
+        };
         const req = request(
           { socketPath: f.socketPath, method, path, headers },
           (res) => {
-            let body = '';
+            status = res.statusCode;
             res.setEncoding('utf8');
             res.on('data', (chunk) => {
               body += chunk;
             });
-            res.on('end', () => resolve({ status: res.statusCode, body }));
+            res.on('end', () => {
+              responseEnded = true;
+              req.destroy();
+              finish();
+            });
           },
         );
-        req.on('error', reject);
+        req.on('error', (error) => {
+          if (!settled && status === undefined) reject(error);
+        });
+        req.on('close', () => {
+          requestClosed = true;
+          finish();
+        });
         req.end(data);
       });
     expect(await raw('GET', '/v1/chat/completions')).toEqual({
@@ -866,9 +927,12 @@ it.skipIf(process.platform === 'win32')(
       body: '',
     });
     expect(
-      await raw('POST', '/v1/chat/completions', '{}', {
-        'content-encoding': 'gzip',
-      }),
+      await raw(
+        'POST',
+        '/v1/chat/completions',
+        JSON.stringify({ model: 'flash' }),
+        { 'content-encoding': 'gzip' },
+      ),
     ).toEqual({ status: 403, body: '' });
     expect(await raw('POST', '/v1/chat/completions', '{')).toEqual({
       status: 400,

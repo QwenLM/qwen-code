@@ -224,7 +224,7 @@ export async function listenPrFlash(
           for await (const chunk of req) {
             size += chunk.length;
             if (size > 8388608) {
-              res.writeHead(413).end();
+              res.writeHead(413, { connection: 'close' }).end();
               return;
             }
             chunks.push(chunk);
