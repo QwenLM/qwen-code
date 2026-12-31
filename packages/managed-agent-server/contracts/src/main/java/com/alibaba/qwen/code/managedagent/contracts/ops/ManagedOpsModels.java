@@ -186,6 +186,14 @@ public final class ManagedOpsModels {
             List<OpsAuditRecord> recentAuditLogs) {
     }
 
+    /** What still runs on one Worker: a call whose result is unknown counts, because its command may be alive. */
+    public record RuntimeWorkSnapshot(
+            long capturedAtMs,
+            String provisionRequestId,
+            long runningToolCalls,
+            long backgroundRuns) {
+    }
+
     public record OpsAuditRecord(
             String auditId,
             String operatorPrincipal,

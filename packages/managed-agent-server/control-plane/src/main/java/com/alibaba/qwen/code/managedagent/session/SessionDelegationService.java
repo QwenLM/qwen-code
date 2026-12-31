@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Answer;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Dispatch;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -28,20 +29,26 @@ import java.util.Set;
 
 /**
  * Dispatches a committed delegation (#22906): creates its target Session in
- * the destination Workspace, or records why there will never be one. The
- * ledger row is the answer. The Harness and the relay may both ask, any number
- * of times, and always get the same one. See
+ * the destination Workspace, or submits a Turn to the existing Session it
+ * names, or records why neither will ever happen. The ledger row is the
+ * answer. The Harness and the relay may both ask, any number of times, and
+ * always get the same one. See
  * docs/design/2026-12-29-managed-cross-workspace-delegation.md.
  */
 @Service
 public class SessionDelegationService {
     static final String TARGET_UNAVAILABLE = "delegation_target_unavailable";
+    static final String SESSION_UNAVAILABLE = "delegation_session_unavailable";
+    static final String UNSETTLED = "delegation_unsettled";
     /** The creation refusals that would tell whether the destination exists. */
     private static final Set<String> HIDDEN_REFUSALS = Set.of("workspace_not_found", "workspace_forbidden",
             "runtime_node_forbidden", "workspace_unavailable", "actor_scope_mismatch");
     /** A concurrent dispatch won, so its row is the answer. */
     private static final Set<String> LOST_RACES = Set.of(SessionDelegationStore.ALREADY_RECORDED,
             "idempotency_conflict");
+    /** The Session to continue takes no Turn now, but will once its work is done. */
+    private static final Set<String> BUSY = Set.of("turn_active", "user_message_queue_pending",
+            "session_context_busy");
 
     private final ManagedSessionStore writers;
     private final SessionDelegationStore delegations;
@@ -99,7 +106,7 @@ public class SessionDelegationService {
             if (error.getStatus() >= 500) {
                 throw error;
             }
-            if (!LOST_RACES.contains(error.getCode())) {
+            if (!LOST_RACES.contains(error.getCode()) && !BUSY.contains(error.getCode())) {
                 ManagedAgentException refusal = HIDDEN_REFUSALS.contains(error.getCode()) ? targetUnavailable() : error;
                 delegations.recordWithoutTarget(tenantId, sessionId, childRunId, refusal.getCode(),
                         refusal.getMessage());
@@ -107,7 +114,7 @@ public class SessionDelegationService {
         }
         Row answer = delegations.find(tenantId, sessionId, childRunId);
         if (answer == null) {
-            throw new ManagedAgentException(503, "delegation_unsettled", "The delegation has no answer yet.");
+            throw new ManagedAgentException(503, UNSETTLED, "The delegation has no answer yet.");
         }
         return answer;
     }
@@ -132,7 +139,11 @@ public class SessionDelegationService {
                     "The destination is this Session's own Workspace. Use the agent tool instead.");
         }
         JsonNode launch = launch(tenantId, sessionId, record);
-        List<String> actors = delegations.actors(tenantId, sessionId, launch.required("sourcePromptId").textValue());
+        String sourcePromptId = launch.required("sourcePromptId").textValue();
+        if (delegations.isDelegatedTurn(tenantId, sessionId, sourcePromptId)) {
+            throw refused("delegation_unavailable", "A Turn that a delegation started cannot delegate work.");
+        }
+        List<String> actors = delegations.actors(tenantId, sessionId, sourcePromptId);
         if (actors.isEmpty() || StringUtils.isBlank(source.ownerId())) {
             throw refused("delegation_actor_unknown", "Nobody can be named as the person who asked for this delegation.");
         }
@@ -143,9 +154,31 @@ public class SessionDelegationService {
         // Every person's access comes before any refusal that would show the destination exists.
         requireAccess(tenantId, acting, targetWorkspaceId);
         others.forEach(person -> requireAccess(tenantId, person, targetWorkspaceId));
-        sessions.createDelegatedSession(tenantId, acting, new DelegationOrigin(sessionId, childRunId, others),
-                targetWorkspaceId, launch.path("name").textValue(), launch.required("prompt").textValue(),
-                approvalMode(tenantId, sessionId));
+        var origin = new DelegationOrigin(sessionId, childRunId, others);
+        JsonNode followUp = launch.get("followUp");
+        if (followUp != null) {
+            continueSession(tenantId, acting, origin, targetWorkspaceId, followUp);
+            return;
+        }
+        String mode = approvalMode(policies.findApprovalSelections(tenantId, List.of(sessionId)).get(sessionId),
+                policies.workspaceSessionOptions(tenantId, "qwen-code").approvalMode(), false);
+        sessions.createDelegatedSession(tenantId, acting, origin, targetWorkspaceId, launch.path("name").textValue(),
+                launch.required("prompt").textValue(), mode);
+    }
+
+    private void continueSession(String tenantId, String acting, DelegationOrigin origin, String targetWorkspaceId,
+            JsonNode followUp) {
+        String targetSessionId = followUp.required("targetSessionId").textValue();
+        Source target = delegations.source(tenantId, targetSessionId);
+        // One answer for all of these, so a private Session looks like one that does not exist.
+        if (target == null || !"ACTIVE".equals(target.status()) || !targetWorkspaceId.equals(target.workspaceId())
+                || target.ownerOnly() || target.child()) {
+            throw refused(SESSION_UNAVAILABLE, "The Session to continue is not available for this delegation.");
+        }
+        var modes = policies.findApprovalSelections(tenantId, List.of(origin.sessionId(), targetSessionId));
+        approvalMode(modes.get(origin.sessionId()), modes.get(targetSessionId).mode(), true);
+        sessions.submitDelegatedTurn(tenantId, acting, origin, targetSessionId, followUp.required("prompt").textValue(),
+                admission -> delegations.admitTurn(tenantId, origin, acting, admission));
     }
 
     private void requireAccess(String tenantId, String person, String workspaceId) {
@@ -155,14 +188,13 @@ public class SessionDelegationService {
         }
     }
 
-    private String approvalMode(String tenantId, String sessionId) {
-        var caller = policies.findApprovalSelections(tenantId, List.of(sessionId)).get(sessionId);
+    /** The mode for work where {@code target} applies; one that is {@code fixed} cannot be narrowed, only refused. */
+    private static String approvalMode(WebShellApprovalSelection caller, String target, boolean fixed) {
         if (caller.planMode()) {
             throw refused("delegation_plan_mode", "A Session in Plan mode cannot delegate work.");
         }
-        String target = policies.workspaceSessionOptions(tenantId, "qwen-code").approvalMode();
         String mode = DelegatedApprovalMode.of(caller.mode(), target);
-        if (mode == null) {
+        if (mode == null || fixed && !mode.equals(target)) {
             throw refused("delegation_approval_mode", "This Session's approval mode " + caller.mode()
                     + " does not fit the destination's approval mode " + target + ".");
         }

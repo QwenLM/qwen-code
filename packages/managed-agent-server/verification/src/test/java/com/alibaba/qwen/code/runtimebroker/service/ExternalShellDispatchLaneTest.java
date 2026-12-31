@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -553,7 +554,7 @@ class ExternalShellDispatchLaneTest {
     }
 
     @Test
-    void settleExecutionAdoptsItsExpiredClaimBeforeSettling() {
+    void settleExecutionRefusesToRenewItsExpiredClaim() {
         var records = mock(ToolExecutionRepository.class);
         var state = new RuntimeExecutionState(mock(RuntimeBindingRepository.class),
                 mock(RuntimeSessionRepository.class), records, mock(RuntimeTransport.class),
@@ -573,24 +574,13 @@ class ExternalShellDispatchLaneTest {
         when(records.findByExecutionCallId("execution")).thenReturn(original);
         when(records.compareAndSet(eq(original), eq(replacement), eq("broker"), eq(7L)))
                 .thenReturn(null);
-        var adopted = mock(ToolExecutionRecord.class);
-        when(adopted.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
-        when(adopted.getDispatchOwner()).thenReturn("broker");
-        when(adopted.getDispatchGeneration()).thenReturn(7L);
-        when(adopted.isTerminal()).thenReturn(false);
-        when(adopted.sameIdentity(original)).thenReturn(true);
-        when(adopted.sameAuthorization(original)).thenReturn(true);
-        when(records.adoptDispatch("execution", "broker", Duration.ofSeconds(60)))
-                .thenReturn(adopted);
-        var settled = mock(ToolExecutionRecord.class);
-        when(adopted.withResult(any(), anyLong(), any())).thenReturn(settled);
-        when(records.compareAndSet(eq(adopted), eq(settled), eq("broker"), eq(7L)))
-                .thenReturn(settled);
 
-        assertTrue(state.settleExecution(original, Map.of("executionStatus", "not_started")));
-        verify(records).adoptDispatch("execution", "broker", Duration.ofSeconds(60));
-        verify(records, org.mockito.Mockito.times(2))
-                .compareAndSet(any(), any(), eq("broker"), eq(7L));
+        var denied = assertThrows(RuntimeBrokerException.class,
+                () -> state.settleExecution(original,
+                        Map.of("executionStatus", "not_started")));
+
+        assertEquals("runtime_execution_state_conflict", denied.getCode());
+        verify(records, never()).adoptDispatch(any(), any(), any());
     }
 
     @Test

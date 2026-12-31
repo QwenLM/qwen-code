@@ -38,11 +38,6 @@ import {
   HookCircuitBreaker,
 } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
-import {
-  resolveSessionExecutionPolicy,
-  wrapCommandWithExecutionPolicy,
-  type CommandExecutionPolicy,
-} from '../services/shell-execution-policy.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
 import {
   canonicalizeLazyWorktreePath,
@@ -791,7 +786,6 @@ interface HookExecutionOptions {
   environment?: NodeJS.ProcessEnv;
   trackHttpRequest?: true;
   httpRequestSignal?: AbortSignal;
-  executionPolicy?: CommandExecutionPolicy;
 }
 
 /**
@@ -990,7 +984,6 @@ export class HookRunner {
           eventName,
           input,
           signal,
-          options?.executionPolicy,
         );
       }
 
@@ -1226,7 +1219,6 @@ export class HookRunner {
     eventName: HookEventName,
     input: HookInput,
     signal?: AbortSignal,
-    executionPolicy?: CommandExecutionPolicy,
   ): Promise<HookExecutionResult> {
     const hookId = generateHookId();
     const hookName = hookConfig.name || hookConfig.command || 'async-hook';
@@ -1290,7 +1282,6 @@ export class HookRunner {
         input,
         hookId,
         signal,
-        executionPolicy,
       ),
     ).catch((error) => {
       // This catch handles any unexpected errors that escape the try-catch in executeCommandHookInBackground
@@ -1335,7 +1326,6 @@ export class HookRunner {
     input: HookInput,
     hookId: string,
     signal?: AbortSignal,
-    executionPolicy?: CommandExecutionPolicy,
   ): Promise<void> {
     const hookName = hookConfig.name || hookConfig.command || 'async-hook';
 
@@ -1351,7 +1341,6 @@ export class HookRunner {
         signal,
         {
           asyncMode: true,
-          ...(executionPolicy ? { executionPolicy } : {}),
           onSuppressedMissingCommand: () => {
             suppressedDuplicateMissingCommand = true;
           },
@@ -1548,7 +1537,6 @@ export class HookRunner {
       trackHttpRequest?: true;
       asyncMode?: boolean;
       onSuppressedMissingCommand?: () => void;
-      executionPolicy?: CommandExecutionPolicy;
     },
   ): Promise<HookExecutionResult> {
     const timeout = resolveCommandHookTimeoutMs(
@@ -1661,42 +1649,6 @@ export class HookRunner {
       let chunks: Buffer[] | undefined = portable ? [] : undefined;
       let bytes = 0;
 
-      const survivesParentExit =
-        !options?.waitForProcessTree && canOutliveParent(eventName);
-
-      // Evaluate and apply executionPolicy BEFORE allocating a cgroup so a
-      // fail-closed policy error (e.g. invalid env config or missing bwrap)
-      // never leaks a cgroup or leaves `processTreeDrained` indeterminate.
-      let wrappedCommand: ReturnType<typeof wrapCommandWithExecutionPolicy>;
-      try {
-        const shellConfig = this.config?.getShellExecutionConfig?.();
-        const effectiveExecutionPolicy = resolveSessionExecutionPolicy(
-          options?.executionPolicy ?? shellConfig?.executionPolicy,
-          shellConfig?.sessionRoot ?? this.config?.getTargetDir?.(),
-        );
-        wrappedCommand = wrapCommandWithExecutionPolicy(
-          {
-            executable,
-            args,
-            cwd,
-            env,
-          },
-          effectiveExecutionPolicy,
-        );
-      } catch (error) {
-        resolveSupervisorStarted();
-        resolve({
-          hookConfig,
-          eventName,
-          success: false,
-          outcome: 'non_blocking_error',
-          error: error instanceof Error ? error : new Error(String(error)),
-          processTreeDrained: true,
-          duration: Date.now() - startTime,
-        });
-        return;
-      }
-
       let processUnit: HookCommandCgroup | undefined;
       if (options?.waitForProcessTree) {
         try {
@@ -1716,6 +1668,8 @@ export class HookRunner {
       }
       let isolationUnavailable = false;
 
+      const survivesParentExit =
+        !options?.waitForProcessTree && canOutliveParent(eventName);
       let parentIndependentInputPath: string | undefined;
       let parentIndependentInvocationPath: string | undefined;
       const removeParentIndependentFiles = () => {
@@ -1730,16 +1684,16 @@ export class HookRunner {
       };
       let child: ChildProcess;
       if (survivesParentExit) {
-        const supervisorEnv = { ...wrappedCommand.env };
+        const supervisorEnv = { ...env };
         delete supervisorEnv['NODE_OPTIONS'];
         try {
           parentIndependentInputPath = createSurvivingHookFile('input', input);
           parentIndependentInvocationPath = createSurvivingHookFile(
             'invocation',
             {
-              executable: wrappedCommand.executable,
-              args: wrappedCommand.args,
-              originalNodeOptions: wrappedCommand.env['NODE_OPTIONS'] ?? null,
+              executable,
+              args,
+              originalNodeOptions: env['NODE_OPTIONS'] ?? null,
             },
           );
           child = spawn(
@@ -1755,7 +1709,7 @@ export class HookRunner {
             ],
             {
               env: supervisorEnv,
-              cwd,
+              cwd: input.cwd,
               stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
               shell: false,
               detached: true,
@@ -1779,31 +1733,22 @@ export class HookRunner {
         }
       } else {
         resolveSupervisorStarted();
-        const launch = processUnit?.launch(
-          wrappedCommand.executable,
-          wrappedCommand.args,
-          wrappedCommand.env,
-          {
-            reapOnParentExit: true,
-          },
-        );
-        child = spawn(
-          launch?.executable ?? wrappedCommand.executable,
-          launch?.args ?? wrappedCommand.args,
-          {
-            env: launch?.env ?? wrappedCommand.env,
-            cwd,
-            stdio: processUnit
-              ? ['pipe', 'pipe', 'pipe', 'pipe']
-              : ['pipe', 'pipe', 'pipe'],
-            shell: false,
-            // Own a process group for legacy cancellation.
-            detached: process.platform !== 'win32',
-            // Give the child a windowless console, so a hook command that hides
-            // its own window cannot minimize the terminal hosting the session.
-            windowsHide: process.platform === 'win32',
-          },
-        );
+        const launch = processUnit?.launch(executable, args, env, {
+          reapOnParentExit: true,
+        });
+        child = spawn(launch?.executable ?? executable, launch?.args ?? args, {
+          env: launch?.env ?? env,
+          cwd,
+          stdio: processUnit
+            ? ['pipe', 'pipe', 'pipe', 'pipe']
+            : ['pipe', 'pipe', 'pipe'],
+          shell: false,
+          // Own a process group for legacy cancellation.
+          detached: process.platform !== 'win32',
+          // Give the child a windowless console, so a hook command that hides
+          // its own window cannot minimize the terminal hosting the session.
+          windowsHide: process.platform === 'win32',
+        });
         if (processUnit) {
           let status = '';
           child.stdio[3]?.on('data', (data: Buffer) => {

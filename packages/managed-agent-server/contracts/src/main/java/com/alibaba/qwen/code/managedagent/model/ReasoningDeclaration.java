@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.Collections;
 import java.util.HashSet;
@@ -18,6 +19,7 @@ import java.util.Set;
  * @param defaultEffort the tier used when none is selected; set exactly when {@code efforts} is
  * @param canDisable null, or {@code false} for a model that always thinks
  */
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public record ReasoningDeclaration(String profile, List<String> efforts, String defaultEffort, Boolean canDisable) {
     /** The selection that turns thinking off. It is not a tier. */
     public static final String OFF = "none";
@@ -39,6 +41,11 @@ public record ReasoningDeclaration(String profile, List<String> efforts, String 
             throw new ManagedAgentException(400, "invalid_model_selection", "The reasoning declaration is invalid.");
         }
         efforts = efforts == null ? null : List.copyOf(efforts);
+    }
+
+    /** Whether {@code effort} is a tier or {@link #OFF}, which only a model selection accepts. */
+    public static boolean isSelectableEffort(String effort) {
+        return OFF.equals(effort) || SessionModelConfig.isValidReasoningEffort(effort);
     }
 
     /** Whether {@code effort}, a tier or {@link #OFF}, can be selected. */

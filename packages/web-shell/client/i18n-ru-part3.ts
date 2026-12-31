@@ -1167,6 +1167,15 @@ export const RU_PART3: Record<
   'update.restarting': 'Перезапуск…',
   'update.readyTitle': (v) => `Обновить до v${v?.version} и перезапустить`,
   'update.manualTitle': (v) => `Обновить до v${v?.version} (вручную)`,
+  'update.adoptTitle': (v) =>
+    `Обновить до v${v?.version} (требуется разрешение)`,
+  'update.retryTitle': (v) =>
+    v?.version
+      ? `Повторить обновление до v${v.version}`
+      : 'Повторить обновление',
+  'update.adoptButton': 'Разрешить и подготовить обновление',
+  'update.adoptHint':
+    'После обновления Local Managed будет использовать среду выполнения из кеша версий Qwen. Исходная среда не изменится.',
   'update.manualHint':
     'Эту установку нельзя обновить из Web Shell. Как обновить:',
   'update.failed':
