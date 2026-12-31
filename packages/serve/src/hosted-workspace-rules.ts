@@ -22,7 +22,12 @@ import { readHostedInstructions } from './hosted-agent-definition.js';
 import { HOSTED_TOOL_RESULT_SCHEME } from './hosted-tool-result-reference.js';
 
 const MAX_LAYER_BYTES = 64 * 1024;
-const RULE_TIME_LIMIT_MS = 100;
+const NOT_SHOWN = 'Rules not shown because of the context limit: ';
+const TOO_SLOW = 'Rules not used because checking them takes too long: ';
+/** The first try is short, so that slow rules leave time for all the others. */
+const TRY_LIMITS_MS = [5, 100];
+const SLICE_LIMIT_MS = 100;
+const TOTAL_LIMIT_MS = 1_000;
 
 interface ConditionalRule {
   readonly rule: RuleFile;
@@ -36,16 +41,47 @@ let sandbox: Context | undefined;
  * Many tenants share this process, and a glob or a file that a tenant wrote can
  * keep a regular expression busy for hours. Only a `vm` timeout can stop one.
  */
-function withinTimeLimit<T>(run: () => T): T | undefined {
+function withinTimeLimit<T>(run: () => T, timeout: number): T | undefined {
   sandbox ??= createContext({});
   sandbox['run'] = run;
   try {
-    return script.runInContext(sandbox, { timeout: RULE_TIME_LIMIT_MS }) as T;
+    return script.runInContext(sandbox, { timeout }) as T;
   } catch {
     return undefined;
   } finally {
     sandbox['run'] = undefined;
   }
+}
+
+/**
+ * The results of the rules that passed the check within the limits. A machine
+ * can stall in any try, so a rule gets a second one, and a stall uses up only a
+ * part of the total.
+ */
+async function checkRules<R, T>(
+  rules: readonly R[],
+  check: (rule: R) => T,
+): Promise<Map<R, T>> {
+  const results = new Map<R, T>();
+  let total = 0;
+  let slice = 0;
+  for (const tryLimit of TRY_LIMITS_MS) {
+    for (const rule of rules) {
+      const limit = Math.min(tryLimit, Math.floor(TOTAL_LIMIT_MS - total));
+      if (results.has(rule) || limit < 1) continue;
+      if (slice + limit > SLICE_LIMIT_MS) {
+        await setImmediate();
+        slice = 0;
+      }
+      const started = performance.now();
+      const result = withinTimeLimit(() => check(rule), limit);
+      const elapsed = performance.now() - started;
+      total += Math.min(elapsed, SLICE_LIMIT_MS);
+      slice += elapsed;
+      if (result !== undefined) results.set(rule, result);
+    }
+  }
+  return results;
 }
 
 export function parseHostedRules(
@@ -74,14 +110,26 @@ export function parseHostedRulesState(record: unknown): string[] {
   return active;
 }
 
-/** The rules in order, without the ones that no longer fit into the layer. */
-function rulesSection(rules: readonly RuleFile[]): string[] {
+/** The bytes of a text and of the separator after it. */
+const bytesOf = (text: string) => Buffer.byteLength(text) + 2;
+
+/**
+ * The rules in order, without the ones that no longer fit into the layer. Each
+ * of `names` keeps its room in the lines that name rules until its rule is
+ * shown, so the layer stays within the limit whichever rules they name.
+ */
+function rulesSection(
+  rules: readonly RuleFile[],
+  names: readonly string[],
+): string[] {
   const shown: string[] = [];
   const left: string[] = [];
-  let bytes = 0;
+  let bytes = [NOT_SHOWN, TOO_SLOW, ...names]
+    .map(bytesOf)
+    .reduce((sum, length) => sum + length);
   for (const rule of rules) {
     const text = formatRules([rule], '');
-    const length = Buffer.byteLength(text);
+    const length = bytesOf(text) - bytesOf(rule.filePath);
     if (bytes + length > MAX_LAYER_BYTES) {
       left.push(rule.filePath);
     } else {
@@ -89,12 +137,7 @@ function rulesSection(rules: readonly RuleFile[]): string[] {
       shown.push(text);
     }
   }
-  return left.length
-    ? [
-        ...shown,
-        `Rules not shown because of the context limit: ${left.join(', ')}`,
-      ]
-    : shown;
+  return left.length ? [...shown, NOT_SHOWN + left.join(', ')] : shown;
 }
 
 /** The project paths that the successful calls of one batch named. */
@@ -126,37 +169,20 @@ function touchedPaths(
 
 /** The rules a Session pinned at its creation, and the ones it activated. */
 export class HostedWorkspaceRules {
-  private readonly baselineSection: readonly string[];
-  private readonly conditional = new Map<string, ConditionalRule>();
-  private readonly tooComplex: string[] = [];
-
   private constructor(
     private readonly session: ManagedSession,
-    files: ReadonlyArray<{ name: string; text: string }>,
+    private readonly baselineSection: readonly string[],
+    private readonly conditional: Map<string, ConditionalRule>,
+    private readonly tooSlow: string[],
     private activeNames: readonly string[],
-  ) {
-    const baseline: RuleFile[] = [];
-    for (const { name, text } of files) {
-      const parsed = withinTimeLimit(() => {
-        const rule = parseRuleFile(text, name);
-        return { rule, matches: rule?.paths && compileRulePaths(rule) };
-      });
-      if (!parsed) this.tooComplex.push(name);
-      else if (parsed.rule && parsed.matches)
-        this.conditional.set(name, {
-          rule: parsed.rule,
-          matches: parsed.matches,
-        });
-      else if (parsed.rule) baseline.push(parsed.rule);
-    }
-    this.baselineSection = rulesSection(baseline);
-  }
+  ) {}
 
   static async open(
     ref: ManagedSessionDurableRef,
     session: ManagedSession,
   ): Promise<HostedWorkspaceRules> {
     const text = await readHostedInstructions(ref, session.resources);
+    const files = parseHostedRules(text!);
     const state = session.authority.domainRecord('rules_state');
     const active = state
       ? parseHostedRulesState(
@@ -165,17 +191,37 @@ export class HostedWorkspaceRules {
           ),
         )
       : [];
-    return new HostedWorkspaceRules(session, parseHostedRules(text!), active);
+    const parsed = await checkRules(files, (file) => {
+      const rule = parseRuleFile(file.text, file.name);
+      return { rule, matches: rule?.paths && compileRulePaths(rule) };
+    });
+    const baseline: RuleFile[] = [];
+    const conditional = new Map<string, ConditionalRule>();
+    const tooSlow: string[] = [];
+    for (const file of files) {
+      const result = parsed.get(file);
+      if (!result) tooSlow.push(file.name);
+      else if (result.rule && result.matches)
+        conditional.set(file.name, {
+          rule: result.rule,
+          matches: result.matches,
+        });
+      else if (result.rule) baseline.push(result.rule);
+    }
+    const names = files.map(({ name }) => name);
+    return new HostedWorkspaceRules(
+      session,
+      rulesSection(baseline, names),
+      conditional,
+      tooSlow,
+      active,
+    );
   }
 
   get baseline(): string {
     return [
       ...this.baselineSection,
-      ...(this.tooComplex.length
-        ? [
-            `Rules not used because they are too complex: ${this.tooComplex.join(', ')}`,
-          ]
-        : []),
+      ...(this.tooSlow.length ? [TOO_SLOW + this.tooSlow.join(', ')] : []),
     ].join('\n\n');
   }
 
@@ -185,6 +231,7 @@ export class HostedWorkspaceRules {
         const rule = this.conditional.get(name)?.rule;
         return rule ? [rule] : [];
       }),
+      [...this.conditional.keys()],
     ).join('\n\n');
   }
 
@@ -206,15 +253,17 @@ export class HostedWorkspaceRules {
     const projectPaths = paths
       .map((path) => posix.join(directory, path).replace(/\/$/, ''))
       .filter((path) => !/^\.\.?$|^\.\.\//.test(path));
+    if (!projectPaths.length) return;
+    const checked = await checkRules(inactive, ([, { matches }]) =>
+      projectPaths.some(matches),
+    );
     const matched: string[] = [];
-    for (const [name, { matches }] of inactive) {
-      const match = withinTimeLimit(() => projectPaths.some(matches));
-      if (match) matched.push(name);
-      if (match === undefined) {
-        this.conditional.delete(name);
-        this.tooComplex.push(name);
-        await setImmediate();
-      }
+    for (const rule of inactive) {
+      const [name] = rule;
+      if (checked.get(rule)) matched.push(name);
+      if (checked.has(rule)) continue;
+      this.conditional.delete(name);
+      this.tooSlow.push(name);
     }
     if (!matched.length) return;
     const active = [...this.activeNames, ...matched];

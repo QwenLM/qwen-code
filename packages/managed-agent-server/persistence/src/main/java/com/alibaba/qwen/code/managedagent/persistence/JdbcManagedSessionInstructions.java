@@ -73,7 +73,9 @@ public class JdbcManagedSessionInstructions implements ManagedSessionInstruction
 
     @Override
     public boolean hasRules(String tenantId, String sessionId) {
-        return !jdbc.queryForList("SELECT 1 FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND kind = ? LIMIT 1",
+        // No index has the kind. The id prefix keeps the read off the other resources of a long Session.
+        return !jdbc.queryForList("SELECT 1 FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
+                        + " AND resource_id LIKE 'workspace-rules-%' AND kind = ? LIMIT 1",
                 tenantId, sessionId, WorkspaceRules.KIND).isEmpty();
     }
 

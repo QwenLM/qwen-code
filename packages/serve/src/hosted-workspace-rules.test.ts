@@ -7,6 +7,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Script } from 'node:vm';
 import type { Part } from '@google/genai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -21,6 +22,8 @@ import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/mana
 import { HostedWorkspaceRules } from './hosted-workspace-rules.js';
 
 const LIMIT = 64 * 1024;
+const NOT_SHOWN = 'Rules not shown because of the context limit: ';
+const TOO_SLOW = 'Rules not used because checking them takes too long: ';
 const sessionKey = {
   tenantId: 'tenant',
   workspaceId: 'workspace',
@@ -250,57 +253,143 @@ it('keeps the active rules and their order when another Harness opens the Sessio
 });
 
 it('leaves out whole rules that do not fit and names them', async () => {
-  const wrapper = Buffer.byteLength(shown('b', ''));
-  const rest = LIMIT - Buffer.byteLength(shown('a', 'A')) - wrapper;
-  const files = [
-    file('a', 'A'),
-    file('b', '规'.repeat(rest / 3 + 1)),
-    file('c', 'C'),
-  ];
-  const line = 'Rules not shown because of the context limit: .qwen/rules/b.md';
-  expect((await open(files)).baseline).toBe(
-    `${shown('a', 'A')}\n\n${shown('c', 'C')}\n\n${line}`,
-  );
+  // Each part has a separator, and both lines of names have their room.
+  const rest =
+    LIMIT -
+    Buffer.byteLength(NOT_SHOWN + TOO_SLOW + shown('a', 'A') + shown('b', '')) -
+    4 * 2;
   const fits = `${'规'.repeat(rest / 3)}${'x'.repeat(rest % 3)}`;
-  expect((await open([files[0], file('b', fits)])).baseline).toBe(
+  expect((await open([file('a', 'A'), file('b', fits)])).baseline).toBe(
     `${shown('a', 'A')}\n\n${shown('b', fits)}`,
+  );
+  expect(
+    (await open([file('a', 'A'), file('b', `${fits}x`), file('c', 'C')]))
+      .baseline,
+  ).toBe(
+    `${shown('a', 'A')}\n\n${shown('c', 'C')}\n\n${NOT_SHOWN}.qwen/rules/b.md`,
   );
 
   // Active rules have a limit of their own, taken in the order of activation.
   const rules = await open([
     file('base', 'x'.repeat(LIMIT / 2)),
-    scoped('large', 'l/**', 'x'.repeat(LIMIT - 200)),
-    scoped('more', 'm/**', 'y'.repeat(200)),
+    scoped('large', 'l/**', 'x'.repeat(LIMIT - 400)),
+    scoped('more', 'm/**', 'y'.repeat(400)),
     scoped('small', 's/**', 'S'),
   ]);
   await rules.activate(...read('l/x'), at('.'));
   await rules.activate(...read('m/x'), at('.'));
   await rules.activate(...read('s/x'), at('.'));
-  expect(rules.active.startsWith(shown('large', 'x'.repeat(LIMIT - 200)))).toBe(
-    true,
+  expect(rules.active).toBe(
+    `${shown('large', 'x'.repeat(LIMIT - 400))}\n\n${shown('small', 'S')}\n\n${NOT_SHOWN}.qwen/rules/more.md`,
   );
-  expect(rules.active).toContain(shown('small', 'S'));
-  expect(rules.active).not.toContain('yyy');
-  expect(rules.active).toMatch(/context limit: \.qwen\/rules\/more\.md$/);
-  expect(rules.baseline).not.toContain('context limit');
+  expect(rules.baseline).not.toContain(NOT_SHOWN);
 });
 
-it('stops a glob that would block the process and names its rule', async () => {
-  const rules = await open([
-    scoped('hostile', `${'*a'.repeat(12)}*b`, 'HOSTILE'),
-    scoped('sql', '*', 'STAR'),
-  ]);
-  const started = performance.now();
-  await rules.activate(...read('a'.repeat(200)), at('.'));
-  expect(performance.now() - started).toBeLessThan(5_000);
-  expect(rules.active).toBe(shown('sql', 'STAR'));
-  expect(rules.baseline).toBe(
-    'Rules not used because they are too complex: .qwen/rules/hostile.md',
+/** A glob that keeps its regular expression busy for hours. */
+const blocking = `${'*a'.repeat(12)}*b`;
+
+it('keeps the layers within the limit when they name many rules', async () => {
+  const name = (index: number) => `${'规'.repeat(78)}${100 + index}`;
+  const rules = await open(
+    Array.from({ length: 128 }, (_, index) =>
+      index < 64
+        ? file(name(index), 'x'.repeat(4_000))
+        : scoped(name(index), index < 70 ? blocking : '*', 'x'),
+    ),
   );
-  // It is not tried a second time.
+  await rules.activate(...read('a'.repeat(100)), at('.'));
+  expect(rules.baseline).toContain(NOT_SHOWN);
+  expect(rules.baseline).toContain(TOO_SLOW);
+  expect(Buffer.byteLength(rules.baseline)).toBeLessThanOrEqual(LIMIT);
+  expect(Buffer.byteLength(rules.active)).toBeLessThanOrEqual(LIMIT);
+});
+
+/** Runs a task and returns its time and the longest time it blocked the process. */
+async function timed(task: () => Promise<unknown>) {
+  let last = performance.now();
+  let blocked = 0;
+  const beat = () => {
+    blocked = Math.max(blocked, performance.now() - last);
+    last = performance.now();
+  };
+  const timer = setInterval(beat, 1);
+  const started = last;
+  await task();
+  beat();
+  clearInterval(timer);
+  return { total: performance.now() - started, blocked };
+}
+
+it('stops globs that would block the process, names their rules and uses the others', async () => {
+  const names = Array.from({ length: 100 }, (_, index) => `hostile-${index}`);
+  const rules = await open([
+    ...names.map((name) => scoped(name, blocking, 'HOSTILE')),
+    scoped('star', '*', 'STAR'),
+  ]);
+  const { total, blocked } = await timed(() =>
+    rules.activate(...read('a'.repeat(200)), at('.')),
+  );
+  // The limits are 1,000 ms and 100 ms. The rest is room for a busy machine.
+  expect(total).toBeLessThan(5_000);
+  expect(blocked).toBeLessThan(total / 2);
+  expect(rules.active).toBe(shown('star', 'STAR'));
+  expect(rules.baseline).toBe(
+    TOO_SLOW + names.map((name) => `.qwen/rules/${name}.md`).join(', '),
+  );
+  // They are not tried again.
   const directory = at('.');
   await rules.activate(...read('a'.repeat(200)), directory);
   expect(directory).not.toHaveBeenCalled();
+});
+
+it('names the rules that cannot be read in time when the Session opens', async () => {
+  const names = Array.from({ length: 6 }, (_, index) => `slow-${index}`);
+  const files = [
+    ...names.map((name) => scoped(name, '('.repeat(60_000), 'SLOW')),
+    scoped('sql', '**/*.sql', 'SQL'),
+    file('base', 'BASE'),
+  ];
+  let rules!: HostedWorkspaceRules;
+  const { total } = await timed(async () => (rules = await open(files)));
+  expect(total).toBeLessThan(5_000);
+  expect(rules.baseline).toBe(
+    `${shown('base', 'BASE')}\n\n${TOO_SLOW}${names.map((name) => `.qwen/rules/${name}.md`).join(', ')}`,
+  );
+  await rules.activate(...read('a.sql'), at('.'));
+  expect(rules.active).toBe(shown('sql', 'SQL'));
+});
+
+it('gives a rule a second try after a stall of the machine', async () => {
+  const rules = await open([
+    scoped('all', '*', 'ALL'),
+    scoped('sql', '*.sql', 'SQL'),
+  ]);
+  const run = vi.spyOn(Script.prototype, 'runInContext');
+  run.mockImplementationOnce(() => {
+    // Longer than all tries together may take.
+    const end = performance.now() + 1_100;
+    while (performance.now() < end);
+    throw new Error('Script execution timed out after 5ms');
+  });
+  await rules.activate(...read('a.sql'), at('.'));
+  expect(run).toHaveBeenCalledTimes(3);
+  run.mockRestore();
+  expect(rules.active).toBe(`${shown('all', 'ALL')}\n\n${shown('sql', 'SQL')}`);
+  expect(rules.baseline).toBe('');
+});
+
+it('activates nothing when the active rules cannot be saved', async () => {
+  const rules = await open([scoped('sql', '*.sql', 'SQL')]);
+  const commit = vi
+    .spyOn(session.authority, 'commitDomainRecord')
+    .mockRejectedValueOnce(new Error('store unavailable'));
+  await expect(rules.activate(...read('a.sql'), at('.'))).rejects.toThrow(
+    'store unavailable',
+  );
+  expect(rules.active).toBe('');
+  commit.mockRestore();
+  await rules.activate(...read('a.sql'), at('.'));
+  expect(rules.active).toBe(shown('sql', 'SQL'));
 });
 
 it('refuses a stored record that is not a set of rules', async () => {

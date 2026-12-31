@@ -158,8 +158,10 @@ worker 只遍历 `.qwen/rules`，沿用现有的分页、深度、条目和时�
 因此，即使上一个 Harness 停在保存结果与保存 `rules_state` 之间，下一个 Harness 也会得到
 同样的状态。
 
-**哪些路径算数。** Harness 使用本地调度器所用的路径参数（`extractToolFilePaths`）：
-`read_file`、`write_file`、`edit`，以及 `glob` 的搜索根目录和模式。以下不算：
+**哪些路径算数。** Harness 使用本地调度器所用的路径参数（`extractToolFilePaths`），工具
+清单也与本地相同且固定：读取、写入、编辑、notebook 编辑、`ls`、`grep`、`glob`（根目录和
+模式）、LSP，以及两个图片工具。与 CLI 不同，它不使用工具结果中的路径，例如 `grep` 找到的
+文件。以下也不算：
 
 - 失败或被拒绝的调用；
 - `tool-result://` 引用；
@@ -181,21 +183,28 @@ Broker 已经在 `/runtimes:capabilities` 的 `workspaceContext` 中返回工作
 活动期间工作目录不能改变，因此一次回答就够了。但它不能保存给之后的 Turn 使用，因为工作
 目录可能在两个 Turn 之间改变。
 
-旧服务端不发送 `projectRelative`，此时 Harness 直接使用工作目录。如果该请求没有得到
-回答，Harness 会重复请求，最多三分钟，之后使 Turn 失败，因为规则不能在没有任何提示的
-情况下被漏掉。
+旧服务端不发送 `projectRelative`，此时 Harness 直接使用工作目录。如果 Broker 没有回答，
+或返回服务端错误，Harness 会重复请求，最多三分钟，之后使 Turn 失败，因为规则不能在没有
+任何提示的情况下被漏掉。
 
 匹配是纯字符串操作，glob 选项与本地相同。绝对路径、离开 Workspace 根目录的路径以及根目录
 本身都不匹配任何规则。
 
 **时间限制。** 在本地，缓慢的 glob 只影响写下它的用户。在 Hosted 中，glob 来自租户，却在
 多个租户共享的 Harness 中匹配，而匹配 `*a*a*a*a*a*a*a*a*b` 这样的模式可能使它阻塞数
-分钟。因此 Harness 在单独的 V8 上下文中解析和匹配，并在 100 毫秒后中止。在那里被中止或
-失败的规则，在 Session 处于附加状态期间不再使用。此时基线规则层以一行文字结尾并列出其
-名称：
+分钟。因此 Harness 在单独的、可以中止的 V8 上下文中解析和匹配。以下限制分别适用于打开
+Session 和每一轮工具调用：
+
+- 每条规则先尝试 5 毫秒，因此缓慢的规则会给其他所有规则留出时间。
+- 之后，被中止的规则再尝试一次，最多 100 毫秒，因为机器繁忙时任何规则都可能偶尔变慢。
+- 所有尝试合计 1 秒。
+- 尝试累计最多 100 毫秒后，Harness 就让其他 Session 运行。
+
+正常规则所需时间不到 1 毫秒。未能在这些限制内完成或检查失败的规则，在 Session 处于附加
+状态期间不再使用。此时基线规则层以一行文字结尾并列出其名称：
 
 ```text
-Rules not used because they are too complex: .qwen/rules/slow.md
+Rules not used because checking them takes too long: .qwen/rules/slow.md
 ```
 
 ### 7. 在模型请求中的位置
@@ -245,8 +254,8 @@ SQL_MARKER
   `invalid_request` 拒绝，导入时则跳过。
 - 导入会在 `skipped` 中列出未纳入的文件及各自的原因。如果扫描在看完所有文件之前停止，
   `truncated` 为 true。
-- 规则路由的请求体上限为 640 KiB；`workspace:materialize-external` 的请求体上限从
-  640 KiB 增加到 1,280 KiB。
+- 规则路由的请求体上限为 1,280 KiB，因此达到上限的记录也能放下；
+  `workspace:materialize-external` 的请求体上限从 640 KiB 增加到同样的值。
 
 最后两个上限由 Harness 执行，因为只有 Harness 知道哪些规则是条件规则。它按名称顺序放入
 基线规则，按激活顺序放入已激活的规则。放不下的规则整条不放，后面的规则仍会继续尝试。规则
@@ -258,7 +267,10 @@ SQL_MARKER
 Rules not shown because of the context limit: .qwen/rules/large.md
 ```
 
-上下文用量增加 `Workspace rules` 和 `Active rules` 两个条目。这行文字包含在条目中，因此
+这行文字和关于缓慢规则的那行文字都计入 64 KiB。所有名称的空间从一开始就预留，因此之后
+出现的文字不会挤掉先前已显示的规则。
+
+上下文用量增加 `Workspace rules` 和 `Active rules` 两个条目。这些文字包含在条目中，因此
 调用方既能看到开销，也能看到缺少了什么。
 
 ### 9. 混合版本
@@ -309,8 +321,9 @@ Rules not shown because of the context limit: .qwen/rules/large.md
   的损坏值会被当作不匹配任何文件的 glob，因此该规则永远不会激活。
 - **中断的 Turn。** 如果 Turn 在一轮结果保存之后、`rules_state` 保存之前被取消，规则会
   保持未激活，直到下一次匹配的调用。如果在那之后才被取消，规则保持已激活。
-- **过于复杂的规则。** 时间限制受 Harness 负载影响，因此接近限制的规则可能在一个 Harness
-  中被使用，而在另一个 Harness 中被排除。
+- **缓慢的规则。** 时间限制受 Harness 负载影响，因此接近限制的规则可能在一个 Harness
+  中被使用，而在另一个 Harness 中被排除。如果缓慢的规则很多，第二次尝试的时间会用完，需要
+  5 到 100 毫秒的规则也可能被排除。
 - **存储与内存。** 与 Skill 一样，每个 Session 存储自己的一份规则，最多 1 MiB；Session
   处于附加状态期间，Harness 会把规则保留在内存中。每个 Session 的实测值：10 条 3 KB 的规则
   约 70 KB，达到上限时约 750 KB。
@@ -344,7 +357,7 @@ schema 及其 Java 副本。从其他系统导入的 Session 与 Workspace 指�
 - 固定：在两个 Session 之间同步、同步之后的子 Session，以及 worktree 中的 Session。
 - Harness：每个路径工具的激活；失败的调用、Shell 命令、`tool-result://` 和扩展文件不会
   激活；离开根目录的路径；两个 Turn 之间工作目录改变；第二次匹配；同一轮匹配多条规则；
-  以及被时间限制中止的 glob。
+  以及数量超过时间限制的缓慢 glob，同时有一条仍须生效的正常规则。
 - 一致性：同样的规则文件和路径，在本地注册表和 Harness 中得到同样的匹配。
 - 恢复：在保存 `rules_state` 之前和之后停止、由另一个 Harness 接管、等待审批，以及 Turn
   内和 Turn 之间的压缩。

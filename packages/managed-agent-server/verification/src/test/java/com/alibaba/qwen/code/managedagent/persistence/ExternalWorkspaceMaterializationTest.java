@@ -1551,6 +1551,12 @@ class ExternalWorkspaceMaterializationTest {
                 "idempotency_conflict");
         conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", null),
                 "idempotency_conflict");
+
+        // So does adding rules, which that receipt cannot have covered.
+        conflict(() -> store.materialize("tenant", "workspace", "Name", "owner", "legacy-key", rootFiles,
+                List.of(new WorkspaceRules.RuleFile(".qwen/rules/base.md", "rule"))), "idempotency_conflict");
+        assertThat(jdbc.queryForObject("SELECT rules_revision FROM ma_workspace WHERE workspace_id = 'workspace'",
+                Long.class)).isNull();
     }
 
     private void register(String tenant, String workspace) {

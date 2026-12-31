@@ -1179,8 +1179,9 @@ describe('verifyRecoverySession', () => {
     [{ files: [{ name: '.qwen/rules/a.md', text: 'A' }] }, ['a'], undefined],
     [{ files: [{ name: '.qwen/rules/a.md' }] }, ['a'], 'rules are invalid'],
     [{ files: [] }, ['a', 'a'], 'active rules are invalid'],
+    [{ files: [], pad: 'x'.repeat(1024 * 1024) }, ['a'], 'rules exceed 1 MiB'],
   ])(
-    'verifies the pinned rules and the active ones: %j %j',
+    'verifies the pinned rules and the active ones: %.60j %j',
     async (rules, active, error) => {
       const bytes = Buffer.from(JSON.stringify(rules));
       const workspaceRulesRef: ManagedSessionDurableRef = {

@@ -25,6 +25,7 @@ import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -168,9 +169,15 @@ class ManagedRulesStoreTest {
             mvc.perform(operator(post(path)).content(body)).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.error.code").value("invalid_request"));
         }
-        mvc.perform(operator(post(path)).content(" ".repeat(640 * 1024 + 1))).andExpect(status().isPayloadTooLarge())
+        // A client may escape characters that the record keeps as they are, so a body can be larger than the record.
+        String escaped = "\\u0061".repeat(WorkspaceRules.MAX_FILE_BYTES);
+        mvc.perform(operator(post(path)).content("{\"expectedRevision\":1,\"ruleFiles\":["
+                + IntStream.range(0, 3).mapToObj(index -> "{\"name\":\".qwen/rules/" + index + ".md\",\"text\":\""
+                        + escaped + "\"}").collect(Collectors.joining(",")) + "]}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.files.length()").value(3));
+        mvc.perform(operator(post(path)).content(" ".repeat(1280 * 1024 + 1))).andExpect(status().isPayloadTooLarge())
                 .andExpect(jsonPath("$.error.code").value("rules_too_large"));
-        assertThat(store.rules("tenant", "ws").revision()).isEqualTo(1L);
+        assertThat(store.rules("tenant", "ws").revision()).isEqualTo(2L);
     }
 
     private void accepted(List<RuleFile> files) {

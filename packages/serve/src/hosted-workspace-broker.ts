@@ -521,14 +521,20 @@ export class HostedWorkspaceBroker {
       }));
   }
 
-  /** With a `turnSignal`, a request that got no answer is repeated. */
+  /** With a `turnSignal`, the read is repeated while the Broker is out. */
   async readWorkspaceContext(turnSignal?: AbortSignal): Promise<{
     cwdRelative: string;
     contextRevision: string;
     projectRelative?: string;
   } | null> {
     const response = await (turnSignal
-      ? this.repeatRequest('/runtimes:capabilities', {}, turnSignal, true)
+      ? this.repeatRequest(
+          '/runtimes:capabilities',
+          {},
+          turnSignal,
+          true,
+          isBrokerOutage,
+        )
       : this.harnessRequest('/runtimes:capabilities', {}));
     this.readRuntime(response);
     if (response['workspaceContext'] == null) return null;
@@ -1773,15 +1779,17 @@ export class HostedWorkspaceBroker {
   }
 
   /**
-   * Repeats a request that the Broker deduplicates until it gets an answer,
-   * for up to `BROKER_CLAIM_WAIT_MS` over all attempts. An aborted
-   * `turnSignal` ends the repeats, never a request in flight.
+   * Repeats a request that the Broker deduplicates while `repeats` accepts its
+   * failure, by default until it gets an answer, for up to
+   * `BROKER_CLAIM_WAIT_MS` over all attempts. An aborted `turnSignal` ends the
+   * repeats, never a request in flight.
    */
   private async repeatRequest(
     path: string,
     body: Record<string, unknown>,
     turnSignal?: AbortSignal,
     harnessScoped = false,
+    repeats: (cause: unknown) => boolean = isBrokerTransportFailure,
   ): Promise<Record<string, unknown>> {
     const end = Date.now() + BROKER_CLAIM_WAIT_MS;
     for (;;) {
@@ -1797,7 +1805,7 @@ export class HostedWorkspaceBroker {
         );
       } catch (cause) {
         if (
-          !isBrokerTransportFailure(cause) ||
+          !repeats(cause) ||
           turnSignal?.aborted ||
           Date.now() >= end - BROKER_REQUEST_TIMEOUT_MS
         )

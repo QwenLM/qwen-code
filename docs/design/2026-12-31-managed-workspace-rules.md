@@ -180,8 +180,10 @@ stopped between the results and `rules_state`, the next one therefore reaches th
 same state.
 
 **Which paths count.** The Harness uses the path arguments that the local
-scheduler uses (`extractToolFilePaths`): `read_file`, `write_file`, `edit`, and
-the search root and pattern of `glob`. These do not count:
+scheduler uses (`extractToolFilePaths`), for the same fixed list of tools: read,
+write, edit, notebook edit, `ls`, `grep`, `glob` (its root and its pattern), LSP,
+and the two image tools. Unlike the CLI, it does not use the paths in a tool
+result, such as the files that `grep` found. These do not count either:
 
 - failed or refused calls;
 - a `tool-result://` reference;
@@ -207,9 +209,9 @@ active, so one answer is enough. It must not be saved for later Turns, because i
 can change between them.
 
 An older server does not send `projectRelative`; the Harness then uses the
-working directory itself. If the request gets no answer, the Harness repeats it
-for up to three minutes and then fails the Turn, because a rule must not be
-missed without a sign.
+working directory itself. If the Broker does not answer or fails with a server
+error, the Harness repeats the request for up to three minutes and then fails the
+Turn, because a rule must not be missed without a sign.
 
 The match is a pure string operation with the same glob options as locally. An
 absolute path, a path that leaves the Workspace root, and the root itself match
@@ -218,12 +220,22 @@ nothing.
 **Time limit.** Locally, a slow glob harms only the user who wrote it. In Hosted,
 the globs come from tenants and are matched in a Harness that many tenants share,
 and matching a pattern such as `*a*a*a*a*a*a*a*a*b` can block it for minutes.
-The Harness therefore parses and matches in a separate V8 context that is stopped
-after 100 ms. It no longer uses a rule that is stopped or fails there while the
-Session is attached. The baseline layer then ends with a line that names it:
+The Harness therefore parses and matches in a separate V8 context that can be
+stopped. The limits hold for the opening of a Session and for each round of tool
+calls:
+
+- Each rule gets a first try of 5 ms, so slow rules leave time for all the others.
+- A rule that was stopped gets a second try of up to 100 ms after that, because a
+  busy machine can make any rule slow once.
+- All tries together get 1 second.
+- After at most 100 ms of tries, the Harness lets other Sessions run.
+
+A normal rule needs less than 1 ms. A rule that did not finish within these limits,
+or whose check fails, is not used while the Session is attached. The baseline
+layer then ends with a line that names it:
 
 ```text
-Rules not used because they are too complex: .qwen/rules/slow.md
+Rules not used because checking them takes too long: .qwen/rules/slow.md
 ```
 
 ### 7. Place in the model request
@@ -274,8 +286,9 @@ for one Turn does not change the rules, and the other way round.
   or malformed Unicode is refused with `invalid_request`, or skipped by an import.
 - An import lists what it left out in `skipped`, each with a reason. `truncated`
   is true if the scan stopped before it saw every file.
-- The body limit is 640 KiB for the rules route and grows from 640 KiB to
-  1,280 KiB for `workspace:materialize-external`.
+- The body limit is 1,280 KiB for the rules route, so that a record at its limit
+  fits. For `workspace:materialize-external` it grows from 640 KiB to the same
+  value.
 
 The last two limits are applied by the Harness, because only the Harness knows
 which rules are conditional. It takes baseline rules in name order and active
@@ -289,7 +302,11 @@ When a rule is left out, the layer ends with one line that names it:
 Rules not shown because of the context limit: .qwen/rules/large.md
 ```
 
-Context usage gets the entries `Workspace rules` and `Active rules`. The line is
+This line and the one about slow rules count towards the 64 KiB. Room for all the
+names is kept from the start, so a later line never pushes out a rule that was
+shown before.
+
+Context usage gets the entries `Workspace rules` and `Active rules`. The lines are
 part of them, so a caller sees both the cost and what is missing.
 
 ### 9. Mixed versions
@@ -354,8 +371,10 @@ A Harness that supports rules advertises `workspace-rules/1`.
 - **Interrupted Turn.** If a Turn is cancelled after the results of a round are
   saved and before `rules_state` is, the rule stays inactive until the next
   matching call. If it is cancelled later, the rule stays active.
-- **Too complex rules.** The time limit depends on the load of the Harness, so a
-  rule near the limit can be used in one Harness and left out in another.
+- **Slow rules.** The time limits depend on the load of the Harness, so a rule near
+  the limit can be used in one Harness and left out in another. If many rules are
+  slow, the time for second tries runs out, and a rule that needs between 5 ms and
+  100 ms can be left out too.
 - **Storage and memory.** Each Session stores its own copy of the rules, up to
   1 MiB, as it does for Skills, and the Harness keeps them in memory while the
   Session is attached. Measured per Session: about 70 KB for 10 rules of 3 KB, and
@@ -402,7 +421,8 @@ instructions.
 - Harness: activation for each path tool; no activation for failed calls, Shell
   commands, `tool-result://` and extension files; a path that leaves the root; a
   changed working directory between two Turns; a second match; several rules that
-  match in one round; and a glob that is stopped by the time limit.
+  match in one round; and more slow globs than the time limit allows, together with
+  a normal one that must still work.
 - Parity: the same rule files and paths give the same matches in the local
   registry and in the Harness.
 - Recovery: a stop before and after `rules_state` is saved, a takeover by another

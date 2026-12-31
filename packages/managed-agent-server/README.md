@@ -576,7 +576,8 @@ new Session starts without rules.
   only Sessions created afterwards. Everyone who can read the Workspace's Sessions
   can see the effect of its rules.
 - One model request holds up to 64 KiB of rules without `paths` and 64 KiB of
-  active ones. A rule that does not fit is left out whole and named in the prompt.
+  active ones. A rule that does not fit is left out whole and named in the prompt,
+  and so is a rule whose text or `paths` take too long to check.
 
 Rules are not imported from `LOCAL` and `SSH_LOCAL` storage yet. See the
 [design](../../docs/design/2026-12-31-managed-workspace-rules.md).

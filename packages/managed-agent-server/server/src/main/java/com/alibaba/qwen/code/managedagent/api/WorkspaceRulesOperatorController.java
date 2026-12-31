@@ -24,7 +24,7 @@ import java.util.List;
 @RestController
 public final class WorkspaceRulesOperatorController {
     private static final String PATH = "/internal/managed-workspaces/v1/workspaces/{workspaceId}/rules";
-    private static final int BODY_LIMIT = 640 * 1024;
+    private static final int BODY_LIMIT = 1280 * 1024;
     private final ManagedRulesStore store;
     private final ManagedAgentProperties properties;
     private final ServerProperties server;

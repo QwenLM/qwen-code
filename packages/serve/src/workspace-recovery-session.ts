@@ -1151,6 +1151,7 @@ export async function verifyRecoverySession(
       requireValue(bytes.byteLength <= 64 * 1024, 'instructions exceed 64 KiB');
       new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } else if (ref.kind === 'managed-workspace-rules') {
+      requireValue(bytes.byteLength <= 1024 * 1024, 'rules exceed 1 MiB');
       parseHostedRules(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } else if (ref.kind === 'managed-agent-skills') {
       await readHostedSkills(ref, { read: async () => bytes });
