@@ -13,7 +13,14 @@ import {
 } from './AskUserQuestionDialog.js';
 import type { ToolAskUserQuestionConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
-import { renderWithProviders } from '../../../test-utils/render.js';
+import {
+  renderWithProviders,
+  withProviders,
+} from '../../../test-utils/render.js';
+import {
+  createQuestionDraftCache,
+  QuestionDraftContext,
+} from '../../contexts/question-draft-context.js';
 import { setLanguageAsync } from '../../../i18n/index.js';
 import stripAnsi from 'strip-ansi';
 import { act } from 'react';
@@ -613,6 +620,124 @@ describe('<AskUserQuestionDialog />', () => {
         expect(clean(lastFrame())).toContain('❯ 4.');
       });
 
+      unmount();
+    });
+  });
+
+  describe('pending question drafts', () => {
+    const renderPending = (details: ToolAskUserQuestionConfirmationDetails) => {
+      const drafts = createQuestionDraftCache();
+      const question = (request: ToolAskUserQuestionConfirmationDetails) => (
+        <QuestionDraftContext.Provider value={drafts}>
+          <AskUserQuestionDialog
+            confirmationDetails={request}
+            availableWidth={80}
+            onConfirm={request.onConfirm}
+          />
+        </QuestionDraftContext.Provider>
+      );
+      const view = renderWithProviders(question(details));
+      const show = (request: ToolAskUserQuestionConfirmationDetails) =>
+        view.rerender(withProviders(question(request)));
+      const remount = async () => {
+        // Virtualized history unmounts the row when it scrolls out of range.
+        view.rerender(withProviders(<></>));
+        await waitForFrame(() =>
+          expect(clean(view.lastFrame()).trim()).toBe(''),
+        );
+        show(details);
+      };
+      return { ...view, remount, show };
+    };
+
+    it('restores a multi-select draft and submits each edit exactly once', async () => {
+      const details = createConfirmationDetails({
+        questions: [createSingleQuestion({ multiSelect: true })],
+      });
+      const { stdin, lastFrame, remount, show, unmount } =
+        renderPending(details);
+      await waitForFrame(() =>
+        expect(clean(lastFrame())).toContain('❯ [ ] 1. Red'),
+      );
+      act(() => {
+        stdin.write(' ');
+      });
+      act(() => {
+        stdin.write('4');
+      });
+      await waitForFrame(() =>
+        expect(clean(lastFrame())).toContain('❯ [ ] 4.'),
+      );
+      await writeText(stdin, 'Purple');
+      const expectDraft = (text: string) =>
+        waitForFrame(() => {
+          expect(clean(lastFrame())).toContain('[✓] 1. Red');
+          const row = clean(lastFrame())
+            .split('\n')
+            .find((line) => line.includes('❯ [✓] 4.'));
+          expect(row?.trim()).toBe('❯ [✓] 4. > ' + text);
+        });
+      await expectDraft('Purple');
+      await remount();
+      await expectDraft('Purple');
+      await writeText(stdin, '!');
+      await expectDraft('Purple!');
+      await remount();
+      await expectDraft('Purple!');
+      expect(details.onConfirm).not.toHaveBeenCalled();
+      await writeText(stdin, '\r');
+      expect(details.onConfirm).toHaveBeenCalledTimes(1);
+      expect(details.onConfirm).toHaveBeenCalledWith(
+        ToolConfirmationOutcome.ProceedOnce,
+        { answers: { 0: 'Red, Purple!' } },
+      );
+
+      show(createConfirmationDetails({ questions: details.questions }));
+      await waitForFrame(() => {
+        expect(clean(lastFrame())).toContain('❯ [ ] 1. Red');
+        expect(clean(lastFrame())).not.toContain('Purple');
+      });
+      unmount();
+    });
+
+    it('keeps a write-in answer distinct from a matching recommended option on remount', async () => {
+      const details = createConfirmationDetails({
+        questions: [
+          createSingleQuestion({
+            options: [
+              { label: 'Red', description: 'Warm', recommended: true },
+              { label: 'Blue', description: 'Cool' },
+            ],
+          }),
+          createSingleQuestion({ header: 'Other', question: 'Another color?' }),
+        ],
+      });
+      const { stdin, lastFrame, remount, unmount } = renderPending(details);
+      await waitForFrame(() =>
+        expect(clean(lastFrame())).toContain('Red (Recommended)'),
+      );
+      act(() => {
+        stdin.write('3');
+      });
+      await waitForFrame(() => expect(clean(lastFrame())).toContain('❯ 3.'));
+      await writeText(stdin, 'Red');
+      await waitForFrame(() =>
+        expect(clean(lastFrame())).toContain('3. > Red'),
+      );
+      stdin.write('\r');
+      await waitForFrame(() =>
+        expect(clean(lastFrame())).toContain('Another color?'),
+      );
+      await remount();
+      await waitForFrame(() =>
+        expect(clean(lastFrame())).toContain('Another color?'),
+      );
+      stdin.write('2');
+      await waitForFrame(() => {
+        const review = clean(lastFrame());
+        expect(review).toMatch(/Color: Red[ \t]*$/m);
+        expect(review).toContain('Other: Blue');
+      });
       unmount();
     });
   });
