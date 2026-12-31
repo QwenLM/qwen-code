@@ -5862,7 +5862,7 @@ describe('worktree snapshot restore in the session overview', () => {
       ],
       loading: false,
     };
-    render();
+    render({ workspaceCwd: cwd });
   }
 
   function restoreButton(): HTMLButtonElement {

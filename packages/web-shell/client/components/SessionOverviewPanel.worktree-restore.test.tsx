@@ -131,6 +131,7 @@ describe('SessionOverviewPanel worktree snapshot restore handoff and errors', ()
             <SessionOverviewPanel
               onBack={vi.fn()}
               onOpenSession={onOpenSession}
+              workspaceCwd={cwd}
             />
           </WebShellPortalRootContext.Provider>
         </I18nProvider>,

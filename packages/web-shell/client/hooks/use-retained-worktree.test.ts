@@ -131,6 +131,21 @@ it.each(['success', 'workspace', 'session', 'client', 'navigation'])(
   },
 );
 
+it('reports a submit error after the restored session has opened as a send failure', async () => {
+  const s = fixture();
+  const error = new Error('send failed');
+  s.actions.loadSession.mockImplementationOnce(async () => s.rerender(s.bound));
+  s.submit.mockImplementationOnce(() => {
+    throw error;
+  });
+  await act(async () => {
+    s.send();
+  });
+  expect(s.submit).toHaveBeenCalledOnce();
+  expect(s.failed).toHaveBeenCalledExactlyOnceWith(error, 'send');
+  expect(s.commit).not.toHaveBeenCalled();
+});
+
 it.each(['resolve', 'reject'])(
   'allows a fresh send after editing during a page lookup: %s',
   async (outcome) => {

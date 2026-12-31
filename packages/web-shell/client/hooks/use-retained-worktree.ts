@@ -26,7 +26,7 @@ import type { WebShellLanguage } from '../i18n-language.js';
 
 type Target = NonNullable<DaemonConnectionState['retainedWorktree']>;
 
-export type RetainedWorktreeFailureStage = 'restore' | 'open';
+export type RetainedWorktreeFailureStage = 'restore' | 'open' | 'send';
 
 export const retainedWorktreeHint: Record<WebShellLanguage, string> = {
   en: 'This worktree was reclaimed. Restore its snapshot to continue.',
@@ -169,7 +169,7 @@ export function useRetainedWorktree(
           session: restoredSession,
           current: sameVisit,
           resume: (send) =>
-            resumeEditorSubmit(args, send, (error) => onFailure(error, 'open')),
+            resumeEditorSubmit(args, send, (error) => onFailure(error, 'send')),
         };
       }
     } catch (error) {

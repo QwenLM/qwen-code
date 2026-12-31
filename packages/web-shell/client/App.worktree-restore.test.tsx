@@ -18,6 +18,9 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { act } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { reportRetainedRestoreFailure } from './App-retained-worktree';
+import { WorktreeSnapshotUnavailableError } from './hooks/hibernate-send';
+import { getTranslator } from './i18n';
 
 const canLeave = vi.hoisted(() => vi.fn(() => true));
 vi.mock('./hooks/useInboxLeaveGuard', () => ({
@@ -103,6 +106,23 @@ describe('App — overview restore handoff', () => {
 });
 
 describe('App — retained worktree restore', () => {
+  it.each([
+    [
+      'restore',
+      new WorktreeSnapshotUnavailableError(),
+      'worktreeRestore.unavailable',
+    ],
+    ['send', new Error('private submit detail'), 'chat.failedToSend'],
+  ] as const)(
+    'uses the localized %s feedback for local failures',
+    (stage, error, key) => {
+      const t = getTranslator('en');
+      const onToast = vi.fn();
+      reportRetainedRestoreFailure(error, t, vi.fn(), onToast, stage);
+      expect(onToast).toHaveBeenCalledExactlyOnceWith('error', t(key));
+    },
+  );
+
   it.each([
     [
       new DaemonHttpError(

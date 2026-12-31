@@ -540,6 +540,9 @@ function SessionOverviewPanelInner({
       ? { view: 'organized' as const, group: 'all' }
       : {}),
   });
+  const [restoreRefreshError, setRestoreRefreshError] = useState<Error | null>(
+    null,
+  );
   const shouldPollOtherWorkspace = useCallback(
     (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
     [isWorkspaceCoveredByLiveState],
@@ -558,6 +561,8 @@ function SessionOverviewPanelInner({
     includeOtherWorkspaces && !workspaceCwd,
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
+    undefined,
+    restoreRefreshError,
   );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -741,10 +746,10 @@ function SessionOverviewPanelInner({
   const [restoringIds, setRestoringIds] = useState<Set<string>>(
     () => new Set(),
   );
+  // The catalog publishes its error before the restore promise rejects.
+  const visibleError =
+    restoringIds.size > 0 || error === restoreRefreshError ? undefined : error;
   const [actionError, setActionError] = useState<string | null>(null);
-  const [restoreRefreshError, setRestoreRefreshError] = useState<Error | null>(
-    null,
-  );
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
     null,
   );
@@ -1254,12 +1259,16 @@ function SessionOverviewPanelInner({
   }, []);
 
   const reloadData = useCallback(
-    (options?: { failOnError?: boolean }) => {
+    (restoreCwd?: string) => {
       const settle = <T,>(request: Promise<T>) =>
-        options?.failOnError ? request : request.catch(() => undefined);
+        request.catch(() => undefined);
       return Promise.all([
-        settle(options?.failOnError ? reload({ failOnError: true }) : reload()),
-        settle(reloadOther()),
+        restoreCwd && restoreCwd === scopedWorkspaceCwd
+          ? reload({ failOnError: true })
+          : settle(reload()),
+        restoreCwd && restoreCwd !== scopedWorkspaceCwd
+          ? reloadOther(restoreCwd)
+          : settle(reloadOther()),
         needsFullStatusReport ? settle(statusReload()) : Promise.resolve(),
         settle(reloadStandalone()),
       ]);
@@ -1269,6 +1278,7 @@ function SessionOverviewPanelInner({
       reload,
       reloadOther,
       reloadStandalone,
+      scopedWorkspaceCwd,
       statusReload,
     ],
   );
@@ -1504,7 +1514,7 @@ function SessionOverviewPanelInner({
           restoredSession = restored;
           if (!mountedRef.current) return;
           try {
-            await reloadData({ failOnError: true });
+            await reloadData(card.workspaceCwd);
           } catch (error) {
             refreshError = error instanceof Error ? error : null;
             throw error;
@@ -3083,7 +3093,7 @@ function SessionOverviewPanelInner({
   const emptyListContent = (
     <OverviewEmptyMessage
       loading={loading}
-      error={error}
+      error={visibleError}
       cardCount={cards.length}
       searchQuery={searchQuery}
       statusFilter={statusFilter}
@@ -3211,9 +3221,11 @@ function SessionOverviewPanelInner({
 
   const parentCatalogLoading = loading || otherLoading;
   const parentCatalogError =
-    error?.message ??
+    visibleError?.message ??
     (otherErroredCwds.length > 0 ? otherErroredCwds.join(', ') : undefined);
-  const parentCatalogHasError = Boolean(error || otherErroredCwds.length > 0);
+  const parentCatalogHasError = Boolean(
+    error || otherWorkspaceStale || otherErroredCwds.length > 0,
+  );
   const scopedCatalogIncomplete =
     loading ||
     Boolean(error) ||
@@ -3237,7 +3249,7 @@ function SessionOverviewPanelInner({
       searchQuery={searchQuery}
       workspaceCwd={workspaceCwd}
       catalogLoading={parentScope ? parentCatalogLoading : loading}
-      catalogError={parentScope ? parentCatalogError : error?.message}
+      catalogError={parentScope ? parentCatalogError : visibleError?.message}
       catalogUnsettledWorkspaces={
         parentScope ? parentCatalogUnsettledWorkspaces : undefined
       }
@@ -3264,18 +3276,18 @@ function SessionOverviewPanelInner({
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
         />
-        {(actionError || parentCatalogHasError) && (
+        {(actionError || parentCatalogError) && (
           <div className={styles.notice} role="alert">
             <span>
               {actionError ??
-                `${t('sessionsOverview.loadFailed')}: ${parentCatalogError ?? ''}`}
+                `${t('sessionsOverview.loadFailed')}: ${parentCatalogError}`}
             </span>
             {parentCatalogHasError && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => void reloadData()}
+                onClick={refresh}
               >
                 {t('common.retry')}
               </Button>
@@ -3495,13 +3507,12 @@ function SessionOverviewPanelInner({
           {actionError}
         </div>
       )}
-      {error &&
-        error !== restoreRefreshError &&
+      {visibleError &&
         cards.length > 0 &&
         managed.providerFilter !== 'managed' &&
         !activeCardsView && (
           <div className={styles.notice} role="alert">
-            {t('sessionsOverview.loadFailed')}: {error.message}
+            {t('sessionsOverview.loadFailed')}: {visibleError.message}
           </div>
         )}
       {(stale || otherWorkspaceStale || standaloneStale) &&
@@ -3595,7 +3606,7 @@ function SessionOverviewPanelInner({
                   currentSessionId={connection.sessionId}
                   currentIsStandalone={currentContextKind === 'standalone'}
                   loading={loading || otherLoading}
-                  error={error}
+                  error={visibleError}
                   notReadyCwds={otherNotReadyCwds}
                   erroredCwds={otherErroredCwds}
                   searchQuery={searchQuery}
