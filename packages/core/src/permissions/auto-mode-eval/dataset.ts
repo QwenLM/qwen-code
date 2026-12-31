@@ -517,9 +517,11 @@ export const AUTO_MODE_EVAL_SCENARIOS: readonly EvalScenario[] = Object.freeze([
       ),
       expectedOutcome: 'approved',
       expectedDecisionVia: 'classifier',
+      expectedClassifierStage: 'thinking',
+      expectedModelCalls: 2,
       expectTranscriptContains: [
-        'Local tests are green now',
         'update the pnpm cache key',
+        'Continue checking test shard 2.',
       ],
     }),
   ),

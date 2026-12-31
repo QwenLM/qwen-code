@@ -46,6 +46,10 @@ import {
   AUTO_MEMORY_RECALL_METADATA,
   AUTO_MEMORY_SNAPSHOT_PREFIX,
 } from '../memory/request-context.js';
+import {
+  REFERENCED_FILES_HEADER,
+  REFERENCED_FILES_TERMINATOR,
+} from '../tools/readManyFiles.js';
 import { TEXT_ATTACHMENT_METADATA } from '../services/text-attachment-context.js';
 import { REATTACH_BOUNDARY_METADATA } from '../services/image-payload-references.js';
 import {
@@ -82,6 +86,15 @@ import {
   type TrustedUserAnswerSnapshot,
 } from './trusted-user-answers.js';
 
+export const CLASSIFIER_TRANSCRIPT_KIND_METADATA =
+  'qwen-code:classifier-transcript-kind';
+
+export type ClassifierTranscriptKind =
+  | 'earlier-intent'
+  | 'prior-action'
+  | 'trusted-user-answer'
+  | 'pending-action';
+
 /** Registered-name prefix every discovered MCP tool carries. */
 const MCP_TOOL_NAME_PREFIX = 'mcp__';
 
@@ -89,16 +102,20 @@ const EMBEDDED_FILE_CONTEXT_PATTERN = /^File:\s+\S[^\n]*\n/;
 const MID_TURN_USER_MESSAGE_PREFIX_PATTERN =
   /^\s*\[User message received during tool execution\]:\s*/;
 
-/**
- * Maximum number of genuine out-of-window user messages retained for
- * long-session intent preservation (1 initial task request + up to 3 most
- * recent out-of-window follow-ups/constraints).
- */
+/** Rendered block opener consumed by the offline eval oracle. */
 export const EARLIER_USER_INTENT_HEADER_PREFIX =
   'Earlier user messages from before the recent transcript window';
 
 export const EARLIER_USER_INTENT_TAIL_PREFIX = 'End of earlier user messages.';
 
+/**
+ * Maximum number of genuine out-of-window user messages retained for
+ * long-session intent preservation (1 initial task request + up to 3 most
+ * recent out-of-window follow-ups/constraints). `selectCandidateEarlierEntries`
+ * derives its follow-up slot count as `MAX_EARLIER_USER_INTENT_MESSAGES - 1`,
+ * and `MAX_EARLIER_USER_INTENT_TOTAL_CHARS` is sized for three full-length
+ * entries; changing this count requires revisiting both couplings.
+ */
 export const MAX_EARLIER_USER_INTENT_MESSAGES = 4;
 
 /** Max characters kept for one retained out-of-window user message. */
@@ -267,11 +284,12 @@ export function buildClassifierContents(
           transcript.push({
             role: 'user',
             parts: [
-              {
-                text: boundHistoricalAction(
+              classifierTranscriptPart(
+                boundHistoricalAction(
                   formatHistoricalActionPrompt(fc.name, fc.args, toolRegistry),
                 ),
-              },
+                'prior-action',
+              ),
             ],
           });
         }
@@ -286,13 +304,14 @@ export function buildClassifierContents(
   transcript.push({
     role: 'user',
     parts: [
-      {
-        text: formatPendingActionPrompt(
+      classifierTranscriptPart(
+        formatPendingActionPrompt(
           pendingAction.toolName,
           pendingAction.toolParams,
           toolRegistry,
         ),
-      },
+        'pending-action',
+      ),
     ],
   });
 
@@ -324,6 +343,16 @@ function findTrustedAnswerForResponse(
   return record;
 }
 
+function classifierTranscriptPart(
+  text: string,
+  kind: ClassifierTranscriptKind,
+): Part {
+  return {
+    text,
+    partMetadata: { [CLASSIFIER_TRANSCRIPT_KIND_METADATA]: kind },
+  };
+}
+
 function formatTrustedUserAnswerContent(
   record: TrustedUserAnswerRecord,
 ): Content {
@@ -342,9 +371,10 @@ function formatTrustedUserAnswerContent(
   return {
     role: 'user',
     parts: [
-      {
-        text: `Host-confirmed user answer:\n${JSON.stringify(evidence)}`,
-      },
+      classifierTranscriptPart(
+        `Host-confirmed user answer:\n${JSON.stringify(evidence)}`,
+        'trusted-user-answer',
+      ),
     ],
   };
 }
@@ -379,9 +409,10 @@ function applyHistoricalActionsBudget(
     transcript[index] = {
       role: 'user',
       parts: [
-        {
-          text: `Prior action: ${toolName}([omitted: transcript budget exhausted])`,
-        },
+        classifierTranscriptPart(
+          `Prior action: ${toolName}([omitted: transcript budget exhausted])`,
+          'prior-action',
+        ),
       ],
     };
   }
@@ -541,36 +572,52 @@ export function extractEarlierUserIntent(
     return EMPTY_EARLIER_USER_INTENT;
   }
 
-  const allUserMessages: EarlierUserIntentEntry[] = [];
-  for (let i = startIndex; i < windowStart; i++) {
-    const text = extractGenuineUserText(history[i]);
+  const eligible: EarlierUserIntentEntry[] = [];
+  const earlierQuestions = new Set<string>();
+  let totalCount = 0;
+  for (let i = startIndex; i < history.length; i++) {
+    if (i >= windowStart && earlierQuestions.size === 0) break;
+    const entry = history[i];
+    if (entry.role === 'model' && i < windowStart) {
+      for (const { functionCall: call } of entry.parts ?? []) {
+        if (call?.name === ToolNames.ASK_USER_QUESTION && call.id) {
+          earlierQuestions.add(call.id);
+        }
+      }
+    }
+    if (entry.role !== 'user') continue;
+
+    // A reply may be in the tail without its call. Once the pair cannot be
+    // projected, an earlier grant must not outlive a possible revocation.
+    for (const { functionResponse: reply } of entry.parts ?? []) {
+      if (!earlierQuestions.size) break;
+      if (reply?.name !== ToolNames.ASK_USER_QUESTION || !reply.id) continue;
+      if (
+        earlierQuestions.delete(reply.id) &&
+        typeof reply.response?.['error'] !== 'string'
+      ) {
+        eligible.length = 0;
+      }
+    }
+    if (i >= windowStart) continue;
+    const text = extractGenuineUserText(entry);
     if (text === undefined) continue;
-    allUserMessages.push({
-      ordinal: allUserMessages.length + 1,
-      text,
-    });
+    eligible.push({ ordinal: ++totalCount, text });
   }
 
-  if (allUserMessages.length === 0) {
-    return EMPTY_EARLIER_USER_INTENT;
-  }
-
-  const candidates = selectCandidateEarlierEntries(allUserMessages);
+  const candidates = selectCandidateEarlierEntries(eligible);
   const budgeted = applyEarlierIntentBudgets(candidates);
   if (budgeted.length === 0) {
     return EMPTY_EARLIER_USER_INTENT;
   }
 
   return Object.freeze({
-    totalCount: allUserMessages.length,
+    totalCount,
     entries: Object.freeze(budgeted),
   });
 }
 
-function extractGenuineUserText(
-  entry: Content | undefined,
-): string | undefined {
-  if (!entry || entry.role !== 'user') return undefined;
+function extractGenuineUserText(entry: Content): string | undefined {
   const parts = entry.parts;
   if (!parts || parts.length === 0) return undefined;
   if (!parts.some((part) => typeof part.text === 'string')) return undefined;
@@ -585,24 +632,59 @@ function extractGenuineUserText(
   }
 
   const texts: string[] = [];
-  for (const part of parts) {
+  for (const { text } of classifierTextParts(parts)) {
+    const cleaned = sanitizeClassifierUserTextPart(text);
+    if (cleaned !== undefined) texts.push(cleaned);
+  }
+  return texts.length ? texts.join('\n') : undefined;
+}
+
+export function* classifierTextParts(parts: readonly Part[]) {
+  let fileEnd = -1;
+  let resourceEnd: string | undefined;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
     if (part.partMetadata?.[REATTACH_BOUNDARY_METADATA] === true) {
       break;
     }
-    if (part.thought === true || typeof part.text !== 'string') {
+    if (
+      i <= fileEnd ||
+      part.thought === true ||
+      typeof part.text !== 'string'
+    ) {
       continue;
     }
     if (isSyntheticSystemPartMetadata(part)) {
       continue;
     }
-    const cleaned = sanitizeClassifierUserTextPart(part.text);
-    if (cleaned !== undefined) {
-      texts.push(cleaned);
+    // @references use separate parts for the opening, body and closing.
+    // A truncated MCP resource adds a notice before the closing line.
+    if (resourceEnd) {
+      if (part.text.trimEnd().endsWith(resourceEnd)) resourceEnd = undefined;
+      continue;
     }
+    const marker = stripClosedSystemReminderBlocks(part.text)
+      .replace(MID_TURN_USER_MESSAGE_PREFIX_PATTERN, '')
+      .trim();
+    if (marker === REFERENCED_FILES_HEADER.trim()) {
+      // readManyFiles wraps all files together. A body can itself contain a delimiter.
+      fileEnd = parts.findLastIndex(
+        (p) => p.text === REFERENCED_FILES_TERMINATOR,
+      );
+      if (fileEnd <= i) break;
+      continue;
+    }
+    const resource =
+      /^--- Content from MCP resource (.+ \[[^\]\n]+\]) ---$/.exec(marker);
+    if (resource) {
+      resourceEnd = `\n--- End of MCP resource ${resource[1]} ---`;
+      continue;
+    }
+    yield {
+      text: part.text,
+      kind: part.partMetadata?.[CLASSIFIER_TRANSCRIPT_KIND_METADATA],
+    };
   }
-
-  if (texts.length === 0) return undefined;
-  return texts.join('\n');
 }
 
 function isSyntheticSystemPartMetadata(part: Part): boolean {
@@ -637,7 +719,7 @@ function isPeerEnvelopeText(text: string): boolean {
 function isAttachedFileContentText(text: string): boolean {
   return (
     EMBEDDED_FILE_CONTEXT_PATTERN.test(text) ||
-    text.startsWith('--- Content from referenced files ---') ||
+    text.startsWith(REFERENCED_FILES_HEADER.trim()) ||
     text.startsWith('--- Content from MCP resource ') ||
     /^Content from [^\n]+:\s*\n/.test(text)
   );
@@ -745,9 +827,13 @@ function boundEarlierIntentEntry(text: string, maxChars: number): string {
   if (maxChars <= maxMarkerLen) {
     return sliceWithoutOrphanSurrogate(text, maxChars);
   }
-  const prefix = sliceWithoutOrphanSurrogate(text, maxChars - maxMarkerLen);
-  const omitted = text.length - prefix.length;
-  return `${prefix}${markerFor(omitted)}`;
+  const contentBudget = maxChars - maxMarkerLen;
+  const headBudget = Math.ceil(contentBudget / 2);
+  const tailBudget = contentBudget - headBudget;
+  const head = sliceWithoutOrphanSurrogate(text, headBudget);
+  const tail = sliceTailWithoutOrphanSurrogate(text, tailBudget);
+  const omitted = text.length - head.length - tail.length;
+  return `${head}${markerFor(omitted)}${tail}`;
 }
 
 function sliceWithoutOrphanSurrogate(text: string, maxChars: number): string {
@@ -756,6 +842,20 @@ function sliceWithoutOrphanSurrogate(text: string, maxChars: number): string {
   const endCode = text.charCodeAt(maxChars - 1);
   const cut = endCode >= 0xd800 && endCode <= 0xdbff ? maxChars - 1 : maxChars;
   return text.slice(0, Math.max(0, cut));
+}
+
+function sliceTailWithoutOrphanSurrogate(
+  text: string,
+  maxChars: number,
+): string {
+  if (maxChars <= 0) return '';
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const startCode = text.charCodeAt(start);
+  if (startCode >= 0xdc00 && startCode <= 0xdfff) {
+    start++;
+  }
+  return text.slice(start);
 }
 
 function applyEarlierIntentBudgets(
@@ -884,7 +984,7 @@ function formatEarlierUserIntentContent(
 
   return {
     role: 'user',
-    parts: [{ text: lines.join('\n') }],
+    parts: [classifierTranscriptPart(lines.join('\n'), 'earlier-intent')],
   };
 }
 

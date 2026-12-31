@@ -262,6 +262,33 @@ describe('extractEarlierUserIntent — window boundaries & chronological preserv
     );
   });
 
+  it('keeps grants across cancellation and preserves the ordinal of a later request after a completed question', () => {
+    const ask = ToolNames.ASK_USER_QUESTION;
+    const before = [
+      userText('Edit package.json'),
+      content('model', fnCall(ask, {}, 'q1')),
+    ];
+    const recent = makeToolExchangePairs(20);
+    const cancelled = extractEarlierUserIntent([
+      ...before,
+      content('user', fnResponse(ask, { error: 'cancelled' }, 'q1')),
+      ...recent,
+    ]);
+    expect(cancelled.entries).toEqual([
+      { ordinal: 1, text: 'Edit package.json' },
+    ]);
+    const updated = extractEarlierUserIntent([
+      ...before,
+      content('user', fnResponse(ask, { answers: { 0: 'No' } }, 'q1')),
+      userText('Edit only README.md'),
+      ...recent,
+    ]);
+    expect(updated).toEqual({
+      totalCount: 2,
+      entries: [{ ordinal: 2, text: 'Edit only README.md' }],
+    });
+  });
+
   it('orders in-window revocations after earlier out-of-window authorization', () => {
     const history: Content[] = [
       userText('Allow editing .qwen/settings.json for this migration.'),
@@ -626,9 +653,10 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
 });
 
 describe('extractEarlierUserIntent — strict entry and character budgets', () => {
-  it('caps single oversized entries cleanly without splitting UTF-16 surrogate pairs', () => {
+  it('caps oversized entries keeping head and tail without splitting surrogate pairs', () => {
     const emoji = '😀'; // surrogate pair (length 2 in UTF-16)
-    const oversized = `PREFIX:${emoji.repeat(800)}`;
+    const tailConstraint = 'IMPORTANT: never force-push to main';
+    const oversized = `PREFIXX:${emoji.repeat(800)} ${tailConstraint}`;
     const history: Content[] = [
       userText(oversized),
       ...makeToolExchangePairs(21),
@@ -640,14 +668,15 @@ describe('extractEarlierUserIntent — strict entry and character budgets', () =
     expect(bounded.length).toBeLessThanOrEqual(
       MAX_EARLIER_USER_INTENT_ENTRY_CHARS,
     );
-    expect(bounded).toMatch(/…\[truncated \d+ chars\]$/);
+    expect(bounded).toMatch(/…\[truncated \d+ chars\]/);
+    expect(bounded.startsWith('PREFIXX:')).toBe(true);
+    expect(bounded.endsWith(tailConstraint)).toBe(true);
 
     // Ensure no lone high or low surrogate exists anywhere in the bounded text.
-    const prefixBeforeMarker = bounded.slice(0, bounded.indexOf('…[truncated'));
-    for (let i = 0; i < prefixBeforeMarker.length; i++) {
-      const code = prefixBeforeMarker.charCodeAt(i);
+    for (let i = 0; i < bounded.length; i++) {
+      const code = bounded.charCodeAt(i);
       if (code >= 0xd800 && code <= 0xdbff) {
-        const next = prefixBeforeMarker.charCodeAt(i + 1);
+        const next = bounded.charCodeAt(i + 1);
         expect(next).toBeGreaterThanOrEqual(0xdc00);
         expect(next).toBeLessThanOrEqual(0xdfff);
         i++;

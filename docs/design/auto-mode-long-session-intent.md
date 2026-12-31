@@ -34,7 +34,7 @@ Given full session history `history` of length `L` and `recentWindowSize = MAX_T
 - When `L <= windowSize` or `recentWindowSize <= 0` (or non-finite), there are no out-of-window entries and extraction returns an empty snapshot (`EMPTY_EARLIER_USER_INTENT`).
 - Otherwise, `windowStart = L - recentWindowSize` is exact and complementary to `getHistoryTail(recentWindowSize, false)` (`[windowStart, L)`): zero overlap and zero gap.
 - `startIndex = getStartupContextLength(history, { includeCompressed: true })` is computed against the **full** `history`, not the truncated prefix. This handles the boundary case where a compressed-history summary at index 1 sits before `windowStart` while its paired model acknowledgment sits inside the tail (e.g. `L = 42`): computing on full `history` still recognizes the entire compressed prefix and excludes the model-authored `<state_snapshot>` summary.
-- Scanning runs only over `history[startIndex .. windowStart - 1]`.
+- Extract text only from `history[startIndex .. windowStart - 1]`. For earlier `ask_user_question` calls, check for matching replies by name and ID, including in the recent window. Once the call leaves the window the classifier cannot show the pair. A successful reply therefore discards preceding candidates so that a possible refusal cannot revive an older grant. Cancelled or failed replies leave candidates unchanged. Subsequent user messages retain their original ordinals.
 
 ### 2. Genuine user input filtering and sanitization
 
@@ -48,8 +48,9 @@ An entry in `[startIndex, windowStart)` is rejected up front if:
 
 For remaining `user` entries, parts are scanned in order (stopping at `REATTACH_BOUNDARY_METADATA`, which starts the volatile trailing image-reattach region). A part is skipped if:
 
-- `part.thought === true` or `typeof part.text !== 'string'` (dropping `functionResponse`, `functionCall`, `inlineData`, `fileData`, etc.; attached non-text fields are never read);
+- `part.thought === true` or `typeof part.text !== 'string'` (dropping `functionResponse`, `functionCall`, `inlineData`, `fileData`, etc.; no tool payload is copied into the snapshot);
 - It carries synthetic/system `partMetadata`: `AUTO_MEMORY_SNAPSHOT_METADATA`, `AUTO_MEMORY_RECALL_METADATA`, `PERMISSION_CONTEXT_METADATA`, `DATE_REMINDER_METADATA`, `TEXT_ATTACHMENT_METADATA`, or live-conversation context (`isLiveContext`);
+- It falls inside a multipart `@` reference. Skip the files through the final file terminator, and each MCP resource through the closing line with the same label and nonce, including any truncation notice. Preserve typed text before and after the reference.
 - Its text is a wrapped non-user envelope: `<system-reminder>` (`isWrappedSystemReminderPart`), `<qwen:user-prompt-submit-context>`, `<qwen:async-hook-context>`, `<task-notification>`, `<agent_message>` / `<agent_mention>`, `<cross_session_message>` peer/controller envelopes, `<qwen:session-references>`, cleared-media placeholders (`isClearedMediaPlaceholder`), attached-file reference payloads (`File: <uri>\n...`, `--- Content from referenced files ---`, `Content from <file>:\n`), or metadata-stripped auto-memory catalog snapshots (`Current memory catalog (full snapshot; ...)`). Attached text resources and unmarked embedded-context parts never become user authorization.
 
 Surviving text parts are cleaned via:
@@ -63,8 +64,8 @@ Because filtering is part-level rather than dropping any entry containing `funct
 
 All retained entries are strictly bounded by exported constants in `classifier-transcript.ts`:
 
-- `MAX_EARLIER_USER_INTENT_MESSAGES = 4`: select the earliest real out-of-window user message (ordinal `1`, initial task request) plus up to `3` most recent out-of-window user messages (latest constraints/revocations). This bounds the candidate set, not a guaranteed retained count: the total character budget below may drop lower-priority candidates (for example, an entry that does not fit after newest-first allocation), and any resulting gap is marked explicitly in the rendered block.
-- `MAX_EARLIER_USER_INTENT_ENTRY_CHARS = 1_200`: each entry is bounded in code-point-safe fashion (never splitting a UTF-16 surrogate pair), appending `…[truncated N chars]` inside the limit so `entry.text.length <= 1_200`.
+- `MAX_EARLIER_USER_INTENT_MESSAGES = 4`: select the earliest eligible out-of-window user message plus up to `3` most recent out-of-window user messages (latest constraints/revocations). This bounds the candidate set, not a guaranteed retained count: the total character budget below may drop lower-priority candidates (for example, an entry that does not fit after newest-first allocation), and any resulting gap is marked explicitly in the rendered block.
+- `MAX_EARLIER_USER_INTENT_ENTRY_CHARS = 1_200`: each entry is bounded in code-point-safe fashion (never splitting a UTF-16 surrogate pair) by keeping a head slice and a tail slice joined by `…[truncated N chars]` inside the limit, so both opening instructions and trailing constraints survive while `entry.text.length <= 1_200`.
 - `MAX_EARLIER_USER_INTENT_TOTAL_CHARS = 3_600`: total text across retained entries never exceeds 3,600 characters. When budget trimming is needed, allocation prioritizes the **newest** out-of-window message first, then the **initial** task request, then intermediate follow-ups from newest to oldest, and finally re-sorts selected entries strictly by ascending `ordinal`. Because `3 * 1_200 = 3_600`, the initial request and the two most recent out-of-window constraints always fit simultaneously even at maximum per-entry length.
 
 ### 4. Chronological labeling and transcript projection
@@ -96,14 +97,15 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 - `packages/core/src/core/client.ts`: `getEarlierUserIntent` forwarding with mock-chat fallback.
 - `packages/core/src/permissions/classifier.ts`: optional `earlierUserIntent` on `ClassifierInput` forwarded to `buildClassifierContents`.
 - `packages/core/src/permissions/autoMode.ts`: `earlierUserIntent` on `EvaluateAutoModeInput`, `prepareAutoModeEvaluation` capture, forwarding to `classifyAction`.
-- `packages/cli/src/acp-integration/session/session-auto-approval.ts`: forwards the prepared classifier context (including `earlierUserIntent`) unchanged and keeps runtime-import/async-cancellation typing aligned with `Session`.
-- `packages/core/src/permissions/classifier-transcript.intent.test.ts`: focused unit & integration tests covering extraction, window clamping, no-clone/no-mutation reads, security exclusions (including producer-rendered session references), redaction, budgets, chronological revocation, `LlmChat`/`LlmClient`, shared `prepareAutoModeEvaluation -> evaluateAutoMode` forwarding, and missing-method test doubles.
-- `packages/core/src/core/tool-call-permission.test.ts`: drives the real `evaluateToolCallInAutoMode` wrapper against a >40-message history and asserts the classifier request begins with the earlier-user-intent block. ACP `session-auto-approval.ts` forwarding is covered structurally by its spread of the prepared classifier context.
+- `packages/core/src/permissions/classifier-transcript.intent.test.ts`: focused unit & integration tests covering extraction, window clamping, head+tail bounded oversized entries with surrogate safety, no-clone/no-mutation reads, security exclusions (including producer-rendered session references), redaction, budgets, chronological revocation, `LlmChat`/`LlmClient`, shared `prepareAutoModeEvaluation -> evaluateAutoMode` forwarding, and missing-method test doubles.
+- `packages/core/src/permissions/classifier-transcript.references.test.ts` checks both the snapshot and the rendered transcript using real file and MCP producers.
+- `packages/core/src/core/tool-call-permission.test.ts`: drives the real `evaluateToolCallInAutoMode` wrapper against a >40-message history and asserts the classifier request begins with the earlier-user-intent block. ACP `session-auto-approval.ts` is unchanged in this PR and relies on spreading the prepared classifier context (structurally covered).
 - `docs/design/auto-mode-long-session-intent.md` & `docs/design/auto-mode-long-session-intent.zh-CN.md`: bilingual design documentation.
 
 ## Risks and tradeoffs
 
 - **Compaction drops raw pre-compaction prompts**: after chat compaction replaces early history with a model-authored summary, the original raw prompt no longer exists in `LlmChat.history`. By design, this change does **not** promote the model-authored summary as user authorization; fail-closed safety takes precedence over convenience.
+- A completed question outside the window may concern a different task. Discarding older context in that case can require the user to repeat a grant. The extractor never infers consent from an unpaired reply.
 - **Middle out-of-window turns can be omitted by selection or budget**: with more than 4 out-of-window candidates, only the initial message and the latest 3 candidates enter selection (so a narrowing in message #2 can be omitted when messages #4–#6 exist); even with 4 candidates, the 3,600-character total budget can drop a lower-priority intermediate entry. The explicit omission marker instructs the classifier not to assume earlier permissions remained unchanged, and the evaluator fails closed across both omission markers and malformed/intruded tail sentinels.
 - **Explicit forwarding requirement**: `prepareAutoModeEvaluation` returns `earlierUserIntent` alongside `messages`; callers must forward it to `evaluateAutoMode`. Both current production paths spread the prepared context, and any future caller that selects fields manually must include `earlierUserIntent`.
 
@@ -112,13 +114,14 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 - All existing assertions in `classifier-transcript.test.ts`, `classifier.test.ts`, `autoMode.test.ts`, `llm-chat.test.ts` (targeted), and `client.test.ts` (targeted) remain green.
 - New `classifier-transcript.intent.test.ts` verifies:
   1. History length `<= 40` produces empty earlier intent and unchanged transcript output.
-  2. Long sessions (`> 40` messages) retain the earliest task request and up to 3 most recent out-of-window constraints/revocations with chronological and omission labels.
+  2. Long sessions (`> 40` messages) retain the earliest eligible request and up to 3 most recent out-of-window constraints/revocations with chronological and omission labels.
   3. Strict security exclusions: assistant prose, compaction `<state_snapshot>` summaries (including boundary lengths where summary/ack straddle `windowStart`), tool `functionResponse` payloads, `AUTO_MEMORY_SNAPSHOT_METADATA` and stripped memory catalog snapshots, attached text resources (`TEXT_ATTACHMENT_METADATA`) and unmarked `File:` reference bodies, unredacted `<ask_user_reply>` (both pure and mixed), `<system-reminder>`, `<qwen:user-prompt-submit-context>`, `<qwen:async-hook-context>`, `<task-notification>`, `<agent_message>`/`<agent_mention>`, `<cross_session_message>` (peer and controller), directory context, and cleared-media placeholders never appear as authorized earlier user intent.
   4. Mid-turn user constraints attached to a `functionResponse` entry are retained while the tool result is stripped.
   5. Entry count, per-entry character (including UTF-16 surrogate safety), and aggregate character budgets are enforced, prioritizing newest constraints and initial task request.
   6. Later out-of-window and in-window user revocations appear in clear chronological order after earlier authorization.
   7. End-to-end wiring through `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` forwards `earlierUserIntent` through the shared spread path and explicit input, has no hidden side channel for messages-only calls, remains backwards-compatible when `llmClient` or `chat` test doubles omit `getEarlierUserIntent`, and is pinned at the real `evaluateToolCallInAutoMode` wrapper in `tool-call-permission.test.ts`.
   8. Extraction clamps an oversized caller window to `MAX_TRANSCRIPT_MESSAGES` and does not clone or mutate history entry/part references.
+- A refusal still blocks when the question and reply straddle the window or both expire. A later explicit grant can authorize the action again. File and MCP expansions preserve the typed prompt in either order without copying resource bodies.
 - Full `npm run build`, `npm run typecheck`, Prettier, Oxlint, and ESLint pass cleanly on all modified and newly created files.
 
 ## Open questions

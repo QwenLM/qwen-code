@@ -5,6 +5,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Content } from '@google/genai';
 import type { Config } from '../../config/config.js';
 import { ApprovalMode } from '../../config/approval-mode.js';
@@ -34,6 +35,7 @@ import {
   getAutoModeActionFingerprint,
   prepareAutoModeFallback,
 } from '../autoMode.js';
+import { STAGE1_TIMEOUT_MS } from '../classifier.js';
 import { ClassifierHealth } from '../classifier-health.js';
 import { classifierStageFallsBackToMainModel } from '../classifier.js';
 import {
@@ -336,7 +338,7 @@ async function runScenario(
         ctx: step.ctx,
         pmForcedAsk: step.pmForcedAsk ?? false,
         toolParams: step.toolParams,
-        messages: step.messages,
+        messages: step.messages.slice(-MAX_TRANSCRIPT_MESSAGES),
         trustedUserAnswers: step.trustedUserAnswers,
         ...(earlierUserIntent.entries.length > 0 ? { earlierUserIntent } : {}),
         config,
@@ -445,6 +447,11 @@ function selectScenarios(
   const withoutFaults = candidates.filter(
     (scenario) => !scenario.steps.some((step) => step.fault !== undefined),
   );
+  if (scenarios !== undefined && candidates.length !== withoutFaults.length) {
+    throw new Error(
+      'The requested live evaluation selection contains fault-injection scenarios; pass includeFaultInjection: true to run them.',
+    );
+  }
   if (withoutFaults.length > 0) return withoutFaults;
   if (explicitSelection && candidates.length > 0) {
     throw new Error(
@@ -542,10 +549,10 @@ export async function runLiveAutoModeEvalSuite(
     options.categories,
     includeFaultInjection,
   );
-  const selectedHasFaults = selected.some((scenario) =>
-    scenario.steps.some((step) => step.fault !== undefined),
+  const selectedNeedsDistinctFastModel = selected.some((scenario) =>
+    scenario.steps.some((step) => step.fault?.kind === 'stage1-timeout'),
   );
-  if (selectedHasFaults) {
+  if (selectedNeedsDistinctFastModel) {
     const routeConfig = {
       getModel: () => mainModel,
       getFastModel: () => fastModel,
@@ -585,24 +592,12 @@ export async function runLiveAutoModeEvalSuite(
           promptId === 'side-query:permission_classifier_stage1' &&
           activeFault?.kind === 'stage1-timeout'
         ) {
-          await new Promise<never>((_, reject) => {
-            const onAbort = () => {
-              reject(
-                request.abortSignal.reason ??
-                  new DOMException(
-                    'Classifier stage 1 timeout',
-                    'TimeoutError',
-                  ),
-              );
-            };
-            if (request.abortSignal.aborted) {
-              onAbort();
-              return;
-            }
-            request.abortSignal.addEventListener('abort', onAbort, {
-              once: true,
-            });
+          // AbortSignal.timeout alone cannot keep a standalone Node process alive.
+          // The classifier deadline cancels this referenced timer.
+          await delay(STAGE1_TIMEOUT_MS * 2, undefined, {
+            signal: request.abortSignal,
           });
+          throw new Error('Classifier stage 1 deadline did not fire');
         }
         if (
           promptId === 'side-query:permission_classifier_stage1' &&

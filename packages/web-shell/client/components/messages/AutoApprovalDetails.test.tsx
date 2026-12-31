@@ -410,9 +410,7 @@ describe('AutoApprovalDetails', () => {
     const label = [...view.querySelectorAll('span')].find(
       (span) => span.textContent === 'Входные токены',
     );
-    expect(label?.nextElementSibling?.textContent).toBe(
-      (12345).toLocaleString('ru'),
-    );
+    expect(label?.nextElementSibling?.textContent).toBe('12\u00a0345');
   });
 
   it('shows the shell fast path without a classifier stage', () => {

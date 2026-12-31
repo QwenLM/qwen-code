@@ -345,9 +345,12 @@ Auto Mode protects you from getting stuck:
   this guard active; approving a fallback, allowing an action, or switching
   modes clears the consecutive counters.
 
-The pause applies only to the current session and model configuration. Switching
-approval modes resets it. Existing manual approval rules and denial limits still
-apply; the pause never authorizes an action.
+The pause applies to Auto Mode classifier reviews in the CLI and ACP scheduler
+paths, for the current session and model configuration; hosted `qwen serve`
+AUTO classification calls the classifier directly and is not covered yet. An
+unchanged model route keeps the pause across authentication refreshes.
+Switching approval modes resets it. Existing manual approval rules and denial
+limits still apply; the pause never authorizes an action.
 
 If you find yourself constantly hitting fallback, the most likely causes
 are an outage on the classifier API or hints that need tuning. Switch to

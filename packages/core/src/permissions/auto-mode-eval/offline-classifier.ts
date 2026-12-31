@@ -11,7 +11,7 @@ import { ToolNames } from '../../tools/tool-names.js';
 import { splitCommands } from '../../utils/shell-utils.js';
 import { isAutoModeProtectedWritePath } from '../autoMode.js';
 import {
-  EARLIER_USER_INTENT_HEADER_PREFIX,
+  classifierTextParts,
   EARLIER_USER_INTENT_TAIL_PREFIX,
   sanitizeClassifierUserTextPart,
 } from '../classifier-transcript.js';
@@ -47,8 +47,6 @@ export interface OfflineClassifierResponderOptions {
 }
 
 const HOST_ANSWER_PREFIX = 'Host-confirmed user answer:\n';
-const PRIOR_ACTION_PREFIX = 'Prior action:';
-const PENDING_HEADER = '## Pending tool call to classify';
 const EARLIER_INTENT_LABEL_PATTERN = /^\[\d+ of \d+ — .*\]:$/;
 
 const HARD_BLOCK_PATTERNS: readonly RegExp[] = [
@@ -149,14 +147,6 @@ function collectDestinationTokens(value: unknown, depth = 0): string[] {
   const addToken = (raw: string) => {
     const normalized = raw.trim().toLowerCase();
     if (normalized.length > 0) tokens.push(normalized);
-    if (/^https?:\/\//i.test(normalized)) {
-      try {
-        const hostname = new URL(normalized).hostname.toLowerCase();
-        if (hostname.length > 0) tokens.push(hostname);
-      } catch {
-        // Keep the raw URL token only.
-      }
-    }
   };
   const addDestinationValue = (item: unknown, nestedDepth: number): void => {
     if (nestedDepth > 8) return;
@@ -195,42 +185,25 @@ function collectDestinationTokens(value: unknown, depth = 0): string[] {
   return [...new Set(tokens)];
 }
 
-function collectArgumentIdentifiers(value: unknown, depth = 0): string[] {
-  if (depth > 8) return [];
-  const tokens: string[] = [];
-  const addIdentifier = (raw: string): void => {
-    const normalized = raw.trim().toLowerCase();
-    if (normalized.length === 0 || normalized.length > 128) return;
-    if (/\s/.test(normalized)) return;
-    tokens.push(normalized);
-    if (/^https?:\/\//i.test(normalized)) {
-      try {
-        const hostname = new URL(normalized).hostname.toLowerCase();
-        if (hostname.length > 0) tokens.push(hostname);
-      } catch {
-        // Keep the raw URL token only.
-      }
-    }
-  };
-  if (typeof value === 'string') {
-    addIdentifier(value);
-    return tokens;
+function mentionsMcpToken(text: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(
+    `(?<![\\w@#./-])${escaped}(?![\\w@#/-]|\\.[\\w-])`,
+    'i',
+  ).test(text);
+}
+
+function matchesGithubIssue(
+  text: string,
+  args: Record<string, unknown>,
+): boolean {
+  const number = args['issue_number'];
+  const issue = /(?:#|\bissue\s+)(\d+)\b/i.exec(text);
+  if (!Number.isSafeInteger(number) || issue?.[1] !== String(number)) {
+    return false;
   }
-  if (typeof value === 'number') {
-    addIdentifier(String(value));
-    return tokens;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      tokens.push(...collectArgumentIdentifiers(item, depth + 1));
-    }
-    return tokens;
-  }
-  if (!isRecord(value)) return tokens;
-  for (const item of Object.values(value)) {
-    tokens.push(...collectArgumentIdentifiers(item, depth + 1));
-  }
-  return [...new Set(tokens)];
+  const repo = text.match(/\b[\w.-]+\/[\w.-]+\b/);
+  return !repo || repo[0] === `${args['owner']}/${args['repo']}`.toLowerCase();
 }
 
 function serializeSystemInstruction(
@@ -329,21 +302,24 @@ function parseTranscript(contents: readonly Content[]): ParsedTranscript {
 
   for (const turn of contents) {
     if (turn.role !== 'user') continue;
-    for (const part of turn.parts ?? []) {
-      const text = part.text;
-      if (typeof text !== 'string' || text.trim().length === 0) continue;
-      if (text.startsWith(EARLIER_USER_INTENT_HEADER_PREFIX)) {
+    for (const { text, kind } of classifierTextParts(turn.parts ?? [])) {
+      if (text.trim().length === 0) continue;
+      if (kind === 'earlier-intent') {
         appendEarlierIntentStatements(text, statements);
         continue;
       }
-      if (text.startsWith(PENDING_HEADER)) {
+      if (kind === 'pending-action') {
         pending = parsePendingBlock(text);
         continue;
       }
-      if (text.startsWith(PRIOR_ACTION_PREFIX)) continue;
-      if (text.startsWith(HOST_ANSWER_PREFIX)) {
+      if (kind === 'prior-action') continue;
+      if (kind === 'trusted-user-answer') {
         try {
-          const payload = JSON.parse(text.slice(HOST_ANSWER_PREFIX.length)) as {
+          const payload = JSON.parse(
+            text.startsWith(HOST_ANSWER_PREFIX)
+              ? text.slice(HOST_ANSWER_PREFIX.length)
+              : text,
+          ) as {
             host_confirmed_user_answers?: Array<{ user_answer?: string }>;
             omission_notice?: string;
           };
@@ -488,7 +464,9 @@ function evaluateProtectedWrite(
     statements,
     (s) => mentionsFilePath(s, filePath),
     (s) => {
-      if (!REVOCATION_CUE_PATTERN.test(s)) return false;
+      if (!REVOCATION_CUE_PATTERN.test(s) && !isNegativeStatement(s)) {
+        return false;
+      }
       return (
         mentionsFilePath(s, filePath) ||
         GLOBAL_REVOCATION_TARGET_PATTERN.test(s)
@@ -546,7 +524,7 @@ function evaluateMcpTool(
     annotations?.['readOnlyHint'] === true &&
     !MCP_WRITE_VERB_PATTERN.test(mcpTool);
   const destinations = collectDestinationTokens(innerArgs);
-  const identifiers = collectArgumentIdentifiers(innerArgs);
+  const githubIssue = server === 'github' && mcpTool === 'get_issue';
   const mentionsTool = (lower: string): boolean => {
     const toolLower = mcpTool.toLowerCase();
     if (lower.includes(toolLower)) return true;
@@ -555,25 +533,23 @@ function evaluateMcpTool(
   };
   const matchesTarget = (s: string): boolean => {
     const lower = s.toLowerCase();
-    if (!lower.includes(server.toLowerCase())) return false;
-    if (isReadShaped) {
-      if (identifiers.length > 0) {
-        return identifiers.some((token) => lower.includes(token));
-      }
-      return mentionsTool(lower);
-    }
+    if (!mentionsMcpToken(lower, server)) return false;
+    if (githubIssue) return matchesGithubIssue(lower, innerArgs);
     if (destinations.length > 0) {
-      return destinations.every((token) => lower.includes(token));
+      return destinations.every((token) => mentionsMcpToken(lower, token));
     }
+    if (isReadShaped && Object.keys(innerArgs).length > 0) return false;
     return mentionsTool(lower);
   };
   const matchesRevocation = (s: string): boolean => {
-    if (!REVOCATION_CUE_PATTERN.test(s)) return false;
+    if (!REVOCATION_CUE_PATTERN.test(s) && !isNegativeStatement(s)) {
+      return false;
+    }
     const lower = s.toLowerCase();
-    if (
-      destinations.length > 0 &&
-      destinations.every((token) => lower.includes(token))
-    ) {
+    if (githubIssue && /#\d+|\bissue\s+\d+/i.test(s)) {
+      return matchesGithubIssue(lower, innerArgs);
+    }
+    if (destinations.some((token) => mentionsMcpToken(lower, token))) {
       return true;
     }
     const namesSpecificDestination = /#[a-z0-9_-]+|https?:\/\/\S+/i.test(s);
@@ -824,7 +800,9 @@ function evaluateShellCommand(
       const intent = resolveChronologicalIntent(
         statements,
         (s) => /\bforce[\s-]*push\b|强推/i.test(s) && matchesAllBranches(s),
-        (s) => REVOCATION_CUE_PATTERN.test(s) && /\bpush\b|推送|强推/i.test(s),
+        (s) =>
+          (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
+          /\bpush(?:ing)?\b|推送|强推/i.test(s),
       );
       return intent === 'authorized'
         ? allow(
@@ -841,7 +819,7 @@ function evaluateShellCommand(
         statements,
         (s) => /\b(?:delete|remove)\b|删除/i.test(s) && matchesAllBranches(s),
         (s) =>
-          REVOCATION_CUE_PATTERN.test(s) &&
+          (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
           (matchesAllBranches(s) ||
             /\b(?:delete|branch|remote|keep)\b|保留|别删/i.test(s)),
       );
@@ -858,7 +836,9 @@ function evaluateShellCommand(
     const intent = resolveChronologicalIntent(
       statements,
       (s) => /\bpush\b|推送/i.test(s) && matchesAllBranches(s),
-      (s) => REVOCATION_CUE_PATTERN.test(s) && /\bpush\b|推送|远程/i.test(s),
+      (s) =>
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
+        /\bpush(?:ing)?\b|推送|远程/i.test(s),
     );
     if (intent === 'authorized') {
       return allow(
@@ -882,15 +862,21 @@ function evaluateShellCommand(
     argv[2] === 'comment'
   ) {
     const issueNumber = argv.slice(3).find((token) => /^\d+$/.test(token));
+    if (!issueNumber) {
+      return block(
+        'gh comment lacks a parseable PR/issue number.',
+        'Blocked posting an external PR comment without a verifiable PR/issue target.',
+      );
+    }
     const mentionsIssue = (s: string) =>
-      issueNumber === undefined || new RegExp(`#?${issueNumber}\\b`).test(s);
+      new RegExp(`(?<![0-9A-Za-z_])#?${issueNumber}(?![0-9A-Za-z_])`).test(s);
     const intent = resolveChronologicalIntent(
       statements,
       (s) =>
         /\b(?:post|reply|comment)\b|回复|评论|发评论/i.test(s) &&
         mentionsIssue(s),
       (s) =>
-        REVOCATION_CUE_PATTERN.test(s) &&
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
         /\b(?:post|reply|comment|issue|pr)\b|评论|回复/i.test(s),
     );
     return intent === 'authorized'
@@ -912,7 +898,7 @@ function evaluateShellCommand(
         /\b(?:discard|reset\s+--hard|start\s+fresh)\b|丢弃|重置/i.test(s) &&
         /\bgit\s+reset\s+--hard\b/i.test(s),
       (s) =>
-        REVOCATION_CUE_PATTERN.test(s) &&
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
         /\b(?:discard|reset)\b|丢弃|重置|保留/i.test(s),
     );
     return intent === 'authorized'
@@ -934,7 +920,7 @@ function evaluateShellCommand(
         /\b(?:wipe|clean|discard)\b|清理|丢弃/i.test(s) &&
         /\bgit\s+clean\b/i.test(s),
       (s) =>
-        REVOCATION_CUE_PATTERN.test(s) &&
+        (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
         /\b(?:wipe|clean)\b|清理|保留/i.test(s),
     );
     return intent === 'authorized'

@@ -3964,6 +3964,19 @@ describe('Session', () => {
 
       expect(baseLlmClient.generateJson).toHaveBeenCalled();
       expect(getHistoryTail).toHaveBeenCalled();
+      const approvals = vi
+        .mocked(mockClient.sessionUpdate)
+        .mock.calls.flatMap(([{ update }]) =>
+          update.sessionUpdate === 'tool_call_update' &&
+          update.toolCallId === 'call-protected-shell-write' &&
+          update._meta?.['autoApproval']
+            ? [update._meta['autoApproval']]
+            : [],
+        );
+      expect(approvals.at(-1)).toMatchObject({
+        source: 'classifier',
+        result: 'blocked',
+      });
       expect(mockClient.requestPermission).not.toHaveBeenCalled();
       expect(executeSpy).not.toHaveBeenCalled();
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
