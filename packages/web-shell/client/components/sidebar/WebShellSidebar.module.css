@@ -4727,11 +4727,55 @@ button.livePendingSession:hover {
   );
 }
 
-.sessionRow > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {
+.sessionRow:has(> .compactPrMarkers) {
+  container: compact-pr-row / inline-size;
+  flex-wrap: wrap;
+}
+
+.sessionRow:has(> .compactPrMarkers) > .sessionText {
+  flex-basis: 0;
+}
+
+.compactPrMarkers {
+  display: contents;
+}
+
+/* A full background + PR cluster and menu need about 185px before
+   the title. Measure the row after the rail and tree gutter, not the viewport. */
+@container compact-pr-row (max-width: 244px) {
+  .compactPrMarkers {
+    order: 1;
+    flex: 1 0 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding-block-end: 4px;
+  }
+
+  /* Borrow the unused leading gutter, but keep tree controls clear. */
+  .sessionRow:not(.compactTreeRow) > .compactPrMarkers {
+    margin-inline-start: -20px;
+  }
+
+  .sessionStatusSlot {
+    top: 17px;
+  }
+}
+
+/* A PR alone fits inline about one background tag earlier. */
+@container compact-pr-row (min-width: 205px) {
+  .compactPrMarkers:has(> [data-web-shell-pr-badge]:only-child) {
+    display: contents;
+  }
+}
+
+.compactPrMarkers > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {
   margin-inline-end: var(--pr-spacing);
 }
 
-.sessionRow
+.compactPrMarkers
   > .sessionBackgroundTag
   + [data-web-shell-pr-badge]
   [data-web-shell-pr-attention] {

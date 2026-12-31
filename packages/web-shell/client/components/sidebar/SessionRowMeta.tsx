@@ -11,6 +11,7 @@ export interface SessionRowMetaProps {
   details?: { activity: { full: string; short?: string }; branch?: string };
   reserveActionsWidth: boolean;
   actionsWidthPx: number;
+  backgroundTag?: ReactNode;
   hasPrBadge: boolean;
   prBadge: ReactNode;
   goalMarker: ReactNode;
@@ -64,6 +65,7 @@ export function SessionRowMeta({
   details,
   reserveActionsWidth,
   actionsWidthPx,
+  backgroundTag,
   hasPrBadge,
   prBadge,
   goalMarker,
@@ -160,11 +162,21 @@ export function SessionRowMeta({
     ) : null;
 
   if (!useActionSheet && !details) {
-    return (
+    const markers = (
       <>
+        {backgroundTag}
         {stackMarker}
         {prBadge}
         {goalMarker}
+      </>
+    );
+    return (
+      <>
+        {hasPrBadge ? (
+          <div className={styles.compactPrMarkers}>{markers}</div>
+        ) : (
+          markers
+        )}
         <div
           className={cx(
             styles.sessionMetaSlot,
@@ -209,6 +221,7 @@ export function SessionRowMeta({
 
   return (
     <>
+      {backgroundTag}
       <div
         className={cx(
           styles.sessionMetaSlot,
