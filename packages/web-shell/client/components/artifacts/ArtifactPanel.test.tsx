@@ -796,7 +796,7 @@ describe('ArtifactPanel terminal tabs', () => {
 });
 
 describe('ArtifactPanel web previews', () => {
-  it('keeps the application frame mounted across tab and viewport changes', () => {
+  it('keeps the application frame mounted across tab, viewport, session and workspace changes', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -843,13 +843,11 @@ describe('ArtifactPanel web previews', () => {
     expect(frame?.closest('[hidden]')).toBeNull();
     expect(frame?.style.width).toBe('390px');
     act(() => root.render(renderPanel('preview', 'mobile', 'second')));
-    const next = container.querySelector('iframe');
-    expect(next).not.toBeNull();
-    expect(next).not.toBe(frame);
+    expect(container.querySelector('iframe')).toBe(frame);
     act(() =>
       root.render(renderPanel('preview', 'mobile', 'second', '/secondary')),
     );
-    expect(container.querySelector('iframe')).not.toBe(next);
+    expect(container.querySelector('iframe')).toBe(frame);
   });
 });
 

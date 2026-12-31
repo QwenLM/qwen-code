@@ -1,6 +1,7 @@
 import './styles/globals.css';
 import './care-mode/care-mode.css';
 import { randomUUID } from './utils/random-uuid.js';
+import { addPreviewSelectionTags } from './utils/preview-selection-tag';
 import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
@@ -28399,7 +28400,13 @@ export function App({
         ? (tags: WebShellComposerTag[], request: string) => {
             const editor = editorRef.current;
             if (!editor || editor.isShellMode()) return false;
-            editor.addTags(tags, { placement: 'top' });
+            const draftText = editor.getText();
+            if (
+              isCommandPrefix(draftText) ||
+              (!draftText.trimStart() && isCommandPrefix(request))
+            )
+              return false;
+            if (!addPreviewSelectionTags(editor, tags)) return false;
             if (request) appendPreviewText(editor, request);
             revealPanelComposer();
             requestAnimationFrame(() => editor.focus());

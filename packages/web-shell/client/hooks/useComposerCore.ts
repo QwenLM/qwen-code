@@ -70,6 +70,7 @@ import {
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
 import * as codexDraft from './composer-codex-draft.js';
+import { mergeHistoryTags } from '../utils/preview-selection-tag.js';
 import {
   followupCursorAtEnd,
   getFollowupCompletion,
@@ -1818,6 +1819,7 @@ export function useComposerCore(
       ),
   );
   const hadPersistedCodexTagRef = useRef(false);
+  const hadPersistedPreviewSelectionRef = useRef(false);
   const composerTagsRef = useRef<WebShellComposerTag[]>([]);
   composerTagsRef.current = composerTags;
   const setComposerTags = useCallback<typeof setComposerTagsState>((update) => {
@@ -2719,7 +2721,8 @@ export function useComposerCore(
       !persistCustom &&
       !suppressSessionSuggestion &&
       !valueIndices &&
-      !codexDraft.hasCodexReference({ tags, inlineTags })
+      !codexDraft.hasCodexReference({ tags, inlineTags }) &&
+      !codexDraft.hasPreviewTag(tags)
     )
       return undefined;
     const pending =
@@ -2773,20 +2776,20 @@ export function useComposerCore(
   const rememberHistoryDraftTags = useCallback(() => {
     const kind = shellModeRef.current ? 'shell' : 'prompt';
     if (historyDraftComposerTagsRef.current[kind] !== null) return;
-    historyDraftComposerTagsRef.current[kind] = [...composerTagsRef.current];
+    const remaining = codexDraft.withoutPreviewTags(composerTagsRef.current);
+    historyDraftComposerTagsRef.current[kind] = remaining;
   }, []);
   const restoreHistoryDraftTags = useCallback(() => {
     const kind = shellModeRef.current ? 'shell' : 'prompt';
     const tags = historyDraftComposerTagsRef.current[kind];
     if (tags === null) return;
     historyDraftComposerTagsRef.current[kind] = null;
-    const restoredTags = [...tags];
+    const restoredTags = mergeHistoryTags(tags, composerTagsRef.current);
     composerTagsRef.current = restoredTags;
     setComposerTags(restoredTags);
   }, [setComposerTags]);
   const clearRestoredComposerTags = useCallback(() => {
-    composerTagsRef.current = [];
-    setComposerTags([]);
+    setComposerTags(codexDraft.keepPreviewTags(composerTagsRef.current));
   }, [setComposerTags]);
   const restoreRawHistoryEntry = useCallback(
     (view: EditorView, text: string) => {
@@ -3082,9 +3085,16 @@ export function useComposerCore(
 
   useEffect(() => {
     const hasCodex = composerTags.some(codexDraft.isCodexTag);
-    if (persistFileReferences || hasCodex || hadPersistedCodexTagRef.current)
-      scheduleDraftSaveRef.current();
+    const hasPreviewSelection = codexDraft.hasPreviewTag(composerTags);
+    const shouldSave =
+      persistFileReferences ||
+      hasCodex ||
+      hasPreviewSelection ||
+      hadPersistedCodexTagRef.current ||
+      hadPersistedPreviewSelectionRef.current;
+    if (shouldSave) scheduleDraftSaveRef.current();
     hadPersistedCodexTagRef.current = hasCodex;
+    hadPersistedPreviewSelectionRef.current = hasPreviewSelection;
   }, [composerTags, persistFileReferences]);
 
   const setSlashMenu = useCallback((next: SlashMenuState | null) => {
@@ -4141,8 +4151,14 @@ export function useComposerCore(
     const command =
       shellModeRef.current || shellModeInput.isCommandPrefix(rawText);
     const hasSnapshot = hasTableSnapshot(tags, restored, rawText);
-    if (command && hasSnapshot) {
-      emitImageIngestionNotice('warning', selectionMessages[language].blocked);
+    const hasPreviewSelection = codexDraft.hasPreviewSource(tags, restored);
+    if (command && (hasSnapshot || hasPreviewSelection)) {
+      emitImageIngestionNotice(
+        'warning',
+        hasSnapshot
+          ? selectionMessages[language].blocked
+          : t('webPreview.commandBlocked'),
+      );
       return true;
     }
     const assetAtSubmit = assetRef.current;
@@ -4223,8 +4239,8 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
-    const localHistoryOnly = Boolean(asset) || hasSnapshot;
-    const historyText = localHistoryOnly
+    const historyOnly = Boolean(asset) || hasSnapshot || hasPreviewSelection;
+    const historyText = historyOnly
       ? quoteState.encodeHistory(
           withoutRestoredSnapshots(
             text,
@@ -4392,7 +4408,7 @@ export function useComposerCore(
           submissionIdentity.promptHistoryStorageKey
         ) {
           historyActionsRef.current.push(historyText, {
-            keepLocalOnRemoteMiss: localHistoryOnly,
+            keepLocalOnRemoteMiss: historyOnly,
           });
         } else {
           pushInputHistoryEntry(
@@ -6660,10 +6676,12 @@ export function useComposerCore(
         forgetDraftAttachments(draftIdentityRef.current.storageKey);
       }
       if (clearTags) {
+        const hadPreview = codexDraft.hasPreviewTag(composerTagsRef.current);
         composerTagsRef.current = [];
         setComposerTags([]);
         qRef.current.clearReplyQuotes();
-        if (persistFileReferencesRef.current) scheduleDraftSaveRef.current();
+        if (persistFileReferencesRef.current || hadPreview)
+          scheduleDraftSaveRef.current();
         if (!clearTextOpt) {
           removeInlineTags();
         }
@@ -7175,6 +7193,14 @@ export function useComposerCore(
     (match: string) => {
       if (submitGuardsBlock() || pastedFilesRef.current.some(isPastedTable))
         return;
+      const annotations = restoredInputAnnotationsRef.current;
+      if (
+        shellModeRef.current &&
+        codexDraft.hasPreviewSource(composerTagsRef.current, annotations)
+      ) {
+        emitImageIngestionNotice('warning', t('webPreview.commandBlocked'));
+        return;
+      }
       const view = viewRef.current;
       if (!view && !isTouchComposer) return;
       closeSearch(false);
@@ -7250,6 +7276,7 @@ export function useComposerCore(
     },
     [
       closeSearch,
+      emitImageIngestionNotice,
       forgetDraftAttachments,
       isTouchComposer,
       replaceEditorText,
@@ -7257,6 +7284,7 @@ export function useComposerCore(
       scheduleTouchKeyboardDismiss,
       setShellMode,
       submitGuardsBlock,
+      t,
     ],
   );
 

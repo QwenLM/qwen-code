@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useLayoutEffect, type RefObject } from 'react';
 import { getShadowAwareActiveElement } from '../utils/dom';
 

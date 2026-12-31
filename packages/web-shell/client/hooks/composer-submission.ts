@@ -847,7 +847,8 @@ export function withoutRestoredSnapshots(
   for (const annotation of annotations) {
     const { start, end, reference } = annotation;
     if (
-      reference.kind !== 'table-selection' ||
+      (reference.kind !== 'table-selection' &&
+        reference.kind !== 'preview-selection') ||
       start < cursor ||
       text.slice(start, end) !== annotation.text
     ) {

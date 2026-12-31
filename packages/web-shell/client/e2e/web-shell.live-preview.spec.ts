@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type ViteDevServer } from 'vite';
+import { buildPreviewBridgeScript } from '@qwen-code/serve/preview-bridge.js';
 import { expect, test, type Page } from './utils/test';
 import {
   assistantTextEvent,
@@ -220,6 +221,41 @@ function appFrame(page: Page) {
     .frameLocator('iframe[title="Application preview"]');
 }
 
+async function mockPreviewBridge(page: Page) {
+  const nonce = 'viewport-preview-nonce';
+  const proxyOrigin = 'http://localhost:55432';
+  let hostOrigin = '';
+  await page.route(
+    /\/api\/preview-bridge\/sessions(?:\/[^/?#]+)?$/,
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') {
+        await route.fulfill({ status: 204 });
+        return;
+      }
+      hostOrigin =
+        (request.postDataJSON() as { hostOrigin?: string }).hostOrigin ?? '';
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          bridgeId: 'bridge-1',
+          proxyUrl: `${proxyOrigin}/`,
+          proxyOrigin,
+          nonce,
+        }),
+      });
+    },
+  );
+  await page.route(new RegExp(`^${proxyOrigin}/`), async (route) => {
+    const script = buildPreviewBridgeScript(hostOrigin, nonce);
+    await route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html><body style="margin:0"><button id="scaled-target" style="position:absolute;left:300px;top:120px;width:100px;height:60px;padding:0;border:0;box-sizing:border-box">Scaled target</button><script>${script}</script></body></html>`,
+    });
+  });
+}
+
 test('reuses a blank preview unless explicitly creating another', async ({
   page,
 }) => {
@@ -229,7 +265,7 @@ test('reuses a blank preview unless explicitly creating another', async ({
   await address.fill('draft');
   await add.click();
   await page
-    .getByRole('menuitem', { name: 'Web preview', exact: true })
+    .getByRole('menuitem', { name: 'Reuse blank preview', exact: true })
     .click();
   await expect(previews).toHaveCount(1);
   await expect(address).toHaveValue('draft');
@@ -237,7 +273,7 @@ test('reuses a blank preview unless explicitly creating another', async ({
   await add.press('Enter');
   await page
     .getByRole('menuitem', {
-      name: 'Add panel: Web preview',
+      name: 'New web preview',
       exact: true,
     })
     .click();
@@ -248,15 +284,17 @@ test('reuses a blank preview unless explicitly creating another', async ({
   await page.reload();
   await add.click();
   await expect(
-    page.getByRole('menuitem', { name: 'Add panel: Web preview', exact: true }),
+    page.getByRole('menuitem', { name: 'New web preview', exact: true }),
   ).toBeVisible();
   await page
-    .getByRole('menuitem', { name: 'Web preview', exact: true })
+    .getByRole('menuitem', { name: 'Reuse blank preview', exact: true })
     .click();
   await expect(previews).toHaveCount(2);
 });
 
-test('keeps a live preview and its viewport across turns', async ({ page }) => {
+test('keeps a live preview and its viewport across turns @smoke', async ({
+  page,
+}) => {
   const transcript = page.locator('[data-web-shell-message-list]');
   const first = transcript.locator('[title="Historical webpage"] > button');
   const second = transcript.locator('[title="Updated webpage"] > button');
@@ -275,7 +313,7 @@ test('keeps a live preview and its viewport across turns', async ({ page }) => {
   await expect(frames).toHaveCount(1);
   await expect(frames).toHaveCSS('width', '390px');
 
-  const viewport = page.getByRole('button', { name: 'Viewport', exact: true });
+  const viewport = page.getByRole('button', { name: /^Viewport/ });
   await viewport.click();
   const width = page.getByRole('spinbutton', { name: 'Custom width' });
   await width.fill('960');
@@ -303,6 +341,94 @@ test('keeps a live preview and its viewport across turns', async ({ page }) => {
   await openPreview(page, fixtureUrl);
   await first.click();
   await expect(frames).toHaveCount(2);
+});
+
+test('dismisses the viewport popover before cancelling inspection on Escape @smoke', async ({
+  page,
+}) => {
+  await mockPreviewBridge(page);
+  await page
+    .locator('[data-web-shell-message-list]')
+    .locator('[title="Historical webpage"] > button')
+    .click();
+  const panel = page.locator('[data-web-shell-web-preview]:visible');
+  const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
+  await inspect.click();
+  await expect(
+    page.getByText('Inspect mode active', { exact: false }),
+  ).toBeVisible();
+  await panel.getByRole('button', { name: /^Viewport/ }).click();
+  const rotate = page.getByRole('button', { name: 'Rotate', exact: true });
+  await expect(rotate).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(rotate).toHaveCount(0);
+  await expect(inspect).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(inspect).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('maps scaled pointer coordinates through the bridge frame once @smoke', async ({
+  page,
+}) => {
+  await mockPreviewBridge(page);
+  await page
+    .locator('[data-web-shell-message-list]')
+    .locator('[title="Historical webpage"] > button')
+    .click();
+  const panel = page.locator('[data-web-shell-web-preview]:visible');
+  const frame = panel.locator('iframe[title="Web preview frame"]');
+  await expect(frame).toBeVisible();
+
+  await panel.getByRole('button', { name: /^Viewport/ }).click();
+  await page.getByRole('button', { name: '1280 px', exact: true }).click();
+  await page.getByRole('button', { name: '50%', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(
+    page.getByRole('button', { name: 'Rotate', exact: true }),
+  ).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Inspect', exact: true }).click();
+  await expect(
+    page.getByText('Inspect mode active', { exact: false }),
+  ).toBeVisible();
+
+  const bridge = frame.contentFrame();
+  await expect(bridge.locator('#scaled-target')).toBeVisible();
+  const rect = await frame.boundingBox();
+  expect(rect).not.toBeNull();
+  const clickX = rect!.x + 175;
+  const clickY = rect!.y + 75;
+  await page.mouse.move(clickX, clickY);
+  const overlay = bridge.locator('[data-qwen-preview-overlay="box"]');
+  await expect(overlay).toBeVisible();
+  const metrics = await bridge.locator('#scaled-target').evaluate((el) => {
+    const box = document.querySelector('[data-qwen-preview-overlay="box"]')!;
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      target: el.getBoundingClientRect().toJSON(),
+      overlay: box.getBoundingClientRect().toJSON(),
+    };
+  });
+  expect(metrics.innerWidth).toBe(1280);
+  expect(metrics.innerHeight).toBe(720);
+  expect(rect!.width).toBeCloseTo(metrics.innerWidth / 2, 0);
+  expect(rect!.height).toBeCloseTo(metrics.innerHeight / 2, 0);
+  expect(metrics.overlay).toEqual(metrics.target);
+  expect(metrics.target).toMatchObject({
+    x: 300,
+    y: 120,
+    width: 100,
+    height: 60,
+  });
+
+  await page.mouse.click(clickX, clickY);
+  const composer = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await expect(composer).toContainText('[Web Preview Element]');
+  await expect(composer).toContainText('#scaled-target');
+  await expect(composer).toContainText('bounds=300,120 100x60');
+  await expect(
+    panel.getByRole('button', { name: 'Inspect', exact: true }),
+  ).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('runs modules, storage and HMR, preserves tabs, and restores settings', async ({
@@ -447,7 +573,9 @@ test('keeps the external fallback available for frame-blocked applications', asy
       violations.some((message) => message.includes('frame-ancestors')),
     )
     .toBe(true);
-  await expect(page.getByText('Blank page?', { exact: false })).toBeVisible();
+  await expect(
+    page.getByText('If the preview stays blank', { exact: false }),
+  ).toBeVisible();
   await expect(
     page.getByRole('link', { name: 'Open externally' }),
   ).toHaveAttribute('href', `${fixtureUrl}/unframeable`);

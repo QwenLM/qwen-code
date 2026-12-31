@@ -703,8 +703,14 @@ export const RU_PART3: Record<
   'webPreview.copyFailed': 'Не удалось скопировать адрес',
   'webPreview.previousRoute': 'Загрузить предыдущий адрес предпросмотра',
   'webPreview.nextRoute': 'Загрузить следующий адрес предпросмотра',
-  'webPreview.entryAddress': 'Начальный адрес · Переходы не отслеживаются.',
+  'webPreview.entryAddress':
+    'Начальный адрес · Переходы не отслеживаются. Если предпросмотр остаётся пустым, страница может запрещать встраивание — откройте её во внешнем окне.',
   'webPreview.currentAddress': 'Текущий адрес · Переход перезагрузит страницу.',
+  'webPreview.services.heading': 'Открыть предпросмотр из этого сеанса',
+  'webPreview.services.monitor': 'Вывод задачи',
+  'webPreview.services.published': 'Опубликовано',
+  'webPreview.services.local':
+    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.open': 'Открыть',
   'webPreview.refresh': 'Обновить превью',
   ...(import.meta.env.MODE === 'transcript'
@@ -746,11 +752,13 @@ export const RU_PART3: Record<
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
   'webPreview.inspect': 'Инспектор',
   'webPreview.inspectHint':
-    'Нажмите на любой элемент превью, чтобы отправить его селектор и HTML в чат',
+    'Выберите элементы в превью, проверьте их и добавьте в черновик',
   'webPreview.inspectLoopbackOnly':
     'Инспектор доступен для локальных серверов разработки (localhost / 127.0.0.1)',
-  'webPreview.inspectActive':
-    'Режим инспектора активен — нажмите на элемент, чтобы отправить его в чат (Shift+клик для нескольких, Esc для отмены).',
+  'webPreview.commandBlocked':
+    'Элементы предпросмотра требуют обычного черновика сообщения, а не слеш-команды.',
+  'webPreview.addBlocked':
+    'Сейчас не удается добавить элементы предпросмотра в этот черновик.',
   'webPreview.diagnostics': 'Консоль',
   'webPreview.diagnosticsHint':
     'Перехватывать ошибки консоли и исключения выполнения из этого превью',

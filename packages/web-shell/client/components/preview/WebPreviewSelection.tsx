@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { XIcon } from 'lucide-react';
 import type { WebShellComposerTag } from '../../customization';
 import { useI18n } from '../../i18n';
 import { selectionLabels } from '../../i18n/web-preview-selection';
 import { randomUUID } from '../../utils/random-uuid';
+import {
+  MAX_PREVIEW_SELECTION_TAGS,
+  previewSelectionMetadata,
+} from '../../utils/preview-selection-tag';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
 import {
@@ -17,7 +21,7 @@ import {
   type PickedElementPayload,
 } from './preview-bridge';
 
-export const MAX_SELECTION = 10;
+export const MAX_SELECTION = MAX_PREVIEW_SELECTION_TAGS;
 
 export type AddPreviewSelection = (
   tags: WebShellComposerTag[],
@@ -25,12 +29,16 @@ export type AddPreviewSelection = (
 ) => boolean;
 
 export function previewElementTag(element: PickedElementPayload, url: string) {
-  const name =
-    element.accessibleName || element.textPreview || element.selector;
+  const name = (element.accessibleName || element.textPreview).trim();
+  const tagName = `<${element.tagName}>`;
   return {
     id: `preview:${randomUUID()}`,
-    label: `<${element.tagName}> ${name}`.replace(/\s+/g, ' ').slice(0, 80),
+    kind: 'preview-selection' as const,
+    label: (name ? `${tagName} ${name}` : tagName)
+      .replace(/\s+/g, ' ')
+      .slice(0, 80),
     value: element.selector,
+    metadata: previewSelectionMetadata(url),
     serialized: formatPickedElementForComposer(element, url),
     removable: true,
   };
@@ -38,16 +46,32 @@ export function previewElementTag(element: PickedElementPayload, url: string) {
 
 export function WebPreviewSelection({
   items,
+  request,
+  onRequestChange,
   onRemove,
   onAdd,
+  error,
+  errorKey,
 }: {
   items: Array<ReturnType<typeof previewElementTag>>;
+  request: string;
+  onRequestChange: (value: string) => void;
   onRemove: (id: string) => void;
   onAdd?: (request: string) => void;
+  error?: string;
+  errorKey?: number;
 }) {
   const { language } = useI18n();
   const text = selectionLabels[language];
-  const [request, setRequest] = useState('');
+  const removeButtonsRef = useRef<Array<HTMLButtonElement | null>>([]);
+  const pendingFocusIndexRef = useRef<number | null>(null);
+  useEffect(() => {
+    const index = pendingFocusIndexRef.current;
+    if (index === null) return;
+    pendingFocusIndexRef.current = null;
+    const buttons = removeButtonsRef.current.slice(0, items.length);
+    buttons[Math.min(index, buttons.length - 1)]?.focus();
+  }, [items.length]);
   return (
     <section
       data-web-shell-preview-selection
@@ -57,15 +81,17 @@ export function WebPreviewSelection({
       <div aria-live="polite" className="font-medium">
         {text.selected} · {items.length}/{MAX_SELECTION}
       </div>
-      {items.map(({ id, label, value, serialized }) => (
+      {items.map(({ id, label, value, serialized }, index) => (
         <div
           key={id}
           className="flex items-start gap-1 rounded-md border border-border bg-background p-1"
         >
           <details className="min-w-0 flex-1">
             <summary className="cursor-pointer truncate rounded px-1 py-1.5 font-medium focus-visible:ring-2 focus-visible:ring-ring">
-              {label}{' '}
-              <span className="font-mono text-muted-foreground">{value}</span>
+              <bdi dir="auto">{label}</bdi>{' '}
+              <bdi dir="ltr" className="font-mono text-muted-foreground">
+                {value}
+              </bdi>
             </summary>
             <pre
               dir="auto"
@@ -75,11 +101,17 @@ export function WebPreviewSelection({
             </pre>
           </details>
           <Button
+            ref={(button) => {
+              removeButtonsRef.current[index] = button;
+            }}
             type="button"
             size="icon-sm"
             variant="ghost"
-            aria-label={`${text.remove} ${label}`}
-            onClick={() => onRemove(id)}
+            aria-label={`${text.remove} ${label} ${value}`}
+            onClick={() => {
+              pendingFocusIndexRef.current = index;
+              onRemove(id);
+            }}
           >
             <XIcon />
           </Button>
@@ -91,8 +123,13 @@ export function WebPreviewSelection({
         aria-label={text.request}
         placeholder={text.request}
         value={request}
-        onChange={(event) => setRequest(event.target.value)}
+        onChange={(event) => onRequestChange(event.target.value)}
       />
+      {error && (
+        <p key={errorKey} role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
       <div className="flex justify-end">
         <Button
           type="button"

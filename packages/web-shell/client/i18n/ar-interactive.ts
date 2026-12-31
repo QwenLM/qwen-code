@@ -2201,9 +2201,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.copyFailed': 'تعذر نسخ العنوان',
   'webPreview.previousRoute': 'إعادة تحميل عنوان المعاينة السابق',
   'webPreview.nextRoute': 'إعادة تحميل عنوان المعاينة التالي',
-  'webPreview.entryAddress': 'العنوان الأولي · لا يتم تتبع التنقل داخل الصفحة.',
+  'webPreview.entryAddress':
+    'العنوان الأولي · لا يتم تتبع التنقل داخل الصفحة. إذا بقيت المعاينة فارغة، فقد تمنع الصفحة التضمين — افتحها في نافذة خارجية.',
   'webPreview.currentAddress':
     'العنوان الحالي · يؤدي التنقل إلى إعادة تحميل المعاينة.',
+  'webPreview.services.heading': 'فتح معاينة من هذه الجلسة',
+  'webPreview.services.monitor': 'مخرجات المهمة',
+  'webPreview.services.published': 'منشور',
+  'webPreview.services.local':
+    'يشير localhost و127.0.0.1 إلى جهاز هذا المتصفح، وليس إلى مساحة عمل بعيدة.',
   'webPreview.open': 'فتح',
   'webPreview.refresh': 'تحديث المعاينة',
   'previewCapture.title': 'التقاط المعاينة',
@@ -2239,11 +2245,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'استخدم عنوان تطوير HTTP/HTTPS منفصلًا باسم مضيف أو عنوان IPv4، دون بيانات تسجيل دخول. لا يمكن معاينة عناوين Web Shell والخدمة الخلفية.',
   'webPreview.inspect': 'فحص',
   'webPreview.inspectHint':
-    'انقر فوق أي عنصر في المعاينة لإرسال محدد CSS وHTML الخاص به إلى المحادثة',
+    'حدد عناصر في المعاينة، ثم راجعها قبل إضافتها إلى المسودة',
   'webPreview.inspectLoopbackOnly':
     'يتوفر الفحص لخوادم التطوير المحلية فقط (localhost / 127.0.0.1)',
-  'webPreview.inspectActive':
-    'وضع الفحص نشط — انقر على عنصر لإرساله إلى المحادثة (Shift+نقر للاختيار المتعدد، Esc للإلغاء).',
+  'webPreview.commandBlocked':
+    'تتطلب عناصر المعاينة مسودة رسالة عادية، وليس أمر شرطة مائلة.',
+  'webPreview.addBlocked': 'يتعذر إضافة عناصر المعاينة إلى هذه المسودة الآن.',
   'webPreview.diagnostics': 'وحدة التحكم',
   'webPreview.diagnosticsHint':
     'التقاط أخطاء وحدة التحكم واستثناءات وقت التشغيل من هذه المعاينة',

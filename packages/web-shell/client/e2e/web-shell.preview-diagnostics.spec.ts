@@ -10,7 +10,7 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('reviews preview errors across refresh without submitting a prompt', async ({
+test('@smoke reviews preview errors across refresh without submitting a prompt', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -40,7 +40,16 @@ test('reviews preview errors across refresh without submitting a prompt', async 
       contentType: 'text/html',
       body: `<button>Emit</button><script>
     const post=(type,payload)=>parent.postMessage({channel:'qwen-preview-bridge',nonce:'fixture',type,payload},'*');
-    onmessage=e=>{if(e.data.type==='check-ready') post('bridge-ready',{href:location.href})};
+    onmessage=e=>{
+      if(e.data.channel!=='qwen-preview-bridge'||e.data.nonce!=='fixture') return;
+      if(e.data.type==='check-ready') post('bridge-ready',{href:location.href});
+      if(e.data.type==='observe-requests'){
+        const port=e.ports[0];
+        port.postMessage('ready');
+        port.postMessage({status:502,method:'POST',path:'/*/*',ms:12});
+        port.postMessage({status:404,method:'GET',path:'/*',ms:3});
+      }
+    };
     document.querySelector('button').onclick=()=>{
       for(const id of ['1','2']) post('diagnostic-event',{id,kind:'console-error',message:'Missing widget token=fixtureSecret',stack:'at render (/app.js:4)'});
       post('diagnostic-event',{id:'3',kind:'console-warn',message:'Slow widget'});
@@ -65,6 +74,11 @@ test('reviews preview errors across refresh without submitting a prompt', async 
   await expect(drawer.locator('li')).toHaveCount(2);
   await expect(drawer).toContainText('×2');
   await expect(drawer).not.toContainText('fixtureSecret');
+  await expect(drawer).not.toContainText('502 POST');
+  await drawer.locator('input[type=checkbox]').click();
+  await expect(drawer).toContainText('(2/50)');
+  await expect(drawer).toContainText('404 GET /* · 3 ms');
+  await expect(drawer).toContainText('502 POST /*/* · 12 ms');
   await drawer.getByText('Errors', { exact: true }).click();
   await expect(drawer).not.toContainText('Slow widget');
   await drawer.locator('summary').click();
@@ -92,6 +106,8 @@ test('reviews preview errors across refresh without submitting a prompt', async 
   await expect(draft).not.toContainText('fixtureSecret');
   await panel.getByRole('button', { name: 'Refresh preview' }).click();
   await expect(drawer).toContainText('No new logs');
+  await expect(drawer.locator('input[type=checkbox]')).not.toBeChecked();
+  await expect(drawer).not.toContainText('502 POST');
   await drawer.getByRole('button', { name: /Before refresh/ }).click();
   await expect(drawer).toContainText('×2');
   await drawer.getByRole('button', { name: /Current/ }).click();
@@ -112,5 +128,8 @@ test('reviews preview errors across refresh without submitting a prompt', async 
     .getByRole('button', { name: 'Clear captured diagnostics' })
     .click();
   await expect(drawer.locator('li')).toHaveCount(0);
+  await expect(
+    drawer.getByRole('button', { name: /Before refresh/ }),
+  ).toHaveCount(0);
   expect(daemon.promptRequests()).toHaveLength(0);
 });

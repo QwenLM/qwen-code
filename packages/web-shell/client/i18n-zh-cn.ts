@@ -2865,6 +2865,8 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': '复用空白预览',
+        'webPreview.new': '新建网页预览',
         'webPreview.copyAddress': '复制预览地址',
         'webPreview.loadingFrame': '正在加载预览…',
         'webPreview.checkFrame': '页面空白？请检查服务、刷新或在外部打开。',
@@ -2879,7 +2881,8 @@ export const ZH: Messages = {
         'webPreview.copyFailed': '无法复制地址',
         'webPreview.previousRoute': '重新加载上一个预览地址',
         'webPreview.nextRoute': '重新加载下一个预览地址',
-        'webPreview.entryAddress': '初始地址 · 无法跟踪页面内跳转。',
+        'webPreview.entryAddress':
+          '初始地址 · 无法跟踪页面内跳转。若预览持续空白，页面可能禁止嵌入，请从外部打开。',
         'webPreview.currentAddress': '当前地址 · 前进或后退会重新加载预览。',
         'webPreview.services.heading': '打开当前会话中的预览',
         'webPreview.services.monitor': '任务输出',
@@ -2887,12 +2890,12 @@ export const ZH: Messages = {
         'webPreview.services.local':
           'localhost 和 127.0.0.1 指向浏览器所在设备，而非远程工作区。',
         'webPreview.inspect': '点选元素',
-        'webPreview.inspectHint':
-          '点击预览中的任意元素，将其选择器和 HTML 带入对话',
+        'webPreview.inspectHint': '在预览中点选元素，审阅后再加入草稿',
         'webPreview.inspectLoopbackOnly':
           '点选元素仅支持本地回环开发服务器（localhost / 127.0.0.1）',
-        'webPreview.inspectActive':
-          '点选模式已开启——点击元素即可带入对话（Shift+点击可连续选择，Esc 退出）。',
+        'webPreview.commandBlocked':
+          '预览元素需要普通消息草稿，不能用于斜杠命令。',
+        'webPreview.addBlocked': '暂时无法将预览元素加入此草稿。',
         'webPreview.diagnostics': '控制台',
         'webPreview.diagnosticsHint': '捕获此预览页面的控制台错误与运行时异常',
         'webPreview.diagnosticsEmpty': '暂未捕获到控制台警告或运行时错误。',

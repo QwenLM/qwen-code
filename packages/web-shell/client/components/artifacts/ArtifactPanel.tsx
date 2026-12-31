@@ -83,6 +83,7 @@ import {
 } from 'react';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
+import { previewScope } from '../../utils/preview-selection-tag';
 import { DiffView } from '../messages/tools/DiffView';
 import { TurnCallsPanel } from './TurnCallsPanel';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
@@ -1047,6 +1048,9 @@ export function ArtifactPanel({
   const showTerminalMenuItem = Boolean(onOpenTerminal);
   const showWebPreviewMenuItem =
     items.includes('webPreview') && Boolean(onOpenWebPreview);
+  const hasBlankPreview = tabs.some(
+    (tab) => tab.kind === 'web_preview' && !tab.url,
+  );
   const showTrajectoryMenuItem =
     items.includes('trajectory') &&
     Boolean(onOpenTrajectory) &&
@@ -1251,15 +1255,15 @@ export function ArtifactPanel({
           {
             key: 'webPreview',
             icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
-            label: t('webPreview.title'),
+            label: t(hasBlankPreview ? 'webPreview.reuse' : 'webPreview.title'),
             onSelect: () => onOpenWebPreview?.(),
           },
-          ...(tabs.some((tab) => tab.kind === 'web_preview' && !tab.url)
+          ...(hasBlankPreview
             ? [
                 {
                   key: 'newWebPreview',
                   icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
-                  label: `${t('rightPanel.add')}: ${t('webPreview.title')}`,
+                  label: t('webPreview.new'),
                   onSelect: () => onOpenWebPreview?.('new'),
                 },
               ]
@@ -1579,8 +1583,8 @@ export function ArtifactPanel({
               hidden={tab.id !== activeTab?.id}
             >
               <WebPreviewPanel
-                key={JSON.stringify([workspaceCwd, currentSessionId])}
                 active={tab.id === activeTab?.id}
+                selectionScope={previewScope(workspaceCwd, currentSessionId)}
                 onAddSelection={onAddPreviewSelection}
                 state={tab}
                 previewSources={

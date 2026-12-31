@@ -6,7 +6,11 @@ import {
   hoistInlineDraftReferences,
   isValidComposerTag,
 } from '../utils/composerTag';
-import { hasCodexReference, normalizeDraftTags } from './composer-codex-tags';
+import {
+  hasCodexReference,
+  isPreviewSelectionTag,
+  normalizeDraftTags,
+} from './composer-codex-tags';
 import { findComposerDraftSession } from './composer-draft-session';
 
 const SESSION_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-session-draft:';
@@ -66,9 +70,11 @@ export function restorableDraftTags(
   persistFileReferences: boolean,
 ): WebShellComposerTag[] {
   if (hasCodexReference(draft)) return draft.tags;
-  return persistFileReferences
-    ? draft.tags.filter((tag) => tag.kind === 'file')
-    : [];
+  return draft.tags.filter(
+    (tag) =>
+      isPreviewSelectionTag(tag) ||
+      (persistFileReferences && tag.kind === 'file'),
+  );
 }
 
 export function loadComposerDraftData(

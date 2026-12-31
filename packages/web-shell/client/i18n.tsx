@@ -2927,6 +2927,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': 'Reuse blank preview',
+        'webPreview.new': 'New web preview',
         'webPreview.copyAddress': 'Copy preview address',
         'webPreview.loadingFrame': 'Loading preview…',
         'webPreview.checkFrame':
@@ -2944,7 +2946,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'webPreview.previousRoute': 'Reload previous preview address',
         'webPreview.nextRoute': 'Reload next preview address',
         'webPreview.entryAddress':
-          'Initial address · In-page navigation is not tracked.',
+          'Initial address · In-page navigation is not tracked. If the preview stays blank, the app may block framing — open it externally.',
         'webPreview.currentAddress':
           'Current address · Navigation reloads the preview.',
         'webPreview.services.heading': 'Open a preview from this session',
@@ -2954,11 +2956,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'Localhost and 127.0.0.1 refer to this browser’s device, not a remote workspace.',
         'webPreview.inspect': 'Inspect',
         'webPreview.inspectHint':
-          'Click any element in the preview to send its selector and HTML to chat',
+          'Pick elements in the preview, then review them before adding them to the draft',
         'webPreview.inspectLoopbackOnly':
           'Inspect is available for local loopback development servers (localhost / 127.0.0.1)',
-        'webPreview.inspectActive':
-          'Inspect mode active — click an element to send it to chat (Shift+click to pick multiple, Esc to cancel).',
+        'webPreview.commandBlocked':
+          'Preview elements require a regular message draft, not a slash command.',
+        'webPreview.addBlocked':
+          'Preview elements cannot be added to this draft right now.',
         'webPreview.diagnostics': 'Console',
         'webPreview.diagnosticsHint':
           'Capture console errors and runtime exceptions from this preview',

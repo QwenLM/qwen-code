@@ -2837,8 +2837,26 @@ export const ChatEditor = memo(
               aria-hidden="true"
             />
           ) : null}
-          {tagLabel && <span className={styles.tagLabel}>{tagLabel}</span>}
-          {tagValue && <span className={styles.tagValue}>{tagValue}</span>}
+          {tagLabel && (
+            <span
+              className={styles.tagLabel}
+              dir={tag.kind === 'preview-selection' ? 'auto' : undefined}
+            >
+              {tagLabel}
+            </span>
+          )}
+          {tagValue && (
+            <span
+              className={styles.tagValue}
+              dir={
+                tag.kind === 'file' || tag.kind === 'preview-selection'
+                  ? 'ltr'
+                  : undefined
+              }
+            >
+              {tagValue}
+            </span>
+          )}
         </>
       );
     };

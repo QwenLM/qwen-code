@@ -7,6 +7,9 @@
 import type { InlineTagPlacement } from '../utils/composerTag';
 import type { WebShellComposerTag } from '../customization';
 import type { ComposerSubmitMetadata } from './composer-submission';
+import { isPreviewSelectionTag } from '../utils/preview-selection-tag';
+
+export { isPreviewSelectionTag };
 
 export function isCodexTag(tag: WebShellComposerTag): boolean {
   return tag.id === 'builtin:codex';
@@ -81,6 +84,7 @@ export function normalizeDraftTags(
     tag: WebShellComposerTag,
   ): WebShellComposerTag | undefined {
     if (isCodexTag(tag)) return normalizeStoredCodexTag(tag);
+    if (isPreviewSelectionTag(tag)) return tag;
     if (tag.kind === 'file' && persistFiles) return tag;
     if (!mixed) return undefined;
     // Keep the chip removable and the mixed selection invalid without storing its payload.
