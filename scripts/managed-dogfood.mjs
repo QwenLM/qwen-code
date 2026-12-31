@@ -54,7 +54,7 @@ export function parseBatch(args) {
     throw new Error(usage);
   const paths = roots.map((root) => {
     if (!root || !fs.statSync(root).isDirectory()) throw new Error(usage);
-    return fs.realpathSync(root);
+    return fs.realpathSync.native(root);
   });
   const round = values['round-dir'];
   if (
@@ -249,6 +249,7 @@ export async function collect(response, turnId, run = {}, signal) {
           'turn.failed',
           'turn.cancelled',
           'turn.recovery_blocked',
+          'stream.reconciled',
           'action.updated',
         ].includes(type)
       )
@@ -510,7 +511,9 @@ async function execute(task, run, out, dir, signal) {
     node.capabilities.toSorted().join(',') !== 'files/1,files/list-dir/1'
   )
     throw new Error('Expected active files-only Worker');
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(dir), 'shadow-'));
+  const root = fs.mkdtempSync(
+    path.join(fs.realpathSync.native(dir), 'shadow-'),
+  );
   console.log('Inputs:', root);
   run.stage = 'prepare';
   const input = await prepare(task, root);

@@ -18,6 +18,12 @@ import {
 
 import { summary, modelDuration, observe } from '../managed-dogfood-record.mjs';
 
+function directoryAlias(dir) {
+  const alias = path.join(path.dirname(dir), path.basename(dir).toUpperCase());
+  if (!fs.existsSync(alias)) fs.symlinkSync(dir, alias, 'junction');
+  return alias;
+}
+
 it('validates batch assignments before dispatch', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'd44-'));
   try {
@@ -56,6 +62,18 @@ it('validates batch assignments before dispatch', () => {
     expect(() => parse('A,B', `${a},${a}`, 'review:1,triage:2')).toThrow(
       'overlap',
     );
+    const alias = directoryAlias(a);
+    const child = path.join(alias, 'child');
+    fs.mkdirSync(child);
+    for (const pair of [
+      [a, alias],
+      [a, child],
+      [child, a],
+    ]) {
+      expect(() => parse('A,B', pair.join(','), 'review:1,triage:2')).toThrow(
+        'overlap',
+      );
+    }
   } finally {
     fs.rmSync(d, { recursive: true, force: true });
   }
@@ -195,6 +213,7 @@ it('keeps only final text from this turn and counts observed tools', async () =>
       delta('progress'),
       tool('skill'),
       tool('read_file'),
+      ['stream.reconciled', {}, 'old'],
       ['item.reasoning.delta', { text: 'private' }],
       delta('完成'),
       done,
@@ -218,6 +237,32 @@ function fixture(response) {
     }[route];
   });
 }
+
+it('does not save a draft after the server retracts streamed text', async () => {
+  const api = fixture(
+    events(
+      tool('skill'),
+      tool('read_file'),
+      delta('withdrawn'),
+      ['stream.reconciled', {}],
+      delta('replacement'),
+      done,
+    ),
+  );
+  const run = {};
+  const save = vi.fn();
+  await expect(
+    runSession(api, 'w', input, new AbortController().signal, save, run),
+  ).rejects.toThrow('stream.reconciled');
+  expect(save).not.toHaveBeenCalled();
+  expect(run).toMatchObject({
+    turn: 'failed',
+    errorStage: 'stream',
+    cancelStatus: 'cancelled',
+    cleanup: 'closed',
+  });
+});
+
 it.each([
   'turn.failed',
   'turn.recovery_blocked',
@@ -320,7 +365,12 @@ it('sums only matching main requests, deduplicates directories and separates cle
         errorStage: 'prepare',
       }),
     );
-    const { rows, totals } = summary([dir, dir, sessions]);
+    const { rows, totals } = summary([
+      dir,
+      dir,
+      sessions,
+      directoryAlias(sessions),
+    ]);
     expect(rows).toHaveLength(2);
     expect(rows[1].modelMs).toBe('-');
     expect(totals).toEqual({

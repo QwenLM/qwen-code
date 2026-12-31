@@ -68,7 +68,7 @@ export function modelDuration(dir, sessionId) {
 export function summary(dirs) {
   const rows = [];
   const totals = { runs: 0, failures: 0, cleanupFailures: 0 };
-  for (const dir of new Set(dirs.map((d) => fs.realpathSync(d)))) {
+  for (const dir of new Set(dirs.map((d) => fs.realpathSync.native(d)))) {
     const run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'));
     if (run.version !== 1) throw new Error('Unsupported run record');
     totals.runs++;
