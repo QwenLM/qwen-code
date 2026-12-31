@@ -14,6 +14,8 @@ final class CloneRestartFence implements RestartFence {
      * Independent authority only: authenticate this challenge and both claims against the pinned catalog.
      * Permanently exclude prior writers and reconnects, drain their DB transactions, then attest the full
      * disk inventory including markers and absence of unpublished roots. Watch loss must invoke lost.
+     * If listeners start here and this method then fails, times out or returns null without a Watch, it must
+     * unsubscribe and revoke its own callbacks before returning while keeping prior writers excluded.
      */
     interface Witness {
         Watch afterOfflineDrain(Inventory inventory, UUID challenge, Runnable lost);

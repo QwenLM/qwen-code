@@ -186,6 +186,37 @@ class CloneRestartFenceTest {
         assertThat(closed.get()).isEqualTo(2);
     }
 
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void witnessFailureBeforeWatchCleansListenerAndStillRevokesLease() {
+        var source = source();
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        var drain = new CloneColdDrain(jdbc, new DataSourceTransactionManager(source));
+        var inventory = inventory(5, "next-instance");
+        var listening = new AtomicBoolean(true);
+        var closed = new AtomicInteger();
+        var revoked = new AtomicInteger();
+        var fence = new CloneRestartFence((i, nonce, lost) -> {
+            try {
+                if (!listening.get()) {
+                    throw new AssertionError("listener already stopped");
+                }
+                throw new IllegalStateException("witness-timeout");
+            } catch (RuntimeException failure) {
+                listening.set(false);
+                closed.incrementAndGet();
+                throw failure;
+            }
+        }, drain);
+        assertThatThrownBy(() -> fence.acquireAfterReconciliation(inventory, revoked::incrementAndGet))
+                .isInstanceOf(IllegalStateException.class).hasMessage("witness-timeout");
+        assertThat(listening.get()).isFalse();
+        assertThat(closed.get()).isEqualTo(1);
+        assertThat(revoked.get()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_clone_claim", Long.class)).isZero();
+    }
+
     private static DriverManagerDataSource source() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:fence-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");

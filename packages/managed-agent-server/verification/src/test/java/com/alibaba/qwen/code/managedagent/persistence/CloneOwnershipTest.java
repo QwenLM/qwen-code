@@ -77,12 +77,19 @@ class CloneOwnershipTest {
                 new CloneColdDrain.Claim(8, "C", DIGEST), "t", "a", Map.of()))).isFalse();
         jdbc.update("UPDATE ma_clone_gate SET approved_digest=NULL");
         var race = new CyclicBarrier(2);
+        boolean raceOne, raceTwo;
         try (var pool = Executors.newFixedThreadPool(2, Thread.ofPlatform().name("clone-drain-", 0).factory())) {
             var one = pool.submit(() -> compete(source, previous, race, 8));
             var two = pool.submit(() -> compete(source, previous, race, 9));
-            assertThat(one.get(10, TimeUnit.SECONDS)).isNotEqualTo(two.get(10, TimeUnit.SECONDS));
+            raceOne = one.get(10, TimeUnit.SECONDS);
+            raceTwo = two.get(10, TimeUnit.SECONDS);
         }
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_clone_claim", Long.class)).isEqualTo(3L);
+        assertThat(raceOne).isNotEqualTo(raceTwo);
+        long winner = raceOne ? 8L : 9L;
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(winner);
+        assertThat(jdbc.queryForObject("SELECT approved_digest FROM ma_clone_gate", String.class)).isNull();
+        assertThat(jdbc.queryForList("SELECT generation FROM ma_clone_claim ORDER BY generation", Long.class))
+                .containsExactly(5L, 6L, winner);
         jdbc.update("UPDATE ma_clone_gate SET generation=5");
         approve(jdbc, 5, 7, "C");
         assertThat(restart.consume(7, "C", DIGEST)).isFalse();
