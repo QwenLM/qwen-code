@@ -8,9 +8,9 @@ The original sidebar filled label-sorted local slots with daemon-ranked director
 
 ## Ownership
 
-- `WorkspaceOrderController` exposes POST `/api/agent/web-shell/v1/workspaces/order/query` and `/set` with `workspaceIds`, advertised by `capabilities.workspaceOrder`. `ManagedWorkspaceOrderStore` stores a tenant/actor preference in V28 `ma_actor_workspace_order`, deduplicates and filters unreadable IDs on write and rechecks visibility on read. Missing actors receive 401. Last write wins; reload retrieves the order, not live synchronization. Only older servers use provider-scoped browser fallback. An empty server list resets ranks.
+- `WorkspaceOrderController` exposes POST `/api/agent/web-shell/v1/workspaces/order/query` and `/set` with `workspaceIds`, advertised by `capabilities.workspaceOrder`. `ManagedWorkspaceOrderStore` stores a tenant/actor preference in V28 `ma_actor_workspace_order`, deduplicates and filters unreadable or removed IDs on write and rechecks visibility on read, accepting up to 1000 IDs within a 1 MiB payload. Missing actors receive 401; a lost concurrent race returns 409. Last write wins; reload retrieves the order, not live synchronization. Only older servers use provider-scoped browser fallback. An empty server list resets ranks.
 - Local directories stay with the daemon. `use-mixed-workspace-order.ts` stores only repeated `local` / `managed` tags under a browser key scoped to daemon and provider. Never forward local paths to Java. No migration of experimental identity lists.
-- `MixedWorkspaceList.tsx` and `SessionSortMenu.tsx` use the same projection: default label slots, then saved slots filled from each independently ranked source. Skip excess slots, append remaining rows, and do not rewrite storage on discovery. Preserve unloaded IDs in their saved positions on reorder.
+- `MixedWorkspaceList.tsx` and `SessionSortMenu.tsx` use the same projection: default label slots, then saved slots filled from each independently ranked source. Skip excess slots, append remaining rows, and do not rewrite storage on discovery. On reorder, an unloaded ID keeps its saved index.
 
 ## Interaction and acceptance
 

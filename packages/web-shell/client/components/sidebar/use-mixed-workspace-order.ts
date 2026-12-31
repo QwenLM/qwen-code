@@ -66,6 +66,8 @@ export function useMixedWorkspaceOrder({
     async (before: readonly string[], next: string[], moved: string) => {
       if (active.current !== owner || pending.current === owner) return;
       if (!hasManagedSource) return void (await saveLocalOrderChecked(next));
+      // Without a provider scope the layout has no place to live.
+      if (!managed) return;
       const kind = source(moved);
       if (kind === 'managed' ? !managed?.canReorder : !localCanReorder) return;
       const sequence = (keys: readonly string[]) =>
@@ -90,8 +92,13 @@ export function useMixedWorkspaceOrder({
             return;
         }
         success = true;
-        if (key && movedSlot)
-          window.localStorage.setItem(key, JSON.stringify(nextSlots));
+        if (key && movedSlot) {
+          try {
+            window.localStorage.setItem(key, JSON.stringify(nextSlots));
+          } catch {
+            // A full or disabled store must not turn a saved order into an error.
+          }
+        }
       } catch (error) {
         if (active.current === owner) onError(error);
       } finally {

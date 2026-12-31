@@ -58,4 +58,14 @@ describe('workspace-order-utils', () => {
     expect(moveOrderKey(['a', 'b'], ['a', 'b'], 'a', -1)).toBeNull();
     expect(moveOrderKey(['a', 'b'], ['a', 'b'], 'b', 1)).toBeNull();
   });
+
+  it('keeps an unloaded key at its saved index between reordered neighbors', () => {
+    // "In place" means the saved index, so the hidden key keeps slot 1 even
+    // though its visible neighbors swap around it.
+    expect(moveOrderKey(['a', 'b'], ['a', 'H', 'b'], 'b', -1)).toEqual([
+      'b',
+      'H',
+      'a',
+    ]);
+  });
 });

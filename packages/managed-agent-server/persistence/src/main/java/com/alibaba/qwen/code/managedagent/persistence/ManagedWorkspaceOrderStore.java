@@ -13,6 +13,8 @@ import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -26,7 +28,7 @@ import java.util.Set;
 public class ManagedWorkspaceOrderStore {
     public static final int MAX_WORKSPACE_IDS = 1_000;
     public static final int MAX_WORKSPACE_ID_LENGTH = 128;
-    public static final int MAX_JSON_BYTES = 65_535;
+    public static final int MAX_JSON_BYTES = 1_048_576;
     private static final int READABLE_BATCH_SIZE = 200;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {
@@ -73,11 +75,7 @@ public class ManagedWorkspaceOrderStore {
 
     private void upsert(String tenantId, String actorId, String encoded, long now) {
         for (int attempt = 0; attempt < 2; attempt++) {
-            int updated = jdbc.update(
-                    "UPDATE ma_actor_workspace_order SET workspace_ids_json = ?, gmt_modified = ?"
-                            + " WHERE tenant_id = ? AND actor_key = ?",
-                    encoded, now, tenantId, actorId);
-            if (updated > 0) {
+            if (updateRow(tenantId, actorId, encoded, now) > 0) {
                 return;
             }
             try {
@@ -88,14 +86,20 @@ public class ManagedWorkspaceOrderStore {
                         tenantId, actorId, encoded, now, now);
                 return;
             } catch (DuplicateKeyException race) {
-                if (attempt == 1) {
-                    jdbc.update(
-                            "UPDATE ma_actor_workspace_order SET workspace_ids_json = ?, gmt_modified = ?"
-                                    + " WHERE tenant_id = ? AND actor_key = ?",
-                            encoded, now, tenantId, actorId);
+                if (attempt == 1
+                        && updateRow(tenantId, actorId, encoded, now) == 0) {
+                    throw new ManagedAgentException(409, "workspace_order_conflict",
+                            "The workspace order changed concurrently; retry.");
                 }
             }
         }
+    }
+
+    private int updateRow(String tenantId, String actorId, String encoded, long now) {
+        return jdbc.update(
+                "UPDATE ma_actor_workspace_order SET workspace_ids_json = ?, gmt_modified = ?"
+                        + " WHERE tenant_id = ? AND actor_key = ?",
+                encoded, now, tenantId, actorId);
     }
 
     private List<String> filterReadable(String tenantId, String actorId, List<String> candidates) {
@@ -105,7 +109,11 @@ public class ManagedWorkspaceOrderStore {
         Set<String> allowed = new LinkedHashSet<>();
         for (int offset = 0; offset < candidates.size(); offset += READABLE_BATCH_SIZE) {
             int end = Math.min(candidates.size(), offset + READABLE_BATCH_SIZE);
-            allowed.addAll(workspaces.findReadable(tenantId, actorId, candidates.subList(offset, end)).keySet());
+            List<String> batch = candidates.subList(offset, end);
+            allowed.addAll(workspaces.findReadable(tenantId, actorId, batch).keySet());
+            // A removed Workspace keeps its grants for restoration but is gone
+            // from the sidebar, so it must not stay probeable through order.
+            allowed.removeAll(removedIds(tenantId, batch));
         }
         if (allowed.isEmpty()) {
             return List.of();
@@ -117,6 +125,17 @@ public class ManagedWorkspaceOrderStore {
             }
         }
         return List.copyOf(filtered);
+    }
+
+    private Set<String> removedIds(String tenantId, List<String> batch) {
+        String plain = String.join(", ", Collections.nCopies(batch.size(), "?"));
+        List<Object> arguments = new ArrayList<>(batch.size() + 1);
+        arguments.add(tenantId);
+        arguments.addAll(batch);
+        return new HashSet<>(jdbc.query(
+                "SELECT workspace_id FROM ma_workspace WHERE tenant_id = ?"
+                        + " AND workspace_id IN (" + plain + ") AND state = 'REMOVED'",
+                (result, row) -> result.getString(1), arguments.toArray()));
     }
 
     private static List<String> validateAndDeduplicate(List<String> workspaceIds) {

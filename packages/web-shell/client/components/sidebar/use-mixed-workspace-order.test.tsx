@@ -1,0 +1,193 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ManagedSidebarWorkspaceOrder } from '../managed/managed-sidebar-bridge';
+import { useMixedWorkspaceOrder } from './use-mixed-workspace-order';
+
+const LOCAL_A = 'local:/a';
+const LOCAL_B = 'local:/b';
+const MANAGED_1 = 'managed:m1';
+const MANAGED_2 = 'managed:m2';
+
+describe('useMixedWorkspaceOrder', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let current: ReturnType<typeof useMixedWorkspaceOrder>;
+  let saveLocal: ReturnType<typeof vi.fn>;
+  let managedHandle: ManagedSidebarWorkspaceOrder;
+
+  function render(
+    options: { withManaged?: boolean; withHandle?: boolean } = {},
+  ) {
+    const hasManaged = options.withManaged ?? true;
+    function Harness() {
+      current = useMixedWorkspaceOrder({
+        scope: 'https://daemon.example',
+        hasManagedSource: hasManaged,
+        localOrder: [LOCAL_B, LOCAL_A],
+        localCanReorder: true,
+        saveLocalOrderChecked: saveLocal,
+        managedOrderHandle:
+          (options.withHandle ?? hasManaged) ? managedHandle : undefined,
+        onError,
+      });
+      return null;
+    }
+    act(() => root.render(<Harness />));
+  }
+
+  const onError = vi.fn();
+
+  beforeEach(() => {
+    localStorage.clear();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    onError.mockReset();
+    saveLocal = vi.fn(async () => true);
+    managedHandle = {
+      scope: 'managed:product',
+      order: ['m2', 'm1'],
+      ready: true,
+      canReorder: true,
+      serverEnabled: true,
+      saveOrder: vi.fn(async (next: readonly string[]) => [...next]),
+    };
+    vi.spyOn(Storage.prototype, 'setItem');
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('writes no server order when a move only changes source interleaving', async () => {
+    render();
+    const before = [LOCAL_A, MANAGED_1, MANAGED_2];
+    const next = [MANAGED_1, LOCAL_A, MANAGED_2];
+
+    await act(async () => {
+      await current.saveOrder(before, next, LOCAL_A);
+    });
+
+    expect(saveLocal).not.toHaveBeenCalled();
+    expect(managedHandle.saveOrder).not.toHaveBeenCalled();
+    expect(current.slots).toEqual(['managed', 'local', 'managed']);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('persists only the moved source when its relative order changes', async () => {
+    render();
+    const before = [LOCAL_A, MANAGED_2, MANAGED_1];
+    const next = [LOCAL_A, MANAGED_1, MANAGED_2];
+
+    await act(async () => {
+      await current.saveOrder(before, next, MANAGED_1);
+    });
+
+    expect(managedHandle.saveOrder).toHaveBeenCalledWith([
+      MANAGED_1.slice('managed:'.length),
+      MANAGED_2.slice('managed:'.length),
+    ]);
+    expect(saveLocal).not.toHaveBeenCalled();
+    // A same-source move keeps the saved source layout untouched.
+    expect(current.slots).toEqual([]);
+  });
+
+  it('keeps the previous slots and reports the error when the managed save fails', async () => {
+    const failure = new Error('server down');
+    vi.mocked(managedHandle.saveOrder).mockRejectedValueOnce(failure);
+    render();
+    const before = [LOCAL_A, MANAGED_2, MANAGED_1];
+    const next = [LOCAL_A, MANAGED_1, MANAGED_2];
+
+    await act(async () => {
+      await current.saveOrder(before, next, MANAGED_1);
+    });
+
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(current.slots).toEqual([]);
+    expect(
+      Object.keys(localStorage).filter((key) =>
+        key.includes('mixed-workspace-slots'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('restores the previous slots when the local save is rejected', async () => {
+    saveLocal.mockResolvedValueOnce(false);
+    render();
+    const before = [LOCAL_B, LOCAL_A, MANAGED_1];
+    const next = [LOCAL_A, LOCAL_B, MANAGED_1];
+
+    await act(async () => {
+      await current.saveOrder(before, next, LOCAL_A);
+    });
+
+    expect(saveLocal).toHaveBeenCalled();
+    expect(managedHandle.saveOrder).not.toHaveBeenCalled();
+    expect(current.slots).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('ignores a layout move until the managed provider scope is known', async () => {
+    // Mirrors a host that has not published workspaceOrder yet.
+    render({ withHandle: false });
+
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_A, MANAGED_1],
+        [MANAGED_1, LOCAL_A],
+        LOCAL_A,
+      );
+    });
+
+    expect(saveLocal).not.toHaveBeenCalled();
+    expect(current.slots).toEqual([]);
+    expect(
+      Object.keys(localStorage).filter((key) =>
+        key.includes('mixed-workspace-slots'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('keeps the layout keyed to the provider scope', async () => {
+    render();
+    await act(async () => {
+      await current.saveOrder(
+        [LOCAL_A, MANAGED_1, MANAGED_2],
+        [MANAGED_1, LOCAL_A, MANAGED_2],
+        LOCAL_A,
+      );
+    });
+    const keys = Object.keys(localStorage).filter((key) =>
+      key.includes('mixed-workspace-slots'),
+    );
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toContain('managed:product');
+  });
+
+  it('keeps the saved order successful when the browser store rejects the layout', async () => {
+    vi.mocked(Storage.prototype.setItem).mockImplementationOnce(() => {
+      throw new Error('QuotaExceededError');
+    });
+    render();
+    const before = [LOCAL_A, MANAGED_1, MANAGED_2];
+    const next = [MANAGED_1, LOCAL_A, MANAGED_2];
+
+    await act(async () => {
+      await current.saveOrder(before, next, LOCAL_A);
+    });
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(current.slots).toEqual(['managed', 'local', 'managed']);
+  });
+});

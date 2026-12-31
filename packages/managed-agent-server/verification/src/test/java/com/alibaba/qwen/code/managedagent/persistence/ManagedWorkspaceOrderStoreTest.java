@@ -99,6 +99,18 @@ class ManagedWorkspaceOrderStoreTest {
     }
 
     @Test
+    void hidesRemovedWorkspacesKeptForRestoration() {
+        seedWorkspace("tenant-a", "ws-live", "actor-a", "OPERATOR");
+        seedWorkspace("tenant-a", "ws-removed", "actor-a", "OPERATOR");
+        jdbc.update("UPDATE ma_workspace SET state = 'REMOVED'"
+                + " WHERE tenant_id = ? AND workspace_id = ?", "tenant-a", "ws-removed");
+
+        assertThat(store.set("tenant-a", "actor-a", List.of("ws-removed", "ws-live")))
+                .containsExactly("ws-live");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-live");
+    }
+
+    @Test
     void validatesActorAndWorkspaceIdBounds() {
         assertThatThrownBy(() -> store.get("tenant-a", null))
                 .isInstanceOf(ManagedAgentException.class)

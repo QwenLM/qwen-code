@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type { ManagedSidebarWorkspaceOption } from '../managed/managed-sidebar-bridge';
 import {
   mixedWorkspaceRows,
   mixedWorkspaceView,
