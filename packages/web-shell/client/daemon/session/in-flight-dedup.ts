@@ -134,7 +134,9 @@ export function fetchSessionAttachmentsDeduped(
 
 export function fetchSessionWorkflowTasksDeduped(
   session: DaemonSessionClient,
+  forceRefresh = false,
 ): ReturnType<DaemonSessionClient['workflowTasks']> {
+  if (forceRefresh) getInFlightMap(session).delete('workflowTasks');
   return dedupInFlight(session, 'workflowTasks', () => session.workflowTasks());
 }
 

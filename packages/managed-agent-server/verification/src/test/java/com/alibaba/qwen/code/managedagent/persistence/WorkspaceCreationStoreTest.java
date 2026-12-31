@@ -46,7 +46,7 @@ class WorkspaceCreationStoreTest {
 
     protected DataSource dataSource() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000", "sa", "");
         ManagedSchema.initialize(source);
         return source;
     }

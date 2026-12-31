@@ -853,6 +853,12 @@ public class RuntimeBrokerHttpControllerTest {
                             Map<String, Object> result) {
                         return CompletableFuture.completedFuture(null);
                     }
+
+                    @Override
+                    public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+                            ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                        return CompletableFuture.completedFuture(null);
+                    }
                 };
             }
         };
