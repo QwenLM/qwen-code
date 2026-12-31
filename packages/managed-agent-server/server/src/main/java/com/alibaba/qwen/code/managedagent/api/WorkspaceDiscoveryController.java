@@ -116,8 +116,12 @@ public class WorkspaceDiscoveryController {
     @PostMapping("/api/agent/web-shell/v1/workspaces/get")
     public ResponseEntity<WebShellItem> webShellGet(TenantContext tenant,
             @Valid @RequestBody GetRequest request) {
-        return noStore(webShellItem(tenant, service.get(tenant.tenantId(),
-                tenant.requireActorId(), request.workspaceId())));
+        WorkspaceSummary item = service.get(tenant.tenantId(),
+                tenant.requireActorId(), request.workspaceId());
+        if (Boolean.TRUE.equals(request.includeRemoved()) && "REMOVED".equals(item.state())) {
+            return noStore(webShellItem(tenant, item, null));
+        }
+        return noStore(webShellItem(tenant, item));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/create")
@@ -250,7 +254,10 @@ public class WorkspaceDiscoveryController {
     public record QueryRequest(String cursor, Integer limit) {
     }
 
-    public record GetRequest(@NotBlank String workspaceId) {
+    public record GetRequest(@NotBlank String workspaceId, Boolean includeRemoved) {
+        public GetRequest(String workspaceId) {
+            this(workspaceId, null);
+        }
     }
 
     public record WebShellCapabilities(boolean workspaceBinding,

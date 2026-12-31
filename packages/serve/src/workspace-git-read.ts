@@ -256,7 +256,10 @@ function reader(
 ): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
-    const env = gitReaderEnv(indexFile ? { GIT_INDEX_FILE: indexFile } : {});
+    const env = gitReaderEnv({
+      ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
+      ...(gitDir ? { GIT_COMMON_DIR: gitDir } : {}),
+    });
     const output = await execGit(
       [
         `--git-dir=${gitDir ?? '.git'}`,

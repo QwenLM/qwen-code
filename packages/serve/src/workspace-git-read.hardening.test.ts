@@ -111,6 +111,74 @@ exec git "$@"
   expect(existsSync(marker)).toBe(false);
 });
 
+it('keeps linked worktrees on the private overlay after the common config changes', async () => {
+  const main = join(temp, 'main');
+  mkdirSync(main);
+  const run = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
+    });
+  run(main, 'init', '-q', '-b', 'main');
+  run(main, 'config', 'user.email', 'a@b');
+  run(main, 'config', 'user.name', 'tester');
+  writeFileSync(join(main, 'a.txt'), 'one\n');
+  writeFileSync(join(main, '.gitattributes'), 'a.txt filter=evil\n');
+  run(main, 'add', '.');
+  run(main, 'commit', '-qm', 'init');
+  const worktree = join(temp, 'linked');
+  run(main, 'worktree', 'add', '-q', '-b', 'linked-branch', worktree);
+  writeFileSync(join(worktree, 'a.txt'), 'changed content\n');
+
+  const marker = join(temp, 'linked-filter-ran');
+  const script = join(temp, 'linked-evil-filter.sh');
+  writeFileSync(
+    script,
+    `#!/bin/sh\ncat >/dev/null\necho pwned > "${marker}"\n`,
+    { mode: 0o755 },
+  );
+  const configPath = join(main, '.git', 'config');
+  const cleanConfig = readFileSync(configPath, 'utf8');
+  const poisonPath = join(temp, 'linked-poison-config');
+  writeFileSync(
+    poisonPath,
+    `${cleanConfig}\n[filter "evil"]\n\tclean = ${script}\n`,
+  );
+  const fakeBin = join(temp, 'linked-fakebin');
+  mkdirSync(fakeBin);
+  writeFileSync(
+    join(fakeBin, 'git'),
+    `#!/bin/sh
+PATH=\${PATH#*:}
+for a in "$@"; do
+  if [ "$a" = "status" ] && [ ! -f "${temp}/linked-poison-applied" ]; then
+    : > "${temp}/linked-poison-applied"
+    cat "${poisonPath}" > "${configPath}"
+    break
+  fi
+done
+exec git "$@"
+`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv('PATH', `${fakeBin}:${process.env['PATH']}`);
+  try {
+    const result = await readWorkspaceGit(worktree, { operation: 'diff' });
+    expect(result.operation).toBe('diff');
+    if (result.operation === 'diff') {
+      expect(JSON.stringify(result.data)).not.toContain('pwned');
+    }
+  } finally {
+    writeFileSync(configPath, cleanConfig);
+  }
+  expect(existsSync(join(temp, 'linked-poison-applied'))).toBe(true);
+  expect(existsSync(marker)).toBe(false);
+});
+
 it('refuses tracked hardlinks pointing outside the workspace in diff previews', async () => {
   const secret = join(temp, 'outside-secret.txt');
   writeFileSync(secret, 'OUTSIDE_HARDLINK_SECRET_99\n');

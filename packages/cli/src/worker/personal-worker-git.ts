@@ -424,67 +424,68 @@ async function inspect(
       `${repoInfoAttributes.endsWith('\n') || !repoInfoAttributes ? repoInfoAttributes : repoInfoAttributes + '\n'}* -filter\n`,
       { mode: 0o600 },
     );
-    const runGit = async (maxBytes: number, ...args: string[]) =>
-      new TextDecoder('utf8').decode(
-        await execGit(
-          [
-            `--git-dir=${gitDir}`,
-            '--work-tree=.',
-            '--no-pager',
-            '--no-optional-locks',
-            ...NO_EXEC_CONFIG,
-            '-c',
-            `core.hooksPath=${devNull}`,
-            '-c',
-            'core.untrackedCache=false',
-            '-c',
-            'core.splitIndex=false',
-            '-c',
-            'diff.autoRefreshIndex=false',
-            ...args,
-            '--',
-            '.',
-            ...EXCLUDE_PATHSPECS,
-          ],
-          {
-            cwd: root,
-            maxBytes,
-            timeout: deadline - Date.now(),
-            signal,
-            env: gitReaderEnv({ GIT_INDEX_FILE: index }),
-          },
-        ),
+    const gitBytes = (maxBytes: number, ...args: string[]) =>
+      execGit(
+        [
+          `--git-dir=${gitDir}`,
+          '--work-tree=.',
+          '--no-pager',
+          '--no-optional-locks',
+          ...NO_EXEC_CONFIG,
+          '-c',
+          `core.hooksPath=${devNull}`,
+          '-c',
+          'core.untrackedCache=false',
+          '-c',
+          'core.splitIndex=false',
+          '-c',
+          'diff.autoRefreshIndex=false',
+          ...args,
+          '--',
+          '.',
+          ...EXCLUDE_PATHSPECS,
+        ],
+        {
+          cwd: root,
+          maxBytes,
+          timeout: deadline - Date.now(),
+          signal,
+          env: gitReaderEnv({ GIT_INDEX_FILE: index }),
+        },
       );
+    const runGit = async (maxBytes: number, ...args: string[]) =>
+      new TextDecoder('utf8').decode(await gitBytes(maxBytes, ...args));
     // Validate every index path before any status/diff can read worktree files.
-    const cachedPaths = new TextDecoder('utf8')
-      .decode(
-        await execGit(
-          [
-            `--git-dir=${gitDir}`,
-            '--work-tree=.',
-            '--no-pager',
-            '--no-optional-locks',
-            ...NO_EXEC_CONFIG,
-            'ls-files',
-            '--cached',
-            '-z',
-          ],
-          {
-            cwd: root,
-            maxBytes: MAX_STATUS_STDOUT_BYTES,
-            timeout: deadline - Date.now(),
-            signal,
-            env: gitReaderEnv({ GIT_INDEX_FILE: index }),
-          },
-        ),
-      )
-      .split('\0');
+    const cachedBytes = await execGit(
+      [
+        `--git-dir=${gitDir}`,
+        '--work-tree=.',
+        '--no-pager',
+        '--no-optional-locks',
+        ...NO_EXEC_CONFIG,
+        'ls-files',
+        '--cached',
+        '-z',
+      ],
+      {
+        cwd: root,
+        maxBytes: MAX_STATUS_STDOUT_BYTES,
+        timeout: deadline - Date.now(),
+        signal,
+        env: gitReaderEnv({ GIT_INDEX_FILE: index }),
+      },
+    );
+    const cachedPaths = (
+      operation === 'diff'
+        ? new TextDecoder('utf8', { fatal: true }).decode(cachedBytes)
+        : new TextDecoder('utf8').decode(cachedBytes)
+    ).split('\0');
     for (const entry of cachedPaths) {
       if (entry && !isWorkspaceFilePath(entry)) throw new Error();
     }
     const git = (...args: string[]) => runGit(MAX_BYTES, ...args);
-    const [raw, untrackedListing] = await Promise.all([
-      runGit(
+    const [statusBytes, untrackedListing] = await Promise.all([
+      gitBytes(
         MAX_STATUS_STDOUT_BYTES,
         'status',
         '--porcelain=v1',
@@ -496,6 +497,10 @@ async function inspect(
       ),
       listUntrackedPaths(root, index, gitDir, deadline - Date.now(), signal),
     ]);
+    const raw =
+      operation === 'diff'
+        ? new TextDecoder('utf8', { fatal: true }).decode(statusBytes)
+        : new TextDecoder('utf8').decode(statusBytes);
     if (!raw.endsWith('\0')) throw new Error();
     const [header, ...tokens] = raw.slice(0, -1).split('\0');
     const branch = parseStatusBranchLine(header);

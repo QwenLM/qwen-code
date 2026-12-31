@@ -292,7 +292,12 @@ it('projects workspace input and requires Java visibility before confirming crea
   expect(upstream.mock.calls[1]?.[1]).toMatchObject({
     method: 'POST',
     redirect: 'error',
-    body: Buffer.from(JSON.stringify({ workspaceId: workspace.workspaceId })),
+    body: Buffer.from(
+      JSON.stringify({
+        workspaceId: workspace.workspaceId,
+        includeRemoved: true,
+      }),
+    ),
   });
   const headers = new Headers(upstream.mock.calls[1]?.[1]?.headers);
   expect(headers.get('X-Qwen-Signature')).toMatch(/^v1=/);

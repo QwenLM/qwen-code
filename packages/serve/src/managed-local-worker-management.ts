@@ -312,7 +312,9 @@ async function readJavaWorkspaces(
   java: WorkerJavaOptions,
   tenantId: string,
   actorId: string,
-  payload: { workspaceId: string } | { limit: number; cursor?: string },
+  payload:
+    | { workspaceId: string; includeRemoved?: boolean }
+    | { limit: number; cursor?: string },
   signal: AbortSignal,
 ): Promise<Record<string, unknown> | undefined> {
   const lookup = 'workspaceId' in payload;
@@ -358,7 +360,7 @@ async function javaWorkspaceState(
     java,
     tenantId,
     actorId,
-    { workspaceId },
+    { workspaceId, includeRemoved: true },
     AbortSignal.timeout(15_000),
   );
   if (!result) return 'absent';

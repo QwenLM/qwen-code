@@ -60,6 +60,12 @@ function visible(state = 'active') {
     )
     .mockResolvedValueOnce(Response.json({ workspaceId, state }));
 }
+function expectStateQueryIncludesRemoved() {
+  const body: unknown = JSON.parse(
+    String(upstream.mock.calls[1]?.[1]?.body ?? '{}'),
+  );
+  expect(body).toMatchObject({ includeRemoved: true });
+}
 function post(route: string, body: object) {
   return request(app)
     .post(`${path}/${route}`)
@@ -244,6 +250,7 @@ it('treats remove of a workspace already removed in both stores as idempotent 20
       Response.json({ workspaceId: workspace.workspaceId, state: 'removed' }),
     );
   await post('manage', { operation: 'remove' }).expect(200, { ok: true });
+  expectStateQueryIncludesRemoved();
   expect(upstream).toHaveBeenCalledTimes(2);
 });
 
