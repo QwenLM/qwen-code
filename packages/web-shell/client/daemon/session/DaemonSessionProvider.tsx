@@ -136,6 +136,7 @@ import {
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
 import * as retainedState from './retained-worktree-state.js';
+import { isQueuedOnlyTerminalEvent } from './queued-terminal.js';
 import {
   parseTranscriptTooLargeError,
   retainTranscriptTooLarge,
@@ -351,14 +352,6 @@ const WORKSPACE_SKILLS_CONFIG_RUNTIME_FEATURE =
 
 const RECORD_UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function isQueuedOnlyTerminalEvent(event: DaemonEvent): boolean {
-  return (
-    (event.type === 'turn_complete' || event.type === 'turn_error') &&
-    isRecord(event.data) &&
-    event.data['queuedOnly'] === true
-  );
-}
 
 function assistantDoneFromTurnEvent(
   event: DaemonEvent,
