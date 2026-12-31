@@ -329,14 +329,35 @@ class WorkspaceGitCloneLedgerTest {
     }
 
     @Test
+    void drainRefusesPublishedFlagOrQueuedStateForNotDispatchedJob() {
+        var drain = provision();
+        String id = start();
+        ledger.settle(failWithProof(id, "notDispatched"), true);
+        String original = jdbc.queryForObject("SELECT data_json FROM ma_workspace_git_journal WHERE operation_id=?",
+                String.class, id);
+        jdbc.update("UPDATE ma_workspace_git_journal SET data_json=? WHERE operation_id=?",
+                original.replace("\"evidence\":{", "\"evidence\":{\"published\":false,"), id);
+        assertThatThrownBy(() -> drain.acquire(new Clearance(FIRST, NEXT, "t", "a", Map.of(id, observed(id, null)))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("not-dispatched-proof:" + id);
+        jdbc.update("UPDATE ma_workspace_git_journal SET state='queued', data_json=? WHERE operation_id=?", original, id);
+        assertThatThrownBy(() -> drain.acquire(new Clearance(FIRST, NEXT, "t", "a", Map.of(id, observed(id, null)))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("gen1-shape:" + id);
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(1L);
+    }
+
+    @Test
     void drainRefusesTamperedGen0EvidenceAndReceiptCountMismatch() {
         var drain = provision();
         String id = start();
         String original = jdbc.queryForObject("SELECT data_json FROM ma_workspace_git_journal WHERE operation_id=?",
                 String.class, id);
+        var jobs = Map.of(id, observed(id, null));
+        jdbc.update("UPDATE ma_workspace_git_journal SET data_json=? WHERE operation_id=?",
+                original.replace("\"evidence\":{}", "\"evidence\":\"invalid\""), id);
+        assertThatThrownBy(() -> drain.acquire(new Clearance(FIRST, NEXT, "t", "a", jobs)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("outcome-evidence:" + id);
         jdbc.update("UPDATE ma_workspace_git_journal SET data_json=? WHERE operation_id=?",
                 original.replace("\"evidence\":{}", "\"evidence\":{\"tamper\":1}"), id);
-        var jobs = Map.of(id, observed(id, null));
         assertThatThrownBy(() -> drain.acquire(new Clearance(FIRST, NEXT, "t", "a", jobs)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("gen0-shape:");
         jdbc.update("UPDATE ma_workspace_git_journal SET data_json=? WHERE operation_id=?", original, id);
@@ -365,6 +386,8 @@ class WorkspaceGitCloneLedgerTest {
         String id = start();
         assertThatThrownBy(() -> drain.acquire(new Clearance(new Claim(1, null, FIRST.digest()), NEXT, "t", "a",
                 Map.of(id, observed(id, null))))).isInstanceOf(IllegalStateException.class).hasMessageContaining("predecessor-shape");
+        assertThatThrownBy(() -> drain.acquire(new Clearance(new Claim(1, FIRST.instance(), null), NEXT, "t", "a",
+                Map.of(id, observed(id, null))))).isInstanceOf(IllegalStateException.class).hasMessageContaining("predecessor-claim");
         assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_clone_claim", Long.class)).isEqualTo(1L);
         assertThat(job(id).state()).isEqualTo("queued");
