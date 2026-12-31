@@ -19,6 +19,7 @@ import { managedRequestId } from './managed-session-storage';
 import { recordExpiredDecisions } from './managed-response-guard';
 import {
   isManagedApprovalMode,
+  isManagedReasoningEffort,
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
 } from './managed-agent-provider';
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
@@ -498,7 +499,7 @@ export function createJavaManagedAgentProvider(
     request: {
       agentId: string;
       modelId?: string;
-      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningEffort;
+      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningSelection;
       memoryStoreId?: string;
       workspaceId: string;
       cwdRelative: string;
@@ -1231,7 +1232,31 @@ export function createJavaManagedAgentProvider(
           typeof result.supported !== 'boolean' ||
           (result.reasoningEffortSupported !== undefined &&
             typeof result.reasoningEffortSupported !== 'boolean') ||
-          !validModelOptions(result.models)
+          !Array.isArray(result.models) ||
+          result.models.some(
+            (item) =>
+              !modelId(item.modelId) ||
+              typeof item.label !== 'string' ||
+              !item.label.trim() ||
+              (item.contextWindowSize !== undefined &&
+                (typeof item.contextWindowSize !== 'number' ||
+                  !Number.isSafeInteger(item.contextWindowSize) ||
+                  item.contextWindowSize < 1)) ||
+              (item.reasoningEfforts !== undefined &&
+                (!Array.isArray(item.reasoningEfforts) ||
+                  item.reasoningEfforts.some(
+                    (effort) => !reasoningEffort(effort),
+                  ) ||
+                  new Set(item.reasoningEfforts).size !==
+                    item.reasoningEfforts.length)) ||
+              (item.reasoning !== undefined &&
+                (typeof item.reasoning?.canDisable !== 'boolean' ||
+                  typeof item.reasoning.toggleOnly !== 'boolean' ||
+                  (item.reasoning.defaultEffort !== undefined &&
+                    !reasoningEffort(item.reasoning.defaultEffort)))),
+          ) ||
+          new Set(result.models.map((item) => item.modelId)).size !==
+            result.models.length
         )
           throw new Error('Invalid Session model options');
         return {
@@ -1241,11 +1266,18 @@ export function createJavaManagedAgentProvider(
             : {}),
           modelSelection: selection,
           models: result.models.map(
-            ({ modelId, label, contextWindowSize, reasoningEfforts }) => ({
+            ({
+              modelId,
+              label,
+              contextWindowSize,
+              reasoningEfforts,
+              reasoning,
+            }) => ({
               modelId,
               label,
               ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
               ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+              ...(reasoning !== undefined ? { reasoning } : {}),
             }),
           ),
         };
@@ -2253,19 +2285,7 @@ function modelId(value: unknown): value is string {
   );
 }
 
-const REASONING_EFFORTS = new Set<string>([
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
-
-function reasoningEffort(
-  value: unknown,
-): value is 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
-  return typeof value === 'string' && REASONING_EFFORTS.has(value);
-}
+const reasoningEffort = isManagedReasoningEffort;
 
 function validModelOptions(models: ManagedModelPreferencesSnapshot['models']) {
   return (
@@ -2307,21 +2327,22 @@ function validatePreferences(snapshot: ManagedModelPreferencesSnapshot) {
 function modelSelection(value: unknown): ManagedModelSelection | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Record<string, unknown>;
+  const effort = data['reasoningEffort'];
   if (
     !Number.isSafeInteger(data['revision']) ||
     Number(data['revision']) < 0 ||
     (data['modelId'] !== undefined && !modelId(data['modelId'])) ||
     (Number(data['revision']) > 0 && data['modelId'] === undefined) ||
-    (data['reasoningEffort'] !== undefined &&
-      (!reasoningEffort(data['reasoningEffort']) ||
+    (effort !== undefined &&
+      ((effort !== 'none' && !reasoningEffort(effort)) ||
         data['modelId'] === undefined))
   )
     return undefined;
   return {
     revision: Number(data['revision']),
     ...(modelId(data['modelId']) ? { modelId: data['modelId'] } : {}),
-    ...(reasoningEffort(data['reasoningEffort'])
-      ? { reasoningEffort: data['reasoningEffort'] }
+    ...(effort === 'none' || reasoningEffort(effort)
+      ? { reasoningEffort: effort }
       : {}),
   };
 }

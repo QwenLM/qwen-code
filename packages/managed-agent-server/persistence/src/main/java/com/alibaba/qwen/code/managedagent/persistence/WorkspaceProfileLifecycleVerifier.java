@@ -242,28 +242,38 @@ public class WorkspaceProfileLifecycleVerifier {
                 if ("child_run".equals(domain) && !"shell".equals(record.path("kind").asText())) {
                     continue;
                 }
-                known(record);
                 JsonNode run = record.path("run");
                 String call = run.path("executionCallId").asText();
+                ToolExecutionRecord start = executions.get(call);
+                ToolExecutionRecord process = executions.get(call + ":process");
+                boolean givenUp = process != null && givenUp(process);
+                if (!givenUp || record.hasNonNull("startReceiptRef")) {
+                    known(record);
+                }
                 if ("not_started_proven".equals(run.path("execution").asText())) {
                     continue;
                 }
-                ToolExecutionRecord start = executions.get(call);
-                ToolExecutionRecord process = executions.get(call + ":process");
-                if (start == null || process == null || !process.isSettled() || !hold(process)
+                if (start == null || process == null || !hold(process)
                         || !call.equals(process.getReference().get("processOf"))
                         || !start.getBindingId().equals(process.getBindingId())
-                        || start.getRuntimeGeneration() != process.getRuntimeGeneration()
-                        || process.getResult() == null || process.getResult().get("evidence") == null) {
-                    unsettled();
-                }
-                JsonNode output = record.path("outputRef");
-                if (output.isNull() || output.isMissingNode()) {
+                        || start.getRuntimeGeneration() != process.getRuntimeGeneration()) {
                     unsettled();
                 }
                 JsonNode pin = run.path("runtime");
                 if (!start.getBindingId().equals(pin.path("runtimeBindingId").asText())
                         || !Long.toString(start.getRuntimeGeneration()).equals(pin.path("generation").asText())) {
+                    unsettled();
+                }
+                if (givenUp) {
+                    // Its last output is lost with it, and without a start receipt its record cannot name an end.
+                    continue;
+                }
+                if (!process.isSettled() || process.getResult() == null
+                        || process.getResult().get("evidence") == null) {
+                    unsettled();
+                }
+                JsonNode output = record.path("outputRef");
+                if (output.isNull() || output.isMissingNode()) {
                     unsettled();
                 }
                 JsonNode evidence = JSON.valueToTree(process.getResult().get("evidence"));

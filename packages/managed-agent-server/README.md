@@ -681,7 +681,9 @@ the transaction commits, the request sends one best-effort journal notification
 carrying the committed revision, so the Harness watermark orders concurrent and
 late notifications and a lost reply is replayed without another write. It reaches
 only a Harness that currently holds the Session: without one it is skipped, and
-the rename never asks a Harness to claim the Session. A failed notification
+the rename never asks a Harness to claim the Session. It is also skipped while
+the Session's first attachment is not finished, because that attachment belongs
+to the first Turn. A failed notification
 (Harness unavailable, generation mismatch, sealed journal, transport error) is
 logged and never fails the rename. After a failed or skipped notification the
 journal copy lags until a later rename reaches the Harness, the same divergence
@@ -2315,6 +2317,20 @@ Content-Type: application/json
 The signed request uses the existing Managed tenant/Actor authentication. `extension` covers expert-suite archives. Dynamic versions and business default/forced selection rules are resolved in the business entry point. The response contains the original `operation`, `source` and `pin` after publication; publication does not install it. Supply the returned Pin to Session `extensionPins` or explicit apply. Query an import by `GET .../source-imports/{operationId}` or by `GET .../source-imports` with the original `Idempotency-Key` header. Intents are saved before source I/O: a pending intent has `operationId`, `state`, `reference`, and no Pin until publication. The Java SDK exposes `importSource`, `sourceImportReceipt` and `lookupSourceImport`.
 
 New selection, details, independent archive access, inspection and settings recheck business access. Revocation blocks these paths. Already admitted Session recovery, original Session-creation replay, admitted apply replay/continuation and import receipt queries retain original operation semantics and existing Workspace/Actor checks; they do not resolve the business source again. Missing providers or invalid provenance fail new access without becoming ordinary uploads. `source_json` and source-import intents belong to the Managed schema. Business asset tables and original objects are not copied or migrated. See the [English design](../../docs/design/2026-11-10-managed-extension-sources.md) and [Chinese design](../../docs/design/2026-11-10-managed-extension-sources.zh-CN.md).
+
+### Embedded model selection
+
+An embedding Java application that already knows which models a user may use can select one without publishing a catalog. It passes a `DirectModelSelection` to `ManagedAgentService.createWorkspaceSession` (last parameter) or to `changeSessionModel`:
+
+```java
+var reasoning = new ReasoningDeclaration("dashscope-effort", List.of("low", "high"), "high", null);
+service.changeSessionModel(tenantId, actorId, sessionId, idempotencyKey,
+        new DirectModelSelection("my-model", 131_072L, "none", reasoning), expectedRevision);
+```
+
+Only the model ID is required. An effort, including `"none"` for thinking off, always needs a `ReasoningDeclaration`. The Harness must advertise `model-selection/1` and `host-model-catalog/1`, plus `reasoning-effort/1` for an effort and `model-reasoning/1` for a declaration; otherwise the call fails with `409 unsupported_feature`. No HTTP route accepts a direct selection.
+
+The caller vouches that `actorId` may use the model, so pass the real user and not a shared service account. Until the selection changes, only this actor can start Turns, queue or edit messages and compress the context; other actors get `409 model_unavailable`. Managed Agent does not ask the application again, so an application that revokes access must select another model or close the Session. See the [English design](../../docs/design/2026-12-29-managed-direct-model-selection.md) and [Chinese design](../../docs/design/2026-12-29-managed-direct-model-selection.zh-CN.md).
 
 ### Embedded Definition preparation
 

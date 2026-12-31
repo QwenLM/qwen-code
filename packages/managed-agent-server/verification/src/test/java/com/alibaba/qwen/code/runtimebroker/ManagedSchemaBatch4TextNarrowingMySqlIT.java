@@ -61,7 +61,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             var flyway = Flyway.configure().dataSource(fresh.source()).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(fresh.source()).migrate(flyway);
             ManagedSchema.validate(fresh.source());
-            assertThat(ManagedSchema.schemaVersion(fresh.source())).isEqualTo(24);
+            assertThat(ManagedSchema.schemaVersion(fresh.source())).isEqualTo(28);
             var freshJdbc = new ManagedSchemaJdbcTemplate(fresh.source());
             assertAllBatch4ColumnsNarrowed(freshJdbc);
         }
@@ -80,7 +80,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             new ManagedSchemaConfiguration().freshManagedSchema(upgraded.source()).migrate(flyway);
 
             ManagedSchema.validate(upgraded.source());
-            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(24);
+            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(28);
             assertAllBatch4ColumnsNarrowed(jdbc);
             assertThat(jdbc.queryForObject(
                     "SELECT output_ranges_json FROM ma_event_stream WHERE session_id = 's-b4'", String.class))
@@ -181,7 +181,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             assertUnmodifiedV21Types(jdbc);
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("22", "23", "24");
+                    String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();
@@ -217,7 +217,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             assertUnmodifiedV21Types(jdbc);
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("22", "23", "24");
+                    String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();
@@ -290,9 +290,10 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
     void olderV21DistributionRefusesV22MySqlCatalog(@TempDir Path tempDir) throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             var source = database.source();
-            var v22Flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
-            new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(v22Flyway);
-            assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(24);
+            migrateTo(source, "22");
+            var v22Chain = scriptsUpTo("22");
+            assertThat(ManagedSchema.schemaVersion(source, v22Chain, ManagedSchema.canonicalTargetTables(v22Chain)))
+                    .isEqualTo(22);
 
             List<ManagedSchema.MigrationScript> v21Chain = scriptsUpTo("21");
             Path v21Dir = Files.createDirectories(tempDir.resolve("v21-mysql"));

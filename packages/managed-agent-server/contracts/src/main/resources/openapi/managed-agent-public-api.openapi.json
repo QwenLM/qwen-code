@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.189.0",
+    "version": "1.194.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -1389,6 +1389,91 @@
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/disabled-skills": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionDisabledSkills",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Read the names of the Skills that the host disabled for this Session. Requires read access to the Session. A Session that never had any answers revision 0 and an empty list.",
+        "responses": {
+          "200": {
+            "description": "Current list and revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDisabledSkills"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": ["Public Sessions"],
+        "operationId": "replaceSessionDisabledSkills",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replace the whole list of disabled Skills of this Session. An empty list clears it. Turns that were already admitted keep the list of their admission. A stale expected_revision returns 409 disabled_skills_revision_conflict. Child Sessions, a deployment without qwen.managed-agent.skill-disabling-enabled and an unsupported Hosted Harness return 409 unsupported_feature. No Session event is written.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDisabledSkillsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved list and revision; a replay of the same key returns the original result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDisabledSkills"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -10031,6 +10116,55 @@
           }
         }
       },
+      "DisabledSkills": {
+        "type": "array",
+        "maxItems": 128,
+        "x-qwen-max-utf8-bytes": 8192,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[\\p{L}\\p{N}_:.-]+$",
+          "x-qwen-max-utf8-bytes": 128
+        },
+        "description": "Names of Skills that the model and the user cannot use. Each name has at most 128 UTF-8 bytes, and all names together have at most 8,192. A name is matched without regard to case against the Skill's name; the name of an Extension Skill or Extension command, such as data-tools:export, also matches without its Extension prefix. A name that matches nothing is accepted. The server sorts the names and removes duplicates. This controls what the Agent may use; it does not protect the files of a Skill."
+      },
+      "PublicDisabledSkills": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["object", "session_id", "revision", "disabled_skills"],
+        "properties": {
+          "object": {
+            "const": "agent.session.disabled_skills"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "disabled_skills": {
+            "$ref": "#/components/schemas/DisabledSkills"
+          }
+        }
+      },
+      "UpdateDisabledSkillsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expected_revision", "disabled_skills"],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "disabled_skills": {
+            "$ref": "#/components/schemas/DisabledSkills"
+          }
+        }
+      },
       "HostInstructions": {
         "type": "string",
         "maxLength": 65536,
@@ -10310,6 +10444,10 @@
             "$ref": "#/components/schemas/HostInstructions",
             "description": "Optional additional instructions for every Turn of this Session. Needs qwen.managed-agent.host-instructions-enabled and, in the Hosted Harness, host-instructions/1; needs neither a Workspace nor a Shell tool profile. An empty text is the same as omission. Creation idempotency includes this field."
           },
+          "disabled_skills": {
+            "$ref": "#/components/schemas/DisabledSkills",
+            "description": "Optional Skills that no Turn of this Session may use. Needs qwen.managed-agent.skill-disabling-enabled and, in the Hosted Harness, disabled-skills/1; needs no Workspace. An empty list is the same as omission. Creation idempotency includes this field."
+          },
           "tool_profile": {
             "type": "string",
             "maxLength": 128,
@@ -10464,6 +10602,10 @@
           "additional_instructions": {
             "$ref": "#/components/schemas/HostInstructions",
             "description": "Additional instructions for this Turn only, in place of the whole Session text. Omission inherits the Session text; an empty text means none for this Turn. The text is frozen when the Turn is admitted. Request idempotency includes this field when it is present."
+          },
+          "disabled_skills": {
+            "$ref": "#/components/schemas/DisabledSkills",
+            "description": "Optional Skills that this Turn may not use; the list replaces the Session's list, and an empty list disables none. Omission uses the Session's current list. Turn idempotency includes this field."
           },
           "input": {
             "description": "Text has a 4,000,000-character aggregate budget and per-block 1,000,000-character cap, counted in code points. Hosted also enforces its 64 KiB durable-record limit for text-only inputs and a 32 MiB prepared-snapshot ceiling. A complete canonical input containing file/image attachments must fit within 8 MiB and requires input-attachments/1.",
@@ -18705,8 +18847,8 @@
           "modelId": { "type": "string", "minLength": 1, "maxLength": 512 },
           "reasoningEffort": {
             "type": ["string", "null"],
-            "enum": ["low", "medium", "high", "xhigh", "max", null],
-            "description": "Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default."
+            "enum": ["none", "low", "medium", "high", "xhigh", "max", null],
+            "description": "Optional reasoning effort for later Turns. A tier must be listed in the target model's reasoningEfforts. \"none\" turns thinking off and requires reasoning.canDisable on the target model. Omit or pass null to use the model/provider default."
           },
           "expectedRevision": {
             "type": "integer",
@@ -19308,8 +19450,8 @@
           },
           "reasoningEffort": {
             "type": "string",
-            "enum": ["low", "medium", "high", "xhigh", "max"],
-            "description": "Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest."
+            "enum": ["none", "low", "medium", "high", "xhigh", "max"],
+            "description": "Optional initial reasoning effort for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that lists this tier or, for \"none\" (thinking off), has reasoning.canDisable; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest."
           },
           "modelConfig": { "$ref": "#/components/schemas/SessionModelConfig" },
           "title": {
@@ -20240,8 +20382,31 @@
               "enum": ["low", "medium", "high", "xhigh", "max"]
             },
             "description": "Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection."
+          },
+          "reasoning": {
+            "$ref": "#/components/schemas/WebShellModelReasoning"
           }
         }
+      },
+      "WebShellModelReasoning": {
+        "type": "object",
+        "required": ["canDisable", "toggleOnly"],
+        "properties": {
+          "canDisable": {
+            "type": "boolean",
+            "description": "Whether reasoningEffort \"none\" can be selected to turn thinking off."
+          },
+          "toggleOnly": {
+            "type": "boolean",
+            "description": "Whether thinking is only on or off, without effort tiers."
+          },
+          "defaultEffort": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "xhigh", "max"],
+            "description": "The tier used when no reasoningEffort is selected. Omitted when toggleOnly is true."
+          }
+        },
+        "description": "How thinking can be controlled for this model. Present only when the host declared it. Thinking is then on unless \"none\" is selected."
       },
       "WebShellModelSelection": {
         "type": "object",
@@ -20256,8 +20421,8 @@
           },
           "reasoningEffort": {
             "type": "string",
-            "enum": ["low", "medium", "high", "xhigh", "max"],
-            "description": "Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults."
+            "enum": ["none", "low", "medium", "high", "xhigh", "max"],
+            "description": "Optional selected reasoning effort for later Turns. Omitted when using model/provider defaults. \"none\" means that thinking is turned off."
           }
         }
       },

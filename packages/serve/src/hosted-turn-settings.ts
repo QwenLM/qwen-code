@@ -15,17 +15,18 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import { readHostedInstructions } from './hosted-agent-definition.js';
 
-/** An empty environment is the same as no value. */
+/** An empty environment or list is the same as no value. */
 export function parseHostedTurnSettings(
   record: Readonly<Record<string, unknown>>,
 ): ManagedTurnSettings {
-  const { shellEnvironment, hostInstructionsRef } =
+  const { shellEnvironment, hostInstructionsRef, disabledSkills } =
     parseManagedTurnSettings(record);
   return {
     ...(shellEnvironment && Object.keys(shellEnvironment).length
       ? { shellEnvironment }
       : {}),
     ...(hostInstructionsRef ? { hostInstructionsRef } : {}),
+    ...(disabledSkills?.length ? { disabledSkills } : {}),
   };
 }
 
@@ -63,7 +64,8 @@ export async function readHostedTurnSettings(
   const fields = admission as Record<string, unknown>;
   if (
     fields['shellEnvironment'] === undefined &&
-    fields['hostInstructionsRef'] === undefined
+    fields['hostInstructionsRef'] === undefined &&
+    fields['disabledSkills'] === undefined
   )
     return {};
   if (fields['promptId'] !== promptId)

@@ -85,6 +85,20 @@ describe('daemon update client', () => {
     },
   );
 
+  it('sends runtime consent only for the explicitly authorized prepare', async () => {
+    const { client, fetch } = makeClient({
+      state: 'installing',
+      canInstall: false,
+    });
+    await client.prepareDaemonUpdate({ adoptRuntime: true });
+    await client.prepareDaemonUpdate();
+    expect(fetch.mock.calls.map(([, init]) => init?.body)).toEqual([
+      '{"adoptRuntime":true}',
+      '{}',
+    ]);
+    client.dispose();
+  });
+
   it('preserves HTTP errors from unsupported or unauthorized installations', async () => {
     const { client } = makeClient(
       { state: 'unavailable', canInstall: false },

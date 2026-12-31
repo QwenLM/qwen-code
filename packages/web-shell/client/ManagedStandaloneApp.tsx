@@ -73,7 +73,9 @@ export { hasManagedAppMarker };
 
 interface ManagedLocalUpdateClient {
   daemonUpdateStatus: (refresh?: boolean) => Promise<DaemonUpdateStatus>;
-  prepareDaemonUpdate: () => Promise<DaemonUpdateStatus>;
+  prepareDaemonUpdate: (options?: {
+    adoptRuntime: true;
+  }) => Promise<DaemonUpdateStatus>;
   restartDaemonForUpdate: () => Promise<DaemonUpdateStatus>;
 }
 
@@ -107,11 +109,11 @@ function createManagedLocalUpdateClient(
   return {
     daemonUpdateStatus: (refresh = false) =>
       json(`/daemon/update${refresh ? '?refresh=true' : ''}`),
-    prepareDaemonUpdate: () =>
+    prepareDaemonUpdate: (options) =>
       json('/daemon/update/prepare', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: '{}',
+        body: JSON.stringify(options ?? {}),
       }),
     restartDaemonForUpdate: () =>
       json('/daemon/update/restart', {
@@ -126,10 +128,12 @@ function ManagedLocalUpdateSlot({
   client,
   collapsed,
   refreshTrigger,
+  registerErrorClear,
 }: {
   client: ManagedLocalUpdateClient;
   collapsed: boolean;
   refreshTrigger: number;
+  registerErrorClear?: (clear: (() => void) | null) => void;
 }) {
   const { t } = useI18n();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -137,6 +141,10 @@ function ManagedLocalUpdateSlot({
   useEffect(() => {
     setErrorMessage(null);
   }, [client]);
+  useEffect(() => {
+    registerErrorClear?.(() => setErrorMessage(null));
+    return () => registerErrorClear?.(null);
+  }, [registerErrorClear]);
   const dismissError = useCallback(() => {
     const anchor =
       slotRef.current?.querySelector<HTMLElement>('[data-web-shell-update]') ??
@@ -146,8 +154,15 @@ function ManagedLocalUpdateSlot({
   }, []);
   const slotClient = useMemo<ManagedLocalUpdateClient>(
     () => ({
-      daemonUpdateStatus: (refresh) => client.daemonUpdateStatus(refresh),
-      prepareDaemonUpdate: () => client.prepareDaemonUpdate(),
+      daemonUpdateStatus: async (refresh) => {
+        const result = await client.daemonUpdateStatus(refresh);
+        if (refresh && result.state !== 'error') setErrorMessage(null);
+        return result;
+      },
+      prepareDaemonUpdate: (options) => {
+        setErrorMessage(null);
+        return client.prepareDaemonUpdate(options);
+      },
       restartDaemonForUpdate: () => {
         setErrorMessage(null);
         return client.restartDaemonForUpdate();
@@ -256,6 +271,10 @@ export function ManagedStandaloneApp({
 }) {
   const [attempt, setAttempt] = useState(0);
   const [updateRefreshTrigger, setUpdateRefreshTrigger] = useState(0);
+  const clearUpdateSlotErrorRef = useRef<() => void>(() => {});
+  const registerErrorClear = useCallback((clear: (() => void) | null) => {
+    clearUpdateSlotErrorRef.current = clear ?? (() => {});
+  }, []);
   const [state, setState] = useState<{
     provider?: ManagedAgentProvider;
     gatewayOptions?: JavaManagedAgentProviderOptions;
@@ -288,12 +307,16 @@ export function ManagedStandaloneApp({
       daemonUpdateStatus: async (refresh?: boolean) => {
         const result = await localUpdateClient.daemonUpdateStatus(refresh);
         if (refresh) {
+          if (result.state !== 'error') {
+            clearUpdateSlotErrorRef.current();
+          }
           setUpdateRefreshTrigger((value) => value + 1);
         }
         return result;
       },
-      prepareDaemonUpdate: async () => {
-        const result = await localUpdateClient.prepareDaemonUpdate();
+      prepareDaemonUpdate: async (options?: { adoptRuntime: true }) => {
+        const result = await localUpdateClient.prepareDaemonUpdate(options);
+        clearUpdateSlotErrorRef.current();
         setUpdateRefreshTrigger((value) => value + 1);
         return result;
       },
@@ -328,9 +351,10 @@ export function ManagedStandaloneApp({
         client={localUpdateClient}
         collapsed={collapsed}
         refreshTrigger={updateRefreshTrigger}
+        registerErrorClear={registerErrorClear}
       />
     ),
-    [localUpdateClient, updateRefreshTrigger],
+    [localUpdateClient, updateRefreshTrigger, registerErrorClear],
   );
   const gatewayImageProxyConfig = useMemo<ImageProxyConfig>(
     () => ({
