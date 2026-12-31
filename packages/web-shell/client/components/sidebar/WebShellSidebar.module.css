@@ -1238,20 +1238,22 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 6px;
   padding-block: 4px;
-  padding-inline: 20px 8px;
+  padding-inline: 30px 8px;
   border-radius: 8px;
-  color: var(--muted-foreground);
+  color: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
   font-size: var(--web-shell-text-sm, 13px);
-  font-weight: 600;
   line-height: 1.53847;
   text-align: start;
   cursor: pointer;
 }
 
+/* Centers the 8px dot in the 14px an icon takes, so every group title starts
+   at the same place. */
 .sessionGroupDot {
   width: 8px;
   height: 8px;
   flex: 0 0 8px;
+  margin-inline: 3px;
   border-radius: 999px;
 }
 
@@ -1284,6 +1286,32 @@ button.livePendingSession:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Keep the count and disclosure beside the title when the status wraps. */
+.sessionGroupSummary {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+}
+
+.sessionGroupSummary .sessionGroupTitle {
+  flex: 1 1 8ch;
+}
+
+.sessionGroupWaiting {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  overflow-wrap: anywhere;
+  color: var(--session-continuation-color, var(--muted-foreground));
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-variant-numeric: tabular-nums;
 }
 
 .sessionGroupCount {
@@ -1347,6 +1375,11 @@ button.livePendingSession:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* A grouped session's text starts under its group's title. */
+.sessionGroupHeaderRow + .sessionGroupList {
+  padding-inline-start: 20px;
 }
 
 .workingFoldHeader {
@@ -2297,16 +2330,16 @@ button.livePendingSession:hover {
   text-overflow: ellipsis;
 }
 
-.sessionTextInner[data-desktop-title]:has(> span) {
+.sessionTextInner[data-desktop-title][data-title-suffix] {
   display: flex;
 }
 
-.sessionTextInner[data-desktop-title] > span:first-child {
+.sessionTextInner[data-desktop-title][data-title-suffix] > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.sessionTextInner[data-desktop-title] > span:last-child {
+.sessionTextInner[data-desktop-title][data-title-suffix] > span:last-child {
   flex: none;
   max-width: 100%;
   overflow: hidden;

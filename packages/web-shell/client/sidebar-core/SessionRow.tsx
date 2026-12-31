@@ -152,10 +152,13 @@ function matchTitleSuffix(
 export function SessionTitle({
   label,
   desktop = false,
+  srPrefix,
   snippet,
 }: {
   label: string;
   desktop?: boolean;
+  /** Text the surrounding list already shows, kept for screen readers. */
+  srPrefix?: string;
   snippet?: string;
 }) {
   const suffix = matchTitleSuffix(label, desktop);
@@ -168,7 +171,9 @@ export function SessionTitle({
       <span
         className={styles.sessionTextInner}
         data-desktop-title={desktop || undefined}
+        data-title-suffix={suffix ? '' : undefined}
       >
+        {srPrefix && <span className="sr-only">{srPrefix}</span>}
         {suffix ? (
           <>
             <span>{label.slice(0, suffix.index)}</span>

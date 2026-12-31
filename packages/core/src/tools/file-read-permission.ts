@@ -123,6 +123,14 @@ export function getFileReadDefaultPermission(
     : 'ask';
 }
 
+/** Whether `read_file` may read a path without approval. */
+export function canReadWithoutApproval(
+  config: Config,
+): (filePath: string) => boolean {
+  return (filePath) =>
+    getFileReadDefaultPermission(config, filePath) === 'allow';
+}
+
 export function pathlessGlobLeavesManagedRoots(
   config: Config,
   pattern: string,
