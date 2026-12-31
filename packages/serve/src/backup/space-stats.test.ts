@@ -33,6 +33,17 @@ it('compares chronological neighbors, breaking ties by ID', () => {
   });
 });
 
+it('breaks same-millisecond ties by hex ID independent of locale', () => {
+  const a = row('aa' + '0'.repeat(30), 7, 2);
+  const b = row('ab' + '0'.repeat(30), 5, 2);
+  const { snapshots } = spaceStats([b, a]);
+  expect(snapshots.map((s) => s.snapshotId)).toEqual([
+    a.snapshotId,
+    b.snapshotId,
+  ]);
+  expect(snapshots.map((s) => s.growthBytes)).toEqual([null, -2]);
+});
+
 it('never rounds an unsafe total', () => {
   const max = row('a', Number.MAX_SAFE_INTEGER);
   expect(spaceStats([max]).totalLogicalBytes).toBe(Number.MAX_SAFE_INTEGER);

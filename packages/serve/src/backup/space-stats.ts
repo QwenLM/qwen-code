@@ -9,11 +9,15 @@ import type { SnapshotInfo } from './engine.js';
 export function spaceStats(
   rows: Array<SnapshotInfo & { logicalBytes: number }>,
 ) {
-  rows.sort(
-    (a, b) =>
-      Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
-      a.snapshotId.localeCompare(b.snapshotId),
-  );
+  rows.sort((a, b) => {
+    const byTime = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+    if (byTime) return byTime;
+    return a.snapshotId < b.snapshotId
+      ? -1
+      : a.snapshotId > b.snapshotId
+        ? 1
+        : 0;
+  });
   let totalLogicalBytes = 0;
   const snapshots = rows.map((row, index) => {
     totalLogicalBytes += row.logicalBytes;
