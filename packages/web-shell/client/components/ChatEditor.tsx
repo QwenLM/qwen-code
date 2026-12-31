@@ -141,6 +141,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { ModelChannel } from './ModelChannel';
+import { RunningRingIcon } from './sidebar/SessionStatusIcon';
 import { useModelChannelsEnabled } from '../ModelChannelsEnabledContext';
 import { channelKeyIf } from '../utils/model-channel';
 import { useModelShortcuts } from './model-shortcuts';
@@ -693,7 +694,11 @@ function SendIcon() {
 }
 
 function StopIcon() {
-  return <span className={styles.stopIcon} aria-hidden="true" />;
+  return (
+    <span className={styles.stopIcon} aria-hidden="true">
+      <RunningRingIcon className={styles.stopIconRing} />
+    </span>
+  );
 }
 
 function LoadingIcon() {

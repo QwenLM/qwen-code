@@ -848,40 +848,35 @@ describe('Model picker selected row highlight', () => {
 });
 
 describe('Composer stop ring', () => {
-  const ringSelector = '.sendBtnRunning .stopIcon::after';
+  const ringSelector = '.sendBtnRunning .stopIconRing';
   const ringEntries = entries((selector) => selector === ringSelector);
 
-  it('pins the ring to the running button with a paired mask', () => {
+  it('anchors the shared sidebar-style ring to the running button', () => {
     expect(
       entries((selector) => selector === '.sendBtnRunning')[0]?.decls,
     ).toContain('position: relative');
     const ring = ringEntries.find((entry) => entry.at === '');
     expect(ring?.selectors).toEqual([ringSelector]);
-    const decls = (ring?.decls ?? []).map(tidy);
-    expect(decls).toEqual(
+    expect((ring?.decls ?? []).map(tidy)).toEqual(
       expect.arrayContaining([
-        "content: ''",
         'position: absolute',
-        'inset: 2px',
-        'border-radius: 50%',
+        'inset: -2px',
+        'width: calc(100% + 4px)',
+        'height: calc(100% + 4px)',
         'pointer-events: none',
-        'background: conic-gradient(transparent 45%, currentColor)',
+        'stroke-width: 1.5px',
         'animation: sendBtnLoadingSpin 2.2s linear infinite',
       ]),
     );
-    const webkitMask = decls.find((decl) => decl.startsWith('-webkit-mask:'));
-    const standardMask = decls.find((decl) => decl.startsWith('mask:'));
-    expect(webkitMask).toBeDefined();
-    expect(standardMask).toBeDefined();
-    const webkitValue = webkitMask!.slice('-webkit-mask:'.length).trim();
-    expect(webkitValue).not.toBe('');
-    expect(webkitValue).toBe(standardMask!.slice('mask:'.length).trim());
+    expect(
+      entries((selector) => selector === `${ringSelector} > *`)[0]?.decls,
+    ).toEqual(['vector-effect: non-scaling-stroke']);
   });
 
   it('hides the ring while Esc confirmation is armed', () => {
     const hidden = entries(
       (selector) =>
-        selector.endsWith('.stopIcon::after') &&
+        selector.endsWith('.stopIconRing') &&
         (selector.includes('.sendBtnArmed') ||
           selector.includes('data-web-shell-cancel-armed')),
     );
@@ -889,10 +884,10 @@ describe('Composer stop ring', () => {
       {
         at: '',
         selectors: [
-          '.sendBtnArmed .stopIcon::after',
-          '.editorShell[data-web-shell-cancel-armed] .stopIcon::after',
+          '.sendBtnArmed .stopIconRing',
+          '.editorShell[data-web-shell-cancel-armed] .stopIconRing',
         ],
-        decls: ['content: none'],
+        decls: ['display: none'],
       },
     ]);
   });
@@ -905,16 +900,16 @@ describe('Composer stop ring', () => {
     ).toEqual({
       at: '@media (prefers-reduced-motion: reduce)',
       selectors: [ringSelector],
-      decls: ['animation: none', 'background: currentColor'],
+      decls: ['animation: none'],
     });
     expect(
-      ringEntries.find(
+      entries((selector) => selector === '.sendBtnRunning .stopIcon').find(
         (entry) => entry.at === '@media (forced-colors: active)',
       ),
     ).toEqual({
       at: '@media (forced-colors: active)',
-      selectors: [ringSelector],
-      decls: ['forced-color-adjust: none', 'background: ButtonText'],
+      selectors: ['.sendBtnRunning .stopIcon'],
+      decls: ['forced-color-adjust: none', 'color: ButtonText'],
     });
   });
 });

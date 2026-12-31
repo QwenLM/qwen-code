@@ -3322,42 +3322,35 @@
   background: currentColor;
 }
 
-.sendBtnRunning .stopIcon::after {
-  content: '';
+.sendBtnRunning .stopIconRing {
   position: absolute;
-  inset: 2px;
-  border-radius: 50%;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
   pointer-events: none;
-  background: conic-gradient(transparent 45%, currentColor);
-  -webkit-mask: radial-gradient(
-    farthest-side,
-    transparent calc(100% - 2px),
-    #000 calc(100% - 1px)
-  );
-  mask: radial-gradient(
-    farthest-side,
-    transparent calc(100% - 2px),
-    #000 calc(100% - 1px)
-  );
+  stroke-width: 1.5px;
   animation: sendBtnLoadingSpin 2.2s linear infinite;
 }
 
-.sendBtnArmed .stopIcon::after,
-.editorShell[data-web-shell-cancel-armed] .stopIcon::after {
-  content: none;
+.sendBtnRunning .stopIconRing > * {
+  vector-effect: non-scaling-stroke;
+}
+
+.sendBtnArmed .stopIconRing,
+.editorShell[data-web-shell-cancel-armed] .stopIconRing {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sendBtnRunning .stopIcon::after {
+  .sendBtnRunning .stopIconRing {
     animation: none;
-    background: currentColor;
   }
 }
 
 @media (forced-colors: active) {
-  .sendBtnRunning .stopIcon::after {
+  .sendBtnRunning .stopIcon {
     forced-color-adjust: none;
-    background: ButtonText;
+    color: ButtonText;
   }
 }
 

@@ -1911,28 +1911,20 @@ test('mobile stop remains reachable with a queued draft @smoke', async ({
   const stop = page.locator('[data-web-shell-composer-stop]');
   await expect(stop).toBeVisible();
   const square = stop.locator('span');
+  const ring = square.locator('svg');
   const ringAnimation = () =>
-    square.evaluate((icon) => getComputedStyle(icon, '::after').animationName);
-  const ringMask = () =>
-    square.evaluate((icon) => {
-      const style = getComputedStyle(icon, '::after');
-      const mask = style.getPropertyValue('mask-image');
-      return mask && mask !== 'none'
-        ? mask
-        : style.getPropertyValue('-webkit-mask-image');
-    });
+    ring.evaluate((el) => getComputedStyle(el).animationName);
   await expect(square).toHaveCSS('animation-name', 'none');
+  await expect(ring).toBeVisible();
   expect(await ringAnimation()).not.toBe('none');
-  expect(await ringMask()).toContain('radial-gradient');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(ringAnimation).toBe('none');
+  const squareColor = await square.evaluate(
+    (icon) => getComputedStyle(icon).backgroundColor,
+  );
   expect(
-    await square.evaluate(
-      (icon) =>
-        getComputedStyle(icon, '::after').backgroundColor ===
-        getComputedStyle(icon).backgroundColor,
-    ),
-  ).toBe(true);
+    await ring.locator('path').evaluate((el) => getComputedStyle(el).stroke),
+  ).toBe(squareColor);
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeEnabled();
   await stop.tap();
   await expect

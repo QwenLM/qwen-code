@@ -40,35 +40,48 @@ test('desktop stop ring stays inside the button @smoke', async ({
   await page.locator('[data-web-shell-composer-submit]').click();
   const submit = page.locator('[data-web-shell-composer-submit]');
   const icon = submit.locator('span[class*=stopIcon]');
+  const ring = icon.locator('svg');
   await expect(icon).toBeVisible();
-  const ring = () =>
-    icon.evaluate((el) => {
-      const style = getComputedStyle(el, '::after');
+  await expect(ring).toBeVisible();
+  await expect(ring.locator('circle')).toHaveAttribute(
+    'stroke-opacity',
+    '0.22',
+  );
+  await expect(ring.locator('path')).toHaveAttribute('stroke-linecap', 'round');
+  const ringStyle = () =>
+    ring.evaluate((el) => {
+      const style = getComputedStyle(el);
       return {
         animation: style.animationName,
         width: style.width,
-        mask: style.getPropertyValue('mask-image'),
-        background: style.backgroundColor,
+        height: style.height,
+        strokeWidth: style.strokeWidth,
       };
     });
-  const running = await ring();
+  const running = await ringStyle();
   expect(running.animation).not.toBe('none');
-  expect(running.width).toBe('24px');
-  expect(running.mask).toContain('radial-gradient');
+  expect(running.width).toBe('32px');
+  expect(running.height).toBe('32px');
+  expect(running.strokeWidth).toBe('1.5px');
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect.poll(async () => (await ring()).animation).toBe('none');
-  expect((await ring()).background).toBe(
-    await icon.evaluate((el) => getComputedStyle(el).backgroundColor),
-  );
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect.poll(async () => (await ringStyle()).animation).toBe('none');
+  expect(
+    await ring.locator('path').evaluate((el) => getComputedStyle(el).stroke),
+  ).toBe(await icon.evaluate((el) => getComputedStyle(el).backgroundColor));
+  await page.emulateMedia({ forcedColors: 'active' });
   const buttonBackground = await submit.evaluate(
     (el) => getComputedStyle(el).backgroundColor,
   );
-  await page.emulateMedia({ forcedColors: 'active' });
-  const forced = await ring();
-  expect(forced.background).not.toBe(buttonBackground);
-  expect(forced.background).not.toBe('rgba(0, 0, 0, 0)');
-  await page.emulateMedia({ forcedColors: 'none' });
+  await expect(icon).not.toHaveCSS('background-color', buttonBackground);
+  const forcedStroke = await ring
+    .locator('path')
+    .evaluate((el) => getComputedStyle(el).stroke);
+  expect(forcedStroke).not.toBe(buttonBackground);
+  expect(forcedStroke).not.toBe('rgba(0, 0, 0, 0)');
+  await page.emulateMedia({
+    forcedColors: 'none',
+    reducedMotion: 'no-preference',
+  });
   await page.keyboard.press('Escape');
   await expect(submit).toHaveClass(/sendBtnArmed/);
   await expect(submit.locator('span[class*=stopIcon]')).toHaveCount(0);

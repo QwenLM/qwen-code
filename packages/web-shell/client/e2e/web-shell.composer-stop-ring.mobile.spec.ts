@@ -40,19 +40,15 @@ test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
   await page.locator('[data-web-shell-composer-submit]').tap();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   const submit = page.locator('[data-web-shell-composer-submit]');
-  const ringContent = () =>
-    submit
-      .locator('span')
-      .evaluate((icon) => getComputedStyle(icon, '::after').content);
-  expect(await ringContent()).not.toBe('none');
+  const ring = submit.locator('svg');
+  await expect(ring).toBeVisible();
   expect(
-    await submit
-      .locator('span')
-      .evaluate((icon) => getComputedStyle(icon, '::after').width),
-  ).toBe('32px');
+    await ring.evaluate((el) => getComputedStyle(el).animationName),
+  ).not.toBe('none');
+  expect(await ring.evaluate((el) => getComputedStyle(el).width)).toBe('40px');
   await page.keyboard.press('Escape');
   await expect(submit).toHaveClass(/sendBtnArmed/);
-  await expect.poll(ringContent).toBe('none');
+  await expect(ring).toBeHidden();
   await page.keyboard.press('Escape');
   await expect
     .poll(() =>
@@ -71,14 +67,11 @@ test('mobile queued draft pauses its stop ring during Esc confirmation @smoke', 
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await textarea.fill('keep this follow-up');
   const stop = page.locator('[data-web-shell-composer-stop]');
-  const ringContent = () =>
-    stop
-      .locator('span')
-      .evaluate((icon) => getComputedStyle(icon, '::after').content);
+  const ring = stop.locator('svg');
   await expect(stop).toBeVisible();
-  expect(await ringContent()).not.toBe('none');
+  await expect(ring).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect.poll(ringContent).toBe('none');
+  await expect(ring).toBeHidden();
   await page.keyboard.press('Escape');
   await expect
     .poll(() =>
@@ -86,51 +79,4 @@ test('mobile queued draft pauses its stop ring during Esc confirmation @smoke', 
     )
     .toBe(true);
   await expect(textarea).toHaveValue('keep this follow-up');
-});
-
-test('emitted stop ring CSS keeps the -webkit-mask fallback @smoke', async ({
-  page,
-}, testInfo) => {
-  await openSession(page, testInfo);
-  const cssText = await page.evaluate(async () => {
-    const chunks = Array.from(document.querySelectorAll('style')).map(
-      (style) => style.textContent ?? '',
-    );
-    for (const link of Array.from(
-      document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'),
-    )) {
-      if (link.href) {
-        chunks.push(await (await fetch(link.href)).text());
-      }
-    }
-    return chunks.join('\n');
-  });
-  const stopRingRules = Array.from(
-    cssText.matchAll(/\._?stopIcon[^,{}]*:{1,2}after\s*\{([^}]*)\}/g),
-    (match) => match[1],
-  );
-  const declarations = (text: string) => {
-    const map = new Map<string, string>();
-    for (const part of text.split(';')) {
-      const separator = part.indexOf(':');
-      if (separator < 0) continue;
-      map.set(
-        part.slice(0, separator).trim(),
-        part.slice(separator + 1).trim(),
-      );
-    }
-    return map;
-  };
-  expect(
-    stopRingRules.some((rule) => {
-      const map = declarations(rule);
-      const webkitMask = map.get('-webkit-mask');
-      const standardMask = map.get('mask');
-      return (
-        webkitMask !== undefined &&
-        standardMask !== undefined &&
-        webkitMask === standardMask
-      );
-    }),
-  ).toBe(true);
 });
