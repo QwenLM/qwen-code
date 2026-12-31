@@ -365,12 +365,23 @@ For complete details on all available configuration options, settings files, and
 
 ### Tool approval in one-shot runs
 
-A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a call that needs approval is declined. Allow such calls with rules in [`permissions.allow`](../configuration/settings.md#permissions) or `--allowed-tools`.
+A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a call that needs approval is declined and the run goes on. It starts in Ask Permissions (`default`), in which reading the workspace needs no approval. Allow other calls with rules in [`permissions.allow`](../configuration/settings.md#permissions) or `--allowed-tools`, or choose another mode with `--approval-mode` or [`tools.approvalMode`](../configuration/settings.md#tools):
+
+```bash
+# Runs the tests, and still declines other commands that change something
+qwen -p "Run the tests and explain the failures" --allowed-tools 'Shell(npm test)'
+
+# Lets the classifier decide about calls that need approval
+qwen -p "Summarize the open issues of this repository" --approval-mode auto
+```
+
+- **Shell commands** that only read inside the workspace, such as `git status` or `cat README.md`, run without a rule. Any other command needs one, such as `Shell(npm test)`. In Ask Permissions, a command that writes files also needs the rules `Edit` and `WriteFile`. In an untrusted folder, with `--safe-mode` and in the [tool execution sandbox](./sandbox.md), the model does not get the shell tool unless a rule names it.
+- **File edits** need a rule in Ask Permissions and Auto.
 
 - **Subagents** start without a rule and always use the mode of the run, whatever their definition names. Each call of an in-process subagent is checked like a call of the main agent, while an external executor handles its own tool approvals. A definition with an external `executor`, `mcpServers` or `hooks` starts programs, so it needs a rule such as `Agent(name)`. Creating a Git worktree with `isolation: worktree` or launching in another worktree with `working_dir` also needs approval.
 - **Skills** load without a rule if they have neither `allowedTools` nor `hooks`. Others need a rule such as `Skill(name)`, and so do custom commands and MCP prompts that the model calls.
 - **Auto-Edit** approves file edits only. Web fetches and searches, reading files outside the workspace, scheduled tasks and messages to other agents need a rule, as in Ask Permissions.
-- In **Auto**, the classifier judges the calls that need a rule here, and in **YOLO** they are approved.
+- In **Auto**, the classifier judges the other calls that need a rule here, and in **YOLO** they are approved.
 
 ### Tool schemas in small context windows
 
