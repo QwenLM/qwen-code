@@ -40,6 +40,7 @@ import { Textarea } from '../ui/textarea';
 type Ref = { id: string; version: string; workspaceId?: string };
 type Props = {
   view: DaemonInboxAgentSettingsView;
+  saveUnconfirmed?: boolean;
   models?: DaemonInboxAgentState['models'];
   workspaces?: readonly DaemonWorkspaceCapability[];
   currentCwd?: string;
@@ -54,6 +55,7 @@ type Props = {
   onEdit: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onRefreshModels?: () => void;
+  onOpenModelSettings?: () => void;
   onDiscard?: () => void;
   resetKey?: number;
   draftPolicy?: { key: number; revision: number; policy: Policy };
@@ -144,6 +146,7 @@ export function InboxSchedulerSettings(props: Props) {
 
 function Editor({
   view,
+  saveUnconfirmed,
   models,
   workspaces = [],
   currentCwd,
@@ -153,6 +156,7 @@ function Editor({
   onEdit,
   onDirtyChange,
   onRefreshModels,
+  onOpenModelSettings,
   onDiscard,
   onSave,
   onPreview,
@@ -519,7 +523,7 @@ function Editor({
         <h3 className="text-sm font-medium">
           {schedulerLabel('modelSettings')}
         </h3>
-        <InboxModelSummary view={view} models={models} />
+        {!saveUnconfirmed && <InboxModelSummary view={view} models={models} />}
         <div className="min-w-0 space-y-1">
           {model('modelServiceId')}
           <p className="text-muted-foreground">{label('decisionHint')}</p>
@@ -579,6 +583,17 @@ function Editor({
         {!view.modelServiceIds.length && (
           <div className="flex flex-wrap items-center gap-2">
             <p role="status">{schedulerLabel('noDecisionModels')}</p>
+            {onOpenModelSettings && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-auto min-h-11 whitespace-normal"
+                onClick={onOpenModelSettings}
+              >
+                {t('model.manage')}
+              </Button>
+            )}
             {refreshModels}
           </div>
         )}
