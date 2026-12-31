@@ -38,13 +38,25 @@ export interface ChildRunSpawnSpec {
   readonly onOutput: (stream: 'stdout' | 'stderr', chunk: Buffer) => void;
 }
 
+/** What holds every process of one run: a cgroup, or a process group. */
+export interface ChildRunUnit {
+  empty(): boolean;
+  waitForEmpty(timeoutMs: number, stopped?: () => boolean): Promise<boolean>;
+  terminate(graceMs: number): Promise<void>;
+  remove(): void;
+}
+
+export interface ChildRunStarter {
+  start(spec: ChildRunSpawnSpec): Promise<ManagedChildRunProcess>;
+}
+
 export class ManagedChildRunProcess {
   private exitEvidence: ChildRunExitEvidence | null = null;
   private settled = false;
 
   constructor(
     readonly unitName: string,
-    private readonly unit: HookCommandCgroup,
+    private readonly unit: ChildRunUnit,
     readonly child: ChildProcess,
   ) {
     child.on('error', () => undefined);
@@ -126,7 +138,7 @@ export class ManagedChildRunProcess {
   }
 }
 
-export class ManagedChildRunSupervisor {
+export class ManagedChildRunSupervisor implements ChildRunStarter {
   private readonly processes = new Map<string, ManagedChildRunProcess>();
 
   private constructor(private readonly cgroupRoot: string) {}

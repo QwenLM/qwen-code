@@ -347,7 +347,7 @@ final class SharedDispatchWait {
      * non-retryable broker refusal or a JVM error — is terminal for this wait,
      * because the waiter owns the PREPARED row.
      */
-    private static boolean retryableWaitFailure(Throwable error) {
+    static boolean retryableWaitFailure(Throwable error) {
         Throwable cause = unwrap(error);
         return cause instanceof StoreFailureException
                 || cause instanceof RuntimeBrokerException failure

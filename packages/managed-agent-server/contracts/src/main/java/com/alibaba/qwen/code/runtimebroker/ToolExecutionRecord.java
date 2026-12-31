@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONWriter;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
+import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -400,11 +401,25 @@ public final class ToolExecutionRecord {
     }
 
     /**
+     * Whether a fence may give this execution up. A background process is never dispatched itself, so its row is
+     * still PREPARED when the Runtime process that ran it is gone.
+     */
+    public boolean isFenceable() {
+        return state == State.UNKNOWN || state == State.PREPARED && isBackgroundProcess();
+    }
+
+    /** The row that lives as long as a background Shell or a Monitor watch. */
+    public boolean isBackgroundProcess() {
+        ManagedHoldFamily family = ManagedHoldFamily.of(this);
+        return family == ManagedHoldFamily.SHELL || family == ManagedHoldFamily.MONITOR;
+    }
+
+    /**
      * Gives up an unknown outcome on evidence of the same Runtime generation: the process that ran the call and
      * everything it started are gone, and the current process refuses the call.
      */
     public ToolExecutionRecord abandonFenced(String evidenceId, Instant time) {
-        if (state != State.UNKNOWN) {
+        if (!isFenceable()) {
             throw new IllegalArgumentException("Only an UNKNOWN execution can be abandoned on a fence");
         }
         return new ToolExecutionRecord(executionCallId, idempotencyKey,
