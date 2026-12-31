@@ -14,8 +14,10 @@ import type { LinkedLaunchEvent } from './daemon-link-client.js';
 
 const log = createDebugLogger('SUB_SESSION');
 
-// Within-window first_turn stop reasons that prove the prompt reached the model
-// on older daemons (which do not emit `dispatched`). Note that `sentCompletionStatus`
+// Within-window first_turn stop reasons that register the source on older daemons
+// (which do not emit `dispatched`). `max_tokens` and `max_turn_requests` do not
+// prove the prompt reached the model: a session limit checked before the request
+// is sent ends the turn with the same reasons. Note that `sentCompletionStatus`
 // maps `max_tokens` and `max_turn_requests` to `'failed'` for completion
 // notifications, so if a turn times out on an older daemon and later ends with
 // either reason, the link only emits `settled({ status: 'failed' })` — which is
