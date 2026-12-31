@@ -15,6 +15,8 @@ import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
 import { isImeComposingEscape } from '../overlays/overlay-stack';
+import { useWebShellPortalRoot } from '../../portalRoot';
+import { hasOpenOverlaySurface } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
@@ -295,22 +297,49 @@ export function WebPreviewPanel({
   // The frame's own Escape handler only fires while the frame holds focus, and
   // focus leaves it on every pick and on a toolbar click, so the host cancels
   // here too; the effect above re-syncs the frame.
+  const portalRoot = useWebShellPortalRoot();
   useEffect(() => {
     if (!inspecting) return undefined;
+    const escapeTarget = (event: KeyboardEvent) =>
+      event.composedPath?.()[0] ?? event.target;
+    const isEditable = (target: EventTarget | null) =>
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement;
     const onKeyDown = (event: KeyboardEvent) => {
+      const target = escapeTarget(event);
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
-        isImeComposingEscape(event)
+        isEditable(target) ||
+        isImeComposingEscape(event) ||
+        hasOpenOverlaySurface(portalRoot, target)
       ) {
         return;
       }
       event.preventDefault();
       setInspecting(false);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inspecting]);
+    const onBubbleKeyDown = (event: KeyboardEvent) => {
+      const target = escapeTarget(event);
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        !isEditable(target) ||
+        isImeComposingEscape(event) ||
+        hasOpenOverlaySurface(portalRoot, target)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setInspecting(false);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onBubbleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onBubbleKeyDown);
+    };
+  }, [inspecting, portalRoot]);
 
   useEffect(() => {
     if (!bridgeSession || !targetOrigin) return;
