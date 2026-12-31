@@ -4876,9 +4876,36 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   setPromptStatus,
                   passiveAssistantDoneTimerRef,
                 );
+              const remainingLocalPrompt = activePromptsRef.current.get(
+                activeSession.sessionId,
+              );
+              const terminalPromptId = eventPromptId(event);
+              const terminalHasBlocks =
+                terminalPromptId !== undefined &&
+                store
+                  .getSnapshot()
+                  .blocks.some((block) => block.promptId === terminalPromptId);
+              const admissionPending =
+                remainingLocalPrompt !== undefined &&
+                remainingLocalPrompt.promptId === undefined;
+              const localPromptMatchesTerminal =
+                terminalPromptId !== undefined &&
+                remainingLocalPrompt?.promptId === terminalPromptId;
+              const queuedOnlyTerminal =
+                (event.type === 'turn_complete' ||
+                  event.type === 'turn_error') &&
+                !backgroundTerminal &&
+                !ignoreStaleTerminal &&
+                !activePromptSettled &&
+                !admissionPending &&
+                !localPromptMatchesTerminal &&
+                terminalPromptId !== undefined &&
+                (remainingLocalPrompt?.promptId !== undefined ||
+                  !terminalHasBlocks);
               let restoredPromptSettled = false;
               if (
                 !activePromptSettled &&
+                !queuedOnlyTerminal &&
                 !ignoreStaleTerminal &&
                 // A background execution's own terminal is not authoritative
                 // for a restored FOREGROUND prompt; the live-state authority
@@ -4944,6 +4971,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 if (
                   event.type === 'prompt_cancelled' &&
                   uiEvent.type === 'prompt.cancelled' &&
+                  !queuedOnlyTerminal &&
                   (restoredActivePrompt ||
                     uiEvent.originatorClientId !== activeSession.clientId)
                 ) {
@@ -4994,6 +5022,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               // idle between sparse tool/thinking updates.
               const isObserver =
                 !activePromptSettled &&
+                !queuedOnlyTerminal &&
                 !restoredPromptSettled &&
                 !hasSessionActivePrompt();
               if (isObserver) {
@@ -5075,11 +5104,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   event,
                 );
                 if (settlement && !repairTargetsTerminal) {
-                  publishPromptSettlement(
-                    replayingEvents
-                      ? { ...settlement, replay: true }
-                      : settlement,
-                  );
+                  publishPromptSettlement({
+                    ...settlement,
+                    ...(queuedOnlyTerminal ? { queued: true } : {}),
+                    ...(replayingEvents ? { replay: true } : {}),
+                  });
                 }
               }
               if (repairTargetsTerminal && pendingRepair) {

@@ -316,7 +316,7 @@ function SideTaskStatusBridge({
     kind: SidebarSessionStatusKind | null;
   } | null>(null);
   useDaemonPromptSettled((event) => {
-    if (event.sessionId !== sessionId) return;
+    if (event.sessionId !== sessionId || event.queued) return;
     const settled: SidebarSessionStatusKind | null =
       event.outcome === 'failed'
         ? 'error'

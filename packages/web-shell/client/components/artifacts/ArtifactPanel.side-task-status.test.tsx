@@ -293,6 +293,36 @@ it('records cancellation immediately while reconnecting', () => {
   ).find((item) => item.textContent?.includes('Build'));
   expect(menuRow?.querySelector(icon)).toBeNull();
 });
+it('ignores queued prompt terminals while a turn is active', () => {
+  const root = mountReact(panel());
+  prompt = 'streaming';
+  rerenderReact(root, panel());
+  publish(live({ hasActivePrompt: true }));
+  act(() =>
+    settle({
+      sessionId: 'child',
+      promptId: 'queued',
+      outcome: 'cancelled',
+      queued: true,
+    }),
+  );
+  rerenderReact(root, panel(false));
+  publish(live());
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  });
+  const menuRow = Array.from(
+    document.querySelectorAll('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Build'));
+  expect(
+    menuRow
+      ?.querySelector(icon)
+      ?.getAttribute('data-web-shell-session-status-icon'),
+  ).toBe('unread');
+});
 it('records cancellation before an active prompt transitions to idle', () => {
   const root = mountReact(panel());
   publish(live({ hasActivePrompt: true }));
