@@ -577,6 +577,7 @@ export function networkGitEnv(): NodeJS.ProcessEnv {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
+  env['GIT_ALLOW_PROTOCOL'] = 'https:ssh:file';
   return env;
 }
 

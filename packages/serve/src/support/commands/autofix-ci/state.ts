@@ -43,7 +43,10 @@ import {
   LoadedTrustedFolders,
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { v1ToV2Migration } from '@qwen-code/settings/config/migration/versions/v1-to-v2.js';
-import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
+import {
+  getGlobalQwenDirLite,
+  spawnedEnvironmentView,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import { asGitNames, gitfilePointer } from '../autofix-pr/worktree.js';
@@ -447,11 +450,14 @@ interface OperatorCiGuardLayer {
 
 function resolveCiGuardEnv(
   parsed: Record<string, unknown>,
+  env: Readonly<NodeJS.ProcessEnv> | undefined,
 ): Record<string, unknown> {
   try {
-    return resolveEnvVarsInObjectWithHooks(structuredClone(parsed), undefined, {
-      processEnvFallback: true,
-    });
+    return resolveEnvVarsInObjectWithHooks(
+      structuredClone(parsed),
+      env !== undefined ? spawnedEnvironmentView(env) : undefined,
+      { processEnvFallback: env === undefined },
+    );
   } catch {
     return parsed;
   }
@@ -496,13 +502,16 @@ function coerceCiGuardEnvValues(
   return out;
 }
 
-function readOperatorCiGuardLayer(settingsPath: string): OperatorCiGuardLayer {
+function readOperatorCiGuardLayer(
+  settingsPath: string,
+  env: Readonly<NodeJS.ProcessEnv> | undefined,
+): OperatorCiGuardLayer {
   const read = readTrustLayerRaw(settingsPath);
   if (read.error) return { block: null, error: true };
   if (read.missing) return { block: null, error: false };
   const parsed = parseSettingsJsonObject(read.raw!);
   if (!parsed) return { block: null, error: true };
-  const rawBlock = resolveCiGuardEnv(parsed)['ciGuard'];
+  const rawBlock = resolveCiGuardEnv(parsed, env)['ciGuard'];
   if (rawBlock === undefined) return { block: null, error: false };
   if (!rawBlock || typeof rawBlock !== 'object' || Array.isArray(rawBlock)) {
     return { block: null, error: true };
@@ -526,6 +535,7 @@ const FAIL_CLOSED_OPERATOR_CI_GUARD: Record<string, unknown> = {
 
 function readWorkspaceCiGuardBlock(
   root: string,
+  env: Readonly<NodeJS.ProcessEnv> | undefined,
 ): Record<string, unknown> | null {
   const qwenDir = join(root, '.qwen');
   try {
@@ -538,7 +548,7 @@ function readWorkspaceCiGuardBlock(
   if (raw === null) return null;
   const parsed = parseSettingsJsonObject(raw);
   if (!parsed) return null;
-  const rawBlock = resolveCiGuardEnv(parsed)['ciGuard'];
+  const rawBlock = resolveCiGuardEnv(parsed, env)['ciGuard'];
   if (!rawBlock || typeof rawBlock !== 'object' || Array.isArray(rawBlock)) {
     return null;
   }
@@ -658,9 +668,9 @@ export function isOperatorCiGuardEnabledLockedOff(
 ): boolean {
   const qwenHome = expandQwenHome(env['QWEN_HOME']);
   const layers = [
-    readOperatorCiGuardLayer(getSystemDefaultsPath(env)),
-    readOperatorCiGuardLayer(join(qwenHome, 'settings.json')),
-    readOperatorCiGuardLayer(getSystemSettingsPath(env)),
+    readOperatorCiGuardLayer(getSystemDefaultsPath(env), env),
+    readOperatorCiGuardLayer(join(qwenHome, 'settings.json'), env),
+    readOperatorCiGuardLayer(getSystemSettingsPath(env), env),
   ];
   if (layers.some((layer) => layer.error)) return true;
   const merged = {
@@ -691,9 +701,9 @@ export function loadCiGuardConfig(
 ): CiGuardConfig {
   const qwenHome = expandQwenHome(env['QWEN_HOME']);
   const layers = [
-    readOperatorCiGuardLayer(getSystemDefaultsPath(env)),
-    readOperatorCiGuardLayer(join(qwenHome, 'settings.json')),
-    readOperatorCiGuardLayer(getSystemSettingsPath(env)),
+    readOperatorCiGuardLayer(getSystemDefaultsPath(env), env),
+    readOperatorCiGuardLayer(join(qwenHome, 'settings.json'), env),
+    readOperatorCiGuardLayer(getSystemSettingsPath(env), env),
   ];
   if (layers.some((layer) => layer.error)) {
     layers.push({ block: FAIL_CLOSED_OPERATOR_CI_GUARD, error: false });
@@ -712,7 +722,7 @@ export function loadCiGuardConfig(
         }
       : null;
 
-  let workspaceBlock = readWorkspaceCiGuardBlock(root);
+  let workspaceBlock = readWorkspaceCiGuardBlock(root, env);
   if (workspaceBlock !== null && !isWorkspaceCiGuardConfigTrusted(root, env)) {
     workspaceBlock = null;
   }

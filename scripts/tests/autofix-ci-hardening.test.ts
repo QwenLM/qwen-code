@@ -1680,3 +1680,216 @@ describe('autofix-ci operator policy route', () => {
     }
   });
 });
+
+describe('autofix-ci R7 hardening regressions', () => {
+  it('preserves worktrees with masked index edits during prepare', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeFileSync(
+      join(prepared.worktreePath, 'calc.js'),
+      `${ADD}\n// preserved edit\n`,
+    );
+    gitIn(
+      prepared.worktreePath,
+      'update-index',
+      '--assume-unchanged',
+      'calc.js',
+    );
+    await expect(
+      runPrepare({ cwd: repo.cloneDir, ...REPO, provider }),
+    ).rejects.toMatchObject({ code: 'worktree_dirty', next: 'report' });
+    expect(
+      readFileSync(join(prepared.worktreePath, 'calc.js'), 'utf8'),
+    ).toContain('preserved edit');
+  });
+
+  it('rejects target core.hooksPath and symlinked/file URL hook targets', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    const marker = join(repo.root, 'hook-ran');
+    const customHooks = join(repo.bareDir, '.githooks');
+    mkdirSync(customHooks);
+    writeFileSync(
+      join(customHooks, 'pre-receive'),
+      `#!/bin/sh\ntouch '${marker}'\n`,
+    );
+    chmodSync(join(customHooks, 'pre-receive'), 0o755);
+    gitIn(repo.bareDir, 'config', 'core.hooksPath', customHooks);
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+        reproCommand: CALC_CHECK,
+        verifyCommand: CALC_CHECK,
+      }),
+    ).rejects.toMatchObject({
+      code: 'push_failed',
+      message: expect.stringContaining('core.hooksPath'),
+    });
+    expect(existsSync(marker)).toBe(false);
+    gitIn(repo.bareDir, 'config', '--unset', 'core.hooksPath');
+
+    const link = join(repo.root, 'link.git');
+    symlinkSync(repo.bareDir, link);
+    const hook = join(repo.bareDir, 'hooks', 'pre-receive');
+    writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`);
+    chmodSync(hook, 0o755);
+    gitIn(
+      repo.cloneDir,
+      'config',
+      '--unset-all',
+      `url.${repo.bareDir}.insteadOf`,
+    );
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.file://localhost${link}.insteadOf`,
+      GITHUB_URL,
+    );
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+        reproCommand: CALC_CHECK,
+        verifyCommand: CALC_CHECK,
+      }),
+    ).rejects.toMatchObject({
+      code: 'push_failed',
+      message: expect.stringContaining('has hook pre-receive'),
+    });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('parses config keys containing equals and tests url rewrite base side', async () => {
+    const repo = setupRepo();
+    const marker = join(repo.root, 'filter-ran');
+    gitIn(
+      repo.cloneDir,
+      'config',
+      'filter.a=b.clean',
+      `touch '${marker}'; cat`,
+    );
+    await expect(
+      runPrepare({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider: makeProvider(repo.brokenSha),
+      }),
+    ).rejects.toMatchObject({
+      code: 'worktree_untrusted',
+      message: expect.stringContaining('filter.a=b.clean'),
+    });
+    expect(existsSync(marker)).toBe(false);
+
+    const repo2 = setupRepo();
+    gitIn(repo2.cloneDir, 'config', 'url.foo::x.insteadOf', GITHUB_URL);
+    await expect(
+      runPrepare({
+        cwd: repo2.cloneDir,
+        ...REPO,
+        provider: makeProvider(repo2.brokenSha),
+      }),
+    ).rejects.toMatchObject({
+      code: 'worktree_untrusted',
+      message: expect.stringContaining('url.foo::x.insteadof'),
+    });
+  });
+
+  it('detects unhashable verification attributes and init.templateDir config', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+        reproCommand: CALC_CHECK,
+        verifyCommand:
+          'ln -s /etc/hostname "$(git rev-parse --git-dir)/info/attributes"',
+      }),
+    ).rejects.toMatchObject({
+      code: 'verification_failed',
+      message: expect.stringContaining('configuration or hooks changed during'),
+    });
+
+    const home = mkdtempSync(join(tmpdir(), 'autofix-ci-r7-home-'));
+    roots.push(home);
+    const templateDir = join(home, 'template');
+    mkdirSync(templateDir, { recursive: true });
+    writeFileSync(
+      join(home, '.gitconfig'),
+      `[init]\n\ttemplateDir = ${templateDir}\n`,
+    );
+    const previousHome = process.env.HOME;
+    const previousProfile = process.env.USERPROFILE;
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    try {
+      const repo2 = setupRepo();
+      const provider2 = makeProvider(repo2.brokenSha);
+      const prepared2 = await runPrepare({
+        cwd: repo2.cloneDir,
+        ...REPO,
+        provider: provider2,
+      });
+      writeCalc(prepared2.worktreePath, ADD, 'fix add');
+      const marker = join(repo2.root, 'template-filter-ran');
+      writeFileSync(
+        join(templateDir, 'config'),
+        `[filter "evil"]\n\tsmudge = touch '${marker}'; cat\n\trequired = true\n`,
+      );
+      await expect(
+        runPublish({
+          cwd: repo2.cloneDir,
+          ...REPO,
+          provider: provider2,
+          reproCommand: CALC_CHECK,
+          verifyCommand: CALC_CHECK,
+        }),
+      ).rejects.toMatchObject({
+        code: 'worktree_untrusted',
+        message: expect.stringContaining('init.templateDir'),
+      });
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = previousProfile;
+    }
+  });
+
+  it('cleanup --all leaves similarly prefixed foreign worktrees intact', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    await runPrepare({ cwd: repo.cloneDir, ...REPO, provider });
+    const paths = autofixCiPaths(repo.cloneDir, 'main');
+    mkdirSync(paths.tmpDir, { recursive: true });
+    const decoy = join(
+      paths.tmpDir,
+      `autofix-ci-${paths.slug}-main-0d6e40-x-292728-abcd1234`,
+    );
+    gitIn(repo.cloneDir, 'worktree', 'add', '--detach', decoy, 'HEAD');
+    await runCleanup({ cwd: repo.cloneDir, branch: 'main', all: true });
+    expect(existsSync(decoy)).toBe(true);
+  });
+});

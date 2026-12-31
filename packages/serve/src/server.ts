@@ -4867,7 +4867,7 @@ export function createServeApp(
     mutate,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
-    effectiveEnv: primaryRuntime.env?.effectiveEnv,
+    effectiveEnv: primaryRuntimeEffectiveEnv,
   });
   if (deps.autofixFleet) {
     registerAutofixPrFleetRoutes(app, {

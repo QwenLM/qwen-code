@@ -71,6 +71,36 @@ describe('ciGuard settings loading', () => {
       pushRemote: 'origin',
     });
   });
+  it('resolves workspace ciGuard env from supplied env without daemon fallback', () => {
+    const home = makeTempDir('autofix-ci-ws-env-home-');
+    const repo = makeTempDir('autofix-ci-ws-env-repo-');
+    writeJson(join(repo, '.qwen', 'settings.json'), {
+      ciGuard: {
+        enabled: true,
+        branch: '$GUARD_BRANCH',
+        pushRemote: '$DAEMON_ONLY',
+      },
+    });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('DAEMON_ONLY', 'daemon-secret');
+    const previous = process.env.GUARD_BRANCH;
+    delete process.env.GUARD_BRANCH;
+    try {
+      const suppliedEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        QWEN_HOME: join(home, '.qwen'),
+        GUARD_BRANCH: 'main',
+      };
+      delete suppliedEnv.DAEMON_ONLY;
+      const config = loadCiGuardConfig(repo, {}, suppliedEnv);
+      expect(config.branch).toBe('main');
+      expect(config.pushRemote).not.toBe('daemon-secret');
+    } finally {
+      if (previous === undefined) delete process.env.GUARD_BRANCH;
+      else process.env.GUARD_BRANCH = previous;
+    }
+  });
   it('coerces interpolated boolean env values and keeps operator false authoritative', () => {
     const home = makeTempDir('autofix-ci-bool-home-');
     const repo = makeTempDir('autofix-ci-bool-repo-');
