@@ -69,8 +69,8 @@ export interface UseCommandCompletionReturn {
   setShowSuggestions: React.Dispatch<React.SetStateAction<boolean>>;
   resetCompletionState: () => void;
   dismissCompletion: () => void;
-  navigateUp: () => void;
-  navigateDown: () => void;
+  navigateUp: (wrap?: boolean) => void;
+  navigateDown: (wrap?: boolean) => void;
   handleAutocomplete: (indexToUse: number) => void;
   completionMode: CompletionMode;
   /** Inline ghost text for mid-input slash commands (not at line start). */

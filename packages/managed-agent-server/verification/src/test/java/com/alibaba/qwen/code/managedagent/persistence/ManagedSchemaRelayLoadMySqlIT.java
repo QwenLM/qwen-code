@@ -143,9 +143,10 @@ class ManagedSchemaRelayLoadMySqlIT {
                 assertThat(ended).isEqualTo(history - first);
                 jdbc.queryForList("ANALYZE TABLE ma_operation, ma_session_record");
                 jdbc.recorded.clear();
-                assertThat(delegations.findPending("worker", 50)).extracting(each -> each.childRunId()
-                        + each.recorded()).containsExactlyInAnyOrder("runningtrue", "refusedtrue",
-                                "undispatchedfalse");
+                assertThat(delegations.findRunning("worker", 50)).extracting(each -> each.childRunId()
+                        + each.recorded()).containsExactly("runningtrue");
+                assertThat(delegations.findUnstarted("worker", 50, null)).extracting(each -> each.childRunId()
+                        + each.recorded()).containsExactly("refusedtrue", "undispatchedfalse");
                 assertThat(jdbc.recorded).hasSize(2);
                 long scanned = 0;
                 for (Statement statement : jdbc.recorded) {
