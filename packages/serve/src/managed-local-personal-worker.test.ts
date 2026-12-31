@@ -32,7 +32,17 @@ if (action === 'connect') {
 } else if (action === 'start') {
   if (!process.send || process.env.QWEN_MANAGED_WORKER_IPC !== '1') process.exit(6);
   process.on('message', event => {
-    if (event === 'disconnect') process.disconnect();
+    if (event === 'worker.listFiles') {
+      process.send({
+        type: 'worker.files',
+        leases: [
+          {},
+          { storageId: 'x', leaseId: 'a'.repeat(2049), runtimeInstanceId: 'x' },
+          { storageId: 'workspace', leaseId: 'lease', runtimeInstanceId: 'runtime', token: 'not-forwarded' },
+          { storageId: 'second', leaseId: 'lease2', runtimeInstanceId: 'runtime2' },
+        ],
+      });
+    } else if (event === 'disconnect') process.disconnect();
     else if (typeof event === 'string') process.send({ type: 'worker.gateway', event, at: Date.now() });
     else if (event && typeof event === 'object') process.send({ type: 'worker.gateway', event: event.event, at: event.at });
   });
@@ -73,6 +83,7 @@ describe('ManagedLocalPersonalWorker', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     await worker.close();
     await rm(directory, { recursive: true, force: true });
@@ -104,6 +115,167 @@ describe('ManagedLocalPersonalWorker', () => {
     expect((await worker.pair({ ...input, allowShell: true })).allowShell).toBe(
       true,
     );
+  });
+
+  it.each([
+    { capability: null, probe: 200, drain: 404, calls: 1, error: false },
+    { capability: '2', probe: 200, drain: 404, calls: 1, error: false },
+    { capability: null, probe: 404, drain: 200, calls: 1, error: true },
+    { capability: '1', probe: 200, drain: 404, calls: 3, error: true },
+    { capability: '1', probe: 200, drain: 200, calls: 3, error: false },
+  ])(
+    'negotiates personal drain: $capability, probe $probe, drain $drain',
+    async ({ capability, probe, drain, calls, error }) => {
+      worker = new ManagedLocalPersonalWorker(directory, entry, process.env, {
+        internalUrl: 'http://127.0.0.1:20001',
+        harnessToken: 'internal',
+        isAlive: () => true,
+      });
+      await worker.pair(input);
+      await worker.start();
+      const child = worker['child']!;
+      child.send('ack');
+      await vi.waitFor(async () =>
+        expect((await worker.status()).gatewayState).toBe('online'),
+      );
+      const ops = 'http://127.0.0.1:20001/internal/managed-ops/v1';
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (url, init) => {
+          expect(child.connected).toBe(true);
+          expect(init?.redirect).toBe('error');
+          expect(new Headers(init?.headers).get('Authorization')).toBe(
+            'Bearer internal',
+          );
+          if (url === `${ops}/status`) {
+            expect(init?.body).toBeUndefined();
+            return new Response(null, {
+              status: probe,
+              headers: capability
+                ? { 'X-Qwen-Personal-Files-Drain': capability }
+                : {},
+            });
+          }
+          expect(url).toBe(`${ops}/resources/drain-personal-files`);
+          expect(init?.method).toBe('POST');
+          return new Response(null, { status: drain });
+        });
+      try {
+        if (error) await expect(worker.close()).rejects.toThrow('HTTP 404');
+        else await worker.close();
+        expect(request).toHaveBeenCalledTimes(calls);
+        expect(request.mock.calls[0][0]).toBe(`${ops}/status`);
+        if (calls > 1)
+          expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+            storageId: 'workspace',
+            leaseId: 'lease',
+            runtimeInstanceId: 'runtime',
+          });
+        expect(child.connected).toBe(false);
+      } finally {
+        request.mockRestore();
+        worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
+      }
+    },
+  );
+
+  async function startForDrain(isAlive = () => true) {
+    worker = new ManagedLocalPersonalWorker(directory, entry, process.env, {
+      internalUrl: 'http://127.0.0.1:20001',
+      harnessToken: 'internal',
+      isAlive,
+    });
+    await worker.pair(input);
+    await worker.start();
+    const child = worker['child']!;
+    if (process.platform !== 'win32')
+      expect(process.kill(-child.pid!, 0)).toBe(true);
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(null, {
+        headers: { 'X-Qwen-Personal-Files-Drain': '1' },
+      }),
+    );
+    vi.stubGlobal('fetch', request);
+    return { child, request };
+  }
+
+  it.each(['stop', 'disconnect'] as const)(
+    'drains once on %s without requiring a cached ACK',
+    async (action) => {
+      const { child, request } = await startForDrain();
+      request.mockImplementation(async () => {
+        expect(child.connected).toBe(true);
+        return new Response(null);
+      });
+      expect(await worker[action]()).toMatchObject({
+        running: false,
+        enabled: false,
+        paired: action === 'stop',
+      });
+      await worker.close();
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request.mock.calls[1][1]?.signal).not.toBe(
+        request.mock.calls[2][1]?.signal,
+      );
+    },
+  );
+
+  it('continues after a dropped request and still disconnects on failure', async () => {
+    const { child, request } = await startForDrain();
+    request
+      .mockRejectedValueOnce(new Error('reset'))
+      .mockResolvedValueOnce(new Response(null));
+    await expect(worker.disconnect()).rejects.toThrow('reset');
+    expect(JSON.parse(String(request.mock.calls[2][1]?.body)).leaseId).toBe(
+      'lease2',
+    );
+    expect(child.connected).toBe(false);
+    expect(await worker.status()).toEqual(empty);
+  });
+
+  it('keeps the first failure when a later request disconnects', async () => {
+    const { request } = await startForDrain();
+    request
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockRejectedValueOnce(new Error('reset'));
+    await expect(worker.stop()).rejects.toThrow('HTTP 404');
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports interruption after opt-in if the broker exits mid-batch', async () => {
+    let alive = true;
+    const { request } = await startForDrain(() => alive);
+    request.mockImplementationOnce(async () => {
+      alive = false;
+      return new Response(null);
+    });
+    await expect(worker.stop()).rejects.toThrow('interrupted');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['timeout', 'empty'])(
+    'terminates without probing on an IPC %s',
+    async (reply) => {
+      const { child, request } = await startForDrain();
+      const send = vi.spyOn(child, 'send').mockImplementation(() => {
+        if (reply === 'empty')
+          child.emit('message', { type: 'worker.files', leases: [] });
+        return true;
+      });
+      await worker.close();
+      expect(send).toHaveBeenCalledWith(
+        'worker.listFiles',
+        expect.any(Function),
+      );
+      expect(child.connected).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not probe an unavailable broker', async () => {
+    const { request } = await startForDrain(() => false);
+    await worker.close();
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('starts once, preserves opt-in across shutdown and disables on stop', async () => {

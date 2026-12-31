@@ -47,6 +47,10 @@ public final class JdbcExternalWorkspaceOwnership {
             return holder == null && bindingId == null && generation == null && sessionId == null;
         }
 
+        boolean hasSessionHolder() {
+            return sessionId != null && sessionHolderKey(bindingId, generation, sessionId).equals(holder);
+        }
+
         boolean matches(RuntimeBindingRecord binding, RuntimeSessionRecord session) {
             return holderKey(binding, session).equals(holder) && binding.getBindingId().equals(bindingId)
                     && Long.valueOf(binding.getGeneration()).equals(generation)
@@ -689,21 +693,17 @@ public final class JdbcExternalWorkspaceOwnership {
         if (!binding.getBindingId().equals(owner.bindingId()) || !Long.valueOf(binding.getGeneration()).equals(owner.generation())) {
             throw busy();
         }
-        String expected = HarnessOwnership.sharesRuntimeSessions(
-                        binding.getRequest())
-                ? sharedHolderKey(binding)
-                : ManagedIdentityRefs.ref(ManagedIdentityRefs.HOLDER_REF_BYTES,
-                        "external-workspace-holder/1",
-                        binding.getBindingId(),
-                        Long.toString(binding.getGeneration()),
-                        owner.sessionId());
-        if (!expected.equals(owner.holder())) {
+        if (HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                ? !sharedHolderKey(binding).equals(owner.holder()) : !owner.hasSessionHolder()) {
             throw unavailable();
         }
         return true;
     }
 
     public static void requireDrainMembers(Connection connection, Owner owner, RuntimeBindingRecord binding) throws SQLException {
+        if (IdleBindingCheck.drainingWaiter(connection, owner, binding)) {
+            return;
+        }
         boolean shared = HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
         // A shared holder row carries no Session id, so hasHolder's shared-key
         // proof is the whole holder check; only a sole owner has a holder Session
@@ -762,9 +762,12 @@ public final class JdbcExternalWorkspaceOwnership {
         if (HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
             return sharedHolderKey(binding);
         }
+        return sessionHolderKey(binding.getBindingId(), binding.getGeneration(), session.getRuntimeSessionId());
+    }
+
+    private static String sessionHolderKey(String bindingId, long generation, String sessionId) {
         return ManagedIdentityRefs.ref(ManagedIdentityRefs.HOLDER_REF_BYTES,
-                "external-workspace-holder/1", binding.getBindingId(),
-                Long.toString(binding.getGeneration()), session.getRuntimeSessionId());
+                "external-workspace-holder/1", bindingId, Long.toString(generation), sessionId);
     }
 
     private static String sharedHolderKey(RuntimeBindingRecord binding) {
