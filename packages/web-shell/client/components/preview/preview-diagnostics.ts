@@ -19,19 +19,90 @@ export interface DiagnosticRounds {
   previous?: DiagnosticGroup[];
 }
 
+const proseWords = new Set([
+  'expired',
+  'missing',
+  'invalid',
+  'expected',
+  'revoked',
+  'disabled',
+  'required',
+  'denied',
+  'rejected',
+  'failed',
+  'must',
+  'should',
+  'could',
+  'would',
+  'can',
+  'cannot',
+  'may',
+  'might',
+  'not',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'been',
+  'has',
+  'have',
+  'had',
+  'needs',
+  'requires',
+  'validation',
+  'parsing',
+  'auth',
+  'authentication',
+  'sauce',
+]);
+
 function sanitize(value: string, proxyOrigin: string) {
   return value
     .replaceAll(proxyOrigin, '[preview]')
     .replace(/(https?:\/\/)[^\s/]*@/gi, '$1[redacted]@')
-    .replace(/[?#][^\s]*/g, '[redacted]')
+    .replace(/((?:https?:\/\/|\/)[^\s?#]*)[?#][^\s]*/gi, '$1[redacted]')
+    .replace(/[?#][^\s]*=[^\s]*/g, '[redacted]')
+    .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, '[redacted]')
+    .replace(/\/[A-Za-z0-9_-]{8,}(?=[/?#\s]|$)/g, (segment) =>
+      /[A-Z0-9_]/.test(segment.slice(1)) ? '/[redacted]' : segment,
+    )
+    .replace(/\b(key)[ \t]*=[ \t]*[^\s,;}]+/gi, '$1=[redacted]')
     .replace(
-      /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|session[_-]?id)["']?\s*[:=].*/gi,
-      '[redacted]',
+      /(["']?(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|session[_-]?id)["']?[ \t]*[:=][ \t]*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/gi,
+      '$1[redacted]',
+    )
+    .replace(/\b(?:cookie|authorization)[ \t]*[:=][^\r\n]*/gi, '[redacted]')
+    .replace(
+      /(\b(?:password|passwd|secret|token|api[_-]?key|session[_-]?id)["']?[ \t]*([:=])[ \t]*)([^\s,;}]+)/gi,
+      (match, prefix: string, separator: string, raw: string) => {
+        const candidate = raw
+          .replace(/^["']|["']$/g, '')
+          .replace(/[.,;:!?]+$/, '');
+        if (candidate === '[redacted]') return match;
+        return raw.startsWith('"') ||
+          raw.startsWith("'") ||
+          separator === '=' ||
+          !proseWords.has(candidate.toLowerCase())
+          ? `${prefix}[redacted]`
+          : match;
+      },
     )
     .replace(
-      /\b(?:bearer|basic)\s+\S+|\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi,
-      '[redacted]',
+      /\b([Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])\s+(\S+)/g,
+      (match, scheme: string, raw: string, offset: number, input: string) => {
+        const after = input.slice(offset + match.length);
+        const newline = after.indexOf('\n');
+        const tail = newline < 0 ? after : after.slice(0, newline);
+        const candidate = raw.replace(/[.,;:!?]+$/, '').toLowerCase();
+        const keep =
+          /^basic$/i.test(scheme) &&
+          proseWords.has(candidate) &&
+          /^\s+\S/.test(tail);
+        return keep ? match : '[redacted]';
+      },
     )
+    .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
     .slice(0, 4000);
 }
 
@@ -43,11 +114,31 @@ export function recordDiagnostic(
   const { kind, stack } = event;
   // The bridge serializes Error arguments inline as well as in stack.
   const header = stack?.split('\n', 1)[0];
-  const inline = header ? event.message.indexOf(header + '\n') : -1;
-  const summary =
-    inline >= 0 && header
-      ? event.message.slice(0, inline + header.length)
-      : event.message;
+  let summary = event.message;
+  if (stack && header) {
+    const marker = header + '\n';
+    const body = stack.slice(marker.length);
+    for (
+      let inline = summary.indexOf(marker);
+      inline >= 0;
+      inline = summary.indexOf(marker, inline + 1)
+    ) {
+      const afterHeader = summary.slice(inline + marker.length);
+      let suffix: string | undefined;
+      if (body && afterHeader.startsWith(body)) {
+        suffix = afterHeader.slice(body.length);
+      } else {
+        const withoutClip = afterHeader.endsWith('…')
+          ? afterHeader.slice(0, -1)
+          : afterHeader;
+        if (body.startsWith(withoutClip)) suffix = '';
+      }
+      if (suffix !== undefined) {
+        summary = summary.slice(0, inline + header.length) + suffix;
+        break;
+      }
+    }
+  }
   const message = sanitize(summary, proxyOrigin);
   const key = kind + ':' + message;
   const last = rounds.current.find((item) => item.key === key);

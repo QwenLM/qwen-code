@@ -2910,6 +2910,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': 'Reuse blank preview',
+        'webPreview.new': 'New web preview',
         'webPreview.copyAddress': 'Copy preview address',
         'webPreview.loadingFrame': 'Loading preview…',
         'webPreview.checkFrame':

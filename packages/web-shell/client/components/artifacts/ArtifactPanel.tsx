@@ -1047,6 +1047,9 @@ export function ArtifactPanel({
   const showTerminalMenuItem = Boolean(onOpenTerminal);
   const showWebPreviewMenuItem =
     items.includes('webPreview') && Boolean(onOpenWebPreview);
+  const hasBlankPreview = tabs.some(
+    (tab) => tab.kind === 'web_preview' && !tab.url,
+  );
   const showTrajectoryMenuItem =
     items.includes('trajectory') &&
     Boolean(onOpenTrajectory) &&
@@ -1251,15 +1254,15 @@ export function ArtifactPanel({
           {
             key: 'webPreview',
             icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
-            label: t('webPreview.title'),
+            label: t(hasBlankPreview ? 'webPreview.reuse' : 'webPreview.title'),
             onSelect: () => onOpenWebPreview?.(),
           },
-          ...(tabs.some((tab) => tab.kind === 'web_preview' && !tab.url)
+          ...(hasBlankPreview
             ? [
                 {
                   key: 'newWebPreview',
                   icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
-                  label: `${t('rightPanel.add')}: ${t('webPreview.title')}`,
+                  label: t('webPreview.new'),
                   onSelect: () => onOpenWebPreview?.('new'),
                 },
               ]

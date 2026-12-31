@@ -10,7 +10,7 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('fits real breakpoints and preserves the live document across zoom and rotation', async ({
+test('fits real breakpoints and preserves the live document across zoom and rotation @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -38,7 +38,7 @@ test('fits real breakpoints and preserves the live document across zoom and rota
   const app = frame.contentFrame().frameLocator('iframe');
   const input = app.getByRole('textbox');
   await input.fill('retain');
-  await button('Viewport').click();
+  await page.getByRole('button', { name: /^Viewport/ }).click();
   await button('1280 px').click();
   expect(
     await input.evaluate(() => matchMedia('(width: 1280px)').matches),
@@ -64,6 +64,8 @@ test('fits real breakpoints and preserves the live document across zoom and rota
   await page.mouse.click(rect!.x + 170, rect!.y + 65);
   await expect(app.getByRole('button')).toHaveText('1');
   await page.reload();
-  await expect(button('Viewport')).toHaveText(/720 × 1280 · 50%/);
+  await expect(page.getByRole('button', { name: /^Viewport/ })).toHaveText(
+    /720 × 1280 · 50%/,
+  );
   expect(await input.evaluate(() => innerWidth)).toBe(720);
 });

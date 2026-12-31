@@ -2204,6 +2204,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.entryAddress': 'العنوان الأولي · لا يتم تتبع التنقل داخل الصفحة.',
   'webPreview.currentAddress':
     'العنوان الحالي · يؤدي التنقل إلى إعادة تحميل المعاينة.',
+  'webPreview.services.heading': 'فتح معاينة من هذه الجلسة',
+  'webPreview.services.monitor': 'مخرجات المهمة',
+  'webPreview.services.published': 'منشور',
+  'webPreview.services.local':
+    'يشير localhost و127.0.0.1 إلى جهاز هذا المتصفح، وليس إلى مساحة عمل بعيدة.',
   'webPreview.open': 'فتح',
   'webPreview.refresh': 'تحديث المعاينة',
   'webPreview.desktop': 'عرض سطح المكتب',

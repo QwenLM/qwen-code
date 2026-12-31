@@ -2654,6 +2654,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '實時頁面：從歷史訊息開啟連結，也會顯示當前內容，不是當時儲存的版本。',
   'webPreview.invalidUrl':
     '請使用獨立開發伺服器的 HTTP/HTTPS 地址，主機名或 IPv4 均可，且不含登入憑證。不能預覽 Web Shell 或 daemon 地址。',
+  'webPreview.reuse': '使用現有空白預覽',
+  'webPreview.new': '新增網頁預覽',
   'webPreview.inspect': '點選元素',
   'webPreview.inspectHint': '在預覽中點選元素，檢閱後再加入草稿',
   'webPreview.inspectLoopbackOnly':

@@ -705,6 +705,11 @@ export const RU_PART3: Record<
   'webPreview.nextRoute': 'Загрузить следующий адрес предпросмотра',
   'webPreview.entryAddress': 'Начальный адрес · Переходы не отслеживаются.',
   'webPreview.currentAddress': 'Текущий адрес · Переход перезагрузит страницу.',
+  'webPreview.services.heading': 'Открыть предпросмотр из этого сеанса',
+  'webPreview.services.monitor': 'Вывод задачи',
+  'webPreview.services.published': 'Опубликовано',
+  'webPreview.services.local':
+    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.open': 'Открыть',
   'webPreview.refresh': 'Обновить превью',
   'webPreview.desktop': 'Ширина для компьютера',

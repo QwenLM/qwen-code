@@ -2854,17 +2854,22 @@ ${v.url}`
   'webPreview.waitingBridge': 'キャプチャブリッジを待機中…',
   'webPreview.retryCapture': 'キャプチャを再試行',
   'webPreview.startReload':
-    '検査またはコンソールの初回使用時に再読み込みします。先に変更を保存してください。',
+    '「要素を選択」または「コンソール」の初回使用時に再読み込みします。先に変更を保存してください。',
   'webPreview.stopReload':
     'キャプチャを停止すると初期 URL を再読み込みします。',
   'webPreview.remoteCapture':
-    '検査とコンソールにはローカルデーモンとループバック URL が必要です。リモートではブラウザーからアクセス可能な URL を使用してください。',
+    '「要素を選択」と「コンソール」にはローカルデーモンとループバック URL が必要です。リモートではブラウザーからアクセス可能な URL を使用してください。',
   'webPreview.addressCopied': 'URL をコピーしました',
   'webPreview.copyFailed': 'URL をコピーできません',
   'webPreview.previousRoute': '前のプレビュー URL を再読み込み',
   'webPreview.nextRoute': '次のプレビュー URL を再読み込み',
   'webPreview.entryAddress': '初期 URL · ページ内の移動は追跡されません。',
   'webPreview.currentAddress': '現在の URL · 戻る・進むと再読み込みします。',
+  'webPreview.services.heading': 'このセッションのプレビューを開く',
+  'webPreview.services.monitor': 'タスク出力',
+  'webPreview.services.published': '公開済み',
+  'webPreview.services.local':
+    'localhost と 127.0.0.1 はリモートワークスペースではなく、このブラウザーのデバイスを指します。',
   'webPreview.open': '開く',
   'webPreview.refresh': 'プレビューを更新',
   'webPreview.desktop': 'デスクトップ幅',

@@ -2849,6 +2849,8 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': '复用空白预览',
+        'webPreview.new': '新建网页预览',
         'webPreview.copyAddress': '复制预览地址',
         'webPreview.loadingFrame': '正在加载预览…',
         'webPreview.checkFrame': '页面空白？请检查服务、刷新或在外部打开。',
