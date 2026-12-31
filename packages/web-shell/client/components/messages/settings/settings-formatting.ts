@@ -15,6 +15,8 @@ import {
   WebShellThemeId,
   themeSettingToWebShellTheme,
 } from '../../../themeContext';
+import { DICTATION_SETTINGS } from '../../../settings';
+import { userLevelEffective } from '../../../settings-reset-effects';
 import { isSettingHonoredInScope } from '../settings-search';
 import { isUserOnlySetting } from '../settings-scope-policy';
 import {
@@ -35,6 +37,7 @@ export const AUX_MODEL_SETTING_KEYS = new Set([
   'advisorModel',
   'compactionModel',
   'imageModel',
+  'videoModel',
   'fastModel',
   'visionModel',
   'voiceModel',
@@ -42,6 +45,8 @@ export const AUX_MODEL_SETTING_KEYS = new Set([
 export const SESSION_DEFAULT_MODEL_KEYS = new Set([
   'serve.newSessionModel',
   'serve.subSessionModel',
+  'serve.newSessionEffort',
+  'serve.subSessionEffort',
 ]);
 export const SUB_DIALOG_KEYS = new Set([
   ...AUX_MODEL_SETTING_KEYS,
@@ -129,6 +134,11 @@ export function resolveValue(
   setting: DaemonSettingDescriptor,
   scope: Scope,
 ): unknown {
+  if (setting.key === 'voiceModel' || DICTATION_SETTINGS.has(setting.key)) {
+    return scope === 'user'
+      ? userLevelEffective(setting)
+      : setting.values.effective;
+  }
   const scopeVal =
     scope === 'user' ? setting.values.user : setting.values.workspace;
   return scopeVal !== undefined ? scopeVal : setting.values.effective;
@@ -152,6 +162,7 @@ export function formatValue(
   if (
     (setting.key === 'advisorModel' ||
       setting.key === 'imageModel' ||
+      setting.key === 'videoModel' ||
       setting.key === 'voiceModel') &&
     effective === ''
   )
@@ -222,10 +233,12 @@ export const LOCAL_SETTING_IDS = {
   appearance: 'builtin:appearance',
   careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
+  chatNoiseMode: 'builtin:chat-noise-mode',
   fontSize: 'builtin:font-size',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
   readAloud: 'builtin:read-aloud',
+  markdownSelectionActions: 'builtin:markdown-selection-actions',
 } as const;
 
 export type LocalSettingItem = {

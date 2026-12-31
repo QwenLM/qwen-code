@@ -169,6 +169,7 @@ export interface ToolCallResultParams {
   callId: string;
   /** Whether the tool execution succeeded */
   success: boolean;
+  wasCancelled?: boolean;
   /** The response parts from tool execution (maps to content in update event) */
   message: Part[];
   /** Display result from tool execution (maps to rawOutput in update event) */

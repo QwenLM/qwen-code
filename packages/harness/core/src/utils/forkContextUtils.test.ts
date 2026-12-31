@@ -9,8 +9,15 @@ import { describe, it, expect } from 'vitest';
 import {
   buildForkContextMessages,
   buildForkContextMessagesFromPrefix,
+  buildForkContextWithInstructionBudget,
   completeForkContextMessages,
 } from './forkContextUtils.js';
+import {
+  markProjectInstructionBytes,
+  markProjectRuleRoots,
+  PROJECT_INSTRUCTION_TOTAL_BYTES,
+} from './projectInstructionBudget.js';
+import { CONFIG_DIR } from './paths.js';
 import type {
   AssistantMessage,
   AttachmentMessage,
@@ -101,6 +108,37 @@ describe('buildForkContextMessages', () => {
     expect(text).toContain('Available agent types');
   });
 
+  it('shares the project budget between rebuilt startup memory and history', () => {
+    const startupBytes = PROJECT_INSTRUCTION_TOTAL_BYTES.agentsMd - 3;
+    const startupMemory = markProjectInstructionBytes(
+      { agentsMd: `${'a'.repeat(startupBytes)}\nrules` },
+      { agentsMd: startupBytes, rules: 5 },
+    );
+    const nestedInstruction: AttachmentMessage = {
+      type: 'attachment',
+      uuid: 'nested-project-instruction',
+      timestamp: '2026-01-01T00:00:00Z',
+      attachment: {
+        type: 'relevant_memories',
+        files: [{ filePath: '/repo/sub/AGENTS.md', content: 'Ω😀rejected' }],
+      },
+    };
+
+    const result = buildForkContextWithInstructionBudget(
+      [userMsg('Inspect this'), nestedInstruction],
+      startupMemory,
+    );
+
+    expect(result.projectInstructionRemainingBytes).toEqual({
+      agentsMd: 1,
+      rules: PROJECT_INSTRUCTION_TOTAL_BYTES.rules - 5,
+    });
+    expect(JSON.stringify(result.forkContextMessages)).toContain('Ω');
+    expect(JSON.stringify(result.forkContextMessages)).not.toContain(
+      '😀rejected',
+    );
+  });
+
   it('preserves inline images so fork prefixes stay cache-aligned', () => {
     const msgs: Message[] = [
       {
@@ -151,10 +189,25 @@ describe('buildForkContextMessages', () => {
     // Startup memory is prepended before normalization, so it merges with the
     // following user turn just like the main request path.
     expect(out.length).toBe(1);
-    const first = JSON.stringify(out[0]);
-    expect(first).toContain('# agentsMd');
-    expect(first).toContain('# currentDate');
-    expect(first).toContain('hello');
+    expect(out[0].content).toEqual([
+      {
+        type: 'text',
+        text: expect.stringContaining(
+          'MUST follow them exactly as written.\n\nglobal memory body\n</system-reminder>',
+        ),
+      },
+      {
+        type: 'text',
+        text: expect.stringContaining(
+          "# currentDate\nToday's date is 2026-05-06.",
+        ),
+      },
+      { type: 'text', text: 'hello' },
+    ]);
+    expect(JSON.stringify(out[0].content[0])).not.toContain(
+      'may or may not be relevant',
+    );
+    expect(JSON.stringify(out[0].content[1])).not.toContain('MUST follow');
   });
 
   it('skips the prepend when startup memory context is empty', () => {
@@ -162,6 +215,37 @@ describe('buildForkContextMessages', () => {
     const before = buildForkContextMessages(msgs);
     const after = buildForkContextMessages(msgs, {});
     expect(after).toEqual(before);
+  });
+
+  it('enforces projectRuleRoots even when startup memory context has no prefix messages', () => {
+    const emptyStartup = markProjectRuleRoots({}, ['/project']);
+    const nestedRuleAttachment: AttachmentMessage = {
+      type: 'attachment',
+      uuid: 'nested-rule',
+      timestamp: '2026-01-01T00:00:00Z',
+      attachment: {
+        type: 'relevant_memories',
+        files: [
+          {
+            filePath: `/project/sub/${CONFIG_DIR}/rules/local.md`,
+            content: 'disallowed nested rule',
+          },
+          {
+            filePath: `/project/${CONFIG_DIR}/rules/root.md`,
+            content: 'allowed root rule',
+          },
+        ],
+      },
+    };
+
+    const result = buildForkContextWithInstructionBudget(
+      [userMsg('hello'), nestedRuleAttachment],
+      emptyStartup,
+    );
+    const serialized = JSON.stringify(result.forkContextMessages);
+
+    expect(serialized).not.toContain('disallowed nested rule');
+    expect(serialized).toContain('allowed root rule');
   });
 
   it('normalizes an exact request prefix together with the fork history', () => {

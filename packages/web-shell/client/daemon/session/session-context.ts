@@ -78,9 +78,9 @@ export function resolveActionSessionContext(
  * be opened at all. The checks below are what actually keep this safe.
  */
 export function resolveLiveSessionWorkspaceCwd(
-  capabilities: DaemonCapabilities,
+  capabilities: DaemonCapabilities | undefined,
 ): string {
-  const workspaces = Array.isArray(capabilities.workspaces)
+  const workspaces = Array.isArray(capabilities?.workspaces)
     ? capabilities.workspaces
     : [];
   const liveWorkspaces = workspaces.filter(

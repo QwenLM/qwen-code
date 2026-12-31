@@ -222,14 +222,9 @@ export type {
 } from './tools/shell.js';
 export type { SkillTool, SkillParams } from './tools/skill.js';
 export {
-  getSkillSource,
-  getTurnSkillSnapshot,
-  prepareTurnSkillSnapshot,
   hasTurnResourceWork,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-  type TurnSkillSnapshotLease,
-} from './skills/turn-skill-snapshot.js';
+  runWithTurnExtensionLease,
+} from './extension/turn-resource-work.js';
 export type { AgentTool, AgentParams } from './tools/agent/agent.js';
 export { FORK_SUBAGENT_TYPE } from './tools/agent/fork-subagent.js';
 export type {
@@ -625,6 +620,34 @@ export * from './agents/runtime/workflow-script-shape.js';
 export * from './services/toolUseSummary.js';
 export * from './services/usageHistoryService.js';
 export * from './services/usage-dashboard-service.js';
+export {
+  apiErrorEventToLedgerRecord,
+  getApiErrorLedgerFilePath,
+  loadApiErrorLedgerAcrossRoots,
+  loadApiErrorLedgerSince,
+  recordApiErrorFromEvent,
+  recordApiErrorFromEventBestEffort,
+  type ApiErrorLedgerRecord,
+} from './services/usage-error-ledger.js';
+export {
+  classifyQuotaUtilizationStatus,
+  extractQuotaWindowSignalsFromError,
+  extractQuotaWindowSignalsFromHeaders,
+  filterActiveQuotaWindows,
+  getQuotaWindowsFilePath,
+  isQuotaWindowActive,
+  loadActiveQuotaWindows,
+  loadActiveQuotaWindowsAcrossRoots,
+  recordQuotaWindowSignals,
+  recordQuotaWindowSignalsFromErrorBestEffort,
+  sortQuotaWindows,
+  type HeadersLike,
+  type QuotaErrorContext,
+  type QuotaHeaderContext,
+  type UsageQuotaWindow,
+  type UsageQuotaWindowSource,
+  type UsageQuotaWindowStatus,
+} from './services/quota-window-tracker.js';
 export * from './utils/bareMode.js';
 export * from './utils/safe-mode.js';
 export * from './utils/sanitize-child-env.js';
@@ -807,6 +830,7 @@ export * from './utils/gitIgnoreParser.js';
 export * from './utils/gitUtils.js';
 export * from './utils/github-prs.js';
 export * from './utils/github-pr-issues.js';
+export * from './utils/github-pr-discussion-summary.js';
 export * from './utils/ignorePatterns.js';
 export * from './utils/invocation-context.js';
 export * from './utils/conversations-runtime-marker.js';
@@ -1012,6 +1036,32 @@ export {
   appendToolHookContextToParts,
   boundToolHookContext,
 } from './core/tool-hook-context.js';
+
+// ============================================================================
+// Command execution isolation policy (opt-in Linux read-only bwrap)
+// ============================================================================
+
+export {
+  EXECUTION_POLICY_ENABLED_ENV,
+  EXECUTION_POLICY_FILESYSTEM_ENV,
+  EXECUTION_POLICY_SESSION_ROOT_ENV,
+  EXECUTION_POLICY_WRITABLE_PATHS_ENV,
+  EXECUTION_POLICY_WRITABLE_CWD_SUBDIRS_ENV,
+  EXECUTION_POLICY_WRITABLE_ROOTS_ENV,
+  EXECUTION_POLICY_TEMP_DIR_ENV,
+  EXECUTION_POLICY_TEMP_CWD_SUBDIR_ENV,
+  EXECUTION_POLICY_BWRAP_PATH_ENV,
+  EXECUTION_POLICY_OPERATOR_ENV_KEYS,
+  resolveActiveExecutionPolicy,
+  resolveCommandExecutionPolicyFromEnv,
+  resolveSessionExecutionPolicy,
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+  type CommandLaunchSpec,
+  type ExecutionPolicyFilesystem,
+  type ExecutionPolicyRuntimeDeps,
+  type WrappedCommandLaunch,
+} from './services/shell-execution-policy.js';
 
 // ============================================================================
 // Startup profiler — cross-package event sink (first-screen perf observability)

@@ -119,17 +119,13 @@ describe('useQueuedShellCommands', () => {
     expect(latest!.dropAll()).toBe(0);
   });
 
-  it('fills an edited shell command back into the editor without executing', () => {
+  it('fills an edited shell command through editShellCommand without executing', () => {
     const editor: QueuedShellCommandEditor = {
-      isShellMode: vi.fn(() => true),
-      saveCurrentDraftToHistory: vi.fn(),
-      clear: vi.fn(),
-      setText: vi.fn(),
+      editShellCommand: vi.fn(),
       focus: vi.fn(),
     };
     const onBeforeEdit = vi.fn();
-    const editorRef = { current: editor };
-    mount({ editorRef, onBeforeEdit });
+    mount({ editorRef: { current: editor }, onBeforeEdit });
     act(() => {
       latest!.enqueue('git status');
     });
@@ -138,18 +134,7 @@ describe('useQueuedShellCommands', () => {
     act(() => latestEdit!(id));
 
     expect(onBeforeEdit).toHaveBeenCalledTimes(1);
-    expect(editor.saveCurrentDraftToHistory).toHaveBeenCalledTimes(1);
-    expect(editor.clear).toHaveBeenCalledTimes(1);
-    const saveOrder = (
-      editor.saveCurrentDraftToHistory as ReturnType<typeof vi.fn>
-    ).mock.invocationCallOrder[0]!;
-    const clearOrder = (editor.clear as ReturnType<typeof vi.fn>).mock
-      .invocationCallOrder[0]!;
-    const setTextOrder = (editor.setText as ReturnType<typeof vi.fn>).mock
-      .invocationCallOrder[0]!;
-    expect(saveOrder).toBeLessThan(clearOrder);
-    expect(clearOrder).toBeLessThan(setTextOrder);
-    expect(editor.setText).toHaveBeenCalledWith('git status');
+    expect(editor.editShellCommand).toHaveBeenCalledWith('git status');
     expect(editor.focus).toHaveBeenCalledTimes(1);
     expect(latest!.queuedCommands).toEqual([]);
   });
@@ -168,24 +153,5 @@ describe('useQueuedShellCommands', () => {
     expect(latest!.queuedCommands.map((item) => item.command)).toEqual([
       'git status',
     ]);
-  });
-
-  it('prefixes ! when editing while not in shell mode', () => {
-    const editor: QueuedShellCommandEditor = {
-      isShellMode: vi.fn(() => false),
-      saveCurrentDraftToHistory: vi.fn(),
-      clear: vi.fn(),
-      setText: vi.fn(),
-      focus: vi.fn(),
-    };
-    mount({ editorRef: { current: editor }, onBeforeEdit: vi.fn() });
-    act(() => latest!.enqueue('ls -la'));
-    const id = latest!.queuedCommands[0]!.id;
-
-    act(() => latestEdit!(id));
-
-    expect(editor.saveCurrentDraftToHistory).toHaveBeenCalledTimes(1);
-    expect(editor.clear).toHaveBeenCalledTimes(1);
-    expect(editor.setText).toHaveBeenCalledWith('!ls -la');
   });
 });

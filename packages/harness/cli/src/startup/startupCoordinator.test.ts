@@ -137,6 +137,6 @@ describe('StartupCoordinator', () => {
 
     await expect(coordinator.flushStartupMetrics(config)).resolves.toBe(true);
 
-    expect(flushStartupMetrics).toHaveBeenCalledWith(config, undefined);
+    expect(flushStartupMetrics).toHaveBeenCalledWith(config);
   });
 });

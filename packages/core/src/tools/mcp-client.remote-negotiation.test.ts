@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Transport } from '@modelcontextprotocol/client';
+import {
+  StreamableHTTPClientTransport,
+  type Transport,
+} from '@modelcontextprotocol/client';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
@@ -38,6 +41,7 @@ const cleanups: Array<() => Promise<void>> = [];
 let serverCount = 0;
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -45,7 +49,10 @@ afterEach(async () => {
  * A Streamable HTTP server that speaks the 2025 handshake and, when it answers
  * the probe, 2026-07-28 with listen streams.
  */
-async function startServer(discover: 'answer' | 'silent') {
+async function startServer(
+  discover: 'answer' | 'silent' | 'http500' | 'html' | 'dropped',
+  options: { initialize?: 'success' | 'http500' } = {},
+) {
   const methods: string[] = [];
   const tools = ['a'];
   const streams = new Set<ServerResponse>();
@@ -74,6 +81,15 @@ async function startServer(discover: 'answer' | 'silent') {
     switch (message.method) {
       case 'server/discover':
         if (discover === 'silent') return;
+        if (discover === 'http500') {
+          return void response.writeHead(500).end('boom');
+        }
+        if (discover === 'html') {
+          return void response
+            .writeHead(200, { 'content-type': 'text/html' })
+            .end('<html></html>');
+        }
+        if (discover === 'dropped') return void response.destroy();
         return reply({
           result: {
             supportedVersions: ['2026-07-28'],
@@ -82,6 +98,9 @@ async function startServer(discover: 'answer' | 'silent') {
           },
         });
       case 'initialize':
+        if (options.initialize === 'http500') {
+          return void response.writeHead(500).end('boom');
+        }
         return reply({
           result: {
             protocolVersion: message.params?.protocolVersion,
@@ -186,6 +205,19 @@ describe('McpClient with a remote server that opts into negotiation', () => {
     const server = await startServer('silent');
     const { client, serverName } = newClient(server.url, SHORT_PROBE);
     const statuses = recordStatuses(serverName);
+    const internals = client as unknown as {
+      createTransport(): Promise<Transport>;
+    };
+    const create = internals.createTransport.bind(client);
+    const terminateSessions: Array<MockInstance<() => Promise<void>>> = [];
+    vi.spyOn(internals, 'createTransport').mockImplementation(async () => {
+      const transport = await create();
+      const withTermination = transport as Transport & {
+        terminateSession: () => Promise<void>;
+      };
+      terminateSessions.push(vi.spyOn(withTermination, 'terminateSession'));
+      return transport;
+    });
 
     await client.connect();
 
@@ -199,6 +231,11 @@ describe('McpClient with a remote server that opts into negotiation', () => {
       'initialize',
       'notifications/initialized',
     ]);
+
+    await client.disconnect();
+    expect(terminateSessions).toHaveLength(2);
+    expect(terminateSessions[0]).not.toHaveBeenCalled();
+    expect(terminateSessions[1]).toHaveBeenCalledOnce();
   });
 
   it('falls back in the exported connectToMcpServer() too', async () => {
@@ -227,6 +264,10 @@ describe('McpClient with a remote server that opts into negotiation', () => {
   it('makes no second attempt after disconnect() during the probe', async () => {
     const server = await startServer('silent');
     const { client } = newClient(server.url);
+    const internals = client as unknown as {
+      createTransport(): Promise<Transport>;
+    };
+    const createTransportSpy = vi.spyOn(internals, 'createTransport');
 
     const connecting = client.connect().then(
       () => 'connected',
@@ -237,7 +278,35 @@ describe('McpClient with a remote server that opts into negotiation', () => {
 
     expect(await connecting).toBe('failed');
     expect(server.methods).toEqual(['server/discover']);
+    expect(createTransportSpy).toHaveBeenCalledOnce();
   });
+
+  it.each<[string, 'http500' | 'html' | 'dropped']>([
+    ['HTTP 500', 'http500'],
+    ['an HTML page', 'html'],
+    ['a dropped connection', 'dropped'],
+  ])(
+    'keeps the client status clean when the probe gets %s',
+    async (_, discover) => {
+      const server = await startServer(discover);
+      const { client, serverName } = newClient(server.url, SHORT_PROBE);
+      const statuses = recordStatuses(serverName);
+
+      await client.connect();
+
+      expect(statuses).toEqual([
+        MCPServerStatus.CONNECTING,
+        MCPServerStatus.CONNECTED,
+      ]);
+      expect(getMCPServerLastError(serverName)).toBeUndefined();
+      expect(client.getDirectClient().getProtocolEra()).toBe('legacy');
+      expect(server.methods).toEqual([
+        'server/discover',
+        'initialize',
+        'notifications/initialized',
+      ]);
+    },
+  );
 
   it('makes no second attempt after disconnect() while the fallback transport is created', async () => {
     const server = await startServer('silent');
@@ -347,26 +416,69 @@ describe('McpClient with a remote server that opts into negotiation', () => {
     expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
   });
 
-  // A dropped request fails at once on every platform; a refused connection
-  // can take seconds on Windows.
   it('marks the server disconnected when its listen stream cannot be reopened', async () => {
     const server = await startServer('answer');
     const { client, serverName } = newClient(server.url);
     await client.connect();
     expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
 
-    server.dropListenRequests();
-    server.endStreams();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      server.dropListenRequests();
+      server.endStreams();
 
-    await vi.waitFor(
-      () => expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED),
-      { timeout: 12_000, interval: 100 },
+      // Let real socket events settle between virtual retry delays.
+      await vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+        },
+        { interval: 10, timeout: 3_000 },
+      );
+      expect(server.count('subscriptions/listen')).toBe(4);
+      expect(getMCPServerLastError(serverName)).toContain(
+        "Could not reopen the server's change stream",
+      );
+      expect(client.getLastTransportError()?.message).toContain(
+        "Could not reopen the server's change stream",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the fallback transport when exported connect fails after fallback', async () => {
+    const server = await startServer('http500', { initialize: 'http500' });
+    const closeCalls: StreamableHTTPClientTransport[] = [];
+    const originalClose = StreamableHTTPClientTransport.prototype.close;
+    vi.spyOn(
+      StreamableHTTPClientTransport.prototype,
+      'close',
+    ).mockImplementation(function (this: StreamableHTTPClientTransport) {
+      closeCalls.push(this);
+      return originalClose.call(this);
+    });
+
+    await expect(
+      connectToMcpServer(
+        `remote-negotiation-${serverCount++}`,
+        {
+          httpUrl: server.url,
+          versionNegotiation: 'auto',
+          ...SHORT_PROBE,
+        } as MCPServerConfig,
+        false,
+        workspaceContext,
+      ),
+    ).rejects.toThrow();
+
+    const fallback = closeCalls.find(
+      (transport) => transport !== closeCalls[0],
     );
-    expect(getMCPServerLastError(serverName)).toContain(
-      "Could not reopen the server's change stream",
-    );
-    expect(client.getLastTransportError()?.message).toContain(
-      "Could not reopen the server's change stream",
-    );
-  }, 15_000);
+    expect(fallback).toBeDefined();
+    // Both the SDK and the exported connect clean up the failed handshake.
+    expect(
+      closeCalls.filter((transport) => transport === fallback),
+    ).toHaveLength(2);
+  });
 });

@@ -74,6 +74,7 @@ const ALL_DIALOG_KINDS: readonly InkDialogKind[] = [
   'vision-model',
   'compaction-model',
   'image-model',
+  'video-model',
   'subagent_create',
   'subagent_list',
   'skills_manage',
@@ -89,6 +90,7 @@ const ALL_DIALOG_KINDS: readonly InkDialogKind[] = [
   'hooks',
   'mcp',
   'rewind',
+  'artifacts',
   'diff',
   'stats',
 ];
@@ -145,6 +147,7 @@ describe('routeDialogToOpenTui (ink dialog-switch parity)', () => {
       ['hooks', 'hooks'],
       ['mcp', 'mcp'],
       ['rewind', 'rewind'],
+      ['artifacts', 'artifacts'],
       ['diff', 'diff'],
       ['stats', 'stats'],
     ];
@@ -167,6 +170,7 @@ describe('routeDialogToOpenTui (ink dialog-switch parity)', () => {
       ['vision-model', 'vision'],
       ['compaction-model', 'compaction'],
       ['image-model', 'image'],
+      ['video-model', 'video'],
     ];
     for (const [dialog, mode] of cases) {
       const request = routeDialogToOpenTui({

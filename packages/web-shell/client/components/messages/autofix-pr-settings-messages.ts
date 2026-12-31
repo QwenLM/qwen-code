@@ -216,6 +216,125 @@ const EN_MESSAGES: AutofixPrSettingsMessages = {
     instructionsInvalid: 'Must not contain control characters.',
   },
 };
+const JA_MESSAGES: AutofixPrSettingsMessages = {
+  title: 'PR 自動修正の自動化',
+  subtitle:
+    'デーモンの PR オーケストレーション、モデルルーティング、ラウンドごとの修復ガードレールを設定します。',
+  workspaceReadOnlyNotice:
+    'PR 自動化はオペレーターレベルの設定です。編集するにはユーザー設定に切り替えてください。',
+  switchToUserScope: 'ユーザー設定に切り替え',
+  badgeRequiresRestart: 'Daemon の再起動が必要です',
+  badgeHotReload: 'ホットリロード済み (再起動なし)',
+  badgeUnsaved: '未保存の変更',
+  sectionOrchestration: 'オーケストレーションとマージ後の完了処理',
+  sectionModelRouting: 'モデルルーティング (修復と監査)',
+  sectionRoundPolicy: 'ラウンドごとのデフォルトと事前圧縮',
+  centralDriverLabel: '中央自動修正ドライバー',
+  centralDriverDescription:
+    'PR ウォッチイベントをデーモンの中央スケジューラ経由でルーティングし、グローバルな同時実行制限を適用します。',
+  maxConcurrentRoundsLabel: '最大同時ラウンド数',
+  maxConcurrentRoundsDescription:
+    'ワークスペース全体で同時に実行できるPR自動修正ラウンド数の上限（1–16）。',
+  onMergedLabel: 'マージ後のアクション',
+  onMergedDescription:
+    '監視中の PR がマージされたと検出された後に実行されるアクション。',
+  onMergedNotifyOnly: '通知のみ',
+  onMergedSafeCloseout:
+    '安全な終了処理 (アーカイブとワークツリーのクリーンアップ)',
+  deleteMergedBranchLabel: 'マージ済みのローカルブランチを削除',
+  deleteMergedBranchDescription:
+    '安全なクローズアウトで未マージのコミットが残っていないことを確認した後、ローカルの PR ブランチを削除します。',
+  deleteMergedBranchDisabledHint:
+    'マージ後のアクションが「安全なクローズアウト」に設定されている場合のみ利用できます。',
+  repairGroupTitle: 'PR 修復ルーティング (serve.autofixPr.repair)',
+  repairPrimaryModelLabel: 'プライマリ修復モデル',
+  repairPrimaryModelDescription:
+    'PR の自動修復ラウンドで使用する model(provider)（任意）。空欄の場合はセッションのモデルを継承します。',
+  repairFallbacksLabel: 'フェイルオーバーモデルを修復',
+  repairFallbacksDescription:
+    'レート制限やチャネル障害に備えた順序付きフォールバックプール（カンマ区切り対応、最大 8 件）。',
+  repairEscalationModelLabel: 'エスカレーションモデル',
+  repairEscalationModelDescription:
+    '修復ラウンドが連続して失敗した後に切り替える、より強力なモデル(プロバイダー)。',
+  repairEscalateFailuresLabel: '連続失敗後のエスカレーション',
+  repairEscalateFailuresDescription:
+    'エスカレーションモデルに切り替えるまでの修復失敗の連続回数 (1–10)。',
+  auditGroupTitle: '修正後監査のルーティング (serve.autofixPr.audit)',
+  auditEnabledLabel: '厳格な読み取り専用監査を有効化',
+  auditEnabledDescription:
+    '停止する前に、修正ラウンドの後に独立した読み取り専用監査を実行する',
+  auditPrimaryModelLabel: '監査プライマリモデル',
+  auditPrimaryModelDescription:
+    '読み取り専用の監査セッションで使用する model(provider)（任意）。空欄の場合はワークスペースの既定値を継承します。',
+  auditFallbacksLabel: '監査フェイルオーバーモデル',
+  auditFallbacksDescription:
+    '監査のクォータ／レート制限から復旧するための順序付きフォールバックリスト（最大 8 件）。',
+  auditReasoningEffortLabel: '監査の推論強度',
+  auditReasoningEffortDescription:
+    '読み取り専用の監査パスで要求される推論ティア。',
+  auditAdversarialLabel: '敵対的レッドチーム検査',
+  auditAdversarialDescription:
+    'オープンエンドのパスで問題がなくなったら、ステージ 2 の敵対的レビューを実行する',
+  effortDefault: 'デフォルト',
+  effortNone: 'なし',
+  effortLow: '低',
+  effortMedium: '中',
+  effortHigh: '高',
+  effortMax: '最大',
+  effortXhigh: '非常に高い',
+  modelIdPlaceholder: 'モデル(プロバイダー)、例: deepseek-v4.1-flash(idealab)',
+  fallbackInputPlaceholder: 'モデル(プロバイダー)を追加、カンマ区切り…',
+  fallbackAddButton: '追加',
+  fallbackEmpty: 'フォールバックモデルは設定されていません。',
+  fallbackLimitHint: (count, max) => `${count} / ${max}`,
+  fallbackMoveUpAria: (modelId) => `移動 ${modelId} 稼働中`,
+  fallbackMoveDownAria: (modelId) => `移動 ${modelId} を下へ移動`,
+  fallbackRemoveAria: (modelId) => `削除 ${modelId}`,
+  fallbackTruncatedNotice: (max) =>
+    `リストの上限: ${max} 件のモデル。余分なエントリはスキップされました。`,
+  fallbackInvalidNotice:
+    '空のエントリ、制御文字、または 256 文字を超える ID をスキップしました。',
+  defaultInstructionsLabel: 'デフォルトのラウンド指示',
+  defaultInstructionsDescription:
+    '明示的な指示なしで /autofix-pr ループを開始する際に挿入されるデフォルトのチェックリスト。',
+  defaultInstructionsPlaceholder:
+    '自動 PR メンテナンスの各ラウンドでコメント、CI、コンフリクト、検証をどのように処理するかを記述…',
+  fillTriplePresetButton: '3 ステップのプリセットを入力',
+  triplePresetInstructions:
+    '1. 未解決のレビューコメント、CI の失敗、マージ競合をすべて解決してください。\n' +
+    '2. 2 回連続で新しい問題が見つからなくなるまで、オープンエンドかつ敵対的な自己監査を複数ラウンド実行してください。\n' +
+    '3. プッシュ前に、実際のローカル環境で (モックだけでなく) エンドツーエンドで検証してください。',
+  charCount: (count, max) => `${count} / ${max}`,
+  auditOnStartLabel: 'プロアクティブな初回監査',
+  auditOnStartDescription:
+    '外部の CI やレビューのブロッカーがない場合でも、開始時にプロアクティブな自己監査を実行します。',
+  maxPushesLabel: '自動プッシュの最大数',
+  maxPushesDescription:
+    '/autofix-pr の監視ループごとに許可される最大プッシュ数 (1–100)。',
+  autoCompressBeforeRoundLabel: 'ラウンド前に自動圧縮',
+  autoCompressBeforeRoundDescription:
+    'コンテキスト使用量が下記のしきい値に達したら、新しい修復ラウンドを開始する前にアイドル状態のセッションを自動で圧縮します。',
+  autoCompressRatioLabel: '自動圧縮のコンテキストしきい値',
+  autoCompressRatioDescription:
+    'ラウンド前の圧縮をトリガーするコンテキスト使用率（0.20–0.95）。',
+  saveButton: '変更を保存',
+  savingButton: '保存中…',
+  discardButton: '破棄',
+  savedHotReload: '保存され、すぐに適用されました。',
+  savedRestartRequired:
+    '保存しました。オーケストレーションとモデルルーティングの変更を反映するには、デーモンを再起動してください。',
+  saveErrorPrefix: 'PR 自動化設定を保存できませんでした:',
+  validationErrors: {
+    maxConcurrentRoundsRange: '1 から 16 までの整数である必要があります。',
+    escalateFailuresRange: '1 から 10 までの整数である必要があります。',
+    maxPushesRange: '1 から 100 までの整数である必要があります。',
+    autoCompressRatioRange: '0.20 から 0.95 までの数値である必要があります。',
+    modelIdInvalid: '256文字以内で、制御文字を含めないでください。',
+    fallbacksTooMany: 'フォールバックモデルは最大 8 個までです。',
+    instructionsTooLong: '2000文字以内で入力してください。',
+    instructionsInvalid: '制御文字を含めることはできません。',
+  },
+};
 
 const ZH_CN_MESSAGES: AutofixPrSettingsMessages = {
   title: 'PR 自动修复与流水线配置',
@@ -231,12 +350,12 @@ const ZH_CN_MESSAGES: AutofixPrSettingsMessages = {
   sectionRoundPolicy: '轮次默认策略与自动预压缩（autofixPr）',
   centralDriverLabel: '启用中央自动调度（centralDriver）',
   centralDriverDescription:
-    '由 Daemon 中央调度器统一派发 PR 监听事件并受全局并发闸门控制。',
+    '由 Daemon 中央调度器统一派发 PR 监视事件并受全局并发闸门控制。',
   maxConcurrentRoundsLabel: '最大并发修复轮次',
   maxConcurrentRoundsDescription:
     '跨工作区同时进行的 PR 自动修复轮次上限（1–16）。',
   onMergedLabel: 'PR 合入后动作',
-  onMergedDescription: '检测到监听的 PR 已合入后执行的自动收尾动作。',
+  onMergedDescription: '检测到监视中的 PR 已合入后执行的自动收尾动作。',
   onMergedNotifyOnly: '仅通知（notify_only）',
   onMergedSafeCloseout: '安全收尾：归档会话并清理 worktree（safe_closeout）',
   deleteMergedBranchLabel: '安全收尾时删除已合入本地分支',
@@ -297,11 +416,11 @@ const ZH_CN_MESSAGES: AutofixPrSettingsMessages = {
     '2. 对当前 PR 做多轮无方向自审和对抗审计，直至连续两轮无新问题；\n' +
     '3. 在本地构造真实环境（非纯 mock）验证通过后再推送。',
   charCount: (count, max) => `${count} / ${max}`,
-  auditOnStartLabel: '启动监听时主动审计（auditOnStart）',
+  auditOnStartLabel: '启动监视时主动审计（auditOnStart）',
   auditOnStartDescription:
     '即使暂无外部 CI 报错或评审评论，也在首轮主动触发一次自审。',
   maxPushesLabel: '最大自动推送次数',
-  maxPushesDescription: '单次 /autofix-pr 监听允许的自动推送上限（1–100）。',
+  maxPushesDescription: '单次 /autofix-pr 监视允许的自动推送上限（1–100）。',
   autoCompressBeforeRoundLabel: '轮次边界自动预压缩',
   autoCompressBeforeRoundDescription:
     '新一轮 PR 修复派发前，若会话空闲且上下文占比达到下方阈值，自动先触发一次压缩。',
@@ -341,12 +460,12 @@ const ZH_TW_MESSAGES: AutofixPrSettingsMessages = {
   sectionRoundPolicy: '輪次預設策略與自動預壓縮（autofixPr）',
   centralDriverLabel: '啟用中央自動排程（centralDriver）',
   centralDriverDescription:
-    '由 Daemon 中央排程器統一派發 PR 監聽事件並受全域併發閘門控制。',
+    '由 Daemon 中央排程器統一派發 PR 監視事件並受全域併發閘門控制。',
   maxConcurrentRoundsLabel: '最大併發修復輪次',
   maxConcurrentRoundsDescription:
     '跨工作區同時執行的 PR 自動修復輪次上限（1–16）。',
   onMergedLabel: 'PR 合入後動作',
-  onMergedDescription: '偵測到監聽中的 PR 已合入後執行的收尾動作。',
+  onMergedDescription: '偵測到監視中的 PR 已合入後執行的收尾動作。',
   onMergedNotifyOnly: '僅通知（notify_only）',
   onMergedSafeCloseout: '安全收尾：封存會話並清理 worktree（safe_closeout）',
   deleteMergedBranchLabel: '安全收尾時刪除已合入本地分支',
@@ -399,11 +518,11 @@ const ZH_TW_MESSAGES: AutofixPrSettingsMessages = {
     '1. 處理目前 PR 的所有未解決評審評論、CI 報錯與合併衝突；\n' +
     '2. 對目前 PR 執行多輪無方向自審與對抗審計，直至連續兩輪無新問題；\n' +
     '3. 在本地建構真實環境（非純 mock）驗證通過後再推送。',
-  auditOnStartLabel: '啟動監聽時主動審計（auditOnStart）',
+  auditOnStartLabel: '啟動監視時主動審計（auditOnStart）',
   auditOnStartDescription:
     '即使暫無外部 CI 報錯或評審評論，也在首輪主動觸發一次自審。',
   maxPushesLabel: '最大自動推送次數',
-  maxPushesDescription: '單次 /autofix-pr 監聽允許的自動推送上限（1–100）。',
+  maxPushesDescription: '單次 /autofix-pr 監視允許的自動推送上限（1–100）。',
   autoCompressBeforeRoundLabel: '輪次邊界自動預壓縮',
   autoCompressBeforeRoundDescription:
     '新一輪 PR 修復派發前，若會話閒置且上下文占比達到下方門檻，自動先觸發一次壓縮。',
@@ -449,8 +568,114 @@ const RU_MESSAGES: AutofixPrSettingsMessages = {
   savedHotReload: 'Сохранено и применено немедленно.',
   savedRestartRequired:
     'Сохранено. Перезапустите демон для применения изменений оркестрации и маршрутизации.',
+  // Field-level tier is complete: the settings list already ships Russian
+  // labels for these keys, so a Russian header over English controls would
+  // read as a half-translated surface.
+  centralDriverLabel: 'Центральный драйвер Autofix',
+  centralDriverDescription:
+    'Направлять события наблюдения PR через центральный планировщик демона с общим ограничением параллельности.',
+  maxConcurrentRoundsLabel: 'Максимум параллельных раундов',
+  maxConcurrentRoundsDescription:
+    'Общий предел одновременных раундов autofix PR по всем рабочим областям (1–16).',
+  onMergedLabel: 'Действие после слияния',
+  onMergedDescription: 'Действие после обнаружения, что отслеживаемый PR слит.',
+  onMergedNotifyOnly: 'Только уведомить',
+  onMergedSafeCloseout:
+    'Безопасное завершение (архивировать и очистить worktree)',
+  deleteMergedBranchLabel: 'Удалить слитую локальную ветку',
+  deleteMergedBranchDescription:
+    'Удалить локальную ветку PR после того, как безопасное завершение подтвердит отсутствие неслитых коммитов.',
+  deleteMergedBranchDisabledHint:
+    'Доступно только если «Действие после слияния» — безопасное завершение.',
+  repairGroupTitle: 'Маршрутизация ремонта PR (serve.autofixPr.repair)',
+  repairPrimaryModelLabel: 'Основная модель ремонта',
+  repairPrimaryModelDescription:
+    'Необязательная model(provider) для автоматических раундов ремонта PR. Оставьте пустым, чтобы наследовать модель сессии.',
+  repairFallbacksLabel: 'Резервные модели ремонта',
+  repairFallbacksDescription:
+    'Упорядоченный резервный пул при лимитах запросов или сбоях канала (поддерживается ввод через запятую, до 8).',
+  repairEscalationModelLabel: 'Модель эскалации',
+  repairEscalationModelDescription:
+    'Более сильная model(provider), на которую переключаются после подряд идущих неудачных раундов ремонта.',
+  repairEscalateFailuresLabel: 'Эскалация после подряд неудач',
+  repairEscalateFailuresDescription:
+    'Число подряд неудачных раундов ремонта до переключения на модель эскалации (1–10).',
+  auditGroupTitle: 'Маршрутизация аудита после ремонта (serve.autofixPr.audit)',
+  auditEnabledLabel: 'Включить строгий аудит только для чтения',
+  auditEnabledDescription:
+    'Запускать независимый аудит только для чтения после раундов ремонта перед остановкой.',
+  auditPrimaryModelLabel: 'Основная модель аудита',
+  auditPrimaryModelDescription:
+    'Необязательная model(provider) для сессий аудита только для чтения. Оставьте пустым, чтобы наследовать модель рабочей области.',
+  auditFallbacksLabel: 'Резервные модели аудита',
+  auditFallbacksDescription:
+    'Упорядоченный резервный список для восстановления при квотах/лимитах аудита (до 8).',
+  auditReasoningEffortLabel: 'Усилия рассуждения аудита',
+  auditReasoningEffortDescription:
+    'Уровень рассуждения, запрашиваемый для проходов аудита только для чтения.',
+  auditAdversarialLabel: 'Состязательный проход red-team',
+  auditAdversarialDescription:
+    'Запускать состязательную проверку этапа 2 после чистых открытых проходов.',
+  effortDefault: 'По умолчанию',
+  effortNone: 'Нет',
+  effortLow: 'Низкий',
+  effortMedium: 'Средний',
+  effortHigh: 'Высокий',
+  effortMax: 'Максимальный',
+  effortXhigh: 'Очень высокий',
+  modelIdPlaceholder: 'model(provider), например deepseek-v4.1-flash(idealab)',
+  fallbackInputPlaceholder: 'Добавьте model(provider), через запятую…',
+  fallbackAddButton: 'Добавить',
+  fallbackEmpty: 'Резервные модели не настроены.',
+  fallbackLimitHint: (count, max) => `${count} / ${max}`,
+  fallbackMoveUpAria: (modelId) => `Переместить ${modelId} выше`,
+  fallbackMoveDownAria: (modelId) => `Переместить ${modelId} ниже`,
+  fallbackRemoveAria: (modelId) => `Удалить ${modelId}`,
+  fallbackTruncatedNotice: (max) =>
+    `Список ограничен ${max} моделями; лишние записи пропущены.`,
+  fallbackInvalidNotice:
+    'Пропущены пустые записи, управляющие символы или ID длиннее 256 символов.',
+  defaultInstructionsLabel: 'Инструкции раунда по умолчанию',
+  defaultInstructionsDescription:
+    'Контрольный список по умолчанию, добавляемый при запуске цикла /autofix-pr без явных инструкций.',
+  defaultInstructionsPlaceholder:
+    'Опишите, как автоматические раунды обслуживания PR должны обрабатывать комментарии, CI, конфликты и проверку…',
+  triplePresetInstructions:
+    '1. Обработать все неразрешённые комментарии ревью, сбои CI и конфликты слияния.\n' +
+    '2. Провести несколько открытых и состязательных раундов самоаудита, пока два прохода подряд не найдут новых проблем.\n' +
+    '3. Проверить сквозной сценарий в реальном локальном окружении (не только на моках) перед отправкой.',
+  charCount: (count, max) => `${count} / ${max}`,
+  auditOnStartLabel: 'Упреждающий аудит первого раунда',
+  auditOnStartDescription:
+    'Запускать упреждающий самоаудит при старте, даже если внешних блокеров CI или ревью нет.',
+  maxPushesLabel: 'Максимум авто-push',
+  maxPushesDescription:
+    'Максимальное число push за один цикл наблюдения /autofix-pr (1–100).',
+  autoCompressBeforeRoundLabel: 'Авто-сжатие перед раундом',
+  autoCompressBeforeRoundDescription:
+    'Автоматически сжимать простаивающие сессии перед новым раундом ремонта, когда использование контекста достигает порога ниже.',
+  autoCompressRatioLabel: 'Порог контекста авто-сжатия',
+  autoCompressRatioDescription:
+    'Доля использования контекста, запускающая сжатие перед раундом (0.20–0.95).',
+  saveErrorPrefix: 'Не удалось сохранить настройки автоматизации PR:',
+  validationErrors: {
+    maxConcurrentRoundsRange: 'Должно быть целым числом от 1 до 16.',
+    escalateFailuresRange: 'Должно быть целым числом от 1 до 10.',
+    maxPushesRange: 'Должно быть целым числом от 1 до 100.',
+    autoCompressRatioRange: 'Должно быть числом от 0.20 до 0.95.',
+    modelIdInvalid: 'Не более 256 символов и без управляющих символов.',
+    fallbacksTooMany: 'Допускается не более 8 резервных моделей.',
+    instructionsTooLong: 'Не более 2000 символов.',
+    instructionsInvalid: 'Не должно содержать управляющие символы.',
+  },
 };
 
+// Arabic intentionally keeps the EN field-level tier: the settings list in
+// client/settings/messages.ts also leaves these autofixPr keys in English, so
+// chrome-only overrides here stay consistent with that surface. zh-CN and ru
+// translate those settings-list keys; zh-TW does not (i18n-zh-tw.ts spreads no
+// SETTINGS_MESSAGES_* catalog, so that list falls back to EN). All three still
+// carry a full card field tier here.
 const AR_MESSAGES: AutofixPrSettingsMessages = {
   ...EN_MESSAGES,
   title: 'أتمتة إصلاح PR',
@@ -477,6 +702,8 @@ const MESSAGES_BY_LANGUAGE: Record<
   'zh-TW': ZH_TW_MESSAGES,
   ru: RU_MESSAGES,
   ar: AR_MESSAGES,
+
+  ja: JA_MESSAGES,
 };
 
 export function getAutofixPrSettingsMessages(

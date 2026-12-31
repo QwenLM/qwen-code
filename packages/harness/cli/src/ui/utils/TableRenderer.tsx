@@ -26,8 +26,10 @@ interface TableRendererProps {
   headers: string[];
   rows: string[][];
   terminalWidth: number;
+  maxRows?: number;
 }
 
+export const MAX_TABLE_ROWS = 200;
 const MIN_COLUMN_WIDTH = 5;
 const COLUMN_PADDING = 2;
 const TABLE_MARGIN = 2;
@@ -68,8 +70,16 @@ export const TableRenderer: React.FC<TableRendererProps> = ({
   headers,
   rows,
   terminalWidth,
+  maxRows = MAX_TABLE_ROWS,
 }) => {
   const themeRevision = useThemeRevision();
+  const effectiveMaxRows = Math.max(0, maxRows);
+  const visibleRows = useMemo(
+    () => (rows.length > effectiveMaxRows ? rows.slice(0, effectiveMaxRows) : rows),
+    [rows, effectiveMaxRows],
+  );
+  const truncatedRowCount = Math.max(0, rows.length - effectiveMaxRows);
+
   const styledHeaders = useMemo<StyledLine[]>(() => {
     // Inline formatting also reads semantic tokens besides the default color.
     void themeRevision;
@@ -83,7 +93,7 @@ export const TableRenderer: React.FC<TableRendererProps> = ({
 
   const styledRows = useMemo<StyledLine[][]>(() => {
     void themeRevision;
-    return rows.map((row) =>
+    return visibleRows.map((row) =>
       row.map((cell) =>
         parseMarkdownToStyledLine(
           stripUnsafeCharacters(cell),
@@ -91,7 +101,7 @@ export const TableRenderer: React.FC<TableRendererProps> = ({
         ),
       ),
     );
-  }, [rows, themeRevision]);
+  }, [visibleRows, themeRevision]);
 
   const { wrappedHeaders, wrappedRows, adjustedWidths } = useMemo(() => {
     const numColumns = styledRows.reduce(
@@ -333,6 +343,12 @@ export const TableRenderer: React.FC<TableRendererProps> = ({
 
       {/* Bottom border */}
       {renderBorder('bottom')}
+
+      {truncatedRowCount > 0 && (
+        <Text color={theme.text.secondary} dimColor>
+          {`… ${truncatedRowCount} more ${truncatedRowCount === 1 ? 'row' : 'rows'}`}
+        </Text>
+      )}
     </Box>
   );
 };

@@ -16,6 +16,7 @@ import {
   snapshotBoundRoute,
   type RequestOverrides,
 } from './bound-route.js';
+import type { ChatChannelSnapshot } from './llm-chat-channel.js';
 
 type BoundRoute = NonNullable<ReturnType<typeof snapshotBoundRoute>>;
 import {
@@ -70,6 +71,9 @@ export function createRetryRouteState(options: {
   initialRouteKey: string;
   allowPersistentRetry: boolean;
   preparedRequestPresent: boolean;
+  buildChannelSnapshot?: (
+    routeConfig: ContentGeneratorConfig | undefined,
+  ) => ChatChannelSnapshot | undefined;
   defaults: {
     maxRetries: number;
     initialDelayMs: number;
@@ -100,6 +104,7 @@ export function createRetryRouteState(options: {
       exactRoute,
       options.boundRoute,
       allowPersistentRetry,
+      options.buildChannelSnapshot?.(initialCgConfig),
     ),
     maxRateLimitRetries: initialCgConfig?.maxRetries ?? defaults.maxRetries,
     retryInitialDelayMs:
@@ -139,6 +144,7 @@ export function createRetryRouteState(options: {
         undefined,
         nextBoundRoute,
         allowPersistentRetry,
+        options.buildChannelSnapshot?.(nextRouteConfig),
       );
       onRouteChanged();
       return {
@@ -327,9 +333,10 @@ export function emitHttpRetryProgress(
   info: RetryAttemptInfo,
   maxAttempts: number | undefined,
   onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
+  reportAllHttpRetries = false,
 ): void {
   if (!onHttpRetryProgress) return;
-  if (info.delayMs < 2000 && info.attempt < 2) return;
+  if (!reportAllHttpRetries && info.delayMs < 2000 && info.attempt < 2) return;
   onHttpRetryProgress({
     message: formatRetryErrorSummary(info.error, info.errorStatus),
     attempt: info.attempt,
@@ -381,7 +388,11 @@ export function shouldRetryStreamEstablishmentError(
   }
   const status = getErrorStatus(error);
   if (status === 400) {
-    return classifyRetryError(error, context).kind === 'transport';
+    const classification = classifyRetryError(error, context);
+    return (
+      classification.kind === 'transport' ||
+      classification.reason === 'upstream-model-output-error'
+    );
   }
   if (status === 429) return true;
   if (status && status >= 500 && status < 600) return true;

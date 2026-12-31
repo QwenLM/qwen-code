@@ -30,6 +30,7 @@ function context(
   skillsAvailable = true,
   skillToolEnabled = true,
 ): AgentLoopContext {
+  const declaredTools = skillToolEnabled ? [{ name: SKILL_TOOL_NAME }] : [];
   return {
     config: {
       getModel: () => 'unconfigured',
@@ -39,12 +40,14 @@ function context(
       }),
       getLanguage: () => undefined,
       getSkillManager: () => ({
+        isAdminEnabled: () => true,
         getModelVisibleSkills: () =>
           skillsAvailable ? [{ name: 'review' }] : [],
       }),
     },
     toolRegistry: {
-      getAllToolNames: () => (skillToolEnabled ? [SKILL_TOOL_NAME] : []),
+      getModelFunctionDeclarations: () => declaredTools,
+      getSchema: async () => declaredTools,
     },
   } as unknown as AgentLoopContext;
 }
@@ -143,8 +146,11 @@ it.each([
       'sdk',
       { owner: 'none' },
     );
-    const text = await inputs.sessionGuidance?.computeForBundle('full', true);
-    expect(text).not.toContain(explicitSkillGuidance);
-    expect(text).not.toContain(skillApplicabilityGuidance);
+    for (const bundle of ['full', 'lean'] as const) {
+      const text = await inputs.sessionGuidance?.computeForBundle(bundle, true);
+      expect(text).toContain('user resource directory');
+      expect(text).not.toContain(explicitSkillGuidance);
+      expect(text).not.toContain(skillApplicabilityGuidance);
+    }
   },
 );

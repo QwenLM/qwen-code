@@ -79,7 +79,8 @@
   `_meta.reconcileAssistantText` 对账）。
 - 每条消息的首个思考块与首个可见正文块均会触发 `onFirstDelta`（调用 `#19963` 的
   `wake()` 立即推送），确保思考流与正文的首字延迟均即时响应；后续续写块在不混拼
-  `'thought'` 与 `'text'` 的前提下按 `200ms` 合并并沿用 `250ms` 周期批量推送。
+  `'thought'` 与 `'text'` 的前提下按[合并窗口](2026-12-06-managed-harness-text-delta-coalescing.zh-CN.md)
+  合并，每个合并后的块也会唤醒一次推送。
   当控制面未协商 `ephemeralTextDeltas` 或缓冲进入 `abandoned` 状态时，思考增量直
   接跳过，不写入封闭 Schema 的持久化 `message.delta`。
 - 未确认字节数上限为 `64 KiB`（`EPHEMERAL_DELTA_BUFFER_MAX_BYTES`，对齐

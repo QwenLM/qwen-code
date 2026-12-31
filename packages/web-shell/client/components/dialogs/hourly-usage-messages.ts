@@ -52,4 +52,14 @@ export const hourlyUsageMessages = {
     skipped: 'ساعة تم تخطيها',
     partial: 'السجل غير مكتمل: يشمل فقط الاستخدام الذي يمكن تحديد ساعته.',
   },
+
+  ja: {
+    title: '時間別の使用量',
+    rows: '時間別の詳細',
+    hour: '時間',
+    current: '現在の1時間',
+    future: '今後',
+    skipped: 'スキップされた時間',
+    partial: '部分的な履歴: 各時間に帰属できる使用量のみが含まれます。',
+  },
 } satisfies Record<WebShellLanguage, Record<string, string>>;

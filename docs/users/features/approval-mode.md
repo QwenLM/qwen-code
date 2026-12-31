@@ -145,11 +145,11 @@ qwen --approval-mode default
 
 **Run "headless" queries in Ask Permissions Mode**
 
-Headless runs use the same startup defaults. Auto is the default for standard text-input headless runs, and both headless Auto and Ask Permissions apply the same non-interactive denylist: shell, monitor, `edit`, and `write_file` tools are excluded by default.
+Headless runs with text input use the same startup defaults as interactive sessions. In these runs, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them. In Ask Permissions, a [`PermissionRequest` hook](./hooks.md#permissionrequest) can approve them. Qwen Code can still save to its own managed memory.
 
 An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
 
-With both `--input-format stream-json` and `--output-format stream-json`, approval requests arrive as `control_request` messages with the `can_use_tool` subtype and must be answered with a `control_response` — not ACP's `session/request_permission` — so a handler written for ACP will not fire on this transport.
+With both `--input-format stream-json` and `--output-format stream-json`, approval requests arrive as `control_request` messages with the `can_use_tool` subtype and must be answered with a `control_response` — not ACP's `session/request_permission` — so a handler written for ACP will not fire on this transport. Updated TypeScript and Python SDKs request Ask Permissions as their session default on supported CLI versions. An explicit approval mode from the SDK options, a CLI flag, or `tools.approvalMode` takes precedence.
 
 To run in Ask Permissions Mode explicitly:
 
@@ -195,7 +195,13 @@ Auto-Edit Mode instructs Qwen Code to automatically approve file edits while req
 
 Auto-approved edit tools include `edit`, `write_file`, and `notebook_edit`.
 
-A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which run in Auto (classifier-mediated) by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has calls that still need confirmation denied.
+In a [one-shot run](headless.md#tool-approval-in-one-shot-runs) this mode approves file edits only. In other sessions it also approves starting [subagents](sub-agents.md), loading [Skills](skills.md), and calls that only show information, such as web fetches and reading files outside the workspace. It still asks before it:
+
+- starts a subagent whose definition has an `executor`, `mcpServers` or `hooks`, because these start programs;
+- creates or switches to a Git worktree for a subagent;
+- loads a Skill whose `hooks` or `allowedTools` [take effect](skills.md), unless the Skill ships with Qwen Code.
+
+A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which, outside one-shot runs, use Auto-Edit by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has the call denied.
 
 ### When to use Auto-Accept Edits Mode
 
@@ -222,10 +228,11 @@ Shift+Tab (or Tab on Windows) # Switch from other modes
 
 ## 4. Auto Mode - Classifier-Driven Approval
 
-Auto Mode sits between Auto-Edit and YOLO. An LLM classifier evaluates each
-shell command, network call, and out-of-workspace edit and auto-approves
-the ones it judges safe while blocking risky ones. Most read-only operations
-and in-workspace edits skip the classifier for speed.
+Auto Mode lets ordinary local reads run across workspace boundaries without
+an approval prompt or a classifier request. Routine edits in the workspace
+or temporary directories and recognized read-only commands can also skip
+review. A classifier evaluates other actions such as ordinary external
+writes and scripts. Explicit ask and deny rules still apply.
 
 See [auto-mode.md](./auto-mode.md) for the full reference (hints
 configuration, troubleshooting, FAQ).

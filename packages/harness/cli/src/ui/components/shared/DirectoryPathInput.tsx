@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Text } from 'ink';
+import { isNetworkShapedPath } from '@qwen-code/core';
 import { InputField } from './InputField.js';
 import { useSearchBuffer } from '../../hooks/useSearchBuffer.js';
 import { useCompletion } from '../../hooks/useCompletion.js';
@@ -29,7 +30,7 @@ const MAX_DIRECTORY_SUGGESTIONS = 50;
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface DirectoryPathInputProps {
-  /** Resolved real path is reported on success. */
+  /** Validated absolute path, preserving the supplied symlink. */
   onSubmit: (resolvedPath: string) => void;
   /** Esc / Ctrl+C closes the input. */
   onCancel: () => void;
@@ -57,7 +58,7 @@ interface DirectoryPathInputProps {
  *                     path separator so the user can drill further.
  *   - Enter         → if a candidate is highlighted, submit that candidate;
  *                     otherwise validate the literal buffer text. Either
- *                     way the resolved real path is reported via onSubmit.
+ *                     way the validated path is reported via onSubmit.
  *   - Esc / Ctrl+C  → onCancel.
  */
 export function DirectoryPathInput({
@@ -140,7 +141,9 @@ export function DirectoryPathInput({
       const candidate = rawCandidate.trim();
       if (!candidate) return;
       try {
-        const absolutePath = path.resolve(resolvePath(candidate));
+        const absolutePath = isNetworkShapedPath(candidate)
+          ? candidate
+          : path.resolve(resolvePath(candidate));
         if (!fs.existsSync(absolutePath)) {
           setErrorMsg(`Directory does not exist: ${absolutePath}`);
           return;
@@ -151,7 +154,7 @@ export function DirectoryPathInput({
           return;
         }
         setErrorMsg(null);
-        onSubmit(fs.realpathSync(absolutePath));
+        onSubmit(absolutePath);
       } catch (err) {
         setErrorMsg((err as Error).message);
       }

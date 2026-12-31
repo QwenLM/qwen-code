@@ -333,4 +333,45 @@ describe('model-route-health', () => {
     expect(statusWithNullReason?.lastError).toMatchObject({ statusCode: 503 });
     expect(statusWithNullReason?.lastError).not.toHaveProperty('failureReason');
   });
+
+  it('parses ttftP95Ms, retryRate, and cacheReadRate in ratio and explicit percent forms', () => {
+    const parsed = parseProviderModelHealthPayload({
+      routes: [
+        {
+          modelId: 'fast-model',
+          ttft_p95_ms: 1450,
+          retry_rate_percent: 4.5,
+          cache_read_rate_percent: 82,
+        },
+        {
+          modelId: 'ratio-model',
+          ttftP95Ms: 920,
+          retryRate: 0.125,
+          cacheReadRate: 0.65,
+        },
+        {
+          modelId: 'out-of-range-ratios',
+          status: 'healthy',
+          retryRate: 1.5,
+          cacheReadRate: 2.0,
+        },
+      ],
+    });
+
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]).toMatchObject({
+      modelId: 'fast-model',
+      ttftP95Ms: 1450,
+      retryRate: 0.045,
+      cacheReadRate: 0.82,
+    });
+    expect(parsed[1]).toMatchObject({
+      modelId: 'ratio-model',
+      ttftP95Ms: 920,
+      retryRate: 0.125,
+      cacheReadRate: 0.65,
+    });
+    expect(parsed[2]?.retryRate).toBeUndefined();
+    expect(parsed[2]?.cacheReadRate).toBeUndefined();
+  });
 });

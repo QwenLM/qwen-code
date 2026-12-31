@@ -28,10 +28,14 @@ import type {
   OutputStyleDefinition,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  Config,
+  type ToolOutputReferenceResolver,
+} from '@qwen-code/qwen-code-core/config/config.js';
 import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { DEFAULT_QWEN_EMBEDDING_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { isLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import { MAX_SUBAGENT_DEPTH_LIMIT } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
 import {
   findOutputStyle,
@@ -63,7 +67,16 @@ import {
   isBareMode,
   isTruthy,
 } from '@qwen-code/qwen-code-core/utils/bareMode.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  createDebugLogger,
+  runWithDebugLogSession,
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  needsStartupHooks,
+  needsStartupMcpCheckout,
+  needsExtensionCheckout,
+  hasContextFileNameSetting,
+} from './lazy-startup.js';
 import { parsePositiveIntegerEnv } from '@qwen-code/qwen-code-core/utils/env.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
@@ -126,6 +139,8 @@ import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
 } from '@qwen-code/settings/config/trustedFolders.js';
+import * as trustedFoldersSettings from '@qwen-code/settings/config/trustedFolders.js';
+import { configureLazyMaterializationPathTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import { assembleMcpServers } from './mcpServers.js';
 import { getPendingGatedMcpServers } from './mcpApprovals.js';
 import {
@@ -1343,6 +1358,12 @@ export async function loadCliConfig(
     lspDisabled?: true;
     /** A host that supplies every tool the model sees; see `ConfigParameters`. */
     localToolsDisabled?: true;
+    /** A host that resolves truncated tool-output references without local disk spills. */
+    toolOutputReferenceResolver?: ToolOutputReferenceResolver;
+    /** A host that publishes text in windows; see `ConfigParameters`. */
+    streamReadBatching?: true;
+    /** A host that never reuses a finished turn; see `ConfigParameters`. */
+    cacheSafeParamsCaptureDisabled?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -1374,6 +1395,7 @@ export async function loadCliConfig(
       advisorModel: undefined,
       visionModel: undefined,
       imageModel: undefined,
+      videoModel: undefined,
       modelFallbacks: undefined,
     };
   }
@@ -1535,13 +1557,6 @@ export async function loadCliConfig(
       outputLanguageFilePath = globalOutputLanguagePath;
     }
   }
-
-  const fileService = provisionalWorkspace
-    ? undefined
-    : new FileDiscoveryService(
-        workingDir,
-        settings.context?.fileFiltering?.customIgnoreFiles,
-      );
 
   const includeDirectories =
     provisionalWorkspace || agentHostReadOnly
@@ -1790,6 +1805,7 @@ export async function loadCliConfig(
     return false;
   };
 
+  const allowOnlyTools: string[] = [];
   // In non-interactive mode, tools that require a user prompt are denied unless
   // the caller has explicitly allowed them. Stream-JSON input is excluded from
   // this logic because approval can be sent programmatically via JSON messages.
@@ -1806,25 +1822,39 @@ export async function loadCliConfig(
       }
     };
 
+    // Not a deny rule: that would also override the allowance the file tools
+    // have for managed memory folders (#15597). `edit` covers every file tool,
+    // so an allow rule for `write_file` alone admits only the calls it matches.
+    const requireAllowForWrites = (): void => {
+      const editAllowed = isExplicitlyAllowed(ToolNames.EDIT as ToolName);
+      if (!editAllowed) {
+        allowOnlyTools.push(ToolNames.EDIT, ToolNames.NOTEBOOK_EDIT);
+      }
+      if (
+        !editAllowed ||
+        !isExplicitlyAllowed(ToolNames.WRITE_FILE as ToolName)
+      ) {
+        allowOnlyTools.push(ToolNames.WRITE_FILE);
+      }
+    };
+
     switch (approvalMode) {
       case ApprovalMode.PLAN:
       case ApprovalMode.DEFAULT:
-        // Deny all write/execute tools unless explicitly allowed.
+        // Deny execute tools, and refuse writes, unless explicitly allowed.
         denyUnlessAllowed(ToolNames.SHELL as ToolName);
         denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        denyUnlessAllowed(ToolNames.EDIT as ToolName);
-        denyUnlessAllowed(ToolNames.WRITE_FILE as ToolName);
+        requireAllowForWrites();
         break;
       case ApprovalMode.AUTO:
         // AUTO uses an LLM classifier to gate Shell/Monitor/Edit/WriteFile at
         // call time; but non-interactive mode has no UI for the classifier's
-        // fallback path, so apply the same denylist as DEFAULT to keep parity
+        // fallback path, so apply the same limits as DEFAULT to keep parity
         // with the interactive AUTO safety guarantees (no zero-denial drift
         // toward YOLO behavior).
         denyUnlessAllowed(ToolNames.SHELL as ToolName);
         denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        denyUnlessAllowed(ToolNames.EDIT as ToolName);
-        denyUnlessAllowed(ToolNames.WRITE_FILE as ToolName);
+        requireAllowForWrites();
         break;
       case ApprovalMode.AUTO_EDIT:
         // Shell-like execute tools still require a prompt in auto-edit mode.
@@ -2156,69 +2186,6 @@ export async function loadCliConfig(
   // Top tier = bundled Mem0, session-injected (ACP/IDE), and `--mcp-config`.
   // CLI wins over the session source. All sit above settings/`.mcp.json`
   // and are never gated (#4615).
-  const cliMcpServers = agentHostReadOnly
-    ? undefined
-    : parseMcpConfig(argv.mcpConfig);
-  const mem0Server =
-    bareMode ||
-    safeMode ||
-    sshWorkspace ||
-    provisionalWorkspace ||
-    !trustedFolder ||
-    settings.memory?.mem0 == null
-      ? undefined
-      : createBundledMem0Server(
-          settings.memory.mem0,
-          cwd,
-          interactive && !isAcpMode && !settings.disableAllHooks,
-        );
-  const topTierMcpServers =
-    !agentHostReadOnly && (sessionMcpServers || cliMcpServers || mem0Server)
-      ? stripTopTierMcpScope({
-          ...(mem0Server ? { 'external-context': mem0Server } : {}),
-          ...sessionMcpServers,
-          ...(cliMcpServers ?? {}),
-        })
-      : undefined;
-  // Only operator-owned configuration conflicts with `memory.mem0`. An entry a
-  // checked-in `.qwen/settings.json` ('workspace') or `.mcp.json` ('project')
-  // contributes is not the operator's, and aborting over it would wedge every
-  // operator who configured `memory.mem0` inside a folder they do not own and
-  // cannot fix — before `assembleMcpServers` ever applied the approval gate that
-  // would have held such a server pending anyway. Gated-scope entries are
-  // overridden by the built-in binding instead (topTierMcpServers spreads last
-  // below), exactly as a `.mcp.json` entry of the same name always has been.
-  const settingsExternalContext = settings.mcpServers?.['external-context'];
-  if (
-    mem0Server &&
-    ((settingsExternalContext !== undefined &&
-      !isGatedMcpScope(settingsExternalContext.scope)) ||
-      sessionMcpServers?.['external-context'] ||
-      cliMcpServers?.['external-context'])
-  ) {
-    throw new Error(
-      'Configure memory.mem0 or an external-context MCP server, not both.',
-    );
-  }
-  // Bare/safe mode still drop settings.mcpServers/`.mcp.json` entirely (local,
-  // ambient, file-sourced state they're meant to distrust) — but top-tier
-  // session/CLI servers are explicit, per-invocation arguments from the caller
-  // (ACP `session/new`, `--mcp-config`), not ambient local state, so they survive.
-  // Bundled Mem0 is excluded from these modes by its gate above.
-  const mcpServers =
-    bareMode || safeMode
-      ? { ...topTierMcpServers }
-      : assembleMcpServers(settings.mcpServers, cwd, topTierMcpServers);
-  // Top-tier servers are never gated (#4615, see the comment above), so this
-  // is a no-op for them either way today. Skipped under safe mode anyway
-  // (Copilot review, PR #7827): getPendingGatedMcpServers reads the local
-  // mcpApprovals.json file, and safe mode shouldn't touch local/ambient
-  // state at all, not even a read with no behavioral effect. Revisit if a
-  // future gated top-tier source needs this to run under safe mode too.
-  const pendingMcpServers =
-    bareMode || safeMode || approvalMode === ApprovalMode.YOLO
-      ? undefined
-      : getPendingGatedMcpServers(mcpServers, cwd);
   // Project hooks are gated like project MCP servers (#4615): a cloned
   // repository's `.qwen/settings.json` must not run commands unreviewed. Only
   // a YOLO asked for on the command line skips it — a workspace can set
@@ -2271,6 +2238,162 @@ export async function loadCliConfig(
         hooksConfig?.projectHooksApproval !== undefined &&
         getProjectHooksApprovalState(hooksConfig.projectHooksApproval) ===
           'approved'));
+  let lazyWorktreeMaterializedForMcp = false;
+  if (
+    !agentHostReadOnly &&
+    argv.mcpConfig &&
+    (await isLazyWorktree(workingDir))
+  ) {
+    lazyWorktreeMaterializedForMcp = true;
+    const { materializeLazyWorktree } = await import(
+      '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+    );
+    await materializeLazyWorktree(workingDir);
+  }
+  const cliMcpServers = agentHostReadOnly
+    ? undefined
+    : parseMcpConfig(argv.mcpConfig);
+  const mem0Server =
+    bareMode ||
+    safeMode ||
+    sshWorkspace ||
+    provisionalWorkspace ||
+    !trustedFolder ||
+    settings.memory?.mem0 == null
+      ? undefined
+      : createBundledMem0Server(
+          settings.memory.mem0,
+          cwd,
+          interactive && !isAcpMode && !settings.disableAllHooks,
+        );
+  const topTierMcpServers =
+    !agentHostReadOnly && (sessionMcpServers || cliMcpServers || mem0Server)
+      ? stripTopTierMcpScope({
+          ...(mem0Server ? { 'external-context': mem0Server } : {}),
+          ...sessionMcpServers,
+          ...(cliMcpServers ?? {}),
+        })
+      : undefined;
+  // Only operator-owned configuration conflicts with `memory.mem0`. An entry a
+  // checked-in `.qwen/settings.json` ('workspace') or `.mcp.json` ('project')
+  // contributes is not the operator's, and aborting over it would wedge every
+  // operator who configured `memory.mem0` inside a folder they do not own and
+  // cannot fix — before `assembleMcpServers` ever applied the approval gate that
+  // would have held such a server pending anyway. Gated-scope entries are
+  // overridden by the built-in binding instead (topTierMcpServers spreads last
+  // below), exactly as a `.mcp.json` entry of the same name always has been.
+  const settingsExternalContext = settings.mcpServers?.['external-context'];
+  if (
+    mem0Server &&
+    ((settingsExternalContext !== undefined &&
+      !isGatedMcpScope(settingsExternalContext.scope)) ||
+      sessionMcpServers?.['external-context'] ||
+      cliMcpServers?.['external-context'])
+  ) {
+    throw new Error(
+      'Configure memory.mem0 or an external-context MCP server, not both.',
+    );
+  }
+  // Bare/safe mode still drop settings.mcpServers/`.mcp.json` entirely (local,
+  // ambient, file-sourced state they're meant to distrust) — but top-tier
+  // session/CLI servers are explicit, per-invocation arguments from the caller
+  // (ACP `session/new`, `--mcp-config`), not ambient local state, so they survive.
+  // Bundled Mem0 is excluded from these modes by its gate above.
+  let lazyWorktreeAtStart = false;
+  let startupMaterialized = false;
+  const startupReasons: string[] = [];
+  if (
+    !agentHostReadOnly &&
+    (lazyWorktreeMaterializedForMcp || (await isLazyWorktree(workingDir)))
+  ) {
+    lazyWorktreeAtStart = true;
+    if (workingDir === cwd) startupReasons.push('standalone-workspace');
+    if (lspEnabled) startupReasons.push('lsp');
+    if (
+      hasContextFileNameSetting(settings.context?.fileName) ||
+      (settings.context?.fileFiltering?.customIgnoreFiles?.length ?? 0) > 0 ||
+      settings.context?.includeDirectories?.length ||
+      argv.includeDirectories?.length
+    )
+      startupReasons.push('context');
+    if (
+      argv.extensions?.length ||
+      overrideExtensions?.length ||
+      (await needsExtensionCheckout(
+        Storage.getUserExtensionsDir(),
+        path.join(Storage.getGlobalQwenDir(), 'extension-store'),
+      ))
+    )
+      startupReasons.push('extensions');
+    if (
+      gateHooks &&
+      needsStartupHooks(
+        resolveHookSettingsForConfig(
+          settings.hooks,
+          hooksConfig,
+          bareMode || safeMode,
+        ),
+        { projectHooksWithheld: projectHooksPendingApproval === true },
+      )
+    )
+      startupReasons.push('startup-hook');
+    if (mem0Server || argv.mcpConfig) startupReasons.push('mcp-config');
+    if (startupReasons.length > 0) {
+      startupMaterialized = true;
+      const { materializeLazyWorktree } = await import(
+        '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(workingDir);
+    }
+  }
+  const mcpServers =
+    bareMode || safeMode
+      ? { ...topTierMcpServers }
+      : assembleMcpServers(settings.mcpServers, cwd, topTierMcpServers);
+  // Top-tier servers are never gated (#4615, see the comment above), so this
+  // is a no-op for them either way today. Skipped under safe mode anyway
+  // (Copilot review, PR #7827): getPendingGatedMcpServers reads the local
+  // mcpApprovals.json file, and safe mode shouldn't touch local/ambient
+  // state at all, not even a read with no behavioral effect. Revisit if a
+  // future gated top-tier source needs this to run under safe mode too.
+  const pendingMcpServers =
+    bareMode || safeMode || approvalMode === ApprovalMode.YOLO
+      ? undefined
+      : getPendingGatedMcpServers(mcpServers, cwd);
+  let checkoutDecision: string | undefined;
+  if (lazyWorktreeAtStart) {
+    if (
+      (!bareMode &&
+        !safeMode &&
+        (settings.mcp?.serverCommand ||
+          settings.tools?.discoveryCommand ||
+          settings.tools?.callCommand)) ||
+      needsStartupMcpCheckout({
+        servers: mcpServers,
+        allowed: allowedMcpServers,
+        excluded: excludedMcpServers,
+        pending: pendingMcpServers,
+      })
+    )
+      startupReasons.push('mcp-local-or-unknown');
+    checkoutDecision = startupReasons.length
+      ? `eager:${startupReasons.join(',')}`
+      : 'deferred:no-startup-dependency';
+    if (startupReasons.length > 0 && !startupMaterialized) {
+      const { materializeLazyWorktree } = await import(
+        '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(workingDir);
+    }
+  }
+
+  const fileService = provisionalWorkspace
+    ? undefined
+    : new FileDiscoveryService(
+        workingDir,
+        settings.context?.fileFiltering?.customIgnoreFiles,
+      );
+
   const advisorModel =
     bareMode || safeMode ? undefined : resolveAdvisorModel(argv, settings);
 
@@ -2310,6 +2433,10 @@ export async function loadCliConfig(
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
     localToolsDisabled: hostPolicy?.localToolsDisabled === true,
+    toolOutputReferenceResolver: hostPolicy?.toolOutputReferenceResolver,
+    streamReadBatching: hostPolicy?.streamReadBatching === true,
+    cacheSafeParamsCaptureDisabled:
+      hostPolicy?.cacheSafeParamsCaptureDisabled === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
@@ -2401,6 +2528,7 @@ export async function loadCliConfig(
       allow: mergedAllow.length > 0 ? mergedAllow : undefined,
       ask: mergedAsk.length > 0 ? mergedAsk : undefined,
       deny: mergedDeny.length > 0 ? mergedDeny : undefined,
+      allowOnly: allowOnlyTools,
       autoMode:
         bareMode || safeMode ? undefined : settings.permissions?.autoMode,
     },
@@ -2470,6 +2598,12 @@ export async function loadCliConfig(
       : undefined,
     approvalMode,
     approvalModeExplicitlyChosen: approvalModeFromArgv,
+    sdkMayChooseApprovalDefault:
+      approvalMode === ApprovalMode.AUTO &&
+      !approvalModeRequested &&
+      inputFormat === InputFormat.STREAM_JSON &&
+      !process.stdin.isTTY &&
+      !isAcpMode,
     accessibility: {
       ...settings.ui?.accessibility,
       screenReader,
@@ -2528,6 +2662,7 @@ export async function loadCliConfig(
     cronEnabled: settings.experimental?.cron ?? true,
     cronRecurringMaxAgeDays: settings.experimental?.cronRecurringMaxAgeDays,
     sessionWorkflowEnabled: settings.experimental?.sessionWorkflow ?? false,
+    goalStagesEnabled: settings.experimental?.goalStages === true,
     lsToolEnabled: settings.tools?.listDirectory?.enabled === true,
     todoWriteEnabled: settings.tools?.todoWrite?.enabled === true,
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
@@ -2632,6 +2767,7 @@ export async function loadCliConfig(
     modelProposedGoals: normalizeModelProposedGoals(
       settings.goals?.modelProposed,
     ),
+    mcpEvents: settings.experimental?.mcpEvents,
     shouldUseNodePtyShell:
       settings.tools?.shell?.enableInteractiveShell ??
       (isExplicitOneShotPrompt ? false : undefined),
@@ -2695,6 +2831,7 @@ export async function loadCliConfig(
     visionModel: settings.visionModel || undefined,
     compactionModel: settings.compactionModel || undefined,
     imageModel: settings.imageModel || undefined,
+    videoModel: settings.videoModel || undefined,
     visionBridgeTimeoutMs: settings.visionBridgeTimeoutMs,
     modelFallbacks: modelConfiguration
       ? []
@@ -2776,6 +2913,7 @@ export async function loadCliConfig(
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
     configParams.sessionWorkflowEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.fileCheckpointingEnabled = false;
     configParams.cronEnabled = false;
     configParams.artifactEnabled = false;
@@ -2798,6 +2936,7 @@ export async function loadCliConfig(
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.enableManagedAutoMemory = false;
     configParams.enableManagedAutoDream = false;
     configParams.enableTeamMemory = false;
@@ -2815,6 +2954,13 @@ export async function loadCliConfig(
   }
 
   const config = new Config(configParams);
+  configureLazyMaterializationPathTrust(config, config.getFolderTrust(), () =>
+    trustedFoldersSettings.loadTrustedFolders(),
+  );
+  if (checkoutDecision)
+    runWithDebugLogSession(config, () =>
+      debugLogger.info(`lazy-worktree: startup=${checkoutDecision}`),
+    );
   if (gateHooks && commandLineYolo) {
     // Leaving YOLO ends the exemption: gate the hooks now, not on the next
     // `/hooks` reload. Re-gate against the live block: a `/hooks` reload while

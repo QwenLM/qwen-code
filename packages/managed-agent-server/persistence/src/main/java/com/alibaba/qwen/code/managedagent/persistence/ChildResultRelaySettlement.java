@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.RelayRow;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,7 +17,7 @@ final class ChildResultRelaySettlement {
 
     static void retainCloseDebt(JdbcTemplate jdbc, TransactionTemplate transactions, ObjectMapper mapper,
             RelayRow row, String owner, String classification, String childSessionId,
-            long nextRetryAt, String lastError, long leaseUntil, long now) {
+            long retryDelayMillis, String lastError, long leaseMillis, long now) {
         if (!Set.of("done", "unknown").contains(classification)) {
             throw new IllegalArgumentException("Unknown close-debt classification " + classification);
         }
@@ -28,11 +29,11 @@ final class ChildResultRelaySettlement {
         transactions.executeWithoutResult(status -> {
             int changed = jdbc.update("UPDATE ma_operation SET state = ?, claim_owner = NULL, claim_until = NULL,"
                             + " result_json = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ?"
-                            + " AND claim_generation = ? AND claim_until > ?",
+                            + " AND claim_generation = ?",
                     classification, JdbcChildResultRelayStore.resultBody(childSessionId, lastError), now,
                     ManagedSchemaKeys.identity(JdbcChildResultRelayStore.operationKey(
                             row.operationKind(), row.tenantId(), row.parentSessionId(), row.childRunId())),
-                    owner, row.claimGeneration(), now);
+                    owner, row.claimGeneration());
             if (changed != 1) {
                 return;
             }
@@ -41,13 +42,13 @@ final class ChildResultRelaySettlement {
                             + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, result_json,"
                             + " state, phase, claim_owner, claim_generation, claim_until, available_at, gmt_create, gmt_modified)"
                             + " VALUES (?, ?, ?, 'CHILD_SESSION_CLOSE', ?, ?, ?, 'CHILD_RUN', ?, ?, ?, ?,"
-                            + " 'close_debt', 'CLOSING', ?, 1, ?, ?, ?, ?)",
+                            + " 'close_debt', 'CLOSING', ?, 1, " + ManagedSchemaTime.SQL_NOW + " + ?, " + ManagedSchemaTime.SQL_NOW + " + ?, ?, ?)",
                     ManagedSchemaKeys.identity(JdbcChildResultRelayStore.operationKey(
                             "CHILD_SESSION_CLOSE", row.tenantId(), row.parentSessionId(), row.childRunId())),
                     "SESSION", ManagedSchemaKeys.identity(row.parentSessionId()), row.childRunId(), row.tenantId(),
                     row.parentSessionId(), ManagedSchemaKeys.identity(row.childRunId()),
                     ManagedSchemaKeys.key(request), request,
-                    JdbcChildResultRelayStore.resultBody(childSessionId, lastError), owner, leaseUntil, nextRetryAt, now, now);
+                    JdbcChildResultRelayStore.resultBody(childSessionId, lastError), owner, leaseMillis, retryDelayMillis, now, now);
             recordDelivery(jdbc, row, childSessionId, "done".equals(classification) ? "delivered" : classification, now);
         });
     }
@@ -60,11 +61,11 @@ final class ChildResultRelaySettlement {
         transactions.executeWithoutResult(status -> {
             int changed = jdbc.update("UPDATE ma_operation SET state = ?, result_json = ?, claim_owner = NULL,"
                             + " claim_until = NULL, gmt_modified = ?, completed_at = ? WHERE operation_ref = ?"
-                            + " AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
+                            + " AND claim_owner = ? AND claim_generation = ?",
                     state, JdbcChildResultRelayStore.resultBody(row.childSessionId(), lastError), now, now,
                     ManagedSchemaKeys.identity(JdbcChildResultRelayStore.operationKey(
                             row.operationKind(), row.tenantId(), row.parentSessionId(), row.childRunId())),
-                    owner, row.claimGeneration(), now);
+                    owner, row.claimGeneration());
             if (changed == 1 && !"CHILD_SESSION_CLOSE".equals(row.operationKind())) {
                 recordDelivery(jdbc, row, row.childSessionId(), "done".equals(state) ? "delivered" : state, now);
             }

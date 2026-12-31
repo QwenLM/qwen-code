@@ -181,8 +181,6 @@ describe('HookSystem Integration', () => {
                     undefined,
                     undefined,
                     undefined,
-                    undefined,
-                    undefined,
                     { businessId },
                   )
                   : hookSystem.firePostToolUseFailureEvent(
@@ -190,8 +188,6 @@ describe('HookSystem Integration', () => {
                     {},
                     'failed',
                     'call',
-                    undefined,
-                    undefined,
                     undefined,
                     undefined,
                     undefined,
@@ -218,7 +214,7 @@ describe('HookSystem Integration', () => {
   );
 
   it(
-    'post tool plugin context reaches real Runtime Hook payloads and leaves Pre unchanged',
+    'post tool plugin context reaches Runtime execution options only',
     async () => {
       const inputs: unknown[] = [];
       for (const event of [
@@ -230,8 +226,14 @@ describe('HookSystem Integration', () => {
           {
             type: HookType.Runtime,
             name: `capture-${event}`,
-            action: async (input) => {
-              inputs.push(JSON.parse(JSON.stringify(input)));
+            action: async (input, options) => {
+              expect(input).not.toHaveProperty('skill_context');
+              expect(input).not.toHaveProperty('subagent_context');
+              inputs.push({
+                ...JSON.parse(JSON.stringify(input)),
+                skillContext: options?.execution?.skillContext,
+                subagentContext: options?.execution?.subagentContext,
+              });
             },
           },
           event,
@@ -270,8 +272,7 @@ describe('HookSystem Integration', () => {
         undefined,
         undefined,
         undefined,
-        undefined,
-        subagent,
+        { subagentContext: subagent },
       );
       await hookSystem.firePostToolUseFailureEvent(
         'Agent',
@@ -284,8 +285,7 @@ describe('HookSystem Integration', () => {
         undefined,
         undefined,
         undefined,
-        undefined,
-        subagent,
+        { subagentContext: subagent },
       );
       await hookSystem.firePostToolUseEvent(
         'mcp__srv__review',
@@ -306,11 +306,11 @@ describe('HookSystem Integration', () => {
       expect(inputs[0]).not.toHaveProperty('subagent_context');
       expect(inputs[1]).toMatchObject({
         hook_event_name: 'PostToolUse',
-        subagent_context: subagent,
+        subagentContext: subagent,
       });
       expect(inputs[2]).toMatchObject({
         hook_event_name: 'PostToolUseFailure',
-        subagent_context: subagent,
+        subagentContext: subagent,
       });
       expect(inputs[3]).toMatchObject({ mcp_context: mcp });
       expect(inputs[4]).toMatchObject({ mcp_context: mcp });
@@ -319,7 +319,7 @@ describe('HookSystem Integration', () => {
   );
 
   it(
-    'post tool plugin context isolates caller snapshots from Runtime mutations',
+    'forwards internal contexts by reference and isolates public MCP metadata',
     async () => {
       const subagent = {
         agent_type: 'demo:reviewer',
@@ -350,14 +350,12 @@ describe('HookSystem Integration', () => {
           {
             type: HookType.Runtime,
             name: `mutate-${event}`,
-            action: async (input) => {
+            action: async (input, options) => {
               const toolInput = input as PostToolUseInput;
-              if (toolInput.subagent_context?.plugin)
-                toolInput.subagent_context.plugin.version = 'mutated';
+              expect(options?.execution?.subagentContext).toBe(subagent);
               if (toolInput.mcp_context?.plugin)
                 toolInput.mcp_context.plugin.version = 'mutated';
-              if (toolInput.skill_context?.plugin)
-                toolInput.skill_context.plugin.version = 'mutated';
+              expect(options?.execution?.skillContext).toBe(skill);
             },
           },
           event,
@@ -373,8 +371,7 @@ describe('HookSystem Integration', () => {
         undefined,
         undefined,
         undefined,
-        skill,
-        subagent,
+        { skillContext: skill, subagentContext: subagent },
       );
       await hookSystem.firePostToolUseFailureEvent(
         'Agent',
@@ -386,9 +383,8 @@ describe('HookSystem Integration', () => {
         undefined,
         undefined,
         undefined,
-        skill,
         undefined,
-        subagent,
+        { skillContext: skill, subagentContext: subagent },
       );
       expect(subagent.plugin.version).toBe('1.2.3');
       expect(mcp.plugin.version).toBe('1.2.3');
@@ -410,8 +406,14 @@ describe('HookSystem Integration', () => {
           {
             type: HookType.Runtime,
             name: `capture-${event}`,
-            action: async (input) => {
-              inputs.push(JSON.parse(JSON.stringify(input)));
+            action: async (input, options) => {
+              expect(input).not.toHaveProperty('skill_context');
+              expect(input).not.toHaveProperty('subagent_context');
+              inputs.push({
+                ...JSON.parse(JSON.stringify(input)),
+                skillContext: options?.execution?.skillContext,
+                subagentContext: options?.execution?.subagentContext,
+              });
             },
           },
           event,
@@ -441,7 +443,7 @@ describe('HookSystem Integration', () => {
         undefined,
         undefined,
         undefined,
-        context,
+        { skillContext: context },
       );
       await hookSystem.firePostToolUseEvent(
         'Skill',
@@ -453,7 +455,7 @@ describe('HookSystem Integration', () => {
         undefined,
         undefined,
         undefined,
-        { ...context, skill_activated: true },
+        { skillContext: { ...context, skill_activated: true } },
       );
       await hookSystem.firePostToolUseFailureEvent(
         'Skill',
@@ -465,22 +467,22 @@ describe('HookSystem Integration', () => {
         undefined,
         new AbortController().signal,
         undefined,
-        { ...context, skill_activated: true, failure_stage: 'execution' },
         true,
+        { skillContext: { ...context, skill_activated: true, failure_stage: 'execution' } },
       );
       expect(inputs).toHaveLength(3);
       expect(inputs[0]).toMatchObject({
         hook_event_name: 'PreToolUse',
-        skill_context: context,
+        skillContext: context,
       });
       expect(inputs[1]).toMatchObject({
         hook_event_name: 'PostToolUse',
-        skill_context: { ...context, skill_activated: true },
+        skillContext: { ...context, skill_activated: true },
       });
       expect(inputs[2]).toMatchObject({
         hook_event_name: 'PostToolUseFailure',
         is_interrupt: true,
-        skill_context: {
+        skillContext: {
           ...context,
           skill_activated: true,
           failure_stage: 'execution',

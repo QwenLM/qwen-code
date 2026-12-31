@@ -5,7 +5,7 @@
  */
 
 import {
-  REASONING_EFFORT_TIERS,
+  isSessionReasoningEffort,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MAX_CRON_TASK_ROUTING_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -16,6 +16,20 @@ import {
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 export { extractAutomaticMemoryMeta, stripInternalAutomaticMemoryMeta };
 import type { AcpSessionBridge } from '../bridgeTypes.js';
+import {
+  META_KEYS,
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+
+export {
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+};
 
 export interface SessionStartupConfig {
   modelServiceId: string;
@@ -63,17 +77,6 @@ export function isSessionStartupConfigError(
   );
 }
 
-function isReasoningSelection(
-  value: unknown,
-): value is NonNullable<SessionStartupConfig['reasoningEffort']> {
-  return (
-    typeof value === 'string' &&
-    (value === 'default' ||
-      value === 'none' ||
-      REASONING_EFFORT_TIERS.some((tier) => tier === value))
-  );
-}
-
 export function parseSessionStartupConfig(
   value: unknown,
   request: { modelServiceId?: unknown; sessionScope?: unknown } = {},
@@ -94,7 +97,7 @@ export function parseSessionStartupConfig(
     // ride into core's refusal messages; refuse them at the boundary.
     /\p{Cc}/u.test(config.modelServiceId) ||
     (config.reasoningEffort !== undefined &&
-      !isReasoningSelection(config.reasoningEffort)) ||
+      !isSessionReasoningEffort(config.reasoningEffort)) ||
     request.modelServiceId !== undefined ||
     request.sessionScope === 'single'
   ) {
@@ -136,10 +139,23 @@ function rejectInvalidSelection(error: unknown, sessionId: string): never {
   throw error;
 }
 
+export type ReasoningSelectionPersistedKey =
+  | 'model.preferences'
+  | 'model.reasoningEffort';
+
+export interface ApplySessionStartupConfigOptions {
+  persistReasoningPreference?: boolean;
+  onReasoningPersisted?: (
+    scope?: 'user' | 'workspace',
+    settingsKey?: ReasoningSelectionPersistedKey,
+  ) => void;
+}
+
 export async function applySessionStartupConfig(
   bridge: Pick<AcpSessionBridge, 'setSessionConfigOption'>,
   sessionId: string,
   config: SessionStartupConfig,
+  options?: ApplySessionStartupConfigOptions,
 ): Promise<SessionStartupConfigApplied> {
   const model = await bridge
     .setSessionConfigOption(sessionId, {
@@ -164,6 +180,9 @@ export async function applySessionStartupConfig(
       sessionId,
       configId: 'reasoning_effort',
       value: config.reasoningEffort,
+      ...(options?.persistReasoningPreference === true
+        ? { _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true } }
+        : {}),
     })
     .catch((error: unknown) => rejectInvalidSelection(error, sessionId));
   const reasoning = result.configOptions?.find(
@@ -175,7 +194,7 @@ export async function applySessionStartupConfig(
   const selection = reasoning?.currentValue;
   if (
     currentModel !== modelServiceId ||
-    !isReasoningSelection(selection) ||
+    !isSessionReasoningEffort(selection) ||
     (config.reasoningEffort !== 'default' &&
       selection !== config.reasoningEffort)
   ) {
@@ -185,7 +204,22 @@ export async function applySessionStartupConfig(
       sessionId,
     );
   }
-  const meta = reasoning?._meta?.['qwenCode/reasoning'];
+  if (
+    options?.persistReasoningPreference === true &&
+    result._meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true
+  ) {
+    const rawScope =
+      result._meta?.[REASONING_SELECTION_PERSISTED_SCOPE_META_KEY];
+    const scope =
+      rawScope === 'workspace' || rawScope === 'user' ? rawScope : undefined;
+    const settingsKey =
+      result._meta?.[REASONING_SELECTION_PERSISTED_KEY_META_KEY] ===
+      'model.reasoningEffort'
+        ? 'model.reasoningEffort'
+        : 'model.preferences';
+    options.onReasoningPersisted?.(scope, settingsKey);
+  }
+  const meta = reasoning?._meta?.[META_KEYS.reasoning];
   const toggleOnly =
     meta !== null &&
     typeof meta === 'object' &&

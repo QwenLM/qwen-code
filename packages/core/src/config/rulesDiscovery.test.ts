@@ -14,6 +14,7 @@ import {
   ConditionalRulesRegistry,
 } from './rulesDiscovery.js';
 import { QWEN_DIR, unescapePath } from '../utils/paths.js';
+import { escapeSystemReminderTags } from '../utils/xml.js';
 
 vi.mock('os', async (importOriginal) => {
   const actualOs = await importOriginal<typeof os>();
@@ -400,6 +401,23 @@ Also visible.
       const reg = projectReg(rule('/r/fe.md', ['src/**/*.tsx'], 'Use hooks.'));
       const result = await reg.matchAndConsume('/project/src/App.tsx');
       expect(result).toContain('Use hooks.');
+    });
+
+    it('restores only unchanged conditional rules from retained reminders', async () => {
+      const first = rule(
+        '/r/one.md',
+        ['src/**'],
+        'Use <system-reminder> tags.',
+      );
+      const second = rule('/r/two.md', ['src/**'], 'Old text');
+      const old = projectReg(first, second);
+      const body = await old.matchAndConsume('/project/src/a.ts');
+      const resumed = projectReg(first, { ...second, content: 'New text' });
+      resumed.restoreReminders([escapeSystemReminderTags(body!)]);
+      const next = await resumed.matchAndConsume('/project/src/b.ts');
+      expect(next).toContain('New text');
+      expect(next).not.toContain('Use ');
+      expect(resumed.injectedCount).toBe(2);
     });
 
     it('returns undefined when no patterns match', async () => {

@@ -117,6 +117,8 @@ describe('useComposerCore shell history quick strip data', () => {
     expect(latest!.shellHistoryQuickItems).toEqual(['echo A']);
 
     await mount.rerender({ atWorkspaceCwd: '/repo/b' });
+    expect(latest!.shellMode).toBe(false);
+    act(() => latest!.setShellMode(true));
     expect(latest!.shellHistoryQuickItems).toEqual(['echo B']);
   });
 });

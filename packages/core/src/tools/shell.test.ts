@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { goalTurnContext } from '../goals/goal-turn-context.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
 import {
@@ -76,6 +77,7 @@ vi.mock('../utils/github-prs.js', async (importOriginal) => ({
 import { isCommandAllowed, stripShellWrapper } from '../utils/shell-utils.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
 import {
+  SHELL_LEFTOVERS_STOPPED_NOTICE,
   SHELL_PR_BINDING_DIRECTORY_NOTICE,
   SHELL_RECORD_ARTIFACT_REMINDER,
   ShellTool,
@@ -181,9 +183,15 @@ describe('ShellTool', () => {
   };
   /** What `mockConfig.getBackgroundShellRegistry()` returns. */
   let registry: Record<
-    'register' | 'get' | 'getAll' | 'cancel' | 'complete' | 'fail',
+    | 'register'
+    | 'get'
+    | 'getAll'
+    | 'cancel'
+    | 'complete'
+    | 'fail'
+    | 'registerPendingExitSettler',
     Mock
-  >;
+  > & { hasNotificationCallback: boolean };
 
   /** The entry the run registered with the background registry. */
   const registeredEntry = () => registry.register.mock.calls[0][0];
@@ -350,12 +358,23 @@ describe('ShellTool', () => {
       recordWrite: vi.fn(),
     };
     registry = {
+      hasNotificationCallback: true,
       register: vi.fn(),
       get: vi.fn(),
       getAll: vi.fn().mockReturnValue([]),
       cancel: vi.fn(),
       complete: vi.fn(),
       fail: vi.fn(),
+      registerPendingExitSettler: vi.fn(
+        (_shellId: string, settle: () => void) => {
+          let settled = false;
+          return () => {
+            if (settled) return;
+            settled = true;
+            settle();
+          };
+        },
+      ),
     };
 
     mockConfig = {
@@ -473,16 +492,40 @@ describe('ShellTool', () => {
     );
   });
 
-  describe('internal runtime sandbox routing', () => {
+  describe.each(['sandbox', 'config', 'env'])('isolated via %s', (source) => {
+    const sandbox = source === 'sandbox';
+    const backend = sandbox ? mockExecuteSandbox : mockShellExecutionService;
+    const otherBackend = sandbox
+      ? mockShellExecutionService
+      : mockExecuteSandbox;
+
     beforeEach(() => {
-      mockConfig.getShellExecutionSandbox = vi.fn().mockReturnValue({
-        workspace: '/test/dir',
-        installation: '/install',
-        state: '/state',
-        filesystem: 'workspace-write',
-        network: 'closed',
+      if (source === 'env') {
+        vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', '1');
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      }
+      const executionPolicy = {
+        enabled: true,
+        filesystem: 'read-only',
+        writablePaths: [],
+        failClosed: true,
+      } as const;
+      mockConfig.getShellExecutionConfig = () => ({
+        sessionRoot: '/test/session',
+        executionPolicy: source === 'config' ? executionPolicy : undefined,
       });
-      mockExecuteSandbox.mockResolvedValue({
+      if (sandbox) {
+        mockConfig.getShellExecutionSandbox = vi.fn().mockReturnValue({
+          workspace: '/test/dir',
+          installation: '/install',
+          state: '/state',
+          filesystem: 'workspace-write',
+          network: 'closed',
+        });
+      }
+      backend.mockResolvedValue({
         pid: 12345,
         result: Promise.resolve({
           ...shellResult({ output: 'confined' }),
@@ -491,7 +534,7 @@ describe('ShellTool', () => {
       });
     });
 
-    it('rejects a directory the sandbox will not admit at build time', () => {
+    it.runIf(sandbox)('rejects a directory outside the sandbox', () => {
       vi.mocked(assertShellSandboxCwd).mockImplementationOnce(() => {
         throw new Error('outside');
       });
@@ -511,10 +554,10 @@ describe('ShellTool', () => {
           .type,
       ).toBe('exec');
       await invocation.execute(new AbortController().signal);
-      expect(mockExecuteSandbox).toHaveBeenCalledOnce();
+      expect(backend).toHaveBeenCalledOnce();
       expect(mockFileSystemService.readTextFile).not.toHaveBeenCalled();
       expect(mockFileSystemService.writeTextFile).not.toHaveBeenCalled();
-      expect(mockShellExecutionService).not.toHaveBeenCalled();
+      expectNotCalled(otherBackend);
     });
 
     it('keeps Git/PR metadata subprocesses off the host', async () => {
@@ -535,13 +578,19 @@ describe('ShellTool', () => {
           new AbortController().signal,
         );
       }
-      expect(mockExecuteSandbox).toHaveBeenCalledTimes(3);
-      commands.forEach((command, i) =>
-        expect(mockExecuteSandbox.mock.calls[i][1].args).toEqual([
-          '-c',
-          command,
-        ]),
-      );
+      const { calls } = backend.mock;
+      expect(calls).toHaveLength(3);
+      commands.forEach((command, i) => {
+        if (sandbox) {
+          expect(calls[i][1].args).toEqual(['-c', command]);
+        } else {
+          expect(calls[i][0]).toBe(command);
+          expect(calls[i][5]).toMatchObject({
+            sessionRoot: '/test/session',
+            executionPolicy: { enabled: true },
+          });
+        }
+      });
       expectNotCalled(gitSpy, mockExecFile, fetchCurrentBranchPullRequest);
     });
 
@@ -551,15 +600,13 @@ describe('ShellTool', () => {
         on: vi.fn(),
         destroy,
       } as unknown as fs.WriteStream);
-      mockExecuteSandbox.mockRejectedValueOnce(
-        new Error('sandbox setup failed'),
-      );
+      backend.mockRejectedValueOnce(new Error('sandbox setup failed'));
       await expect(
         build('echo test', { is_background: true }).execute(
           new AbortController().signal,
         ),
       ).rejects.toThrow('sandbox setup failed');
-      expect(mockExecuteSandbox.mock.calls[0][4]).toBe(false);
+      expect(backend.mock.calls[0][4]).toBe(false);
       expect(destroy).toHaveBeenCalledOnce();
       expect(fs.rmSync).toHaveBeenCalledWith(
         expect.stringMatching(/\.output$/),
@@ -567,7 +614,7 @@ describe('ShellTool', () => {
           force: true,
         },
       );
-      expectNotCalled(registry.register, mockShellExecutionService);
+      expectNotCalled(registry.register, otherBackend);
     });
 
     it('uses a conservative permission default without host git probes', async () => {
@@ -3245,6 +3292,15 @@ describe('ShellTool', () => {
       expectText(result.llmContent, [entry.shellId, entry.outputPath]);
     });
 
+    it('keeps Goal waiting instead of suggesting a plain reply', async () => {
+      const permit = { goalId: 'g', revision: 1, turnId: 't' };
+      const { llmContent } = await goalTurnContext.run(permit, () =>
+        runBg('npm test'),
+      );
+      const waiting = `update_goal with status="waiting", task_id="${registeredEntry().shellId}"`;
+      const hints = [waiting, 'Background tasks dialog'];
+      expectText(llmContent, hints, ['end your turn']);
+    });
     it('settles a background entry as completed when the process exits cleanly', async () => {
       const entry = await runBgToExit('true');
 
@@ -3266,6 +3322,7 @@ describe('ShellTool', () => {
         entry.shellId,
         'spawn ENOENT',
         expect.any(Number),
+        { exitCode: null, signal: null },
       );
       expect(registry.complete).not.toHaveBeenCalled();
     });
@@ -3279,6 +3336,7 @@ describe('ShellTool', () => {
         entry.shellId,
         expect.stringContaining('exited with code 1'),
         expect.any(Number),
+        { exitCode: 1, signal: null },
       );
       expect(registry.complete).not.toHaveBeenCalled();
     });
@@ -4658,6 +4716,19 @@ describe('ShellTool', () => {
         }
       });
 
+      it('tells the model when leftover processes were stopped', async () => {
+        const result = await runFg('server & echo started', {
+          output: 'started',
+          exitCode: 0,
+          leftoversStopped: true,
+        });
+        expectText(
+          result.llmContent,
+          ['started', SHELL_LEFTOVERS_STOPPED_NOTICE],
+          [],
+        );
+      });
+
       it('passes an explicit low threshold to output truncation', async () => {
         setExplicitThreshold(10_000);
         const outputFile = '/tmp/qwen-temp/shell-output.txt';
@@ -5862,6 +5933,9 @@ describe('ShellTool', () => {
         // included, so the copies cannot drift.
         expectText(result.llmContent, [
           `promoted to background as ${entry.shellId}`,
+          `<task-notification> for ${entry.shellId} will arrive automatically`,
+          'Do not sleep or poll',
+          'end your turn',
           `PID: 99999`,
           '/tasks',
           `task_stop({ task_id: '${entry.shellId}'`,
@@ -5879,6 +5953,15 @@ describe('ShellTool', () => {
         expect(result.keptWhenCancelled).toBeUndefined();
       });
 
+      it('omits automatic wakeup and TUI hints on headless promotion', async () => {
+        registry.hasNotificationCallback = false;
+        vi.mocked(mockConfig.isInteractive).mockReturnValue(false);
+        const result = await runPromoted('npm test', 54321);
+        expect(result.llmContent).not.toMatch(
+          /task-notification|Background tasks|\/tasks|footer/,
+        );
+        expect(result.llmContent).toContain('task_stop({');
+      });
       it('forwards description and toolUseId from setCallId when promoting a foreground shell to background', async () => {
         const invocation = build('npm test', {
           description: '  Run full unit test suite  ',
@@ -6135,7 +6218,7 @@ describe('ShellTool', () => {
         expectText(
           result.llmContent,
           [`Status: ${status}.`, 'already exited'],
-          ['Status: running.', 'task_stop({'],
+          ['Status: running.', 'task_stop({', '<task-notification>'],
         );
 
       /** Installs a stream whose 'error' listeners are captured and whose 'finish' never fires. */
@@ -6194,28 +6277,28 @@ describe('ShellTool', () => {
         await runPromoted('cmd', 33333);
         const onSettle = spawnedOnSettle();
         const { shellId } = registeredEntry();
-        const expectFailed = (message: string, endTime: number) =>
-          expect(registry.fail).toHaveBeenCalledWith(shellId, message, endTime);
+        const expectFailed = (info: SettleInfo, message: string) => {
+          const { endTime, exitCode, signal } = info;
+          onSettle(info);
+          const outcome = { exitCode, signal };
+          expect(registry.fail).toHaveBeenLastCalledWith(
+            shellId,
+            message,
+            endTime,
+            outcome,
+          );
+        };
 
-        onSettle({ exitCode: 137, signal: null, endTime: 1 });
-        expectFailed('Exited with code 137', 1);
-
+        expectFailed(settled(1, 137), 'Exited with code 137');
         // Signal-killed (no exitCode).
-        onSettle({ exitCode: null, signal: 15, endTime: 2 });
-        expectFailed('Terminated by signal 15', 2);
-
+        expectFailed(settled(2, null, 15), 'Terminated by signal 15');
         // node-pty can preserve exitCode 0 alongside a non-zero signal.
-        onSettle({ exitCode: 0, signal: 15, endTime: 2.5 });
-        expectFailed('Terminated by signal 15', 2.5);
-
+        expectFailed(settled(2.5, 0, 15), 'Terminated by signal 15');
         // Spawn-side error → fail with err.message.
-        onSettle({
-          exitCode: null,
-          signal: null,
-          error: new Error('ENOENT'),
-          endTime: 3,
-        });
-        expectFailed('ENOENT', 3);
+        expectFailed(
+          { ...settled(3, null), error: new Error('ENOENT') },
+          'ENOENT',
+        );
       });
 
       it('treats a child-process signal string as a failed settle', async () => {
@@ -6226,6 +6309,7 @@ describe('ShellTool', () => {
           registeredEntry().shellId,
           'Terminated by signal SIGTERM',
           3.5,
+          { exitCode: null, signal: 'SIGTERM' },
         );
       });
 
@@ -6275,6 +6359,7 @@ describe('ShellTool', () => {
           registeredEntry().shellId,
           'Exited with code 1',
           1700000000456,
+          { exitCode: 1, signal: null },
         );
         expectExitedCopy(result, 'failed');
       });
@@ -6528,8 +6613,23 @@ describe('ShellTool', () => {
         'asks for backtick env-prefix substitution inside a bash wrapper',
         `FOO=\`whoami\` bash -c 'ls -la'`,
       ],
+      ['asks for a command after a bash wrapper', "bash -c 'ls' && touch x"],
+      ['asks for a command on a line after it', "bash -c 'ls'\ntouch x"],
+      ['asks for an escaped command on the next line', 'ls\n\\touch x'],
+      ['asks for a line after a backslash and a CRLF', 'ls \\\r\ntouch x'],
+      ['asks for a substitution after a lone dollar', 'echo "$ $(touch x)"'],
+      ['asks for an option that touches a heredoc', 'find . -delete<<E\nE'],
+      ['asks for output written by a bash wrapper', "bash -c 'ls' > x"],
+      ['asks for a variable before a bash wrapper', "PATH=. bash -c 'ls'"],
+      ['asks for a shell from the workspace', "./bash -c 'ls'"],
+      ['asks for a script that writes', "bash -c 'ls && touch x'"],
     ])('%s', async (_title, command) => {
       expect(await build(command).getDefaultPermission()).toBe('ask');
+    });
+
+    it('allows a plain bash wrapper around read-only commands', async () => {
+      const invocation = build("bash -c 'ls src | head -5'");
+      expect(await invocation.getDefaultPermission()).toBe('allow');
     });
 
     it('asks for a read-only command only when its directory is outside the workspace', async () => {

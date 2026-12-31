@@ -129,9 +129,11 @@ export function SettingInput({
     }
     onClearError();
     const nextValue =
-      name === 'ui.brand.name' && draft.length > 0 && !draft.trim()
-        ? ''
-        : draft;
+      name === 'general.voice.language'
+        ? draft.trim()
+        : name === 'ui.brand.name' && draft.length > 0 && !draft.trim()
+          ? ''
+          : draft;
     if (nextValue === currentValue) {
       if (draft !== currentValue) setDraft(currentValue);
       return;

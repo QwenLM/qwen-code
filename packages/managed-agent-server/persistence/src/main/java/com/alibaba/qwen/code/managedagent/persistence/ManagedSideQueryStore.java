@@ -72,7 +72,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         this.jdbc = jdbc;
         this.json = json;
         this.sessions = new AgentStoreRows(rules, jdbc, json, tracer);
-        this.sessionQueries = new AgentSessionQueries(sessions, null, jdbc, List.of());
+        this.sessionQueries = new AgentSessionQueries(sessions, null, jdbc, models == null ? null : models.catalogStore());
         this.journal = new JournalStoreRows(jdbc, null);
         this.workspaces = workspaces;
         this.models = models;
@@ -268,12 +268,14 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     private JdbcJournalPacks packs;
+    private ToolPublicationObjectStore objects;
     private WriterCredentialPolicy credentials = WriterCredentialPolicy.unbound();
 
     @Autowired(required = false)
     void setSessionResources(ManagedAgentSettings settings, ObjectProvider<ToolPublicationObjectStore> objects) {
+        this.objects = objects == null ? null : objects.getIfAvailable();
         if (settings != null) {
-            this.packs = new JdbcJournalPacks(jdbc, objects.getIfAvailable(), settings);
+            this.packs = new JdbcJournalPacks(jdbc, this.objects, settings);
             this.credentials = new WriterCredentialPolicy(settings);
         }
     }
@@ -330,7 +332,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     @Override
-    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true)
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.NOT_SUPPORTED)
     public StoredResource resource(String tenant, String session, String id, Claim claim, String resourceId) {
         Row row = checked(tenant, session, id, claim, true, false);
         boolean own = !jdbc.queryForList("SELECT resource_id FROM ma_resource_ref WHERE tenant_id=? AND session_id=?"
@@ -478,8 +480,9 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                 && !("recap".equals(row.query().kind()) && "insufficient_context".equals(result.outcome()))) {
             throw error(409, "side_query_state_conflict");
         }
+        String usageJson = SideQueryRequests.encodeUsage(json, result.usage());
         if (!"running".equals(result.status())) {
-            return terminal(row, result.status(), result.outcome(), result.text(), result.usage(), result.errorCode());
+            return terminal(row, result.status(), result.outcome(), result.text(), usageJson, result.errorCode());
         }
         if (!"running".equals(row.query().status())) {
             throw error(409, "side_query_state_conflict");
@@ -487,8 +490,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         long now = now();
         if (now - row.query().updatedAt() >= 1000) {
             jdbc.update("UPDATE ma_side_query SET answer_text=?,usage_json=?,result_revision=result_revision+1,gmt_modified=?"
-                    + " WHERE tenant_id=? AND query_id=?", result.text(), result.usage() == null ? null : encode(result.usage()), now,
-                    row.tenant(), row.query().queryId());
+                    + " WHERE tenant_id=? AND query_id=?", result.text(), usageJson, now, row.tenant(), row.query().queryId());
         }
         return read(tenant, session, id, false).query();
     }
@@ -570,13 +572,13 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         return row;
     }
 
-    private Query terminal(Row row, String state, String outcome, String text, Map<String, Object> usage, String errorCode) {
+    private Query terminal(Row row, String state, String outcome, String text, String usageJson, String errorCode) {
         if (row.query().terminal()) {
             return row.query();
         }
         jdbc.update("UPDATE ma_side_query SET state=?,outcome=?,answer_text=?,usage_json=?,error_code=?,"
                         + "result_revision=result_revision+1,gmt_modified=? WHERE tenant_id=? AND query_id=?", state, outcome, text,
-                usage == null ? null : encode(usage), errorCode, now(), row.tenant(), row.query().queryId());
+                usageJson, errorCode, now(), row.tenant(), row.query().queryId());
         releaseInput(jdbc, row.tenant(), row.query().sessionId(), row.query().queryId(), row.lease());
         return read(row.tenant(), row.query().sessionId(), row.query().queryId(), false).query();
     }
@@ -689,21 +691,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     private StoredResource loadResource(String tenant, String session, String id, boolean shareLock) {
-        var rows = jdbc.query("SELECT kind,schema_version,byte_length,sha256,inline_bytes,storage_kind,state"
-                        + " FROM ma_resource WHERE tenant_id=? AND session_id=? AND resource_id=?"
-                        + (shareLock ? JdbcLockClauses.share(jdbc) : ""),
-                (row, index) -> {
-                    byte[] bytes = row.getBytes(5);
-                    if (!"MYSQL_INLINE".equals(row.getString(6)) || !"REFERENCED".equals(row.getString(7))
-                            || bytes == null || bytes.length != row.getLong(3) || !JournalStoreRows.sha256(bytes).equals(row.getString(4))) {
-                        throw error(409, "side_query_resource_unavailable");
-                    }
-                    return new StoredResource(id, row.getString(1), row.getInt(2), row.getLong(3), row.getString(4), bytes);
-                }, tenant, session, id);
-        if (rows.size() != 1) {
-            throw error(404, "side_query_resource_not_found");
-        }
-        return rows.getFirst();
+        return SessionResourceObjectReader.loadSideQueryResource(jdbc, objects, tenant, session, id, shareLock);
     }
 
     private Row read(String tenant, String session, String id, boolean lock) {

@@ -83,6 +83,7 @@ const getMockContentGeneratorConfig = (): MockContentGeneratorConfig => ({
 });
 
 const mockConfig = {
+  getShellExecutionConfig: vi.fn<() => object>(() => ({})),
   getShellExecutionSandbox: vi.fn<() => object | undefined>(() => undefined),
   getTargetDir: vi.fn(() => '/test/dir'),
   getModel: vi.fn(() => 'test-model'),
@@ -167,6 +168,8 @@ describe('useStatusLine', () => {
     vi.clearAllMocks();
     theme.text.accent = '';
     mockConfig.getShellExecutionSandbox.mockReturnValue(undefined);
+    mockConfig.getShellExecutionConfig.mockReturnValue({});
+    vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', undefined);
     lastExecCommand = undefined;
     stdinWrittenData = '';
     stdinErrorHandler = undefined;
@@ -221,6 +224,7 @@ describe('useStatusLine', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     chalk.level = originalChalkLevel;
     vi.useRealTimers();
   });
@@ -242,6 +246,41 @@ describe('useStatusLine', () => {
         act(() => {
           vi.advanceTimersByTime(10_000);
         });
+        expect(child_process.exec).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['config', 'env'])(
+      'blocks command and PR lookups under the %s execution policy',
+      (source) => {
+        if (source === 'env') {
+          vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', '1');
+        } else {
+          mockConfig.getShellExecutionConfig.mockReturnValue({
+            executionPolicy: {
+              enabled: true,
+              filesystem: 'read-only',
+              writablePaths: [],
+              failClosed: true,
+            },
+          });
+        }
+        setStatusLineConfig({
+          type: 'command',
+          command: 'echo test',
+          refreshInterval: 1,
+        });
+        const { result, rerender } = renderHook(() => useStatusLine());
+        act(() => {
+          vi.advanceTimersByTime(2000);
+        });
+        expect(result.current.lines).toEqual([]);
+        setStatusLineConfig({
+          type: 'preset',
+          items: ['pull-request-number', 'model'],
+        });
+        rerender();
+        expect(result.current.lines.join(' ')).toContain('Test Model');
         expect(child_process.exec).not.toHaveBeenCalled();
       },
     );
@@ -957,6 +996,101 @@ describe('useStatusLine', () => {
 
       const input = JSON.parse(stdinWrittenData);
       expect(input.model.display_name).toBe('Main Model');
+    });
+
+    it('omits model.reasoning_effort when the model has no reasoning effort', () => {
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect('reasoning_effort' in input.model).toBe(false);
+    });
+
+    it('omits model.reasoning_effort when reasoning has no effort field', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: {},
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect('reasoning_effort' in input.model).toBe(false);
+    });
+
+    it('includes model.reasoning_effort when reasoning effort is configured', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'high' },
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect(input.model.reasoning_effort).toBe('high');
+    });
+
+    it('sets model.reasoning_effort to "off" when reasoning is disabled', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: false,
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect(input.model.reasoning_effort).toBe('off');
+    });
+
+    it('re-runs the command with updated model.reasoning_effort when effort changes mid-session', async () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'medium' },
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      const { rerender } = renderHook(() => useStatusLine());
+
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe(
+        'medium',
+      );
+      expect(child_process.exec).toHaveBeenCalledTimes(1);
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'high' },
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe('high');
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: false,
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe('off');
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(4);
+      expect('reasoning_effort' in JSON.parse(stdinWrittenData).model).toBe(
+        false,
+      );
     });
   });
 

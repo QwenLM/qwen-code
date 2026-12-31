@@ -12,6 +12,71 @@ import { READ_ONLY_SUBAGENT_DISALLOWED_TOOLS } from '../../tools/tool-names.js';
 import { PLAN_AGENT_NAME, PlanAgent } from './plan-agent.js';
 
 describe('PlanAgent', () => {
+  it('omits shell guidance when the model cannot see a registered shell', () => {
+    const config = makeFakeConfig();
+    const toolRegistry = {
+      hasToolEnabled: () => true,
+      getAllTools: () => [{ name: 'Bash' }],
+    } as unknown as ToolRegistry;
+    const prompt = PlanAgent(config).getSystemPrompt!({
+      config,
+      toolRegistry,
+      declaredToolNames: new Set(['Read']),
+    });
+    expect(prompt).toContain(
+      'Find existing patterns and conventions using Read',
+    );
+    expect(prompt).not.toContain('Glob');
+    expect(prompt).not.toContain('Grep');
+    expect(prompt).not.toContain('Use Bash');
+    expect(prompt).not.toContain('NEVER use Bash');
+    expect(prompt).toContain(
+      'Trace through relevant code paths\n\n3. **Design Solution**:',
+    );
+  });
+
+  it.each([
+    {
+      label: 'dedicated search tools',
+      declared: ['Bash', 'Glob', 'Grep', 'Read'],
+      expected: 'Glob, Grep, and Read',
+    },
+    {
+      label: 'Bash search fallback',
+      declared: ['Bash', 'Read'],
+      expected: '`find`, `grep`, and Read',
+    },
+    {
+      label: 'PowerShell search fallback',
+      declared: ['PowerShell', 'Read'],
+      expected: '`Get-ChildItem`, `Select-String`, and Read',
+    },
+    {
+      label: 'Bash only',
+      declared: ['Bash'],
+      expected: '`find` and `grep`',
+    },
+    {
+      label: 'empty declared tools',
+      declared: [],
+      expected: 'the available tools',
+    },
+  ])('formats exploration tools for $label', ({ declared, expected }) => {
+    const config = makeFakeConfig();
+    const toolRegistry = {
+      getAllTools: () =>
+        ['Bash', 'Glob', 'Grep', 'Read'].map((name) => ({ name })),
+    } as unknown as ToolRegistry;
+    const prompt = PlanAgent(config).getSystemPrompt!({
+      config,
+      toolRegistry,
+      declaredToolNames: new Set(declared),
+    });
+    expect(prompt).toContain(
+      `Find existing patterns and conventions using ${expected}`,
+    );
+  });
+
   it.each([
     { shells: ['Bash'] },
     { shells: ['PowerShell'] },
@@ -74,6 +139,9 @@ describe('PlanAgent', () => {
 
     expect(prompt).toContain('READ-ONLY MODE - NO FILE MODIFICATIONS');
     expect(prompt).toContain('READ-ONLY planning task');
+    expect(prompt).toContain(
+      'Find existing patterns and conventions using Glob, Grep, and Read',
+    );
     expect(prompt).toContain(`   - Use Bash ONLY for read-only`);
     expect(prompt).toContain(`   - NEVER use Bash for:`);
     expect(prompt).toContain(

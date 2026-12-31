@@ -110,6 +110,7 @@
       "@qwen-code/sdk/daemon/ui/transcript": [
         "../packages/sdk-typescript/src/daemon/ui/transcript.ts"
       ],
+      "@qwen-code/acp-protocol/*": ["../packages/acp-protocol/src/*"],
       "@qwen-code/acp-bridge": ["../packages/acp-bridge/src/index.ts"],
       "@qwen-code/acp-bridge/bridge": ["../packages/acp-bridge/src/bridge.ts"],
       "@qwen-code/acp-bridge/bridgeClient": [

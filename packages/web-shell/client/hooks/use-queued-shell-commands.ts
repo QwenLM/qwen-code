@@ -13,10 +13,7 @@ export interface QueuedShellCommand {
 }
 
 export interface QueuedShellCommandEditor {
-  isShellMode: () => boolean;
-  saveCurrentDraftToHistory?: () => void;
-  clear?: (options?: { text?: boolean; tags?: boolean }) => void;
-  setText: (text: string) => void;
+  editShellCommand: (command: string) => void;
   focus: () => void;
 }
 
@@ -108,11 +105,7 @@ export function useEditQueuedShellCommand({
       const removed = remove(id);
       if (!removed) return;
       onBeforeEdit();
-      editor.saveCurrentDraftToHistory?.();
-      editor.clear?.();
-      editor.setText(
-        editor.isShellMode() ? removed.command : `!${removed.command}`,
-      );
+      editor.editShellCommand(removed.command);
       editor.focus();
     },
     [editorRef, onBeforeEdit, remove],

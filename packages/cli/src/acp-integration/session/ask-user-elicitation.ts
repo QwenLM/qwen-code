@@ -19,14 +19,14 @@ import type {
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { isAbortError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { SessionContext } from './types.js';
+
+export { QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY };
 
 type AskUserQuestionItem =
   ToolAskUserQuestionConfirmationDetails['questions'][number];
 type AskUserQuestionOption = AskUserQuestionItem['options'][number];
-
-export const QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY =
-  'qwen.structuredQuestions';
 
 export type ElicitationRequester = (
   params: CreateElicitationRequest,
@@ -78,7 +78,7 @@ export function shouldUseFormElicitationForAskUser(
 const TRAILING_RECOMMENDED_MARKER_RE =
   /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
 
-function formatAskUserOptionTitle(
+export function formatAskUserOptionTitle(
   label: string,
   recommended?: boolean,
 ): string {
@@ -92,7 +92,7 @@ function formatAskUserOptionTitle(
   return stripped ? `${stripped} (Recommended)` : '(Recommended)';
 }
 
-function uniqueQuestionOptions(
+export function uniqueQuestionOptions(
   options: readonly AskUserQuestionOption[] | undefined,
 ): AskUserQuestionOption[] {
   if (!Array.isArray(options) || options.length === 0) return [];

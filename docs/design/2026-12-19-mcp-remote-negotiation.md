@@ -22,13 +22,15 @@ The P0-b spike ran the SDK 2.6.0 client against the official TypeScript SDK v1 (
 
 Probe outcomes with `versionNegotiation: auto` and a 5 s probe timeout:
 
-| Server's answer to `server/discover`                                               | SDK result                                                                                              |
-| :--------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------ |
-| JSON-RPC error, HTTP 4xx other than 401/403 (TypeScript SDK v1, Python SDK 1.30.0) | Falls back to `initialize` on the same connection by itself                                             |
-| A `DiscoverResult` (Python SDK 2.4.0)                                              | Negotiates 2026-07-28                                                                                   |
-| No answer, or HTTP 202 with no body                                                | Connect fails after the probe timeout: `REQUEST_TIMEOUT`, "Version negotiation probe timed out after …" |
-| HTTP 5xx, an HTML page, or a dropped connection                                    | Connect fails at once: `ERA_NEGOTIATION_FAILED`                                                         |
-| HTTP 401                                                                           | Connect fails: `CLIENT_HTTP_AUTHENTICATION`                                                             |
+| Server's answer to `server/discover`                                                                   | SDK result                                                                                              |
+| :----------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------ |
+| JSON-RPC error other than `-32022`, HTTP 4xx other than 401/403 (TypeScript SDK v1, Python SDK 1.30.0) | Falls back to `initialize` on the same connection by itself                                             |
+| `-32022` listing only legacy versions                                                                  | The SDK falls back to `initialize`                                                                      |
+| `-32022` listing incompatible modern versions alongside legacy versions                                | The SDK throws `UnsupportedProtocolVersionError`                                                        |
+| A `DiscoverResult` (Python SDK 2.4.0)                                                                  | Negotiates 2026-07-28                                                                                   |
+| No answer, or HTTP 202 with no body                                                                    | Connect fails after the probe timeout: `REQUEST_TIMEOUT`, "Version negotiation probe timed out after …" |
+| HTTP 5xx, an HTML page, or a dropped connection                                                        | Connect fails at once: `ERA_NEGOTIATION_FAILED`                                                         |
+| HTTP 401                                                                                               | Connect fails: `CLIENT_HTTP_AUTHENTICATION`                                                             |
 
 For every failing row except 401, connecting the same `Client` again over a fresh transport with `prior: { kind: 'legacy' }` succeeds, without another probe.
 
@@ -64,14 +66,16 @@ Lifetime of a remote 2026-07-28 connection:
 
 ### 2. Falling back to the 2025 handshake
 
-A new helper, `connectWithLegacyFallback()`, connects a client. When the connect over a Streamable HTTP transport fails with a probe failure, the helper closes that transport, which the SDK has already detached from the client, and connects the same client again over a fresh transport with `prior: { kind: 'legacy' }`. Stdio negotiation keeps the SDK's own fallback. A probe failure is either:
+A new helper, `connectWithLegacyFallback()`, connects a client. When the connect over a Streamable HTTP transport fails with a probe failure, the helper closes that transport, which the SDK has already detached from the client, and connects the same client again over a fresh transport with `prior: { kind: 'legacy' }`. Stdio negotiation keeps the SDK's own fallback. A probe failure eligible for the fresh-transport fallback is one of the following:
 
-- `ERA_NEGOTIATION_FAILED`;
+- `ERA_NEGOTIATION_FAILED`.
+- `UnsupportedProtocolVersionError` (`-32022`) for the `2026-07-28` probe when the server also lists a legacy version supported by the SDK. This handles mixed lists that the SDK rejects. A rejected legacy `initialize` is never retried.
 - `REQUEST_TIMEOUT` whose message starts with "Version negotiation probe". The SDK uses the same code for any request timeout, and a slow `initialize` after the SDK chose the 2025 handshake by itself must not run a second time.
 
 The helper does not fall back on:
 
 - an authorization failure: 401 (`CLIENT_HTTP_AUTHENTICATION`) or, in the SDK source, 403 (`CLIENT_HTTP_FORBIDDEN`). The second attempt would fail the same way, and qwen-code records the OAuth requirement from a 401 to the probe as from one to `initialize`;
+- an unsupported-protocol `-32022` response whose supported-version list does not explicitly include an SDK-supported legacy protocol version;
 - an attempt the caller no longer wants. `disconnect()` closes the transport, which fails the probe with `ERA_NEGOTIATION_FAILED`, or a newer `connect()` has started; a second attempt would then connect the client behind its owner's back.
 
 `McpClient.connect()`, `qwen mcp list` and the older `connectToMcpServer()`, which the core package still exports, use the helper. In `McpClient.connect()`:
@@ -109,8 +113,8 @@ The listen module's third failed attempt marks the server disconnected and recor
 
 - **Standalone manager:** the health check runs every 30 s and reconnects the server after three checks in a row find it disconnected.
 - **Pool:** the entry turns `failed`, reports the recorded cause to the sessions attached to it, and leaves the pool.
-- **Tool calls:** a call that fails on a server marked disconnected reconnects and retries, unless an invocation guard is installed. A `-32001` from such a server is reported as a dead connection, not as a timeout.
-- **Status views:** the failed-server banner (non-interactive), `/mcp` and `qwen mcp reconnect` show the recorded cause.
+- **Tool calls:** for a server whose status is published in the process-global MCP status registry, a call that fails after the server is marked disconnected can attempt a reconnect unless an invocation guard is installed. Reconnecting repairs the session, but the current call is replayed only when the server is trusted, the workspace is trusted and the tool has a safe `readOnlyHint` or `idempotentHint`; otherwise the call fails with an ambiguous-outcome error. MCP App calls bypass the invocation-guard check for repair and never replay the failed call. Agent-scoped registries do not publish this status, so a listen-keeper disconnect there does not trigger this status-based reconnect path.
+- **Status views:** `/mcp` and `qwen mcp reconnect` show the recorded cause. Non-interactive warnings list only failed server names.
 
 There is no timed check: `ping` is not available on 2026-07-28 connections, and the listen stream already shows whether the server is there. A remote 2026-07-28 connection without an open listen stream gets no signal until a request fails. A tool call then reconnects, because its error, for example "fetch failed (cause: connect ECONNREFUSED …)", matches the reconnect rule.
 
@@ -123,7 +127,7 @@ The command connects through the same helper, so a server that needs the fallbac
 | #   | Decision                | Choice                                                                                             | Reason                                                                                                                                                                                                                           |
 | :-- | :---------------------- | :------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | Scope                   | `httpUrl` servers that set `versionNegotiation: "auto"`; the default stays `legacy`                | Event sources are remote. 2026-07-28 defines no HTTP+SSE transport. An opt-in keeps existing remote connections unchanged.                                                                                                       |
-| 2   | Outcomes that fall back | `ERA_NEGOTIATION_FAILED` and the probe timeout; never 401/403, never after the caller gave up      | Every such row connected with the 2025 handshake in the spike. An authorization failure repeats, and OAuth recovery already handles it.                                                                                          |
+| 2   | Outcomes that fall back | Probe timeout, `ERA_NEGOTIATION_FAILED` or a rejected probe with a shared legacy version           | Never retry authorization failures or abandoned connections.                                                                                                                                                                     |
 | 3   | Negotiation cache       | None                                                                                               | A definitive answer costs one round trip. Only a server that ignores the probe costs half the discovery budget per connect (2.5 s by default), and reconnects are rare. A cached fallback verdict would never notice an upgrade. |
 | 4   | Reopening listen        | qwen-code reopens it: waits from 1 s, doubling to 60 s; stop on a refusal; refresh after reopening | The SDK never reopens it. Changes made while it was closed are lost, so one listing catches up.                                                                                                                                  |
 | 5   | Dead remote connection  | Marked disconnected after three failed reopen attempts; no timed check                             | HTTP transports never call `onclose`. `ping` is not available on 2026-07-28. Three attempts let a short restart pass without a status change.                                                                                    |
@@ -182,7 +186,7 @@ E2E (`.qwen/e2e-tests/mcp-remote-negotiation.md`), with the CLI run from source:
 
 - `httpUrl` servers with `versionNegotiation: "auto"` negotiate 2026-07-28 with servers that support it, and connect with the 2025 handshake after a probe timeout, a 5xx, an unusable reply or a dropped connection.
 - 401 and 403 to the probe make no second attempt and fail the connect; a 401 records the OAuth requirement, as during `initialize`.
-- Configurations without `"auto"`, `url` servers and stdio servers behave as before.
+- Negotiation for stdio servers, configurations without `"auto"`, and servers using the `url` transport behaves as before. The listen keeper also monitors stdio connections that negotiate 2026-07-28.
 - After a listen stream ends, it is reopened and the tools are listed once; a refusal stops the reopening without changing the status.
 - A 2026-07-28 server whose stream cannot be reopened three times in a row is marked disconnected with a recorded cause.
 - `qwen mcp list` shows servers that need the fallback as connected.

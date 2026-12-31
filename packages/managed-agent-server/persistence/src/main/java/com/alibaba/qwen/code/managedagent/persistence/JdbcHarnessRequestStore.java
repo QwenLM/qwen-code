@@ -256,15 +256,13 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         Set<Key> open = new HashSet<>();
         for (int from = 0; from < all.size(); from += BATCH) {
             List<Key> batch = all.subList(from, Math.min(all.size(), from + BATCH));
-            List<Object> arguments = new ArrayList<>(batch.size() * 2);
-            batch.forEach(key -> {
-                arguments.add(key.tenantId());
-                arguments.add(key.requestId());
-            });
-            // OR equality groups keep the optimizer on the business key; a wide row-constructor IN may not.
+            Map<String, List<String>> ids = new HashMap<>();
+            batch.forEach(key -> ids.computeIfAbsent(key.tenantId(), tenant -> new ArrayList<>()).add(key.requestId()));
+            List<Object> arguments = new ArrayList<>(batch.size() + ids.size());
+            // Per-tenant IN lists keep the optimizer on the business key; a wide row-constructor IN may not.
             jdbc.query("SELECT tenant_id, request_id FROM ma_harness_request WHERE (state = 'PENDING' OR state = 'DELIVERED')"
-                    + " AND (" + String.join(" OR ", Collections.nCopies(batch.size(), "(tenant_id = ? AND request_id = ?)"))
-                    + ")", (RowCallbackHandler) row -> open.add(new Key(row.getString(1), row.getString(2))),
+                    + " AND " + AgentStoreRows.keysByTenant("tenant_id", "request_id", ids, arguments),
+                    (RowCallbackHandler) row -> open.add(new Key(row.getString(1), row.getString(2))),
                     arguments.toArray());
         }
         return open;

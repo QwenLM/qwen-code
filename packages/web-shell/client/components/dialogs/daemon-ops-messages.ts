@@ -8,6 +8,7 @@ import { arPlural, ruPlural } from '../../utils/plural.js';
 import {
   FORK_TO_MANAGED_MESSAGES_AR,
   FORK_TO_MANAGED_MESSAGES_EN,
+  FORK_TO_MANAGED_MESSAGES_JA,
   FORK_TO_MANAGED_MESSAGES_RU,
   FORK_TO_MANAGED_MESSAGES_ZH,
   FORK_TO_MANAGED_MESSAGES_ZH_TW,
@@ -15,6 +16,7 @@ import {
 import {
   WORKTREE_OWNERSHIP_MESSAGES_AR,
   WORKTREE_OWNERSHIP_MESSAGES_EN,
+  WORKTREE_OWNERSHIP_MESSAGES_JA,
   WORKTREE_OWNERSHIP_MESSAGES_RU,
   WORKTREE_OWNERSHIP_MESSAGES_ZH,
   WORKTREE_OWNERSHIP_MESSAGES_ZH_TW,
@@ -22,6 +24,7 @@ import {
 import {
   WORKTREE_CLEANUP_MESSAGES_AR,
   WORKTREE_CLEANUP_MESSAGES_EN,
+  WORKTREE_CLEANUP_MESSAGES_JA,
   WORKTREE_CLEANUP_MESSAGES_RU,
   WORKTREE_CLEANUP_MESSAGES_ZH,
   WORKTREE_CLEANUP_MESSAGES_ZH_TW,
@@ -175,6 +178,156 @@ export const DAEMON_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   ...FORK_TO_MANAGED_MESSAGES_EN,
   ...WORKTREE_OWNERSHIP_MESSAGES_EN,
   ...WORKTREE_CLEANUP_MESSAGES_EN,
+};
+export const DAEMON_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'worktreeOps.filter.label': 'ワークツリーを絞り込む',
+  'worktreeOps.filter.all': 'すべて',
+  'worktreeOps.filter.safe': '削除しても安全です',
+  'worktreeOps.filter.terminalPr': 'マージ/クローズ済み PR',
+  'worktreeOps.filter.noSession': 'セッションなし',
+  'worktreeOps.filter.clean': 'クリーン',
+  'worktreeOps.filter.dirty': 'ダーティ',
+  'worktreeOps.filter.stale7d': '7 日以上非アクティブ',
+  'worktreeOps.filter.stale7dHint':
+    'リンクされたセッションの最新のアクティビティのタイムスタンプに基づきます',
+  'worktreeOps.filter.empty':
+    'このフィルターに一致するワークツリーはありません。',
+  'worktreeOps.badge.mergedPr': 'PR マージ済み',
+  'worktreeOps.badge.closedPr': 'PR クローズ済み',
+  'worktreeOps.badge.runningSession': '実行中のセッション',
+  'worktreeOps.badge.stale7d': '7 日以上非アクティブ',
+  'worktreeOps.badge.safe': '安全',
+  'worktreeOps.select.rowLabel': (v) =>
+    `ワークツリーを選択 ${v?.['name'] ?? ''}`,
+  'worktreeOps.select.selectAllSafe': '安全なものをすべて選択',
+  'worktreeOps.select.clear': '選択をクリア',
+  'worktreeOps.select.summary': (v) =>
+    `${v?.['selected'] ?? 0} 選択中 · ${v?.['safe'] ?? 0} 安全`,
+  'worktreeOps.action.safeRemove': (v) => `安全に削除 (${v?.['count'] ?? 0})`,
+  'worktreeOps.action.removeSelected': (v) =>
+    `選択項目を削除 (${v?.['count'] ?? 0})`,
+  'worktreeOps.block.main': '保護: メインのワークツリーです',
+  'worktreeOps.block.current_workspace':
+    '保護: アクティブなワークスペースのチェックアウトです',
+  'worktreeOps.block.bare': '保護: ベアリポジトリです',
+  'worktreeOps.block.locked': '保護: ロックされたワークツリーです',
+  'worktreeOps.block.running_session':
+    '保護: 実行中のセッションが接続されています',
+  'worktreeOps.block.dirty': '保護: 未コミットの変更があります',
+  'worktreeOps.block.status_pending': 'Git の状態を確認しています…',
+  'worktreeOps.block.status_unavailable':
+    '保護: Git ステータスを取得できません',
+  'worktreeOps.wizard.previewTitle': (v) =>
+    `安全な削除をプレビュー (${v?.['count'] ?? 0})`,
+  'worktreeOps.wizard.previewNotice':
+    '強制削除を使わず、安全と確認できたワークツリーのみを削除します。未コミットの作業、メインのチェックアウト、実行中のセッションは常にスキップされます。',
+  'worktreeOps.wizard.protectedSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 1
+      ? '保護されたワークツリー 1 件を自動的に除外しました'
+      : `${count} 保護されたワークツリーは自動的に除外されます`;
+  },
+  'worktreeOps.wizard.confirmRemove': (v) =>
+    `削除の確認 (${v?.['count'] ?? 0})`,
+  'worktreeOps.wizard.runningTitle': (v) =>
+    `ワークツリーを削除中 (${v?.['completed'] ?? 0}/${v?.['total'] ?? 0})`,
+  'worktreeOps.wizard.stopRemaining': '残りを停止',
+  'worktreeOps.wizard.stopping': '停止中…',
+  'worktreeOps.wizard.summaryTitle': '一括削除の概要',
+  'worktreeOps.wizard.statRemoved': (v) => `削除しました: ${v?.['count'] ?? 0}`,
+  'worktreeOps.wizard.statSkipped': (v) => `スキップ: ${v?.['count'] ?? 0}`,
+  'worktreeOps.wizard.statRefused': (v) => `拒否 / 失敗: ${v?.['count'] ?? 0}`,
+  'worktreeOps.wizard.directoryRemains': (v) =>
+    `${v?.['count'] ?? 0} Git から削除済み（ディレクトリはディスク上に残っています）`,
+  'worktreeOps.wizard.refusedListTitle': '拒否または失敗した項目',
+  'worktreeOps.wizard.skippedListTitle': 'スキップした項目',
+  'worktreeOps.wizard.abortedReason': '実行前に停止しました',
+  'worktreeOps.wizard.done': '完了',
+  'daemonOps.sessions.filterLabel': 'アクティブなセッションをフィルター',
+  'daemonOps.sessions.filter.all': 'すべて',
+  'daemonOps.sessions.filter.running': '実行中',
+  'daemonOps.sessions.filter.evicted': '破棄済み',
+  'daemonOps.sessions.filter.releasable': 'アイドル / 解放可能',
+  'daemonOps.sessions.filter.pending_permissions': '承認待ち',
+  'daemonOps.sessions.filterEmpty':
+    'このフィルターに一致するアクティブなセッションはありません。',
+  'daemonOps.sessions.badge.evicted': (v) => `削除 ${v?.['count'] ?? 0}`,
+  'daemonOps.sessions.badge.queued': (v) => `キュー済み ${v?.['count'] ?? 0}`,
+  'daemonOps.sessions.badge.longHeld': '長期保持',
+  'daemonOps.sessions.badge.pendingPermissions': (v) =>
+    `保留中の承認 ${v?.['count'] ?? 0}`,
+  'daemonOps.sessions.badge.current': '現在のタブ',
+  'daemonOps.sessions.action.open': '開く',
+  'daemonOps.sessions.action.openAria': (v) =>
+    `セッションを開く ${v?.['name'] ?? ''}`,
+  'daemonOps.sessions.action.cancel': 'ターンを停止',
+  'daemonOps.sessions.action.canceling': '停止中…',
+  'daemonOps.sessions.action.confirmCancel': '停止の確認',
+  'daemonOps.sessions.action.cancelPrompt':
+    'このセッションの実行中のターンをキャンセルしますか?',
+  'daemonOps.sessions.action.canceled': 'ターンのキャンセルを要求しました。',
+  'daemonOps.sessions.action.release': 'リリース',
+  'daemonOps.sessions.action.releasing': '解放中…',
+  'daemonOps.sessions.action.confirmRelease': 'リリースの確認',
+  'daemonOps.sessions.action.releasePrompt':
+    'このアイドル状態のセッションをデーモンのメモリからアンロードしますか？保存済みの履歴は保持されます。',
+  'daemonOps.sessions.action.released':
+    'セッションをメモリからアンロードしました。',
+  'daemonOps.sessions.action.releaseCurrentDisabled':
+    'このタブでアクティブです。解放する前にセッションを切り替えてください。',
+  'daemonOps.sessions.action.releaseRunningRefused':
+    'このセッションを解放する前に、実行中のターンを停止してください。',
+  'daemonOps.sessions.action.back': '戻る',
+  'daemonOps.sessions.action.failed': (v) =>
+    `アクションに失敗しました: ${v?.['error'] ?? ''}`,
+  'daemonOps.channel.restart': 'チャネルを再起動',
+  'daemonOps.channel.restarting': '再起動中…',
+  'daemonOps.channel.retry': 'チャンネルを再試行',
+  'daemonOps.channel.restarted': (v) => `再起動: ${v?.['channels'] ?? ''}`,
+  'daemonOps.channel.partialFailure': (v) =>
+    `再起動しました ${v?.['ok'] ?? 0}; 失敗: ${v?.['failed'] ?? ''}`,
+  'daemonOps.channel.noneConfigured':
+    'このワークスペースに設定済みのチャンネルが見つかりません。',
+  'daemonOps.channel.failed': (v) =>
+    `チャンネルの再起動に失敗しました: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': 'ランタイムを停止',
+  'daemonOps.workspaceStop.checking': 'ランタイムを確認しています…',
+  'daemonOps.workspaceStop.confirm': '停止の確認',
+  'daemonOps.workspaceStop.stopping': 'ランタイムを停止しています…',
+  'daemonOps.workspaceStop.recheck': '再チェック',
+  'daemonOps.workspaceStop.cancel': 'キャンセル',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) {
+      return 'Stop this workspace runtime? No active sessions will be interrupted.';
+    }
+    return count === 1
+      ? 'このワークスペースのランタイムを停止しますか? アクティブなセッション 1 件が中断されます。'
+      : `このワークスペースのランタイムを停止しますか? ${count} 件のアクティブなセッションが中断されます。`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': '現在ランタイムを停止できません:',
+  'daemonOps.workspaceStop.notFound':
+    'このワークスペースには停止可能な管理対象ランタイムがありません。',
+  'daemonOps.workspaceStop.unsupported':
+    'このデーモンはワークスペースのランタイムの停止をサポートしていません。',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `プレビュー以降にワークスペースの状態が変更されました (${v?.['error'] ?? ''}）。停止する前に再確認してください。`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) return 'Workspace runtime stopped.';
+    return count === 1
+      ? 'ワークスペースランタイムが停止しました (1 件のセッションを終了しました)。'
+      : `ワークスペースランタイムが停止しました (${count} 件のセッションを閉じました)。`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `ランタイムの停止が正常に完了しませんでした: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `ランタイムを停止できませんでした: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `ランタイムの検査に失敗しました: ${v?.['error'] ?? ''}`,
+  ...FORK_TO_MANAGED_MESSAGES_JA,
+  ...WORKTREE_OWNERSHIP_MESSAGES_JA,
+  ...WORKTREE_CLEANUP_MESSAGES_JA,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {

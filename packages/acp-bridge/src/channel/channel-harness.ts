@@ -27,6 +27,7 @@ import {
 } from './channel-startup.js';
 import { BridgeTimeoutError, SERVE_CONTROL_EXT_METHODS } from '../status.js';
 import { terminateChannel } from './channel-transport.js';
+import { requestChild } from './request-child.js';
 import {
   AcpChildCapacityExceededError,
   WorkspaceDrainingError,
@@ -289,6 +290,7 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     ci: HarnessChannel,
     fn: () => Promise<T>,
     recordUse = true,
+    retireOnTimeout = true,
   ): Promise<T> {
     if (options.isRuntimeStopping())
       throw new WorkspaceDrainingError(options.boundWorkspace ?? '');
@@ -300,7 +302,9 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     try {
       return await fn();
     } catch (error) {
-      await retireChannelOnTimeout(ci, error, 'workspace control timeout');
+      if (retireOnTimeout) {
+        await retireChannelOnTimeout(ci, error, 'workspace control timeout');
+      }
       throw error;
     } finally {
       if (recordUse) ci.lastUsedAt = Date.now();
@@ -711,26 +715,33 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       sessionId: string,
       req: ChangeSessionCwdRequest,
     ) {
-      return channel.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionCd, {
-        sessionId,
-        path: req.path,
-        ...(req.allowedRoots ? { allowedRoots: req.allowedRoots } : {}),
-        ...(req.managedRelocation
-          ? { managedRelocation: req.managedRelocation }
-          : {}),
-        ...(req.conversationDirectoryExpectation
-          ? {
-              conversationDirectoryExpectation:
-                req.conversationDirectoryExpectation,
-            }
-          : {}),
-      });
+      return requestChild(
+        channel.connection,
+        SERVE_CONTROL_EXT_METHODS.sessionCd,
+        {
+          sessionId,
+          path: req.path,
+          ...(req.allowedRoots ? { allowedRoots: req.allowedRoots } : {}),
+          ...(req.managedRelocation
+            ? { managedRelocation: req.managedRelocation }
+            : {}),
+          ...(req.conversationDirectoryExpectation
+            ? {
+                conversationDirectoryExpectation:
+                  req.conversationDirectoryExpectation,
+              }
+            : {}),
+        },
+      );
     },
     executeShell(
       command: string,
       cwd: string,
       onOutput: (event: ShellOutputEvent) => void,
       signal: AbortSignal,
+      shellOptions?: {
+        sessionRoot?: string;
+      },
     ) {
       return ShellExecutionService.execute(
         command,
@@ -738,7 +749,13 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         onOutput,
         signal,
         false,
-        { terminalWidth: 120, terminalHeight: 40 },
+        {
+          terminalWidth: 120,
+          terminalHeight: 40,
+          ...(shellOptions?.sessionRoot && shellOptions.sessionRoot !== cwd
+            ? { sessionRoot: shellOptions.sessionRoot }
+            : {}),
+        },
         { streamStdout: true },
       );
     },
@@ -782,11 +799,12 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         }
       }
     },
-    terminate(channel: HarnessChannel) {
+    terminate(channel: HarnessChannel, daemonShutdown = false) {
       return terminateChannel(
         channel.channel,
         initTimeoutMs,
         'bridge shutdown',
+        daemonShutdown,
       );
     },
   };

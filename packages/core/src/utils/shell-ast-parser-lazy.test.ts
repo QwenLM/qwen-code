@@ -206,6 +206,64 @@ describe('shellAstParser lazy runtime', () => {
     expect(deleteParser).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    { scenario: 'a known write', commandName: 'mkdir', expected: 'write' },
+    { scenario: 'a read-only node', commandName: 'pwd', expected: 'unknown' },
+    { scenario: 'a tree error', commandName: null, expected: 'unknown' },
+  ])(
+    'classifies an uncertain parse with $scenario as $expected',
+    async ({ commandName, expected }) => {
+      mockWasmReads();
+      const name = { type: 'command_name', text: commandName, childCount: 0 };
+      const statement = {
+        type: 'command',
+        childCount: 1,
+        namedChildren: [name],
+        child: () => name,
+        childForFieldName: (field: string) => (field === 'name' ? name : null),
+        fieldNameForChild: () => 'name',
+      };
+
+      class ParserMock {
+        static init = vi.fn(async () => undefined);
+        static Language = { load: vi.fn(async () => ({})) };
+
+        setLanguage = vi.fn();
+        parse = vi.fn(() => ({
+          rootNode: {
+            hasError: false,
+            namedChildCount: 1,
+            get namedChildren() {
+              if (commandName === null)
+                throw new Error('tree evaluation failed');
+              return [statement];
+            },
+          },
+          delete: vi.fn(),
+        }));
+      }
+
+      vi.doMock('web-tree-sitter', () => ({ default: ParserMock }));
+      const fallback = vi
+        .spyOn(
+          await import('./shellReadOnlyChecker.js'),
+          'isShellCommandReadOnly',
+        )
+        .mockReturnValue(true);
+      const parser = await import('./shellAstParser.js');
+      const input = '# synthetic parser input\r';
+
+      expect(await parser.classifyShellCommandSafety(input)).toBe(expected);
+      expect(
+        await parser.classifyShellCommandSafetyInDirectory(input, repoRoot),
+      ).toBe(expected);
+      expect(
+        await parser.isShellCommandReadOnlyASTInDirectory(input, repoRoot),
+      ).toBe(false);
+      expect(fallback).not.toHaveBeenCalled();
+    },
+  );
+
   it('releases each parsed tree exactly once', async () => {
     mockWasmReads();
     const deleteTree = vi.fn();

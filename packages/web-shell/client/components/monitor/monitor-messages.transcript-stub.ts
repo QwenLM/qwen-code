@@ -11,3 +11,4 @@ export const MONITOR_MESSAGES_ZH: Messages = {};
 export const MONITOR_MESSAGES_ZH_TW: Messages = {};
 export const MONITOR_MESSAGES_RU: Messages = {};
 export const MONITOR_MESSAGES_AR: Messages = {};
+export const MONITOR_MESSAGES_JA: Messages = {};

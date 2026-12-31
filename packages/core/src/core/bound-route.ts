@@ -5,6 +5,7 @@
  */
 
 import type { Config } from '../config/config.js';
+import type { ChatChannelSnapshot } from './llm-chat-channel.js';
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
@@ -16,11 +17,12 @@ export interface BoundContentGeneratorRoute {
 }
 
 export interface RequestOverrides {
-  contentGenerator: ContentGenerator;
+  contentGenerator?: ContentGenerator;
   contentGeneratorConfig?: ContentGeneratorConfig;
   retryAuthType?: string;
   retryErrorCodes?: readonly number[];
   allowPersistentRetry?: boolean;
+  channelSnapshot?: ChatChannelSnapshot;
 }
 
 export interface ExactRouteSpec {
@@ -57,6 +59,7 @@ export function buildRequestOverrides(
   exactRoute: ExactRouteSpec | undefined,
   boundRoute: BoundContentGeneratorRoute | undefined,
   allowPreparedPersistentRetry: boolean,
+  channelSnapshot?: ChatChannelSnapshot,
 ): RequestOverrides | undefined {
   if (exactRoute) {
     return {
@@ -65,6 +68,7 @@ export function buildRequestOverrides(
       retryAuthType: exactRoute.retryAuthType,
       retryErrorCodes: exactRoute.retryErrorCodes,
       allowPersistentRetry: allowPreparedPersistentRetry,
+      ...(channelSnapshot ? { channelSnapshot } : {}),
     };
   }
   if (boundRoute) {
@@ -74,7 +78,11 @@ export function buildRequestOverrides(
       retryAuthType: boundRoute.contentGeneratorConfig?.authType,
       retryErrorCodes: boundRoute.contentGeneratorConfig?.retryErrorCodes,
       allowPersistentRetry: true,
+      ...(channelSnapshot ? { channelSnapshot } : {}),
     };
+  }
+  if (channelSnapshot) {
+    return { allowPersistentRetry: true, channelSnapshot };
   }
   return undefined;
 }

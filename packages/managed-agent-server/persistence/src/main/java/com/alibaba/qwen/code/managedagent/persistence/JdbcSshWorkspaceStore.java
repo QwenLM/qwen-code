@@ -27,11 +27,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
 public class JdbcSshWorkspaceStore
         implements SshWorkspaceStore {
+    static final int MAX_REGISTRATION_JSON_BYTES = 65_535;
+    private static final Set<String> IDENTITY_KEYS = Set.of("root", "hostId", "device", "inode", "birthTime");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /**
@@ -142,10 +145,17 @@ public class JdbcSshWorkspaceStore
     }
 
     public void reserve(Intent intent, String owner, Map<String, Object> registration) {
+        Map<String, Object> identity = SshWorkspaceStore.object(registration, "identity");
+        if (!IDENTITY_KEYS.equals(identity.keySet())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        String encodedRegistration = encode(registration);
+        if (encodedRegistration.getBytes(StandardCharsets.UTF_8).length > MAX_REGISTRATION_JSON_BYTES) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         transaction.executeWithoutResult(status -> {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, intent.tenantId());
+            LocalStorageOwners.lockGuards(jdbc, intent.tenantId(), physicalIdentity(identity));
             requireClaim(intent, owner);
-            Map<String, Object> identity = SshWorkspaceStore.object(registration, "identity");
             LocalStorageOwners.requireNonOverlapping(jdbc, physicalIdentity(identity));
             String physical = physicalKey(identity);
             String root = SshWorkspaceStore.string(identity, "root");
@@ -163,8 +173,8 @@ public class JdbcSshWorkspaceStore
                             + " storage_kind, registration_state, registration_revision, registration_json)"
                             + " VALUES (?, ?, ?, 'SSH_LOCAL', 'FENCE_ONLY', 1, ?)"
                             + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id",
-                    intent.tenantId(), intent.storageId(), bytes(physical), encode(registration));
-            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE operation_ref = ?", encode(registration),
+                    intent.tenantId(), intent.storageId(), bytes(physical), encodedRegistration);
+            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE operation_ref = ?", encodedRegistration,
                     bytes(operationKey(intent.tenantId(), intent.operationId())));
         });
     }

@@ -11,7 +11,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { signedManagedHeaders } from '../packages/cli/src/serve/managed-local-web.js';
+import { signedManagedHeaders } from '../packages/serve/src/managed-local-web.js';
 
 const publicSessions = '/v1/agents/sessions';
 const workspaceFiles = '/api/agent/web-shell/v1/workspaces/files';

@@ -154,6 +154,151 @@ export const TRAJECTORY_WINDOW_MESSAGES_EN: Record<string, WindowMessage> = {
   'trajectory.detail.lifecycle': 'Lifecycle',
   'trajectory.detail.copySection': (v) => `Copy ${v?.section ?? ''}`,
 };
+export const TRAJECTORY_WINDOW_MESSAGES_JA: Record<string, WindowMessage> = {
+  'trajectory.empty': 'このセッションにはまだ記録がありません。',
+  'trajectory.noTiming':
+    'これらの記録にはリクエストやツールの所要時間が記録されていません。',
+  'trajectory.loadingPages': (v) =>
+    `レコードを読み込み中… (現時点で ${v?.pages ?? 0} ページ)`,
+  'trajectory.olderFailed': (v) =>
+    `以前のレコードを読み込めませんでした: ${v?.message ?? ''}`,
+  'trajectory.olderPartial':
+    '以前のレコードは一部しか読み込めなかったため、除外されています。',
+  'trajectory.loadFailed': (v) =>
+    `トランスクリプトを読み取れませんでした: ${v?.message ?? ''}`,
+  'trajectory.partial':
+    'このトランスクリプトの一部を読み取れなかったため、欠落している記録があります。',
+  'trajectory.trend.time': '所要時間',
+  'trajectory.trend.tokens': 'トークン',
+  'trajectory.trend.context': 'コンテキスト',
+  'trajectory.trend.tokensSource':
+    '読み込み済みメインリクエスト · 使用量: 入力 + 出力トークン',
+  'trajectory.trend.contextSource':
+    '読み込み済みメインリクエスト · 入力トークン（占有量ではありません） · ↓ 圧縮 (~ 推定)',
+  'trajectory.trend.missing': '未記録',
+  'trajectory.trend.compression': '圧縮',
+  'trajectory.trend.insights': 'インサイト',
+  'trajectory.trend.scope': '読み込み済みメインセッション · ルール一致のみ',
+  'trajectory.trend.first': '最初のトークン ≥ 5 秒',
+  'trajectory.trend.growth': '入力トークン ≥ 2×（+1000 以上）',
+  'trajectory.trend.read': '同じ読み取りパス',
+  'trajectory.trend.failure': '同じコマンドが失敗しました',
+  'trajectory.summary.scope': '読み込み済みウィンドウ',
+  'trajectory.summary.coverage':
+    '計測された区間のみが対象です。重複はカテゴリごとに 1 回としてカウントし、カテゴリ間は合算しません。',
+  'trajectory.summary.usage': (v) =>
+    `トークンを報告したメインリクエスト: ${v?.count}`,
+  'trajectory.summary.partialUsage': (v) =>
+    `報告された入力: ${v?.input} · 出力: ${v?.output} · 両方: ${v?.complete}。各合計は報告対象のリクエストのみを集計します。トークンランキングで使用する値: ${v?.complete} 両方を報告します。`,
+  'trajectory.summary.io': '入力 / 出力 / キャッシュ入力',
+  'trajectory.summary.longest': '最長の呼び出し',
+  'trajectory.summary.mostTokens': 'トークン数最多 · 入力 + 出力',
+  'trajectory.filter.slow': '低速の呼び出し',
+  'trajectory.filter.noLimit': 'しきい値なし',
+  'trajectory.filter.firstToken': '最初のトークン > 2 秒',
+  'trajectory.summary.elapsed': '経過',
+  'trajectory.summary.active': 'アクティブ',
+  'trajectory.summary.model': 'モデル',
+  'trajectory.summary.requests': (v) => `${v?.count ?? 0} リクエスト`,
+  'trajectory.summary.tools': (v) => `${v?.count ?? 0} ツール`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} リクエスト · ${`${v?.tools ?? 0} ツール`} · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${`${v?.tools ?? 0} ツール`} · ${v?.duration ?? ''}`,
+  'trajectory.summary.tokens': 'トークン',
+  'trajectory.summary.failed': (v) => `${v?.count ?? 0} 失敗`,
+  'trajectory.summary.failedFilter': '失敗したレコードのみ表示',
+  'trajectory.pill.live': 'ライブ',
+  'trajectory.pill.connecting': '接続中…',
+  'trajectory.pill.reconnecting': '再接続中…',
+  'trajectory.pill.paused': '一時停止中',
+  'trajectory.pill.returning': '更新中…',
+  'trajectory.pill.history': '前のウィンドウ',
+  'trajectory.pill.pause': '追従を一時停止',
+  'trajectory.pill.resume': '最新に戻る',
+  'trajectory.jumpLatest': '最新へ移動',
+  'trajectory.jumpLatest.updated': '新しい実行が届きました',
+  'trajectory.warnings': '警告',
+  'trajectory.about': 'このビューについて',
+  'trajectory.about.scope': (v) =>
+    `合計は読み込み済みのレコードが対象です: ${`${v?.pages ?? 0} ページ`}, ${`${v?.turns ?? 0} ターン`}. 選択やズームでは変更されません。`,
+  'trajectory.about.tokens':
+    'トークン: メインセッションの入力 → 出力。キャッシュされた入力は入力に含まれます。',
+  'trajectory.about.numbering':
+    'リクエスト番号は読み込まれたレコードの先頭から数えます。',
+  'trajectory.boundary.earlier': '以前のレコードは読み込まれません',
+  'trajectory.boundary.loadEarlier': '以前を読み込む',
+  'trajectory.boundary.start': 'セッション開始',
+  'trajectory.boundary.newer': 'より新しいレコード',
+  'trajectory.window.outside':
+    'このウィンドウ外の以前のレコードは読み込まれません。',
+  'trajectory.window.return': '最新に戻る',
+  'trajectory.window.released':
+    'より新しいナビゲーションブックマークが解放されました。最新に戻ると、より新しいレコードを読めます。',
+  'trajectory.window.changed':
+    '期間が変更されました。レコードを選択して確認してください。',
+  'trajectory.window.failed':
+    'ナビゲーションに失敗しました。表示中のウィンドウはそのまま保持されます。',
+  'trajectory.window.expired':
+    'この履歴スナップショットは利用できません。最新に戻ってください。',
+  'trajectory.window.protocol':
+    '履歴を継続できませんでした: ページカーソルが進みませんでした。最新に戻ってください。',
+  'trajectory.window.budget':
+    '履歴カーソルがナビゲーションの上限を超えています。最新に戻ってください。',
+  'trajectory.detail.back': '記録に戻る',
+  'trajectory.detail.previous': '前のレコード',
+  'trajectory.detail.next': '次のレコード',
+  'trajectory.link.open': '軌跡に表示',
+  'trajectory.link.chat': 'チャットに表示',
+  'trajectory.link.missing':
+    '現在のセッションの読み込み済み履歴に一意の一致がありません。',
+  'trajectory.detail.raw': '生の JSON',
+  'trajectory.detail.path': 'パス',
+  'trajectory.detail.pattern': '検索パターン',
+  'trajectory.detail.parallel': '並列ツール',
+  'trajectory.detail.wall': 'グループの経過時間',
+  'trajectory.detail.notRecorded': '未記録',
+  'trajectory.detail.generating': (v) => `${v?.duration ?? ''} 生成中`,
+  'trajectory.detail.tokens': 'トークン',
+  'trajectory.detail.steps': 'ステップ',
+  'trajectory.detail.tools': 'ツール',
+  'trajectory.detail.modelTime': 'モデル時間',
+  'trajectory.detail.wallTime': '実時間',
+  'trajectory.detail.dispatchWait': 'ディスパッチ待機時間',
+  'trajectory.detail.claimWait': 'ハーネスの取得',
+  'trajectory.detail.harnessQueueWait': 'ハーネスのキュー',
+  'trajectory.detail.harnessExecution': 'ハーネスの実行',
+  'trajectory.detail.dispatchAttempts': 'ディスパッチ試行回数',
+  'trajectory.detail.approvalWait': '承認待ち',
+  'trajectory.detail.runtimeWait': 'ランタイム待機',
+  'trajectory.detail.brokerDispatch': 'ブローカーディスパッチ',
+  'trajectory.detail.toolExecution': 'ツール実行',
+  'trajectory.detail.resultDelivery': '結果の配信',
+  'trajectory.detail.openTrace': 'トレースを開く',
+  'trajectory.detail.environmentSetup': '環境セットアップ',
+  'trajectory.detail.phaseBreakdown': 'フェーズ別内訳',
+  'trajectory.badge.env': '環境',
+  'trajectory.phase.environment': '環境セットアップ',
+  'trajectory.phase.failed': '失敗',
+  'trajectory.phase.status.ready': '準備完了',
+  'trajectory.phase.status.failed': '失敗',
+  'trajectory.turnPhase.env': (v) => `環境 ${v?.duration ?? ''}`,
+  'trajectory.turnPhase.dispatch': (v) => `待機 ${v?.duration ?? ''}`,
+  'trajectory.toolPhase.overhead': (v) => `待機 ${v?.duration ?? ''}`,
+  'trajectory.legend.environment': '環境セットアップ',
+  'trajectory.inspector.turnId': 'ターン ID',
+  'trajectory.inspector.traceId': 'トレース ID',
+  'trajectory.detail.resize': '詳細のサイズ変更',
+  'trajectory.detail.tokenCounts': (v) =>
+    `${v?.input ?? 0} 入力 · ${v?.cached ?? 0} キャッシュ済み · ${v?.output ?? 0} 出力`,
+  'trajectory.detail.input': '入力',
+  'trajectory.detail.output': '出力',
+  'trajectory.detail.text': 'テキスト',
+  'trajectory.detail.other': 'その他の引数とメタデータ',
+  'trajectory.detail.identifiers': '識別子',
+  'trajectory.detail.lifecycle': 'ライフサイクル',
+  'trajectory.detail.copySection': (v) => `コピー ${v?.section ?? ''}`,
+};
 
 export const TRAJECTORY_WINDOW_MESSAGES_ZH: Record<string, WindowMessage> = {
   'trajectory.empty': '这个会话还没有记录。',

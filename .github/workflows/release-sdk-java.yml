@@ -17,6 +17,7 @@ env:
   SDK_DIRECTORY: 'packages/sdk-java/qwencode'
   SDK_VERSION: '0.1.0-alpha'
   RELEASE_TAG: 'sdk-java-v0.1.0-alpha'
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
 jobs:
   prepare:
@@ -27,6 +28,7 @@ jobs:
       contents: 'read'
     outputs:
       release_sha: '${{ steps.preflight.outputs.release_sha }}'
+      historical_broker_sha: '${{ steps.preflight.outputs.historical_broker_sha }}'
       tag_state: '${{ steps.preflight.outputs.tag_state }}'
       artifact_state: '${{ steps.preflight.outputs.artifact_state }}'
     steps:
@@ -82,6 +84,11 @@ jobs:
             fi
             git checkout --detach "${tag_commit}"
             tag_state='resume'
+            # Only tagged ancestors of this fixed pre-gate main snapshot qualify.
+            if [[ "${RELEASE_TAG}" == 'sdk-java-v0.1.0-alpha' && "${tag_commit}" != "${CURRENT_SHA}" ]] &&
+              git merge-base --is-ancestor "${tag_commit}" df604f8edcbbf71ad1bfbf0f954ff793282433ea; then
+              echo "historical_broker_sha=${tag_commit}" >> "${GITHUB_OUTPUT}"
+            fi
           fi
 
           actual_version=$(mvn --batch-mode --no-transfer-progress -f "${SDK_DIRECTORY}/pom.xml" help:evaluate -Dexpression=project.version -q -DforceStdout)
@@ -131,18 +138,22 @@ jobs:
     uses: './.github/workflows/sdk-java.yml'
     with:
       ref: '${{ needs.prepare.outputs.release_sha }}'
+      historical_broker_sha: '${{ needs.prepare.outputs.historical_broker_sha }}'
 
-  release:
+  # ---------------------------------------------------------------------------
+  # Read-only release build, Node/daemon E2E verification, and digest manifest
+  # (zero Maven Central / GPG credentials, no production-release environment).
+  # ---------------------------------------------------------------------------
+  verify_release:
     needs:
       - 'prepare'
       - 'java_checks'
     runs-on: 'ubuntu-latest'
     timeout-minutes: 60
-    environment:
-      name: "${{ inputs.dry_run && 'sdk-java-dry-run' || 'production-release' }}"
-      url: '${{ github.server_url }}/${{ github.repository }}/releases'
     permissions:
-      contents: 'write'
+      contents: 'read'
+    outputs:
+      artifact_sha256: '${{ steps.artifact_digest.outputs.sha256 }}'
     steps:
       - name: 'Checkout checked release source'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -150,6 +161,14 @@ jobs:
           ref: '${{ needs.prepare.outputs.release_sha }}'
           fetch-depth: 0
           persist-credentials: false
+
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+        run: |-
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "${actual_sha}" == "${RELEASE_SHA}" ]] || { echo "::error::Checked out ${actual_sha}, expected ${RELEASE_SHA}"; exit 1; }
 
       - name: 'Set up Java'
         uses: 'actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654' # v5.2.0
@@ -164,45 +183,6 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-
-      - name: 'Verify release tag has not changed'
-        env:
-          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
-          TAG_STATE: '${{ needs.prepare.outputs.tag_state }}'
-        run: |-
-          set -euo pipefail
-          direct_tag=$(git ls-remote --refs --tags origin "refs/tags/${RELEASE_TAG}" | cut -f1)
-          if [[ "${TAG_STATE}" == 'new' ]]; then
-            if [[ -n "${direct_tag}" ]]; then
-              echo 'Release tag appeared during validation; rerun to validate its source.' >&2
-              exit 1
-            fi
-          else
-            peeled_tag=$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}^{}" | cut -f1)
-            if [[ "${peeled_tag}" != "${RELEASE_SHA}" ]]; then
-              echo 'Release tag no longer points to the checked source commit.' >&2
-              exit 1
-            fi
-          fi
-
-      - name: 'Require publishing credentials'
-        if: "${{ !inputs.dry_run && needs.prepare.outputs.artifact_state == 'missing' }}"
-        env:
-          CENTRAL_USERNAME: '${{ secrets.CENTRAL_USERNAME }}'
-          CENTRAL_PASSWORD: '${{ secrets.CENTRAL_PASSWORD }}'
-          MAVEN_GPG_PRIVATE_KEY: '${{ secrets.MAVEN_GPG_PRIVATE_KEY }}'
-          MAVEN_GPG_PASSPHRASE: '${{ secrets.MAVEN_GPG_PASSPHRASE }}'
-        run: |-
-          set -euo pipefail
-          missing=()
-          [[ -n "${CENTRAL_USERNAME}" ]] || missing+=('CENTRAL_USERNAME')
-          [[ -n "${CENTRAL_PASSWORD}" ]] || missing+=('CENTRAL_PASSWORD')
-          [[ -n "${MAVEN_GPG_PRIVATE_KEY}" ]] || missing+=('MAVEN_GPG_PRIVATE_KEY')
-          [[ -n "${MAVEN_GPG_PASSPHRASE}" ]] || missing+=('MAVEN_GPG_PASSPHRASE')
-          if (( ${#missing[@]} > 0 )); then
-            printf 'Missing production-release environment secret: %s\n' "${missing[@]}" >&2
-            exit 1
-          fi
 
       - name: 'Verify release build'
         working-directory: '${{ env.SDK_DIRECTORY }}'
@@ -228,20 +208,168 @@ jobs:
             exit 1
           fi
 
+      - name: 'Record verified Java SDK manifest'
+        id: 'artifact_digest'
+        run: |-
+          set -euo pipefail
+          stage_dir="${RUNNER_TEMP}/sdk-java-release"
+          rm -rf "${stage_dir}"
+          mkdir -p "${stage_dir}"
+          cp "${SDK_DIRECTORY}/pom.xml" "${stage_dir}/pom.xml"
+          for suffix in '' '-sources' '-javadoc'; do
+            jar_name="qwencode-sdk-${SDK_VERSION}${suffix}.jar"
+            jar_path="${SDK_DIRECTORY}/target/${jar_name}"
+            [[ -f "${jar_path}" && ! -L "${jar_path}" && -s "${jar_path}" ]] || { echo "::error::Missing verified jar ${jar_path}"; exit 1; }
+            cp "${jar_path}" "${stage_dir}/${jar_name}"
+          done
+          cd "${stage_dir}"
+          LC_ALL=C sha256sum \
+            pom.xml \
+            "qwencode-sdk-${SDK_VERSION}.jar" \
+            "qwencode-sdk-${SDK_VERSION}-sources.jar" \
+            "qwencode-sdk-${SDK_VERSION}-javadoc.jar" \
+            > SHA256SUMS
+          echo "sha256=$(sha256sum SHA256SUMS | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+
+      - name: 'Upload verified Java SDK manifest'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'sdk-java-release-manifest'
+          path: '${{ runner.temp }}/sdk-java-release'
+          retention-days: 1
+          if-no-files-found: 'error'
+          overwrite: true
+
+  # ---------------------------------------------------------------------------
+  # Protected signing and Maven Central publisher (zero Node/pnpm/E2E tests;
+  # dry runs never enter production-release).
+  # ---------------------------------------------------------------------------
+  publish:
+    needs:
+      - 'prepare'
+      - 'java_checks'
+      - 'verify_release'
+    if: '${{ !inputs.dry_run }}'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 60
+    environment:
+      name: 'production-release'
+      url: '${{ github.server_url }}/${{ github.repository }}/releases'
+    permissions:
+      contents: 'write'
+    steps:
+      - name: 'Validate candidate SHA and artifact metadata'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+          ARTIFACT_SHA256: '${{ needs.verify_release.outputs.artifact_sha256 }}'
+          TAG_STATE: '${{ needs.prepare.outputs.tag_state }}'
+          ARTIFACT_STATE: '${{ needs.prepare.outputs.artifact_state }}'
+        run: |-
+          set -euo pipefail
+          [[ "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid release_sha: ${RELEASE_SHA}"; exit 1; }
+          [[ "${ARTIFACT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid artifact_sha256: ${ARTIFACT_SHA256}"; exit 1; }
+          [[ "${TAG_STATE}" =~ ^(new|resume)$ ]] || { echo "::error::Invalid tag_state: ${TAG_STATE}"; exit 1; }
+          [[ "${ARTIFACT_STATE}" =~ ^(missing|published)$ ]] || { echo "::error::Invalid artifact_state: ${ARTIFACT_STATE}"; exit 1; }
+
+      - name: 'Checkout checked release source'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.prepare.outputs.release_sha }}'
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+        run: |-
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "${actual_sha}" == "${RELEASE_SHA}" ]] || { echo "::error::Checked out ${actual_sha}, expected ${RELEASE_SHA}"; exit 1; }
+
+      - name: 'Download verified Java SDK manifest'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'sdk-java-release-manifest'
+          path: '${{ runner.temp }}/sdk-java-release'
+
+      - name: 'Verify artifact SHA-256 digests'
+        id: 'verify_artifact'
+        env:
+          ARTIFACT_SHA256: '${{ needs.verify_release.outputs.artifact_sha256 }}'
+        run: |-
+          set -euo pipefail
+          stage_dir="${RUNNER_TEMP}/sdk-java-release"
+          cd "${stage_dir}"
+          actual_files="$(find . -maxdepth 2 -not -path . | sed 's|^\./||' | LC_ALL=C sort)"
+          expected_files="$(printf '%s\n' \
+            'SHA256SUMS' \
+            'pom.xml' \
+            "qwencode-sdk-${SDK_VERSION}.jar" \
+            "qwencode-sdk-${SDK_VERSION}-javadoc.jar" \
+            "qwencode-sdk-${SDK_VERSION}-sources.jar" \
+            | LC_ALL=C sort)"
+          [[ "${actual_files}" == "${expected_files}" ]] || { echo "::error::Unexpected files in sdk-java-release-manifest: ${actual_files}"; exit 1; }
+          while IFS= read -r f; do
+            [[ -f "${f}" && ! -L "${f}" ]] || { echo "::error::Artifact ${f} is missing or symlinked."; exit 1; }
+          done <<< "${expected_files}"
+          printf '%s  SHA256SUMS\n' "${ARTIFACT_SHA256}" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          cmp -s "${GITHUB_WORKSPACE}/${SDK_DIRECTORY}/pom.xml" "${stage_dir}/pom.xml" || { echo '::error::Checked-out pom.xml does not match verified manifest.'; exit 1; }
+
+      - name: 'Verify release tag has not changed'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+          TAG_STATE: '${{ needs.prepare.outputs.tag_state }}'
+        run: |-
+          set -euo pipefail
+          direct_tag=$(git ls-remote --refs --tags origin "refs/tags/${RELEASE_TAG}" | cut -f1)
+          if [[ "${TAG_STATE}" == 'new' ]]; then
+            if [[ -n "${direct_tag}" ]]; then
+              echo 'Release tag appeared during validation; rerun to validate its source.' >&2
+              exit 1
+            fi
+          else
+            peeled_tag=$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}^{}" | cut -f1)
+            if [[ "${peeled_tag}" != "${RELEASE_SHA}" ]]; then
+              echo 'Release tag no longer points to the checked source commit.' >&2
+              exit 1
+            fi
+          fi
+
+      - name: 'Require publishing credentials'
+        if: "${{ needs.prepare.outputs.artifact_state == 'missing' }}"
+        env:
+          CENTRAL_USERNAME: '${{ secrets.CENTRAL_USERNAME }}'
+          CENTRAL_PASSWORD: '${{ secrets.CENTRAL_PASSWORD }}'
+          MAVEN_GPG_PRIVATE_KEY: '${{ secrets.MAVEN_GPG_PRIVATE_KEY }}'
+          MAVEN_GPG_PASSPHRASE: '${{ secrets.MAVEN_GPG_PASSPHRASE }}'
+        run: |-
+          set -euo pipefail
+          missing=()
+          [[ -n "${CENTRAL_USERNAME}" ]] || missing+=('CENTRAL_USERNAME')
+          [[ -n "${CENTRAL_PASSWORD}" ]] || missing+=('CENTRAL_PASSWORD')
+          [[ -n "${MAVEN_GPG_PRIVATE_KEY}" ]] || missing+=('MAVEN_GPG_PRIVATE_KEY')
+          [[ -n "${MAVEN_GPG_PASSPHRASE}" ]] || missing+=('MAVEN_GPG_PASSPHRASE')
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing production-release environment secret: %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+
       - name: 'Create and push release tag'
-        if: "${{ !inputs.dry_run && needs.prepare.outputs.tag_state == 'new' }}"
+        if: "${{ needs.prepare.outputs.tag_state == 'new' }}"
         env:
           GH_TOKEN: '${{ github.token }}'
         run: |-
           set -euo pipefail
+          git config core.hooksPath /dev/null
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git tag -a "${RELEASE_TAG}" -m "Java SDK ${SDK_VERSION}"
           gh auth setup-git
-          git push origin "refs/tags/${RELEASE_TAG}"
+          git push --no-verify origin "refs/tags/${RELEASE_TAG}"
 
       - name: 'Configure Maven Central publishing'
-        if: "${{ !inputs.dry_run && needs.prepare.outputs.artifact_state == 'missing' }}"
+        if: "${{ needs.prepare.outputs.artifact_state == 'missing' }}"
         uses: 'actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654' # v5.2.0
         with:
           distribution: 'temurin'
@@ -255,16 +383,15 @@ jobs:
           gpg-passphrase: 'MAVEN_GPG_PASSPHRASE'
 
       - name: 'Publish signed artifacts to Maven Central'
-        if: "${{ !inputs.dry_run && needs.prepare.outputs.artifact_state == 'missing' }}"
+        if: "${{ needs.prepare.outputs.artifact_state == 'missing' }}"
         working-directory: '${{ env.SDK_DIRECTORY }}'
         env:
           MAVEN_GPG_PASSPHRASE: '${{ secrets.MAVEN_GPG_PASSPHRASE }}'
           MAVEN_USERNAME: '${{ secrets.CENTRAL_USERNAME }}'
           MAVEN_PASSWORD: '${{ secrets.CENTRAL_PASSWORD }}'
-        run: 'mvn --batch-mode --no-transfer-progress -DskipTests deploy'
+        run: 'mvn --batch-mode --no-transfer-progress -DskipTests -Dcheckstyle.skip=true -Djacoco.skip=true deploy'
 
       - name: 'Verify Maven Central availability'
-        if: '${{ !inputs.dry_run }}'
         run: |-
           set -euo pipefail
           artifact_url="https://repo1.maven.org/maven2/com/alibaba/qwencode-sdk/${SDK_VERSION}/qwencode-sdk-${SDK_VERSION}.pom"
@@ -280,7 +407,6 @@ jobs:
           exit 1
 
       - name: 'Create GitHub Release'
-        if: '${{ !inputs.dry_run }}'
         env:
           GH_TOKEN: '${{ github.token }}'
         run: |-

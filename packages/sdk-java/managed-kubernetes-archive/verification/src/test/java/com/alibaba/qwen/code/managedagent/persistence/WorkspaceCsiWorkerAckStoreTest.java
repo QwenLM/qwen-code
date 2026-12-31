@@ -252,7 +252,7 @@ public class WorkspaceCsiWorkerAckStoreTest {
         var admission = new ToolPublicationAdmissionStore(jdbc, manager, managed, data);
         var transport = mock(RuntimeTransport.class);
         var store = new WorkspaceCsiWorkerAckStore(source, manager, bindings, sessions, executions, admission, transport, Duration.ofSeconds(1));
-        JsonNode wire = JSON.readTree(root().resolve("packages/cli/src/serve/contracts/managed-csi-worker-ack-v1.fixtures.json").toFile());
+        JsonNode wire = JSON.readTree(root().resolve("packages/serve/src/contracts/managed-csi-worker-ack-v1.fixtures.json").toFile());
         ObjectNode publication = (ObjectNode) JSON.readTree(root().resolve("packages/core/src/managed-runtime/contracts/managed-tool-publication-v1.fixtures.json")
                 .toFile()).path("cases").get(0).path("value").deepCopy();
         ObjectNode response = (ObjectNode) wire.path("response").deepCopy();
@@ -311,7 +311,7 @@ public class WorkspaceCsiWorkerAckStoreTest {
 
     private static Path root() {
         for (Path path = Path.of("").toAbsolutePath(); path != null; path = path.getParent()) {
-            if (Files.exists(path.resolve("packages/cli/src/serve/contracts/managed-csi-worker-ack-v1.fixtures.json"))) {
+            if (Files.exists(path.resolve("packages/serve/src/contracts/managed-csi-worker-ack-v1.fixtures.json"))) {
                 return path;
             }
         }

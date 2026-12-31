@@ -36,6 +36,7 @@ import type {
   RetryInfo,
   ServerGeminiStreamEvent,
 } from '@qwen-code/qwen-code-core';
+import { toolSkillActivation } from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import type { StreamEvent } from '../model/streaming-model.js';
 import type { TodoItem } from '../components/TodoDisplay.js';
 import type {
@@ -663,7 +664,13 @@ export function createEventMapper(
           args?: Record<string, unknown>;
         };
         const id = v.callId ?? `tool-${++toolSeq}`;
-        out.push({ type: 'tool-start', id, tool: v.name, title: v.name });
+        out.push({
+          type: 'tool-start',
+          id,
+          tool: v.name,
+          title: v.name,
+          ...toolSkillActivation(v.name, v.args),
+        });
         const args = formatToolArgs(v.args);
         if (args) out.push({ type: 'tool-args', id, args });
         break;

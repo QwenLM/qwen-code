@@ -285,13 +285,29 @@ When `privatePolicy` is set to `"pairing"`, unknown senders go through an approv
 1. An unknown user sends a message to the bot
 2. The bot replies with an 8-character pairing code (e.g., `VEQDDWXJ`)
 3. The user shares the code with you (the bot operator)
-4. You approve them via CLI:
+4. You approve them in the Web Shell (see [Approving in the Web Shell](#approving-in-the-web-shell)) or via CLI:
 
 ```bash
 qwen channel pairing approve my-channel VEQDDWXJ
 ```
 
 Once approved, the user's ID is saved to the channel's workspace-scoped allowlist (`~/.qwen/channels/<workspace-scope>/<name>-allowlist.json`) and all future messages go through normally. Pairing state is scoped per workspace, so two workspaces using the same channel name keep separate approvals.
+
+### Approving in the Web Shell
+
+If you manage channels from the browser:
+
+1. Select the channel's workspace in the Web Shell.
+2. Open the **Channels** page and open the target channel's editor.
+3. Under **Access control**, locate **Pending requests**, verify the sender and 8-character pairing code, and click **Approve**.
+
+Keep these constraints in mind when approving from the editor:
+
+- **Save pairing mode first** — the channel must already be saved with pairing enabled (`privatePolicy: "pairing"` or `groupPolicy: "pairing"`). If you just changed the policy in the editor, save the channel first; until then, the daemon rejects pairing-request lookups and the editor shows **Save pairing mode first**.
+- **Immediate effect, 1-hour expiry** — approvals take effect immediately (clicking **Save** or **Cancel** in the editor does not undo them), while unapproved pairing codes expire after 1 hour.
+- **No replay of dropped messages** — the message that triggered the pairing code is dropped and is not replayed after approval, so the sender needs to send a new message once approved.
+
+For a channel-specific walkthrough of managing access and approving senders in the editor, see [WeChat: Who is allowed to talk to it](./weixin#who-is-allowed-to-talk-to-it).
 
 ### Pairing CLI Commands
 
@@ -309,6 +325,7 @@ Run these from the channel's workspace directory (or pass `--cwd <dir>`) — pai
 
 - Codes are 8 characters, uppercase, using an unambiguous alphabet (no `0`/`O`/`1`/`I`)
 - Codes expire after 1 hour
+- Approving a request does not replay the message that triggered the code — the sender must send a new message afterward
 - Maximum 3 pending requests per channel at a time, and at most one per sender — additional requests are declined until one expires or is approved
 - Users listed in `allowedUsers` in `settings.json` skip user pairing; under `groupPolicy: "pairing"`, the group itself must still be approved
 - Approved users are stored per workspace in `~/.qwen/channels/<workspace-scope>/<name>-allowlist.json` — treat this file as sensitive

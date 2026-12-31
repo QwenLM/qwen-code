@@ -61,6 +61,7 @@ qwen:
       enabled: '${QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED:false}'
       artifact-directory: '${QWEN_MANAGED_AGENT_EXTENSION_ARTIFACT_DIRECTORY:}'
       allowed-actors: '${QWEN_MANAGED_AGENT_EXTENSION_ALLOWED_ACTORS:}'
+      platform-packages-file: '${QWEN_MANAGED_AGENT_PLATFORM_PACKAGES_FILE:}'
     managed-extensions:
       enabled: '${QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_ENABLED:false}'
       mode: '${QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE:linux-cgroup}'
@@ -75,6 +76,9 @@ qwen:
       idle-delay: '${QWEN_MANAGED_AGENT_ACTION_PARKING_IDLE_DELAY:60s}'
     definition-models: '${QWEN_MANAGED_AGENT_DEFINITION_MODELS:}'
     definition-tool-profiles: '${QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:hosted-workspace-files/1}'
+    shell-environment-keys: '${QWEN_MANAGED_AGENT_SHELL_ENVIRONMENT_KEYS:}'
+    host-instructions-enabled: '${QWEN_MANAGED_AGENT_HOST_INSTRUCTIONS_ENABLED:false}'
+    skill-disabling-enabled: '${QWEN_MANAGED_AGENT_SKILL_DISABLING_ENABLED:false}'
     trusted-actor-header: '${QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER:}'
     service-user: '${QWEN_MANAGED_AGENT_SERVICE_USER:}'
     auth:
@@ -133,6 +137,7 @@ qwen:
       external-workspace-shell-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED:false}'
       external-workspace-package-child-agents-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_PACKAGE_CHILD_AGENTS_ENABLED:false}'
       workspace-child-agents-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED:true}'
+      cross-workspace-delegation-enabled: '${QWEN_MANAGED_AGENT_CROSS_WORKSPACE_DELEGATION_ENABLED:false}'
       token: '${QWEN_MANAGED_AGENT_HARNESS_TOKEN:}'
       capability-digest: '${QWEN_MANAGED_AGENT_CAPABILITY_DIGEST:}'
       credentials-file: '${QWEN_MANAGED_AGENT_HARNESS_CREDENTIALS_FILE:}'
@@ -143,9 +148,6 @@ qwen:
       # A takeover load may settle parked Runtime executions and can take
       # far longer than a steady-state call.
       load-timeout: '${QWEN_MANAGED_AGENT_HARNESS_LOAD_TIMEOUT:120s}'
-      # Each heartbeat is a holder-channel exchange, and an attachment whose
-      # placement is released or moves is already dropped by placement epoch.
-      heartbeat-interval: '0s'
       turn-deadline: '${QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE:30m}'
       claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_CLAIM_DEADLINE:120s}'
     artifacts:
@@ -158,6 +160,7 @@ qwen:
       read-revalidation-interval: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL:5s}'
     diagnostics:
       expose-trace-id: '${QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID:true}'
+      phase-timings-persistence-enabled: '${QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED:true}'
     automation:
       enabled: '${QWEN_MANAGED_AGENT_AUTOMATION_ENABLED:true}'
       scan-delay: '${QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY:10s}'
@@ -185,7 +188,6 @@ qwen:
       heartbeat-interval: '15s'
       stream-timeout: '30m'
       read-grant-recheck-interval: '5s'
-      batch-interval: '75ms'
       materialize-interval: '100ms'
       delta-materialize-delay: '2s'
       replay-floor-enabled: '${QWEN_MANAGED_AGENT_REPLAY_FLOOR_ENABLED:false}'
@@ -210,12 +212,14 @@ qwen:
       workspace-id: '${QWEN_MANAGED_AGENT_WORKSPACE_ID:}'
       workspace-creation-root: '${QWEN_MANAGED_AGENT_WORKSPACE_CREATION_ROOT:}'
       local-directory-import-enabled: '${QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED:false}'
+      local-github-auth-enabled: '${QWEN_MANAGED_AGENT_LOCAL_GITHUB_AUTH_ENABLED:false}'
       workspace-generation: '${QWEN_MANAGED_AGENT_WORKSPACE_GENERATION:1}'
       workspace-cwd: '${QWEN_MANAGED_AGENT_WORKSPACE_CWD:}'
       isolation-class: '${QWEN_MANAGED_AGENT_RUNTIME_ISOLATION:session}'
       state-directory: '${QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY:}'
       durable-local-process: '${QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:true}'
       local-warm-pool-size: '${QWEN_MANAGED_AGENT_RUNTIME_LOCAL_WARM_POOL_SIZE:0}'
+      physical-worker-pool-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_PHYSICAL_WORKER_POOL_ENABLED:false}'
       trusted-local-reboot-recovery: '${QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:true}'
       operator-recovery-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_OPERATOR_RECOVERY_ENABLED:false}'
       verified-workspace-recovery-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED:false}'
@@ -226,6 +230,9 @@ qwen:
       external-provider-url: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL:}'
       external-provider-token: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN:}'
       external-provider-id: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID:external}'
+      external-workspace-companion-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED:false}'
+      external-web-terminal: '${QWEN_MANAGED_AGENT_EXTERNAL_WEB_TERMINAL:false}'
+      external-owner-recovery-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED:false}'
       external-request-timeout: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_REQUEST_TIMEOUT:30s}'
       external-startup-timeout: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_STARTUP_TIMEOUT:2m}'
       static-endpoint: '${QWEN_MANAGED_AGENT_STATIC_RUNTIME_ENDPOINT:}'

@@ -33,7 +33,7 @@ export interface GitHubPrsFilterBarProps {
   onQuickFilterChange: (filter: GitHubPrQuickFilter) => void;
   sortOrder: GitHubPrSortOrder;
   onSortOrderChange: (order: GitHubPrSortOrder) => void;
-  counts: PrQuickFilterCounts;
+  counts?: PrQuickFilterCounts;
   truncated: boolean;
   loadedCount: number;
   limit: number;
@@ -51,6 +51,7 @@ const QUICK_FILTER_OPTIONS: readonly GitHubPrQuickFilter[] = [
   'all',
   'mine',
   'attention',
+  'ready_to_merge',
   'draft',
   'watching',
 ];
@@ -77,11 +78,14 @@ export function GitHubPrsFilterBar({
   const localOnlyHint = isLocalOnlySearchQuery(searchInput);
 
   const chipCount = (filter: GitHubPrQuickFilter): number | null => {
+    if (!counts) return null;
     switch (filter) {
       case 'all':
         return counts.all;
       case 'attention':
         return counts.attention;
+      case 'ready_to_merge':
+        return counts.readyToMerge;
       case 'draft':
         return counts.draft;
       case 'watching':
@@ -180,7 +184,12 @@ export function GitHubPrsFilterBar({
         aria-label={t('workspacePrsS2.filterGroupLabel')}
       >
         {QUICK_FILTER_OPTIONS.map((filter) => {
-          if (filter === 'draft' && stateFilter !== 'open') return null;
+          if (
+            (filter === 'draft' || filter === 'ready_to_merge') &&
+            stateFilter !== 'open'
+          ) {
+            return null;
+          }
           const active = quickFilter === filter;
           const count = chipCount(filter);
           return (

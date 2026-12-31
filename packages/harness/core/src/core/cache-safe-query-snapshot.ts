@@ -19,6 +19,7 @@ import type { ReasoningEffortLevel } from '../config/model-values.js';
 import type { LlmGenerationConfig } from '../config/generation-config.js';
 import type { FileStateCache } from '../utils/fileStateCache.js';
 import type { SystemPrompt } from '../prompts/types.js';
+import type { ProjectInstructionBytes } from '../utils/projectInstructionBudget.js';
 
 /** Bind the foreground request to the account, model setting and permission mode
  * that produced it. A host may change any of them while inference is pending. */
@@ -75,7 +76,9 @@ export interface CacheSafeQuerySnapshot {
    */
   requestPrefixMessages?: readonly Message[];
   forkContextMessages: readonly ModelStreamMessage[];
-  /** Structured environment and session context in that exact projected prefix. */
+  /** Project-instruction budget remaining after projecting this exact prefix. */
+  projectInstructionRemainingBytes?: ProjectInstructionBytes;
+  /** Structured environment, date and session context in that exact projected prefix. */
   contextAttachmentMessages?: readonly Message[];
   model: string;
   toolSchemas: ModelStreamTool[];

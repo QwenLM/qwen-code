@@ -138,6 +138,14 @@ settings (`System` > `User` > `SystemDefaults`) > default embedded H2**.
     environment variable must be defined (fail-closed if unset).
   - An explicitly empty password (`""`) or omitted password across all layers
     resolves to `""` to support passwordless local development MySQL setups.
+    The resolver also reports whether any password source was configured
+    (including an explicitly empty one), so restart guards can distinguish an
+    explicit passwordless choice from an omitted password.
+  - The final resolved password is validated in the shared resolver before
+    returning: NUL bytes (`\0`) are rejected with an error that omits the
+    password contents (covering password files such as UTF-16LE content, CLI,
+    env, and settings), so both start preflight and the restart guard fail
+    before spawning or stopping anything.
   - Any non-empty resolved password is added to `localOps.redactedSecrets` and
     startup failure diagnosis redaction so logs and diagnostics never leak it;
     configured passwords shorter than eight characters are redacted as
@@ -153,6 +161,9 @@ Both the CLI (`managed-local-database.ts`) and Java
 - Authority must be non-empty and must not contain `userinfo@`.
 - Path must specify a non-empty database/catalog name and must not target MySQL
   system catalogs (`mysql`, `sys`, `information_schema`, `performance_schema`).
+  After percent-decoding, the catalog must not contain `/`, `?`, `#`, whitespace,
+  or control characters (including C1 `0x7f–0x9f`), so a sanitized
+  `databaseTarget` never carries query or fragment delimiters.
 - Query parameters (checked case-insensitively on both raw and percent-decoded
   names) must not embed credentials (`user`, `password`) or unsafe Connector/J
   class-loading / deserialization / local-file parameters (`autoDeserialize`,

@@ -116,7 +116,12 @@ Flyway 与 `ManagedSchema` 校验链。当前希望在 `qwen serve --managed` �
     group/other 权限（`(mode & 0o077) === 0`）；读取时仅剥离末尾单个 `\r?\n`。
   - 配置了 `managed.database.passwordEnv` 时，对应环境变量必须存在，未定义时
     fail-closed 拒绝。
-  - 显式传入空串 `""` 或各层均未配置密码时解析为 `""`，兼容无密码本地开发库。
+  - 显式传入空串 `""` 或各层均未配置密码时解析为 `""`，兼容无密码本地开发库；
+    resolver 同时报告是否存在已配置的密码来源（含显式空值），使重启守卫能区分
+    显式选择无密码与完全遗漏密码。
+  - 最终解析出的密码在共享 resolver 返回前统一校验：包含 NUL 字节（`\0`）时
+    直接拒绝，错误消息不包含密码内容（覆盖 UTF-16LE 等密码文件、CLI、环境变量
+    与 settings），使启动预校验与重启守卫都在拉起或停止任何进程前失败。
   - 非空密码会加入 `localOps.redactedSecrets` 与启动诊断脱敏列表，避免出现在日志
     或报错片段中；短于八字符的已配置密码在运维日志读取器中也会按独立 token 脱敏。
 
@@ -129,7 +134,9 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
   空白与控制字符）。
 - authority 必须非空，且禁止包含 `userinfo@`。
 - path 必须指定非空数据库/catalog 名称，且禁止使用系统库（`mysql`、`sys`、
-  `information_schema`、`performance_schema`）。
+  `information_schema`、`performance_schema`）；percent 解码后的 catalog 同样
+  禁止包含 `/`、`?`、`#`、空白或控制字符（含 C1 区 `0x7f–0x9f`），保证脱敏
+  `databaseTarget` 不携带查询串或片断定界符。
 - 查询参数（对原始名和 percent-decoded 后的名称均按大小写不敏感检查）禁止携带
   凭据参数（`user`、`password`）以及高危 Connector/J 类加载、反序列化或本地文件
   读取参数（`autoDeserialize`、`queryInterceptors`、`statementInterceptors`、

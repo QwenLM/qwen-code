@@ -159,6 +159,31 @@ export class Theme {
       ''; // Default to empty string if not found or resolvable
   }
 
+  onNativeBackground(name: string, known: boolean): Theme {
+    const { background, text } = this.semanticColors;
+    const mappings: Record<string, CSSProperties> = {};
+    for (const [token, color] of Object.entries(this._colorMap)) {
+      // Variables and substitutions can repeat the base foreground explicitly.
+      if (known || color !== this.defaultColor) mappings[token] = { color };
+    }
+    return new Theme(
+      name,
+      this.type,
+      mappings,
+      known ? this.colors : { ...this.colors, Foreground: '' },
+      {
+        ...this.semanticColors,
+        text: { ...text, primary: '' },
+        background: {
+          ...background,
+          surface: undefined,
+          code: undefined,
+          diff: known ? background.diff : { added: '', removed: '' },
+        },
+      },
+    );
+  }
+
   /**
    * Gets the Ink-compatible color string for a given highlight.js class name.
    * @param hljsClass The highlight.js class name (e.g., 'hljs-keyword', 'hljs-string').

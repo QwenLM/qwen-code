@@ -31,6 +31,7 @@ import type { SessionContextInput } from '../attachments/models/session-context-
 import type { ToolExecutor } from '../tool-executor/index.js';
 import type { Message } from '../protocol/transcript/message.js';
 import type { CacheSafeQuerySnapshot } from './cache-safe-query-snapshot.js';
+import type { ProjectInstructionBytes } from '../utils/projectInstructionBudget.js';
 import type { QueryBusinessContext } from './query-business-context.js';
 import type { TaskTrigger } from '../input/prompt-event.js';
 import type { TurnHookModuleFactory } from './turn-hooks.js';
@@ -218,6 +219,8 @@ export interface QueryParams {
    * 格式，无需重复进行运行时历史投影。
    */
   preProjectedMessages?: readonly ModelStreamMessage[];
+  /** Project-instruction budget remaining after projecting that prefix. */
+  preProjectedProjectInstructionRemainingBytes?: ProjectInstructionBytes;
 
   /**
    * Attachment context for request preparation and inter-turn injection.
@@ -287,12 +290,15 @@ export interface QueryParams {
    * extend `newHistory` with post-compact recovery attachments (file
    * restoration, plan, invoked skills, delta re-announcements). Returning
    * the input unchanged disables post-compact recovery.
+   * Automatic compaction also supplies file mtimes captured before rebuilding
+   * the live file cache.
    *
    * Mirrors the `compactConversation()` post-summary attachment append.
    */
   onCompressionCompleted?: (
     priorHistory: readonly Message[],
     newHistory: readonly Message[],
+    priorFileMtimes?: ReadonlyMap<string, number | undefined>,
   ) => Promise<readonly Message[]>;
 
   /**

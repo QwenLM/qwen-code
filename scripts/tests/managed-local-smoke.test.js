@@ -73,6 +73,7 @@ describe('run-managed-local-smoke helpers', () => {
     expect(env.HOME).toBe('/tmp/isolated-home');
     expect(env.QWEN_HOME).toBe('/tmp/isolated-qwen');
     expect(env.QWEN_MANAGED_LOCAL_RUNTIME_DIR).toBe('/tmp/isolated-runtime');
+    expect(env.QWEN_USAGE_STATISTICS_ENABLED).toBe('false');
     for (const leaked of [
       'QWEN_CODE_SERVE',
       'QWEN_CODE_SERVE_URL',
@@ -103,6 +104,19 @@ describe('run-managed-local-smoke helpers', () => {
     ]) {
       expect(env[leaked]).toBeUndefined();
     }
+  });
+
+  it('preserves explicit QWEN_USAGE_STATISTICS_ENABLED opt-in in sanitized child env', () => {
+    const env = buildSanitizedChildEnv({
+      baseEnv: {
+        PATH: '/usr/bin',
+        QWEN_USAGE_STATISTICS_ENABLED: 'true',
+      },
+      homeDir: '/tmp/isolated-home',
+      qwenHomeDir: '/tmp/isolated-qwen',
+      runtimeDir: '/tmp/isolated-runtime',
+    });
+    expect(env.QWEN_USAGE_STATISTICS_ENABLED).toBe('true');
   });
 
   it('redacts managed-local bearer tokens in diagnostics', () => {
@@ -176,7 +190,7 @@ describe('run-managed-local-smoke helpers', () => {
 
     const managedServeFile = path.join(
       root,
-      'packages/cli/dist/src/serve/managed-local-serve.js',
+      'packages/serve/dist/managed-local-serve.js',
     );
     fs.mkdirSync(path.dirname(managedServeFile), { recursive: true });
     fs.writeFileSync(managedServeFile, 'stub');

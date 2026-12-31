@@ -121,6 +121,7 @@ describe('Mods in an ACP session', () => {
         maxToolCallsPerTurn: 2,
       },
       ui: { enableFollowupSuggestions: false },
+      privacy: { usageStatisticsEnabled: false },
       telemetry: { enabled: false },
       security: {
         folderTrust: { enabled: false },
@@ -281,6 +282,7 @@ describe('Mods in an ACP session', () => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
       ...((scenario === 'docs' ||
         scenario === 'goal-status' ||
         restoreNotification) && {

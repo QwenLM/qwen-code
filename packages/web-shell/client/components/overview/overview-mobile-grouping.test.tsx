@@ -20,6 +20,7 @@ import {
 } from '@tanstack/react-table';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import { PrConsoleOpenerContext } from '../SessionPrBadge';
 import {
   buildOverviewDisplayRows,
   getSessionIdentity,
@@ -591,7 +592,14 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
   });
 
   it('localizes the mobile aggregate title through existing overview messages', () => {
-    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const language of [
+      'en',
+      'zh-CN',
+      'zh-TW',
+      'ru',
+      'ar',
+      'ja',
+    ] as const) {
       const t = getTranslator(language);
       mount(
         <I18nProvider language={language}>
@@ -609,6 +617,123 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
         t('sessionsOverview.childPrAttentionCount', { count: 4 }),
       );
     }
+  });
+
+  it('opens a diamond from the group pill without expanding, selecting or consuming the mobile limit', async () => {
+    const stackChain = ['base', 'left', 'right', 'join'];
+    const cards = stackChain.map((id, i) =>
+      makeCard(id, {
+        label: id,
+        stack: {
+          stackChain,
+          stackSize: 4,
+          stackPosition: i + 1,
+          stackMembers: [],
+          upstreamSessionIds: [[], ['base'], ['base'], ['left', 'right']][i]!,
+          downstreamSessionIds: [['left', 'right'], ['join'], ['join'], []][i]!,
+        },
+      }),
+    );
+    const onOpenSession = vi.fn();
+    const onSelectionChange = vi.fn();
+    const onToggleGroupExpanded = vi.fn();
+    const data = buildOverviewDisplayRows([...cards, makeCard('solo')], {
+      groupByParent: false,
+      groupByStack: true,
+      expandedParentIds: new Set([getSessionIdentity(cards[0]!)]),
+    });
+    mount(
+      <MobileListHarness
+        data={data}
+        onSelectionChange={onSelectionChange}
+        listProps={{
+          cardsById: new Map(cards.map((card) => [card.sessionId, card])),
+          visibleLimit: 2,
+          onOpenSession,
+          onToggleGroupExpanded,
+        }}
+      />,
+    );
+    expect(mobileRows()).toHaveLength(2);
+    await act(async () => {
+      click(q(mobileRows()[0]!, '[data-web-shell-overview-stack]')!);
+    });
+    const details = q(portalRoot!, '[data-web-shell-overview-stack-details]')!;
+    expect(details.textContent).toContain('Downstream: left · right');
+    expect(details.textContent).toContain('Upstream: left · right');
+    expect(details.querySelectorAll('li')).toHaveLength(4);
+    expect(mobileRows()).toHaveLength(2);
+    act(() => click(q(details, '[aria-label="Open stacked session: join"]')!));
+    expect(onOpenSession).toHaveBeenCalledWith(cards[3]);
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(onToggleGroupExpanded).not.toHaveBeenCalled();
+  });
+
+  it('routes only the selected delivery binding to its own workspace console', async () => {
+    const url = 'https://example.invalid/org/repo/pull/42';
+    const openConsole = vi.fn();
+    const external = vi.spyOn(window, 'open').mockReturnValue(null);
+    const root = makeCard('root', {
+      stack: {
+        stackPosition: 1,
+        stackSize: 2,
+        stackChain: ['root', 'leaf'],
+        stackMembers: [],
+        upstreamSessionIds: [],
+        downstreamSessionIds: ['leaf'],
+      },
+    });
+    const leaf = makeCard('leaf', {
+      workspaceCwd: '/other',
+      prs: [
+        {
+          url: 'https://example.invalid/org/repo/PULL/42/checks?tab=private#ci',
+          number: 42,
+          role: 'fix',
+        },
+        { url, number: 55 },
+        { url: 'javascript:void(0)', number: 1 },
+      ],
+    });
+    mount(
+      <PrConsoleOpenerContext.Provider value={openConsole}>
+        <MobileListHarness
+          data={[
+            {
+              card: root,
+              depth: 0,
+              isGroupParent: true,
+              groupKind: 'stack',
+              isExpanded: false,
+              isOrphanChild: false,
+              groupMembers: [root, leaf],
+            },
+          ]}
+          listProps={{ cardsById: new Map() }}
+        />
+      </PrConsoleOpenerContext.Provider>,
+    );
+    await act(async () => {
+      click(q(mobileRows()[0]!, '[data-web-shell-overview-stack]')!);
+    });
+    const details = q(portalRoot!, '[data-web-shell-overview-stack-details]')!;
+    expect(details.querySelectorAll('[aria-label^="Open PR"]')).toHaveLength(1);
+    act(() => click(q(details, '[aria-label="Open PR #42"]')!));
+    expect(openConsole).toHaveBeenCalledWith({
+      url,
+      number: 42,
+      workspaceCwd: '/other',
+    });
+    expect(details.isConnected).toBe(false);
+    expect(external).not.toHaveBeenCalled();
+    openConsole.mockReturnValue(false);
+    await act(async () => {
+      click(q(mobileRows()[0]!, '[data-web-shell-overview-stack]')!);
+    });
+    act(() => click(q(portalRoot!, '[aria-label="Open PR #42"]')!));
+    expect(external).toHaveBeenCalledTimes(1);
+    expect(external).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+    external.mockRestore();
   });
 
   it('renders stack pills, impact signals, and stack-group badges on mobile rows', () => {

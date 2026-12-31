@@ -490,4 +490,84 @@ describe('TaskUpdateTool', () => {
       'New instruction text the teammate will execute.',
     );
   });
+
+  // ─── Goal stages mode ─────────────────────────────────────
+
+  it('requires an explicit owner for in_progress in team mode', async () => {
+    const task = await newTask({ subject: 'Needs owner' });
+    const result = await run({ taskId: task.id, status: 'in_progress' });
+    expect(result.error).toBeDefined();
+    expect(result.llmContent).toContain('without an owner');
+  });
+
+  it('supports goal-stages updates without owner and defaults permission to allow', async () => {
+    const goalStagesConfig = {
+      getTeamContext: () => null,
+      getApprovalMode: () => DEFAULT_MODE,
+      getTeamManager: () => null,
+      isGoalStagesEnabled: () => true,
+      getSessionId: () => 'Session_99',
+    } as unknown as Config;
+    const listName = 'goal-session-99';
+    const stage1 = await createTask(listName, {
+      subject: 'Stage 1',
+      description: 'First stage',
+    });
+    const stage2 = await createTask(listName, {
+      subject: 'Stage 2',
+      description: 'Second stage',
+    });
+    const goalUpdateTool = new TaskUpdateTool(goalStagesConfig);
+
+    const startInvocation = goalUpdateTool.build({
+      taskId: stage1.id,
+      status: 'in_progress',
+    });
+    await expect(startInvocation.getDefaultPermission()).resolves.toBe('allow');
+    const startResult = await startInvocation.execute(
+      new AbortController().signal,
+    );
+    expect(startResult.error).toBeUndefined();
+    expect((await getTask(listName, stage1.id))?.status).toBe('in_progress');
+
+    const depResult = await run(
+      { taskId: stage2.id, addBlockedBy: [stage1.id] },
+      goalUpdateTool,
+    );
+    expect(depResult.error).toBeUndefined();
+    expect((await getTask(listName, stage2.id))?.blockedBy).toEqual([
+      stage1.id,
+    ]);
+
+    const completeResult = await run(
+      {
+        taskId: stage1.id,
+        status: 'completed',
+        metadata: {
+          summary: 'Stage 1 finished',
+          artifactIds: ['art-1'],
+        },
+      },
+      goalUpdateTool,
+    );
+    expect(completeResult.error).toBeUndefined();
+    expect(await getTask(listName, stage1.id)).toMatchObject({
+      status: 'completed',
+      metadata: { summary: 'Stage 1 finished', artifactIds: ['art-1'] },
+    });
+    expect((await getTask(listName, stage2.id))?.blockedBy).toEqual([]);
+  });
+
+  it("keeps 'ask' permission when an active team coexists with goal stages", async () => {
+    const bothConfig = {
+      getTeamContext: () => ({ teamName: TEAM }),
+      getApprovalMode: () => DEFAULT_MODE,
+      getTeamManager: () => null,
+      isGoalStagesEnabled: () => true,
+      getSessionId: () => 'Session_99',
+    } as unknown as Config;
+    const bothTool = new TaskUpdateTool(bothConfig);
+    const invocation = bothTool.build({ taskId: '1', status: 'completed' });
+    await expect(invocation.getDefaultPermission()).resolves.toBe('ask');
+  });
 });

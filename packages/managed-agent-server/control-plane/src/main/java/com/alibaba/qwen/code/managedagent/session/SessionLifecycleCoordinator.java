@@ -129,6 +129,11 @@ public class SessionLifecycleCoordinator {
     private SessionResourceGcWakeup resourceGcWakeup;
 
     @Autowired(required = false)
+    public void setDelegations(DelegationCloseCascade delegations) {
+        this.delegations = delegations;
+    }
+
+    @Autowired(required = false)
     public void setSessionResourceGcWakeup(SessionResourceGcWakeup wakeup) {
         this.resourceGcWakeup = wakeup;
     }
@@ -166,6 +171,7 @@ public class SessionLifecycleCoordinator {
     private final ChildLifecycleAdmissions childCloses;
     private final ManagedAgentService sessions;
     private final ChildWorkspaceStore childWorkspaces;
+    private DelegationCloseCascade delegations;
     private final ObjectProvider<RuntimeBrokerOperations> brokerProviders;
     // Lazy provider: the relay service depends on ManagedAgentService, so a
     // constructor parameter here could form a cycle. Used to close the
@@ -292,11 +298,13 @@ public class SessionLifecycleCoordinator {
         LeaseRenewalRunner.RenewalHandle renewal;
         try {
             renewal = runner.startFixedDelay(
-                    period,
+                    leaseDuration, period,
                     () -> store.renewLifecycleOperation(tenantId, sessionId,
                             operationId, owner, claimed.claimGeneration(),
                             leaseDuration),
-                    ignored -> {});
+                    error -> LOG.warn("Managed Session operation lease renewal failed"
+                                    + " tenant={} session={} operation={}",
+                            tenantId, sessionId, operationId, error));
         } catch (RejectedExecutionException stopped) {
             span.setAttribute("managed_agent.outcome", "shutdown_abandoned");
             span.recordSafeError(stopped);
@@ -825,7 +833,15 @@ public class SessionLifecycleCoordinator {
         }
         if (operation.kind() == OperationKind.CLOSE
                 || operation.kind() == OperationKind.DELETE) {
-            cascadeChildScopes(operation);
+            // Either may still owe work, and neither waits for the other to start.
+            try {
+                cascadeChildScopes(operation);
+            } finally {
+                if (delegations != null) {
+                    delegations.stop(operation.tenantId(), operation.sessionId(),
+                            body -> runLifecycleChildOperation(operation, body));
+                }
+            }
         }
         if (bound && operationIsLifecycle(operation)) {
             if (lifecycle == null || !RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())) {
