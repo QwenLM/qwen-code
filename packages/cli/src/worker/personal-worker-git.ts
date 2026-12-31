@@ -4,629 +4,554 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { constants, promises as fs } from 'node:fs';
+import { devNull } from 'node:os';
+import path from 'node:path';
 import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
-import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { openNoFollowWithParentIdentity } from '@qwen-code/qwen-code-core/noFollowOpen';
-import { parseStatusBranchLine } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
-import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import { isWorkspaceFilePath } from '@qwen-code/serve/managed-workspace-files.js';
+  isWorkspaceFilePath,
+  signature,
+  workspaceFileDirectories,
+} from '@qwen-code/serve/managed-workspace-files.js';
 import {
-  copyIndex,
   execGit,
-  EXCLUDE_PATHSPECS,
-  gitReaderEnv,
+  readWorkspaceGit,
+  type GitReader,
+  type Query,
 } from '@qwen-code/serve/workspace-git-read.js';
-import type { RelayedWorkerRequest } from './personal-worker-agent.js';
 import { evaluateDirectoryAccess } from './personal-worker-policy.js';
 
-const MAX_BYTES = 256 * 1024;
-const MAX_STATUS_STDOUT_BYTES = 16 * 1024 * 1024;
-const MAX_UNTRACKED_STREAM_BYTES = 32 * 1024 * 1024;
-const MAX_UNTRACKED_DIFF_FILES = 128;
-let active = 0;
+const MAX_CONCURRENT_GIT_READS = 4;
+const WORKER_DEADLINE_MS = 22_000;
+const GIT_CAPABILITY_TIMEOUT_MS = 5_000;
+const MAX_REFTABLE_LIST_BYTES = 1024 * 1024;
 
-function listUntrackedPaths(
-  root: string,
-  index: string,
-  gitDir: string,
-  timeout: number,
-  signal: AbortSignal,
-) {
-  return new Promise<{ count: number; names: string[] }>((resolve, reject) => {
-    if (timeout <= 0 || signal.aborted) return reject(new Error());
-    const detached = process.platform !== 'win32';
-    const child = spawn(
-      'git',
-      [
-        `--git-dir=${gitDir}`,
-        '--work-tree=.',
-        '--no-pager',
-        '--no-optional-locks',
-        ...NO_EXEC_CONFIG,
-        '-c',
-        `core.hooksPath=${devNull}`,
-        'ls-files',
-        '--others',
-        '--exclude-standard',
-        '-z',
-        '--',
-        '.',
-        ...EXCLUDE_PATHSPECS,
-      ],
-      {
-        cwd: root,
-        env: gitReaderEnv({ GIT_INDEX_FILE: index }),
-        windowsHide: true,
-        detached,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      },
-    );
-    let bytes = 0;
-    let count = 0;
-    const chunks: Buffer[] = [];
-    let kept = 0;
-    let settled = false;
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-      if (ok) {
-        const prefix = Buffer.concat(chunks, kept);
-        const lastNul = prefix.lastIndexOf(0);
-        const names =
-          lastNul < 0
-            ? []
-            : prefix
-                .subarray(0, lastNul)
-                .toString('utf8')
-                .split('\0')
-                .filter(Boolean)
-                .slice(0, MAX_UNTRACKED_DIFF_FILES);
-        resolve({ count, names });
-        return;
-      }
-      if (detached && child.pid) {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch {
-          // Process group already exited.
-        }
-      }
-      child.stdout.destroy();
-      if (child.exitCode === null && child.signalCode === null)
-        child.kill('SIGKILL');
-      reject(new Error());
-    };
-    const timer = setTimeout(() => finish(false), timeout);
-    const onAbort = () => finish(false);
-    signal.addEventListener('abort', onAbort, { once: true });
-    child.on('error', () => finish(false));
-    child.stdout.on('error', () => finish(false));
-    child.stdout.on('data', (chunk: Buffer) => {
-      bytes += chunk.length;
-      if (bytes > MAX_UNTRACKED_STREAM_BYTES) return finish(false);
-      for (const byte of chunk) if (byte === 0) count++;
-      if (kept < MAX_BYTES) {
-        const slice = chunk.subarray(0, MAX_BYTES - kept);
-        chunks.push(slice);
-        kept += slice.length;
-      }
-    });
-    child.on('exit', (code) => {
-      if (code !== 0) finish(false);
-    });
-    child.on('close', (code) => {
-      if (!settled) finish(code === 0);
-    });
-  });
+let activeReads = 0;
+
+type ParsedGitRequest = { operation: 'capabilities' } | Query;
+
+export interface PersonalWorkerGitReply {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+  readonly errorCode?: string;
+}
+
+function parseGitQuery(raw: unknown): ParsedGitRequest | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const { protocolVersion, operation, ...rest } = raw as Record<
+    string,
+    unknown
+  >;
+  if (protocolVersion !== 1) return undefined;
+  const keys = Object.keys(rest);
+  if (
+    (operation === 'capabilities' ||
+      operation === 'status' ||
+      operation === 'diff') &&
+    keys.length === 0
+  ) {
+    return { operation };
+  }
+  const file = rest['path'];
+  if (
+    operation === 'diffFile' &&
+    keys.length === 1 &&
+    isWorkspaceFilePath(file) &&
+    !/^[a-zA-Z]:/.test(file)
+  ) {
+    return { operation, path: file };
+  }
+  if (
+    operation === 'log' &&
+    keys.every((key) => key === 'skip' || key === 'limit')
+  ) {
+    const { skip = 0, limit = 50 } = rest;
+    if (
+      typeof skip === 'number' &&
+      Number.isInteger(skip) &&
+      skip >= 0 &&
+      skip <= 10000 &&
+      typeof limit === 'number' &&
+      Number.isInteger(limit) &&
+      limit >= 1 &&
+      limit <= 200
+    ) {
+      return { operation, skip, limit };
+    }
+  }
+  return undefined;
 }
 
 async function lstatOptional(target: string) {
   try {
-    return await lstat(target, { bigint: true });
+    return await fs.lstat(target, { bigint: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
 }
 
-async function checkedPersonalGitDir(
-  root: string,
-  deadline: number,
-  signal: AbortSignal,
-) {
-  const dir = join(root, '.git');
-  const dirInfo = await lstat(dir, { bigint: true });
-  if (!dirInfo.isDirectory() || (await realpath(dir)) !== dir)
-    throw new Error();
-  for (const rel of ['objects', 'refs']) {
-    const info = await lstat(join(dir, rel), { bigint: true });
-    if (!info.isDirectory()) throw new Error();
+function requireValid(condition: unknown): asserts condition {
+  if (!condition) {
+    throw new Error('Invalid checkout');
   }
-  const headInfo = await lstat(join(dir, 'HEAD'), { bigint: true });
-  if (!headInfo.isFile()) throw new Error();
-  for (const rel of [
+}
+
+async function validDiffPath(
+  repoRoot: string,
+  target: string,
+): Promise<boolean> {
+  let current = repoRoot;
+  for (const segment of target.split('/')) {
+    current = path.join(current, segment);
+    const info = await lstatOptional(current);
+    if (!info || info.isFile()) return true;
+    if (
+      !info.isDirectory() ||
+      (await lstatOptional(path.join(current, '.git')))
+    )
+      return false;
+  }
+  return true;
+}
+
+async function verifyReftable(gitDir: string): Promise<boolean> {
+  const reftableDir = path.join(gitDir, 'reftable');
+  const dirInfo = await lstatOptional(reftableDir);
+  if (!dirInfo) return false;
+  requireValid(
+    dirInfo.isDirectory() && (await fs.realpath(reftableDir)) === reftableDir,
+  );
+  const listPath = path.join(reftableDir, 'tables.list');
+  requireValid((await lstatOptional(listPath))?.isFile());
+  const handle = await fs.open(
+    listPath,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const buffer = Buffer.allocUnsafe(MAX_REFTABLE_LIST_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer);
+    requireValid(bytesRead <= MAX_REFTABLE_LIST_BYTES);
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(
+      buffer.subarray(0, bytesRead),
+    );
+    for (const raw of text.split('\n')) {
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+      if (!line) continue;
+      requireValid(
+        line.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*\.ref$/.test(line),
+      );
+    }
+  } finally {
+    await handle.close();
+  }
+  return true;
+}
+
+async function findRepositoryRoot(
+  root: string,
+  base: string,
+): Promise<string | undefined> {
+  let current = base;
+  while (!(await lstatOptional(path.join(current, '.git')))) {
+    if (current === root) {
+      return undefined;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
+  return current;
+}
+
+async function checkoutIdentity(repoRoot: string): Promise<string> {
+  const gitDir = path.join(repoRoot, '.git');
+  const gitInfo = await lstatOptional(gitDir);
+  requireValid(gitInfo);
+  requireValid(gitInfo.isDirectory() && (await fs.realpath(gitDir)) === gitDir);
+
+  const identity: string[] = [
+    repoRoot,
+    gitDir,
+    `${gitInfo.dev}:${gitInfo.ino}:${gitInfo.birthtimeNs}`,
+  ];
+  for (const dirRel of ['objects', 'refs']) {
+    const dir = path.join(gitDir, dirRel);
+    const info = await lstatOptional(dir);
+    requireValid(info);
+    requireValid(info.isDirectory() && (await fs.realpath(dir)) === dir);
+    identity.push(`${dirRel}:${info.dev}:${info.ino}:${info.birthtimeNs}`);
+  }
+  const hasReftable = await verifyReftable(gitDir);
+  for (const optDirRel of [
     'objects/info',
     'objects/pack',
     'refs/heads',
     'refs/tags',
   ]) {
-    const info = await lstatOptional(join(dir, rel));
-    if (info && !info.isDirectory()) throw new Error();
+    const dir = path.join(gitDir, optDirRel);
+    const info = await lstatOptional(dir);
+    if (info) {
+      // Git uses a regular placeholder file here for reftable repositories.
+      if (hasReftable && optDirRel === 'refs/heads' && info.isFile()) continue;
+      requireValid(info.isDirectory() && (await fs.realpath(dir)) === dir);
+    }
   }
-  for (const rel of ['config', 'config.worktree', 'index', 'packed-refs']) {
-    const info = await lstatOptional(join(dir, rel));
-    if (info && !info.isFile()) throw new Error();
+  const headInfo = await lstatOptional(path.join(gitDir, 'HEAD'));
+  requireValid(headInfo?.isFile());
+
+  for (const optFileRel of [
+    'config',
+    'config.worktree',
+    'index',
+    'packed-refs',
+  ]) {
+    const file = path.join(gitDir, optFileRel);
+    const info = await lstatOptional(file);
+    if (info) {
+      requireValid(info.isFile());
+    }
+    if (optFileRel === 'config' || optFileRel === 'config.worktree') {
+      identity.push(`${optFileRel}:${info ? signature(info) : 'absent'}`);
+    }
   }
   for (const forbidden of [
     'commondir',
     'objects/info/alternates',
     'objects/info/http-alternates',
   ]) {
-    if (await lstatOptional(join(dir, forbidden))) throw new Error();
+    requireValid(!(await lstatOptional(path.join(gitDir, forbidden))));
   }
-  const scanOut = new TextDecoder('utf8', { fatal: true }).decode(
-    await execGit(
-      [
-        '--git-dir=.git',
-        '--work-tree=.',
-        '--no-pager',
-        '--no-optional-locks',
-        'config',
-        '--no-includes',
-        '--name-only',
-        '--list',
-        '-z',
-      ],
-      {
-        cwd: root,
-        maxBytes: MAX_BYTES,
-        timeout: deadline - Date.now(),
-        signal,
-        env: gitReaderEnv(),
+  return JSON.stringify(identity);
+}
+
+function envelopeError(
+  clientVersion: string,
+  code: string,
+): PersonalWorkerGitReply {
+  return {
+    status: 200,
+    body: {
+      qwenVersion: clientVersion,
+      git: {
+        protocolVersion: 1,
+        error: { code },
       },
-    ),
+    },
+  };
+}
+
+function isTransientFsCode(code: unknown): boolean {
+  return (
+    typeof code === 'string' &&
+    /^(?:EACCES|EPERM|EIO|EMFILE|ENFILE)$/.test(code)
   );
-  if (scanOut) {
-    if (!scanOut.endsWith('\0')) throw new Error();
-    for (const key of scanOut.slice(0, -1).split('\0')) {
-      if (
-        /^(filter|include|includeif)\./i.test(key) ||
-        /^core\.(worktree|attributesfile|excludesfile|fsmonitor|sshcommand|pager|askpass|gitproxy)$/i.test(
-          key,
-        ) ||
-        /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
-        /^merge\..*\.driver$/is.test(key)
-      )
-        throw new Error();
-    }
-  }
-  const resolved = new TextDecoder('utf8', { fatal: true })
-    .decode(
-      await execGit(
-        [
-          '--git-dir=.git',
-          '--work-tree=.',
-          '--no-pager',
-          '--no-optional-locks',
-          ...NO_EXEC_CONFIG,
-          '-c',
-          `core.hooksPath=${devNull}`,
-          'rev-parse',
-          '--absolute-git-dir',
-        ],
-        {
-          cwd: root,
-          maxBytes: 8192,
-          timeout: deadline - Date.now(),
-          signal,
-          env: gitReaderEnv(),
-        },
-      ),
-    )
-    .trimEnd();
-  if ((await realpath(resolved)) !== dir) throw new Error();
-  return {
-    dir,
-    gitSig: `${dirInfo.dev}:${dirInfo.ino}:${dirInfo.birthtimeNs}`,
-  };
 }
 
-export async function workspaceIdentity(root: string) {
-  const info = await lstat(root, { bigint: true });
-  if (!info.isDirectory() || (await realpath(root)) !== root) throw new Error();
-  return {
-    markerId: createHash('sha256')
-      .update(
-        JSON.stringify([root, `${info.dev}:${info.ino}:${info.birthtimeNs}`]),
-      )
-      .digest('hex'),
-  };
-}
-
-async function untrackedDiff(root: string, name: string, remaining: number) {
-  const file = join(root, name);
-  if (!isWorkspaceFilePath(name)) return undefined;
-  let listing: Awaited<ReturnType<typeof lstat>>;
+async function probeGitBinary(cwd: string): Promise<boolean> {
   try {
-    listing = await lstat(file, { bigint: true });
-  } catch {
-    return undefined;
-  }
-  if (listing.isDirectory()) return undefined;
-  if ((await realpath(file)) !== file) throw new Error();
-  const handle = await openNoFollowWithParentIdentity(file, {
-    nonBlocking: true,
-  });
-  try {
-    const info = await handle.stat();
-    if (
-      !info.isFile() ||
-      info.nlink !== 1 ||
-      info.size > remaining ||
-      (await realpath(file)) !== file
-    )
-      throw new Error();
-    const bytes = Buffer.alloc(info.size);
-    if ((await handle.read(bytes)).bytesRead !== info.size) throw new Error();
-    if (bytes.includes(0))
-      return `diff --git a/${name} b/${name}\nBinary file b/${name} added\n`;
-    const decoded = new TextDecoder('utf8', { fatal: true });
-    let text: string;
-    try {
-      text = decoded.decode(bytes);
-    } catch {
-      return undefined;
-    }
-    const lines = text ? text.replace(/\n$/, '').split('\n') : [];
-    return (
-      `diff --git a/${name} b/${name}\nnew file mode ${info.mode & 0o111 ? '100755' : '100644'}\n` +
-      (lines.length
-        ? `--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,${lines.length} @@\n+${lines.join('\n+')}\n` +
-          (text.endsWith('\n') ? '' : '\\ No newline at end of file\n')
-        : '')
-    );
-  } finally {
-    await handle.close();
-  }
-}
-
-async function readSmallFileSafe(
-  file: string,
-  maxBytes: number,
-  signal: AbortSignal,
-) {
-  let handle: Awaited<ReturnType<typeof openNoFollowWithParentIdentity>>;
-  try {
-    handle = await openNoFollowWithParentIdentity(file, { nonBlocking: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.size > maxBytes) throw new Error();
-    const bytes = Buffer.alloc(info.size);
-    signal.throwIfAborted();
-    if (info.size > 0 && (await handle.read(bytes)).bytesRead !== info.size) {
-      throw new Error();
-    }
-    return bytes;
-  } finally {
-    await handle.close();
-  }
-}
-
-async function inspect(
-  root: string,
-  identity: Awaited<ReturnType<typeof workspaceIdentity>>,
-  operation: 'status' | 'diff',
-  deadline: number,
-) {
-  const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
-  const { dir, gitSig } = await checkedPersonalGitDir(root, deadline, signal);
-  const temp = await mkdtemp(join(tmpdir(), 'qwen-worker-git-'));
-  try {
-    const index = join(temp, 'index');
-    await copyIndex(dir, index, signal);
-    // Read Git state through a private git-dir overlay so swapped `.git/config`
-    // files or worktree `.gitattributes` can never load filter drivers mid-run.
-    const gitDir = join(temp, 'git');
-    await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
-    await symlink(join(dir, 'objects'), join(gitDir, 'objects'));
-    await symlink(join(dir, 'refs'), join(gitDir, 'refs'));
-    for (const optional of [
-      'packed-refs',
-      'shallow',
-      'info/exclude',
-    ] as const) {
-      if (await lstatOptional(join(dir, optional))) {
-        await symlink(join(dir, optional), join(gitDir, optional));
-      }
-    }
-    const head = await readSmallFileSafe(join(dir, 'HEAD'), 4096, signal);
-    if (!head) throw new Error();
-    await writeFile(join(gitDir, 'HEAD'), head, { mode: 0o600 });
-    const carried: string[] = [];
-    for (const key of [
-      'core.filemode',
-      'core.symlinks',
-      'core.ignorecase',
-      'core.precomposeunicode',
-      'core.autocrlf',
-    ]) {
-      try {
-        const value = new TextDecoder('utf8', { fatal: true })
-          .decode(
-            await execGit(
-              [
-                '--git-dir=.git',
-                '--work-tree=.',
-                '--no-pager',
-                '--no-optional-locks',
-                'config',
-                '--no-includes',
-                '--type=bool-or-str',
-                '--get',
-                key,
-              ],
-              {
-                cwd: root,
-                maxBytes: 32,
-                timeout: deadline - Date.now(),
-                signal,
-                env: gitReaderEnv(),
-              },
-            ),
-          )
-          .trim()
-          .toLowerCase();
-        if (
-          value === 'true' ||
-          value === 'false' ||
-          (key === 'core.autocrlf' && value === 'input')
-        ) {
-          carried.push(`\t${key.slice(5)} = ${value}`);
-        }
-      } catch {
-        // Unset or non-boolean setting: keep the safe default.
-      }
-    }
-    await writeFile(
-      join(gitDir, 'config'),
-      '[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n' +
-        carried.join('\n') +
-        (carried.length ? '\n' : ''),
-      { mode: 0o600 },
-    );
-    const infoAttributes = await readSmallFileSafe(
-      join(dir, 'info', 'attributes'),
-      64 * 1024,
-      signal,
-    );
-    const repoInfoAttributes = infoAttributes
-      ? infoAttributes.toString('utf8')
-      : '';
-    await writeFile(
-      join(gitDir, 'info', 'attributes'),
-      `${repoInfoAttributes.endsWith('\n') || !repoInfoAttributes ? repoInfoAttributes : repoInfoAttributes + '\n'}* -filter\n`,
-      { mode: 0o600 },
-    );
-    const gitBytes = (maxBytes: number, ...args: string[]) =>
-      execGit(
-        [
-          `--git-dir=${gitDir}`,
-          '--work-tree=.',
-          '--no-pager',
-          '--no-optional-locks',
-          ...NO_EXEC_CONFIG,
-          '-c',
-          `core.hooksPath=${devNull}`,
-          '-c',
-          'core.untrackedCache=false',
-          '-c',
-          'core.splitIndex=false',
-          '-c',
-          'diff.autoRefreshIndex=false',
-          ...args,
-          '--',
-          '.',
-          ...EXCLUDE_PATHSPECS,
-        ],
-        {
-          cwd: root,
-          maxBytes,
-          timeout: deadline - Date.now(),
-          signal,
-          env: gitReaderEnv({ GIT_INDEX_FILE: index }),
-        },
-      );
-    const runGit = async (maxBytes: number, ...args: string[]) =>
-      new TextDecoder('utf8').decode(await gitBytes(maxBytes, ...args));
-    // Validate every index path before any status/diff can read worktree files.
-    const cachedBytes = await execGit(
-      [
-        `--git-dir=${gitDir}`,
-        '--work-tree=.',
-        '--no-pager',
-        '--no-optional-locks',
-        ...NO_EXEC_CONFIG,
-        'ls-files',
-        '--cached',
-        '-z',
-      ],
-      {
-        cwd: root,
-        maxBytes: MAX_STATUS_STDOUT_BYTES,
-        timeout: deadline - Date.now(),
-        signal,
-        env: gitReaderEnv({ GIT_INDEX_FILE: index }),
+    await execGit(['--version'], {
+      cwd,
+      timeout: GIT_CAPABILITY_TIMEOUT_MS,
+      maxBytes: 4096,
+      env: {
+        PATH: process.env['PATH'],
+        ...(process.env['SYSTEMROOT']
+          ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
+          : {}),
+        LC_ALL: 'C',
+        HOME: devNull,
+        XDG_CONFIG_HOME: devNull,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_TERMINAL_PROMPT: '0',
       },
-    );
-    const cachedPaths = (
-      operation === 'diff'
-        ? new TextDecoder('utf8', { fatal: true }).decode(cachedBytes)
-        : new TextDecoder('utf8').decode(cachedBytes)
-    ).split('\0');
-    for (const entry of cachedPaths) {
-      if (entry && !isWorkspaceFilePath(entry)) throw new Error();
-    }
-    const git = (...args: string[]) => runGit(MAX_BYTES, ...args);
-    const [statusBytes, untrackedListing] = await Promise.all([
-      gitBytes(
-        MAX_STATUS_STDOUT_BYTES,
-        'status',
-        '--porcelain=v1',
-        '--branch',
-        '-z',
-        '--untracked-files=no',
-        '--ignore-submodules=all',
-        '--renames',
-      ),
-      listUntrackedPaths(root, index, gitDir, deadline - Date.now(), signal),
-    ]);
-    const raw =
-      operation === 'diff'
-        ? new TextDecoder('utf8', { fatal: true }).decode(statusBytes)
-        : new TextDecoder('utf8').decode(statusBytes);
-    if (!raw.endsWith('\0')) throw new Error();
-    const [header, ...tokens] = raw.slice(0, -1).split('\0');
-    const branch = parseStatusBranchLine(header);
-    if (!branch.detached && !branch.branch) throw new Error();
-    const paths = new Set<string>();
-    for (let i = 0; i < tokens.length; i++) {
-      const entry = tokens[i];
-      paths.add(entry.slice(3));
-      if (/[RC]/.test(entry.slice(0, 2))) i++;
-    }
-    const payload: { branch: string | null; changed: number; diff?: string } = {
-      branch: branch.branch,
-      changed: paths.size + untrackedListing.count,
-    };
-    if (operation === 'diff') {
-      for (const path of paths) {
-        const info = await lstat(join(root, path), {
-          bigint: true,
-        }).catch((error: NodeJS.ErrnoException) => {
-          // A tracked file can be deleted by replacing its parent with a file.
-          if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-            return undefined;
-          throw error;
-        });
-        if (info?.isFile() && info.nlink !== 1n) throw new Error();
-      }
-      const diff = [
-        'diff',
-        '--no-color',
-        '--no-ext-diff',
-        '--no-textconv',
-        '--ignore-submodules=all',
-        '--no-relative',
-        '-M',
-      ];
-      const patches = [await git(...diff, '--cached'), await git(...diff)];
-      let remaining =
-        MAX_BYTES -
-        512 -
-        Buffer.byteLength(patches[0]) -
-        Buffer.byteLength(patches[1]);
-      if (remaining < 0) throw new Error();
-      let shown = 0;
-      for (const name of untrackedListing.names) {
-        signal.throwIfAborted();
-        const addition = await untrackedDiff(root, name, remaining);
-        if (addition === undefined) continue;
-        remaining -= Buffer.byteLength(addition);
-        if (remaining < 0) throw new Error();
-        patches.push(addition);
-        shown++;
-      }
-      const omitted = untrackedListing.count - shown;
-      if (omitted > 0) {
-        patches.push(
-          `\n... ${omitted} untracked files omitted from diff preview ...\n`,
-        );
-      }
-      payload.diff = patches.join('');
-    }
-    if (Buffer.byteLength(JSON.stringify(payload)) > MAX_BYTES)
-      throw new Error();
-    const afterRoot = await workspaceIdentity(root);
-    const afterDir = await lstat(dir, { bigint: true });
-    if (
-      signal.aborted ||
-      afterRoot.markerId !== identity.markerId ||
-      !afterDir.isDirectory() ||
-      (await realpath(dir)) !== dir ||
-      `${afterDir.dev}:${afterDir.ino}:${afterDir.birthtimeNs}` !== gitSig
-    ) {
-      throw new Error();
-    }
-    return payload;
-  } finally {
-    await rm(temp, { force: true, recursive: true });
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
-export async function handleWorkspaceGit(
-  req: RelayedWorkerRequest,
-  allowedRoots: readonly string[],
-) {
-  const fail = (status: number, errorCode: string) => ({
-    status,
-    errorCode,
-    body: { error: 'Workspace Git unavailable.' },
-  });
-  if (active >= 2) return fail(429, 'workspace_git_busy');
-  active++;
-  try {
-    if (
-      req.method !== 'POST' ||
-      req.path !== '/workspace-git' ||
-      !req.body ||
-      req.body.length > 8192
-    )
-      return fail(400, 'invalid_request');
-    const body: unknown = JSON.parse(req.body);
-    if (
-      !body ||
-      typeof body !== 'object' ||
-      Object.keys(body).length !== 3 ||
-      !('path' in body) ||
-      typeof body.path !== 'string' ||
-      body.path.length > 1024 ||
-      !('markerId' in body) ||
-      !('operation' in body) ||
-      (body.operation !== 'status' && body.operation !== 'diff')
-    )
-      return fail(400, 'invalid_request');
-    const deadline = Date.now() + 10_000;
-    const access = await evaluateDirectoryAccess(body.path, allowedRoots);
-    if (!access.allowed || access.canonicalPath !== body.path)
-      return fail(403, 'local_policy_denied');
-    const identity = await workspaceIdentity(body.path);
-    if (body.markerId !== identity.markerId)
-      return fail(403, 'local_policy_denied');
+export async function runPersonalWorkerWorkspaceGit(options: {
+  readonly body: Record<string, unknown> | null;
+  readonly allowedRoots: readonly string[];
+  readonly clientVersion: string;
+  readonly read?: GitReader;
+  readonly probeGit?: (cwd: string) => Promise<boolean>;
+}): Promise<PersonalWorkerGitReply> {
+  const { body, allowedRoots, clientVersion } = options;
+  if (!body || body['protocolVersion'] !== 1) {
     return {
-      status: 200,
-      body: await inspect(body.path, identity, body.operation, deadline),
-      errorCode: undefined,
+      status: 400,
+      body: {
+        code: 'invalid_request',
+        error: 'Workspace Git request must include protocolVersion 1.',
+      },
+      errorCode: 'invalid_request',
     };
-  } catch {
-    return fail(409, 'workspace_git_unavailable');
+  }
+  const canonicalRoot =
+    typeof body['canonicalRoot'] === 'string' ? body['canonicalRoot'] : '';
+  const cwdRelative =
+    typeof body['cwdRelative'] === 'string' ? body['cwdRelative'] : '';
+  const query = parseGitQuery(body['git']);
+  if (
+    !canonicalRoot ||
+    (cwdRelative !== '.' && !isWorkspaceFilePath(cwdRelative)) ||
+    !query
+  ) {
+    return {
+      status: 400,
+      body: {
+        code: 'invalid_request',
+        error: 'Workspace Git request is invalid.',
+      },
+      errorCode: 'invalid_request',
+    };
+  }
+
+  if (activeReads >= MAX_CONCURRENT_GIT_READS) {
+    return {
+      status: 503,
+      body: {
+        code: 'workspace_git_busy',
+        error: 'Personal worker Git access is busy; try again.',
+      },
+      errorCode: 'workspace_git_busy',
+    };
+  }
+  activeReads += 1;
+  try {
+    const accessBefore = await evaluateDirectoryAccess(
+      canonicalRoot,
+      allowedRoots,
+    );
+    if (!accessBefore.allowed || accessBefore.canonicalPath !== canonicalRoot) {
+      if (query.operation === 'capabilities') {
+        return {
+          status: 409,
+          body: {
+            code: 'workspace_git_scope_invalid',
+            error: 'Workspace directory is outside allowed roots.',
+          },
+          errorCode: 'workspace_git_scope_invalid',
+        };
+      }
+      return envelopeError(clientVersion, 'workspace_git_scope_invalid');
+    }
+
+    let rootInfo;
+    try {
+      rootInfo = await fs.lstat(canonicalRoot, { bigint: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (query.operation === 'capabilities') {
+        return {
+          status: isTransientFsCode(code) ? 503 : 409,
+          body: {
+            code: isTransientFsCode(code)
+              ? 'workspace_git_unavailable'
+              : 'workspace_git_scope_invalid',
+            error: 'Workspace root could not be inspected.',
+          },
+          errorCode: isTransientFsCode(code)
+            ? 'workspace_git_unavailable'
+            : 'workspace_git_scope_invalid',
+        };
+      }
+      return envelopeError(
+        clientVersion,
+        isTransientFsCode(code)
+          ? 'workspace_git_unavailable'
+          : 'workspace_git_scope_invalid',
+      );
+    }
+    if (!rootInfo.isDirectory()) {
+      return query.operation === 'capabilities'
+        ? {
+            status: 409,
+            body: {
+              code: 'workspace_git_scope_invalid',
+              error: 'Workspace root is not a directory.',
+            },
+            errorCode: 'workspace_git_scope_invalid',
+          }
+        : envelopeError(clientVersion, 'workspace_git_scope_invalid');
+    }
+    const expected = {
+      device: String(rootInfo.dev),
+      inode: String(rootInfo.ino),
+    };
+
+    let dirs;
+    try {
+      dirs = await workspaceFileDirectories(
+        canonicalRoot,
+        cwdRelative,
+        expected,
+        undefined,
+        true,
+      );
+    } catch (error) {
+      const code =
+        error instanceof Error && 'code' in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+      if (query.operation === 'capabilities') {
+        return {
+          status: isTransientFsCode(code) ? 503 : 409,
+          body: {
+            code: isTransientFsCode(code)
+              ? 'workspace_git_unavailable'
+              : 'workspace_git_scope_invalid',
+            error: 'Workspace Git directory scope is invalid.',
+          },
+          errorCode: isTransientFsCode(code)
+            ? 'workspace_git_unavailable'
+            : 'workspace_git_scope_invalid',
+        };
+      }
+      return envelopeError(
+        clientVersion,
+        isTransientFsCode(code)
+          ? 'workspace_git_unavailable'
+          : 'workspace_git_scope_invalid',
+      );
+    }
+
+    if (query.operation === 'capabilities') {
+      const gitAvailable = await (options.probeGit ?? probeGitBinary)(
+        dirs.base,
+      );
+      if (!gitAvailable) {
+        return {
+          status: 409,
+          body: {
+            code: 'workspace_git_unsupported',
+            error: 'Git executable is unavailable on this personal worker.',
+          },
+          errorCode: 'workspace_git_unsupported',
+        };
+      }
+      try {
+        await dirs.verify();
+      } catch {
+        return {
+          status: 409,
+          body: {
+            code: 'workspace_git_scope_invalid',
+            error: 'Workspace Git directory scope changed.',
+          },
+          errorCode: 'workspace_git_scope_invalid',
+        };
+      }
+      const accessAfter = await evaluateDirectoryAccess(
+        canonicalRoot,
+        allowedRoots,
+      );
+      if (!accessAfter.allowed || accessAfter.canonicalPath !== canonicalRoot) {
+        return {
+          status: 409,
+          body: {
+            code: 'workspace_git_scope_invalid',
+            error: 'Workspace directory is outside allowed roots.',
+          },
+          errorCode: 'workspace_git_scope_invalid',
+        };
+      }
+      return {
+        status: 200,
+        body: { workspaceGit: 1 },
+      };
+    }
+
+    const deadline = Date.now() + WORKER_DEADLINE_MS;
+    try {
+      const repoRoot = await findRepositoryRoot(canonicalRoot, dirs.base);
+      if (!repoRoot) {
+        await dirs.verify();
+        return envelopeError(clientVersion, 'workspace_git_not_repository');
+      }
+      const beforeIdentity = await checkoutIdentity(repoRoot);
+      if (
+        query.operation === 'diffFile' &&
+        !(await validDiffPath(repoRoot, query.path))
+      ) {
+        return envelopeError(clientVersion, 'invalid_request');
+      }
+
+      const readerFn = options.read ?? readWorkspaceGit;
+      let gitResult: Record<string, unknown>;
+      try {
+        const readResult = await readerFn(repoRoot, query, deadline, {
+          allowOverriddenHooksPath: true,
+          allowOfflinePartialClone: true,
+          verifyHeadAndIndex: true,
+        });
+        gitResult =
+          readResult.operation === query.operation
+            ? {
+                protocolVersion: 1,
+                operation: readResult.operation,
+                data: readResult.data,
+              }
+            : {
+                protocolVersion: 1,
+                error: { code: 'workspace_git_unavailable' },
+              };
+      } catch (error) {
+        const code =
+          error instanceof Error && 'code' in error
+            ? (error as { code?: unknown }).code
+            : undefined;
+        gitResult = {
+          protocolVersion: 1,
+          error: {
+            code:
+              code === 'invalid_request' ||
+              code === 'workspace_git_not_repository'
+                ? code
+                : 'workspace_git_unavailable',
+          },
+        };
+      }
+
+      await dirs.verify();
+      const accessAfter = await evaluateDirectoryAccess(
+        canonicalRoot,
+        allowedRoots,
+      );
+      requireValid(
+        accessAfter.allowed && accessAfter.canonicalPath === canonicalRoot,
+      );
+      requireValid(
+        (await findRepositoryRoot(canonicalRoot, dirs.base)) === repoRoot,
+      );
+      requireValid((await checkoutIdentity(repoRoot)) === beforeIdentity);
+      if (query.operation === 'diffFile') {
+        requireValid(await validDiffPath(repoRoot, query.path));
+      }
+
+      return {
+        status: 200,
+        body: {
+          qwenVersion: clientVersion,
+          git: gitResult,
+        },
+      };
+    } catch (error) {
+      const code =
+        error instanceof Error && 'code' in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+      if (isTransientFsCode(code)) {
+        return envelopeError(clientVersion, 'workspace_git_unavailable');
+      }
+      return envelopeError(clientVersion, 'workspace_git_scope_invalid');
+    }
   } finally {
-    active--;
+    activeReads -= 1;
   }
 }

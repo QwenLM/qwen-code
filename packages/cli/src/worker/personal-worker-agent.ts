@@ -32,10 +32,7 @@ import {
   isPathWithinRoots,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
-import {
-  handleWorkspaceGit,
-  workspaceIdentity,
-} from './personal-worker-git.js';
+import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
 import {
   diskFreeBytes,
   WorkerResourceSampler,
@@ -154,8 +151,8 @@ export interface RelayedWorkerRequest {
   kind:
     | 'PROBE_DIR'
     | 'LIST_DIR'
-    | 'WORKSPACE_GIT'
     | 'REGISTER_STORAGE'
+    | 'WORKSPACE_GIT'
     | 'PROVISION'
     | 'OBSERVE'
     | 'STOP'
@@ -401,9 +398,15 @@ export class PersonalWorkerAgent {
   }
 
   capabilities(): string[] {
-    const capabilities = ['files/1', 'files/list-dir/1', 'workspace/git/1'];
-    if (this.#config.allowShell) capabilities.push('fg-shell/1', 'terminal/1');
-    return capabilities;
+    return this.#config.allowShell
+      ? [
+          'files/1',
+          'files/list-dir/1',
+          'workspace/git/1',
+          'fg-shell/1',
+          'terminal/1',
+        ]
+      : ['files/1', 'files/list-dir/1', 'workspace/git/1'];
   }
 
   async start(externalSignal?: AbortSignal): Promise<void> {
@@ -552,12 +555,11 @@ export class PersonalWorkerAgent {
     if (kind === 'LIST_DIR' || pathname === '/list-directory') {
       return this.#handleListDirectory(req);
     }
-    if (kind === 'WORKSPACE_GIT' || pathname === '/workspace-git') {
-      const result = await handleWorkspaceGit(req, this.#config.allowedRoots);
-      return this.#jsonReply(result.status, result.body, result.errorCode);
-    }
     if (kind === 'REGISTER_STORAGE' || pathname === '/register-storage') {
       return this.#handleRegisterStorage(req);
+    }
+    if (kind === 'WORKSPACE_GIT' || pathname === '/workspace-git') {
+      return this.#handleWorkspaceGit(req);
     }
     if (kind === 'PROVISION' || pathname === '/provision') {
       return this.#handleProvision(req);
@@ -831,9 +833,19 @@ export class PersonalWorkerAgent {
     return this.#jsonReply(200, {
       allowed: true,
       canonicalRoot: access.canonicalPath,
-      markerId: (await workspaceIdentity(access.canonicalPath)).markerId,
       displayName: displayName || path.basename(access.canonicalPath),
     });
+  }
+
+  async #handleWorkspaceGit(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const reply = await runPersonalWorkerWorkspaceGit({
+      body: parseJsonObject(req.body),
+      allowedRoots: this.#config.allowedRoots,
+      clientVersion: this.#clientVersion,
+    });
+    return this.#jsonReply(reply.status, reply.body, reply.errorCode);
   }
 
   async #handleProvision(
