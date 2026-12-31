@@ -1341,9 +1341,14 @@ export class DaemonChannelBridge
           ? update['_meta']
           : undefined;
         if (
-          lifecycleMeta?.['toolLifecycle'] !== undefined &&
-          update['status'] === undefined &&
-          update['content'] === undefined
+          (lifecycleMeta?.['toolLifecycle'] !== undefined &&
+            update['status'] === undefined &&
+            update['content'] === undefined) ||
+          (lifecycleMeta?.['autoApproval'] !== undefined &&
+            update['status'] === undefined &&
+            update['content'] === undefined &&
+            update['title'] === undefined &&
+            update['kind'] === undefined)
         )
           break;
         const toolCallId = getString(update['toolCallId']);

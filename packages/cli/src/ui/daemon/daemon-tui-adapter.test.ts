@@ -145,6 +145,36 @@ describe('reduceDaemonEventToTuiUpdates', () => {
     expect(state.toolCallsById.size).toBe(0);
   });
 
+  it('does not create orphan tool cards for autoApproval-only updates', () => {
+    const state = createDaemonTuiReducerState();
+    const updates = reduceDaemonEventToTuiUpdates(
+      {
+        id: 1,
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 's',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'orphan',
+            _meta: {
+              toolName: 'Bash',
+              autoApproval: {
+                id: '2f000000-0000-4000-8000-000000000005',
+                source: 'classifier',
+                result: 'approved',
+                stages: [],
+              },
+            },
+          },
+        },
+      },
+      state,
+    );
+    expect(updates).toEqual([]);
+    expect(state.toolCallsById.size).toBe(0);
+  });
+
   it('preserves a sanitized Advisor review as structured output', () => {
     const updates = reduceDaemonEventToTuiUpdates({
       id: 1,

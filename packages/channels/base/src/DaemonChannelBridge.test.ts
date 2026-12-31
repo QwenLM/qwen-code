@@ -1373,42 +1373,53 @@ describe('DaemonChannelBridge', () => {
   });
 
   it.each(['started', 'ended', 'unknown'])(
-    'ignores metadata-only tool lifecycle %s without output cards',
+    'ignores metadata-only lifecycle %s and autoApproval frames without cards',
     async (phase) => {
       const events = new EventQueue();
       const session = createFakeSession(events);
+      const autoApproval = {
+        id: '2f000000-0000-4000-8000-000000000002',
+        source: 'classifier',
+        result: 'approved',
+        stages: [],
+      };
       session.prompt.mockImplementation(async () => {
-        events.push({
-          id: 1,
-          v: 1,
-          type: 'session_update',
-          data: {
-            sessionId: 'session-1',
-            update: {
-              sessionUpdate: 'tool_call_update',
-              toolCallId: 'call',
-              _meta: {
-                toolLifecycle: {
-                  v: phase === 'unknown' ? 99 : 1,
-                  phase,
-                  kind: 'tool',
-                },
+        const updates = [
+          {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'call',
+            kind: 'execute',
+            status: 'in_progress',
+          },
+          {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'call',
+            _meta: {
+              toolLifecycle: {
+                v: phase === 'unknown' ? 99 : 1,
+                phase,
+                kind: 'tool',
               },
             },
           },
-        });
-        events.push({
-          id: 2,
-          v: 1,
-          type: 'session_update',
-          data: {
-            sessionId: 'session-1',
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'Done.' },
-            },
+          {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'call',
+            _meta: { toolName: 'Bash', autoApproval },
           },
-        });
+          {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Done.' },
+          },
+        ];
+        for (const [index, update] of updates.entries()) {
+          events.push({
+            id: index + 1,
+            v: 1,
+            type: 'session_update',
+            data: { sessionId: 'session-1', update },
+          });
+        }
         events.push(turnCompleteEvent());
         return { stopReason: 'end_turn' };
       });
@@ -1426,7 +1437,7 @@ describe('DaemonChannelBridge', () => {
       await bridge.newSession('/repo');
       await expect(bridge.prompt('session-1', 'run it')).resolves.toBe('Done.');
       expect(errors).toEqual([]);
-      expect(tools).toEqual([]);
+      expect(tools).toHaveLength(1);
       expect(texts).toEqual(['Done.']);
       events.close();
       bridge.stop();

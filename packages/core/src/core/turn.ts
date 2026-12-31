@@ -1036,9 +1036,8 @@ export class Turn {
               // output-limit consumption includes them. A bare
               // candidatesTokenCount under-reports there and the model would
               // size its retry too large. Fall back to candidatesTokenCount
-              // when total or prompt is missing, zero-coerced (OpenAI
-              // converters stamp totalTokenCount unconditionally with
-              // `|| 0`), or non-finite. A MAX_TOKENS cut always consumed
+              // when total or prompt is missing, zero-coerced, or
+              // non-finite. A MAX_TOKENS cut always consumed
               // output tokens, so both arms refuse to certify a budget
               // nothing was taken from — a zero or non-finite count is a
               // coerced/missing value, not a measurement (#16417 R1-1/R4-1).

@@ -104,11 +104,13 @@ export async function evaluateToolCallInAutoMode(
   { pmCtx, pmForcedAsk }: PermissionFlowResult,
   signal: AbortSignal,
   hasSessionAccess: EvaluateAutoModeInput['hasSessionAccess'],
+  review?: EvaluateAutoModeInput['review'],
 ) {
   const toolParams = invocation.params as Record<string, unknown>;
   const { actionFingerprint, denialState, fallback, ...classifierCtx } =
     prepareAutoModeEvaluation(config, pmCtx.toolName, toolParams);
   const decision = await evaluateAutoMode({
+    review,
     ctx: pmCtx,
     hasSessionAccess,
     pmForcedAsk,
@@ -119,7 +121,7 @@ export async function evaluateToolCallInAutoMode(
     signal,
     skipClassifierReason: fallback.fallback ? fallback.reason : undefined,
   });
-  return { actionFingerprint, denialState, decision };
+  return { actionFingerprint, denialState, decision, review };
 }
 
 type HostInputApproval =
@@ -136,6 +138,7 @@ export async function checkHostInputApproval(options: {
   checkPermission: () => Promise<ToolCallPermission>;
   evaluateAuto: (flow: PermissionFlowResult) => Promise<{
     decision: AutoModeDecision;
+    review?: EvaluateAutoModeInput['review'];
     actionFingerprint: string;
   }>;
 }): Promise<HostInputApproval> {
@@ -179,15 +182,23 @@ export async function checkHostInputApproval(options: {
       )));
   if (signal.aborted) return { kind: 'aborted' };
   if (reviewInAutoMode && needsDetails) {
-    const { decision, actionFingerprint } = await options.evaluateAuto(flow);
+    const {
+      decision,
+      actionFingerprint,
+      review: trace,
+    } = await options.evaluateAuto(flow);
     if (signal.aborted) return { kind: 'aborted' };
-    if (config.getApprovalModeRevision() !== modeRevision) return modeChanged;
+    if (config.getApprovalModeRevision() !== modeRevision) {
+      trace?.cancel();
+      return modeChanged;
+    }
     const review = applyAutoModeDecision(
       decision,
       config,
       config.getAutoModeDenialState(),
       actionFingerprint,
     );
+    trace?.finish(decision, review);
     if (review.kind === 'blocked') {
       return { kind: 'denied', message: review.errorMessage };
     }

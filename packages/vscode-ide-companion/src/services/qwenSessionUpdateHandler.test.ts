@@ -71,6 +71,28 @@ describe('QwenSessionUpdateHandler', () => {
     },
   );
 
+  it('ignores metadata-only autoApproval frames without callbacks', () => {
+    handler.handleSessionUpdate({
+      sessionId: 'test-session',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call',
+        _meta: {
+          toolName: 'Bash',
+          autoApproval: {
+            id: '2f000000-0000-4000-8000-000000000006',
+            source: 'classifier',
+            result: 'approved',
+            stages: [],
+          },
+        },
+      },
+    } as unknown as SessionNotification);
+    for (const callback of Object.values(mockCallbacks)) {
+      expect(callback).not.toHaveBeenCalled();
+    }
+  });
+
   it('preserves normal text and duration-only usage metadata', () => {
     handler.handleSessionUpdate({
       sessionId: 'test-session',

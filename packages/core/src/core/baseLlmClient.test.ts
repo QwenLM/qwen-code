@@ -233,6 +233,36 @@ describe('BaseLlmClient', () => {
       );
     });
 
+    it('reports the resolved model and usage metadata through onResponse', async () => {
+      const usage = {
+        promptTokenCount: 17,
+        candidatesTokenCount: 3,
+        totalTokenCount: 20,
+      };
+      mockGenerateContent.mockResolvedValue({
+        ...createMockResponseWithFunctionCall({ color: 'blue' }),
+        usageMetadata: usage,
+      });
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'respond_in_schema', args: { color: 'blue' } },
+      ]);
+      const onResponse = vi.fn();
+      const localConfig = {
+        ...mockConfig,
+        getModel: vi.fn().mockReturnValue('main-model'),
+        getFastModel: vi.fn().mockReturnValue('fast-model'),
+      } as unknown as Mocked<Config>;
+      const localClient = new BaseLlmClient(mockContentGenerator, localConfig);
+
+      await localClient.generateJson({
+        ...defaultOptions,
+        model: 'fast',
+        onResponse,
+      });
+
+      expect(onResponse).toHaveBeenCalledWith('fast-model', usage);
+    });
+
     it('should respect configuration overrides', async () => {
       await generateJsonWith(
         { color: 'red' },
