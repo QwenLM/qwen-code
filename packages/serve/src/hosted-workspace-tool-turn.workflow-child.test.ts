@@ -797,6 +797,7 @@ it('commits a pinned workflow launch and names it in the answer', async () => {
       byteLength: 5,
       digest: 'a'.repeat(64),
     },
+    disabledSkills: ['export'],
   };
   const turn = createTurn(0, false, undefined, turnSettings);
   const responses = await executeWorkflow(

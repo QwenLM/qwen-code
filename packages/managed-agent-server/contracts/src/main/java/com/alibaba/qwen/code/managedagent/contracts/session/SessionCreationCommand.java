@@ -38,7 +38,7 @@ public record SessionCreationCommand(
         String requestedToolProfile, String sessionId,
         String reasoningEffort, boolean reasoningEffortSupported,
         boolean askUserQuestionEnabled, boolean hostModelCatalogSupported, Map<String, String> shellEnvironment,
-        String hostInstructions, DelegationOrigin delegation) {
+        String hostInstructions, DelegationOrigin delegation, List<String> disabledSkills) {
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
             String requestDigest, String agentId, String requestedRevision,
@@ -58,7 +58,8 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null, null);
+                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null, null,
+                null);
     }
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
@@ -78,7 +79,8 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, null, false, true, false, null, null, null);
+                requestedToolProfile, sessionId, null, false, true, false, null, null, null,
+                null);
     }
     public static Builder builder() {
         return new Builder();
@@ -119,6 +121,7 @@ public record SessionCreationCommand(
         private Map<String, String> shellEnvironment;
         private String hostInstructions;
         private DelegationOrigin delegation;
+        private List<String> disabledSkills;
 
         public Builder tenantId(String value) {
             this.tenantId = value;
@@ -294,6 +297,11 @@ public record SessionCreationCommand(
             return this;
         }
 
+        public Builder disabledSkills(List<String> value) {
+            this.disabledSkills = value;
+            return this;
+        }
+
         public SessionCreationCommand build() {
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
@@ -302,7 +310,8 @@ public record SessionCreationCommand(
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                     requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,
-                    askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment, hostInstructions, delegation);
+                    askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment, hostInstructions, delegation,
+                    disabledSkills);
         }
     }
 }
