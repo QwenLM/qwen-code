@@ -271,7 +271,7 @@ describe('runtime MCP control handlers', () => {
     expect(removeDynamicMcpServer).toHaveBeenCalledWith('s1', 'bad-proc');
   });
 
-  it('supports client-over-WS SDK servers via registerSdkMcpClients / unregisterSdkMcpClient', async () => {
+  function setupSdkSession() {
     const { config, registerSdkMcpClients, unregisterSdkMcpClient } =
       fakeConfig({ toolCount: 4 });
     const sendSdkMcpMessage = vi.fn();
@@ -291,7 +291,25 @@ describe('runtime MCP control handlers', () => {
     const sessionRemove = map.get(
       SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
     )!;
+    return {
+      sessionAdd,
+      sessionRemove,
+      registerSdkMcpClients,
+      unregisterSdkMcpClient,
+      sendSdkMcpMessage,
+      emitSessionMcpChanged,
+    };
+  }
 
+  it('supports client-over-WS SDK servers via registerSdkMcpClients / unregisterSdkMcpClient', async () => {
+    const {
+      sessionAdd,
+      sessionRemove,
+      registerSdkMcpClients,
+      unregisterSdkMcpClient,
+      sendSdkMcpMessage,
+      emitSessionMcpChanged,
+    } = setupSdkSession();
     expect(
       await sessionAdd({
         sessionId: 's1',
@@ -336,6 +354,31 @@ describe('runtime MCP control handlers', () => {
     expect(unregisterSdkMcpClient).toHaveBeenCalledExactlyOnceWith('ext-ws');
     expect(emitSessionMcpChanged).toHaveBeenCalledTimes(2);
   });
+
+  it.each(['blocked', 'shadowed'])(
+    'reports the old SDK transport as gone when a replacement is %s',
+    async (reason) => {
+      const { sessionAdd, registerSdkMcpClients, unregisterSdkMcpClient } =
+        setupSdkSession();
+      const request = {
+        sessionId: 's1',
+        name: 'ext-ws',
+        config: { [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true },
+      };
+      await sessionAdd({ ...request, originatorClientId: 'ws-1' });
+      registerSdkMcpClients.mockResolvedValueOnce({
+        connectedServers: [],
+        failedServers: [],
+        blockedServers: reason === 'blocked' ? [request.name] : [],
+      });
+      await expect(
+        sessionAdd({ ...request, originatorClientId: 'ws-2' }),
+      ).rejects.toMatchObject({
+        data: { errorKind: 'invalid_config', priorIntact: false },
+      });
+      expect(unregisterSdkMcpClient).toHaveBeenCalledWith(request.name);
+    },
+  );
 
   it('fans out workspace runtime-add/remove across live sessions and replays to new sessions', async () => {
     const live = new Set(['s1', 's2']);

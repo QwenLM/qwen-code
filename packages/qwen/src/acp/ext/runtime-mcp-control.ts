@@ -676,7 +676,11 @@ export function createRuntimeMcpControl(
             ? 'invalid_config'
             : 'mcp_server_spawn_failed',
           serverName: request.name,
-          ...(isPolicyOrManagedShadow ? { reason: message } : {}),
+          // Unlike admission refusals, this path has already torn down the
+          // SDK transport. The parent must not restore its previous sender.
+          ...(isPolicyOrManagedShadow
+            ? { reason: message, priorIntact: false }
+            : {}),
         });
       }
 
