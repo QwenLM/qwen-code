@@ -477,6 +477,124 @@ describe('Personal worker workspace navigation', () => {
       expect(document.body.textContent).not.toContain('stale');
     });
 
+    it('hides Rename and Remove while the first status probe is still pending', async () => {
+      const pending = createDeferred<{ branch: string; changed: number }>();
+      const readWorkspaceGit = vi.fn().mockReturnValue(pending.promise);
+      await render(
+        {},
+        { ...catalog, readWorkspaceGit, manageWorkspace: vi.fn() },
+      );
+      await open();
+      const labels = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).map((el) => el.textContent);
+      expect(labels).not.toContain('Rename…');
+      expect(labels).not.toContain('Remove workspace');
+      expect(document.body.textContent).toContain(
+        'Renaming and removal are unavailable',
+      );
+    });
+
+    it('keeps Rename and Remove hidden on reopen until a post-501 probe succeeds', async () => {
+      const refresh = createDeferred<{ branch: string; changed: number }>();
+      const readWorkspaceGit = vi
+        .fn()
+        .mockRejectedValue(
+          new WorkerGatewayClientError(501, 'unsupported', 'unsupported'),
+        );
+      await render(
+        {},
+        { ...catalog, readWorkspaceGit, manageWorkspace: vi.fn() },
+      );
+      await open();
+      const menuItems = () =>
+        Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).map((el) => el.textContent);
+      expect(menuItems()).not.toContain('Rename…');
+      const menu = () => document.querySelector<HTMLElement>('[role="menu"]')!;
+      await act(async () => {
+        menu().dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      readWorkspaceGit.mockReturnValueOnce(refresh.promise);
+      const callsBeforeReopen = readWorkspaceGit.mock.calls.length;
+      await open();
+      expect(readWorkspaceGit.mock.calls.length).toBe(callsBeforeReopen + 1);
+      expect(menuItems()).not.toContain('Rename…');
+      expect(menuItems()).not.toContain('Remove workspace');
+      await act(async () => refresh.resolve({ branch: 'main', changed: 1 }));
+      expect(menuItems()).toContain('Rename…');
+      expect(menuItems()).toContain('Remove workspace');
+    });
+
+    it('orders row buttons as New session, actions, then the Diff summary', async () => {
+      await render(
+        {},
+        {
+          ...catalog,
+          readWorkspaceGit: vi
+            .fn()
+            .mockResolvedValue({ branch: 'main', changed: 0 }),
+        },
+      );
+      const row = group(workspaceId);
+      const newSession = row.querySelector('button[title="New session"]')!;
+      const actions = row.querySelector(
+        'button[aria-label="Workspace actions: Project"]',
+      )!;
+      const summary = row.querySelector('button[aria-label^="Diff"]')!;
+      const buttons = Array.from(row.querySelectorAll('button'));
+      expect(buttons.indexOf(newSession)).toBeLessThan(
+        buttons.indexOf(actions),
+      );
+      expect(buttons.indexOf(actions)).toBeLessThan(buttons.indexOf(summary));
+    });
+
+    it('updates a historical session group label from catalog names without user interaction', async () => {
+      const pendingList = createDeferred<{
+        data: never[];
+        supported: boolean;
+      }>();
+      list.mockReturnValueOnce(pendingList.promise);
+      await render(
+        {
+          sessions: [
+            {
+              sessionId: 'historical',
+              title: 'Historical',
+              workspace: { workspaceId, cwdRelative: '.' },
+              createdAt: 1,
+              admittedAt: 1,
+              updatedAt: 1,
+              phase: 'completed',
+              runtimeReady: true,
+              runtimeState: 'ready',
+              capabilities: { canSend: true, canCancel: false },
+            },
+          ],
+        },
+        {
+          ...catalog,
+          workspaces: [
+            {
+              workspaceId,
+              nodeId: 'node',
+              canonicalRoot: meta.canonicalRoot,
+              displayName: 'Catalog Repo',
+              isolationClass: 'workspace',
+              virtualMountRoot: '/',
+              aliasPath: '/',
+              markerId: 'marker',
+            },
+          ],
+        },
+      );
+      expect(group(workspaceId).textContent).toContain('Catalog Repo');
+      expect(group(workspaceId).textContent).not.toContain(workspaceId);
+    });
+
     it('shows a diff error and retries loading the patch on demand', async () => {
       const readWorkspaceGit = vi
         .fn()

@@ -190,6 +190,50 @@ it('finishes interrupted removal on explicit rebind without reusing the old ID',
   expect(upstream.mock.calls[3]).toEqual(upstream.mock.calls[0]);
 });
 
+it('cleans Java-removed leftover Gateway rows on failed re-adds, offline or online', async () => {
+  const listUrl = '/v1/personal-workers/workspaces';
+  upstream
+    .mockResolvedValueOnce(
+      Response.json({ error: { code: 'node_offline' } }, { status: 503 }),
+    )
+    .mockResolvedValueOnce(Response.json({ workspaces: [workspace] }))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId, state: 'removed' }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(
+      Response.json({ error: { code: 'node_offline' } }, { status: 503 }),
+    );
+  await request(app)
+    .post(listUrl)
+    .set('Authorization', 'Bearer test')
+    .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
+    .expect(503);
+  expect(upstream).toHaveBeenCalledTimes(5);
+  expect(upstream.mock.calls[3]?.[0]).toBe(`${gateway}${path}/manage`);
+  expect(upstream.mock.calls[4]?.[0]).toBe(`${gateway}${listUrl}`);
+
+  upstream.mockReset();
+  upstream
+    .mockResolvedValueOnce(
+      Response.json({ error: { code: 'node_offline' } }, { status: 503 }),
+    )
+    .mockResolvedValueOnce(Response.json({ workspaces: [workspace] }))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId, state: 'removed' }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId, state: 'active' }),
+    );
+  await request(app)
+    .post(listUrl)
+    .set('Authorization', 'Bearer test')
+    .send({ nodeId: workspace.nodeId, path: workspace.canonicalRoot })
+    .expect(200);
+});
+
 it('accepts workspace IDs derived by the Gateway contract for every revision', async () => {
   const vectors = JSON.parse(
     readFileSync(

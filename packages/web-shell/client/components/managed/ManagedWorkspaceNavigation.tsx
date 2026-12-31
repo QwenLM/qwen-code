@@ -299,24 +299,27 @@ export function ManagedWorkspaceNavigation({
   if (workspaceId && !groups.has(workspaceId)) {
     groups.set(workspaceId, { sessions: [] });
   }
-  const knownWorkspaceNames = useRef(new Map<string, string>());
+  const [knownNames, setKnownNames] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   useEffect(() => {
-    for (const workspace of workspaces) {
-      if (workspace.displayName) {
-        knownWorkspaceNames.current.set(
-          workspace.workspaceId,
-          workspace.displayName,
-        );
+    setKnownNames((prev) => {
+      const next = new Map(prev);
+      let changed = false;
+      for (const workspace of [
+        ...workspaces,
+        ...personalWorkerCatalog.workspaces,
+      ]) {
+        if (
+          workspace.displayName &&
+          next.get(workspace.workspaceId) !== workspace.displayName
+        ) {
+          next.set(workspace.workspaceId, workspace.displayName);
+          changed = true;
+        }
       }
-    }
-    for (const workspace of personalWorkerCatalog.workspaces) {
-      if (workspace.displayName) {
-        knownWorkspaceNames.current.set(
-          workspace.workspaceId,
-          workspace.displayName,
-        );
-      }
-    }
+      return changed ? next : prev;
+    });
   }, [workspaces, personalWorkerCatalog.workspaces]);
   if (workspaceFilterId === '__none__') {
     return null;
@@ -344,7 +347,7 @@ export function ManagedWorkspaceNavigation({
       {visibleGroups.map(([id, group]) => {
         const label =
           group.workspace?.displayName ||
-          (id && knownWorkspaceNames.current.get(id)) ||
+          (id && knownNames.get(id)) ||
           id ||
           t('managed.sessions');
         const workerMeta = personalWorkerCatalog.getWorkspaceMeta(id);

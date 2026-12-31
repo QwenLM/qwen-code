@@ -23,6 +23,7 @@ import type { RelayedWorkerRequest } from './personal-worker-agent.js';
 import { evaluateDirectoryAccess } from './personal-worker-policy.js';
 
 const MAX_BYTES = 256 * 1024;
+const MAX_STATUS_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_UNTRACKED_STREAM_BYTES = 32 * 1024 * 1024;
 const MAX_UNTRACKED_DIFF_FILES = 128;
 let active = 0;
@@ -271,7 +272,8 @@ async function untrackedDiff(root: string, name: string, remaining: number) {
       throw new Error();
     const bytes = Buffer.alloc(info.size);
     if ((await handle.read(bytes)).bytesRead !== info.size) throw new Error();
-    if (bytes.includes(0)) return `Binary file b/${name} added\n`;
+    if (bytes.includes(0))
+      return `diff --git a/${name} b/${name}\nBinary file b/${name} added\n`;
     const decoded = new TextDecoder('utf8', { fatal: true });
     let text: string;
     try {
@@ -304,7 +306,7 @@ async function inspect(
   try {
     const index = join(temp, 'index');
     await copyIndex(dir, index, signal);
-    const git = async (...args: string[]) =>
+    const runGit = async (maxBytes: number, ...args: string[]) =>
       new TextDecoder('utf8').decode(
         await execGit(
           [
@@ -327,15 +329,17 @@ async function inspect(
           ],
           {
             cwd: root,
-            maxBytes: MAX_BYTES,
+            maxBytes,
             timeout: deadline - Date.now(),
             signal,
             env: gitReaderEnv({ GIT_INDEX_FILE: index }),
           },
         ),
       );
+    const git = (...args: string[]) => runGit(MAX_BYTES, ...args);
     const [raw, untrackedListing] = await Promise.all([
-      git(
+      runGit(
+        MAX_STATUS_STDOUT_BYTES,
         'status',
         '--porcelain=v1',
         '--branch',

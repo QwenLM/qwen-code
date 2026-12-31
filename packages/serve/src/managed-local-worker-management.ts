@@ -929,11 +929,115 @@ export function mountManagedLocalWorkerManagement(
           }
         } else response = await forward();
         if (!response.ok) {
-          const code = await gatewayErrorCode(response, managementToken);
-          res.status(response.status >= 400 ? response.status : 502).json({
-            error: { code, message: 'Worker Gateway request failed' },
-          });
-          return;
+          const failStatus = response.status >= 400 ? response.status : 502;
+          const failCode = await gatewayErrorCode(response, managementToken);
+          // A Java-retired leftover row blocks offline re-adds from the UI; clean
+          // it via Gateway's local tombstone delete and retry once when cleared.
+          if (
+            req.method === 'POST' &&
+            req.path === '/workspaces' &&
+            managementToken?.trim()
+          ) {
+            let cleaned = false;
+            try {
+              const input = res.locals['workerInput'] as
+                | { nodeId?: unknown; path?: unknown }
+                | undefined;
+              const listed = await fetch(
+                `${gateway.origin}${base}/workspaces`,
+                {
+                  method: 'GET',
+                  redirect: 'error',
+                  headers: gatewayHeaders,
+                  signal,
+                },
+              );
+              if (listed.ok && input && typeof input.path === 'string') {
+                const body = (await gatewayJson(
+                  listed,
+                  '/workspaces',
+                  managementToken,
+                )) as { workspaces?: unknown[] };
+                for (const item of body.workspaces ?? []) {
+                  try {
+                    const candidate = parseWorkerWorkspace(
+                      item,
+                      tenantId,
+                      actorId,
+                    );
+                    if (
+                      candidate.nodeId === input.nodeId &&
+                      (await isSameWorkspacePath(
+                        input.path,
+                        candidate.canonicalRoot,
+                      )) &&
+                      (await javaWorkspaceState(
+                        java,
+                        candidate.workspaceId,
+                        tenantId,
+                        actorId,
+                      )) === 'removed'
+                    ) {
+                      const path = `/workspaces/${candidate.workspaceId}/manage`;
+                      const retired = await fetch(
+                        `${gateway.origin}${base}${path}`,
+                        {
+                          method: 'POST',
+                          redirect: 'error',
+                          signal,
+                          headers: {
+                            ...headers,
+                            'X-Qwen-Workspace-Revision': String(
+                              candidate.registrationRevision,
+                            ),
+                          },
+                          body: JSON.stringify({ operation: 'remove' }),
+                        },
+                      );
+                      await retired.body?.cancel();
+                      if (retired.ok) cleaned = true;
+                    }
+                  } catch {
+                    // Keep original registration failure on cleanup errors.
+                  }
+                }
+              } else {
+                await listed.body?.cancel();
+              }
+            } catch {
+              // Keep original registration failure on listing errors.
+            }
+            if (cleaned) {
+              const retry = await forward().catch(() => undefined);
+              if (retry?.ok) response = retry;
+              else {
+                await retry?.body?.cancel();
+                res.status(failStatus).json({
+                  error: {
+                    code: failCode,
+                    message: 'Worker Gateway request failed',
+                  },
+                });
+                return;
+              }
+            } else {
+              res.status(failStatus).json({
+                error: {
+                  code: failCode,
+                  message: 'Worker Gateway request failed',
+                },
+              });
+              return;
+            }
+          } else {
+            res.status(failStatus).json({
+              error: {
+                code: failCode,
+                message: 'Worker Gateway request failed',
+              },
+            });
+            return;
+          }
         }
         const result = await gatewayJson(response, req.path, managementToken);
         if (req.method === 'GET' && req.path === '/workspaces') {

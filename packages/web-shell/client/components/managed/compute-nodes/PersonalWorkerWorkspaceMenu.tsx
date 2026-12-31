@@ -100,6 +100,7 @@ export function PersonalWorkerWorkspaceMenu({
     typeof IntersectionObserver === 'undefined',
   );
   const [status, setStatus] = useState<GitResult | 'upgrade'>();
+  const [upgradeBlocked, setUpgradeBlocked] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [diff, setDiff] = useState<GitResult | 'upgrade' | 'failed'>();
@@ -115,7 +116,7 @@ export function PersonalWorkerWorkspaceMenu({
   const operation =
     panel === 'diff'
       ? 'diff'
-      : (visible || open) && !status
+      : open || (visible && !status)
         ? 'status'
         : undefined;
   useEffect(() => {
@@ -135,6 +136,7 @@ export function PersonalWorkerWorkspaceMenu({
         );
         if (controller.signal.aborted) return;
         setStatus({ branch: result.branch, changed: result.changed });
+        setUpgradeBlocked(false);
         if (operation === 'diff') setDiff(result);
       } catch (failure) {
         if (controller.signal.aborted) return;
@@ -145,9 +147,11 @@ export function PersonalWorkerWorkspaceMenu({
         if (operation === 'diff') setDiff(reason);
         if (operation === 'status') {
           setStatus(reason === 'upgrade' ? 'upgrade' : undefined);
+          if (reason === 'upgrade') setUpgradeBlocked(true);
           setFailed(reason === 'failed');
         } else if (reason === 'upgrade') {
           setStatus('upgrade');
+          setUpgradeBlocked(true);
         }
       }
     };
@@ -158,9 +162,11 @@ export function PersonalWorkerWorkspaceMenu({
       controller.abort();
     };
   }, [git, operation, workspaceId, retryNonce, diffRetry]);
-  const upgrade = legacyBinding || status === 'upgrade';
+  const upgrade = legacyBinding || upgradeBlocked || status === 'upgrade';
   const manage =
-    supported && canonicalRoot && !upgrade ? manageWorkspace : undefined;
+    supported && canonicalRoot && !upgrade && !(git && status === undefined)
+      ? manageWorkspace
+      : undefined;
   const unavailable =
     nodeState && nodeState !== 'ONLINE'
       ? `${formatPersonalWorkerNodeStateLabel(nodeState, copy)} · ${t('gitDiff.unavailable')}`
@@ -232,41 +238,10 @@ export function PersonalWorkerWorkspaceMenu({
           : t('gitDiff.loading');
   return (
     <>
-      <div
-        ref={summary}
-        className="order-last min-w-0 basis-full ps-7 pe-1 pb-1"
-      >
-        <button
-          type="button"
-          ref={direct}
-          disabled={!git || upgrade}
-          title={statusText}
-          aria-label={`${diffTitle}: ${label} · ${statusText}`}
-          className="flex min-h-6 w-full items-center gap-1 rounded text-xs text-muted-foreground tabular-nums enabled:hover:bg-accent enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-9"
-          onClick={() => show('diff', true)}
-        >
-          <GitBranchIcon size={14} className="shrink-0" aria-hidden="true" />
-          {git && typeof status === 'object' ? (
-            <>
-              <bdi className="truncate">{branch}</bdi> ·{' '}
-              <span className="shrink-0">
-                {copy.changedFiles(status.changed)}
-              </span>
-            </>
-          ) : (
-            <span className="truncate">
-              {upgrade ? t('gitDiff.unavailable') : statusText}
-            </span>
-          )}
-        </button>
-      </div>
       <DropdownMenu
         open={open}
         onOpenChange={(next) => {
-          if (next) {
-            setStatus(undefined);
-            if (failed) setRetryNonce((value) => value + 1);
-          }
+          if (next && failed) setRetryNonce((value) => value + 1);
           setOpen(next);
           setNotice('');
         }}
@@ -363,6 +338,34 @@ export function PersonalWorkerWorkspaceMenu({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      <div
+        ref={summary}
+        className="order-last min-w-0 basis-full ps-7 pe-1 pb-1"
+      >
+        <button
+          type="button"
+          ref={direct}
+          disabled={!git || upgrade}
+          title={statusText}
+          aria-label={`${diffTitle}: ${label} · ${statusText}`}
+          className="flex min-h-6 w-full items-center gap-1 rounded text-xs text-muted-foreground tabular-nums enabled:hover:bg-accent enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-9"
+          onClick={() => show('diff', true)}
+        >
+          <GitBranchIcon size={14} className="shrink-0" aria-hidden="true" />
+          {git && typeof status === 'object' ? (
+            <>
+              <bdi className="truncate">{branch}</bdi> ·{' '}
+              <span className="shrink-0">
+                {copy.changedFiles(status.changed)}
+              </span>
+            </>
+          ) : (
+            <span className="truncate">
+              {upgrade ? t('gitDiff.unavailable') : statusText}
+            </span>
+          )}
+        </button>
+      </div>
       {panel && (
         <Dialog
           open

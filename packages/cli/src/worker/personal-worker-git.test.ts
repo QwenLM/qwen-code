@@ -506,4 +506,44 @@ describe('personal worker workspace Git', () => {
       expect((await read('diff')).status).toBe(200);
     },
   );
+  it('counts thousands of modified tracked files without hitting the response cap', async () => {
+    const names = Array.from(
+      { length: 4000 },
+      (_, i) =>
+        `src_component_file_number_${String(i).padStart(5, '0')}_padding.txt`,
+    );
+    for (let start = 0; start < names.length; start += 500) {
+      await Promise.all(
+        names
+          .slice(start, start + 500)
+          .map((name) => writeFile(join(root, name), `line-${start}\n`)),
+      );
+    }
+    git('add', '.');
+    git('commit', '-qm', 'seed');
+    for (let start = 0; start < names.length; start += 500) {
+      await Promise.all(
+        names
+          .slice(start, start + 500)
+          .map((name) => writeFile(join(root, name), `changed-${start}\n`)),
+      );
+    }
+    const status = await read('status');
+    expect(status.status).toBe(200);
+    expect(JSON.parse(status.body!)).toEqual({
+      branch: 'main',
+      changed: 4000,
+    });
+  }, 30000);
+  it('formats untracked binary previews with their own diff header', async () => {
+    await writeFile(join(root, 'a.txt'), 'hello\n');
+    await writeFile(join(root, 'bin.dat'), Buffer.from([0, 1, 2, 255]));
+    const diff = await read('diff');
+    expect(diff.status).toBe(200);
+    const patch = JSON.parse(diff.body!).diff as string;
+    expect(patch).toContain(
+      'diff --git a/bin.dat b/bin.dat\nBinary file b/bin.dat added\n',
+    );
+    expect(patch).toContain('diff --git a/a.txt b/a.txt');
+  });
 });
