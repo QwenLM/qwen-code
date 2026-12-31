@@ -1615,20 +1615,65 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
-    void deterministicMaterializeKeyConvergesDisplayNameForOwnerOnly() {
+    void deterministicMaterializeKeyReplayKeepsCurrentNameForOwnerOnly() {
         registrations.registerExternalStorage("tenant", "personal:storage", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", 1),
                 new ExternalStorageRegistration.StorageAlias("personal", "/private/personal", "/private/personal",
                         "session", "owner", true)));
-        store.materialize("tenant", "personal", "Initial", "owner", "pw-workspace-abc", null);
-        var replay = store.materialize("tenant", "personal", "Renamed", "owner", "pw-workspace-abc", null);
-        assertThat(replay.displayName()).isEqualTo("Renamed");
+        String key = "pw-workspace-" + "a".repeat(32);
+        store.materialize("tenant", "personal", "Initial", "owner", key, null);
+        assertThat(store.materialize("tenant", "personal", "LateSlowName", "owner", key, null).displayName())
+                .isEqualTo("Initial");
+        store.manage("tenant", "personal", "owner", "rename", "UserRename", "rename-1");
+        assertThat(store.materialize("tenant", "personal", "LateSlowName", "owner", key, null).displayName())
+                .isEqualTo("UserRename");
+        assertThat(store.materialize("tenant", "personal", "Initial", "owner", key, null).displayName())
+                .isEqualTo("UserRename");
         assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
-                .isEqualTo("Renamed");
-        conflict(() -> store.materialize("tenant", "personal", "Hijack", "stranger", "pw-workspace-abc", null), "idempotency_conflict");
-        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
-                .isEqualTo("Renamed");
+                .isEqualTo("UserRename");
+        conflict(() -> store.materialize("tenant", "personal", "Hijack", "stranger", key, null), "idempotency_conflict");
         conflict(() -> store.materialize("tenant", "personal", "Other", "owner", "regular-key", null), "external_workspace_conflict");
+
+        registrations.registerExternalStorage("tenant", "personal2:storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root-2", 1),
+                new ExternalStorageRegistration.StorageAlias("personal2", "/private/personal2", "/private/personal2",
+                        "session", "owner", true)));
+        store.materialize("tenant", "personal2", "LegacyA", "owner", "pw-workspace-abc:workspace", null);
+        conflict(() -> store.materialize("tenant", "personal2", "LegacyB", "owner", "pw-workspace-abc:workspace", null), "idempotency_conflict");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal2'", String.class))
+                .isEqualTo("LegacyA");
+    }
+
+    @Test
+    void deterministicMaterializeKeyAdoptsLegacyMaterializedWorkspaceWithMatchingOwner() {
+        registerPrivate("legacyw", 1);
+        store.manage("tenant", "legacyw", "owner", "rename", "UserJavaName", "rename-legacy-1");
+        String key = "pw-workspace-" + "b".repeat(32);
+        var adopted = store.materialize("tenant", "legacyw", "NewClientName", "owner", key, null);
+        assertThat(adopted.workspaceId()).isEqualTo("legacyw");
+        assertThat(adopted.displayName()).isEqualTo("UserJavaName");
+        assertThat(store.materialize("tenant", "legacyw", "OtherLabel", "owner", key, null).displayName())
+                .isEqualTo("UserJavaName");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'legacyw'", String.class))
+                .isEqualTo("UserJavaName");
+        conflict(() -> store.materialize("tenant", "legacyw", "StrangerName", "stranger", "pw-workspace-" + "c".repeat(32), null),
+                "external_workspace_conflict");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'legacyw'", String.class))
+                .isEqualTo("UserJavaName");
+    }
+
+    @Test
+    void deterministicMaterializeKeyAdoptsStorageOnlyLegacyPartialCommit() {
+        registrations.registerExternalStorage("tenant", "storageonly:storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-storage-only", 1),
+                new ExternalStorageRegistration.StorageAlias("storageonly", "/private/storageonly", "/private/storageonly",
+                        "session", "owner", true)));
+        String key = "pw-workspace-" + "d".repeat(32);
+        var created = store.materialize("tenant", "storageonly", "RetryLabel", "owner", key, null);
+        assertThat(created.workspaceId()).isEqualTo("storageonly");
+        assertThat(created.displayName()).isEqualTo("RetryLabel");
+        assertThat(store.materialize("tenant", "storageonly", "AnotherLabel", "owner", key, null).displayName())
+                .isEqualTo("RetryLabel");
     }
 
     @Test

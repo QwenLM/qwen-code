@@ -147,7 +147,7 @@ describe('WorkerService external storage receipt recovery', () => {
     );
   });
 
-  it('recovers a pending legacy registration only with matching Java receipts', async () => {
+  it('converges legacy partial storage under a lost client key through Java materialize', async () => {
     const store = new SqliteGatewayStore(':memory:');
     cleanups.push(() => store.close());
     const keys: string[] = [];
@@ -162,19 +162,13 @@ describe('WorkerService external storage receipt recovery', () => {
       hasActiveStream: () => true,
       providerId: 'worker-gateway',
       javaClient: {
-        registerExternalStorage: async ({ idempotencyKey, isolationClass }) => {
+        registerExternalStorage: async ({ idempotencyKey }) => {
           keys.push(idempotencyKey);
-          if (idempotencyKey !== 'pending:storage') {
-            throw new GatewayError(409, 'alias_conflict', 'Already registered');
-          }
-          if (isolationClass !== 'session') {
-            throw new GatewayError(409, 'idempotency_conflict', 'Mismatch');
-          }
-          return {};
+          throw new GatewayError(409, 'alias_conflict', 'Already registered');
         },
         materializeExternalWorkspace: async ({ idempotencyKey }) => {
           keys.push(idempotencyKey);
-          return {};
+          return { displayName: 'AdoptedCurrentName' };
         },
       },
     });
@@ -188,20 +182,23 @@ describe('WorkerService external storage receipt recovery', () => {
       actorId: 'owner',
       nodeId,
       path: '/repo',
-      idempotencyKey: 'pending',
     };
-    await expect(
-      service.registerWorkspace({ ...request, isolationClass: 'workspace' }),
-    ).rejects.toMatchObject({ code: 'idempotency_conflict' });
-    expect(service.listWorkspaces('tenant', 'owner')).toEqual([]);
-    await service.registerWorkspace(request);
-    expect(keys).toEqual([
-      expect.stringMatching(/^pw-storage-/),
-      'pending:storage',
-      keys[0],
-      'pending:storage',
-      'pending:workspace',
-    ]);
+    const first = await service.registerWorkspace({
+      ...request,
+      idempotencyKey: 'client-key-a',
+      displayName: 'NewLocalLabel',
+    });
+    const retry = await service.registerWorkspace({
+      ...request,
+      idempotencyKey: 'client-key-b',
+      displayName: 'AnotherLabel',
+    });
+    expect(retry.workspaceId).toBe(first.workspaceId);
+    expect(first.displayName).toBe('AdoptedCurrentName');
+    expect(retry.displayName).toBe('AdoptedCurrentName');
+    const storageKey = `pw-storage-${sha256Hex(`tenant\0${first.physicalKey}\0${first.workspaceId}`).slice(0, 32)}`;
+    const matKey = `pw-workspace-${sha256Hex(`tenant\0${first.physicalKey}\0${first.workspaceId}`).slice(0, 32)}`;
+    expect(keys).toEqual([storageKey, matKey]);
     expect(service.listWorkspaces('tenant', 'owner')).toHaveLength(1);
   });
 
@@ -358,5 +355,43 @@ describe('WorkerService external storage receipt recovery', () => {
     expect(materializeKeys[2]).not.toBe(materializeKeys[0]);
     expect(materializeKeys[3]).not.toBe(materializeKeys[0]);
     expect(materializeKeys[2]).not.toBe(materializeKeys[3]);
+  });
+
+  it('stores the display name returned by Java materialize so retries converge to current name', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const service = new WorkerService({
+      store,
+      relay: {
+        send: async () => ({
+          status: 200,
+          body: JSON.stringify({ allowed: true, canonicalRoot: '/repo' }),
+        }),
+      } as unknown as RelayCoordinator,
+      hasActiveStream: () => true,
+      providerId: 'worker-gateway',
+      javaClient: {
+        registerExternalStorage: async () => ({}),
+        materializeExternalWorkspace: async () => ({
+          displayName: 'CurrentServerName',
+        }),
+      },
+    });
+    const token = service.createEnrollmentToken('tenant-1', 'alice', 'Node');
+    const { nodeId } = service.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'darwin',
+    });
+    const created = await service.registerWorkspace({
+      tenantId: 'tenant-1',
+      actorId: 'alice',
+      nodeId,
+      path: '/repo',
+      displayName: 'StaleClientName',
+    });
+    expect(created.displayName).toBe('CurrentServerName');
+    expect(
+      store.findWorkspaceById('tenant-1', created.workspaceId)?.displayName,
+    ).toBe('CurrentServerName');
   });
 });

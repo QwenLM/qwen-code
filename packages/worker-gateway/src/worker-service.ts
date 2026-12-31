@@ -1453,26 +1453,23 @@ export class WorkerService {
     const storageIdempotencyKey = `pw-storage-${sha256Hex(
       `${params.tenantId}\0${physicalKey}\0${workspaceId}`,
     ).slice(0, 32)}`;
-    let materializeKey = `pw-workspace-${sha256Hex(
+    const materializeKey = `pw-workspace-${sha256Hex(
       `${params.tenantId}\0${physicalKey}\0${workspaceId}`,
     ).slice(0, 32)}`;
+    let resolvedDisplayName = cleanName;
     if (this.#javaClient) {
-      let registrationKey = `pw-reg-${workspaceId}`;
-      const storage = {
-        tenantId: params.tenantId,
-        providerId: this.#providerId,
-        physicalKey,
-        registrationRevision,
-        tenantWorkspaceId: workspaceId,
-        aliasPath: virtualMountRoot,
-        mountRoot: virtualMountRoot,
-        isolationClass,
-        privateOwnerActorId: params.actorId,
-        ownerSelfRecovery: true,
-      };
       try {
         await this.#javaClient.registerExternalStorage({
-          ...storage,
+          tenantId: params.tenantId,
+          providerId: this.#providerId,
+          physicalKey,
+          registrationRevision,
+          tenantWorkspaceId: workspaceId,
+          aliasPath: virtualMountRoot,
+          mountRoot: virtualMountRoot,
+          isolationClass,
+          privateOwnerActorId: params.actorId,
+          ownerSelfRecovery: true,
           idempotencyKey: storageIdempotencyKey,
           requestId: newRequestId(),
         });
@@ -1485,21 +1482,12 @@ export class WorkerService {
         ) {
           throw error;
         }
-        // An older Gateway may have committed either step before upgrading.
-        // Replay its exact keys so Java checks the original request digests.
-        const legacyKey = params.idempotencyKey?.trim();
-        if (legacyKey && /^[A-Za-z0-9._:-]{1,116}$/.test(legacyKey)) {
-          registrationKey = legacyKey;
-        }
-        await this.#javaClient.registerExternalStorage({
-          ...storage,
-          idempotencyKey: `${registrationKey}:storage`,
-          requestId: newRequestId(),
-        });
-        materializeKey = `${registrationKey}:workspace`;
+        // Storage registration commits atomically, so alias_conflict means it
+        // already exists (possibly under a lost legacy client key). Materialize
+        // re-validates and adopts matching storage/workspace state in Java.
       }
 
-      await this.#javaClient.materializeExternalWorkspace({
+      const materialized = await this.#javaClient.materializeExternalWorkspace({
         tenantId: params.tenantId,
         registeredAliasId: workspaceId,
         displayName: cleanName,
@@ -1507,6 +1495,14 @@ export class WorkerService {
         idempotencyKey: materializeKey,
         requestId: newRequestId(),
       });
+      const returnedName = materialized['displayName'];
+      if (
+        typeof returnedName === 'string' &&
+        returnedName.trim() &&
+        returnedName.length <= 128
+      ) {
+        resolvedDisplayName = returnedName;
+      }
     }
 
     const now = this.#now();
@@ -1522,7 +1518,7 @@ export class WorkerService {
       physicalKey,
       registrationRevision,
       storageRef,
-      displayName: cleanName,
+      displayName: resolvedDisplayName,
       isolationClass,
       markerId,
       createdAt: now,

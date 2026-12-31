@@ -93,36 +93,34 @@ public final class ExternalWorkspaceMaterializationStore {
                         tenant, registeredAliasId).isEmpty()) {
                     throw conflict("external_workspace_conflict");
                 }
-                if (digest.equals(prior.requestDigest())
-                        || (legacyRootDigest != null && legacyRootDigest.equals(prior.requestDigest()))) {
-                    return decode(prior.resultJson(), Receipt.class);
-                }
-                if (idempotencyKey.startsWith("pw-workspace-")) {
-                    Receipt priorReceipt = decode(prior.resultJson(), Receipt.class);
-                    String oldName = priorReceipt.displayName();
-                    String nameAgnosticDigest = normalized == null
-                            ? ManagedSchemaKeys.key(registeredAliasId, oldName, ownerActorId)
-                            : ManagedSchemaKeys.key(registeredAliasId, oldName, ownerActorId,
-                                    instructionsFiles == null ? instructions : instructionsFiles);
-                    if (nameAgnosticDigest.equals(prior.requestDigest())) {
-                        var owned = jdbc.queryForList("SELECT 1 FROM ma_workspace w WHERE w.tenant_id = ?"
-                                + " AND w.workspace_id = ? AND w.state = 'ACTIVE' AND EXISTS ("
-                                + "SELECT 1 FROM ma_workspace_access a WHERE a.tenant_id = w.tenant_id"
-                                + " AND a.workspace_id = w.workspace_id AND a.actor_id = ? AND a.role = 'OWNER')",
-                                tenant, registeredAliasId, ownerActorId);
-                        if (owned.size() != 1) {
-                            throw conflict("external_workspace_conflict");
-                        }
-                        long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
-                        jdbc.update("UPDATE ma_workspace SET display_name = ?, gmt_modified = ?"
-                                        + " WHERE tenant_id = ? AND workspace_id = ?",
-                                displayName, now, tenant, registeredAliasId);
-                        return new Receipt(priorReceipt.materializationId(), priorReceipt.workspaceId(),
-                                priorReceipt.storageId(), priorReceipt.workspaceGeneration(), displayName,
-                                priorReceipt.ownerActorId(), priorReceipt.state(), priorReceipt.materializedAt());
+                Receipt priorReceipt = decode(prior.resultJson(), Receipt.class);
+                boolean exact = digest.equals(prior.requestDigest())
+                        || (legacyRootDigest != null && legacyRootDigest.equals(prior.requestDigest()));
+                if (!idempotencyKey.matches("pw-workspace-[0-9a-f]{32}")) {
+                    if (exact) {
+                        return priorReceipt;
                     }
+                    throw conflict("idempotency_conflict");
                 }
-                throw conflict("idempotency_conflict");
+                String oldName = priorReceipt.displayName();
+                String nameAgnosticDigest = normalized == null
+                        ? ManagedSchemaKeys.key(registeredAliasId, oldName, ownerActorId)
+                        : ManagedSchemaKeys.key(registeredAliasId, oldName, ownerActorId,
+                                instructionsFiles == null ? instructions : instructionsFiles);
+                if (!exact && !nameAgnosticDigest.equals(prior.requestDigest())) {
+                    throw conflict("idempotency_conflict");
+                }
+                var names = jdbc.queryForList("SELECT w.display_name FROM ma_workspace w WHERE w.tenant_id = ?"
+                        + " AND w.workspace_id = ? AND w.state = 'ACTIVE' AND EXISTS ("
+                        + "SELECT 1 FROM ma_workspace_access a WHERE a.tenant_id = w.tenant_id"
+                        + " AND a.workspace_id = w.workspace_id AND a.actor_id = ? AND a.role = 'OWNER')",
+                        String.class, tenant, registeredAliasId, ownerActorId);
+                if (names.size() != 1) {
+                    throw conflict("external_workspace_conflict");
+                }
+                return new Receipt(priorReceipt.materializationId(), priorReceipt.workspaceId(),
+                        priorReceipt.storageId(), priorReceipt.workspaceGeneration(), names.getFirst(),
+                        priorReceipt.ownerActorId(), priorReceipt.state(), priorReceipt.materializedAt());
             }
             String shareLock = JdbcLockClauses.share(jdbc);
             var registrations = jdbc.query("SELECT registration_json, physical_id, registration_revision, storage_kind"
@@ -150,6 +148,39 @@ public final class ExternalWorkspaceMaterializationStore {
             }
             String physical = registration.ownerKey();
             long revision = registration.registrationRevision();
+            if (idempotencyKey.matches("pw-workspace-[0-9a-f]{32}")) {
+                var existing = jdbc.queryForList("SELECT w.workspace_generation, w.display_name, w.gmt_create"
+                                + " FROM ma_workspace w WHERE w.tenant_id = ? AND w.workspace_id = ? AND w.storage_id = ?"
+                                + " AND w.state = 'ACTIVE' AND w.workspace_kind = 'ROOT' AND w.is_default = FALSE"
+                                + " AND EXISTS (SELECT 1 FROM ma_workspace_access a WHERE a.tenant_id = w.tenant_id"
+                                + " AND a.workspace_id = w.workspace_id AND a.actor_id = ? AND a.role = 'OWNER')",
+                        tenant, registeredAliasId, registeredAliasId, ownerActorId);
+                if (!existing.isEmpty()) {
+                    boolean baseStorageMatches = !(registration.ephemeral() && !tenant.equals(registration.ephemeralTenantId()))
+                            && registeredAliasId.equals(registration.tenantWorkspaceId())
+                            && (registration.privateOwnerActorId() == null || registration.privateOwnerActorId().equals(ownerActorId))
+                            && physical.equals(storageRow.get("physical_id"))
+                            && storageRow.get("registration_revision") instanceof Number rowRevision
+                            && rowRevision.longValue() == revision
+                            && registration.storageKind().equals(storageRow.get("storage_kind"));
+                    if (!baseStorageMatches || existing.size() != 1) {
+                        throw conflict("external_workspace_conflict");
+                    }
+                    var row = existing.getFirst();
+                    long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+                    String receiptKey = ManagedSchemaKeys.receiptKey(NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey);
+                    Receipt stored = new Receipt(receiptKey, registeredAliasId, registeredAliasId,
+                            ((Number) row.get("workspace_generation")).longValue(),
+                            displayName, ownerActorId, "ACTIVE",
+                            ((Number) row.get("gmt_create")).longValue());
+                    ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,
+                            digest, "MATERIALIZE_EXTERNAL_WORKSPACE", null, null, null, "COMPLETED", null, null,
+                            encode(stored), now);
+                    return new Receipt(stored.materializationId(), stored.workspaceId(), stored.storageId(),
+                            stored.workspaceGeneration(), (String) row.get("display_name"), stored.ownerActorId(),
+                            stored.state(), stored.materializedAt());
+                }
+            }
             if (registration.ephemeral() && !tenant.equals(registration.ephemeralTenantId())
                     || !registeredAliasId.equals(registration.tenantWorkspaceId())
                     || (registration.privateOwnerActorId() != null
