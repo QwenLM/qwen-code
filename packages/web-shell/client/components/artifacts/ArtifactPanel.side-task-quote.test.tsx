@@ -601,6 +601,38 @@ it('clears selection when currentSessionId changes while tab identity stays fixe
   expect(selectionBar()).toBeNull();
 });
 
+it('clears cached selection when currentSessionId changes while the side-task tab is inactive', () => {
+  const { container, panel, selectButtons, selectionBar } = setup();
+  act(() => selectButtons()[0]!.click());
+  expect(selectionBar()).not.toBeNull();
+  const tabs = [sideTaskTab(), pendingTab];
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs,
+      activeTabId: 'pending-tab',
+    }),
+  );
+  expect(selectionBar()).toBeNull();
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs,
+      activeTabId: 'pending-tab',
+      currentSessionId: 'other-parent',
+    }),
+  );
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs,
+      activeTabId: 'task',
+      currentSessionId: 'other-parent',
+    }),
+  );
+  expect(selectionBar()).toBeNull();
+});
+
 it('keeps a batch selection when the parent composer is temporarily withheld', () => {
   const {
     editor,
