@@ -709,7 +709,6 @@ export function classifierStageFallsBackToMainModel(
     config,
     resolved.modelId,
     spelledAuthType ?? resolved.authType,
-    spelledAuthType !== undefined,
     pin,
   );
   if (matched) return false;

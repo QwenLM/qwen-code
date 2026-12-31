@@ -28,23 +28,15 @@ const ALL_AUTH_TYPES: readonly AuthType[] = Object.values(AuthType);
 export function lookupConfiguredModel(
   config: Config,
   modelId: string,
-  preferredAuthType: AuthType | undefined,
-  strictAuthType: boolean,
+  resolvedAuthType: AuthType | undefined,
   pinBaseUrl: string | undefined,
 ): MatchedRegistryModel | undefined {
   const modelsConfig = config.getModelsConfig?.();
-  const mainAuthType = config.getContentGeneratorConfig?.()?.authType;
-
-  const candidateAuthTypes: AuthType[] = [];
-  if (strictAuthType) {
-    if (preferredAuthType) candidateAuthTypes.push(preferredAuthType);
-  } else {
-    for (const auth of [preferredAuthType, mainAuthType, ...ALL_AUTH_TYPES]) {
-      if (auth && !candidateAuthTypes.includes(auth)) {
-        candidateAuthTypes.push(auth);
-      }
-    }
-  }
+  // BaseLlmClient only searches other protocols when resolveModelId
+  // could not select one. An endpoint pin never changes that selection.
+  const candidateAuthTypes = resolvedAuthType
+    ? [resolvedAuthType]
+    : ALL_AUTH_TYPES;
 
   if (modelsConfig?.getResolvedModel) {
     for (const authType of candidateAuthTypes) {
@@ -57,7 +49,7 @@ export function lookupConfiguredModel(
   }
 
   const allConfigured = config.getAllConfiguredModels?.(
-    strictAuthType && preferredAuthType ? [preferredAuthType] : undefined,
+    resolvedAuthType ? [resolvedAuthType] : undefined,
   );
   if (!Array.isArray(allConfigured) || allConfigured.length === 0) {
     return undefined;
@@ -79,7 +71,7 @@ export function lookupConfiguredModel(
     );
     if (found) return found;
   }
-  return strictAuthType ? undefined : allConfigured.find(matchesModel);
+  return resolvedAuthType ? undefined : allConfigured.find(matchesModel);
 }
 
 export function getSpelledAuthType(modelPart: string): AuthType | undefined {

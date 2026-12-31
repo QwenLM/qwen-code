@@ -364,7 +364,6 @@ function resolveRouteSummary(
     config,
     requestedId,
     spelledAuthType ?? resolved?.authType,
-    spelledAuthType !== undefined,
     pin,
   );
 

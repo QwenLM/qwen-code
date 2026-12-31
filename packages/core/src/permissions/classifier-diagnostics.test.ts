@@ -838,6 +838,58 @@ describe('diagnoseAutoModeConfig', () => {
     );
   });
 
+  it('keeps a bare pinned ID on its resolved protocol when another protocol has the same ID', () => {
+    const baseUrl = 'https://main.example.com/v1';
+    const other = 'https://other.example.com/v1';
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        baseUrl,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Main',
+            authType: AuthType.USE_OPENAI,
+            baseUrl,
+          },
+          {
+            id: 'small',
+            label: 'Small',
+            authType: AuthType.USE_OPENAI,
+            baseUrl,
+          },
+          {
+            id: 'small',
+            label: 'Other',
+            authType: AuthType.USE_ANTHROPIC,
+            baseUrl: other,
+          },
+        ],
+        autoMode: {
+          classifier: {
+            stage1Model: `small\0${other}`,
+            stage2Model: `anthropic:small\0${other}`,
+          },
+        },
+      }),
+    );
+
+    expect(report.stages.stage1).toMatchObject({
+      modelId: 'qwen-max',
+      baseUrl,
+      usesMainRoute: true,
+      registered: false,
+    });
+    expect(report.stages.mainFallback.disabledReason).toBe(
+      'falls_back_to_main',
+    );
+    expect(report.stages.stage2).toMatchObject({
+      modelId: 'small',
+      baseUrl: other,
+      usesMainRoute: false,
+      registered: true,
+    });
+  });
+
   it('reports a pinned unregistered selector as falling back to the main base URL', () => {
     const report = diagnoseAutoModeConfig(
       makeMockConfig({
