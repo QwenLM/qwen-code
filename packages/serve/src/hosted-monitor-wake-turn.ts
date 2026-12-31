@@ -184,8 +184,11 @@ export function createMonitorWakeRunTurn(params: {
       try {
         resume = await params.resumeInterrupted?.(turn);
         cancelled = !!resume && (await params.cancelled?.(turn)) === true;
+        // A cancelled turn waits too: its resume still needs the Store, and
+        // a fault there would end it as a crash instead of cancelled.
         if (resume) await params.readSettings?.(turn.turnId);
       } catch (cause) {
+        if (cause instanceof MonitorWakeTransientReadError) return 'busy';
         params.writeStderr(
           'qwen serve: Interrupted wake turn ' +
             turn.turnId +

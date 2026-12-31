@@ -109,32 +109,39 @@ describe('withChildAgentConsumption', () => {
     expect(readSettings).not.toHaveBeenCalled();
   });
 
-  it('waits for the settings before it resumes an interrupted turn', async () => {
-    const { session } = world();
-    session.managed.sink.project.mockResolvedValue([
-      { daemonPromptId: TURN.turnId } as unknown as ChatRecord,
-    ]);
-    const resume = vi.fn(async () => ({
-      systemPayload: { state: 'completed' },
-    }));
-    const runTurn = createMonitorWakeRunTurn({
-      session,
-      sessionId: 'session-1',
-      cwd: '/work',
-      executeHostedTurn: vi.fn(),
-      busy: () => false,
-      needsRecovery: () => false,
-      writeStderr: () => {},
-      resumeInterrupted: async () => resume,
-      readSettings: vi
-        .fn(async () => undefined)
-        .mockRejectedValueOnce(new MonitorWakeTransientReadError('offline')),
-    });
-    await expect(runTurn(TURN)).resolves.toBe('busy');
-    expect(resume).not.toHaveBeenCalled();
-    expect(session.blocked).toBe(false);
-    await expect(runTurn(TURN)).resolves.toBe('settled');
-  });
+  it.each([false, true])(
+    'waits for the settings before it resumes an interrupted turn (cancelled: %s)',
+    async (cancelled) => {
+      const { session } = world();
+      const writeStderr = vi.fn();
+      session.managed.sink.project.mockResolvedValue([
+        { daemonPromptId: TURN.turnId } as unknown as ChatRecord,
+      ]);
+      const resume = vi.fn(async () => ({
+        systemPayload: { state: 'completed' },
+      }));
+      const runTurn = createMonitorWakeRunTurn({
+        session,
+        sessionId: 'session-1',
+        cwd: '/work',
+        executeHostedTurn: vi.fn(),
+        busy: () => false,
+        needsRecovery: () => false,
+        writeStderr,
+        cancelled: () => cancelled,
+        resumeInterrupted: async () => resume,
+        readSettings: vi
+          .fn(async () => undefined)
+          .mockRejectedValueOnce(new MonitorWakeTransientReadError('offline')),
+      });
+      await expect(runTurn(TURN)).resolves.toBe('busy');
+      expect(resume).not.toHaveBeenCalled();
+      expect(session.blocked).toBe(false);
+      // The reader reports the wait itself, once per turn.
+      expect(writeStderr).not.toHaveBeenCalled();
+      await expect(runTurn(TURN)).resolves.toBe('settled');
+    },
+  );
 
   it('settles a queued cancellation without entering the model', async () => {
     const { session } = world();

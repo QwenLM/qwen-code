@@ -14,6 +14,7 @@ import {
   state,
   store,
   useHostedTextSession,
+  wakeDeps,
 } from './hosted-harness-session.test-helper.js';
 import * as hostedModel from './hosted-harness-model.js';
 import { childAgentsOf } from './hosted-harness-session/interaction-routes.js';
@@ -30,6 +31,7 @@ import { AUTONOMOUS_SENTINEL_DYNAMIC } from '@qwen-code/qwen-code-core/skills/bu
 import path from 'node:path';
 import supertest from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as stdio from './support/utils/stdioHelpers.js';
 
 const key = {
   tenantId: 'tenant',
@@ -171,6 +173,7 @@ describe('the model of a Turn the Harness starts itself', () => {
   ])('waits for a Store that cannot answer: %s', async (fault) => {
     // One fault alone could also be a Turn that started and read again.
     state.turnSettingsFaults = [fault, fault];
+    const stderr = vi.spyOn(stdio, 'writeStderrLineSafe');
     state.turnSettings.set(FIRST, {
       modelSelection: { modelId: 'session-model', revision: 3 },
     });
@@ -181,6 +184,11 @@ describe('the model of a Turn the Harness starts itself', () => {
     );
     expect(await resultOf(SECOND)).toMatchObject({ outcome: 'completed' });
     expect(state.turnSettingsReads).toEqual([FIRST, FIRST, FIRST, SECOND]);
+    expect(
+      stderr.mock.calls.filter(([line]) =>
+        line.includes('waits for the Store to answer its settings'),
+      ),
+    ).toHaveLength(1);
   });
 
   it('reviews the content of a loop fire on the same model', async () => {
@@ -194,10 +202,21 @@ describe('the model of a Turn the Harness starts itself', () => {
     await openSession([FIRST], AUTONOMOUS_SENTINEL_DYNAMIC);
     expect(await resultOf(FIRST)).toMatchObject({ outcome: 'completed' });
     expect(review).toHaveBeenCalledWith(expect.anything(), FIRST);
-    await expect(
-      create.mock.calls[0]![0].modelSelection!(FIRST),
-    ).resolves.toEqual({ modelId: 'session-model', revision: 3 });
+    const { modelSelection } = create.mock.calls[0]![0];
+    await expect(modelSelection!(FIRST)).resolves.toEqual({
+      modelId: 'session-model',
+      revision: 3,
+    });
     expect(state.turnSettingsReads).toEqual([FIRST]);
+
+    // The review cannot take the endpoint that a child's route names.
+    const { session } = wakeDeps.last as { session: HostedSession };
+    session.publicChildModelRoute = {
+      authType: 'openai',
+      endpointDigest: 'a'.repeat(64),
+      providerPin: 'b'.repeat(64),
+    };
+    await expect(modelSelection!(FIRST)).resolves.toBeUndefined();
   });
 
   it('launches a child with the revision of that model', async () => {

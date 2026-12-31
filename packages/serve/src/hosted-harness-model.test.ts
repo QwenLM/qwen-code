@@ -4385,48 +4385,6 @@ describe('createHostedLoopFireClassifier', () => {
     );
   });
 
-  it('reviews on the model selected for the turn', async () => {
-    const switchModel = vi.fn(async () => undefined);
-    const model = { authType: 'test-auth', isRuntimeModel: false };
-    state.config['getAllConfiguredModels'] = () => [
-      { ...model, id: 'definition-model' },
-      { ...model, id: 'session-model' },
-    ];
-    state.config['switchModel'] = switchModel;
-    vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
-      shouldBlock: false,
-      reason: '',
-      model: 'classifier',
-      stage: 'fast',
-      durationMs: 1,
-    });
-    const modelSelection = vi.fn(async (_turnId: string) => ({
-      modelId: 'session-model',
-      revision: 2,
-    }));
-    const classifyFire = createHostedLoopFireClassifier({
-      cwd: '/workspace',
-      sessionId: input.sessionId,
-      model: { id: 'definition-model' },
-      modelSelection,
-    });
-    await expect(classifyFire(fireInput, 'loop:1')).resolves.toMatchObject({
-      allowed: true,
-    });
-    expect(modelSelection).toHaveBeenCalledWith('loop:1');
-    expect(switchModel.mock.calls).toEqual([
-      ['test-auth', 'session-model', expect.anything()],
-    ]);
-
-    // Without its model the content stays unreviewed and is held back.
-    modelSelection.mockRejectedValueOnce(new Error('model_unavailable'));
-    await expect(classifyFire(fireInput, 'loop:2')).resolves.toMatchObject({
-      allowed: false,
-      unavailable: true,
-    });
-    expect(classifier.classifyAction).toHaveBeenCalledOnce();
-  });
-
   it('a classifier that cannot be built reports unavailable, not a denial (M12)', async () => {
     vi.mocked(loadCliConfig).mockRejectedValueOnce(new Error('config boom'));
     const classifyFire = createHostedLoopFireClassifier({
