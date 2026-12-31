@@ -2824,6 +2824,8 @@ export const ZH: Messages = {
   'sideTask.archiveCompleted': '归档已完成任务',
   'sideTask.archiveUnavailable': '只能归档已完成的侧边任务。',
   'webPreview.title': '网页预览',
+  'webPreview.reuse': '复用空白预览',
+  'webPreview.new': '新建网页预览',
   'webPreview.openHint': '预览网页应用',
   'webPreview.address': '开发地址',
   'webPreview.open': '打开',

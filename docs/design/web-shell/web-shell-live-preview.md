@@ -78,8 +78,9 @@ must also allow the desired HTTP/HTTPS frame origins in their own CSP.
 
 The existing panel persistence key owns previews, including in multi-workspace
 and session-switch flows. Existing turn-output callbacks route recorded webpage
-requests into the viewing panel, with tab IDs distinguishing source sessions
-and turns. No new filesystem request or annotation feedback route is added.
+requests into the viewing panel. Across turns, live pages reuse a tab when the
+source workspace, session and normalized URL (including query and fragment)
+match. No new filesystem request or annotation feedback route is added.
 Closing a preview removes its iframe and does not terminate the user's server.
 Closing/reopening the entire panel or changing sessions recreates browser state
 from the saved entry URL; switching tabs within the open panel preserves it.
