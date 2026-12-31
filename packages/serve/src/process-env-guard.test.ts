@@ -837,10 +837,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/serve/src/routes/session-swarm.ts',
+    'packages/serve/src/swarm/swarm-settings.ts',
     {
       reason:
-        'Per-request experimental.swarm reads each runtime effective environment, bypassing loadSettings so no workspace .env is exported into the daemon; only a runtime declared parent-process falls back to the daemon process environment.',
+        'Per-request experimental.swarm and post-Swarm Dream gate reads each runtime effective environment, bypassing loadSettings so no workspace .env is exported into the daemon; only a runtime declared parent-process falls back to the daemon process environment, and the read never mutates it.',
       accesses: { whole: 1 },
     },
   ],

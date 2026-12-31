@@ -2013,6 +2013,19 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
           actionCapabilities: [],
         },
         {
+          taskId: 'delegated',
+          sessionId: 'ms-1',
+          kind: 'session_delegation',
+          state: 'waiting',
+          targetWorkspaceId: 'workspace-b',
+          targetSessionId: 'target-1',
+          targetTurnId: 'turn-1',
+          createdAt: 100,
+          startedAt: 150,
+          artifactRefs: [],
+          actionCapabilities: [],
+        },
+        {
           taskId: 'active-new',
           sessionId: 'ms-1',
           kind: 'channel_delivery',
@@ -2028,14 +2041,21 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
     expect(summary.items.map((item) => item.taskId)).toEqual([
       'active-new',
       'active-old',
+      'delegated',
       'done-new',
       'blocked',
     ]);
+    expect(summary.items[2]?.target).toEqual({
+      sessionId: 'target-1',
+      workspaceId: 'workspace-b',
+    });
+    expect(summary.delegations).toBe(1);
+    expect(summary.other).toBe(0);
     expect(summary.automationRuns).toBe(1);
     expect(summary.channelDeliveries).toBe(1);
     expect(summary.workflows).toBe(0);
     expect(summary.failedCount).toBe(1);
-    expect(summary.activeTotal).toBe(2);
+    expect(summary.activeTotal).toBe(3);
   });
 
   it('rejects with AbortError when signal is already aborted', async () => {

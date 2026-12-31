@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -158,6 +160,45 @@ class CloneManagementTest {
                 assertThat(exited.await(2, TimeUnit.SECONDS)).isTrue();
             }
             serving.join(3000);
+            assertThat(serving.isAlive()).isFalse();
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void firstLeaseCannotExtendManagerStartupDeadline(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("management"));
+        var starting = new CountDownLatch(1);
+        var checkedAuthority = new AtomicBoolean();
+        var proofs = new LinkedBlockingQueue<Proof>();
+        doAnswer(invocation -> {
+            starting.countDown();
+            return null;
+        }).when(pin).check();
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin); var subscriber = new CloneManagement(pin)) {
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 1);
+            var serving = Thread.ofVirtual().start(() -> issuer.serve(listener, ignored -> {
+                checkedAuthority.set(true);
+                try {
+                    Thread.sleep(3000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return 0;
+                }
+                return TimeUnit.SECONDS.toNanos(10);
+            }, () -> {}));
+            try {
+                assertThat(starting.await(2, TimeUnit.SECONDS)).isTrue();
+                Thread.sleep(2500);
+                assertThat(subscriber.subscribe(PIN, proofs::add, () -> {})).isNull();
+                assertThat(checkedAuthority.get()).isTrue();
+                assertThat(proofs).isEmpty();
+            } finally {
+                subscriber.close();
+                issuer.close();
+                serving.join(3000);
+            }
             assertThat(serving.isAlive()).isFalse();
         }
     }
@@ -326,6 +367,38 @@ class CloneManagementTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void closeDuringAuthenticationClosesListenerBeforeRevocation(@TempDir Path directory) throws Exception {
+        var pin = stubbedPin(directory.resolve("management"));
+        var authenticating = new LinkedBlockingQueue<SocketChannel>();
+        var finishAuthentication = new CountDownLatch(1);
+        var listenerOpenAtRevocation = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            authenticating.add(invocation.getArgument(0));
+            finishAuthentication.await(5, TimeUnit.SECONDS);
+            return null;
+        }).when(pin).authenticate(any(), eq(true));
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var issuer = new CloneManagement(pin)) {
+            listener.bind(UnixDomainSocketAddress.of(pin.path()), 1);
+            var serving = Thread.ofVirtual().start(() -> issuer.serve(listener, ignored -> 0,
+                    () -> listenerOpenAtRevocation.set(listener.isOpen())));
+            try (SocketChannel peer = SocketChannel.open(UnixDomainSocketAddress.of(pin.path()))) {
+                var candidate = authenticating.poll(2, TimeUnit.SECONDS);
+                assertThat(candidate).isNotNull();
+                issuer.close();
+                assertThat(candidate.isOpen()).isFalse();
+                assertThat(listenerOpenAtRevocation.get()).isFalse();
+                assertThat(listener.isOpen()).isFalse();
+            } finally {
+                finishAuthentication.countDown();
+                serving.join(2000);
+            }
+            assertThat(serving.isAlive()).isFalse();
+        }
+    }
+
+    @Test
     @EnabledOnOs(OS.LINUX)
     void concurrentCloseWaitsForRevokeAndRunsItOnce(@TempDir Path directory) throws Exception {
         var pin = stubbedPin(directory.resolve("management"));
@@ -347,7 +420,9 @@ class CloneManagementTest {
             var threads = new ArrayList<Thread>();
             try (SocketChannel raw = SocketChannel.open(UnixDomainSocketAddress.of(pin.path()))) {
                 byte[] prefix = pin.prefix(1);
-                raw.write(ByteBuffer.wrap(ByteBuffer.allocate(prefix.length + 16).put(prefix).putLong(3).putLong(4).array()));
+                byte[] request = ByteBuffer.allocate(prefix.length + 16).put(prefix).putLong(3).putLong(4).array();
+                raw.write(ByteBuffer.wrap(request));
+                readFully(raw, ByteBuffer.allocate(request.length + 8));
                 for (int i = 0; i < 4; i++) {
                     var thread = Thread.ofVirtual().start(issuer::close);
                     threads.add(thread);

@@ -22,7 +22,9 @@ import {
 } from './permissionFlow.js';
 import { AskUserQuestionTool } from '../tools/askUserQuestion.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import { MonitorTool } from '../tools/monitor.js';
 import { ShellToolInvocation } from '../tools/shell.js';
+import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { applySkillAllowedTools } from '../tools/skill-utils.js';
 
 // The comment fast path is Bash-only, so pin the shell type the way
@@ -48,6 +50,19 @@ const mockConfig = (overrides: Partial<Config> = {}): Config =>
     getSessionApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
     ...overrides,
   }) as unknown as Config;
+
+/** Only `root` can be read without approval. */
+const readableIn = (root: string): Partial<Config> => ({
+  getTargetDir: () => root,
+  getWorkspaceContext: () => createMockWorkspaceContext(root),
+  getPlansDir: () => '/state/plans',
+  storage: {
+    getUserSkillsDirs: () => [],
+    getProjectTempDir: () => '/state/tmp',
+    getProjectDir: () => '/state/project',
+    getWorkflowRunsDir: () => '/state/workflows',
+  } as unknown as Config['storage'],
+});
 
 describe('getToolApprovalMode', () => {
   it.each([
@@ -683,6 +698,7 @@ describe('evaluatePermissionFlow', () => {
 
     const config = mockConfig({
       getPermissionManager: vi.fn().mockReturnValue(pm),
+      ...readableIn('/test'),
     });
     const result = await evaluatePermissionFlow(
       config,
@@ -1012,6 +1028,244 @@ describe('tools that run only when allowed outright', () => {
     expect(await usable(ToolNames.WEB_FETCH)).toBe(true);
   });
 });
+
+describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
+  'reads outside the workspace in %s',
+  (toolName) => {
+    const build = (
+      command: string,
+      allow: string[],
+      permissionsAllowOnly: string[] = [],
+    ) => {
+      const config = mockConfig({
+        ...readableIn('/test'),
+        getProjectRoot: () => '/test',
+        getCwd: () => '/test',
+        getPermissionsAllow: () => allow,
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        permissionsAllowOnly,
+      });
+      const pm = createSessionPermissionManager(config);
+      pm.initialize();
+      vi.mocked(config.getPermissionManager).mockReturnValue(pm);
+      const invocation =
+        toolName === ToolNames.SHELL
+          ? new ShellToolInvocation(config, { command, is_background: false })
+          : new MonitorTool(config).build({ command });
+      return { config, invocation };
+    };
+    const decide = async (
+      command: string,
+      allow: string[] = [],
+      permissionsAllowOnly: string[] = [],
+    ) => {
+      const { config, invocation } = build(
+        command,
+        allow,
+        permissionsAllowOnly,
+      );
+      const flow = await evaluatePermissionFlow(config, invocation, toolName, {
+        command,
+      });
+      return flow.finalPermission;
+    };
+    const rule = (specifier: string) =>
+      `${toolName === ToolNames.SHELL ? 'Shell' : 'Monitor'}(${specifier})`;
+
+    it('asks, and runs reads inside the workspace', async () => {
+      expect(await decide('cat notes.txt')).toBe('allow');
+      expect(await decide('cat ../secret.txt')).toBe('ask');
+      expect(await decide('cat /other/secret.txt')).toBe('ask');
+    });
+
+    it('looks only into a plain shell wrapper', async () => {
+      expect(await decide("bash -c 'cat notes.txt'")).toBe('allow');
+      expect(await decide("bash -c 'cat ../secret.txt'")).toBe('ask');
+      expect(await decide("./bash -c 'ls'")).toBe('ask');
+      expect(await decide("HOME=.. bash -c 'cat ~/x'")).toBe('ask');
+      expect(await decide("bash -c 'ls' && cat ../secret.txt")).toBe('ask');
+    });
+
+    it.runIf(toolName === ToolNames.MONITOR)(
+      'asks when a rule covers only part of a non-plain wrapper',
+      async () => {
+        const script = 'echo ready && cat notes.txt';
+        const allow = [rule('echo ready')];
+        expect(await decide(`bash -c '${script}'`, allow)).toBe('allow');
+        const command = `bash -e -c '${script}'`;
+        expect(await decide(command, allow)).toBe('ask');
+        const { invocation } = build(command, allow);
+        const details = await invocation.getConfirmationDetails(
+          new AbortController().signal,
+        );
+        const { permissionRules } = details as { permissionRules: string[] };
+        expect(permissionRules).toEqual([rule('cat *')]);
+        expect(await decide(command, [...allow, ...permissionRules])).toBe(
+          'allow',
+        );
+      },
+    );
+
+    it('lets a rule for the command cover what it reads', async () => {
+      const allow = [rule('cat *')];
+      expect(await decide('cat ../secret.txt', allow)).toBe('allow');
+      expect(await decide('cat ../secret.txt | wc -l', allow)).toBe('allow');
+      expect(await decide('cat a.txt && head ../b.txt', allow)).toBe('ask');
+      expect(await decide('cd .. && cat secret.txt', allow)).toBe('ask');
+    });
+
+    it.each(['command cd src && npm test', 'cd . && command cd src'])(
+      'allows status output after the approved commands %s',
+      async (prefix) => {
+        const allow = [rule('command cd src'), rule('cd .'), rule('npm test')];
+        expect(await decide(`${prefix} && echo ready`, allow)).toBe('allow');
+      },
+    );
+
+    it('keeps shell state changes in the check for later output', async () => {
+      const prefix = "command cd src && printf -v label '%s' ready";
+      const allow = [rule('command cd src'), rule('printf -v label')];
+      expect(await decide(`${prefix} && echo ready`, allow)).toBe('ask');
+    });
+
+    it.runIf(toolName === ToolNames.MONITOR)(
+      'only offers permanent rules for the pending parts of a non-plain wrapper',
+      async () => {
+        const read = '! grep -q ready notes.txt';
+        const command = `bash -e -c 'npm test && ${read}'`;
+        const allow = [rule('npm test')];
+        expect(await decide(command, allow)).toBe('ask');
+        const { invocation } = build(command, allow);
+        expect(
+          await invocation.getConfirmationDetails(new AbortController().signal),
+        ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+
+        const allowRead = [rule(read)];
+        const { invocation: pendingBuild } = build(command, allowRead);
+        expect(await decide(command, allowRead)).toBe('ask');
+        const details = await pendingBuild.getConfirmationDetails(
+          new AbortController().signal,
+        );
+        expect(details).not.toHaveProperty('hideAlwaysAllow', true);
+        const { permissionRules } = details as { permissionRules: string[] };
+        expect(permissionRules).toEqual(allow);
+        expect(await decide(command, [...allowRead, ...permissionRules])).toBe(
+          'allow',
+        );
+      },
+    );
+
+    it.each([
+      ['command cd /other', 'echo ready && tail -f notes.txt'],
+      [
+        toolName === ToolNames.SHELL ? 'bash -c pwd' : 'npm run lint',
+        'tail -f ../logs/app.log',
+      ],
+    ])('offers only the pending read rule after %s', async (approved, rest) => {
+      const command = `${approved} && ${rest}`;
+      const allow = [rule(approved)];
+      expect(await decide(command, allow)).toBe('ask');
+      const { invocation } = build(command, allow);
+      const details = await invocation.getConfirmationDetails(
+        new AbortController().signal,
+      );
+      const { permissionRules } = details as { permissionRules: string[] };
+      expect(permissionRules).toEqual([
+        toolName === ToolNames.SHELL ? 'Bash(tail *)' : rule('tail *'),
+      ]);
+      expect(details).toHaveProperty('rootCommand', 'tail');
+      expect(await decide(command, [...allow, ...permissionRules])).toBe(
+        'allow',
+      );
+    });
+
+    it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
+      'checks the parts next to an allowed command (%#)',
+      async ({ allowOnly }) => {
+        const allow = [rule('npm test')];
+        const beside = (command: string) =>
+          decide(`npm test && ${command}`, allow, allowOnly);
+        expect(await beside('cat notes.txt')).toBe('allow');
+        expect(await beside('cat ../secret.txt')).toBe('ask');
+        expect(await beside('HOME=.. && cat ~/secret.txt')).toBe('ask');
+        expect(await beside('tail -5')).toBe('allow');
+      },
+    );
+
+    it.each([
+      'cat ../secret.txt',
+      'cd .. && cat secret.txt',
+      'cd src && cat ../notes.txt | head -3',
+      'npm test && head ../notes.txt',
+    ])('stops asking for %s once its rules are saved', async (command) => {
+      const details = await build(
+        command,
+        [],
+      ).invocation.getConfirmationDetails(new AbortController().signal);
+      const { permissionRules } = details as { permissionRules?: string[] };
+      expect(await decide(command)).toBe('ask');
+      expect(await decide(command, permissionRules)).toBe('allow');
+    });
+
+    it
+      .runIf(toolName === ToolNames.SHELL)
+      .each([
+        "bash -c 'cat ../notes.txt'",
+        "bash -c 'cd src && cat ../notes.txt'",
+        'bash -c pwd && tail -f ../logs/app.log',
+      ])('offers only one-time approval for %s', async (command) => {
+      const { invocation } = build(command, []);
+      expect(await invocation.getDefaultPermission()).toBe('ask');
+      expect(
+        await invocation.getConfirmationDetails(new AbortController().signal),
+      ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+    });
+
+    it.each(['! cat ../notes.txt', '! cd src; cat ../notes.txt'])(
+      'offers one-time approval when rules would not match %s',
+      async (command) => {
+        const { invocation } = build(command, []);
+        expect(await invocation.getDefaultPermission()).toBe('ask');
+        expect(
+          await invocation.getConfirmationDetails(new AbortController().signal),
+        ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+      },
+    );
+
+    it('offers one-time approval for an unmatched read after an allowed build', async () => {
+      const command = 'npm test && ! grep -q ready ../notes.txt';
+      const allow = [rule('npm test')];
+      expect(await decide(command, allow)).toBe('ask');
+      const { invocation } = build(command, allow);
+      expect(
+        await invocation.getConfirmationDetails(new AbortController().signal),
+      ).toMatchObject({ hideAlwaysAllow: true, permissionRules: [] });
+    });
+
+    it('offers approval rules for a build when the read is already allowed', async () => {
+      const read = '! grep -q ready ../notes.txt';
+      const command = `${read}; npm test`;
+      const allow = [rule(read)];
+      expect(await decide(command, allow)).toBe('ask');
+      const { invocation } = build(command, allow);
+      const details = await invocation.getConfirmationDetails(
+        new AbortController().signal,
+      );
+      expect(details).not.toHaveProperty('hideAlwaysAllow', true);
+      const { permissionRules } = details as { permissionRules: string[] };
+      expect(permissionRules).toHaveLength(1);
+      expect(await decide(command, [...allow, ...permissionRules])).toBe(
+        'allow',
+      );
+    });
+
+    it('does not take a Read rule for permission to run a command', async () => {
+      const allow = ['Read(//other/**)'];
+      expect(await decide('cat /other/notes.txt', allow)).toBe('ask');
+    });
+  },
+);
 
 describe('unattended shell file permissions', () => {
   const restricted = [

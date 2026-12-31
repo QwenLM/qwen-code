@@ -32,32 +32,20 @@ import type {
 } from '../workspace-registry.js';
 import { requireTrustedWorkspaceRuntime } from '../workspace-route-runtime.js';
 import { requireSessionRuntime } from './session-runtime.js';
-import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   getSwarmOrchestrator,
   isValidSwarmId,
   isValidSwarmSessionId,
   normalizeKvCacheWarmingConfig,
+  normalizeSwarmDreamConfig,
+  readSwarmDreamStopPolicy,
+  readSwarmSettingsSnapshot,
   type SwarmActivateBudgetInput,
+  type SwarmDreamConsolidationConfig,
   type SwarmKvCacheWarmingConfig,
   validateBudgetTokens,
   type SwarmSnapshotResponse,
 } from '../swarm/index.js';
-
-function readSwarmSettingsSnapshot(runtime: WorkspaceRuntime) {
-  const environment =
-    runtime.env?.effectiveEnv ??
-    (runtime.env?.mode === 'parent-process' ? process.env : undefined);
-  if (!environment) return undefined;
-  try {
-    return readSettingsSnapshot(runtime.workspaceCwd, {
-      environment,
-      workspaceTrusted: runtime.trusted,
-    }).merged;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * `experimental.swarm` for one workspace runtime, read per request so toggling
@@ -201,6 +189,62 @@ const ALLOWED_KV_WARMING_KEYS = new Set([
   'intervalMs',
   'minContextTokens',
 ]);
+const ALLOWED_DREAM_CONSOLIDATION_KEYS = new Set(['enabled', 'maxEntries']);
+
+function parseActivateDreamConsolidation(
+  raw: unknown,
+):
+  | { ok: true; dreamConsolidation?: SwarmDreamConsolidationConfig }
+  | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {
+      ok: false,
+      error:
+        '`dreamConsolidation` must be an object with optional `enabled` and `maxEntries`.',
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_DREAM_CONSOLIDATION_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Unknown \`dreamConsolidation\` field "${key}". Allowed fields: enabled, maxEntries.`,
+      };
+    }
+  }
+  const parsed: SwarmDreamConsolidationConfig = {};
+  if (obj['enabled'] !== undefined) {
+    if (typeof obj['enabled'] !== 'boolean') {
+      return {
+        ok: false,
+        error: '`dreamConsolidation.enabled` must be a boolean.',
+      };
+    }
+    parsed.enabled = obj['enabled'];
+  }
+  if (obj['maxEntries'] !== undefined) {
+    if (typeof obj['maxEntries'] !== 'number') {
+      return {
+        ok: false,
+        error: '`dreamConsolidation.maxEntries` must be an integer.',
+      };
+    }
+    parsed.maxEntries = obj['maxEntries'];
+  }
+  try {
+    normalizeSwarmDreamConfig(parsed);
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  return {
+    ok: true,
+    ...(Object.keys(parsed).length > 0 ? { dreamConsolidation: parsed } : {}),
+  };
+}
 
 function parseActivateKvCacheWarming(
   raw: unknown,
@@ -478,7 +522,11 @@ export function registerSessionSwarmRoutes(
         return undefined;
       }
     }
-    return { sessionId: resolved.sessionId, orchestrator };
+    return {
+      sessionId: resolved.sessionId,
+      runtime: resolved.runtime,
+      orchestrator,
+    };
   }
 
   app.post(
@@ -538,6 +586,16 @@ export function registerSessionSwarmRoutes(
         });
         return;
       }
+      const parsedDreamConsolidation = parseActivateDreamConsolidation(
+        body['dreamConsolidation'],
+      );
+      if (!parsedDreamConsolidation.ok) {
+        res.status(400).json({
+          error: parsedDreamConsolidation.error,
+          code: 'invalid_dream_consolidation',
+        });
+        return;
+      }
       const settingsKvWarming = readSwarmKvCacheWarmingConfig(resolved.runtime);
       const effectiveKvWarming =
         settingsKvWarming || parsedKvWarming.kvCacheWarming
@@ -556,6 +614,11 @@ export function registerSessionSwarmRoutes(
           ...(parsedBudget.budget ? { budget: parsedBudget.budget } : {}),
           ...(budgetTokens !== undefined ? { budgetTokens } : {}),
           ...(effectiveKvWarming ? { kvCacheWarming: effectiveKvWarming } : {}),
+          ...(parsedDreamConsolidation.dreamConsolidation
+            ? {
+                dreamConsolidation: parsedDreamConsolidation.dreamConsolidation,
+              }
+            : {}),
         });
         res.status(200).json(snapshot);
       } catch (error) {
@@ -581,6 +644,9 @@ export function registerSessionSwarmRoutes(
       try {
         const result = await resolved.orchestrator.stopSwarm(
           resolved.sessionId,
+          {
+            dreamPolicy: readSwarmDreamStopPolicy(resolved.runtime),
+          },
         );
         res.status(200).json(result);
       } catch (error) {

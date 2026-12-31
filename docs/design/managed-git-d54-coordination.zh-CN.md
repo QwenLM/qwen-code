@@ -22,4 +22,4 @@
 
 `CloneCoordinationTest` 覆盖循环就绪前的中继续租、拒绝陈旧/不匹配/不完整证据、授权回调期间失联、断流与退出事实独立核对、`freeze` 阻塞或通道关闭闩锁卡死时本地租约有界撤销、`attach` 完成后与 `close()` 并发、以及区分服务交付与采纳。本机与隔离 Linux 聚焦测试均通过。宿主证据齐全也不解锁。D52 负责独占、SQL 事务排空和对账，不假设接口。部署方须在集成前提供监督者、真实 FD 和进程观测及崩溃隔离。
 
-上游交接：D54 合入了父层 D53 `36721c34a47`（`closed` 完成闩锁、先关通道后回调、并发 close 等待），不再改动 `CloneManagement.close()`。D54 对父层 D53 `CloneManagement.java` 唯一保留的改动是 `serve` 中在 `authority.remainingNanos(pin)` 之后采样 `tick`，避免就绪探测耗时被重复扣减；后续再合父层更新时请保留父层的 `close()` 实现。
+上游交接：D53 已通过 #23395（squash `9ad36d6aa78`，含其后续监督加固：基于选择器的非阻塞 accept、同步关闭套接字/选择器通道以及首租保留启动截止）落地 `main`。合入 `main` 后，D54 不改动 `CloneManagement.close()` 和 D53 通道其余部分；`CloneManagement.java` 相对 `main` 唯一保留的 D54 改动是 `serve` 中在 `authority.remainingNanos(pin)` 之后采样 `tick`，避免就绪探测耗时被重复扣减。
