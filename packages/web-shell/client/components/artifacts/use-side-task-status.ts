@@ -50,28 +50,40 @@ export function useSideTaskStatus(
     }
     let previous: ReturnType<typeof store.getWorkspaceLiveSessions>;
     let kinds = new Map<string, SidebarSessionStatusKind>();
+    const activeWork = new Set<string>();
     const update = () => {
       const live = store.getWorkspaceLiveSessions(cwd);
       const started = store.getLiveSessionRequestStartedAt(cwd);
       if (live !== previous) {
         const next = new Map<string, SidebarSessionStatusKind>();
+        for (const id of activeWork) {
+          if (!live?.has(id)) activeWork.delete(id);
+        }
         live?.forEach((row, id) => {
           const last = previous?.get(id);
           const kind = resolveSidebarSessionStatus(row, false);
-          if (kind) next.set(id, kind);
-          else if (
+          if (kind) {
+            next.set(id, kind);
+            if (kind === 'error') activeWork.delete(id);
+            else activeWork.add(id);
+          } else if (
             row.activeWorkState === 'idle' &&
             row.hasActivePrompt === false &&
             row.hasTurnError === false &&
             !row.backgroundTurn &&
-            (last?.hasActivePrompt ||
+            (activeWork.has(id) ||
               (kinds.get(id) === 'unread' && last?.updatedAt === row.updatedAt))
-          )
+          ) {
             next.set(id, 'unread');
+            activeWork.delete(id);
+          }
         });
         previous = live;
+        const changed =
+          next.size !== kinds.size ||
+          [...next].some(([id, kind]) => kinds.get(id) !== kind);
         kinds = next;
-        setSnapshot(next);
+        if (changed) setSnapshot(next);
       }
       // An in-flight poll can land after a newer panel event. Only a request
       // started later can retire that override, even for identical responses.
@@ -117,10 +129,19 @@ export function useSideTaskStatus(
       ('parentSessionId' in task && task.parentSessionId !== parent)
     )
       return;
+    const snapshotKind = snapshot?.get(task.sessionId);
     const kind =
-      panel && panel.id === task.sessionId && activeId === panel.id
+      panel &&
+      panel.id === task.sessionId &&
+      activeId === panel.id &&
+      !(
+        (panel.kind === 'unread' || panel.kind === null) &&
+        (snapshotKind === 'background' ||
+          snapshotKind === 'approval' ||
+          snapshotKind === 'question')
+      )
         ? panel.kind
-        : snapshot?.get(task.sessionId);
+        : snapshotKind;
     if (kind) return { kind, label: t(labels[kind]) };
   }
   return { status, onStatus: activeId ? onStatus : undefined };

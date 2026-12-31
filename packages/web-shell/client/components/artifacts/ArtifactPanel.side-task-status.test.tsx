@@ -174,12 +174,19 @@ it('requires an observed terminal transition, never initial idle, missing or unk
   expect(status()).toBe('running');
   publish(live({ activeWorkState: 'unknown' }));
   expect(status()).toBeUndefined();
-  publish(live({ hasActivePrompt: true }));
   publish(live());
   expect(status()).toBe('unread');
   expect(root.querySelector('[role="tab"]')?.getAttribute('title')).toBe(
     'Build · Finished',
   );
+  publish(live({ hasActivePrompt: true }));
+  publish(live({ hasTurnError: true }));
+  expect(status()).toBe('error');
+  publish(live());
+  expect(status()).toBeUndefined();
+  publish(live({ hasActivePrompt: true }));
+  publish(live());
+  expect(status()).toBe('unread');
   publish(live({ hasRunningBackgroundTasks: true }));
   expect(status()).toBe('background');
   rerenderReact(root, panel(true, 'different'));
@@ -187,6 +194,34 @@ it('requires an observed terminal transition, never initial idle, missing or unk
   publish();
   rerenderReact(root, panel());
   expect(status()).toBeUndefined();
+});
+it('keeps a snapshot background state over an active panel finish', () => {
+  const root = mountReact(panel());
+  prompt = 'streaming';
+  rerenderReact(root, panel());
+  const started = performance.now();
+  prompt = 'idle';
+  rerenderReact(root, panel());
+  act(() =>
+    settle({
+      sessionId: 'child',
+      promptId: 'turn',
+      outcome: 'completed',
+    }),
+  );
+  act(() => {
+    store.applyLiveState(
+      '/w',
+      [live({ hasRunningBackgroundTasks: true })],
+      started,
+    );
+  });
+  expect(status()).toBe('background');
+});
+it('keeps a snapshot error while the open child reports no local status', () => {
+  publish(live({ hasTurnError: true }));
+  mountReact(panel());
+  expect(status()).toBe('error');
 });
 it('ignores an in-flight response but accepts the next identical observation', () => {
   mountReact(panel());

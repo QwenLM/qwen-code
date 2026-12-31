@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -281,11 +282,15 @@ function SideTaskStatusBridge({
     connection.workspaceCwd === workspaceCwd &&
     !connection.loadingTranscript &&
     !connection.catchingUp;
-  const pending = blocks.filter(
-    (block) =>
-      block.kind === 'permission' &&
-      block.resolved === undefined &&
-      (block.sessionId === undefined || block.sessionId === sessionId),
+  const pending = useMemo(
+    () =>
+      blocks.filter(
+        (block) =>
+          block.kind === 'permission' &&
+          block.resolved === undefined &&
+          (block.sessionId === undefined || block.sessionId === sessionId),
+      ),
+    [blocks, sessionId],
   );
   const kind = resolveSidebarSessionStatus(
     {
