@@ -10,7 +10,7 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-for (const outcome of ['success', 'conflict', 'switch']) {
+for (const outcome of ['success', 'conflict', 'manual-conflict', 'switch']) {
   test(`first retained worktree send: ${outcome}`, async ({
     page,
     baseURL,
@@ -102,7 +102,7 @@ for (const outcome of ['success', 'conflict', 'switch']) {
         restores++;
         expect(route.request().postDataJSON().cwd).toBe(workspaceCwd);
         await wait;
-        if (outcome === 'conflict') {
+        if (outcome === 'conflict' || outcome === 'manual-conflict') {
           await route.fulfill({
             status: 409,
             json: {
@@ -158,8 +158,16 @@ for (const outcome of ['success', 'conflict', 'switch']) {
         page.getByText('draft.txt', { exact: false }).first(),
       ).toBeVisible();
     }
-    await editor.press('Enter');
-    await editor.press('Enter');
+    const send = page.getByRole('button', {
+      name: 'Send message',
+      exact: true,
+    });
+    if (outcome === 'manual-conflict') {
+      await banner.getByRole('button').click();
+    } else {
+      await editor.press('Enter');
+      await editor.press('Enter');
+    }
     await expect.poll(() => restores, { timeout: 5000 }).toBe(1);
     expect(daemon.promptRequests()).toHaveLength(0);
     await expect(editor).toContainText('retained message');
@@ -185,10 +193,13 @@ for (const outcome of ['success', 'conflict', 'switch']) {
       await expect(editor).not.toContainText('retained message');
       expect(daemon.promptRequests()).toHaveLength(1);
     } else {
-      if (outcome === 'conflict') {
+      if (outcome === 'conflict' || outcome === 'manual-conflict') {
         await expect(banner.getByRole('button')).toBeEnabled();
+        await expect(send).toBeDisabled();
         await editor.press('Enter');
-        await expect(editor).toContainText('retained message');
+        await editor.press('End');
+        await page.keyboard.insertText(' edited');
+        await expect(editor).toContainText('retained message edited');
         await expect(
           page.getByText('draft.txt', { exact: false }).first(),
         ).toBeVisible();

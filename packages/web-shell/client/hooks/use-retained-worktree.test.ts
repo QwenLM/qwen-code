@@ -131,40 +131,69 @@ it.each(['success', 'workspace', 'session', 'client', 'navigation'])(
   },
 );
 
-it('allows a fresh send after editing during a page lookup', async () => {
+it.each(['resolve', 'reject'])(
+  'allows a fresh send after editing during a page lookup: %s',
+  async (outcome) => {
+    const s = fixture();
+    const page = Promise.withResolvers<{ sessions: [] }>();
+    s.client.listWorkspaceSessionsPage
+      .mockResolvedValueOnce({ sessions: [], nextCursor: 'next' })
+      .mockReturnValueOnce(page.promise);
+    let current = true;
+    const oldCommit = vi.fn();
+    await act(async () => {
+      s.result.current!.send('old', undefined, undefined, oldCommit, {
+        isCurrentDraft: () => current,
+      });
+    });
+    expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    current = false;
+    await act(async () => {
+      s.send();
+      await s.result.current!.restore();
+      if (outcome === 'reject') page.reject(new Error('stale page'));
+      else page.resolve({ sessions: [] });
+    });
+    expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(s.actions.restoreWorktreeSession).not.toHaveBeenCalled();
+    expect(s.failed).not.toHaveBeenCalled();
+    s.actions.loadSession.mockImplementationOnce(async () =>
+      s.rerender(s.bound),
+    );
+    await act(async () => {
+      s.send();
+      s.send();
+    });
+    expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(3);
+    expect(s.actions.restoreWorktreeSession).toHaveBeenCalledOnce();
+    s.rerender(s.bound);
+    expect(s.submit).toHaveBeenCalledOnce();
+    expect(s.commit).toHaveBeenCalledOnce();
+    expect(oldCommit).not.toHaveBeenCalled();
+  },
+);
+
+it('requires manual recovery after a catalog page fails', async () => {
   const s = fixture();
-  const page = Promise.withResolvers<{ sessions: [] }>();
+  const error = new Error('catalog unavailable');
   s.client.listWorkspaceSessionsPage
     .mockResolvedValueOnce({ sessions: [], nextCursor: 'next' })
-    .mockReturnValueOnce(page.promise);
-  let current = true;
-  const oldCommit = vi.fn();
-  await act(async () => {
-    s.result.current!.send('old', undefined, undefined, oldCommit, {
-      isCurrentDraft: () => current,
-    });
-  });
-  expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
-  current = false;
+    .mockRejectedValueOnce(error);
   await act(async () => {
     s.send();
-    await s.result.current!.restore();
-    page.resolve({ sessions: [] });
+  });
+  expect(s.failed).toHaveBeenCalledWith(error, 'restore');
+  await act(async () => {
+    s.send();
   });
   expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
   expect(s.actions.restoreWorktreeSession).not.toHaveBeenCalled();
-  expect(s.failed).not.toHaveBeenCalled();
-  s.actions.loadSession.mockImplementationOnce(async () => s.rerender(s.bound));
-  await act(async () => {
-    s.send();
-    s.send();
-  });
-  expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(3);
-  expect(s.actions.restoreWorktreeSession).toHaveBeenCalledOnce();
+  expect(s.submit).not.toHaveBeenCalled();
+  expect(s.commit).not.toHaveBeenCalled();
+  await act(async () => s.result.current!.restore());
+  expect(s.actions.loadSession).toHaveBeenCalledOnce();
   s.rerender(s.bound);
-  expect(s.submit).toHaveBeenCalledOnce();
-  expect(s.commit).toHaveBeenCalledOnce();
-  expect(oldCommit).not.toHaveBeenCalled();
+  expect(s.submit).not.toHaveBeenCalled();
 });
 
 it.each(['unknown', 'checkout', 'missing'])(
@@ -262,13 +291,17 @@ it('does not act on stale state or a missing capability', async () => {
   expect(actions.restoreWorktreeSession).not.toHaveBeenCalled();
 });
 
-it('releases the guard after failure without retrying automatically', async () => {
-  const { result, actions, failed } = fixture();
+it('only allows an explicit retry after manual restore fails', async () => {
+  const { result, actions, failed, send, client } = fixture();
   const error = new Error('restore failed');
   actions.restoreWorktreeSession.mockRejectedValueOnce(error);
   await act(async () => result.current!.restore());
   expect(failed).toHaveBeenCalledWith(error, 'restore');
   expect(result.current?.busy).toBe(false);
+  await act(async () => {
+    send();
+  });
+  expect(client.listWorkspaceSessionsPage).not.toHaveBeenCalled();
   expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
   await act(async () => result.current!.restore());
   expect(actions.loadSession).toHaveBeenCalledOnce();
