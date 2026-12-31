@@ -319,7 +319,7 @@ it.skipIf(process.platform === 'win32')(
 it.skipIf(process.platform === 'win32')(
   'keeps the top-level usage object in malformed oversized JSON bodies',
   async ({ onTestFinished }) => {
-    const f = await fixture(5, 2000);
+    const f = await fixture(10, 5000);
     onTestFinished(f.close);
     const realPadded =
       `{"prompt_tokens":100,"completion_tokens":200,` +
@@ -342,6 +342,40 @@ it.skipIf(process.platform === 'win32')(
       `${prefix}"usage":${realPadded},"echo":{"usage":${decoyPadded}}`,
       `${prefix}"usage":${realPlain},"echo":{"usage":${decoyRich}}`,
       `${prefix}"echo":{"usage":${decoyPadded}},"usage":${realPlain}`,
+      `${prefix}"usage":${realPlain},"usage":{}`,
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: 'x'.repeat(1_200_000) + '\\"{{{',
+            },
+          },
+        ],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 200,
+          total_tokens: 300,
+        },
+      }),
+      '{"choices":[{"message":{"role":"assistant","content":"' +
+        `${'x'.repeat(500_000)}"}}],"usage":${realPlain},` +
+        `"tail":"${'x'.repeat(600_000)}{{{`,
+      JSON.stringify({
+        choices: [
+          { message: { role: 'assistant', content: 'x'.repeat(1_200_000) } },
+        ],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 200,
+          total_tokens: 300,
+        },
+        usage_note: {
+          prompt_tokens: 1,
+          completion_tokens: 2,
+          total_tokens: 99_999,
+        },
+      }),
     ];
     for (const body of bodies) {
       f.upstream.mockResolvedValueOnce(
@@ -359,10 +393,10 @@ it.skipIf(process.platform === 'win32')(
         totalTokens: 300,
       });
     }
-    expect(f.snapshots[3]).toMatchObject({
-      requests: 4,
+    expect(f.snapshots[bodies.length - 1]).toMatchObject({
+      requests: bodies.length,
       unknownRequests: 0,
-      totalTokens: 1200,
+      totalTokens: bodies.length * 300,
     });
     f.upstream.mockResolvedValueOnce(
       new Response('{"usage":{"total_tokens":1}}'),
@@ -373,35 +407,55 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
-  'releases the slot when a truncated JSON tail has no usage',
+  'releases the slot when a truncated JSON tail has no root usage',
   async ({ onTestFinished }) => {
     const f = await fixture(3, 50);
     onTestFinished(f.close);
-    const body = JSON.stringify({
+    const noUsage = JSON.stringify({
       choices: [
         { message: { role: 'assistant', content: 'x'.repeat(1_200_000) } },
       ],
     });
+    const nestedUsage = JSON.stringify({
+      choices: [
+        { message: { role: 'assistant', content: 'x'.repeat(1_200_000) } },
+      ],
+      response: {
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 200,
+          total_tokens: 300,
+        },
+      },
+    });
+    const ok = '{"usage":{"total_tokens":1}}';
     f.upstream
       .mockResolvedValueOnce(
-        new Response(body, {
+        new Response(noUsage, {
           headers: { 'content-type': 'application/json' },
         }),
       )
-      .mockResolvedValueOnce(new Response('{"usage":{"total_tokens":1}}'));
-    expect(await f.send()).toEqual({ status: 200, body });
-    expect(f.snapshots[0]).toMatchObject({
-      requests: 1,
-      unknownRequests: 0,
-      totalTokens: 0,
-    });
-    expect(f.records[0].request).toEqual({
-      inputTokens: null,
-      outputTokens: null,
-      cachedTokens: null,
-      totalTokens: null,
-    });
-    expect(await f.send()).toMatchObject({ status: 200 });
+      .mockResolvedValueOnce(
+        new Response(nestedUsage, {
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(ok));
+    for (const [index, body] of [noUsage, nestedUsage].entries()) {
+      expect(await f.send()).toEqual({ status: 200, body });
+      expect(f.snapshots[index]).toMatchObject({
+        requests: index + 1,
+        unknownRequests: 0,
+        totalTokens: 0,
+      });
+      expect(f.records[index].request).toEqual({
+        inputTokens: null,
+        outputTokens: null,
+        cachedTokens: null,
+        totalTokens: null,
+      });
+    }
+    expect(await f.send()).toEqual({ status: 200, body: ok });
     expect(f.onBudgetDenied).not.toHaveBeenCalled();
   },
 );

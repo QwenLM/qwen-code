@@ -79,11 +79,12 @@ function parseUsageObjectAt(
   return undefined;
 }
 
-function findTopLevelUsageObject(
+function findTopLevelUsageObjects(
   text: string,
   initialDepth: number,
   initialInString: boolean,
-): number | undefined {
+): number[] {
+  const starts: number[] = [];
   let depth = initialDepth;
   let inString = initialInString;
   let stringEnd = -1;
@@ -110,7 +111,7 @@ function findTopLevelUsageObject(
           if (text.charAt(pos) === ':') {
             pos++;
             while (pos < text.length && /\s/.test(text.charAt(pos))) pos++;
-            if (text.charAt(pos) === '{') return pos;
+            if (text.charAt(pos) === '{') starts.push(pos);
           }
         }
       }
@@ -119,7 +120,7 @@ function findTopLevelUsageObject(
       else if (ch === '{') depth--;
     }
   }
-  return undefined;
+  return starts;
 }
 
 function extractTailUsage(
@@ -127,14 +128,15 @@ function extractTailUsage(
   finalDepth: number,
   finalInString: boolean,
 ): ParsedUsage | undefined {
-  const topLevelStart = findTopLevelUsageObject(
+  for (const start of findTopLevelUsageObjects(
     text,
     finalDepth,
     finalInString,
-  );
-  return topLevelStart === undefined
-    ? undefined
-    : parseUsageObjectAt(text, topLevelStart);
+  )) {
+    const parsed = parseUsageObjectAt(text, start);
+    if (parsed) return parsed;
+  }
+  return undefined;
 }
 
 function mergeUsage(
