@@ -25366,6 +25366,7 @@ export function App({
     null,
   );
   useDaemonPromptSettled((event) => {
+    if (event.queued) return;
     const takeBack = cancelledPromptTakeBackRef.current;
     if (
       !takeBack ||

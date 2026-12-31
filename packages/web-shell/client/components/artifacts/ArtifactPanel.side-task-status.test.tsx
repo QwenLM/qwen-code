@@ -600,7 +600,7 @@ it('keeps unread across identical idle polls and clears it on a newer updatedAt'
   publish(live({ hasActivePrompt: true }));
   publish(live());
   expect(status()).toBe('unread');
-  publish(live());
+  publish(live(), live({ sessionId: 'other', hasActivePrompt: true }));
   expect(status()).toBe('unread');
   publish(live({ updatedAt: '2026-01-01T00:00:01.000Z' }));
   expect(status()).toBeUndefined();
@@ -672,6 +672,12 @@ it('masks bridge status while catching up or loading the transcript', () => {
   setConnectionField('loadingTranscript', false);
   rerenderReact(root, panel());
   expect(status()).toBe('running');
+  setConnectionField('workspaceCwd', '/other');
+  rerenderReact(root, panel());
+  expect(status()).toBeUndefined();
+  setConnectionField('workspaceCwd', '/w');
+  rerenderReact(root, panel());
+  expect(status()).toBe('running');
 });
 it('maps retryStatus and backgroundTurn connection state', () => {
   const root = mountReact(panel());
@@ -721,6 +727,7 @@ it('does not subscribe or show status when live state is disabled', () => {
 });
 it('does not show snapshot status without parent or workspace', () => {
   publish(live({ hasActivePrompt: true }));
+  const subscribeSpy = vi.spyOn(store, 'subscribeLiveSessionObservations');
   const root = mountReact(
     panel(true, 'parent', false, { currentSessionId: undefined }),
   );
@@ -730,6 +737,8 @@ it('does not show snapshot status without parent or workspace', () => {
     panel(true, 'parent', false, { workspaceCwd: undefined }),
   );
   expect(status()).toBeUndefined();
+  expect(subscribeSpy).not.toHaveBeenCalled();
+  subscribeSpy.mockRestore();
 });
 it('keeps the tab status icon decorative', () => {
   mountReact(panel());

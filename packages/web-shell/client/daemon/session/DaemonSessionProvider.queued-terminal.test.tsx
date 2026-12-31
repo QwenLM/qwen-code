@@ -666,4 +666,107 @@ describe('DaemonSessionProvider queued prompt terminals', () => {
     expect(contextCalls.mock.calls.length).toBe(contextCallsBefore);
     expect(promptStatus).toBe(promptStatusBefore);
   });
+
+  it('marks locally bound queued replay settlements with queued: true', async () => {
+    const resyncGate = createDeferred<void>();
+    const firstSession = makeMockSession('sess-replay-queued', {
+      hasActivePrompt: false,
+      lastEventId: 1,
+      replaySnapshot: { compactedReplay: [], liveJournal: [] },
+      submitPrompt: vi.fn(async () => ({
+        promptId: 'queued-replay-local',
+        lastEventId: 1,
+      })),
+      events: async function* resyncAfterReplay(
+        options: { signal?: AbortSignal } = {},
+      ) {
+        yield {
+          v: 1,
+          type: 'replay_complete',
+          data: { replayedCount: 0, lastReplayedEventId: 1 },
+        };
+        await resyncGate.promise;
+        if (options.signal?.aborted) return;
+        yield {
+          id: 2,
+          v: 1,
+          type: 'state_resync_required',
+          data: { reason: 'ring_evicted' },
+        };
+        await new Promise<void>((resolve) => {
+          if (options.signal?.aborted) {
+            resolve();
+            return;
+          }
+          options.signal?.addEventListener('abort', () => resolve(), {
+            once: true,
+          });
+        });
+      },
+    });
+    const secondSession = makeMockSession('sess-replay-queued', {
+      hasActivePrompt: false,
+      lastEventId: 3,
+      replaySnapshot: {
+        compactedReplay: [
+          {
+            id: 3,
+            v: 1,
+            type: 'turn_error',
+            promptId: 'queued-replay-local',
+            data: {
+              promptId: 'queued-replay-local',
+              message: 'queued replay failed',
+              queuedOnly: true,
+            },
+          },
+        ],
+        liveJournal: [],
+      },
+    });
+    sdkMocks.sessions.push(firstSession, secondSession);
+    const settlements: DaemonPromptSettledEvent[] = [];
+    let actions: DaemonSessionActions | undefined;
+
+    function Harness() {
+      actions = useDaemonActions();
+      useDaemonPromptSettled((event) => settlements.push(event));
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      sessionId: 'sess-replay-queued',
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+    });
+    if (!actions) throw new Error('actions were not initialized');
+    let localPrompt = Promise.resolve<unknown>(undefined);
+    await act(async () => {
+      localPrompt = actions!.sendPrompt('queued replay', {
+        optimisticUserMessage: false,
+      });
+      localPrompt.catch(() => undefined);
+      await flushPromises();
+    });
+    const outcome = localPrompt.catch((error: unknown) => error);
+    await act(async () => {
+      resyncGate.resolve();
+      await flushPromises();
+    });
+    await vi.waitFor(
+      () =>
+        expect(settlements).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              promptId: 'queued-replay-local',
+              outcome: 'failed',
+              queued: true,
+              replay: true,
+            }),
+          ]),
+        ),
+      { timeout: 5_000 },
+    );
+    expect(await outcome).toBeInstanceOf(Error);
+  });
 });

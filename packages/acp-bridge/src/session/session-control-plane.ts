@@ -2283,7 +2283,8 @@ function publishPromptTerminal(
     return;
   }
   pendingEntry.terminalPublished = true;
-  clearSessionRetryStatus(entry);
+  const mutateTurnState = pendingEntry.state === 'running';
+  if (mutateTurnState) clearSessionRetryStatus(entry);
   appendPromptLedgerBestEffort(
     entry,
     promptLedgerTerminalRecord(pendingEntry, terminal, awaitingUserInput),
@@ -2297,7 +2298,6 @@ function publishPromptTerminal(
   // `activePromptId` is already cleared when a genuine active terminal
   // lands here. Queued terminals publish their event alone and must
   // neither set nor clear session-scoped turn state.
-  const mutateTurnState = pendingEntry.state === 'running';
   if (mutateTurnState) {
     // Written before the terminal is published so a client that observed the
     // terminal and then starts a live-state request cannot read a stale
