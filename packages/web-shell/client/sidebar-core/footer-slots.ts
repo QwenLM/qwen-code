@@ -24,6 +24,9 @@ export interface WebShellSidebarFooterSlots {
 export function hasSidebarSlotContent(
   node: WebShellSidebarSlotContent,
 ): boolean {
+  if (typeof node === 'function') {
+    return hasSidebarSlotContent(node());
+  }
   if (node == null || typeof node === 'boolean' || node === '') {
     return false;
   }

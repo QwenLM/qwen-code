@@ -318,6 +318,7 @@ export function UpdateControl({
     restarting !== null ||
     Boolean(manualInstructions) ||
     (gaveUp &&
+      status?.state !== 'available' &&
       status?.state !== 'installing' &&
       status?.state !== 'up-to-date' &&
       status?.state !== 'unavailable');

@@ -263,6 +263,73 @@ describe('SidebarRail', () => {
     );
   });
 
+  it('restores focus from a shadow control inside More content', () => {
+    let shadowButton: HTMLButtonElement | null = null;
+    const attachShadowHost = (node: HTMLDivElement | null) => {
+      if (!node || node.shadowRoot) return;
+      const shadow = node.attachShadow({ mode: 'open' });
+      shadowButton = document.createElement('button');
+      shadowButton.textContent = 'Inner';
+      shadow.append(shadowButton);
+    };
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    function StatefulShadowPanel() {
+      const [hasContent, setHasContent] = useState(true);
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="hide-shadow-content"
+            onClick={() => setHasContent(false)}
+          >
+            Hide
+          </button>
+          <SidebarRail
+            entries={makeEntries(2)}
+            settingsActive={false}
+            home={{
+              active: true,
+              expanded: true,
+              previewAvailable: false,
+              triggerRef: null,
+              onClick: () => {},
+              onPointerEnter: () => {},
+            }}
+            overloadInRail={false}
+            diskInRail={false}
+            hasBaseMoreContent={hasContent}
+            moreOpen={true}
+            onMoreOpenChange={() => {}}
+            settingsVisible
+            onSettingsClick={() => {}}
+            moreContent={<div ref={attachShadowHost} />}
+          />
+        </>
+      );
+    }
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StatefulShadowPanel />
+        </I18nProvider>,
+      );
+    });
+    expect(shadowButton).not.toBeNull();
+    shadowButton!.focus();
+    act(() => {
+      host!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="hide-shadow-content"]',
+        )!
+        .click();
+    });
+    expect(document.activeElement).toBe(
+      host!.querySelector('[data-web-shell-settings-shortcut]'),
+    );
+  });
+
   it.each([true, false])(
     'does not create a More trigger for Settings alone (expanded: %s)',
     (expanded) => {

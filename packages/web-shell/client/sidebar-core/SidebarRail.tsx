@@ -48,6 +48,20 @@ const MORE_PANEL_SELECTOR =
 const MORE_SELECTOR = `${MORE_TRIGGER_SELECTOR}, ${MORE_PANEL_SELECTOR}`;
 const OVERFLOW_PILL_SELECTOR = '[data-web-shell-rail-overflow-pill]';
 
+function composedClosest(
+  element: Element | null,
+  selector: string,
+): Element | null {
+  let current = element;
+  while (current) {
+    const match = current.closest(selector);
+    if (match) return match;
+    const root = current.getRootNode();
+    current = root instanceof ShadowRoot ? root.host : null;
+  }
+  return null;
+}
+
 export interface SidebarPrimaryNavProps {
   entries: readonly SidebarNavEntry[];
   collapsed: boolean;
@@ -549,9 +563,9 @@ export function SidebarRail({
       active === document.documentElement ||
       Boolean(active.shadowRoot && !active.shadowRoot.activeElement);
     if (!focusLost && active) {
-      const trigger = active.closest(MORE_TRIGGER_SELECTOR);
-      const panel = active.closest(MORE_PANEL_SELECTOR);
-      const overflow = active.closest(OVERFLOW_PILL_SELECTOR);
+      const trigger = composedClosest(active, MORE_TRIGGER_SELECTOR);
+      const panel = composedClosest(active, MORE_PANEL_SELECTOR);
+      const overflow = composedClosest(active, OVERFLOW_PILL_SELECTOR);
       focusOnOverflowRef.current = Boolean(
         overflow && (!railRoot || railRoot.contains(overflow)),
       );

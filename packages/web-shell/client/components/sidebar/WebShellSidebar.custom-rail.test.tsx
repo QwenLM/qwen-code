@@ -452,6 +452,20 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     }
   });
 
+  it('treats a primary slot function returning nothing as empty for compact layout', () => {
+    const { container } = mountSidebar({
+      primaryNav: { items: ['newTask', 'plugins'] },
+      canOpenSettings: true,
+      footer: { items: ['settings'], slots: { primary: () => null } },
+    });
+    expect(
+      container.querySelector('[data-web-shell-settings-shortcut]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-unified-footer]'),
+    ).toBeNull();
+  });
+
   it('does not create More for an empty moreExtra slot', () => {
     const { container } = mountSidebar({
       canOpenSettings: true,
