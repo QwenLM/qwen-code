@@ -747,6 +747,7 @@ const EXPECTED_STAGE1_FEATURES = [
   // on; runtime-active policy is at `/capabilities` body `policy.permission`.
   'permission_mediation',
   'non_blocking_prompt',
+  'caller_prompt_id',
   'session_language',
   'session_message_deletion',
   'session_rewind',
@@ -914,6 +915,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'auth_device_flow' &&
       f !== 'permission_mediation' &&
       f !== 'non_blocking_prompt' &&
+      f !== 'caller_prompt_id' &&
       f !== 'session_language' &&
       f !== 'session_message_deletion' &&
       f !== 'session_pr_actions' &&
@@ -1014,6 +1016,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'prompt_absolute_deadline',
   'writer_idle_timeout',
   'non_blocking_prompt',
+  'caller_prompt_id',
   'session_language',
   'user_language_sync',
   'session_message_deletion',

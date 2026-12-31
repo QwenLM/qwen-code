@@ -74,10 +74,13 @@ describe('resumeRequirements', () => {
     });
   });
 
-  it('does not require a runtime for a delegated agent call', () => {
-    expect(resumeRequirements(plan('agent'))).toEqual({
-      infoOnly: false,
-      needsRuntime: false,
-    });
-  });
+  it.each(['agent', 'create_sub_session'])(
+    'does not require a runtime for a delegated %s call',
+    (name) => {
+      expect(resumeRequirements(plan(name))).toEqual({
+        infoOnly: false,
+        needsRuntime: false,
+      });
+    },
+  );
 });

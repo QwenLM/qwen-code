@@ -37,6 +37,7 @@ export type {
   DaemonInboxAutopilotResult,
   DaemonInboxAutopilotStatus,
   DaemonInboxEvent,
+  DaemonInboxEventPayload,
   DaemonInboxExecuteResult,
   DaemonInboxExecutionSource,
   DaemonInboxPlanStats,

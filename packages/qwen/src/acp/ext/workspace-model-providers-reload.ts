@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  ModelProvidersReloadParams,
+  ModelProvidersReloadResult,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import {
   buildQwenSubscriptionProviderEntry,
   QWEN_SUBSCRIPTION_PROVIDER_ID,
@@ -11,6 +15,7 @@ import {
   QwenSubscriptionSession,
   type Config,
 } from '@qwen-code/core';
+import { asWireRecord } from '../child-protocol.js';
 
 export { QWEN_SUBSCRIPTION_PROVIDER_ID };
 
@@ -21,11 +26,7 @@ export const SUBSCRIPTION_MODELS_UNAVAILABLE =
 export const SUBSCRIPTION_MODELS_CACHED =
   'Provider model list unavailable; using the last successfully loaded models.';
 
-export interface WorkspaceModelProvidersReloadResult {
-  configsRefreshed: number;
-  configsFailed: number;
-  modelCatalogWarning?: string;
-}
+export type WorkspaceModelProvidersReloadResult = ModelProvidersReloadResult;
 
 export interface WorkspaceModelProvidersReloadHost {
   getActiveSessionIds(): readonly string[];
@@ -100,9 +101,10 @@ async function applyRefreshedSubscriptionModels(
 }
 
 export async function handleWorkspaceModelProvidersReload(
-  params: Record<string, unknown>,
+  rawParams: Omit<ModelProvidersReloadParams, 'cwd'> & { cwd?: string },
   host: WorkspaceModelProvidersReloadHost,
 ): Promise<WorkspaceModelProvidersReloadResult> {
+  const params = asWireRecord(rawParams);
   let subscriptionSignedOut = params['subscriptionSignedOut'] === true;
   const refreshModels = params['refreshModels'] === true;
   let configsRefreshed = 0;

@@ -148,6 +148,8 @@ interface ChatContextHeaderProps {
   ) => ReactNode;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
+  /** Renders an optional trailing action button at the end of header actions. */
+  renderTrailingAction?: (actionClassName: string) => ReactNode;
 }
 
 export function ChatContextHeader({
@@ -180,6 +182,7 @@ export function ChatContextHeader({
   compactActions,
   renderMobileAccess,
   renderLeadingAction,
+  renderTrailingAction,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
   const header = useRef<HTMLElement>(null);
@@ -564,6 +567,7 @@ export function ChatContextHeader({
             </span>
           </button>
         )}
+        {renderTrailingAction?.(styles.action)}
       </div>
     </header>
   );

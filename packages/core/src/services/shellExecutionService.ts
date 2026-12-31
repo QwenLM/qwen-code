@@ -35,11 +35,6 @@ import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
-import {
-  resolveSessionExecutionPolicy,
-  wrapCommandWithExecutionPolicy,
-  type CommandExecutionPolicy,
-} from './shell-execution-policy.js';
 
 const debugLogger = createDebugLogger('SHELL_EXECUTION');
 
@@ -329,14 +324,6 @@ export interface ShellExecutionConfig {
   showColor?: boolean;
   defaultFg?: string;
   defaultBg?: string;
-  /** Optional session-scoped command execution policy (e.g. read-only bwrap). */
-  executionPolicy?: CommandExecutionPolicy;
-  /**
-   * Optional trusted session root directory used to anchor relative writable
-   * subdirectories in `executionPolicy` (or operator env policy) even when a
-   * command executes in a subdirectory.
-   */
-  sessionRoot?: string;
   /**
    * Upper bound for foreground output retained in memory for the final
    * ShellExecutionResult. The process stream is still drained after this
@@ -1004,10 +991,6 @@ export class ShellExecutionService {
       shellExecutionConfig.streamBufferedOutput,
       options.rawCapture,
       shellExecutionConfig.observeShell,
-      resolveSessionExecutionPolicy(
-        shellExecutionConfig.executionPolicy,
-        shellExecutionConfig.sessionRoot,
-      ),
     );
   }
 
@@ -1024,9 +1007,7 @@ export class ShellExecutionService {
     streamBufferedOutput = false,
     rawCapture?: ShellRawCaptureSink,
     observeShell?: ShellExecutionConfig['observeShell'],
-    executionPolicy?: CommandExecutionPolicy,
   ): ShellExecutionHandle {
-    let wrapped: ReturnType<typeof wrapCommandWithExecutionPolicy> | undefined;
     try {
       const isWindows = os.platform() === 'win32';
       const launch =
@@ -1037,30 +1018,6 @@ export class ShellExecutionService {
         shell,
       } = launchCommand(commandToExecute);
 
-      const childEnv = launch
-        ? { ...launch.env }
-        : {
-            ...withManagedShellEnvironment(
-              normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
-            ),
-            QWEN_CODE: '1',
-            TERM: 'xterm-256color',
-            ...getShellPagerEnv(pager, {
-              includeGitPager: false,
-              platform: os.platform(),
-            }),
-            ...getShellContextEnvVars(),
-          };
-      wrapped = wrapCommandWithExecutionPolicy(
-        {
-          executable,
-          args: shellArgs,
-          cwd,
-          env: childEnv,
-        },
-        executionPolicy,
-      );
-
       // Note: CodeQL flags this as js/shell-command-injection-from-environment.
       // This is intentional - CLI tool executes user-provided shell commands.
       //
@@ -1068,7 +1025,7 @@ export class ShellExecutionService {
       // Node's MSVC CRT escaping, which cmd.exe doesn't understand. For
       // PowerShell (.NET), we need the default escaping so that args
       // round-trip correctly through CommandLineToArgvW.
-      const child = cpSpawn(wrapped.executable, wrapped.args, {
+      const child = cpSpawn(executable, shellArgs, {
         cwd,
         stdio: [
           launch?.inheritStdin
@@ -1079,11 +1036,23 @@ export class ShellExecutionService {
           'pipe',
           'pipe',
         ],
-        windowsVerbatimArguments:
-          !wrapped.isolated && isWindows && shell === 'cmd',
+        windowsVerbatimArguments: isWindows && shell === 'cmd',
         detached: !isWindows,
         windowsHide: isWindows,
-        env: wrapped.env,
+        env: launch
+          ? { ...launch.env }
+          : {
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
+              QWEN_CODE: '1',
+              TERM: 'xterm-256color',
+              ...getShellPagerEnv(pager, {
+                includeGitPager: false,
+                platform: os.platform(),
+              }),
+              ...getShellContextEnvVars(),
+            },
       });
 
       const result = new Promise<ShellExecutionResult>((resolve) => {
@@ -2059,8 +2028,6 @@ export class ShellExecutionService {
 
       return { pid: child.pid, result };
     } catch (e) {
-      // A denied launch has no process for a background task to register.
-      if (executionPolicy && !wrapped) throw e;
       const error = e as Error;
       return {
         pid: undefined,
@@ -2119,43 +2086,30 @@ export class ShellExecutionService {
       // CommandLineToArgvW round-tripping, which .NET correctly parses.
       // The string form breaks quoted paths ending in \ (e.g., "C:\Temp\")
       // because CommandLineToArgvW treats \" as an escaped quote.
-      const ptyEnv = launch
-        ? { ...launch.env }
-        : {
-            ...withManagedShellEnvironment(
-              normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
-            ),
-            QWEN_CODE: '1',
-            TERM: 'xterm-256color',
-            ...getShellPagerEnv(shellExecutionConfig.pager, {
-              includeGitPager: true,
-              platform: os.platform(),
-            }),
-            ...getShellContextEnvVars(),
-          };
-      const wrappedPty = wrapCommandWithExecutionPolicy(
-        {
-          executable,
-          args: launchArgs,
-          cwd,
-          env: ptyEnv,
-        },
-        resolveSessionExecutionPolicy(
-          shellExecutionConfig.executionPolicy,
-          shellExecutionConfig.sessionRoot,
-        ),
-      );
       const args: string[] | string =
-        !wrappedPty.isolated && os.platform() === 'win32' && shell === 'cmd'
-          ? wrappedPty.args.join(' ')
-          : wrappedPty.args;
+        os.platform() === 'win32' && shell === 'cmd'
+          ? launchArgs.join(' ')
+          : launchArgs;
 
-      const ptyProcess = ptyInfo.module.spawn(wrappedPty.executable, args, {
+      const ptyProcess = ptyInfo.module.spawn(executable, args, {
         cwd,
         name: launch?.env['TERM'] ?? 'xterm',
         cols,
         rows,
-        env: wrappedPty.env,
+        env: launch
+          ? { ...launch.env }
+          : {
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
+              QWEN_CODE: '1',
+              TERM: 'xterm-256color',
+              ...getShellPagerEnv(shellExecutionConfig.pager, {
+                includeGitPager: true,
+                platform: os.platform(),
+              }),
+              ...getShellContextEnvVars(),
+            },
         handleFlowControl: true,
         // Windows: with the inbox ConPTY backend a natural shell exit orphans
         // the `conhost.exe --headless` that backend spawned — the native exit

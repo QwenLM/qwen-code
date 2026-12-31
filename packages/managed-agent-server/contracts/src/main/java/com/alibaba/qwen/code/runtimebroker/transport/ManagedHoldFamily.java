@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.runtimebroker.transport;
 
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
+import java.util.Map;
+
 /**
  * The hold-row families. A hold row is a ledger row admitted beside a start
  * execution — never dispatched, non-terminal for the physical work's life —
@@ -42,6 +44,23 @@ public enum ManagedHoldFamily {
     /** The family a row belongs to, or null for any other dispatch mode. */
     public static ManagedHoldFamily of(ToolExecutionRecord row) {
         return ofDispatchMode(row.getReference().get("dispatchMode"));
+    }
+
+    /**
+     * The family of the process a tool payload starts and leaves running, or
+     * null for a call that ends with its command. It keys on the validated
+     * tool name and input, never on the optional caller marker (#13930 R1-23).
+     */
+    public static ManagedHoldFamily startedBy(Map<String, Object> payload) {
+        if (payload == null) {
+            return null;
+        }
+        if ("monitor".equals(payload.get("toolName"))) {
+            return MONITOR;
+        }
+        return "run_shell_command".equals(payload.get("toolName"))
+                && payload.get("input") instanceof Map<?, ?> input
+                && Boolean.TRUE.equals(input.get("is_background")) ? SHELL : null;
     }
 
     public static ManagedHoldFamily ofDispatchMode(Object dispatchMode) {

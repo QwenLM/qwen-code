@@ -49,6 +49,30 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managed.prListExpired': 'This list has expired. Refresh to load it again.',
   'managed.prListTimeout':
     'Refresh timed out. Showing the last successful result.',
+  'managed.workspaceRemovedList': 'Removed workspaces',
+  'managed.workspaceBackToDirectory': 'Back to directory path',
+  'managed.workspaceRemovedEmpty': 'No removed workspaces.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `The selected workspace (${v?.['name'] ?? ''}) is no longer available. Please select another workspace.`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `The selected workspace (${v?.['name'] ?? ''}) is no longer available. Switched to the default workspace.`,
+  'managed.workspaceStorageRemovedHint':
+    'A removed workspace still uses this parent folder. Restore it before importing other folders from the same parent, or go back.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'The workspace that blocked this import is unavailable to restore. Try importing the directory again.',
+  'managed.workspaceRestore': 'Restore workspace',
+  'managed.workspaceRestoreChoose': 'Choose a workspace to restore.',
+  'managed.workspaceRestoreConfirm':
+    'Restore this workspace with its original ID, name and session history?',
+  'managed.workspaceSharedStorage':
+    'Workspaces with shared storage cannot be removed.',
+  'managed.workspaceRemoveBlocked':
+    'Close open sessions and finish running work before removing this workspace.',
+  'managed.workspaceDetails': 'Workspace details',
+  'managed.workspaceCopyId': 'Copy workspace ID',
+  'managed.workspaceCopyFailed': 'Could not copy workspace ID',
+  'managed.workspaceRemoveConfirm':
+    'Remove this workspace from the list? Files and session history will be kept.',
   'managed.prPreview': 'PR quick preview',
   'managed.prPreviewFull': 'Open full list',
   'managed.prPreviewLoad': 'Load CI',
@@ -300,6 +324,31 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managed.prListExpired': '一覧の有効期限が切れました。更新してください。',
   'managed.prListTimeout':
     '更新がタイムアウトしました。前回取得した結果を表示しています。',
+  'managed.workspaceRemovedList': '削除済みのワークスペース',
+  'managed.workspaceBackToDirectory': 'ディレクトリ入力に戻る',
+  'managed.workspaceRemovedEmpty': '削除されたワークスペースはありません。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `選択したワークスペース（${v?.['name'] ?? ''}）は利用できなくなりました。別のワークスペースを選択してください。`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `選択したワークスペース（${v?.['name'] ?? ''}）は利用できなくなったため、デフォルトのワークスペースに切り替えました。`,
+  'managed.workspaceStorageRemovedHint':
+    '削除されたワークスペースがこの親フォルダーを使用しています。同じ親フォルダー内の別のフォルダーを読み込む前に、そのワークスペースを復元してください。',
+  'managed.workspaceStorageRestoreUnavailable':
+    'インポートを妨げていたワークスペースは復元できません。ディレクトリのインポートをやり直してください。',
+  'managed.workspaceRestore': 'ワークスペースを復元',
+  'managed.workspaceRestoreChoose':
+    '復元するワークスペースを選択してください。',
+  'managed.workspaceRestoreConfirm':
+    '元の ID と名前でワークスペースとセッション履歴を復元しますか？',
+  'managed.workspaceSharedStorage':
+    '共有ストレージを使用するワークスペースは削除できません。',
+  'managed.workspaceRemoveBlocked':
+    '開いているセッションを閉じ、実行中の処理を完了してから削除してください。',
+  'managed.workspaceDetails': 'ワークスペースの詳細',
+  'managed.workspaceCopyId': 'ワークスペース ID をコピー',
+  'managed.workspaceCopyFailed': 'ワークスペース ID をコピーできませんでした',
+  'managed.workspaceRemoveConfirm':
+    'このワークスペースを一覧から削除しますか？ファイルとセッション履歴は保持されます。',
   'managed.prPreview': 'PR クイックプレビュー',
   'managed.prPreviewFull': '全件表示',
   'managed.prPreviewLoad': 'CI を読み込む',
@@ -556,6 +605,29 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'resources.skipped': '未释放',
   'managed.prListExpired': '列表已过期，请刷新。',
   'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
+  'managed.workspaceRemovedList': '已移除的工作区',
+  'managed.workspaceBackToDirectory': '返回目录输入',
+  'managed.workspaceRemovedEmpty': '没有已移除的工作区。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `所选工作区（${v?.['name'] ?? ''}）已不可用，请选择其他工作区。`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `所选工作区（${v?.['name'] ?? ''}）已不可用，已切换到默认工作区。`,
+  'managed.workspaceStorageRemovedHint':
+    '某个已移除的工作区仍占用此父文件夹。请先恢复该工作区，再导入同一父文件夹下的其他目录，或返回修改路径。',
+  'managed.workspaceStorageRestoreUnavailable':
+    '此前阻止导入的工作区已无法恢复。请重试导入此目录。',
+  'managed.workspaceRestore': '恢复工作区',
+  'managed.workspaceRestoreChoose': '选择要恢复的工作区。',
+  'managed.workspaceRestoreConfirm':
+    '使用原 ID 和名称恢复此工作区及其会话历史记录？',
+  'managed.workspaceSharedStorage': '使用共享存储的工作区无法移除。',
+  'managed.workspaceRemoveBlocked':
+    '请先关闭打开的会话并等待运行中的任务结束，再移除此工作区。',
+  'managed.workspaceDetails': '工作区详情',
+  'managed.workspaceCopyId': '复制工作区 ID',
+  'managed.workspaceCopyFailed': '无法复制工作区 ID',
+  'managed.workspaceRemoveConfirm':
+    '从列表中移除此工作区？文件和会话历史记录将保留。',
   'managed.prPreview': 'PR 快速预览',
   'managed.prPreviewFull': '打开完整列表',
   'managed.prPreviewLoad': '加载 CI',
@@ -799,6 +871,29 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'resources.skipped': '未釋放',
   'managed.prListExpired': '清單已過期，請重新整理。',
   'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
+  'managed.workspaceRemovedList': '已移除的工作區',
+  'managed.workspaceBackToDirectory': '返回目錄輸入',
+  'managed.workspaceRemovedEmpty': '沒有已移除的工作區。',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `所選工作區（${v?.['name'] ?? ''}）已不可用，請選擇其他工作區。`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `所選工作區（${v?.['name'] ?? ''}）已不可用，已切換到預設工作區。`,
+  'managed.workspaceStorageRemovedHint':
+    '某個已移除的工作區仍佔用此父資料夾。請先還原該工作區，再匯入同一父資料夾下的其他目錄，或返回修改路徑。',
+  'managed.workspaceStorageRestoreUnavailable':
+    '先前阻止匯入的工作區已無法還原。請重新匯入此目錄。',
+  'managed.workspaceRestore': '還原工作區',
+  'managed.workspaceRestoreChoose': '選擇要還原的工作區。',
+  'managed.workspaceRestoreConfirm':
+    '使用原始 ID 和名稱還原此工作區及其工作階段歷程記錄？',
+  'managed.workspaceSharedStorage': '無法移除使用共用儲存空間的工作區。',
+  'managed.workspaceRemoveBlocked':
+    '請先關閉開啟的工作階段並等待執行中的任務結束，再移除此工作區。',
+  'managed.workspaceDetails': '工作區詳細資訊',
+  'managed.workspaceCopyId': '複製工作區 ID',
+  'managed.workspaceCopyFailed': '無法複製工作區 ID',
+  'managed.workspaceRemoveConfirm':
+    '從清單中移除此工作區？檔案和工作階段歷程記錄將保留。',
   'managed.prPreview': 'PR 快速預覽',
   'managed.prPreviewFull': '開啟完整清單',
   'managed.prPreviewLoad': '載入 CI',
@@ -1044,6 +1139,31 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managed.prListExpired': 'Срок действия списка истёк. Обновите его.',
   'managed.prListTimeout':
     'Время обновления истекло. Показан последний успешный результат.',
+  'managed.workspaceRemovedList': 'Удалённые рабочие области',
+  'managed.workspaceBackToDirectory': 'Назад к вводу каталога',
+  'managed.workspaceRemovedEmpty': 'Нет удалённых рабочих пространств.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `Выбранное рабочее пространство (${v?.['name'] ?? ''}) больше недоступно. Выберите другое рабочее пространство.`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `Выбранное рабочее пространство (${v?.['name'] ?? ''}) больше недоступно. Выполнено переключение на рабочее пространство по умолчанию.`,
+  'managed.workspaceStorageRemovedHint':
+    'Удалённое рабочее пространство всё ещё использует эту родительскую папку. Сначала восстановите его, чтобы импортировать другие папки из того же родителя, или вернитесь назад.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'Рабочая область, которая блокировала импорт, недоступна для восстановления. Повторите импорт каталога.',
+  'managed.workspaceRestore': 'Восстановить рабочую область',
+  'managed.workspaceRestoreChoose':
+    'Выберите рабочую область для восстановления.',
+  'managed.workspaceRestoreConfirm':
+    'Восстановить рабочую область с исходным ID, названием и историей сеансов?',
+  'managed.workspaceSharedStorage':
+    'Нельзя удалить рабочую область с общим хранилищем.',
+  'managed.workspaceRemoveBlocked':
+    'Закройте открытые сеансы и дождитесь завершения работы, прежде чем удалять рабочую область.',
+  'managed.workspaceDetails': 'Сведения о рабочей области',
+  'managed.workspaceCopyId': 'Копировать ID рабочей области',
+  'managed.workspaceCopyFailed': 'Не удалось скопировать ID рабочей области',
+  'managed.workspaceRemoveConfirm':
+    'Убрать рабочую область из списка? Файлы и история сеансов сохранятся.',
   'managed.prPreview': 'Быстрый просмотр PR',
   'managed.prPreviewFull': 'Открыть полный список',
   'managed.prPreviewLoad': 'Загрузить CI',
@@ -1300,6 +1420,30 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'resources.skipped': 'لم يتم التحرير',
   'managed.prListExpired': 'انتهت صلاحية القائمة. حدّثها لتحميلها مجددًا.',
   'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
+  'managed.workspaceRemovedList': 'مساحات العمل المُزالة',
+  'managed.workspaceBackToDirectory': 'العودة إلى إدخال المسار',
+  'managed.workspaceRemovedEmpty': 'لا توجد مساحات عمل محذوفة.',
+  'managed.workspaceSelectionLostNotice': (v) =>
+    `مساحة العمل المحددة (${v?.['name'] ?? ''}) لم تعد متاحة. يرجى اختيار مساحة عمل أخرى.`,
+  'managed.workspaceSelectionFallbackNotice': (v) =>
+    `مساحة العمل المحددة (${v?.['name'] ?? ''}) لم تعد متاحة. تم التبديل إلى مساحة العمل الافتراضية.`,
+  'managed.workspaceStorageRemovedHint':
+    'ما زالت مساحة عمل محذوفة تستخدم هذا المجلد الأب. استعدها أولاً لاستيراد مجلدات أخرى من المجلد الأب نفسه، أو ارجع لتحديد مسار آخر.',
+  'managed.workspaceStorageRestoreUnavailable':
+    'مساحة العمل التي منعت الاستيراد غير متاحة للاستعادة. حاول استيراد المجلد مرة أخرى.',
+  'managed.workspaceRestore': 'استعادة مساحة العمل',
+  'managed.workspaceRestoreChoose': 'اختر مساحة العمل المراد استعادتها.',
+  'managed.workspaceRestoreConfirm':
+    'استعادة مساحة العمل بمعرّفها واسمها الأصليين وسجل جلساتها؟',
+  'managed.workspaceSharedStorage':
+    'لا يمكن إزالة مساحة عمل تستخدم تخزينًا مشتركًا.',
+  'managed.workspaceRemoveBlocked':
+    'أغلق الجلسات المفتوحة وأنهِ العمل الجاري قبل إزالة مساحة العمل هذه.',
+  'managed.workspaceDetails': 'تفاصيل مساحة العمل',
+  'managed.workspaceCopyId': 'نسخ معرّف مساحة العمل',
+  'managed.workspaceCopyFailed': 'تعذّر نسخ معرّف مساحة العمل',
+  'managed.workspaceRemoveConfirm':
+    'إزالة مساحة العمل هذه من القائمة؟ سيتم الاحتفاظ بالملفات وسجل الجلسات.',
   'managed.prPreview': 'معاينة سريعة لطلبات السحب',
   'managed.prPreviewFull': 'فتح القائمة الكاملة',
   'managed.prPreviewLoad': 'تحميل نتائج CI',

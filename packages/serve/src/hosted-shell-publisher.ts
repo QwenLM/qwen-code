@@ -21,9 +21,15 @@ import { LocalShellStreamResultSession } from '@qwen-code/qwen-code-core/managed
 import type { LocalShellStreamCapture } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-stream-capture.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ToolResultExpectedIdentity } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result-store.js';
+import { parseChildRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
+import { parseMonitorRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import type { HostedChildRunSession } from './hosted-child-run-session.js';
 import type { HostedMonitorSession } from './hosted-monitor-session.js';
 import { buildMonitorNotificationInput } from './hosted-monitor-notification.js';
+import {
+  HostedStagedDeliveryReader,
+  type StagedDeliverySource,
+} from './hosted-staged-delivery-reader.js';
 import type { LocalShellResultCapture } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-result-capture.js';
 import {
   HOSTED_TOOL_RESULT_RESOURCE_LIMITS,
@@ -113,6 +119,8 @@ const REDRIVE_BACKOFF_MS = 250;
 export class HostedShellPublisher {
   private readonly token = randomBytes(32).toString('base64url');
   private readonly captures = new Map<string, RegisteredCapture>();
+  private stagedSource?: StagedDeliverySource;
+  private stagedReader?: HostedStagedDeliveryReader;
   /** Phase 3b: the highest contiguous delivery sequence applied per run. */
   private readonly appliedThrough = new Map<string, number>();
   private readonly operations = new Set<Promise<unknown>>();
@@ -382,6 +390,66 @@ export class HostedShellPublisher {
         this.appliedThrough.set(executionCallId, acked);
       }
     }
+  }
+
+  /** Follows the runs of an external Worker, which cannot push to this one. */
+  followStaged(source: StagedDeliverySource): void {
+    if (this.closing) return;
+    this.stagedSource = source;
+    this.stagedReader ??= new HostedStagedDeliveryReader(
+      () => hasAttachedRun(this.session),
+      () => this.applyStaged(),
+    );
+    this.stagedReader.follow();
+  }
+
+  /** Applies what the Broker holds by now, if it pulls for a run that lives. */
+  async readStaged(): Promise<void> {
+    if (hasAttachedRun(this.session)) await this.stagedReader?.read();
+  }
+
+  private async applyStaged(): Promise<boolean> {
+    const source = this.stagedSource!;
+    const { entries, givenUp } = await source.list();
+    // The start receipt comes first in a record; until then an entry waits.
+    const ready = entries.filter((entry) => {
+      const run = this.startedRun(entry.executionCallId);
+      if (run)
+        this.restoreBackgroundCapture(
+          entry.executionCallId,
+          run.domain,
+          run.record.outputRef,
+        );
+      return run !== undefined;
+    });
+    await this.applyStagedDeliveries(ready, {}, (id, throughSeq) =>
+      source.acknowledge(id, throughSeq),
+    );
+    for (const id of givenUp) {
+      const run = this.startedRun(id);
+      if (!run || run.record.stopReason !== null) continue;
+      if (run.domain === 'monitor_run')
+        await this.monitors!.settleFailed(id, {
+          stopReason: 'watch_failed',
+          started: true,
+        });
+      else
+        await this.childRuns!.settleFailed(id, {
+          stopReason: 'process_failed',
+          started: true,
+        });
+    }
+    return ready.length > 0;
+  }
+
+  private startedRun(executionCallId: string) {
+    const shell = this.childRuns?.record(executionCallId);
+    if (shell?.startReceiptRef)
+      return { domain: 'child_run', record: shell } as const;
+    const monitor = this.monitors?.record(executionCallId);
+    return monitor?.startReceiptRef
+      ? ({ domain: 'monitor_run', record: monitor } as const)
+      : undefined;
   }
 
   private async handle(candidate: unknown): Promise<unknown> {
@@ -1430,6 +1498,7 @@ export class HostedShellPublisher {
 
   private async drain(): Promise<void> {
     this.closing = true;
+    await this.stagedReader?.close();
     if (this.server) {
       await new Promise<void>((resolve, reject) =>
         this.server!.close((error) => (error ? reject(error) : resolve())),
@@ -1466,6 +1535,27 @@ export class HostedShellPublisher {
       [...this.captures.values()].map((entry) => entry.store.close()),
     );
   }
+}
+
+/**
+ * Whether a background Shell or Monitor started and has not ended. A live run
+ * is among the latest records, so the search starts there.
+ */
+function hasAttachedRun(session: ManagedSession): boolean {
+  return (['child_run', 'monitor_run'] as const).some(
+    (domain) =>
+      session.authority.extensionRecordsInDomain(domain).findLast((entry) => {
+        const run =
+          domain === 'child_run'
+            ? parseChildRun(entry.record)
+            : parseMonitorRun(entry.record);
+        return (
+          'startReceiptRef' in run &&
+          run.startReceiptRef !== null &&
+          run.stopReason === null
+        );
+      }) !== undefined,
+  );
 }
 
 function physicalSignalName(value: number | null): string | null {

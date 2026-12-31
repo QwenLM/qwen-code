@@ -86,6 +86,8 @@ public interface ManagedAgentSettings {
     public default List<String> getShellEnvironmentKeys() { return List.of(); }
     /** Whether a host may set additional instructions for a Session or one Turn. */
     public default boolean isHostInstructionsEnabled() { return false; }
+
+    public default boolean isSkillDisablingEnabled() { return false; }
     public default boolean isMemoryEnabled() { return false; }
     public default boolean isSideQueriesEnabled() { return false; }
     public interface ModelOption {
@@ -100,7 +102,7 @@ public interface ManagedAgentSettings {
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
         public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
-        /** Lets a Session hand a task to a new Session of another Workspace. */
+        /** Lets a Session hand a task to a Session of another Workspace. */
         public default boolean isCrossWorkspaceDelegationEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**

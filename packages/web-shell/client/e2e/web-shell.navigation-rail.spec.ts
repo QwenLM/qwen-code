@@ -3,6 +3,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import { openSidebarSettings } from './utils/sidebar';
 
 import { submitLocalCommand } from './visuals/harness';
 
@@ -183,7 +184,10 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   await home.click();
   await page.keyboard.press('ControlOrMeta+b');
   await expect(page.locator(homeColumn)).toBeHidden();
-  await page.locator('[data-web-shell-settings-shortcut]').click();
+  await openSidebarSettings(page);
+  await expect(
+    page.locator('[data-web-shell-rail-more-trigger]'),
+  ).toHaveAttribute('aria-current', 'page');
   await expect(page.getByTestId('inline-panel')).toHaveAttribute(
     'aria-label',
     'Settings',
