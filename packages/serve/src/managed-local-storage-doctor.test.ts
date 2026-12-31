@@ -938,6 +938,11 @@ describe.skipIf(process.platform === 'win32')(
           "SQLSyntaxErrorException: Unknown database 'qwen_managed_agent'\n",
         ],
         [
+          // MySQL 8.4 omits the performance_schema prefix from the denial.
+          'mysql-catalog-invalid',
+          "FlywaySqlException: Unable to determine value for 'foreign_key_checks' variable\nSQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'localhost' for table 'user_variables_by_thread'\n",
+        ],
+        [
           'mysql-connection-failed',
           'com.mysql.cj.jdbc.exceptions.CommunicationsException: Communications link failure\n',
         ],
@@ -966,6 +971,11 @@ describe.skipIf(process.platform === 'win32')(
         expect(diagnosis?.formattedMessage).not.toContain('database/managed');
         if (expectedKind === 'mysql-auth-failed') {
           expect(diagnosis?.excerpt).toContain('[REDACTED]');
+        }
+        if (expectedKind === 'mysql-catalog-invalid') {
+          expect(diagnosis?.recoverySteps.join('\n')).toContain(
+            'SELECT on performance_schema.user_variables_by_thread',
+          );
         }
       }
 
