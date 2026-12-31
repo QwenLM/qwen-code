@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
 import type { ArtifactPanelTab } from './ArtifactPanel';
@@ -17,6 +17,10 @@ export function useTerminalRename(
   const [draft, setDraft] = useState<{ id: string; value: string }>();
   const [error, setError] = useState<string>();
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    setDraft(undefined);
+    setError(undefined);
+  }, [tab?.id]);
   if (tab?.kind !== 'terminal' || !onRename)
     return { items: [], menuTriggerRef };
   const label = t('terminal.tabs.rename');

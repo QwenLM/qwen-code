@@ -8244,12 +8244,16 @@ export function App({
     renameTerminalTab,
     setTerminalUnavailable,
     confirmTerminalLive,
+    isTerminalPanelReady,
     openTerminalTab,
     canCloseTabs,
   } = useTerminalTabs({
     t,
     tabsRef: artifactPanelTabsRef,
     activeIdRef: activeArtifactPanelTabIdRef,
+    panelOpen: artifactPanelOpen,
+    panelStateKey,
+    restoredKeyRef: artifactPanelRestoredSessionKeyRef,
     workspaceCwd: panelWorkspaceCwd,
     sessionId: connection.sessionId,
     setTabs: setArtifactPanelTabs,
@@ -8357,6 +8361,7 @@ export function App({
         artifactPanelDeferredPersistedTabsRef.current.get(previousSessionId) ??
         [];
       artifactPanelDeferredPersistedTabsRef.current.delete(previousSessionId);
+      deferredTerminalExitRef.current.move(previousSessionId, nextSessionId);
       if (deferredDraftTabs.length > 0) {
         setBoundedMapEntry(
           artifactPanelDeferredPersistedTabsRef.current,
@@ -8375,9 +8380,7 @@ export function App({
           carriedState.tabs,
           materializedSessionId,
         );
-        if (
-          carriedTabs.some((tab, index) => tab !== carriedState.tabs[index])
-        ) {
+        if (carriedTabs !== carriedState.tabs) {
           artifactPanelTabsRef.current = carriedTabs;
           artifactPanelSessionStateRef.current = {
             ...carriedState,
@@ -8416,19 +8419,13 @@ export function App({
           tab.sessionId === connection.sessionId &&
           sessionAgentTraceSupported),
     );
+    // A new-task panel adopted by its first session survives transcript loading.
     if (
       artifactPanelRestoredSessionKeyRef.current === nextSessionId &&
-      !connection.loadingTranscript &&
-      !newlyAvailableDeferredTab
+      !newlyAvailableDeferredTab &&
+      (!connection.loadingTranscript ||
+        artifactPanelAdoptedSessionRef.current === nextSessionId)
     ) {
-      return;
-    }
-    if (
-      artifactPanelAdoptedSessionRef.current === nextSessionId &&
-      !newlyAvailableDeferredTab
-    ) {
-      // An adopted new-task panel stays untouched through the session's
-      // first load (transcript/artifact flips included).
       return;
     }
     const saveCurrentState = () => {
@@ -8539,6 +8536,8 @@ export function App({
       }
       return;
     }
+    // A capability change can restart restoration without changing the key.
+    artifactPanelRestoredSessionKeyRef.current = undefined;
     const deferredPersistedTabs = (persisted?.tabs ?? []).filter(
       (tab) =>
         (tab.kind === 'terminal' && !webTerminalAvailable) ||
@@ -25989,8 +25988,7 @@ export function App({
     activePanelRef,
     mainViewRef,
     pendingApproval,
-    panelStateKey,
-    artifactPanelRestoredSessionKeyRef,
+    isTerminalPanelReady,
     artifactPanelOpenRef,
     artifactPanelTabsRef,
     activeArtifactPanelTabIdRef,

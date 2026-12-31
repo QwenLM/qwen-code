@@ -532,6 +532,33 @@ describe('TerminalPanel', () => {
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
+  it('clears live registration on disconnect and on unmount', async () => {
+    const disconnect = vi.fn();
+    const unmount = vi.fn();
+    onLive.mockReturnValueOnce(disconnect).mockReturnValueOnce(unmount);
+    const ws = await render();
+    const snapshot =
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}';
+    ws.open();
+    ws.message(snapshot);
+    expect(disconnect).not.toHaveBeenCalled();
+    ws.closeWith(1006);
+    expect(disconnect).toHaveBeenCalledOnce();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const next = FakeWebSocket.instances[1]!;
+    next.open();
+    next.message(snapshot);
+    ws.closeWith(1006);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(unmount).not.toHaveBeenCalled();
+    act(() => root.render(null));
+    expect(unmount).toHaveBeenCalledOnce();
+    next.closeWith(1006);
+    expect(unmount).toHaveBeenCalledOnce();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
   it('reports exit before close and ignores late restore', async () => {
     const ws = await render();
     ws.open();

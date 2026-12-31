@@ -6,106 +6,27 @@
 
 // @vitest-environment jsdom
 import {
-  type App,
+  deferred,
   editorCommit,
   flush,
   mockConnection,
   mockReleaseWebTerminal,
   mockSessionActions,
-  mockWorkspace,
   renderApp,
   testState,
 } from './test/app-fixture';
+import {
+  activateSplitPane,
+  addSplitPane,
+  chooseMenu,
+  panelState,
+  pressBackquote,
+  setupTerminalApp,
+  splitSidebar,
+  terminalTabs,
+} from './test/terminal-app-fixture';
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
-
-function setupTerminalApp() {
-  mockConnection.capabilities.features = ['web_terminal'];
-  mockWorkspace.capabilities = {
-    workspaceCwd: '/tmp/project',
-    workspaces: [
-      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
-    ],
-  } as typeof mockWorkspace.capabilities;
-}
-
-const panelState = (key = '/tmp/project\0session-1') => {
-  const raw = window.localStorage.getItem(
-    'qwen-code-web-shell-right-panel-state',
-  );
-  const states = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  return (states[key] ?? {
-    open: false,
-    activeTabId: null,
-    tabs: [],
-  }) as {
-    open: boolean;
-    activeTabId: string | null;
-    tabs: Array<{
-      id: string;
-      kind: string;
-      title: string;
-      workspaceCwd?: string;
-      sessionId?: string;
-      selectedAt?: number;
-    }>;
-  };
-};
-
-async function pressBackquote(): Promise<KeyboardEvent> {
-  const event = new KeyboardEvent('keydown', {
-    code: 'Backquote',
-    key: '`',
-    ctrlKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  act(() => document.body.dispatchEvent(event));
-  await flush();
-  return event;
-}
-
-async function chooseMenu(container: HTMLElement, label: string) {
-  act(() => {
-    container
-      .querySelector('button[aria-label="Add panel"]')!
-      .dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-      );
-  });
-  await flush();
-  const item = Array.from(
-    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-  ).find((node) => node.textContent === label);
-  expect(item).toBeDefined();
-  act(() => item!.click());
-  await flush();
-}
-
-async function addSplitPane(sessionId: string) {
-  const props = testState.latestSplitViewProps!;
-  const current = props.sessionIds ?? [];
-  const ids =
-    current.length > 0 ? current : [mockConnection.sessionId ?? 'session-1'];
-  if (!ids.includes(sessionId)) {
-    act(() => props.onPanesChange?.([...ids, sessionId]));
-    await flush();
-  }
-}
-
-async function activateSplitPane(
-  container: HTMLElement,
-  sessionId: string,
-  workspaceCwd: string | undefined,
-) {
-  testState.splitPaneWorkspaces[sessionId] = workspaceCwd;
-  const pane = container.querySelector<HTMLButtonElement>(
-    `[data-testid="split-pane-${sessionId}"]`,
-  );
-  expect(pane).not.toBeNull();
-  act(() => pane!.click());
-  await flush();
-}
 
 function enterSplit() {
   act(() =>
@@ -123,13 +44,9 @@ function enterSplit() {
 
 it('creates panel-menu terminals in the active split pane session and workspace', async () => {
   setupTerminalApp();
-  const sidebar: React.ComponentProps<typeof App>['sidebar'] = {
-    enabled: true,
-    footer: { items: ['splitView'] },
-  };
   const { container } = renderApp({
     rightPanel: { items: ['terminal'] },
-    sidebar,
+    sidebar: splitSidebar,
   });
   await flush();
   enterSplit();
@@ -165,19 +82,13 @@ it('assigns a draft-created terminal to the materialized session before split re
     mockConnection.sessionId = 'session-A';
     return { sessionId: 'session-A' };
   });
-  const sidebar: React.ComponentProps<typeof App>['sidebar'] = {
-    enabled: true,
-    footer: { items: ['splitView'] },
-  };
   const { container } = renderApp({
     rightPanel: { items: ['terminal'] },
-    sidebar,
+    sidebar: splitSidebar,
   });
   await flush();
   await pressBackquote();
-  const draftTab = testState.latestArtifactPanelProps?.tabs.find(
-    (tab) => tab.kind === 'terminal',
-  );
+  const draftTab = terminalTabs()[0];
   expect(draftTab).toBeDefined();
   expect(draftTab?.sessionId).toBeUndefined();
   const draftId = draftTab!.id;
@@ -195,10 +106,9 @@ it('assigns a draft-created terminal to the materialized session before split re
   });
   await flush();
   await vi.waitFor(() => {
-    expect(
-      testState.latestArtifactPanelProps?.tabs.find((tab) => tab.id === draftId)
-        ?.sessionId,
-    ).toBe('session-A');
+    expect(terminalTabs().find((tab) => tab.id === draftId)?.sessionId).toBe(
+      'session-A',
+    );
   });
   const key = '/tmp/project\0session-A';
   expect(panelState(key).tabs.find((tab) => tab.id === draftId)).toMatchObject({
@@ -301,8 +211,8 @@ it('does not move off a healthy reused terminal after a later replayed exit', as
   await pressBackquote();
   await pressBackquote();
   expect(panelState().activeTabId).toBe(live);
-  act(() => testState.terminalPanelProps.get(live)?.onLive?.(live));
-  await flush();
+  const disconnect = testState.terminalPanelProps.get(live)!.onLive!(live);
+  disconnect();
   act(() =>
     testState.terminalPanelProps.get(live)?.onUnavailable?.(live, true, true),
   );
@@ -315,13 +225,9 @@ it('does not move off a healthy reused terminal after a later replayed exit', as
 
 it('ignores Ctrl+Backquote while the active split pane awaits approval', async () => {
   setupTerminalApp();
-  const sidebar: React.ComponentProps<typeof App>['sidebar'] = {
-    enabled: true,
-    footer: { items: ['splitView'] },
-  };
   const { container } = renderApp({
     rightPanel: { items: ['terminal'] },
-    sidebar,
+    sidebar: splitSidebar,
   });
   await flush();
   enterSplit();
@@ -350,13 +256,9 @@ it('ignores Ctrl+Backquote while the active split pane awaits approval', async (
 
 it('creates the split replacement terminal in the pane workspace after a replayed exit', async () => {
   setupTerminalApp();
-  const sidebar: React.ComponentProps<typeof App>['sidebar'] = {
-    enabled: true,
-    footer: { items: ['splitView'] },
-  };
   const { container } = renderApp({
     rightPanel: { items: ['terminal'] },
-    sidebar,
+    sidebar: splitSidebar,
   });
   await flush();
   enterSplit();
@@ -435,4 +337,215 @@ it('confirms before closing a restored background terminal and keeps it when can
   } finally {
     confirm.mockRestore();
   }
+});
+
+it('skips both exited candidates when replay notifications arrive together', async () => {
+  setupTerminalApp();
+  const { container } = renderApp({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  await pressBackquote();
+  const first = panelState().activeTabId!;
+  await chooseMenu(container, 'New terminal');
+  const second = panelState().activeTabId!;
+  const disconnect = testState.terminalPanelProps.get(second)!.onLive!(second);
+  await pressBackquote();
+  disconnect();
+  await pressBackquote();
+  expect(panelState().activeTabId).toBe(second);
+
+  act(() => {
+    for (const id of [second, first]) {
+      testState.terminalPanelProps.get(id)!.onUnavailable!(id, true, true);
+    }
+  });
+  await flush();
+  const { tabs, activeTabId } = panelState();
+  expect(tabs).toHaveLength(3);
+  expect(activeTabId).toBe(tabs[2].id);
+  expect(testState.terminalPanelProps.get(activeTabId!)?.enabled).toBe(true);
+});
+
+it('keeps a reselected live terminal on its later reconnect exit', async () => {
+  setupTerminalApp();
+  renderApp({ rightPanel: { items: ['terminal', 'files'] } });
+  await flush();
+  await pressBackquote();
+  const id = panelState().activeTabId!;
+  const disconnect = testState.terminalPanelProps.get(id)!.onLive!(id);
+  act(() => testState.latestArtifactPanelProps!.onOpenFiles!());
+  await flush();
+  expect(panelState().activeTabId).not.toBe(id);
+  await pressBackquote();
+  expect(panelState().activeTabId).toBe(id);
+  disconnect();
+  act(() =>
+    testState.terminalPanelProps.get(id)!.onUnavailable!(id, true, true),
+  );
+  await flush();
+  expect(panelState().activeTabId).toBe(id);
+  expect(testState.terminalPanelProps.get(id)?.unavailable).toBe(true);
+});
+
+it('cancels a pending open when the user switches away and back', async () => {
+  setupTerminalApp();
+  renderApp({ rightPanel: { items: ['terminal', 'files'] } });
+  await flush();
+  await pressBackquote();
+  const id = panelState().activeTabId!;
+  await pressBackquote();
+  await pressBackquote();
+  act(() => testState.latestArtifactPanelProps!.onOpenFiles!());
+  await flush();
+  expect(panelState().activeTabId).not.toBe(id);
+  act(() => testState.latestArtifactPanelProps!.onSelectTab(id));
+  await flush();
+  expect(panelState().activeTabId).toBe(id);
+  act(() =>
+    testState.terminalPanelProps.get(id)!.onUnavailable!(id, true, true),
+  );
+  await flush();
+  expect(panelState().activeTabId).toBe(id);
+  expect(testState.terminalPanelProps.get(id)?.unavailable).toBe(true);
+});
+
+it('carries a deferred terminal exit from the draft to the new session', async () => {
+  setupTerminalApp();
+  mockConnection.sessionId = undefined;
+  mockSessionActions.createSession.mockImplementation(async () => {
+    mockConnection.sessionId = 'session-1';
+    return { sessionId: 'session-1' };
+  });
+  const withTerminal = { rightPanel: { items: ['terminal' as const] } };
+  const { rerender } = renderApp(withTerminal);
+  await flush();
+  await pressBackquote();
+  const id = testState.latestArtifactPanelProps!.activeTabId!;
+  act(() => testState.terminalPanelProps.get(id)!.onUnavailable!(id, true));
+  await flush();
+  expect(testState.terminalPanelProps.get(id)?.unavailable).toBe(true);
+  mockConnection.sessionId = 'session-2';
+  rerender();
+  await flush();
+  mockConnection.sessionId = undefined;
+  rerender({ rightPanel: { items: [] } });
+  await flush();
+  expect(document.querySelector('[data-terminal-id]')).toBeNull();
+  await act(async () => {
+    testState.latestChatEditorProps!.onSubmit(
+      'hello',
+      undefined,
+      undefined,
+      editorCommit,
+    );
+    await vi.waitFor(() =>
+      expect(mockSessionActions.createSession).toHaveBeenCalled(),
+    );
+  });
+  await flush();
+  expect(panelState().tabs.some((tab) => tab.id === id)).toBe(true);
+  rerender(withTerminal);
+  await flush();
+  expect(terminalTabs().find((tab) => tab.id === id)).toMatchObject({
+    sessionId: 'session-1',
+    unavailable: true,
+  });
+});
+
+it('does not reuse a split session terminal after returning to a draft in the same workspace', async () => {
+  setupTerminalApp();
+  mockConnection.sessionId = undefined;
+  const { container } = renderApp({
+    rightPanel: { items: ['terminal'] },
+    sidebar: splitSidebar,
+  });
+  await flush();
+  enterSplit();
+  await flush();
+  await addSplitPane('session-2');
+  await activateSplitPane(container, 'session-2', '/tmp/project');
+  await pressBackquote();
+  const splitId = testState.latestArtifactPanelProps!.activeTabId!;
+  expect(terminalTabs().find((tab) => tab.id === splitId)).toMatchObject({
+    kind: 'terminal',
+    sessionId: 'session-2',
+  });
+  await pressBackquote();
+  enterSplit();
+  await flush();
+  expect(
+    container.querySelector('[data-testid="split-pane-session-2"]'),
+  ).toBeNull();
+  expect(mockConnection.sessionId).toBeUndefined();
+  await pressBackquote();
+  const { activeTabId } = testState.latestArtifactPanelProps!;
+  expect(activeTabId).not.toBe(splitId);
+  expect(terminalTabs()).toHaveLength(2);
+  expect(terminalTabs().find((tab) => tab.id === activeTabId)).toMatchObject({
+    kind: 'terminal',
+    workspaceCwd: '/tmp/project',
+    sessionId: undefined,
+  });
+});
+
+it('waits for a deferred terminal to finish restoring on the same session', async () => {
+  setupTerminalApp();
+  const taskSnapshot = {
+    v: 1,
+    sessionId: 'session-1',
+    now: 6000,
+    tasks: [
+      {
+        kind: 'monitor',
+        id: 'monitor-1',
+        label: 'monitor-label',
+        description: 'watch server log',
+        status: 'running',
+        startTime: 1000,
+        runtimeMs: 5000,
+        command: 'tail -f server.log',
+        eventCount: 3,
+      },
+    ],
+  };
+  mockSessionActions.getTasks.mockResolvedValue(taskSnapshot);
+  window.localStorage.setItem(
+    'qwen-code-web-shell-right-panel-state',
+    JSON.stringify({
+      '/tmp/project\0session-1': {
+        open: false,
+        activeTabId: 'terminal:old',
+        tabs: [
+          {
+            id: 'monitor:monitor-1',
+            kind: 'monitor',
+            title: 'watch server log',
+            taskId: 'monitor-1',
+          },
+          {
+            id: 'terminal:old',
+            kind: 'terminal',
+            title: 'Terminal',
+            workspaceCwd: '/tmp/project',
+          },
+        ],
+      },
+    }),
+  );
+  const { rerender } = renderApp({ rightPanel: { items: [] } });
+  await flush();
+  expect(mockSessionActions.getTasks).toHaveBeenCalledTimes(1);
+  const tasks = deferred<typeof taskSnapshot>();
+  mockSessionActions.getTasks.mockReturnValue(tasks.promise);
+  rerender({ rightPanel: { items: ['terminal'] } });
+  await flush();
+  expect(mockSessionActions.getTasks).toHaveBeenCalledTimes(2);
+  expect(panelState().tabs.some((tab) => tab.id === 'terminal:old')).toBe(true);
+  const during = await pressBackquote();
+  await act(async () => tasks.resolve(taskSnapshot));
+  await flush();
+  expect(during.defaultPrevented).toBe(false);
+  expect(panelState().open).toBe(false);
+  expect((await pressBackquote()).defaultPrevented).toBe(true);
+  expect(panelState().activeTabId).toBe('terminal:old');
+  expect(terminalTabs().map((tab) => tab.id)).toEqual(['terminal:old']);
 });

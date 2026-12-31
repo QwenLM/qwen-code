@@ -36,7 +36,7 @@ interface TerminalPanelProps {
     unavailable: boolean,
     replayedExit?: boolean,
   ) => void;
-  onLive?: (id: string) => void;
+  onLive?: (id: string) => () => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -190,6 +190,7 @@ export function TerminalPanel({
     let releaseFallbackStarted = false;
 
     let exitedAtSnapshot = false;
+    let unregisterLive: (() => void) | undefined;
     const markUnavailable = (replayedExit = false) => {
       surface.markEnded();
       if (replayedExit) unavailableRef.current?.(terminalId, true, true);
@@ -210,7 +211,7 @@ export function TerminalPanel({
       isActive: () => activeRef.current,
       onSnapshot: (_replay, exited) => {
         exitedAtSnapshot = exited;
-        if (!exited) liveRef.current?.(terminalId);
+        if (!exited) unregisterLive = liveRef.current?.(terminalId);
       },
       onExit: () => markUnavailable(exitedAtSnapshot),
       onProtocolMismatch: () => {
@@ -299,7 +300,10 @@ export function TerminalPanel({
             startReleaseFallback();
           return;
         }
-        if (disposed || wsRef.current !== ws || surface.ended) return;
+        if (disposed || wsRef.current !== ws) return;
+        unregisterLive?.();
+        unregisterLive = undefined;
+        if (surface.ended) return;
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
           markUnavailable();
           return;
@@ -361,6 +365,7 @@ export function TerminalPanel({
 
     return () => {
       disposed = true;
+      unregisterLive?.();
       resumeController.abort();
       if (hasWindowOnline) window.removeEventListener('online', handleOnline);
       unsubscribeAvailability?.();

@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import { randomUUID } from '../../utils/random-uuid.js';
 import type { ArtifactPanelTab } from './ArtifactPanel';
 
@@ -19,13 +25,14 @@ export type TerminalUnavailableHandler = (
   replayedExit?: boolean,
 ) => void;
 
-export function stampTerminalSessionId<
-  T extends { kind: string; sessionId?: string },
->(tabs: readonly T[], sessionId: string): T[] {
+export function stampTerminalSessionId(
+  tabs: ArtifactPanelTab[],
+  sessionId: string,
+): ArtifactPanelTab[] {
+  if (!tabs.some((tab) => tab.kind === 'terminal' && !tab.sessionId))
+    return tabs;
   return tabs.map((tab) =>
-    tab.kind === 'terminal' && !tab.sessionId
-      ? ({ ...tab, sessionId } as T)
-      : tab,
+    tab.kind === 'terminal' && !tab.sessionId ? { ...tab, sessionId } : tab,
   );
 }
 
@@ -33,6 +40,9 @@ export function useTerminalTabs({
   t,
   tabsRef,
   activeIdRef,
+  panelOpen,
+  panelStateKey,
+  restoredKeyRef,
   workspaceCwd,
   sessionId,
   setTabs,
@@ -48,6 +58,9 @@ export function useTerminalTabs({
   ) => string;
   tabsRef: { current: ArtifactPanelTab[] };
   activeIdRef: { current: string | null };
+  panelOpen: boolean;
+  panelStateKey: string | undefined;
+  restoredKeyRef: { readonly current: string | undefined };
   workspaceCwd?: string;
   sessionId?: string;
   setTabs: Dispatch<SetStateAction<ArtifactPanelTab[]>>;
@@ -55,13 +68,15 @@ export function useTerminalTabs({
   selectTab: (id: string) => void;
   setOpen: (open: boolean) => void;
 }) {
-  const pendingReuseRef = useRef<{
-    id: string;
-    workspaceCwd?: string;
-    sessionId?: string;
-  } | null>(null);
+  const pendingReuseRef = useRef<string | null>(null);
+  const liveIds = useRef(new Set<string>());
+  const isTerminalPanelReady = useCallback(
+    () => !!panelStateKey && restoredKeyRef.current === panelStateKey,
+    [panelStateKey, restoredKeyRef],
+  );
   const createTerminalTab = useCallback(
     (target?: TerminalTabTarget) => {
+      if (!isTerminalPanelReady()) return;
       const tabWorkspaceCwd = target?.workspaceCwd ?? workspaceCwd;
       const tabSessionId = target?.sessionId ?? sessionId;
       const id = `terminal:${randomUUID()}`;
@@ -82,7 +97,15 @@ export function useTerminalTabs({
       setOpen(true);
       pendingReuseRef.current = null;
     },
-    [workspaceCwd, sessionId, t, setTabs, setActiveId, setOpen],
+    [
+      isTerminalPanelReady,
+      workspaceCwd,
+      sessionId,
+      t,
+      setTabs,
+      setActiveId,
+      setOpen,
+    ],
   );
   const setTerminalUnavailable = useCallback(
     (id: string, unavailable: boolean, replayedExit?: boolean) => {
@@ -94,39 +117,19 @@ export function useTerminalTabs({
           tab === target ? { ...target, unavailable } : tab,
         );
       });
-      const pending = pendingReuseRef.current;
-      if (!unavailable) return;
-      if (pending?.id === id) {
+      if (!replayedExit && pendingReuseRef.current === id) {
         pendingReuseRef.current = null;
-        if (!replayedExit || activeIdRef.current !== id) return;
       }
-      if (!pending || !replayedExit || pending.id !== id) return;
-      const tabs = tabsRef.current.map((tab) =>
-        tab.kind === 'terminal' && tab.id === id
-          ? { ...tab, unavailable: true }
-          : tab,
-      );
-      const next = recentTerminal(
-        tabs,
-        activeIdRef.current,
-        pending.workspaceCwd,
-        pending.sessionId,
-      );
-      if (next) {
-        selectTab(next.id);
-        pendingReuseRef.current = { ...pending, id: next.id };
-        setOpen(true);
-        return;
-      }
-      createTerminalTab({
-        workspaceCwd: pending.workspaceCwd,
-        sessionId: pending.sessionId,
-      });
     },
-    [activeIdRef, createTerminalTab, selectTab, setOpen, setTabs, tabsRef],
+    [setTabs],
   );
   const confirmTerminalLive = useCallback((id: string) => {
-    if (pendingReuseRef.current?.id === id) pendingReuseRef.current = null;
+    const live = liveIds.current;
+    live.add(id);
+    if (pendingReuseRef.current === id) pendingReuseRef.current = null;
+    return () => {
+      live.delete(id);
+    };
   }, []);
   const renameTerminalTab = useCallback(
     (id: string, title: string) => {
@@ -139,6 +142,7 @@ export function useTerminalTabs({
   );
   const openTerminalTab = useCallback(
     (target?: TerminalTabTarget) => {
+      if (!isTerminalPanelReady()) return;
       const tabWorkspaceCwd = target?.workspaceCwd ?? workspaceCwd;
       const tabSessionId = target?.sessionId ?? sessionId;
       const tab = recentTerminal(
@@ -148,16 +152,13 @@ export function useTerminalTabs({
         tabSessionId,
       );
       if (!tab) return createTerminalTab(target);
-      pendingReuseRef.current = {
-        id: tab.id,
-        workspaceCwd: tabWorkspaceCwd,
-        sessionId: tabSessionId,
-      };
+      pendingReuseRef.current = liveIds.current.has(tab.id) ? null : tab.id;
       selectTab(tab.id);
       setOpen(true);
     },
     [
       createTerminalTab,
+      isTerminalPanelReady,
       workspaceCwd,
       sessionId,
       selectTab,
@@ -166,6 +167,18 @@ export function useTerminalTabs({
       setOpen,
     ],
   );
+  // Several sockets can replay exits before React commits the tab updates.
+  // Choose the next candidate only after all of those updates are visible.
+  useLayoutEffect(() => {
+    const id = pendingReuseRef.current;
+    if (!id) return;
+    if (!panelOpen || activeIdRef.current !== id || !isTerminalPanelReady()) {
+      pendingReuseRef.current = null;
+      return;
+    }
+    const tab = tabsRef.current.find((item) => item.id === id);
+    if (tab?.kind === 'terminal' && tab.unavailable) openTerminalTab(tab);
+  });
   const canCloseTabs = useCallback(
     (ids: ReadonlySet<string>) =>
       confirmTerminalClose(tabsRef.current, ids, t('terminal.tabs.confirm')),
@@ -178,7 +191,7 @@ export function useTerminalTabs({
     confirmTerminalLive,
     openTerminalTab,
     canCloseTabs,
-    restoreTerminalTab,
+    isTerminalPanelReady,
   };
 }
 
@@ -209,7 +222,7 @@ export function recentTerminal(
   for (const tab of tabs) {
     if (tab.kind !== 'terminal' || tab.workspaceCwd !== cwd || tab.unavailable)
       continue;
-    if (sessionId !== undefined && tab.sessionId !== sessionId) continue;
+    if (tab.sessionId !== sessionId) continue;
     if (tab.id === activeId) return tab;
     if ((tab.selectedAt ?? 0) >= (recent?.selectedAt ?? 0)) recent = tab;
   }

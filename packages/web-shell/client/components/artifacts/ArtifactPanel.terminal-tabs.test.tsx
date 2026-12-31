@@ -21,7 +21,7 @@ type TerminalPanelProps = {
     unavailable: boolean,
     replayedExit?: boolean,
   ) => void;
-  onLive?: (id: string) => void;
+  onLive?: (id: string) => () => void;
 };
 
 const terminalPanelProps = vi.hoisted(
@@ -107,6 +107,8 @@ it('forwards terminal liveness, state and unavailable updates to mounted panels'
 
   act(() => terminalPanelProps.get('term')?.onUnavailable?.('term', true));
   expect(onTerminalUnavailable).toHaveBeenCalledExactlyOnceWith('term', true);
-  act(() => terminalPanelProps.get('live')?.onLive?.('live'));
+  const unregister = vi.fn();
+  onTerminalLive.mockReturnValue(unregister);
+  expect(live?.onLive?.('live')).toBe(unregister);
   expect(onTerminalLive).toHaveBeenCalledExactlyOnceWith('live');
 });

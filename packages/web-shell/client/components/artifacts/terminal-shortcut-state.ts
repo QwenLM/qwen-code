@@ -79,6 +79,13 @@ export class DeferredTerminalExitStore {
     if (remembered.size === 0) this.sessions.delete(sessionKey);
   }
 
+  move(from: string, to: string) {
+    const ids = this.sessions.get(from);
+    if (!ids) return;
+    this.sessions.delete(from);
+    this.set(to, ids);
+  }
+
   delete(sessionKey: string) {
     this.sessions.delete(sessionKey);
   }

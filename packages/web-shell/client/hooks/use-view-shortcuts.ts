@@ -22,8 +22,7 @@ export function useViewShortcuts({
   activePanelRef,
   mainViewRef,
   pendingApproval,
-  panelStateKey,
-  artifactPanelRestoredSessionKeyRef,
+  isTerminalPanelReady,
   artifactPanelOpenRef,
   artifactPanelTabsRef,
   activeArtifactPanelTabIdRef,
@@ -45,8 +44,7 @@ export function useViewShortcuts({
   activePanelRef: { readonly current: unknown };
   mainViewRef: { readonly current: string };
   pendingApproval: unknown;
-  panelStateKey: string | undefined;
-  artifactPanelRestoredSessionKeyRef: { readonly current: string | undefined };
+  isTerminalPanelReady: () => boolean;
   artifactPanelOpenRef: { readonly current: boolean };
   artifactPanelTabsRef: { readonly current: ArtifactPanelTab[] };
   activeArtifactPanelTabIdRef: { readonly current: string | null };
@@ -87,8 +85,7 @@ export function useViewShortcuts({
             activeSplitPaneRef.current,
             splitPendingSessionIdsRef.current,
           ) ||
-          !panelStateKey ||
-          artifactPanelRestoredSessionKeyRef.current !== panelStateKey
+          !isTerminalPanelReady()
         )
           return;
         const action = resolveTerminalShortcutOpen(
@@ -124,16 +121,17 @@ export function useViewShortcuts({
         (artifactPanelFullscreen && e.code !== 'Backquote')
       )
         return;
+      const inTerminal = isWebTerminalTarget(e);
+      if (inTerminal && e.code !== 'Backquote') return;
       // Other editable targets — Session Overview search, session rename,
       // settings inputs, the Live shortcut recorder — must not have the view
       // yanked away while the user is typing, matching the codebase's
-      // isEditableTarget convention. The composer and the web terminal
-      // helper textarea stay exempt: the chords produce no text there
-      // (issue #13175; xterm owns its own input). Shadow-DOM portal hosts
+      // isEditableTarget convention. Only the terminal toggle may take
+      // a keystroke from xterm. Shadow-DOM portal hosts
       // retarget the event to the host element, so resolve the real target.
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       if (
-        !isWebTerminalTarget(e) &&
+        !inTerminal &&
         isEditableTarget(target) &&
         !target?.closest('[data-web-shell-composer-editor]')
       ) {
@@ -153,7 +151,6 @@ export function useViewShortcuts({
     splitPendingSessionIdsRef,
     artifactPanelFullscreen,
     artifactPanelOpenRef,
-    artifactPanelRestoredSessionKeyRef,
     artifactPanelTabsRef,
     closeArtifactPanel,
     handleSplitExit,
@@ -163,7 +160,7 @@ export function useViewShortcuts({
     openSessionsOverviewFromSidebar,
     openSplitViewFromSidebar,
     openTerminalTab,
-    panelStateKey,
+    isTerminalPanelReady,
     pendingApproval,
     portalRoot,
     sessionsOverviewHotkeyAvailable,

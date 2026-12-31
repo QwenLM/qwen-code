@@ -1445,13 +1445,14 @@ const {
         {
           terminalId: string;
           cwd?: string;
+          enabled?: boolean;
           unavailable?: boolean;
           onUnavailable?: (
             id: string,
             unavailable: boolean,
             replayedExit?: boolean,
           ) => void;
-          onLive?: (id: string) => void;
+          onLive?: (id: string) => () => void;
         }
       >(),
       splitPaneWorkspaces: {} as Record<string, string | undefined>,
@@ -4345,7 +4346,7 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
         unavailable: boolean,
         replayedExit?: boolean,
       ) => void;
-      onLive?: (id: string) => void;
+      onLive?: (id: string) => () => void;
     }) => {
       testState.terminalPanelProps.set(props.terminalId, props);
       return React.createElement('div', {

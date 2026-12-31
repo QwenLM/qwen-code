@@ -21,8 +21,7 @@ function makeOptions(overrides: Partial<Options> = {}): Options {
     activePanelRef: { current: null },
     mainViewRef: { current: 'chat' },
     pendingApproval: null,
-    panelStateKey: 'session-1',
-    artifactPanelRestoredSessionKeyRef: { current: 'session-1' },
+    isTerminalPanelReady: () => true,
     artifactPanelOpenRef: { current: false },
     artifactPanelTabsRef: { current: [] },
     activeArtifactPanelTabIdRef: { current: null },
@@ -112,7 +111,7 @@ it('leaves Ctrl+Backquote alone while the active split pane awaits approval', ()
   });
 });
 
-it('lets view shortcuts run from the focused web terminal', () => {
+it('only takes Ctrl+Backquote from the focused web terminal', () => {
   const tabs: ArtifactPanelTab[] = [
     { id: 'terminal:one', kind: 'terminal', title: 'Terminal' },
   ];
@@ -135,7 +134,11 @@ it('lets view shortcuts run from the focused web terminal', () => {
   expect(options.openTerminalTab).not.toHaveBeenCalled();
 
   (options.mainViewRef as { current: string }).current = 'split';
-  expect(press(textarea, { code: 'Backslash', ctrlKey: true })).toBe(true);
-  expect(options.handleSplitExit).toHaveBeenCalledOnce();
+  expect(press(textarea, { code: 'Backslash', ctrlKey: true })).toBe(false);
+  expect(options.handleSplitExit).not.toHaveBeenCalled();
+  expect(press(textarea, { code: 'KeyO', ctrlKey: true, shiftKey: true })).toBe(
+    false,
+  );
+  expect(options.openSessionsOverviewFromSidebar).not.toHaveBeenCalled();
   terminal.remove();
 });

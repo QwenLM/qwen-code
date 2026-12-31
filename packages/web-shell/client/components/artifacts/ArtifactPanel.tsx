@@ -613,7 +613,7 @@ interface ArtifactPanelProps {
   onCreateTerminal?: () => void;
   onRenameTerminal?: (id: string, title: string) => boolean | void;
   onTerminalUnavailable?: TerminalUnavailableHandler;
-  onTerminalLive?: (id: string) => void;
+  onTerminalLive?: (id: string) => () => void;
   /** Open this session's trajectory tab (shown as an empty-state action). */
   onOpenTrajectory?: () => void;
   /**

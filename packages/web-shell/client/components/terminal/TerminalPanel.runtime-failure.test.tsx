@@ -10,13 +10,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  runtime: 'failed' as unknown,
   constructed: 0,
 }));
 
-vi.mock('./use-terminal-runtime', () => ({
-  useTerminalRuntime: (enabled = true) => (enabled ? mocks.runtime : undefined),
-}));
 vi.mock('./terminal-surface', () => ({
   TerminalSurface: class {
     constructor() {
@@ -58,11 +54,14 @@ afterEach(() => {
   root = undefined;
   container = undefined;
   mocks.constructed = 0;
-  mocks.runtime = 'failed';
+  vi.doUnmock('./terminal-runtime');
   vi.unstubAllGlobals();
 });
 
-it('does not mark a terminal unavailable when its runtime fails, and retries after remount', () => {
+it('does not mark a terminal unavailable when its runtime fails, and retries after remount', async () => {
+  vi.doMock('./terminal-runtime', () => {
+    throw new Error('chunk unavailable');
+  });
   vi.stubGlobal(
     'requestAnimationFrame',
     vi.fn(() => 1),
@@ -80,7 +79,10 @@ it('does not mark a terminal unavailable when its runtime fails, and retries aft
     />
   );
 
-  act(() => root!.render(panel));
+  await act(async () => {
+    root!.render(panel);
+  });
+  await act(async () => vi.dynamicImportSettled());
   expect(onUnavailable).not.toHaveBeenCalled();
   expect(mocks.constructed).toBe(0);
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(
@@ -88,8 +90,12 @@ it('does not mark a terminal unavailable when its runtime fails, and retries aft
   );
 
   act(() => root!.render(null));
-  mocks.runtime = { Terminal: class {}, FitAddon: class {}, styles: '' };
-  act(() => root!.render(panel));
+  vi.doMock('./terminal-runtime', () => ({ styles: '' }));
+  await act(async () => {
+    root!.render(panel);
+  });
+  await act(async () => vi.dynamicImportSettled());
   expect(onUnavailable).not.toHaveBeenCalled();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(mocks.constructed).toBe(1);
 });
