@@ -56,7 +56,9 @@ export function ShellDetailsProvider({
   getTask,
   canOpen,
   children,
-}: PropsWithChildren<ShellDetailsContextValue>) {
+}: PropsWithChildren<
+  Pick<ShellDetailsContextValue, 'onOpen' | 'getTask' | 'canOpen'>
+>) {
   const value = useMemo(
     () => ({ onOpen, getTask, canOpen }),
     [canOpen, getTask, onOpen],

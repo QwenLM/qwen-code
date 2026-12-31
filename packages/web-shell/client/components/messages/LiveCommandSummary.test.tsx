@@ -54,9 +54,13 @@ function render(...tools: ACPToolCall[]) {
   return container.querySelector('button')!;
 }
 
+const BUILD_ID = 'bg_1a2b3c4d';
+const OTHER_ID = 'bg_2b3c4d5e';
+const MISSING_ID = 'bg_0000dead';
+
 const build: DaemonSessionShellTaskStatus = {
   kind: 'shell',
-  id: 'bg_build',
+  id: BUILD_ID,
   command: 'npm run build --token=secret',
   isBackgrounded: true,
   status: 'running',
@@ -107,7 +111,7 @@ it('labels concurrent activity separately without leaking arguments or polling o
     'Session background · npm run build · Running · Last output 3s ago',
   );
   expect(button.outerHTML).not.toMatch(/private|secret/);
-  expect(getTaskRuntime).toHaveBeenCalledWith('bg_build', { tailBytes: 1 });
+  expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, { tailBytes: 1 });
   act(() => vi.advanceTimersByTime(1000));
   expect(button.textContent).toContain('Last output 4s ago');
   expect(getTaskRuntime).toHaveBeenCalledTimes(1);
@@ -138,21 +142,21 @@ it('switches only a linked bar to package counts and reverts on data loss', asyn
     'Session background · npm run build · Packages built 1/2',
   );
   expect(button.outerHTML).not.toMatch(/secret|private|Scope/);
-  await renderWait([task], 'Wait for bg_build');
+  await renderWait([task], `Wait for ${BUILD_ID}`);
   expect(width()).toBe(50);
   expect(button.textContent).not.toContain('Session background');
   act(() => vi.advanceTimersByTime(1000));
   expect(button.textContent).toContain('0:01 left in wait');
   expect(width()).toBe(50);
   expect(getTaskRuntime).toHaveBeenCalledTimes(1);
-  expect(getTaskRuntime).toHaveBeenCalledWith('bg_build', {
+  expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, {
     tailBytes: 65536,
   });
   getTaskRuntime.mockResolvedValue({
     ...result,
     runtime: { ...result.runtime, outputTailTruncated: true },
   });
-  await renderWait([{ ...task }], 'Wait for bg_build');
+  await renderWait([{ ...task }], `Wait for ${BUILD_ID}`);
   expect(button.textContent).not.toContain('Packages built');
   expect(width()).toBeCloseTo(83.33);
 });
@@ -169,25 +173,47 @@ it('replaces cached progress with terminal status', async () => {
       outputBytes: outputTail.length + 1,
     },
   });
-  const button = await renderWait([task], 'Wait for bg_build');
+  const button = await renderWait([task], `Wait for ${BUILD_ID}`);
   expect(button.textContent).toContain('Packages built 1/2');
-  await renderWait([{ ...task, status: 'failed' }], 'Wait for bg_build');
+  await renderWait([{ ...task, status: 'failed' }], `Wait for ${BUILD_ID}`);
   expect(button.textContent).toContain('Failed');
   expect(button.textContent).not.toMatch(/Packages built|Last output/);
 });
 
+it('deduplicates repeated task ids and requires the production id alphabet', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  let button = await renderWait(
+    tasks,
+    `Wait for ${BUILD_ID}; stop if ${BUILD_ID} fails`,
+  );
+  expect(button.textContent).toContain('npm run build · Running');
+  expect(button.textContent).not.toContain('Session background');
+  button = await renderWait(tasks, `Wait for ${BUILD_ID}-output to be written`);
+  expect(button.textContent).toContain('npm run build · Running');
+  expect(button.textContent).not.toContain('Session background');
+  button = await renderWait(tasks, `Wait for ${BUILD_ID}abc`);
+  expect(button.textContent).toContain('Running × 2');
+  expect(button.textContent).not.toContain('npm run build');
+  button = await renderWait(
+    tasks,
+    `Wait for ${BUILD_ID} and ${OTHER_ID} and ${BUILD_ID}`,
+  );
+  expect(button.textContent).not.toMatch(/npm run build|×/);
+});
+
 it('uses only the explicit target and keeps terminal results distinct from waiting', async () => {
   getTaskRuntime.mockReset();
-  const tasks = [build, { ...build, id: 'bg_other', command: 'npm test' }];
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
   const button = await renderWait(tasks);
   expect(button.textContent).toContain('Running × 2');
-  await renderWait(tasks, 'Wait for bg_missing');
+  await renderWait(tasks, `Wait for ${MISSING_ID}`);
   expect(button.textContent).not.toMatch(/Session background|npm|×/);
-  await renderWait(tasks, 'Wait for bg_build and bg_other');
+  await renderWait(tasks, `Wait for ${BUILD_ID} and ${OTHER_ID}`);
   expect(button.textContent).not.toContain('npm');
   await renderWait(
     [{ ...build, status: 'failed' }, tasks[1]],
-    'Wait for bg_build',
+    `Wait for ${BUILD_ID}`,
   );
   expect(button.textContent).toContain('npm run build · Failed');
   expect(button.textContent).toContain('0:02 left');
@@ -196,7 +222,7 @@ it('uses only the explicit target and keeps terminal results distinct from waiti
 
 it('drops stale running snapshots and does not bind hidden task ids', async () => {
   getTaskRuntime.mockReset().mockResolvedValue(runtime);
-  const button = await renderWait([build], `${'x'.repeat(120)} bg_build`);
+  const button = await renderWait([build], `${'x'.repeat(120)} ${BUILD_ID}`);
   expect(button.textContent).not.toContain('npm');
   await renderWait([build]);
   expect(button.textContent).toContain('npm run build');
@@ -678,19 +704,66 @@ it('does not add live rows when built for transcripts', () => {
 });
 
 it.each([
-  ['en', 'Running', 'Waiting', '0:02 left in wait'],
-  ['zh-CN', '正在执行', '定时等待', '本轮等待剩余 0:02'],
-  ['zh-TW', '正在執行', '定時等待', '本輪等待剩餘 0:02'],
-  ['ja', '実行中', '待機中', '待機残り 0:02'],
-  ['ru', 'Выполняется', 'Ожидание', 'Осталось 0:02'],
-  ['ar', 'قيد التنفيذ', 'قيد الانتظار', 'المتبقي 0:02'],
+  [
+    'en',
+    'Running',
+    'Waiting',
+    '0:02 left in wait',
+    'Session background',
+    'Last output 3s ago',
+  ],
+  [
+    'zh-CN',
+    '正在执行',
+    '定时等待',
+    '本轮等待剩余 0:02',
+    '本会话后台',
+    '最近输出 3s前',
+  ],
+  [
+    'zh-TW',
+    '正在執行',
+    '定時等待',
+    '本輪等待剩餘 0:02',
+    '本工作階段背景',
+    '最近輸出 3s前',
+  ],
+  [
+    'ja',
+    '実行中',
+    '待機中',
+    '待機残り 0:02',
+    'セッションのバックグラウンド',
+    '最終出力 3s前',
+  ],
+  [
+    'ru',
+    'Выполняется',
+    'Ожидание',
+    'Осталось 0:02 ожидания',
+    'В фоне сеанса',
+    'Вывод 3s назад',
+  ],
+  [
+    'ar',
+    'قيد التنفيذ',
+    'قيد الانتظار',
+    'المتبقي 0:02 للانتظار',
+    'خلفية الجلسة',
+    'آخر إخراج منذ 3s',
+  ],
 ] as const)(
   'renders the %s catalog',
-  async (language, running, waiting, remaining) => {
+  async (language, running, waiting, remaining, background, outputAge) => {
     await loadLanguage(language);
-    expect(getTranslator(language)('runningCommands.live.running')).toBe(
-      running,
+    const t = getTranslator(language);
+    expect(t('runningCommands.live.running')).toBe(running);
+    expect(t('runningCommands.live.waiting')).toBe(waiting);
+    expect(t('runningCommands.live.remaining', { time: '0:02' })).toBe(
+      remaining,
     );
+    expect(t('runningCommands.live.background')).toBe(background);
+    expect(t('runningCommands.live.outputAge', { time: '3s' })).toBe(outputAge);
     act(() =>
       root.render(
         <I18nProvider language={language}>
