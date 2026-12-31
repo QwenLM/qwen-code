@@ -727,6 +727,17 @@ describe('Personal worker workspace navigation', () => {
       expect(group(workspaceId)).toBeNull();
     });
 
+    it('drops the removed row even if reloading the managed list fails', async () => {
+      await render({ sessionId: undefined }, catalog);
+      expect(group(workspaceId)).not.toBeNull();
+      list.mockRejectedValueOnce(new Error('refresh failed'));
+      await act(async () =>
+        notifyManagedWorkspaceRefresh(provider.storageKey, workspaceId),
+      );
+      expect(container.textContent).toContain('refresh failed');
+      expect(group(workspaceId)).toBeNull();
+    });
+
     it('keeps session and unrelated selections on removal or pagination', async () => {
       const onClearWorkspace = vi.fn();
       await render({ workspaceId, onClearWorkspace }, catalog);

@@ -175,8 +175,11 @@ export function ManagedWorkspaceNavigation({
   useEffect(
     () =>
       subscribeManagedWorkspaceRefresh(provider.storageKey, (removedId) => {
-        if (removedId && removedId === workspaceId && !sessionId) {
-          onClearWorkspace?.();
+        if (removedId) {
+          setWorkspaces((current) =>
+            current.filter((item) => item.workspaceId !== removedId),
+          );
+          if (removedId === workspaceId && !sessionId) onClearWorkspace?.();
         }
         setExternalRevision((current) => current + 1);
       }),
