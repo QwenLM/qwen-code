@@ -414,11 +414,11 @@ it.each([false, true])(
     );
     const header = div.querySelector('button')!;
     const expected = withFailure
-      ? 'Non-shell: 1 failed · Non-shell: 1 timed out'
-      : 'Non-shell: 1 timed out';
-    expect(header.textContent).toContain(expected);
+      ? '2 commands · 2 file reads · Non-shell: 1 failed · Non-shell: 1 timed out'
+      : '2 commands · 2 file reads · Non-shell: 1 timed out';
+    expect(header.textContent).toBe(expected);
     act(() => header.click());
-    expect(header.textContent).toContain(expected);
+    expect(header.textContent).toBe(expected);
     expect(
       div.querySelector('[aria-label*="first failed command"]')?.textContent,
     ).toBe('1 timed out');
