@@ -12,7 +12,9 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.CompleteCommand;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.HeartbeatCommand;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ImportedTurn;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.Phase;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.PublicBatchCommand;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.HarnessWorkPoll;
 import com.alibaba.qwen.code.managedagent.session.SessionImportCoordinator;
@@ -42,6 +44,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -194,6 +197,119 @@ class SessionImportCoordinatorMySqlIT {
         assertThat(finished.sessionId()).isEqualTo(sessionId);
         assertThat(objects.blobs).doesNotContainKey(stagingKey);
         assertThat(importStore.findStagingCleanupCandidates(10)).isEmpty();
+    }
+
+    @Test
+    void leaseExpiryReclaimAndSupersededGenerationCallbackReplayOnMySql() throws Exception {
+        DataSource dataSource = database.initializedSource();
+        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        var txManager = new DataSourceTransactionManager(dataSource);
+
+        var properties = new ManagedAgentProperties();
+        properties.getSessionStore().setEnabled(true);
+        properties.getSessionStore().setBaseUrl("http://127.0.0.1:8080");
+        properties.getSessionStore().setWorkspaceId(WORKSPACE);
+        properties.getSessionStore().setBindingKey("0123456789abcdef0123456789abcdef");
+        properties.getSessionImport().setEnabled(true);
+        properties.getSessionImport().setLeaseDuration(Duration.ofSeconds(60));
+        properties.getSessionImport().setRetryDelay(Duration.ZERO);
+        properties.getSessionImport().setMaxAttempts(3);
+
+        var objects = new InMemoryMultipartObjectStore();
+        var importStore = new JdbcSessionImportStore(jdbc, txManager, JSON, objects, properties);
+        var credentials = new WriterCredentialPolicy(properties);
+        var stagingGc = new SessionImportStagingGc(importStore, providerOf(objects), properties, JSON);
+        var coordinator = new SessionImportCoordinator(
+                importStore, providerOf(objects), providerOf(null), credentials, properties,
+                JSON, providerOf(stagingGc));
+        var service = new SessionImportService(
+                importStore, providerOf(objects), mock(ManagedWorkspaceRegistry.class),
+                providerOf(null), mock(SessionPolicyStore.class), mock(HarnessConnector.class),
+                properties, new RequestDigests(), JSON, providerOf(coordinator), providerOf(stagingGc), txManager);
+
+        byte[] payload = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        String sha256 = DigestUtils.sha256Hex(payload);
+        var initiated = service.initiate(TENANT, ACTOR, "mysql-idem-lease-1", new InitiateRequest(
+                "qwen-code", "1", "MySQL Lease Recovery", null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, payload.length, sha256, null));
+        String importId = initiated.view().importId();
+        String stagingKey = JSON.readTree(importStore.findById(TENANT, importId).orElseThrow().requestJson())
+                .path("stagingKey").asText();
+        objects.putIfAbsent(stagingKey, payload);
+        service.start(TENANT, ACTOR, importId, new StartRequest(List.of(), sha256));
+
+        // 1) Claim gen-1 and expire its lease in MySQL.
+        var claim1 = coordinator.claimForPoll("pod-1", "boot-1", 1);
+        assertThat(claim1).hasSize(1);
+        JsonNode dispatch1 = JSON.readTree(claim1.getFirst().body());
+        long gen1 = dispatch1.path("claimGeneration").asLong();
+        String sessionId = dispatch1.path("sessionId").asText();
+        String gen1Token = "Bearer " + dispatch1.path("importToken").asText();
+        assertThat(gen1).isEqualTo(1L);
+
+        jdbc.update("UPDATE ma_operation SET claim_until = 1 WHERE tenant_id = ? AND operation_id = ?",
+                TENANT, importId);
+        assertThat(importStore.hasDueImports()).isTrue();
+
+        // 2) Re-claim under MySQL yields gen-2 with a new dispatch requestId.
+        var claim2 = coordinator.claimForPoll("pod-2", "boot-2", 1);
+        assertThat(claim2).hasSize(1);
+        assertThat(claim2.getFirst().requestId()).isEqualTo("impdisp_" + importId + "_2");
+        JsonNode dispatch2 = JSON.readTree(claim2.getFirst().body());
+        long gen2 = dispatch2.path("claimGeneration").asLong();
+        String gen2Token = "Bearer " + dispatch2.path("importToken").asText();
+        assertThat(gen2).isEqualTo(2L);
+
+        // 3) Replay validly-signed gen-1 token against all five callback paths -> 409 import_claim_superseded.
+        assertThatThrownBy(() -> coordinator.openSource(TENANT, importId, gen1, gen1Token, null, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_claim_superseded"));
+        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen1, WORKSPACE, gen1Token, null,
+                new HeartbeatCommand(Phase.INDEXING, 1L, payload.length, 0, 1, 0)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_claim_superseded"));
+        var staleBatch = new PublicBatchCommand(
+                0,
+                List.of(new ImportedTurn(0, "turn_stale_mysql", "imp_" + "f".repeat(24) + "_000001",
+                        List.of(Map.of("type", "text", "text", "stale")), "COMPLETED", 1000L, 1010L)),
+                List.of(), Map.of());
+        assertThatThrownBy(() -> coordinator.commitPublicBatch(
+                TENANT, importId, gen1, WORKSPACE, gen1Token, null, staleBatch))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_claim_superseded"));
+        assertThatThrownBy(() -> coordinator.complete(TENANT, importId, gen1, WORKSPACE, gen1Token, null,
+                new CompleteCommand(sha256, payload.length, "Stale", "auto", 0, 0, "empty",
+                        0L, null, JSON.createObjectNode())))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_claim_superseded"));
+        assertThatThrownBy(() -> coordinator.fail(TENANT, importId, gen1, WORKSPACE, gen1Token, null,
+                "stale_fail", "zombie", false, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_claim_superseded"));
+
+        // Mismatched gen-1 token presented for gen-2 -> 403 import_credential_invalid.
+        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen2, WORKSPACE, gen1Token, null,
+                new HeartbeatCommand(Phase.INDEXING, 1L, payload.length, 0, 1, 0)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("import_credential_invalid"));
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, TENANT, sessionId)).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, TENANT, sessionId)).isEqualTo("IMPORTING");
+
+        // 4) Live gen-2 completes cleanly and cleans staging.
+        coordinator.complete(TENANT, importId, gen2, WORKSPACE, gen2Token, null,
+                new CompleteCommand(sha256, payload.length, "Recovered Gen2", "auto", 0, 0, "empty",
+                        0L, null, JSON.createObjectNode()));
+        assertThat(service.get(TENANT, ACTOR, importId).state()).isEqualTo("succeeded");
+        assertThat(objects.blobs).doesNotContainKey(stagingKey);
     }
 
     private static <T> ObjectProvider<T> providerOf(T instance) {

@@ -7,8 +7,10 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.HeartbeatCommand;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ImportRecord;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.InitiateCommand;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.Phase;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.StartSessionSpec;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionImportStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
@@ -58,6 +60,7 @@ class SessionImportCoordinatorAndGcTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final JsonNode CAPABILITIES = JSON.createObjectNode().put("v", 1);
 
+    private JdbcTemplate jdbc;
     private JdbcSessionImportStore store;
     private InMemoryMultipartObjectStore objects;
     private ManagedAgentProperties properties;
@@ -74,7 +77,7 @@ class SessionImportCoordinatorAndGcTest {
                         + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
                 "sa", "", true);
         ManagedSchema.initialize(ds);
-        var jdbc = new JdbcTemplate(ds);
+        jdbc = new JdbcTemplate(ds);
         var txManager = new DataSourceTransactionManager(ds);
 
         properties = new ManagedAgentProperties();
@@ -215,6 +218,12 @@ class SessionImportCoordinatorAndGcTest {
         store.initiate(new InitiateCommand(
                 "imp_gc_exp", TENANT, ACTOR, null, "idem-gc-1", "sha256:gc1", reqJson, 1L, 4));
 
+        // Seed an active QUEUED import whose staging blob must survive every GC sweep.
+        String keyActive = "session-imports/" + TENANT + "/imp_gc_active/file.jsonl";
+        byte[] activeContent = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(keyActive, activeContent);
+        seedQueuedImport("imp_gc_active", UUID.randomUUID().toString(), "ws-1", keyActive, activeContent.length, null);
+
         AtomicBoolean failDelete = new AtomicBoolean(true);
         ToolPublicationObjectStore flakyObjects = new ToolPublicationObjectStore() {
             @Override
@@ -257,11 +266,103 @@ class SessionImportCoordinatorAndGcTest {
         assertThat(store.findById(TENANT, "imp_gc_exp").orElseThrow().state()).isEqualTo("EXPIRED");
         assertThat(store.findStagingCleanupCandidates(10)).hasSize(1);
 
-        // Second sweep succeeds -> aborts multipart, deletes staging key, marks cleaned.
+        // Second sweep succeeds -> aborts multipart, deletes expired staging key, keeps active import intact.
         failDelete.set(false);
         assertThat(flakyGc.sweep()).isEqualTo(1);
         assertThat(store.findStagingCleanupCandidates(10)).isEmpty();
         assertThat(objects.blobs).doesNotContainKey(keyExpired);
+        assertThat(objects.blobs).containsKey(keyActive);
+        assertThat(store.findById(TENANT, "imp_gc_active").orElseThrow().state()).isEqualTo("PENDING");
+    }
+
+    @Test
+    void leaseExpiryReclaimsIncrementingGenerationExhaustsMaxAttemptsAndRetiresImportingSession() throws Exception {
+        String importId = "imp_recover_001";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/recover.jsonl";
+        byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+        seedQueuedImport(importId, sessionId, "ws-1", stagingKey, content.length, null);
+
+        // Attempt 1 claim.
+        var claim1 = coordinator.claimForPoll("pod-1", "boot-1", 1);
+        assertThat(claim1).hasSize(1);
+        assertThat(claim1.getFirst().requestId()).isEqualTo("impdisp_" + importId + "_1");
+        JsonNode body1 = JSON.readTree(claim1.getFirst().body());
+        long gen1 = body1.path("claimGeneration").asLong();
+        String gen1Bearer = "Bearer " + body1.path("importToken").asText();
+        assertThat(gen1).isEqualTo(1L);
+        assertThat(store.hasDueImports()).isFalse();
+
+        // Worker crashes after 202: lease expires -> due again -> re-claim yields gen=2 and a new requestId.
+        jdbc.update("UPDATE ma_operation SET claim_until = 1 WHERE tenant_id = ? AND operation_id = ?",
+                TENANT, importId);
+        assertThat(store.hasDueImports()).isTrue();
+        var claim2 = coordinator.claimForPoll("pod-2", "boot-2", 1);
+        assertThat(claim2).hasSize(1);
+        assertThat(claim2.getFirst().requestId()).isEqualTo("impdisp_" + importId + "_2");
+        assertThat(JSON.readTree(claim2.getFirst().body()).path("claimGeneration").asLong()).isEqualTo(2L);
+
+        // Superseded gen-1 token is fenced with 409 import_claim_superseded.
+        assertThatThrownBy(() -> coordinator.heartbeat(TENANT, importId, gen1, "ws-1", gen1Bearer, null,
+                new HeartbeatCommand(Phase.INDEXING, 1L, content.length, 0, 1, 0)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("import_claim_superseded");
+                });
+
+        // Expire gen-2 lease -> re-claim yields attempt 3 (gen=3).
+        jdbc.update("UPDATE ma_operation SET claim_until = 1 WHERE tenant_id = ? AND operation_id = ?",
+                TENANT, importId);
+        var claim3 = coordinator.claimForPoll("pod-3", "boot-3", 1);
+        assertThat(claim3).hasSize(1);
+        assertThat(claim3.getFirst().requestId()).isEqualTo("impdisp_" + importId + "_3");
+        assertThat(JSON.readTree(claim3.getFirst().body()).path("claimGeneration").asLong()).isEqualTo(3L);
+
+        // Expire attempt 3 lease (maxAttempts=3 reached) -> next poll terminates as FAILED + retires session.
+        jdbc.update("UPDATE ma_operation SET claim_until = 1 WHERE tenant_id = ? AND operation_id = ?",
+                TENANT, importId);
+        assertThat(coordinator.claimForPoll("pod-4", "boot-4", 1)).isEmpty();
+        ImportRecord exhausted = store.findById(TENANT, importId).orElseThrow();
+        assertThat(exhausted.state()).isEqualTo("FAILED");
+        assertThat(exhausted.failureCode()).isEqualTo("import_attempts_exhausted");
+        assertThat(jdbc.queryForObject(
+                "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                Long.class, TENANT, sessionId)).isNotNull();
+
+        // GC reclaims staging object and leaves zero cleanup candidates.
+        assertThat(stagingGc.sweep()).isEqualTo(1);
+        assertThat(objects.blobs).doesNotContainKey(stagingKey);
+        assertThat(store.findStagingCleanupCandidates(10)).isEmpty();
+    }
+
+    @Test
+    void nonRetryableFailTransitionsImmediatelyToFailedAndCleansStaging() throws Exception {
+        String importId = "imp_nonretry_001";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/bad.jsonl";
+        byte[] content = "not-valid-jsonl\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+        seedQueuedImport(importId, sessionId, "ws-1", stagingKey, content.length, null);
+
+        var claimed = coordinator.claimForPoll("pod-1", "boot-1", 1);
+        assertThat(claimed).hasSize(1);
+        JsonNode body = JSON.readTree(claimed.getFirst().body());
+        long gen = body.path("claimGeneration").asLong();
+        String bearer = "Bearer " + body.path("importToken").asText();
+
+        ImportRecord failed = coordinator.fail(TENANT, importId, gen, "ws-1", bearer, null,
+                "import_format_unsupported", "Bad line 1", false, null);
+        assertThat(failed.state()).isEqualTo("FAILED");
+        assertThat(failed.attemptCount()).isEqualTo(1);
+        assertThat(failed.failureCode()).isEqualTo("import_format_unsupported");
+        assertThat(jdbc.queryForObject(
+                "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                Long.class, TENANT, sessionId)).isNotNull();
+        assertThat(objects.blobs).doesNotContainKey(stagingKey);
+        assertThat(store.findStagingCleanupCandidates(10)).isEmpty();
     }
 
     private void seedQueuedImport(String importId, String sessionId, String workspaceId,

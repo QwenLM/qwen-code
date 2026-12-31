@@ -3,10 +3,13 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.CompleteCommand;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.InitiateCommand;
 import com.alibaba.qwen.code.managedagent.model.SessionImportModels.StartSessionSpec;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -20,6 +23,7 @@ import com.alibaba.qwen.code.managedagent.session.SessionImportStagingGc;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -337,6 +341,8 @@ class ManagedSessionImportStoreControllerTest {
         List<String> forbiddenLines = List.of(
                 "{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"input.accepted\",\"payload\":{}}}",
                 "{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"tool.intent\",\"payload\":{}}}",
+                "{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"model.attempt\",\"payload\":{\"state\":\"started\"}}}",
+                "{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"domain.committed\"}}",
                 "{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"domain.committed\",\"payload\":{\"domain\":\"hook_execution\"}}}",
                 "{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"domain.committed\",\"payload\":{\"domain\":\"child_run\"}}}");
         int idx = 0;
@@ -359,6 +365,289 @@ class ManagedSessionImportStoreControllerTest {
                         assertThat(ex.getCode()).isEqualTo("workspace_lifecycle_admission_closed");
                     });
         }
+
+        // All four allowed historical domains commit cleanly under a live SESSION_IMPORT claim.
+        long seq = 0L;
+        String prevDigest = DigestUtils.sha256Hex(genesisBytes);
+        for (String domain : List.of("session_metadata", "goal_state", "file_history", "session_source")) {
+            seq++;
+            byte[] body = ("{\"domain\":\"" + domain + "\"}").getBytes(StandardCharsets.UTF_8);
+            String resId = UUID.nameUUIDFromBytes(body).toString();
+            String bodyDigest = DigestUtils.sha256Hex(body);
+            String cmdId = "cmd-ok-" + domain;
+            String eventLine = JSON.writeValueAsString(Map.of(
+                    "subtype", "managed_session_event_v1",
+                    "managedSession", Map.of(
+                            "v", 1,
+                            "sequence", seq,
+                            "eventId", domain + ":" + seq,
+                            "sessionKey", Map.of(
+                                    "tenantId", TENANT,
+                                    "workspaceId", WORKSPACE,
+                                    "sessionId", sessionId),
+                            "kind", "domain.committed",
+                            "occurredAt", 1_000L + seq,
+                            "payload", Map.of(
+                                    "domain", domain,
+                                    "version", 1,
+                                    "operationId", cmdId,
+                                    "recordRef", Map.of(
+                                            "resourceId", resId,
+                                            "kind", "managed-" + domain,
+                                            "schemaVersion", 1,
+                                            "byteLength", body.length,
+                                            "digest", bodyDigest)))));
+            String commitLine = JSON.writeValueAsString(Map.of(
+                    "subtype", "managed_session_commit_v1",
+                    "managedSession", Map.of("commandId", cmdId)));
+            byte[] okBytes = (eventLine + "\n" + commitLine + "\n").getBytes(StandardCharsets.UTF_8);
+            String okDigest = DigestUtils.sha256Hex(okBytes);
+            String commitDigest = DigestUtils.sha256Hex("tx-ok-" + domain);
+            sessionStore.commit(TENANT, sessionId, writerToken, new CommitTransactionRequest(
+                    WORKSPACE, "boot-1", grant.writerGeneration(), seq, seq - 1,
+                    "tx-ok-" + domain, "importJournal", cmdId, DigestUtils.sha256Hex(cmdId),
+                    seq, seq, 1, DigestUtils.sha256Hex("events-" + cmdId),
+                    seq == 1L ? null : prevDigest, commitDigest, 0L, null, 2,
+                    Base64.getEncoder().encodeToString(okBytes), okDigest,
+                    List.of(new CommitResource(resId, "managed-" + domain, 1,
+                            body.length, bodyDigest, Base64.getEncoder().encodeToString(body)))), liveAuth);
+            prevDigest = commitDigest;
+        }
+    }
+
+    @Test
+    void supersededGenerationTokenIsRejectedAcrossAllFiveCallbackRoutesWithoutMutatingState() throws Exception {
+        String importId = "imp_stale_001";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/stale.jsonl";
+        byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+
+        long gen1 = seedClaimedImport(importId, sessionId, stagingKey, content.length);
+        assertThat(gen1).isEqualTo(1L);
+        String gen1Bearer = "Bearer " + credentials.sessionImportToken(TENANT, importId, gen1);
+
+        // Expire gen-1 lease and re-claim as gen-2.
+        jdbc.update("UPDATE ma_operation SET claim_until = 1 WHERE tenant_id = ? AND operation_id = ?",
+                TENANT, importId);
+        long gen2 = importStore.claimDueImports("inst:boot-2", 60_000L, 1).getFirst().claimGeneration();
+        assertThat(gen2).isEqualTo(2L);
+        String gen2Bearer = "Bearer " + credentials.sessionImportToken(TENANT, importId, gen2);
+
+        // 1) /source: stale gen1 token + gen1 header -> 409 import_claim_superseded; with gen2 header -> 403.
+        mvc.perform(get("/internal/managed-session-store/v1/session-imports/{id}/source", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, gen1Bearer)
+                        .header(ManagedSessionImportStoreController.CLAIM_GENERATION_HEADER, Long.toString(gen1)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("import_claim_superseded"));
+        mvc.perform(get("/internal/managed-session-store/v1/session-imports/{id}/source", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, gen1Bearer)
+                        .header(ManagedSessionImportStoreController.CLAIM_GENERATION_HEADER, Long.toString(gen2)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("import_credential_invalid"));
+
+        // 2) /heartbeat: stale gen1 token + gen1 -> 409; with gen2 -> 403.
+        mvc.perform(post("/internal/managed-session-store/v1/session-imports/{id}/heartbeat", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, gen1Bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of(
+                                "workspaceId", WORKSPACE,
+                                "claimGeneration", gen1,
+                                "phase", "INDEXING",
+                                "processedBytes", 5,
+                                "totalBytes", content.length))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("import_claim_superseded"));
+        mvc.perform(post("/internal/managed-session-store/v1/session-imports/{id}/heartbeat", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, gen1Bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of(
+                                "workspaceId", WORKSPACE,
+                                "claimGeneration", gen2,
+                                "phase", "INDEXING",
+                                "processedBytes", 5,
+                                "totalBytes", content.length))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("import_credential_invalid"));
+
+        // 3) /public-batches: stale gen1 token -> 409 and zero turns/events inserted.
+        String batchBody = JSON.writeValueAsString(Map.ofEntries(
+                Map.entry("workspaceId", WORKSPACE),
+                Map.entry("claimGeneration", gen1),
+                Map.entry("batchIndex", 0),
+                Map.entry("totalBatches", 1),
+                Map.entry("turns", List.of(Map.of(
+                        "turnIndex", 0,
+                        "turnId", "turn_imp_stale_1",
+                        "promptId", "imp_" + "c".repeat(24) + "_000001",
+                        "input", List.of(Map.of("type", "text", "text", "stale")),
+                        "status", "COMPLETED",
+                        "createdAt", 1000L,
+                        "completedAt", 1010L))),
+                Map.entry("messages", List.of()),
+                Map.entry("toolDetails", Map.of()),
+                Map.entry("truncatedDisplayItems", 0),
+                Map.entry("truncatedDisplayTurns", 0),
+                Map.entry("closedDanglingToolCalls", 0),
+                Map.entry("closedDanglingToolCallsByTurn", Map.of())));
+        mvc.perform(post("/internal/managed-session-store/v1/session-imports/{id}/public-batches", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, gen1Bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(batchBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("import_claim_superseded"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, TENANT, sessionId)).isZero();
+
+        // 4) :complete and 5) :fail: stale gen1 token -> 409 and session/operation remain RUNNING/IMPORTING.
+        mvc.perform(post("/internal/managed-session-store/v1/session-imports/{id}:complete", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, gen1Bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.ofEntries(
+                                Map.entry("workspaceId", WORKSPACE),
+                                Map.entry("claimGeneration", gen1),
+                                Map.entry("sourceSha256", "d".repeat(64)),
+                                Map.entry("totalBytes", content.length),
+                                Map.entry("resolvedTitle", "Stale"),
+                                Map.entry("resolvedTitleSource", "auto"),
+                                Map.entry("totalTurns", 0),
+                                Map.entry("hotStartTurnIndex", 0),
+                                Map.entry("hotBoundaryKind", "empty"),
+                                Map.entry("committedSequence", 0),
+                                Map.entry("report", Map.of())))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("import_claim_superseded"));
+        mvc.perform(post("/internal/managed-session-store/v1/session-imports/{id}:fail", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, gen1Bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of(
+                                "workspaceId", WORKSPACE,
+                                "claimGeneration", gen1,
+                                "failureCode", "stale_worker",
+                                "message", "zombie fail",
+                                "retryable", false))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("import_claim_superseded"));
+
+        assertThat(importStore.findById(TENANT, importId).orElseThrow().state()).isEqualTo("RUNNING");
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, TENANT, sessionId)).isEqualTo("IMPORTING");
+        assertThat(objects.blobs).containsKey(stagingKey);
+
+        // Live gen-2 bearer completes cleanly.
+        mvc.perform(post("/internal/managed-session-store/v1/session-imports/{id}:complete", importId)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(TENANT, null))
+                        .header(HttpHeaders.AUTHORIZATION, gen2Bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.ofEntries(
+                                Map.entry("workspaceId", WORKSPACE),
+                                Map.entry("claimGeneration", gen2),
+                                Map.entry("sourceSha256", "d".repeat(64)),
+                                Map.entry("totalBytes", content.length),
+                                Map.entry("resolvedTitle", "Live Gen2"),
+                                Map.entry("resolvedTitleSource", "auto"),
+                                Map.entry("totalTurns", 0),
+                                Map.entry("hotStartTurnIndex", 0),
+                                Map.entry("hotBoundaryKind", "empty"),
+                                Map.entry("committedSequence", 0),
+                                Map.entry("report", Map.of())))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("succeeded"));
+    }
+
+    @Test
+    void ordinaryV1LifecycleAuthorityStillWritesLargeResourcesWhileV2AndImportingStayFenced() throws Exception {
+        // First activate a session via import completion so ma_session is ACTIVE.
+        String importId = "imp_v1_res_001";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/v1.jsonl";
+        byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+        long gen = seedClaimedImport(importId, sessionId, stagingKey, content.length);
+        String writerToken = credentials.issue(TENANT, WORKSPACE, sessionId);
+        RuntimeLifecycleAuthority liveImport = new RuntimeLifecycleAuthority(importId, gen);
+        WriterGrant importGrant = sessionStore.acquireWriter(TENANT, sessionId, writerToken,
+                new AcquireWriterRequest(WORKSPACE, "boot-1", 60_000L), liveImport);
+
+        // Non-import authority on IMPORTING session must still be refused with 409 workspace_lifecycle_claim_fenced.
+        RuntimeLifecycleAuthority nonImportAuth = new RuntimeLifecycleAuthority("op-close-v1", 1L);
+        assertThatThrownBy(() -> sessionStore.authorizeResourceWrite(
+                TENANT, sessionId, writerToken,
+                new AuthorizeLifecycleRequest(WORKSPACE, "boot-1", importGrant.writerGeneration()),
+                nonImportAuth))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("workspace_lifecycle_claim_fenced"));
+
+        // Seal import writer and complete import so session becomes ACTIVE.
+        sessionStore.sealWriter(TENANT, sessionId, writerToken,
+                new SealWriterRequest(WORKSPACE, "boot-1", importGrant.writerGeneration()), liveImport);
+        importStore.complete(TENANT, importId, gen,
+                new CompleteCommand(
+                        "e".repeat(64), content.length, "Active", "auto", 0, 0, "empty",
+                        0L, null, JSON.createObjectNode()));
+        WriterGrant activeGrant = sessionStore.acquireWriter(TENANT, sessionId, writerToken,
+                new AcquireWriterRequest(WORKSPACE, "boot-2", 60_000L), null);
+
+        // Seed an ordinary v1 CLOSE operation on the ACTIVE session.
+        long now = System.currentTimeMillis();
+        byte[] closeOpRef = ManagedSchemaKeys.identity(TENANT + ":op-close-v1");
+        jdbc.update(
+                "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id,"
+                        + " operation_kind, tenant_id, workspace_id, session_id, target_kind, target_id,"
+                        + " actor_id, idempotency_key, idempotency_digest, request_digest, actor_digest,"
+                        + " request_json, result_json, state, phase, delivery_state,"
+                        + " lifecycle_protocol_version, claim_generation, available_at, attempt_count,"
+                        + " deadline, gmt_create, gmt_modified)"
+                        + " VALUES (?, 'SESSION', ?, 'op-close-v1', 'CLOSE', ?, ?, ?, 'SESSION', ?,"
+                        + " ?, 'idem-close-v1', 'd1', 'r1', 'a1', '{}', '{}', 'RUNNING', 'CLOSING', 'LEASED',"
+                        + " 1, 1, 0, 1, ?, ?, ?)",
+                closeOpRef, ManagedSchemaKeys.identity(sessionId), TENANT, WORKSPACE, sessionId,
+                sessionId, ACTOR, now + 60_000L, now, now);
+
+        // Externalizing a >64 KiB resource during v1 CLOSE dispatch succeeds (restoring pre-PR behavior).
+        properties.getSessionResources().setEnabled(true);
+        var resourceObjects = new JdbcSessionResourceObjects(jdbc, objects, properties);
+        var storeController = new ManagedSessionStoreController(sessionStore, null, null, resourceObjects);
+        var headers = new HttpHeaders();
+        headers.set(RuntimeLifecycleAuthority.OPERATION_HEADER, "op-close-v1");
+        headers.set(RuntimeLifecycleAuthority.GENERATION_HEADER, "1");
+        byte[] bigPayload = "B".repeat(70_000).getBytes(StandardCharsets.UTF_8);
+        String digest = DigestUtils.sha256Hex(bigPayload);
+        String resourceId = "res_" + UUID.randomUUID().toString().replace("-", "");
+
+        var alloc = storeController.allocateResource(
+                new TenantContext(TENANT, null), sessionId, writerToken,
+                new JdbcSessionResourceObjects.AllocateRequest(
+                        WORKSPACE, "boot-2", activeGrant.writerGeneration(), resourceId,
+                        "managed-message", 1, bigPayload.length, digest),
+                headers);
+        assertThat(alloc.getStatusCode().is2xxSuccessful()).isTrue();
+        var uploaded = storeController.uploadResource(
+                new TenantContext(TENANT, null), sessionId, resourceId, writerToken,
+                WORKSPACE, "boot-2", activeGrant.writerGeneration(), bigPayload, headers);
+        assertThat(uploaded.getStatusCode().is2xxSuccessful()).isTrue();
+        var finalized = storeController.finalizeResource(
+                new TenantContext(TENANT, null), sessionId, resourceId, writerToken,
+                WORKSPACE, "boot-2", activeGrant.writerGeneration(), headers);
+        assertThat(finalized.getStatusCode().is2xxSuccessful()).isTrue();
+
+        // Upgrading the CLOSE claim to v2 must keep ordinary resource writes fenced with 409.
+        jdbc.update("UPDATE ma_operation SET lifecycle_protocol_version = 2 WHERE operation_ref = ?", closeOpRef);
+        assertThatThrownBy(() -> sessionStore.authorizeResourceWrite(
+                TENANT, sessionId, writerToken,
+                new AuthorizeLifecycleRequest(WORKSPACE, "boot-2", activeGrant.writerGeneration()),
+                nonImportAuth))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("workspace_lifecycle_claim_fenced"));
     }
 
     private long seedClaimedImport(String importId, String sessionId, String stagingKey, long bytes) throws Exception {

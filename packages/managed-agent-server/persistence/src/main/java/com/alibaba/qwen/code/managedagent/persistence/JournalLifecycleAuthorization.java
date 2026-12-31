@@ -156,26 +156,28 @@ final class JournalLifecycleAuthorization {
     void authorizeResourceWrite(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request,
             @Nullable RuntimeLifecycleAuthority authority) {
-        if (authority == null) {
-            String status = authorizeOrdinary(tenantId, sessionId, writerToken, request);
-            if ("IMPORTING".equals(status)) {
-                throw JournalStoreRows.conflict("managed_session_not_writable",
-                        "The Session is importing and requires an active import authority.");
+        if (authority != null) {
+            JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
+            fencing.requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
+            var root = fencing.lockRegisteredRoot(tenantId, sessionId);
+            fencing.requirePlacement(root, tenantId, request.workspaceId(), sessionId, writerToken, request.writerId());
+            if (SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+                JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(
+                        root, storeRows.lockHead(tenantId, sessionId, false), tenantId, sessionId);
+                storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
+                fencing.requireWriter(head, request.writerId(), request.writerGeneration(),
+                        writerToken, storeRows.databaseNow(), true);
+                return;
             }
-            return;
+            if (root != null && "IMPORTING".equals(root.status())) {
+                throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+            }
         }
-        JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
-        fencing.requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
-        var root = fencing.lockRegisteredRoot(tenantId, sessionId);
-        fencing.requirePlacement(root, tenantId, request.workspaceId(), sessionId, writerToken, request.writerId());
-        if (!SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
-            throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+        String status = authorizeOrdinary(tenantId, sessionId, writerToken, request);
+        if ("IMPORTING".equals(status)) {
+            throw JournalStoreRows.conflict("managed_session_not_writable",
+                    "The Session is importing and requires an active import authority.");
         }
-        JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(
-                root, storeRows.lockHead(tenantId, sessionId, false), tenantId, sessionId);
-        storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
-        fencing.requireWriter(head, request.writerId(), request.writerGeneration(),
-                writerToken, storeRows.databaseNow(), true);
     }
 
     private static final String APPROVAL_COLUMNS = ", m.session_id AS session_row_id, m.agent_id,"
