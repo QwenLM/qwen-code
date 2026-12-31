@@ -2074,6 +2074,34 @@ describe('ChatPane', () => {
     expect(getTasks).toHaveBeenCalledWith({ silent: true });
   });
 
+  it('fetches tasks for a cold-restored pane with an active wait and no summary', async () => {
+    getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'sess-1',
+      now: 1,
+      tasks: [],
+    });
+    messagesState = [
+      {
+        id: 'wait-group',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'wait-call',
+            toolName: 'run_shell_command',
+            status: 'in_progress',
+            args: { command: 'sleep 6', description: 'Wait' },
+          },
+        ],
+      },
+    ];
+    render();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getTasks).toHaveBeenCalledWith({ silent: true });
+  });
+
   it('opens a pane monitor in the shared right panel', async () => {
     connectionState.capabilities = {
       features: ['session_monitor_tool_correlation'],

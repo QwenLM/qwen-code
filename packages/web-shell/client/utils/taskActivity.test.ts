@@ -4,6 +4,7 @@ import {
   getScheduledTaskActivityKey,
   getTaskActivityKey,
   hasActiveTaskActivity,
+  hasActiveTimedWait,
 } from './taskActivity';
 
 function monitorCall(
@@ -118,5 +119,49 @@ describe('getScheduledTaskActivityKey', () => {
         { id: 'turn-human', role: 'user' },
       ]),
     ).toBe('');
+  });
+});
+
+describe('hasActiveTimedWait', () => {
+  const sleepTool = (overrides: Partial<ACPToolCall> = {}): ACPToolCall => ({
+    callId: 'wait-1',
+    toolName: 'run_shell_command',
+    status: 'in_progress',
+    args: { command: 'sleep 6', description: 'Wait' },
+    ...overrides,
+  });
+
+  it('matches only waits that can render wait context', () => {
+    expect(hasActiveTimedWait([group(sleepTool())])).toBe(true);
+    expect(
+      hasActiveTimedWait([group(sleepTool({ args: { command: 'sleep 6' } }))]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([
+        group(
+          sleepTool({
+            args: { command: 'sleep 6', description: `x${'y'.repeat(120)}` },
+          }),
+        ),
+      ]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([
+        group(
+          sleepTool({
+            args: {
+              command: 'sleep 9999999999999991',
+              description: 'Wait',
+            },
+          }),
+        ),
+      ]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([group(sleepTool(), sleepTool({ callId: 'wait-2' }))]),
+    ).toBe(false);
+    expect(
+      hasActiveTimedWait([group(sleepTool({ status: 'completed' }))]),
+    ).toBe(false);
   });
 });

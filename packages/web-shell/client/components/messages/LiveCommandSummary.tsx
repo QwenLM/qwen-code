@@ -138,6 +138,7 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
     epoch: number;
   }>();
   const requestRef = useRef(0);
+  const settledRef = useRef(0);
   const mountedRef = useRef(false);
   const [visible, setVisible] = useState(() => !document.hidden);
 
@@ -149,7 +150,14 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
   }, []);
 
   useEffect(() => {
-    const update = () => setVisible(!document.hidden);
+    const update = () => {
+      const hidden = document.hidden;
+      setVisible(!hidden);
+      if (hidden) {
+        epochRef.current += 1;
+        setSample(undefined);
+      }
+    };
     document.addEventListener('visibilitychange', update);
     update();
     return () => document.removeEventListener('visibilitychange', update);
@@ -172,7 +180,8 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
       lastTargetRef.current === targetKey;
     void getTaskRuntime(taskId, { tailBytes: 1 })
       .then((result) => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || requestId < settledRef.current) return;
+        settledRef.current = requestId;
         const { runtime } = result;
         if (
           result.sessionId !== sessionId ||
@@ -180,24 +189,16 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
           !runtime?.outputBytes ||
           runtime.outputAgeMs === undefined
         ) {
-          if (requestId === requestRef.current) setSample(undefined);
+          setSample(undefined);
           return;
         }
         const at = requestedAt - runtime.outputAgeMs;
-        setSample((previous) =>
-          previous &&
-          previous.epoch === epoch &&
-          previous.sessionId === sessionId &&
-          previous.id === taskId &&
-          previous.at >= at
-            ? previous
-            : { sessionId, id: taskId, at, epoch },
-        );
+        setSample({ sessionId, id: taskId, at, epoch });
       })
       .catch(() => {
-        if (isCurrent() && requestId === requestRef.current) {
-          setSample(undefined);
-        }
+        if (!isCurrent() || requestId < settledRef.current) return;
+        settledRef.current = requestId;
+        setSample(undefined);
       });
   }, [getTaskRuntime, running, sessionId, targetKey, visible]);
 
