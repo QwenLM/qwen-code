@@ -2448,10 +2448,6 @@ button.livePendingSession:hover {
   );
 }
 
-.sessionStatusDotRunning svg {
-  animation: sidebarSpin 1.15s linear infinite;
-}
-
 /* Backoff waits stay static so concurrent retrying rows do not compete with
    the running spinner for motion attention. */
 .sessionStatusDotRetrying {
