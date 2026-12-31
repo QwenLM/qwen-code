@@ -23,10 +23,12 @@ import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { dockerPrChannel } from './github-pr-docker.js';
 import type { GitHubPrEventPayload } from './events.js';
 import { listenPrFlash } from './github-pr-flash.js';
+import { escapePrText } from './pr-text-escape.js';
 
 const execute = promisify(execFile);
 const MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024;
 const MAX_DIFF_BYTES = 4 * 1024 * 1024;
+const ZERO_OID = '0'.repeat(40);
 const EXCLUDED_PATH_PARTS = new Set([
   '.qwen',
   '.claude',
@@ -106,23 +108,10 @@ function assertSafePath(file: Buffer) {
 
 function displayPath(file: Buffer) {
   try {
-    return escapeControls(
-      new TextDecoder('utf-8', { fatal: true }).decode(file),
-    );
+    return escapePrText(new TextDecoder('utf-8', { fatal: true }).decode(file));
   } catch {
     return `base64:${file.toString('base64')}`;
   }
-}
-
-function escapeControls(text: string) {
-  return [...text]
-    .map((char) => {
-      const code = char.charCodeAt(0);
-      return code < 0x20 || code === 0x7f
-        ? `\\x${code.toString(16).padStart(2, '0')}`
-        : char;
-    })
-    .join('');
 }
 
 function localGitEnv() {
@@ -276,7 +265,7 @@ async function diffPaths(
     ],
     {
       cwd,
-      env: gitEnv(),
+      env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' },
       signal,
       encoding: 'buffer',
       maxBuffer: 32 * 1024 * 1024,
@@ -307,7 +296,11 @@ async function diffPatch(
       head,
       '--',
     ],
-    { cwd, env: gitEnv(), stdio: ['ignore', 'pipe', 'pipe'] },
+    {
+      cwd,
+      env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
   );
   if (!child.stdout || !child.stderr) throw new Error('Cannot start git diff');
   let stderr = '';
@@ -360,6 +353,134 @@ async function diffPatch(
   }
 }
 
+async function assertChangedBlobsBounded(
+  cwd: string,
+  base: string,
+  head: string,
+  signal: AbortSignal,
+  env: NodeJS.ProcessEnv,
+) {
+  const rawDiff = await execute(
+    'git',
+    [
+      '--no-replace-objects',
+      'diff',
+      '--raw',
+      '--no-abbrev',
+      '-z',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      base,
+      head,
+      '--',
+    ],
+    {
+      cwd,
+      env,
+      signal,
+      encoding: 'buffer',
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  );
+  const records = splitNull(Buffer.from(rawDiff.stdout));
+  const oids = new Set<string>();
+  for (let index = 0; index < records.length; index += 2) {
+    if (index + 1 >= records.length)
+      throw new Error('Invalid PR diff metadata');
+    const match =
+      /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) [A-Z]\d*$/.exec(
+        records[index]!.toString('ascii'),
+      );
+    if (!match) throw new Error('Invalid PR diff metadata');
+    const [, oldMode, newMode, oldOid, newOid] = match;
+    for (const [mode, oid] of [
+      [oldMode, oldOid],
+      [newMode, newOid],
+    ] as const) {
+      if (
+        (mode === '100644' || mode === '100755' || mode === '120000') &&
+        oid !== ZERO_OID
+      )
+        oids.add(oid);
+    }
+  }
+  if (!oids.size) return;
+  const present = [...oids];
+  signal.throwIfAborted();
+  const child = spawn(
+    'git',
+    ['--no-replace-objects', 'cat-file', '--batch-check'],
+    { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  if (!child.stdin || !child.stdout || !child.stderr)
+    throw new Error('Cannot inspect PR blobs');
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-4096);
+  });
+  let closed = false;
+  const exit = new Promise<number | null>((resolve) => {
+    child.once('error', () => {
+      closed = true;
+      resolve(null);
+    });
+    child.once('close', (code) => {
+      closed = true;
+      resolve(code);
+    });
+  });
+  const stop = () => {
+    if (!closed && child.exitCode === null) child.kill('SIGKILL');
+  };
+  const onAbort = () => stop();
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    if (signal.aborted) stop();
+    child.stdin.on('error', () => {});
+    child.stdin.end(present.join('\n') + '\n');
+    const chunks: Buffer[] = [];
+    for await (const chunk of child.stdout) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const code = await exit;
+    if (code !== 0) {
+      if (
+        /could not fetch .* from promisor remote|could not get object info|promisor remote/i.test(
+          stderr,
+        )
+      )
+        throw new Error('PR blob too large: exceeds fetch transfer limit');
+      throw new Error(
+        `PR blob metadata unavailable${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
+      );
+    }
+    const lines = Buffer.concat(chunks).toString('ascii').trimEnd().split('\n');
+    if (lines.length !== present.length)
+      throw new Error('PR blob metadata unavailable');
+    for (let index = 0; index < present.length; index++) {
+      if (lines[index] === `${present[index]} missing`)
+        throw new Error('PR blob too large: exceeds fetch transfer limit');
+      const match = /^([0-9a-f]{40}) blob ([0-9]+)$/.exec(lines[index]!);
+      if (!match || match[1] !== present[index])
+        throw new Error('PR blob metadata unavailable');
+      const size = Number(match[2]);
+      if (!Number.isSafeInteger(size) || size > MAX_SNAPSHOT_BYTES)
+        throw new Error('PR blob too large: exceeds snapshot limit');
+    }
+    signal.throwIfAborted();
+  } catch (error) {
+    stop();
+    await exit;
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    stop();
+  }
+}
+
 export async function fetchPrCommits(
   directory: string,
   remote: string,
@@ -375,7 +496,11 @@ export async function fetchPrCommits(
   )
     throw new Error('Invalid PR revision');
   const { baseRefName, baseRefOid } = prTarget.parse(target);
-  const env = { ...gitEnv(), GIT_TERMINAL_PROMPT: '0' };
+  const env = {
+    ...gitEnv(),
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_NO_LAZY_FETCH: '1',
+  };
   const git = async (...args: string[]) =>
     (
       await execute(
@@ -391,15 +516,21 @@ export async function fetchPrCommits(
       )
     ).stdout.trim();
   await git('init', '--bare', '--template=', '.');
+  try {
+    await git('remote', 'add', 'origin', remote);
+  } catch {
+    await git('remote', 'set-url', 'origin', remote);
+  }
   for (const depth of [32, 128, 512, 2048]) {
     await git(
       'fetch',
       '--atomic',
       '--no-tags',
       '--no-recurse-submodules',
+      '--filter=blob:limit=1048576',
       `--depth=${depth}`,
       '--',
-      remote,
+      'origin',
       `refs/heads/${baseRefName}:refs/heads/base`,
       `refs/pull/${prNumber}/head:refs/heads/pr`,
     );
@@ -417,14 +548,19 @@ export async function fetchPrCommits(
       },
     );
     if (commitOid.safeParse(base).success) {
-      if (!shallow) return { head, base };
+      if (!shallow) {
+        await assertChangedBlobsBounded(directory, base, head, signal, env);
+        return { head, base };
+      }
       // Any truncated path outside the candidate's ancestry can hide a better base.
       const boundary = new Set(
         (await readFile(join(directory, 'shallow'), 'utf8')).trim().split('\n'),
       );
       const outside = await git('rev-list', baseRefOid, head, '--not', base);
-      if (!outside.split('\n').some((oid) => boundary.has(oid)))
+      if (!outside.split('\n').some((oid) => boundary.has(oid))) {
+        await assertChangedBlobsBounded(directory, base, head, signal, env);
         return { head, base };
+      }
     }
     if (!shallow) break;
   }
