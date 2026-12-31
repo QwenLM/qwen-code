@@ -942,6 +942,7 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         'enabled',
       ),
     ).rejects.toThrow(/immutable extension store/i);
+    expect(declaration(wsMain)?.enabled).toBe(false);
     await expect(
       reader.setExtensionWorkspaceActivations(['foo'], wsMain, 'inherit'),
     ).rejects.toThrow(/immutable extension store/i);
