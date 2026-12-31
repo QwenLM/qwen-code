@@ -28,7 +28,6 @@ import {
   useRetainedWorktree,
   type RetainedWorktreeFailureStage,
 } from './hooks/use-retained-worktree.js';
-import { WorktreeSnapshotUnavailableError } from './hooks/hibernate-send.js';
 import type { UseComposerCoreOptions } from './hooks/useComposerCore.js';
 import { useI18n } from './i18n';
 import type { WebShellLanguage } from './i18n-language.js';
@@ -76,10 +75,7 @@ export function reportRetainedRestoreFailure(
     pushToast('error', t('worktreeRestore.openFailed'));
     return;
   }
-  const message =
-    error instanceof WorktreeSnapshotUnavailableError
-      ? t('worktreeRestore.unavailable')
-      : formatWorktreeRestoreFailure(t, error);
+  const message = formatWorktreeRestoreFailure(t, error);
   const overloaded = isSystemOverloadedError(error);
   if (overloaded) {
     setOverloadRefusal({

@@ -6,7 +6,6 @@
 
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { describe, expect, it } from 'vitest';
-import { WorktreeSnapshotUnavailableError } from '../../hooks/hibernate-send.js';
 import { getTranslator, loadLanguage } from '../../i18n.js';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs.js';
 import {
@@ -15,6 +14,7 @@ import {
   isWorktreeRestoreIntegrityCode,
 } from './httpErrors.js';
 import {
+  WorktreeSnapshotUnavailableError,
   buildWorktreeRestoreIntegrityNoticeOverride,
   formatWorktreeRestoreFailure,
   formatWorktreeRestoreIntegrityMessage,

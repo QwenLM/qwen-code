@@ -19,7 +19,7 @@ import {
 import { act } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { reportRetainedRestoreFailure } from './App-retained-worktree';
-import { WorktreeSnapshotUnavailableError } from './hooks/hibernate-send';
+import { WorktreeSnapshotUnavailableError } from './daemon/session/worktree-restore-error.js';
 import { getTranslator } from './i18n';
 
 const canLeave = vi.hoisted(() => vi.fn(() => true));

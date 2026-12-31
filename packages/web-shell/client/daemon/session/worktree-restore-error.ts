@@ -5,7 +5,6 @@
  */
 
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
-import { WorktreeSnapshotUnavailableError } from '../../hooks/hibernate-send.js';
 import {
   isRecord,
   isSystemOverloadedError,
@@ -13,6 +12,13 @@ import {
   isWorktreeRestoreIntegrityCode,
   type WorktreeRestoreIntegrityCode,
 } from './httpErrors.js';
+
+export class WorktreeSnapshotUnavailableError extends Error {
+  constructor() {
+    super('Worktree snapshot unavailable');
+    this.name = 'WorktreeSnapshotUnavailableError';
+  }
+}
 
 const RESTORE_INTEGRITY_MESSAGE_KEYS: Record<
   WorktreeRestoreIntegrityCode,

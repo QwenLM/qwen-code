@@ -10,8 +10,8 @@ import type {
   DaemonSessionClient,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { WorktreeSnapshotUnavailableError } from '../daemon/session/worktree-restore-error.js';
 import {
-  WorktreeSnapshotUnavailableError,
   canSendAfterRestore,
   matchesRestoredCheckout,
   resumeEditorSubmit,
