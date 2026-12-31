@@ -28,8 +28,14 @@ covers desktop and mobile Web Shell. Managed keeps its separate file policies.
 
 ## Constraints and acceptance
 
-The daemon and tools need access to the same storage. A path grants no extra
-permission. Older daemons can ignore the flag, so deploy the matching daemon.
+In SSH workspaces the remote host cannot open a daemon path. Only `read_file`
+can read UTF-8 attachments on demand from the current workspace and session.
+Match the exact stored path and use the session reader with its existing size
+and link checks. Preserve line ranges and output limits. Never copy files to
+the remote host or allow local shell, search or write access. Verify that
+unrelated paths, linked files and binary attachments cannot be read this way.
+
+Older daemons can ignore the flag, so deploy the matching daemon.
 Check that a picker opens in one action, default drops skip the choice, and
 `@` still works. Verify text and binary sentinels stay out of model input, that
 tools can read the stored bytes, and that an unavailable file cannot resolve
