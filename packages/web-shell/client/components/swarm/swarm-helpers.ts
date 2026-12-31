@@ -10,6 +10,7 @@ import type {
   SwarmBoardMessage,
   SwarmHydratedSnapshot,
   SwarmMemberRecord,
+  SwarmOpenFailEntry,
   SwarmPlanFile,
   SwarmSnapshotResponse,
   SwarmWorkItem,
@@ -219,13 +220,14 @@ export function mergeSwarmSnapshot(
     };
   }
 
-  const postsBySeq = new Map<number, SwarmBoardMessage>();
-  if (
+  const sameSwarmIncremental = Boolean(
     response.incremental &&
-    previous &&
-    previous.swarm.swarmId === response.swarm.swarmId &&
-    previous.rosterKey === response.rosterKey
-  ) {
+      previous &&
+      previous.swarm.swarmId === response.swarm.swarmId &&
+      previous.rosterKey === response.rosterKey,
+  );
+  const postsBySeq = new Map<number, SwarmBoardMessage>();
+  if (sameSwarmIncremental && previous) {
     for (const post of previous.posts) {
       postsBySeq.set(post.seq, post);
     }
@@ -234,6 +236,18 @@ export function mergeSwarmSnapshot(
     postsBySeq.set(post.seq, post);
   }
   const mergedPosts = [...postsBySeq.values()].sort((a, b) => a.seq - b.seq);
+  const nextUsage =
+    response.usage !== undefined
+      ? response.usage
+      : sameSwarmIncremental
+        ? previous?.usage
+        : undefined;
+  const nextDream =
+    response.dream !== undefined
+      ? response.dream
+      : sameSwarmIncremental
+        ? previous?.dream
+        : undefined;
 
   return {
     state: response.state,
@@ -243,9 +257,71 @@ export function mergeSwarmSnapshot(
     swarm: response.swarm,
     members: response.members,
     plan: response.plan,
+    ...(nextUsage !== undefined ? { usage: nextUsage } : {}),
+    ...(nextDream !== undefined ? { dream: nextDream } : {}),
     head: response.head,
     posts: mergedPosts,
   };
+}
+
+/**
+ * Returns the set of `seq` numbers for FAIL posts resolved by a later post's
+ * `resolvesFailSeqs`. Shared between Overview (Open FAILs) and Board badges.
+ */
+export function getResolvedFailSeqSet(
+  posts: readonly SwarmBoardMessage[],
+): ReadonlySet<number> {
+  const resolved = new Set<number>();
+  for (const post of posts) {
+    for (const seq of post.resolvesFailSeqs ?? []) {
+      if (seq < post.seq) {
+        resolved.add(seq);
+      }
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Returns unresolved `messageType === 'fail'` board posts in board order,
+ * matching `packages/serve/src/swarm/swarm-evidence.ts` semantics.
+ */
+export function computeOpenFails(
+  posts: readonly SwarmBoardMessage[],
+): SwarmOpenFailEntry[] {
+  const resolved = getResolvedFailSeqSet(posts);
+  const open: SwarmOpenFailEntry[] = [];
+  for (const post of posts) {
+    if (post.messageType !== 'fail') continue;
+    if (resolved.has(post.seq)) continue;
+    open.push({
+      seq: post.seq,
+      agent: post.agent,
+      ...(post.scope ? { scope: post.scope } : {}),
+      ...(post.basis ? { basis: post.basis } : {}),
+      text: post.text,
+    });
+  }
+  return open;
+}
+
+/**
+ * Formats a token count compactly (e.g. `850`, `12.4k`, `1.2M`).
+ */
+export function formatCompactTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
+  const rounded = Math.round(tokens);
+  if (rounded < 1_000) return String(rounded);
+  if (rounded < 999_500) {
+    const k = rounded / 1_000;
+    const formatted =
+      k >= 100 ? String(Math.round(k)) : k.toFixed(1).replace(/\.0$/, '');
+    return `${formatted}k`;
+  }
+  const m = rounded / 1_000_000;
+  const formatted =
+    m >= 100 ? String(Math.round(m)) : m.toFixed(1).replace(/\.0$/, '');
+  return `${formatted}M`;
 }
 
 /**
@@ -711,6 +787,8 @@ export function projectMembers(
     if (m.role.toLowerCase().includes(q)) return true;
     if (m.workspaceMode.toLowerCase().includes(q)) return true;
     if (m.model?.toLowerCase().includes(q)) return true;
+    if (m.reasoningEffort?.toLowerCase().includes(q)) return true;
+    if (m.forkedFrom?.toLowerCase().includes(q)) return true;
     if (m.activity?.toLowerCase().includes(q)) return true;
     if (m.awaitingApproval && 'awaiting approval'.includes(q)) return true;
     if (
