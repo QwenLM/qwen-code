@@ -288,7 +288,7 @@ public class ManagedModelCatalogStore {
                     refreshedWindow, refreshedEfforts, hostCatalog ? 1 : 0, tenantId, sessionId);
         }
         return new TurnModelSelection(current.modelId(), current.revision(), current.reasoningEffort(),
-                refreshedWindow, entry.reasoningEfforts(), hostCatalog);
+                refreshedWindow, entry.reasoningEfforts(), hostCatalog, current.reasoning());
     }
 
     void putCompressionModelSelection(Map<String, Object> request,

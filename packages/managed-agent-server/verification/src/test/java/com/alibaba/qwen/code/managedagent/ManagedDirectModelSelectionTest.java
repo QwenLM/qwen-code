@@ -335,6 +335,30 @@ class ManagedDirectModelSelectionTest {
     }
 
     @Test
+    void aChildSendsItsInheritedDeclarationToCompression() throws Exception {
+        var created = create("alice", "create", EFFORT, "first");
+        String session = created.sessionId();
+        String prompt = store.findTurn(tenant, session, created.turnId()).orElseThrow().promptId();
+        jdbc.update("UPDATE ma_session SET public_child_agents_version = 1 WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
+        child(session, prompt, "inherit", "model-b", "{\"authType\":\"openai\",\"endpointDigest\":\""
+                + "a".repeat(64) + "\",\"providerPin\":\"" + "b".repeat(64) + "\"}");
+        String child = jdbc.queryForObject("SELECT session_id FROM ma_session WHERE tenant_id=? AND session_id<>?",
+                String.class, tenant, session);
+        jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND session_id=?", tenant, child);
+
+        catalogs.putCatalog(tenant, null,
+                List.of(new CatalogEntry("model-b", "B", 65_536L, List.of("low"), null)));
+        var compression = tx(() -> store.beginContextCompression(
+                tenant, child, "alice", "actor-digest", "compress", "digest", 0L, true));
+        assertThat(store.contextCompressionRequest(tenant, child, compression.operation().operationId()))
+                .containsEntry("modelSelection", Map.of("modelId", "model-b", "revision", 1,
+                        "reasoningEffort", "low", "contextWindowSize", 65_536, "reasoningEfforts", List.of("low"),
+                        "hostCatalog", true, "reasoning", Map.of("profile", "dashscope-effort",
+                                "efforts", List.of("low", "high"), "defaultEffort", "high")));
+    }
+
+    @Test
     void aTurnThatRacesWithAChangeSeesTheWholeSelection() throws Exception {
         String session = create("alice", "create", PLAIN, null).sessionId();
         var changed = new CountDownLatch(1);
