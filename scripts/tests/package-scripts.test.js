@@ -3792,17 +3792,16 @@ describe('package scripts', () => {
   });
 
   it('fast-tracks trusted autofix issue triggers before LLM assessment', () => {
-    const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
-    const issueJob = getWorkflowJob(workflow, 'issue-autofix');
-    const scanStep = getWorkflowStep(issueJob, 'Find candidate issues');
-    const fastTrackStep = getWorkflowStep(issueJob, 'Fast-track decision');
-    const assessStep = getWorkflowStep(issueJob, 'Assess candidates');
-
-    expect(issueJob.indexOf(scanStep)).toBeLessThan(
-      issueJob.indexOf(fastTrackStep),
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
     );
-    expect(issueJob.indexOf(fastTrackStep)).toBeLessThan(
-      issueJob.indexOf(assessStep),
+    const scanJob = getWorkflowJob(issueWorkflow, 'scan');
+    const scanStep = getWorkflowStep(scanJob, 'Find candidate issues');
+    const fastTrackStep = getWorkflowStep(scanJob, 'Fast-track decision');
+    const assessJob = getWorkflowJob(issueWorkflow, 'assess');
+
+    expect(scanJob.indexOf(scanStep)).toBeLessThan(
+      scanJob.indexOf(fastTrackStep),
     );
     expect(fastTrackStep).toContain("id: 'fasttrack'");
     expect(fastTrackStep).toContain('FAST_TRACK=false');
@@ -3812,24 +3811,33 @@ describe('package scripts', () => {
     expect(fastTrackStep).toContain(
       'Fast-tracked: trusted trigger bypasses LLM assessment.',
     );
-    expect(assessStep).toContain(
-      "steps.fasttrack.outputs.fast_tracked != 'true'",
+    // Assessment moved to its own job in the issue-lane split, so "before
+    // assessment" is now scan exporting the flag plus assess gating on it.
+    expect(scanJob).toContain(
+      "fast_tracked: '${{ steps.fasttrack.outputs.fast_tracked }}'",
     );
+    expect(assessJob).toContain("needs: ['scan']");
+    expect(assessJob).toContain("needs.scan.outputs.fast_tracked != 'true'");
+    expect(assessJob).toContain("name: 'Assess candidates'");
   });
 
   it('skips autofix install-time prepare without disabling dependency scripts', () => {
     const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
+    );
 
     // review-address restores the shared build-cli bundle instead of
-    // compiling, so its install step is npm ci only; the other two jobs
+    // compiling, so its install step is npm ci only; the other jobs
     // still build from sources. Husky hooks are re-armed after the
     // prepare-skip only where git commits happen (build-cli never commits).
-    for (const [jobName, stepName, armsHooks] of [
-      ['issue-autofix', 'Install dependencies and build', true],
-      ['build-cli', 'Install dependencies and build', false],
-      ['review-address', 'Install dependencies', true],
+    for (const [source, jobName, stepName, armsHooks] of [
+      [issueWorkflow, 'assess', 'Install dependencies and build', true],
+      [issueWorkflow, 'develop', 'Install dependencies and build', true],
+      [workflow, 'build-cli', 'Install dependencies and build', false],
+      [workflow, 'review-address', 'Install dependencies', true],
     ]) {
-      const job = getWorkflowJob(workflow, jobName);
+      const job = getWorkflowJob(source, jobName);
       const installStep = getWorkflowStep(job, stepName);
 
       expect(installStep).toContain("QWEN_SKIP_PREPARE: '1'");
@@ -3845,6 +3853,9 @@ describe('package scripts', () => {
 
   it('runs changed autofix tests instead of full touched-package suites', () => {
     const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
+    );
     const reviewVerificationRunner = readWorkflow(
       '.github/scripts/run-autofix-review-verification.sh',
     );
@@ -3852,7 +3863,7 @@ describe('package scripts', () => {
 
     for (const verificationBody of [
       getWorkflowStep(
-        getWorkflowJob(workflow, 'issue-autofix'),
+        getWorkflowJob(issueWorkflow, 'develop'),
         'Verification gate',
       ),
       reviewVerificationRunner,

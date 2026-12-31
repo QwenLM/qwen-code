@@ -296,7 +296,6 @@ async function worker(root, node, bun, expectedHost) {
     const installFixture = (dir, manifest) => {
       const live = path.join(dir, 'installed');
       fs.mkdirSync(live, { recursive: true });
-      fs.mkdirSync(live + '.old');
       fs.mkdirSync(path.join(live, 'lib'));
       for (const entry of ['cli.js', 'cli-entry.js']) {
         fs.writeFileSync(
@@ -310,7 +309,29 @@ async function worker(root, node, bun, expectedHost) {
         JSON.stringify(manifest),
       );
       fs.writeFileSync(path.join(live, 'sentinel'), 'original live');
-      fs.writeFileSync(path.join(live + '.old', 'sentinel'), 'original backup');
+      const backup = live + '.old';
+      const runtime = manifest?.runtime === 'bun' ? 'bun' : 'node';
+      fs.mkdirSync(path.join(backup, 'lib'), { recursive: true });
+      for (const entry of ['cli.js', 'cli-entry.js']) {
+        fs.writeFileSync(
+          path.join(backup, 'lib', entry),
+          "console.log('1.0.0');",
+        );
+      }
+      fs.writeFileSync(
+        path.join(backup, 'manifest.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          version: '1.0.0',
+          target,
+          runtime,
+        }),
+      );
+      const interpreter = path.join(backup, runtime, 'bin', runtime);
+      fs.mkdirSync(path.dirname(interpreter), { recursive: true });
+      fs.writeFileSync(interpreter, '');
+      fs.chmodSync(interpreter, 0o755);
+      fs.writeFileSync(path.join(backup, 'sentinel'), 'original backup');
       return live;
     };
     const clean = (dir) => {

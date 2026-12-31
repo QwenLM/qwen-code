@@ -400,7 +400,7 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         }
     }
 
-    private void register(String tenant, String actor, String id) {
+    void register(String tenant, String actor, String id) {
         String owner = UUID.randomUUID().toString();
         Intent intent = store.claim(tenant, actor, id, owner);
         if (intent == null) {
@@ -413,6 +413,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
             }
             var result = probe(node, intent.path(), ".");
             Map<String, Object> identity = SshWorkspaceStore.object(result, "identity");
+            if (!Set.of("root", "hostId", "device", "inode", "birthTime").equals(identity.keySet())) {
+                throw unavailable();
+            }
             Map<String, Object> marker = new LinkedHashMap<>(identity);
             marker.put("version", 2);
             marker.put("tenantId", tenant);
@@ -421,6 +424,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
             Map<String, Object> registration = new LinkedHashMap<>();
             registration.put("nodeId", intent.nodeId());
             if (result.get("platform") instanceof String platform && !platform.isBlank()) {
+                if (platform.length() > 64) {
+                    throw unavailable();
+                }
                 registration.put("platform", platform);
             }
             registration.put("identity", identity);

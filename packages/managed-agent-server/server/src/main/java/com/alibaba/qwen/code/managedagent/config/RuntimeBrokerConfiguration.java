@@ -34,6 +34,7 @@ import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -124,6 +125,7 @@ public class RuntimeBrokerConfiguration {
             ObjectProvider<ManagedTracer> tracer,
             ObjectProvider<ActionParkingMetrics> actionParkingMetrics,
             ObjectProvider<ManagedMetrics> metrics,
+            @Value("${qwen.managed-agent.runtime-observation.enabled:false}") boolean runtimeObservation,
             ListableBeanFactory beans) {
         properties.rejectSharedSecurityProfile();
         // A primary candidate must not hide a second host, nor a null factory result look like opt-out.
@@ -147,6 +149,9 @@ public class RuntimeBrokerConfiguration {
             broker.configureActionParkingMetrics(
                     actionParkingMetrics.getIfAvailable(() -> ActionParkingMetrics.NOOP));
             broker.configureMetrics(metrics.getIfAvailable(() -> ManagedMetrics.NOOP));
+            if (runtimeObservation) {
+                broker.service().enableExternalBackgroundWork();
+            }
             return broker;
         } catch (RuntimeException | Error failure) {
             try {

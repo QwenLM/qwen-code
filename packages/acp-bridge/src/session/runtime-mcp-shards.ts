@@ -86,12 +86,13 @@ export function createRuntimeMcpShardSynchronizer<
           if (options.disabled.has(name) || !options.configs.has(name))
             continue;
           try {
-            const response = await options.context.invokeChannel(
-              info,
-              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-              { name, config },
-              options.timeoutMs,
-            );
+            const response: Record<string, unknown> =
+              await options.context.invokeChannel(
+                info,
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+                { name, config },
+                options.timeoutMs,
+              );
             if (response['skipped'] === true) {
               const reason = String(response['reason'] ?? 'not accepted');
               // The direct-add path treats these two as soft refusals and

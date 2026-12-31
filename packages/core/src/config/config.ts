@@ -95,6 +95,10 @@ import {
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
+import {
+  resolveActiveExecutionPolicy,
+  resolveSessionExecutionPolicy,
+} from '../services/shell-execution-policy.js';
 import type { VisionBridgeModelSelection } from '../services/visionBridge/vision-bridge-service.js';
 import {
   getQualifiedVisionModelId,
@@ -2393,6 +2397,10 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
+  /** Only the local daemon host can resolve its own session attachments. */
+  restoreSessionImages?: (
+    history: SessionRuntimeResumeState['apiHistory'],
+  ) => Promise<void>;
   private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (
@@ -2878,6 +2886,9 @@ export class Config {
   private readonly preventSystemSleep: boolean;
   private readonly skipNextSpeakerCheck: boolean;
   private shellExecutionConfig: ShellExecutionConfig;
+  // cwd is mutable. A directory change must never grant new writable mounts.
+  private readonly initialShellRoot: string;
+  private shellPolicySource: ShellExecutionConfig['executionPolicy'];
   private arenaManager: ArenaManager | null = null;
   private arenaManagerChangeCallback:
     | ((manager: ArenaManager | null) => void)
@@ -3433,14 +3444,13 @@ export class Config {
       params.shouldUseNodePtyShell ?? shouldDefaultToNodePty();
     this.preventSystemSleep = params.preventSystemSleep ?? true;
     this.skipNextSpeakerCheck = params.skipNextSpeakerCheck ?? true;
+    this.initialShellRoot = this.targetDir;
     this.shellExecutionConfig = {
-      terminalWidth: params.shellExecutionConfig?.terminalWidth ?? 80,
-      terminalHeight: params.shellExecutionConfig?.terminalHeight ?? 24,
-      showColor: params.shellExecutionConfig?.showColor ?? false,
-      pager: params.shellExecutionConfig?.pager,
-      maxBufferedOutputBytes:
-        params.shellExecutionConfig?.maxBufferedOutputBytes,
+      terminalWidth: 80,
+      terminalHeight: 24,
+      showColor: false,
     };
+    this.setShellExecutionConfig(params.shellExecutionConfig ?? {});
     this.truncateToolOutputThreshold =
       params.truncateToolOutputThreshold ??
       DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD;
@@ -12680,6 +12690,21 @@ export class Config {
   }
 
   setShellExecutionConfig(config: ShellExecutionConfig): void {
+    const has = (k: keyof ShellExecutionConfig) =>
+      Object.prototype.hasOwnProperty.call(config, k);
+    // A resize may spread the last snapshot back into this setter. Keep the
+    // source policy so its derived root never becomes an explicit override.
+    const source =
+      has('executionPolicy') &&
+      config.executionPolicy !== this.shellExecutionConfig.executionPolicy
+        ? config.executionPolicy
+        : this.shellPolicySource;
+    this.shellPolicySource = resolveActiveExecutionPolicy(source);
+    const root = has('sessionRoot')
+      ? config.sessionRoot
+      : this.shellExecutionConfig.sessionRoot;
+    const sessionRoot =
+      root ?? (this.shellPolicySource ? this.initialShellRoot : undefined);
     this.shellExecutionConfig = {
       terminalWidth:
         config.terminalWidth ?? this.shellExecutionConfig.terminalWidth,
@@ -12687,12 +12712,19 @@ export class Config {
         config.terminalHeight ?? this.shellExecutionConfig.terminalHeight,
       showColor: config.showColor ?? this.shellExecutionConfig.showColor,
       // pager: undefined is a valid explicit clear; ?? would preserve the old value.
-      pager: Object.prototype.hasOwnProperty.call(config, 'pager')
-        ? config.pager
-        : this.shellExecutionConfig.pager,
+      pager: has('pager') ? config.pager : this.shellExecutionConfig.pager,
       maxBufferedOutputBytes:
         config.maxBufferedOutputBytes ??
         this.shellExecutionConfig.maxBufferedOutputBytes,
+      ...(sessionRoot !== undefined ? { sessionRoot } : {}),
+      ...(this.shellPolicySource
+        ? {
+            executionPolicy: resolveSessionExecutionPolicy(
+              this.shellPolicySource,
+              sessionRoot,
+            ),
+          }
+        : {}),
     };
   }
   getScreenReader(): boolean {
