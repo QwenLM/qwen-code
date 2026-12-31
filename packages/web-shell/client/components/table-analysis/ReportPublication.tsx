@@ -63,7 +63,7 @@ export function ReportPublicationResult({
   const [copied, flashCopied] = useCopiedFlash();
   const [copyFailed, setCopyFailed] = useState(false);
   const region = useRef<HTMLDivElement>(null);
-  const { destination, outcome } = publication;
+  const { destination, outcome, revision } = publication;
   const link = publicationLink(publication);
   useLayoutEffect(() => {
     if (canAutoFocus(document.activeElement)) region.current?.focus();
@@ -74,11 +74,12 @@ export function ReportPublicationResult({
       tabIndex={-1}
       className="grid min-w-0 grid-cols-1 gap-2 text-sm focus:outline-none [overflow-wrap:anywhere]"
     >
+      <span className="text-xs text-muted-foreground">v{revision}</span>
+      {outcome.status === 'unknown' && <p role="alert">{m.unknown}</p>}
       <p>
         <bdi>
           {destination.id}
-          {destination.target === 'local' &&
-            outcome.status === 'published' &&
+          {(destination.target === 'local' || outcome.status === 'unknown') &&
             `/${outcome.publicationId}/index.html`}
         </bdi>
       </p>
@@ -99,6 +100,7 @@ export function ReportPublicationResult({
               <bdi className="select-all">{link}</bdi>
               <Button
                 variant="outline"
+                aria-label={`${m.copy} · v${revision}`}
                 className="justify-self-start"
                 onClick={() => {
                   if (!isCurrent()) return;
@@ -137,7 +139,6 @@ export function ReportPublication({
   disabled,
   busy,
   hasCurrentPublication,
-  unknownPublication,
   setBusy,
   showPreview,
   onFailure,
@@ -152,7 +153,6 @@ export function ReportPublication({
   disabled: boolean;
   busy: Busy;
   hasCurrentPublication: boolean;
-  unknownPublication?: PublishedReport;
   setBusy: (value: Busy) => void;
   showPreview: (html: string) => void;
   onFailure: (err: unknown) => void;
@@ -162,30 +162,23 @@ export function ReportPublication({
   const m = publicationMessages[language];
   const c = chartMessages[language];
   const [review, setReview] = useState<Review>();
-  const [retainedDestination, setRetainedDestination] = useState<
-    Review['destination'] | undefined
-  >(unknownPublication?.destination);
   const [notice, setNotice] = useState<
     | 'expired'
     | 'forbidden'
     | 'credential'
-    | 'unknown'
+    | 'destination'
+    | 'metadata'
     | 'unsafe'
     | 'prepareFailed'
     | 'rejected'
-    | undefined
-  >(() => (unknownPublication ? 'unknown' : undefined));
+  >();
   const pending = useRef(false);
   const content = useRef<HTMLDivElement>(null);
   const descriptionId = useId();
   useLayoutEffect(() => {
-    if (
-      !busy &&
-      (review || notice || retainedDestination) &&
-      canAutoFocus(document.activeElement)
-    )
+    if (!busy && (review || notice) && canAutoFocus(document.activeElement))
       content.current?.focus();
-  }, [busy, review, notice, retainedDestination]);
+  }, [busy, review, notice]);
   useLayoutEffect(() => {
     if (!paused || busy === 'publish') return;
     if (busy === 'prepare') pending.current = false;
@@ -195,35 +188,17 @@ export function ReportPublication({
     }
   }, [paused, busy, review]);
   useEffect(() => {
-    if (!review || busy || notice === 'unknown') return;
+    if (!review || busy) return;
     const remaining = review.expiresAt - Date.now();
     if (remaining <= 0 || remaining > 2 ** 31 - 1) return;
     const timer = setTimeout(() => {
       setReview(undefined);
-      setRetainedDestination(undefined);
       setNotice('expired');
     }, remaining);
     return () => clearTimeout(timer);
-  }, [review, busy, notice]);
+  }, [review, busy]);
 
-  function recordUnknown(
-    publicationId: string,
-    destination: Review['destination'],
-    publicationRevision: number,
-  ) {
-    const unknown: PublishedReport = {
-      id: documentId,
-      revision: publicationRevision,
-      destination,
-      outcome: { publicationId, status: 'unknown' },
-    };
-    onPublished(unknown);
-    setRetainedDestination(destination);
-    setReview(undefined);
-    setNotice('unknown');
-  }
-
-  async function run(forcePrepare = false) {
+  async function run() {
     if (
       paused ||
       disabled ||
@@ -233,19 +208,19 @@ export function ReportPublication({
       !isCurrent()
     )
       return;
-    const publishReview = forcePrepare ? undefined : review;
     pending.current = true;
-    setBusy(publishReview ? 'publish' : 'prepare');
+    setBusy(review ? 'publish' : 'prepare');
     setNotice(undefined);
-    if (forcePrepare) {
-      setRetainedDestination(
-        (previous) =>
-          previous ?? review?.destination ?? unknownPublication?.destination,
-      );
-      setReview(undefined);
+    function unknown(attempt: Review) {
+      onPublished({
+        id: documentId,
+        revision,
+        destination: attempt.destination,
+        outcome: { publicationId: attempt.publicationId, status: 'unknown' },
+      });
     }
     try {
-      if (!publishReview) {
+      if (!review) {
         const next = await api.prepare(sessionId, revision, { signal });
         if (signal.aborted || !isCurrent() || !pending.current) return;
         if (next.revision !== revision) return onFailure({ status: 409 });
@@ -253,34 +228,26 @@ export function ReportPublication({
           return setNotice('unsafe');
         showPreview(next.html);
         setReview(next);
-        setRetainedDestination(undefined);
       } else {
-        const { publicationId } = publishReview;
+        const { publicationId } = review;
         const outcome = await api.publish(
           sessionId,
           { publicationId, revision, confirmed: true },
           { signal },
         );
         if (signal.aborted || !isCurrent()) return;
+        setReview(undefined);
         if (
           outcome.publicationId === publicationId &&
           outcome.status === 'published'
         ) {
           onPublished({
             id: documentId,
-            revision: publishReview.revision,
-            destination: publishReview.destination,
+            revision,
+            destination: review.destination,
             outcome,
           });
-          setReview(undefined);
-          setRetainedDestination(undefined);
-        } else {
-          recordUnknown(
-            publicationId,
-            publishReview.destination,
-            publishReview.revision,
-          );
-        }
+        } else unknown(review);
       }
     } catch (err) {
       if (signal.aborted || !isCurrent() || !pending.current) return;
@@ -294,41 +261,32 @@ export function ReportPublication({
         'code' in err.body
           ? err.body.code
           : undefined;
-      if (status === 403) {
-        setReview(undefined);
+      setReview(undefined);
+      if (
+        code === 'report_not_found' ||
+        code === 'report_replacement_required' ||
+        (!review && status === 409)
+      ) {
+        onFailure({ status: 409 });
+      } else if (code === 'report_destination_unavailable') {
+        setNotice('destination');
+      } else if (code === 'report_image_metadata') {
+        setNotice('metadata');
+      } else if (code === 'report_credential') {
+        setNotice('credential');
+      } else if (status === 403 || status === 401) {
         setNotice('forbidden');
-      } else if (status === 422) {
-        setReview(undefined);
-        setNotice(
-          code === 'report_destination_unavailable' ? 'rejected' : 'credential',
-        );
-      } else if (publishReview) {
-        if (status !== undefined) {
-          setReview(undefined);
-          setRetainedDestination(undefined);
-          setNotice(
-            status === 400 || status === 404 || status === 409
-              ? 'expired'
-              : 'rejected',
-          );
-        } else {
-          recordUnknown(
-            publishReview.publicationId,
-            publishReview.destination,
-            publishReview.revision,
-          );
-        }
+      } else if (
+        review &&
+        (status === 400 || status === 404 || status === 409)
+      ) {
+        setNotice('expired');
+      } else if (status === 400 || status === 413 || status === 422) {
+        setNotice('rejected');
+      } else if (review) {
+        unknown(review);
       } else {
-        setReview(undefined);
-        if (status === 409) onFailure(err);
-        else if (
-          status === 400 ||
-          status === 413 ||
-          status === 422 ||
-          status === 500
-        )
-          setNotice('rejected');
-        else setNotice('prepareFailed');
+        setNotice('prepareFailed');
       }
     } finally {
       pending.current = false;
@@ -336,7 +294,7 @@ export function ReportPublication({
     }
   }
 
-  const destination = review?.destination ?? retainedDestination;
+  const destination = review?.destination;
   const isPublic = destination?.visibility === 'public-read';
   if (publishEnabled === false) return null;
   return (
@@ -360,12 +318,7 @@ export function ReportPublication({
               <strong className={isPublic ? 'text-destructive' : undefined}>
                 {m[destination.visibility]}
               </strong>
-              {notice === 'unknown' && unknownPublication && (
-                <p>
-                  <bdi>{unknownPublication.outcome.publicationId}</bdi>
-                </p>
-              )}
-              {review && !busy && notice !== 'unknown' && (
+              {review && !busy && (
                 <>
                   <p>{m.review}</p>
                   {review.checks.sensitiveHeader && <strong>{m.header}</strong>}
@@ -402,42 +355,19 @@ export function ReportPublication({
         !hasCurrentPublication && (
           <div className="flex flex-wrap gap-2">
             <Button
-              key={
-                notice === 'unknown'
-                  ? 'review-again'
-                  : review
-                    ? 'confirm'
-                    : 'prepare'
-              }
+              key={review ? 'confirm' : 'prepare'}
               className="h-auto min-h-9 max-w-full whitespace-normal"
               disabled={paused || disabled}
-              variant={
-                notice === 'unknown' || notice === 'forbidden'
-                  ? 'outline'
-                  : isPublic
-                    ? 'destructive'
-                    : 'outline'
-              }
-              onClick={() =>
-                void run(notice === 'unknown' || notice === 'forbidden')
-              }
+              variant={isPublic ? 'destructive' : 'outline'}
+              onClick={() => void run()}
             >
-              {notice === 'unknown'
-                ? m.prepare
-                : review
-                  ? isPublic
-                    ? m.publicConfirm
-                    : m.confirm
-                  : m.prepare}
+              {review ? (isPublic ? m.publicConfirm : m.confirm) : m.prepare}
             </Button>
-            {review && notice !== 'unknown' && (
+            {review && (
               <Button
                 variant="ghost"
                 disabled={paused || disabled}
-                onClick={() => {
-                  setReview(undefined);
-                  setRetainedDestination(undefined);
-                }}
+                onClick={() => setReview(undefined)}
               >
                 {t('common.cancel')}
               </Button>

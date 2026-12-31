@@ -21,6 +21,10 @@ export const publicationMessages = {
     expired: 'Confirmation expired or invalid. Review again.',
     forbidden:
       'Publication is unavailable right now. You can try again, or preview and download HTML.',
+    deleteWarning: 'Deleting this draft does not revoke any published copies.',
+    destination:
+      'Publication destination unavailable. Check the server configuration.',
+    metadata: 'Replace charts containing image metadata before publishing.',
     credential: 'Remove credentials before publishing.',
     prepareFailed: 'Could not check publication. Try again.',
     rejected:
@@ -47,6 +51,9 @@ export const publicationMessages = {
     expires: '确认截止时间',
     expired: '确认已过期或无效，请重新核对。',
     forbidden: '当前无法发布。你可以重试，或继续预览和下载 HTML。',
+    deleteWarning: '删除草稿不会撤回已发布的副本。',
+    destination: '发布目标不可用，请检查服务端配置。',
+    metadata: '请先替换包含图片元数据的图表。',
     credential: '请先移除凭据再发布。',
     prepareFailed: '核对失败，请重试。',
     rejected: '发布被拒绝：报表过大或无效。请精简后重试。',
@@ -71,6 +78,9 @@ export const publicationMessages = {
     expires: '確認截止時間',
     expired: '確認已過期或無效，請重新核對。',
     forbidden: '目前無法發布。你可以重試，或繼續預覽和下載 HTML。',
+    deleteWarning: '刪除草稿不會撤回已發布的副本。',
+    destination: '發布目標無法使用，請檢查伺服器設定。',
+    metadata: '請先替換包含圖片中繼資料的圖表。',
     credential: '請先移除認證資訊再發布。',
     prepareFailed: '核對失敗，請重試。',
     rejected: '發布被拒絕：報表過大或無效。請精簡後重試。',
@@ -97,6 +107,9 @@ export const publicationMessages = {
     expired: '確認期限が切れたか、確認が無効です。再度内容を確認してください。',
     forbidden:
       '現在は公開できません。再試行するか、プレビューと HTML のダウンロードを利用できます。',
+    deleteWarning: '下書きを削除しても公開済みのコピーは取り消されません。',
+    destination: '公開先を利用できません。サーバーの設定を確認してください。',
+    metadata: '画像のメタデータを含むグラフを差し替えてから公開してください。',
     credential: '公開前に認証情報を削除してください。',
     prepareFailed: '公開内容の確認に失敗しました。もう一度お試しください。',
     rejected:
@@ -126,6 +139,9 @@ export const publicationMessages = {
       'Срок подтверждения истёк или оно недействительно. Повторите проверку.',
     forbidden:
       'Публикация сейчас недоступна. Повторите попытку или просмотрите и скачайте HTML.',
+    deleteWarning: 'Удаление черновика не отменяет публикацию копий.',
+    destination: 'Место публикации недоступно. Проверьте настройки сервера.',
+    metadata: 'Перед публикацией замените диаграммы с метаданными изображения.',
     credential: 'Удалите учётные данные перед публикацией.',
     prepareFailed: 'Не удалось проверить публикацию. Повторите попытку.',
     rejected:
@@ -153,6 +169,9 @@ export const publicationMessages = {
     expired: 'انتهت صلاحية التأكيد أو أنه غير صالح. راجع المحتوى مجددًا.',
     forbidden:
       'النشر غير متاح الآن. يمكنك المحاولة مجددًا أو معاينة التقرير وتنزيله بصيغة HTML.',
+    deleteWarning: 'حذف المسودة لا يلغي نشر النسخ المنشورة.',
+    destination: 'وجهة النشر غير متاحة. تحقّق من إعدادات الخادم.',
+    metadata: 'استبدل المخططات التي تحتوي على بيانات وصفية للصور قبل النشر.',
     credential: 'أزل بيانات الاعتماد قبل النشر.',
     prepareFailed: 'تعذّر التحقق من النشر. حاول مرة أخرى.',
     rejected:

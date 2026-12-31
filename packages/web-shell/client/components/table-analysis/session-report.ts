@@ -63,27 +63,6 @@ export interface PublishedReport {
   destination: ReportPublicationReview['destination'];
   outcome: ReportPublicationOutcome;
 }
-export interface PublicationDropFilter {
-  documentId?: string;
-  keepDocumentId?: string;
-  unknownOnly?: boolean;
-}
-export function filterPublicationRecords(
-  records: Record<number, PublishedReport>,
-  filter: PublicationDropFilter,
-) {
-  return Object.fromEntries(
-    Object.entries(records).filter(([, record]) => {
-      if (filter.keepDocumentId !== undefined)
-        return record.id === filter.keepDocumentId;
-      if (filter.documentId !== undefined && record.id !== filter.documentId)
-        return true;
-      if (filter.unknownOnly && record.outcome.status !== 'unknown')
-        return true;
-      return false;
-    }),
-  ) as Record<number, PublishedReport>;
-}
 export const reportLabels = {
   en: ['Session report', 'Add to session report', 'Text'],
   'zh-CN': ['会话报表', '添加到会话报表', '文本'],

@@ -5,6 +5,7 @@
  */
 
 import { lstatSync, mkdirSync } from 'node:fs';
+import { rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -46,6 +47,7 @@ export type AuthorizeReportPublication = (scope: {
 function failure(status: number, code: string) {
   return { status, body: { code, error: code } };
 }
+const uploadRejected = new Error('Report upload rejected');
 const forbidden = failure(403, 'report_publication_forbidden');
 const destinationUnavailable = failure(500, 'report_destination_unavailable');
 const prepareSchema = z.strictObject({
@@ -120,7 +122,6 @@ export async function handlePublication(options: {
   const removeGuard = options.guard.onClose?.(cancel);
   try {
     assertCurrent();
-    const workspaceEnv = runtime.env.effectiveEnv ?? process.env;
     const owner = runtime.bridge.reportArtifactOwner?.(id);
     if (!owner) return forbidden;
     const permission = () => {
@@ -138,6 +139,7 @@ export async function handlePublication(options: {
       return result.success ? result.data : undefined;
     };
     if (!permission()) return forbidden;
+    let preparedId: string | undefined;
     const result = await runShared(() =>
       withSavedReport(
         service,
@@ -186,121 +188,129 @@ export async function handlePublication(options: {
                 'unusable'
             )
               return failure(422, 'report_destination_unavailable');
-            return { status: 200, body: preflight.prepare(context, report) };
+            const prepared = preflight.prepare(context, report);
+            preparedId = prepared.publicationId;
+            return { status: 200, body: prepared };
           }
-          if (grant.target === 'oss' && !ossCredentialsFromEnv(workspaceEnv))
-            return destinationUnavailable;
-          const { publicationId, html } = preflight.confirm(
-            context,
-            report,
-            req.body,
-          );
-          let publisher: ArtifactPublisher;
-          if (grant.target === 'local') {
-            const root = localDestinationRoot(service);
-            try {
-              const existing = lstatSync(root, { throwIfNoEntry: false });
-              if (existing && !existing.isDirectory()) return forbidden;
-              mkdirSync(root, { recursive: true, mode: 0o700 });
-              const stat = lstatSync(root);
-              if (
-                !stat.isDirectory() ||
-                (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
-              )
-                return forbidden;
-              mkdirSync(path.join(root, publicationId), { mode: 0o700 });
-            } catch {
-              return destinationUnavailable;
-            }
-            publisher = new LocalPublisher(root);
-          } else {
-            publisher = new OssPublisher(
-              {
-                bucket: grant.bucket,
-                endpoint: grant.endpoint,
-                acl: grant.acl,
-                keyPrefix: 'reports',
-              },
-              {
-                credentials: () => ossCredentialsFromEnv(workspaceEnv),
-                async httpPut(url, headers, body) {
-                  const response = await fetch(url, {
-                    method: 'PUT',
-                    redirect: 'error',
-                    headers,
-                    body,
-                    signal: AbortSignal.any([
-                      controller.signal,
-                      AbortSignal.timeout(60_000),
-                    ]),
-                  });
-                  await response.body?.cancel().catch(() => {});
-                  if (!response.ok) throw new Error('Report upload failed');
-                },
-              },
-            );
-          }
-          const title = report.title.trim().slice(0, 200) || 'Report';
-          if (JSON.stringify(permission()) !== JSON.stringify(grant))
-            return forbidden;
           return {
-            delivery: async () =>
-              publisher
-                .publish({ id: publicationId, html, title }, controller.signal)
-                .then(
-                  async ({ url }) => {
-                    const published = {
-                      publicationId,
-                      status: 'published' as const,
-                      url,
-                    };
-                    try {
-                      if (
-                        JSON.stringify(permission()) !== JSON.stringify(grant)
-                      )
-                        return {
-                          ...published,
-                          registration: 'failed' as const,
-                        };
-                      const artifactId =
-                        clientId === undefined
-                          ? await owner.register(url, title)
-                          : await owner.register(url, title, clientId);
-                      return {
-                        ...published,
-                        artifactId,
-                        registration: 'ephemeral' as const,
-                      };
-                    } catch (error) {
-                      createDebugLogger('REPORT').warn(
-                        `Report artifact registration failed: ${error instanceof Error ? error.message : String(error)}`,
-                      );
-                      return { ...published, registration: 'failed' as const };
-                    }
-                  },
-                  () => ({ publicationId, status: 'unknown' as const }),
-                ),
+            delivery: preflight.confirm(context, report, req.body),
+            grant,
+            title: report.title.trim().slice(0, 200) || 'Report',
           };
         },
-        (discarded) => {
-          const body = (discarded as unknown as { body?: unknown }).body;
-          if (
-            body &&
-            typeof body === 'object' &&
-            'publicationId' in body &&
-            typeof (body as { publicationId?: unknown }).publicationId ===
-              'string'
-          )
-            preflight.release(
-              (body as { publicationId: string }).publicationId,
-            );
+        () => {
+          if (preparedId) preflight.release(preparedId);
         },
       ),
     );
     if (!result) return failure(404, 'report_not_found');
-    if ('delivery' in result && typeof result.delivery === 'function')
-      return { status: 200, body: await result.delivery() };
-    return result;
+    if (!('delivery' in result) || !result.delivery) return result;
+    const {
+      delivery: { publicationId, html },
+      grant,
+      title,
+    } = result;
+    // Recheck after both the draft lock and the archive guard have been released.
+    const stillAuthorized = () =>
+      JSON.stringify(permission()) === JSON.stringify(grant);
+    if (!stillAuthorized()) return forbidden;
+
+    let publisher: ArtifactPublisher;
+    let localDir: string | undefined;
+    if (grant.target === 'local') {
+      const root = localDestinationRoot(service);
+      try {
+        if (localDestinationStatus(root) === 'missing')
+          mkdirSync(root, { recursive: true, mode: 0o700 });
+        if (localDestinationStatus(root) !== 'ready') return forbidden;
+        localDir = path.join(root, publicationId);
+        mkdirSync(localDir, { mode: 0o700 });
+      } catch {
+        return destinationUnavailable;
+      }
+      publisher = new LocalPublisher(root);
+    } else {
+      const credentials = ossCredentialsFromEnv(
+        runtime.env.effectiveEnv ??
+          (runtime.env.mode === 'parent-process' ? undefined : {}),
+      );
+      if (!credentials) return destinationUnavailable;
+      publisher = new OssPublisher(
+        {
+          bucket: grant.bucket,
+          endpoint: grant.endpoint,
+          acl: grant.acl,
+          keyPrefix: 'reports',
+        },
+        {
+          credentials: () => credentials,
+          async httpPut(url, headers, body) {
+            const response = await fetch(url, {
+              method: 'PUT',
+              redirect: 'error',
+              headers,
+              body,
+              signal: AbortSignal.any([
+                controller.signal,
+                AbortSignal.timeout(60_000),
+              ]),
+            });
+            await response.body?.cancel().catch(() => {});
+            if (
+              response.status >= 400 &&
+              response.status < 500 &&
+              response.status !== 408
+            )
+              throw uploadRejected;
+            if (!response.ok) throw new Error('Report upload failed');
+          },
+        },
+      );
+    }
+    let url: string;
+    try {
+      ({ url } = await publisher.publish(
+        { id: publicationId, html, title },
+        controller.signal,
+      ));
+    } catch (error) {
+      if (error === uploadRejected) return destinationUnavailable;
+      const unknown = {
+        status: 200,
+        body: { publicationId, status: 'unknown' as const },
+      };
+      if (!localDir) return unknown;
+      try {
+        await rm(path.join(localDir, 'index.html'), { force: true });
+      } catch {
+        return unknown;
+      }
+      await rmdir(localDir).catch(() => {});
+      return destinationUnavailable;
+    }
+    const published = { publicationId, status: 'published' as const, url };
+    try {
+      if (stillAuthorized()) {
+        const artifactId =
+          clientId === undefined
+            ? await owner.register(url, title)
+            : await owner.register(url, title, clientId);
+        return {
+          status: 200,
+          body: {
+            ...published,
+            artifactId,
+            registration: 'ephemeral' as const,
+          },
+        };
+      }
+    } catch {
+      createDebugLogger('REPORT').warn('Report artifact registration failed');
+    }
+    return {
+      status: 200,
+      body: { ...published, registration: 'failed' as const },
+    };
   } catch (error) {
     if (error instanceof ReportValidationError) {
       return {
@@ -310,6 +320,8 @@ export async function handlePublication(options: {
     }
     if (error instanceof Error) {
       switch (error.message) {
+        case 'report-image-metadata':
+          return failure(422, 'report_image_metadata');
         case 'report-credential':
           return failure(422, 'report_credential');
         case 'invalid-report-confirmation':

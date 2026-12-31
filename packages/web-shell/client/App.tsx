@@ -28330,6 +28330,7 @@ export function App({
     },
     isCurrent: sessionOwnerGuard.capture().isCurrent,
     workspace,
+    dismissAnalysis: () => analysis.chat?.dismiss.current?.(),
   });
   const sessionReportOnOpen = chatHeaderItems.includes('sessionReport')
     ? sessionReport.openFromHeader
@@ -30369,9 +30370,7 @@ export function App({
                             }
                           : {}),
                         ...artifactsHeaderEntry,
-                        ...(sessionReportOnOpen
-                          ? { onOpenReport: sessionReportOnOpen }
-                          : {}),
+                        onOpenReport: sessionReportOnOpen,
                         scheduledTaskCount:
                           scheduledTasksHeaderItemVisible
                             ? sessionScheduledTasks.tasks.length

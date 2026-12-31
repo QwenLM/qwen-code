@@ -38,7 +38,10 @@ describe('SessionArtifactStore', () => {
   let workspace: string;
 
   beforeEach(async () => {
-    workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-artifacts-'));
+    // Snapshot reference writes resolve symlinks in the temporary directory.
+    workspace = await fs.mkdtemp(
+      path.join(await fs.realpath(os.tmpdir()), 'qwen-artifacts-'),
+    );
   });
 
   afterEach(async () => {

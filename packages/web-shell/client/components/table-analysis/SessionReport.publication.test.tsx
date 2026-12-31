@@ -334,7 +334,30 @@ it('drops a late publish result after ownership changes', async () => {
 });
 
 const publishRejections = [
-  [{ status: 422 }, 'Remove credentials before publishing.'],
+  [
+    { status: 422, body: { code: 'report_credential' } },
+    'Remove credentials before publishing.',
+  ],
+  [
+    { status: 422, body: { code: 'report_image_metadata' } },
+    'Replace charts containing image metadata',
+  ],
+  [
+    { status: 422, body: { code: 'report_destination_unavailable' } },
+    'Publication destination unavailable',
+  ],
+  [
+    { status: 500, body: { code: 'report_destination_unavailable' } },
+    'Publication destination unavailable',
+  ],
+  [
+    { status: 404, body: { code: 'report_not_found' } },
+    'Reload server version',
+  ],
+  [
+    { status: 422, body: { code: 'report_replacement_required' } },
+    'Reload server version',
+  ],
   [{ status: 409 }, 'Confirmation expired or invalid. Review again.'],
 ] as const;
 it.each(publishRejections)(
@@ -464,6 +487,11 @@ it('keeps a published link through edits and updates it on a new publication', a
   );
   expect(h.portal.textContent).toContain(published.url);
   expect(h.portal.textContent).toContain('v4');
+  for (const revision of [3, 4]) {
+    expect(
+      h.portal.querySelector(`button[aria-label="Copy link · v${revision}"]`),
+    ).not.toBeNull();
+  }
 });
 
 it('keeps a published link after closing and reopening the dialog', async () => {
@@ -545,6 +573,10 @@ it('routes a rejected forced re-prepare to the conflict alert', async () => {
   await click(confirm);
   prepare.mockRejectedValueOnce({ status: 409 });
   await click(review);
+  vi.useFakeTimers();
+  input('Keep my local change');
+  await tick(500);
+  expect(put).not.toHaveBeenCalled();
   expect(h.portal.textContent).toContain('The server version changed');
   expect(h.portal.textContent).not.toContain('Confirmation expired or invalid');
   expect(h.portal.textContent).not.toContain(confirm);
@@ -561,7 +593,22 @@ it('keeps the unknown outcome after autosave remounts the publication control', 
   input('Changed title');
   await tick(500);
   expect(h.portal.textContent).toContain('Publication outcome unknown');
-  expect(h.portal.textContent).toContain(destination.id);
+  expect(h.portal.textContent).toContain(published.url);
+  prepare.mockResolvedValueOnce({
+    ...prepared(),
+    revision: 4,
+    publicationId: 'later',
+  });
+  publish.mockResolvedValueOnce({
+    ...published,
+    publicationId: 'later',
+    url: destination.id + '/later/index.html',
+  });
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain('Publication outcome unknown');
+  expect(h.portal.textContent).toContain(published.url);
+  expect(h.portal.textContent).toContain('/later/index.html');
 });
 
 it('keeps the unknown outcome after closing and reopening the dialog', async () => {
@@ -611,7 +658,9 @@ it('keeps the destination visible when a forced re-prepare fails', async () => {
   expect(h.portal.textContent).toContain(
     'Could not check publication. Try again.',
   );
-  expect(h.portal.textContent).toContain(destination.id);
+  expect(h.portal.textContent).toContain(published.url);
+  expect(h.portal.textContent).toContain('Publication outcome unknown');
+  expect(publish).toHaveBeenCalledOnce();
 });
 
 it('focuses the review content and then the published result', async () => {
@@ -756,3 +805,87 @@ it('keeps the published link when reopening after a failed draft reload', async 
   );
   await vi.waitFor(() => expect(h.portal.textContent).toContain(published.url));
 });
+
+it.each([502, 504])(
+  'retains the attempted path after HTTP %i and a later success',
+  async (status) => {
+    await mount();
+    prepare
+      .mockResolvedValueOnce(prepared())
+      .mockResolvedValueOnce({ ...prepared(), publicationId: 'another' });
+    publish.mockRejectedValueOnce({ status }).mockResolvedValueOnce({
+      ...published,
+      publicationId: 'another',
+      url: destination.id + '/another/index.html',
+    });
+    await click(review);
+    await click(confirm);
+    expect(h.portal.textContent).toContain('Publication outcome unknown');
+    expect(h.portal.textContent).toContain(published.url);
+    expect(h.portal.textContent).not.toContain('Copy link');
+    expect(publish).toHaveBeenCalledOnce();
+    await click(review);
+    await click(confirm);
+    expect(h.portal.textContent).toContain(published.url);
+    expect(h.portal.textContent).toContain('/another/index.html');
+    expect(publish).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(['unknown', 'failed'])(
+  'keeps the %s publication after deleting and replacing its draft',
+  async (kind) => {
+    function Host() {
+      const report = useSessionReport({ ...target, cwd: '/test' });
+      return (
+        <>
+          <button onClick={report.openFromHeader}>Open report</button>
+          {report.editor}
+        </>
+      );
+    }
+    const open = async () => {
+      await act(async () => h.host.querySelector('button')!.click());
+      await vi.waitFor(() =>
+        expect(h.portal.querySelector('input')).not.toBeNull(),
+      );
+    };
+    await h.render(<Host />);
+    await open();
+    prepare.mockResolvedValueOnce(prepared());
+    publish.mockResolvedValueOnce(
+      kind === 'unknown'
+        ? { publicationId: 'pub', status: 'unknown' }
+        : { ...published, registration: 'failed' },
+    );
+    await click(review);
+    await click(confirm);
+    const prompt = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await click('Delete report?');
+    expect(prompt).toHaveBeenCalledWith(
+      expect.stringContaining('does not revoke'),
+    );
+    expect(remove).toHaveBeenCalledOnce();
+    get.mockResolvedValueOnce({ revision: 4, document: null });
+    await open();
+    expect(h.portal.textContent).toContain(published.url);
+    await act(async () =>
+      h.portal
+        .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+        .click(),
+    );
+    get.mockResolvedValueOnce({
+      revision: 5,
+      document: { ...doc, id: 'new', revision: 5 },
+    });
+    await open();
+    expect(h.portal.textContent).toContain(published.url);
+    expect(h.portal.textContent).toContain(
+      kind === 'unknown'
+        ? 'Publication outcome unknown'
+        : 'artifact registration failed',
+    );
+    expect(h.portal.textContent).toContain(review);
+    expect(publish).toHaveBeenCalledOnce();
+  },
+);

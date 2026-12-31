@@ -61,6 +61,9 @@ test('captures only selected snapshots and downloads the exact saved preview', a
   await dialog.screenshot({ path: info.outputPath('desktop.png') });
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByText(/Saved · v1/)).toBeVisible();
+  await expect(
+    dialog.getByRole('button', { name: 'Review publication' }),
+  ).toHaveCount(0);
   expect(document).toMatchObject({
     blocks: [
       { type: 'table', scope: { actualRows: 2, sourceType: 'Markdown' } },
@@ -290,7 +293,12 @@ test('reviews a saved report before explicit public publication and retains the 
       exact: true,
     }),
   ).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Copy link' })).toBeVisible();
+  const copy = dialog.getByRole('button', { name: 'Copy link · v3' });
+  await copy.scrollIntoViewIfNeeded();
+  await expect(copy).toBeInViewport();
+  expect(
+    await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
   await dialog.screenshot({ path: info.outputPath('publication-result.png') });
   expect(confirmations).toEqual([{ publicationId, revision, confirmed: true }]);
 });

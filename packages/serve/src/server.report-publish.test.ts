@@ -9,6 +9,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   stat,
   symlink,
@@ -21,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import type { Request, Response } from 'express';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { LocalPublisher } from '@qwen-code/qwen-code-core/tools/artifact/local-publisher.js';
 import * as storage from '@qwen-code/qwen-code-core/services/session-report-storage.js';
 import { ReportValidationError } from '@qwen-code/web-templates';
 import { ReportPublicationPreflight } from './server/report-publication.js';
@@ -117,10 +119,11 @@ async function setup(
       ownerGeneration = value;
     },
   };
-  bridge.reportArtifactOwner = () => ({
-    generation: ownerGeneration,
-    register,
-  });
+  bridge.reportArtifactOwner = (sessionId) => {
+    if (sessionId !== id) throw new SessionNotFoundError(sessionId);
+    return { generation: ownerGeneration, register };
+  };
+  const secondaryRegister = vi.fn(async () => 'secondary-artifact');
   const guard = createWorkspaceGenerationGuard();
   const runtime = makeWorkspaceRuntimeForTest({
     workspaceId: 'primary',
@@ -147,10 +150,10 @@ async function setup(
         };
       },
     });
-    secondaryBridge.reportArtifactOwner = () => ({
-      generation: ownerGeneration,
-      register,
-    });
+    secondaryBridge.reportArtifactOwner = (sessionId) => {
+      if (sessionId !== secondaryId) throw new SessionNotFoundError(sessionId);
+      return { generation: 'secondary-live', register: secondaryRegister };
+    };
     secondary = makeWorkspaceRuntimeForTest({
       workspaceId: 'secondary',
       workspaceCwd: WS_DIFFERENT,
@@ -215,6 +218,7 @@ async function setup(
     guard,
     runtime,
     secondary,
+    secondaryRegister,
     register,
     owner,
     post,
@@ -544,6 +548,155 @@ const ossGrant = {
   acl: 'private',
 } as const;
 
+it('uses only the live owner workspace for OSS delivery and registration', async () => {
+  const {
+    api,
+    authorize,
+    secondary,
+    secondaryUrl,
+    register,
+    secondaryRegister,
+  } = await setup({ secondary: true });
+  authorize.mockReturnValue(ossGrant);
+  const put = vi.fn<typeof fetch>().mockResolvedValue(new Response(null));
+  vi.stubGlobal('fetch', put);
+  vi.stubEnv('OSS_ACCESS_KEY_ID', 'parent');
+  vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'parent');
+  Object.assign(secondary!.env, { mode: 'runtime-overlay' });
+  const post = (action: string, body: object) =>
+    api.post(`${secondaryUrl}/${action}`).set(headers).send(body);
+  const prepare = () => post('prepare', { expectedRevision: 1 }).expect(200);
+  const confirm = (publicationId: string) =>
+    post('publish', { publicationId, revision: 1, confirmed: true });
+  const missing = await prepare();
+  await confirm(missing.body.publicationId).expect(500);
+  expect(put).not.toHaveBeenCalled();
+  Object.assign(secondary!.env, {
+    effectiveEnv: {
+      OSS_ACCESS_KEY_ID: 'secondary',
+      OSS_ACCESS_KEY_SECRET: 'secondary',
+    },
+  });
+  const ready = await prepare();
+  const { body } = await confirm(ready.body.publicationId).expect(200);
+  expect(body.artifactId).toBe('secondary-artifact');
+  expect(put).toHaveBeenCalledExactlyOnceWith(
+    body.url,
+    expect.objectContaining({
+      headers: expect.objectContaining({
+        Authorization: expect.stringMatching(/^OSS secondary:/),
+      }),
+    }),
+  );
+  expect(secondaryRegister).toHaveBeenCalledExactlyOnceWith(
+    body.url,
+    document.title,
+  );
+  expect(register).not.toHaveBeenCalled();
+});
+
+it.each([403, 408, 503])(
+  'distinguishes OSS refusal from uncertainty for HTTP %i',
+  async (status) => {
+    const { authorize, prepare, confirm, register } = await setup();
+    authorize.mockReturnValue(ossGrant);
+    vi.stubEnv('OSS_ACCESS_KEY_ID', 'fixture');
+    vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
+    const put = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status }));
+    vi.stubGlobal('fetch', put);
+    const {
+      body: { publicationId },
+    } = await prepare().expect(200);
+    if (status === 403) {
+      await confirm(publicationId).expect(500, {
+        code: 'report_destination_unavailable',
+        error: 'report_destination_unavailable',
+      });
+    } else {
+      await confirm(publicationId).expect(200, {
+        publicationId,
+        status: 'unknown',
+      });
+    }
+    await confirm(publicationId).expect(409);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(register).not.toHaveBeenCalled();
+  },
+);
+
+it('stops before local delivery when permission changes during draft release', async () => {
+  const { authorize, prepare, confirm, register, artifacts } = await setup();
+  const { body } = await prepare().expect(200);
+  const lockDraft = storage.lockDraft;
+  vi.spyOn(storage, 'lockDraft').mockImplementationOnce(async (file) => {
+    const lock = await lockDraft(file);
+    return {
+      ...lock,
+      async release() {
+        await lock.release();
+        authorize.mockReturnValue(undefined);
+      },
+    };
+  });
+  await confirm(body.publicationId).expect(403);
+  expect(register).not.toHaveBeenCalled();
+  await expect(stat(artifacts)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('removes incomplete local output and reports a definite write failure', async () => {
+  const { prepare, confirm, register, artifacts } = await setup();
+  const { body } = await prepare().expect(200);
+  vi.spyOn(LocalPublisher.prototype, 'publish').mockImplementationOnce(
+    async ({ id }) => {
+      await writeFile(path.join(artifacts, id, 'index.html'), 'incomplete');
+      throw new Error('write failed');
+    },
+  );
+  const failed = await confirm(body.publicationId).expect(500);
+  expect(failed.body.code).toBe('report_destination_unavailable');
+  expect(await readdir(artifacts)).toEqual([]);
+  expect(register).not.toHaveBeenCalled();
+});
+
+it.each(['missing', 'deleted'])(
+  'returns 404 for a %s draft before delivery',
+  async (state) => {
+    const { api, prepare, confirm, register, artifacts, draftFile } =
+      await setup();
+    const { body } = await prepare().expect(200);
+    if (state === 'deleted') {
+      await api
+        .delete(url)
+        .set(headers)
+        .send({ expectedRevision: 1 })
+        .expect(200);
+    } else {
+      await rm(path.dirname(draftFile), { recursive: true });
+    }
+    const missing = { code: 'report_not_found', error: 'report_not_found' };
+    await prepare().expect(404, missing);
+    await confirm(body.publicationId).expect(404, missing);
+    expect(register).not.toHaveBeenCalled();
+    await expect(stat(artifacts)).rejects.toMatchObject({ code: 'ENOENT' });
+  },
+);
+
+it('reports unsupported chart metadata separately from credential warnings', async () => {
+  const { prepare } = await setup();
+  vi.spyOn(
+    ReportPublicationPreflight.prototype,
+    'prepare',
+  ).mockImplementationOnce(() => {
+    throw new Error('report-image-metadata');
+  });
+  await prepare().expect(422, {
+    code: 'report_image_metadata',
+    error: 'report_image_metadata',
+  });
+});
+
 it('answers a definite destination error before an OSS upload without credentials', async () => {
   const { authorize, prepare, confirm, register } = await setup();
   authorize.mockReturnValue(ossGrant);
@@ -582,25 +735,32 @@ it('returns the replacement envelope for a saved legacy draft', async () => {
   });
 });
 
-it('rejects an unusable local destination during prepare without creating it', async () => {
-  const { artifacts, prepare } = await setup();
-  await mkdir(artifacts, { recursive: true });
-  await chmod(artifacts, 0o755);
-  await prepare().expect(422, {
-    code: 'report_destination_unavailable',
-    error: 'report_destination_unavailable',
-  });
-  await expect(stat(artifacts)).resolves.toBeDefined();
-});
+it.skipIf(process.platform === 'win32')(
+  'leaves an unusable local destination untouched during prepare',
+  async () => {
+    const { artifacts, prepare } = await setup();
+    await mkdir(artifacts, { recursive: true });
+    await chmod(artifacts, 0o755);
+    await prepare().expect(422, {
+      code: 'report_destination_unavailable',
+      error: 'report_destination_unavailable',
+    });
+    expect((await stat(artifacts)).mode & 0o777).toBe(0o755);
+    expect(await readdir(artifacts)).toEqual([]);
+  },
+);
 
-it('re-checks the local destination mode before publish', async () => {
-  const { artifacts, prepare, confirm, register } = await setup();
-  const { body } = await prepare().expect(200);
-  await mkdir(artifacts, { recursive: true });
-  await chmod(artifacts, 0o755);
-  await confirm(body.publicationId).expect(403);
-  expect(register).not.toHaveBeenCalled();
-});
+it.skipIf(process.platform === 'win32')(
+  're-checks the local destination mode before publish',
+  async () => {
+    const { artifacts, prepare, confirm, register } = await setup();
+    const { body } = await prepare().expect(200);
+    await mkdir(artifacts, { recursive: true });
+    await chmod(artifacts, 0o755);
+    await confirm(body.publicationId).expect(403);
+    expect(register).not.toHaveBeenCalled();
+  },
+);
 
 it('maps credential rejection to 422 and stale revisions to 409', async () => {
   const { api, post } = await setup();

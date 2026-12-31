@@ -4527,25 +4527,26 @@ describe('createAcpSessionBridge', () => {
   it('registers published reports without tool or turn attribution', async () => {
     const { channel, agent } = makeChannel();
     const bridge = makeBridge({ channelFactory: async () => channel });
-    const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const sid = session.sessionId;
     try {
       const url = 'file:///private/reports/one/index.html';
       const forged = { title: 'report', storage: 'published', url } as const;
-      await expect(
-        bridge.addSessionArtifact(sessionId, forged),
-      ).rejects.toThrow();
+      await expect(bridge.addSessionArtifact(sid, forged)).rejects.toThrow();
       const calls = agent.extMethodCalls.length;
-      const owner = bridge.reportArtifactOwner!(sessionId);
-      const id = await owner.register(url, 'report');
-      const { artifacts } = await bridge.getSessionArtifacts(sessionId);
+      const { register, generation } = bridge.reportArtifactOwner!(sid);
+      expect(generation).toBeTruthy();
+      expect(bridge.reportArtifactOwner!(sid).generation).toBe(generation);
+      const id = await register(url, 'report');
+      const { artifacts } = await bridge.getSessionArtifacts(sid);
       expect(artifacts).toHaveLength(1);
       expect(artifacts[0]).toMatchObject({ id, url, storage: 'published' });
       expect(artifacts[0].retention).toBe('ephemeral');
       expect(artifacts[0].turnId).toBeUndefined();
       expect(artifacts[0].toolCallId).toBeUndefined();
       const remote = 'https://example.com/reports/one/index.html';
-      await owner.register(remote, 'remote');
-      await expect(owner.register(remote, 'replace')).rejects.toThrow();
+      await register(remote, 'remote');
+      await expect(register(remote, 'replace')).rejects.toThrow();
       expect(agent.extMethodCalls).toHaveLength(calls);
       expect(agent.promptCalls).toHaveLength(0);
     } finally {
