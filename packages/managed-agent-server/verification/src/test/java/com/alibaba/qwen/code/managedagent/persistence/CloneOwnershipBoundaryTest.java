@@ -10,6 +10,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.transaction.TransactionSystemException;
 
 import javax.sql.DataSource;
@@ -47,6 +48,23 @@ class CloneOwnershipBoundaryTest {
     @Test
     void flywayUpgrade() throws Exception {
         checkFlywayUpgrade(h2Source());
+    }
+
+    @Test
+    void freshSeedWithManualCommit() throws SQLException {
+        checkFreshSeedWithManualCommit(h2Source());
+    }
+
+    static void checkFreshSeedWithManualCommit(DataSource source) throws SQLException {
+        try (var connection = source.getConnection()) {
+            connection.setAutoCommit(false);
+            ManagedSchema.initialize(new SingleConnectionDataSource(connection, true));
+        }
+
+        var jdbc = new JdbcTemplate(source);
+        assertThat(jdbc.queryForList("SELECT generation FROM ma_clone_gate"
+                + " WHERE domain_id=1 AND approved_digest IS NULL", Long.class)).containsExactly(0L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_clone_claim", Long.class)).isZero();
     }
 
     static void checkInputBoundaries(DataSource source) throws Exception {

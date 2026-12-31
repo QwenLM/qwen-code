@@ -3,6 +3,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.sql.SQLException;
+
 class CloneOwnershipBoundaryMySqlIT {
     @RegisterExtension
     static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
@@ -25,5 +27,10 @@ class CloneOwnershipBoundaryMySqlIT {
     @Test
     void flywayUpgrade() throws Exception {
         CloneOwnershipBoundaryTest.checkFlywayUpgrade(database.source());
+    }
+
+    @Test
+    void freshSeedWithManualCommit() throws SQLException {
+        CloneOwnershipBoundaryTest.checkFreshSeedWithManualCommit(database.source());
     }
 }
