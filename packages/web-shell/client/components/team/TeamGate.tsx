@@ -7,17 +7,19 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { TeamAccount, TeamLogin, type TeamUser } from './TeamLogin';
 import { TeamMembers } from './TeamMembers';
+import { getTeamCopy } from './team-copy';
 import styles from './TeamGate.module.css';
 import AppStyles from '../../App.module.css';
-import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import {
+  I18nProvider,
+  languageDirection,
+  type WebShellLanguage,
+} from '../../i18n';
 import { WebShellThemeId } from '../../themeContext';
 import { useCareMode } from '../../care-mode/useCareMode';
-import {
-  readAppearance,
-  readMode,
-  resolveMode,
-} from '../../themes/browser-theme';
+import { useBrowserAppearance } from '../../themes/useBrowserAppearance';
 import { editStyle, resolvePreset } from '../../themes/presets';
+import { setMemoryDaemonToken } from '../../config/daemon';
 
 interface TeamGateProps {
   bootstrapToken?: string;
@@ -26,8 +28,7 @@ interface TeamGateProps {
 }
 
 export function TeamGate(props: TeamGateProps) {
-  const theme = resolveMode(readMode());
-  const appearance = readAppearance();
+  const { theme, appearance } = useBrowserAppearance();
   const { enabled: careMode } = useCareMode();
   const presetId = resolvePreset(theme, appearance[theme]);
   const gateStyle = editStyle(
@@ -40,7 +41,7 @@ export function TeamGate(props: TeamGateProps) {
     <I18nProvider language={props.language}>
       <div
         lang={props.language}
-        dir={props.language === 'ar' ? 'rtl' : 'ltr'}
+        dir={languageDirection(props.language)}
         data-web-shell-root
         data-web-shell-shadcn
         data-web-shell-gate
@@ -57,13 +58,24 @@ export function TeamGate(props: TeamGateProps) {
 }
 
 function TeamSession({ bootstrapToken, children, language }: TeamGateProps) {
+  const copy = getTeamCopy(language);
   const [session, setSession] = useState<{ user: TeamUser; token: string }>();
   const [workspace, setWorkspace] = useState(false);
+  const [workspaceNode, setWorkspaceNode] = useState<{
+    token: string;
+    node: ReactNode;
+  }>();
   const [setup, setSetup] = useState(bootstrapToken);
   const logout = useCallback(() => {
     setWorkspace(false);
+    setWorkspaceNode(undefined);
     setSession(undefined);
   }, []);
+  useEffect(() => {
+    if (!session) return;
+    setMemoryDaemonToken(session.token);
+    return () => setMemoryDaemonToken(undefined);
+  }, [session]);
   useEffect(() => {
     if (!session) return;
     const controller = new AbortController();
@@ -86,7 +98,6 @@ function TeamSession({ bootstrapToken, children, language }: TeamGateProps) {
       window.removeEventListener('focus', check);
     };
   }, [session, logout]);
-  const zh = language.startsWith('zh');
   if (!session)
     return (
       <TeamLogin
@@ -99,6 +110,8 @@ function TeamSession({ bootstrapToken, children, language }: TeamGateProps) {
     );
   const { user, token } = session;
   const admin = user.role === 'ADMIN';
+  const retainWorkspace = admin && workspaceNode?.token === token;
+  const showWorkspace = retainWorkspace && workspace;
   return (
     <div className={styles.page}>
       {admin && (
@@ -108,29 +121,35 @@ function TeamSession({ bootstrapToken, children, language }: TeamGateProps) {
             aria-pressed={!workspace}
             onClick={() => setWorkspace(false)}
           >
-            {zh ? '团队与账号' : 'Team & account'}
+            {copy.gate.teamAccount}
           </button>
           <button
             type="button"
             aria-pressed={workspace}
-            onClick={() => setWorkspace(true)}
+            onClick={() => {
+              if (workspaceNode?.token !== token) {
+                setWorkspaceNode({ token, node: children(token) });
+              }
+              setWorkspace(true);
+            }}
           >
-            {zh ? '工作区' : 'Workspaces'}
+            {copy.gate.workspaces}
           </button>
         </nav>
       )}
-      {admin && workspace ? (
-        <div className={styles.shell}>{children(token)}</div>
-      ) : (
+      {retainWorkspace && (
+        <div
+          className={styles.shell}
+          hidden={!showWorkspace}
+          style={showWorkspace ? undefined : { display: 'none' }}
+        >
+          {workspaceNode.node}
+        </div>
+      )}
+      {(!admin || !showWorkspace) && (
         <div className={styles.account}>
           <TeamAccount user={user} token={token} onLogout={logout}>
-            {!admin && (
-              <p>
-                {zh
-                  ? '当前预览版仅开放个人账号管理，工作区尚未开放。'
-                  : 'This preview supports account management only. Workspace access is not available yet.'}
-              </p>
-            )}
+            {!admin && <p>{copy.gate.memberNotice}</p>}
           </TeamAccount>
           {admin && <TeamMembers token={token} onUnauthorized={logout} />}
         </div>

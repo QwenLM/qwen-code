@@ -14,7 +14,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { TeamAccount, TeamLogin, type TeamUser } from './TeamLogin';
 
 const user: TeamUser = {
@@ -64,7 +64,12 @@ it.each([undefined, 'bootstrap'])(
     if (bootstrapToken)
       expect(screen.queryByLabelText('初始化令牌')).toBeNull();
     else fill('初始化令牌', 'bootstrap');
-    fill(/新密码/, password);
+    const input = screen.getByLabelText('新密码');
+    expect(
+      document.getElementById(input.getAttribute('aria-describedby')!),
+    ).not.toBeNull();
+    fill('新密码', password);
+    fill('确认密码', password);
     click('设置并登录');
     await waitFor(() => expect(onLogin).toHaveBeenCalledWith(user, token));
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -96,10 +101,16 @@ it.each([true, false])(
       </I18nProvider>,
     );
     const input = await screen.findByLabelText<HTMLInputElement>(
-      needsSetup ? /^New password/ : 'Password',
+      needsSetup ? 'New password' : 'Password',
     );
     expect(input.hasAttribute('maxlength')).toBe(false);
     if (!needsSetup) fill('Username', user.username);
+    else {
+      const describedBy = input.getAttribute('aria-describedby');
+      expect(document.getElementById(describedBy!)?.textContent).toBe(
+        '12–128 characters',
+      );
+    }
     const submit = needsSetup ? 'Set password and sign in' : 'Sign in';
     for (const value of [
       '🦊'.repeat(11),
@@ -107,11 +118,21 @@ it.each([true, false])(
       'a'.repeat(11) + '\ud800',
     ]) {
       fireEvent.change(input, { target: { value } });
+      if (needsSetup) {
+        fireEvent.change(screen.getByLabelText('Confirm password'), {
+          target: { value },
+        });
+      }
       click(submit);
       await screen.findByRole('alert');
       expect(fetchMock).toHaveBeenCalledTimes(1);
     }
     fireEvent.change(input, { target: { value: unicodePassword } });
+    if (needsSetup) {
+      fireEvent.change(screen.getByLabelText('Confirm password'), {
+        target: { value: unicodePassword },
+      });
+    }
     click(submit);
     await waitFor(() => expect(onLogin).toHaveBeenCalledWith(user, token));
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -125,6 +146,29 @@ it.each([true, false])(
     );
   },
 );
+
+it('requires matching confirmation before setup and exposes the hint by description', async () => {
+  const onLogin = vi.fn();
+  fetchMock.mockResolvedValueOnce(Response.json({ needsSetup: true }));
+  render(
+    <I18nProvider language="en">
+      <TeamLogin bootstrapToken="bootstrap" onLogin={onLogin} />
+    </I18nProvider>,
+  );
+  await screen.findByRole('heading', { name: 'Set administrator password' });
+  const input = screen.getByLabelText('New password');
+  const hint = input.getAttribute('aria-describedby');
+  expect(document.getElementById(hint!)?.textContent).toBe('12–128 characters');
+  expect(screen.getByLabelText('Confirm password')).toBeTruthy();
+  fill('New password', 'password-12345');
+  fill('Confirm password', 'different-12345');
+  click('Set password and sign in');
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Setup failed. Check your bootstrap token and password.',
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(onLogin).not.toHaveBeenCalled();
+});
 
 it('retries status and never sends the bootstrap token on login', async () => {
   const onLogin = vi.fn();
@@ -163,6 +207,86 @@ it('retries status and never sends the bootstrap token on login', async () => {
     }),
   );
 });
+
+it.each([
+  [
+    429,
+    { error: 'rate_limited' },
+    'Too many attempts. Wait a minute and try again.',
+  ],
+  [
+    403,
+    { error: 'forbidden' },
+    'Request blocked by the origin check. Open the sign-in page from its local address.',
+  ],
+] as const)(
+  'shows a distinct login failure for HTTP %s',
+  async (status, payload, message) => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ needsSetup: false }))
+      .mockResolvedValueOnce(Response.json(payload, { status }));
+    render(
+      <I18nProvider language="en">
+        <TeamLogin onLogin={vi.fn()} />
+      </I18nProvider>,
+    );
+    await screen.findByRole('heading', { name: 'Team sign in' });
+    fill('Username', user.username);
+    fill('Password', password);
+    click('Sign in');
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+  },
+);
+
+it('shows setup completion distinctly from a generic setup failure', async () => {
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ needsSetup: true }))
+    .mockResolvedValueOnce(
+      Response.json({ error: 'conflict' }, { status: 409 }),
+    );
+  render(
+    <I18nProvider language="en">
+      <TeamLogin bootstrapToken="bootstrap" onLogin={vi.fn()} />
+    </I18nProvider>,
+  );
+  await screen.findByRole('heading', { name: 'Set administrator password' });
+  fill('New password', password);
+  fill('Confirm password', password);
+  click('Set password and sign in');
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Setup is already complete. Sign in instead.',
+  );
+});
+
+it.each([
+  ['zh-TW', '設定管理員密碼', '確認密碼', '設定並登入'],
+  ['ja', '管理者パスワードを設定', 'パスワードの確認', '設定してサインイン'],
+  [
+    'ru',
+    'Задать пароль администратора',
+    'Подтвердите пароль',
+    'Задать пароль и войти',
+  ],
+  [
+    'ar',
+    'تعيين كلمة مرور المدير',
+    'تأكيد كلمة المرور',
+    'تعيين كلمة المرور وتسجيل الدخول',
+  ],
+] as const)(
+  'localizes the setup form for %s',
+  async (language: WebShellLanguage, heading, confirm, submit) => {
+    fetchMock.mockResolvedValueOnce(Response.json({ needsSetup: true }));
+    render(
+      <I18nProvider language={language}>
+        <TeamLogin bootstrapToken="bootstrap" onLogin={vi.fn()} />
+      </I18nProvider>,
+    );
+    await screen.findByRole('heading', { name: heading });
+    expect(screen.getByLabelText(confirm)).toBeTruthy();
+    expect(screen.getByRole('button', { name: submit })).toBeTruthy();
+  },
+);
 
 it('shows the account and management entry and signs out with the session token', async () => {
   const onLogout = vi.fn();
@@ -206,7 +330,8 @@ it.each(['logout', 'password'] as const)(
     } else {
       click('Change password');
       fill('Current password', password);
-      fill(/^New password/, 'b'.repeat(12));
+      fill('New password', 'b'.repeat(12));
+      fill('Confirm password', 'b'.repeat(12));
       click('Save and sign out');
     }
     await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
@@ -227,11 +352,31 @@ it('shows an alert instead of signing out when the current password is wrong', a
   );
   click('Change password');
   fill('Current password', password);
-  fill(/^New password/, 'b'.repeat(12));
+  fill('New password', 'b'.repeat(12));
+  fill('Confirm password', 'b'.repeat(12));
   click('Save and sign out');
-  await screen.findByRole('alert');
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Current password is incorrect.',
+  );
   expect(onLogout).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('requires matching confirmation before changing the password', async () => {
+  const onLogout = vi.fn();
+  render(
+    <I18nProvider language="en">
+      <TeamAccount user={user} token={token} onLogout={onLogout} />
+    </I18nProvider>,
+  );
+  click('Change password');
+  fill('Current password', password);
+  fill('New password', 'b'.repeat(12));
+  fill('Confirm password', 'c'.repeat(12));
+  click('Save and sign out');
+  await screen.findByRole('alert');
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(onLogout).not.toHaveBeenCalled();
 });
 
 it('clears the local session when the logout request fails offline', async () => {
@@ -269,7 +414,7 @@ it('blocks duplicate sign-out and ignores completion after unmount', async () =>
   expect(onLogout).not.toHaveBeenCalled();
 });
 
-it('checks both password fields by code point without truncating either', async () => {
+it('checks all password fields by code point without truncating either', async () => {
   const onLogout = vi.fn();
   fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
   render(
@@ -279,16 +424,22 @@ it('checks both password fields by code point without truncating either', async 
   );
   click('Change password');
   const next = '🦊'.repeat(128);
-  for (const label of ['Current password', /^New password/]) {
+  for (const label of [
+    'Current password',
+    'New password',
+    'Confirm password',
+  ]) {
     expect(screen.getByLabelText(label).hasAttribute('maxlength')).toBe(false);
   }
   fill('Current password', '🦊'.repeat(11));
-  fill(/New password/, password);
+  fill('New password', password);
+  fill('Confirm password', password);
   click('Save and sign out');
   await screen.findByRole('alert');
   expect(fetchMock).not.toHaveBeenCalled();
   fill('Current password', unicodePassword);
-  fill(/New password/, next);
+  fill('New password', next);
+  fill('Confirm password', next);
   click('Save and sign out');
   await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
   expect(fetchMock).toHaveBeenCalledWith(
@@ -317,15 +468,19 @@ it('validates password length and signs out only after a successful password cha
   click('Change password');
   fill('Current password', password);
   for (const length of [11, 129]) {
-    fill(/New password/, 'a'.repeat(length));
+    fill('New password', 'a'.repeat(length));
+    fill('Confirm password', 'a'.repeat(length));
     click('Save and sign out');
     await screen.findByRole('alert');
     expect(fetchMock).not.toHaveBeenCalled();
   }
   const next = 'b'.repeat(128);
-  fill(/New password/, next);
+  fill('New password', next);
+  fill('Confirm password', next);
   click('Save and sign out');
-  await screen.findByRole('alert');
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Current password is incorrect.',
+  );
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(onLogout).not.toHaveBeenCalled();
   click('Save and sign out');

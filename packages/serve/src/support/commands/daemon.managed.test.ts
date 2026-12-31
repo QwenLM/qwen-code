@@ -916,9 +916,10 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       vi.stubEnv('QWEN_SERVER_TOKEN', 'setup-only');
       const detail = vi.fn(async () => DAEMON_DETAIL_AUTH_REQUIRED);
       probe.mockResolvedValueOnce(Response.json({ needsSetup: true }));
-      expect(
-        await waitForDaemonReady(record, undefined, 0, 1, detail),
-      ).toContain('Team setup could not be verified');
+      expect(await waitForDaemonReady(record, undefined, 0, 1, detail)).toEqual(
+        { status: 'ok', issues: [] },
+      );
+      probe.mockResolvedValueOnce(Response.json({ needsSetup: false }));
       expect(await waitForDaemonReady(record, undefined, 0, 1, detail)).toEqual(
         { status: 'ok', issues: [] },
       );

@@ -9,6 +9,7 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { readTeamPassword } from './team-password';
+import { getTeamCopy, type TeamCopy } from './team-copy';
 import styles from './TeamLogin.module.css';
 
 export type TeamUser = {
@@ -26,6 +27,14 @@ class TeamRequestError extends Error {
     super(message);
   }
 }
+
+type AuthFailure =
+  | 'invalid'
+  | 'password'
+  | 'rate'
+  | 'conflict'
+  | 'origin'
+  | 'generic';
 
 async function request(
   action: 'status' | 'login' | 'setup' | 'password' | 'logout',
@@ -54,9 +63,9 @@ async function request(
 }
 
 function useAuthAction() {
-  const zh = useI18n().language.startsWith('zh');
+  const language = useI18n().language;
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<AuthFailure>();
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -64,42 +73,96 @@ function useAuthAction() {
     if (pending.current) return;
     pending.current = new AbortController();
     setBusy(true);
-    setFailed(false);
+    setFailure(undefined);
     try {
       await action(pending.current.signal);
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      if (error instanceof TeamRequestError) {
+        if (error.status === 429) setFailure('rate');
+        else if (error.status === 409) setFailure('conflict');
+        else if (error.status === 403) setFailure('origin');
+        else if (error.status === 401) setFailure('invalid');
+        else if (error.message === 'invalid_password') setFailure('password');
+        else setFailure('generic');
+      } else {
+        setFailure('generic');
+      }
     } finally {
       pending.current = null;
       setBusy(false);
     }
   }
-  return { zh, busy, failed, run };
+  return { language, busy, failure, run };
 }
 
-function PasswordField({ current = false }: { current?: boolean }) {
-  const zh = useI18n().language.startsWith('zh');
+function loginFailureMessage(
+  failure: AuthFailure | undefined,
+  setup: boolean,
+  copy: TeamCopy,
+) {
+  if (failure === 'rate') return copy.login.rateLimited;
+  if (failure === 'origin') return copy.login.originBlocked;
+  if (failure === 'conflict' && setup) return copy.login.setupComplete;
+  return setup ? copy.login.setupFailed : copy.login.signInFailed;
+}
+
+function accountFailureMessage(
+  failure: AuthFailure | undefined,
+  copy: TeamCopy,
+) {
+  if (failure === 'password') return copy.account.wrongPassword;
+  if (failure === 'rate') return copy.account.rateLimited;
+  if (failure === 'origin') return copy.account.originBlocked;
+  return copy.account.failed;
+}
+
+function PasswordField({
+  current = false,
+  confirm = false,
+  variant = 'login',
+}: {
+  current?: boolean;
+  confirm?: boolean;
+  variant?: 'login' | 'account';
+}) {
+  const copy = getTeamCopy(useI18n().language);
+  const id = useId();
   const hint = useId();
+  const strings =
+    variant === 'account'
+      ? {
+          current: copy.account.currentPassword,
+          next: copy.account.newPassword,
+          confirm: copy.account.confirmPassword,
+          hint: copy.account.passwordHint,
+        }
+      : {
+          current: copy.login.currentPassword,
+          next: copy.login.newPassword,
+          confirm: copy.login.confirmPassword,
+          hint: copy.login.passwordHint,
+        };
   return (
-    <label>
-      {current
-        ? zh
-          ? '当前密码'
-          : 'Current password'
-        : zh
-          ? '新密码'
-          : 'New password'}
+    <div className={styles.field}>
+      <label htmlFor={id}>
+        {current ? strings.current : confirm ? strings.confirm : strings.next}
+      </label>
       <Input
-        name={current ? 'currentPassword' : 'password'}
+        id={id}
+        name={
+          current ? 'currentPassword' : confirm ? 'confirmPassword' : 'password'
+        }
         type="password"
         autoComplete={current ? 'current-password' : 'new-password'}
         required
         aria-describedby={current ? undefined : hint}
       />
       {!current && (
-        <small id={hint}>{zh ? '12–128 个字符' : '12–128 characters'}</small>
+        <small id={hint} className="text-muted-foreground">
+          {strings.hint}
+        </small>
       )}
-    </label>
+    </div>
   );
 }
 
@@ -110,7 +173,8 @@ export function TeamLogin({
   bootstrapToken?: string;
   onLogin: (user: TeamUser, token: string) => void;
 }) {
-  const { zh, busy, failed, run } = useAuthAction();
+  const { language, busy, failure, run } = useAuthAction();
+  const copy = getTeamCopy(language);
   const [setup, setSetup] = useState<boolean>();
   const [retry, setRetry] = useState(0);
   const [statusFailed, setStatusFailed] = useState(false);
@@ -135,19 +199,13 @@ export function TeamLogin({
       <div className={styles.login}>
         {statusFailed ? (
           <>
-            <p role="alert">
-              {zh
-                ? '无法获取团队登录状态。'
-                : 'Could not load team sign-in status.'}
-            </p>
+            <p role="alert">{copy.login.statusFailed}</p>
             <Button onClick={() => setRetry(retry + 1)}>
-              {zh ? '重试' : 'Retry'}
+              {copy.login.retry}
             </Button>
           </>
         ) : (
-          <p role="status">
-            {zh ? '正在检查登录状态…' : 'Checking sign-in status…'}
-          </p>
+          <p role="status">{copy.login.checking}</p>
         )}
       </div>
     );
@@ -160,13 +218,23 @@ export function TeamLogin({
       aria-busy={busy}
       onSubmit={(event) => {
         event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        const password = readTeamPassword(event.currentTarget);
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const password = readTeamPassword(form);
+        const confirmPassword = setup
+          ? readTeamPassword(form, 'confirmPassword')
+          : undefined;
         const username = String(data.get('username') ?? '').trim();
         const key =
           bootstrap || String(data.get('bootstrapToken') ?? '').trim();
         void run(async (signal) => {
-          if (!(setup ? key : username) || !password) throw new Error();
+          if (
+            !(setup ? key : username) ||
+            !password ||
+            (setup && confirmPassword !== password)
+          ) {
+            throw new Error();
+          }
           const response = setup
             ? await request('setup', signal, { password }, key)
             : await request('login', signal, { username, password });
@@ -177,68 +245,58 @@ export function TeamLogin({
       }}
     >
       <h1 className="text-lg font-semibold">
-        {setup
-          ? zh
-            ? '设置管理员密码'
-            : 'Set administrator password'
-          : zh
-            ? '团队登录'
-            : 'Team sign in'}
+        {setup ? copy.login.setupHeading : copy.login.signInHeading}
       </h1>
       {setup ? (
         !bootstrap && (
-          <label>
-            {zh ? '初始化令牌' : 'Bootstrap token'}
+          <div className={styles.field}>
+            <label htmlFor="team-bootstrap-token">{copy.login.bootstrap}</label>
             <Input
+              id="team-bootstrap-token"
               type="password"
               autoComplete="off"
               name="bootstrapToken"
               required
             />
-          </label>
+          </div>
         )
       ) : (
-        <label>
-          {zh ? '用户名' : 'Username'}
-          <Input name="username" autoComplete="username" required />
-        </label>
+        <div className={styles.field}>
+          <label htmlFor="team-username">{copy.login.username}</label>
+          <Input
+            id="team-username"
+            name="username"
+            autoComplete="username"
+            required
+          />
+        </div>
       )}
       {setup ? (
-        <PasswordField />
+        <>
+          <PasswordField />
+          <PasswordField confirm />
+        </>
       ) : (
-        <label>
-          {zh ? '密码' : 'Password'}
+        <div className={styles.field}>
+          <label htmlFor="team-password">{copy.login.password}</label>
           <Input
+            id="team-password"
             name="password"
             type="password"
             autoComplete="current-password"
             required
           />
-        </label>
+        </div>
       )}
-      {failed && (
-        <p role="alert">
-          {setup
-            ? zh
-              ? '设置失败，请检查初始化令牌和密码。'
-              : 'Setup failed. Check your bootstrap token and password.'
-            : zh
-              ? '登录失败，请检查用户名和密码。'
-              : 'Sign-in failed. Check your username and password.'}
-        </p>
+      {failure && (
+        <p role="alert">{loginFailureMessage(failure, setup, copy)}</p>
       )}
       <Button type="submit" disabled={busy}>
         {busy
-          ? zh
-            ? '请稍候…'
-            : 'Please wait…'
+          ? copy.login.busy
           : setup
-            ? zh
-              ? '设置并登录'
-              : 'Set password and sign in'
-            : zh
-              ? '登录'
-              : 'Sign in'}
+            ? copy.login.setupSubmit
+            : copy.login.signInSubmit}
       </Button>
     </form>
   );
@@ -255,21 +313,12 @@ export function TeamAccount({
   onLogout: () => void;
   children?: ReactNode;
 }) {
-  const { zh, busy, failed, run } = useAuthAction();
+  const { language, busy, failure, run } = useAuthAction();
+  const copy = getTeamCopy(language);
   const [editing, setEditing] = useState(false);
-  const role =
-    user.role === 'ADMIN'
-      ? zh
-        ? '管理员'
-        : 'Administrator'
-      : zh
-        ? '成员'
-        : 'Member';
+  const role = user.role === 'ADMIN' ? copy.account.admin : copy.account.member;
   return (
-    <section
-      className={styles.account}
-      aria-label={zh ? '团队账户' : 'Team account'}
-    >
+    <section className={styles.account} aria-label={copy.account.aria}>
       <strong>
         {user.username} · {role}
       </strong>
@@ -282,7 +331,7 @@ export function TeamAccount({
         aria-expanded={editing}
         onClick={() => setEditing(!editing)}
       >
-        {zh ? '修改密码' : 'Change password'}
+        {copy.account.changePassword}
       </Button>
       <Button
         type="button"
@@ -300,7 +349,7 @@ export function TeamAccount({
           })
         }
       >
-        {zh ? '退出登录' : 'Sign out'}
+        {copy.account.signOut}
       </Button>
       {editing && (
         <form
@@ -308,13 +357,18 @@ export function TeamAccount({
           aria-busy={busy}
           onSubmit={(event) => {
             event.preventDefault();
-            const currentPassword = readTeamPassword(
-              event.currentTarget,
-              'currentPassword',
-            );
-            const password = readTeamPassword(event.currentTarget);
+            const form = event.currentTarget;
+            const currentPassword = readTeamPassword(form, 'currentPassword');
+            const password = readTeamPassword(form);
+            const confirmPassword = readTeamPassword(form, 'confirmPassword');
             void run(async (signal) => {
-              if (!currentPassword || !password) throw new Error();
+              if (
+                !currentPassword ||
+                !password ||
+                confirmPassword !== password
+              ) {
+                throw new Error();
+              }
               try {
                 const response = await request(
                   'password',
@@ -334,20 +388,15 @@ export function TeamAccount({
             });
           }}
         >
-          <PasswordField current />
-          <PasswordField />
+          <PasswordField current variant="account" />
+          <PasswordField variant="account" />
+          <PasswordField confirm variant="account" />
           <Button type="submit" disabled={busy}>
-            {zh ? '保存并退出登录' : 'Save and sign out'}
+            {copy.account.saveAndSignOut}
           </Button>
         </form>
       )}
-      {failed && (
-        <p role="alert">
-          {zh
-            ? '操作失败，请检查账户信息后重试。'
-            : 'Request failed. Check your account details and try again.'}
-        </p>
-      )}
+      {failure && <p role="alert">{accountFailureMessage(failure, copy)}</p>}
     </section>
   );
 }

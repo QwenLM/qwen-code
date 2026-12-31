@@ -9,15 +9,16 @@
   color: var(--card-foreground);
 }
 
-.form,
-.form label {
+.form {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   font-size: 0.875rem;
 }
 
-.form label {
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.375rem;
 }
 

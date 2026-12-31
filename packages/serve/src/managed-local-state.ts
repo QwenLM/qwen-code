@@ -1003,18 +1003,13 @@ export async function updateTeamUsers<T>(
   const result = lock.pending.then(async () => {
     const users = team.users.map((user) => ({ ...user }));
     const value = await mutate(users);
-    try {
-      const current = await readValidatedManagedLocalStateFile(directory);
-      if (!isDeepStrictEqual(current, state)) throw new Error('conflict');
-      const next = validateManagedLocalState({
-        ...state,
-        team: { ...team, users },
-      });
-      await writeState(directory, next);
-    } catch (error) {
-      if (error instanceof Error && error.message === 'state_full') throw error;
-      throw new Error('conflict');
-    }
+    const current = await readValidatedManagedLocalStateFile(directory);
+    if (!isDeepStrictEqual(current, state)) throw new Error('conflict');
+    const next = validateManagedLocalState({
+      ...state,
+      team: { ...team, users },
+    });
+    await writeState(directory, next);
     team.users = users;
     return value;
   });

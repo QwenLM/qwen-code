@@ -400,14 +400,20 @@ export async function startManagedLocalGateway(
       );
     }
     app.use(bearerAuth({ isOpen: () => false, verify: verifyAdmin }));
+    const teamAuthorized = (req: express.Request) =>
+      verifyAdmin(
+        /^Bearer +([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '',
+      );
     if (managedWebOptions.personalWorker) {
       managedWebOptions.personalWorker = {
         ...managedWebOptions.personalWorker,
-        authorized: (req) =>
-          verifyAdmin(
-            /^Bearer +([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1] ??
-              '',
-          ),
+        authorized: teamAuthorized,
+      };
+    }
+    if (managedWebOptions.workerManagement) {
+      managedWebOptions.workerManagement = {
+        ...managedWebOptions.workerManagement,
+        authorized: teamAuthorized,
       };
     }
   } else {
@@ -561,17 +567,11 @@ export async function startManagedLocalGateway(
       return;
     }
     if (teamAuth) {
-      // The Java ticket authenticates the upstream handshake, not the current team session.
-      const authorization = request.headers.authorization ?? '';
-      if (
-        !authorization.toLowerCase().startsWith('bearer ') ||
-        !verifyAdmin(authorization.slice(7).trimStart())
-      ) {
-        audit?.reject(401);
-        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-        socket.destroy();
-        return;
-      }
+      // Browser WebSocket handshakes cannot prove the current team session.
+      audit?.reject(401);
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
     }
 
     if (isTerminal) {

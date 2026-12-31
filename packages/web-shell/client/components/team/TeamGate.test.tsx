@@ -12,14 +12,24 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TeamGate } from './TeamGate';
+import type { WebShellLanguage } from '../../i18n';
+import { useBrowserAppearance } from '../../themes/useBrowserAppearance';
+import {
+  getDaemonAuthHeaders,
+  getDaemonToken,
+  setMemoryDaemonToken,
+} from '../../config/daemon';
 
 vi.mock('./TeamLogin', () => ({
   TeamLogin: ({
+    bootstrapToken,
     onLogin,
   }: {
+    bootstrapToken?: string;
     onLogin: (
       user: {
         actorId: string;
@@ -31,6 +41,7 @@ vi.mock('./TeamLogin', () => ({
     ) => void;
   }) => (
     <div>
+      <span data-testid="bootstrap-token">{bootstrapToken ?? 'none'}</span>
       <button
         type="button"
         onClick={() =>
@@ -90,16 +101,20 @@ vi.mock('./TeamMembers', () => ({
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  setMemoryDaemonToken(undefined);
 });
 
 afterEach(() => {
   cleanup();
+  setMemoryDaemonToken(undefined);
   localStorage.clear();
+  sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
-function renderGate(language: 'en' | 'ar' = 'en') {
+function renderGate(language: WebShellLanguage = 'en') {
   const children = vi.fn((token: string) => <div>workspace:{token}</div>);
   render(<TeamGate language={language}>{children}</TeamGate>);
   return children;
@@ -111,16 +126,41 @@ it('never mounts workspaces or the member directory for a member session', () =>
   expect(screen.queryByRole('navigation')).toBeNull();
   expect(screen.queryByText('members')).toBeNull();
   expect(children).not.toHaveBeenCalled();
+  expect(getDaemonToken()).toBe('member-token');
+  expect(getDaemonAuthHeaders()).toEqual({
+    Authorization: 'Bearer member-token',
+  });
+  expect(sessionStorage.length).toBe(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Logout' }));
+  expect(screen.getByTestId('bootstrap-token')).toBeTruthy();
+  expect(getDaemonToken()).toBeUndefined();
 });
 
-it('lets an administrator switch between workspaces and account management', () => {
-  renderGate();
+it('lets an administrator switch between workspaces and account management without remounting the workspace', () => {
+  const children = renderGate();
   fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
+  expect(children).not.toHaveBeenCalled();
+  expect(screen.queryByText('workspace:admin-token')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
   expect(screen.getByText('workspace:admin-token')).toBeTruthy();
+  expect(getDaemonToken()).toBe('admin-token');
   fireEvent.click(screen.getByRole('button', { name: 'Team & account' }));
-  expect(screen.queryByText('workspace:admin-token')).toBeNull();
+  const workspace = screen.getByText('workspace:admin-token');
+  expect(workspace.closest('[hidden]')).toBeTruthy();
   expect(screen.getByText('members')).toBeTruthy();
+  expect(children).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+  expect(workspace.closest('[hidden]')).toBeNull();
+  expect(children).toHaveBeenCalledTimes(1);
+});
+
+it('passes the setup-only bootstrap token to the login form', () => {
+  render(
+    <TeamGate language="en" bootstrapToken="setup-only">
+      {() => null}
+    </TeamGate>,
+  );
+  expect(screen.getByTestId('bootstrap-token').textContent).toBe('setup-only');
 });
 
 it('returns to sign-in when the session is revoked on focus', async () => {
@@ -138,6 +178,7 @@ it('returns to sign-in when the session is revoked on focus', async () => {
   });
   expect(screen.queryByText('workspace:admin-token')).toBeNull();
   expect(screen.getByRole('button', { name: 'Admin' })).toBeTruthy();
+  expect(getDaemonToken()).toBeUndefined();
   expect(fetchMock).toHaveBeenCalledWith(
     '/team/auth/me',
     expect.objectContaining({
@@ -145,6 +186,26 @@ it('returns to sign-in when the session is revoked on focus', async () => {
     }),
   );
 });
+
+it.each([403, 500])(
+  'keeps the session when the re-check returns transient HTTP %s',
+  async (status) => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response(null, { status }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderGate();
+    fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    expect(screen.getByText('workspace:admin-token')).toBeTruthy();
+    expect(getDaemonToken()).toBe('admin-token');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  },
+);
 
 it('returns to sign-in when the session expires between polls', async () => {
   vi.useFakeTimers();
@@ -172,4 +233,39 @@ it('applies RTL, care mode and appearance attributes on the gate root', () => {
   expect(root?.getAttribute('data-web-shell-care-mode')).toBe('true');
   expect(root?.getAttribute('data-web-shell-preset')).toBeTruthy();
   expect(root?.getAttribute('style')).toBeTruthy();
+});
+
+it.each([
+  ['zh-TW', '團隊與帳號', '工作區'],
+  ['ja', 'チームとアカウント', 'ワークスペース'],
+  ['ru', 'Команда и аккаунт', 'Рабочие области'],
+  ['ar', 'الفريق والحساب', 'مساحات العمل'],
+] as const)(
+  'localizes gate navigation for %s',
+  (language, accountLabel, workspaceLabel) => {
+    render(<TeamGate language={language}>{() => null}</TeamGate>);
+    fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
+    expect(screen.getByRole('button', { name: accountLabel })).toBeTruthy();
+    expect(screen.getByRole('button', { name: workspaceLabel })).toBeTruthy();
+  },
+);
+
+function AppearanceSwitch() {
+  const { chooseMode } = useBrowserAppearance();
+  return (
+    <button type="button" onClick={() => chooseMode('light')}>
+      Switch light
+    </button>
+  );
+}
+
+it('updates the gate preset when the workspace changes appearance in the same window', async () => {
+  render(<TeamGate language="en">{() => <AppearanceSwitch />}</TeamGate>);
+  fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+  const root = document.querySelector('[data-web-shell-gate]');
+  fireEvent.click(screen.getByRole('button', { name: 'Switch light' }));
+  await waitFor(() => {
+    expect(root?.getAttribute('data-web-shell-preset')).toBe('graphite-light');
+  });
 });

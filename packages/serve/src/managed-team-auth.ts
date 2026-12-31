@@ -43,6 +43,35 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
   const failures = new Map<string, { count: number; expires: number }>();
   const bootstrap = Buffer.from(bootstrapToken);
 
+  function failureKey(req: Request, scope: string, account?: string) {
+    const normalized = account?.trim().toLowerCase();
+    return normalized
+      ? `${scope}:${normalized}`
+      : `${scope}-ip:${req.ip ?? req.socket.remoteAddress ?? ''}`;
+  }
+
+  function assertAllowed(key: string, now: number) {
+    for (const [entry, bucket] of failures) {
+      if (bucket.expires <= now) failures.delete(entry);
+    }
+    if ((failures.get(key)?.count ?? 0) >= 10) {
+      throw new Error('rate_limited');
+    }
+  }
+
+  function recordFailure(key: string, now: number) {
+    const bucket = failures.get(key) ?? { count: 0, expires: now + 60_000 };
+    bucket.count++;
+    failures.set(key, bucket);
+  }
+
+  function clearFailure(key: string) {
+    const bucket = failures.get(key);
+    if (!bucket) return;
+    if (bucket.count <= 1) failures.delete(key);
+    else bucket.count--;
+  }
+
   function resolve(token: string): TeamUser | undefined {
     const session = sessions.get(token);
     if (!session) return undefined;
@@ -134,16 +163,25 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
   router.post(
     '/auth/setup',
     serial(async (req, res) => {
+      const now = Date.now();
+      const key = failureKey(req, 'setup');
+      assertAllowed(key, now);
       const token = Buffer.from(bearer(req));
       if (
         !token.length ||
         token.length !== bootstrap.length ||
         !timingSafeEqual(token, bootstrap)
       ) {
+        recordFailure(key, now);
         throw new Error('invalid_credentials');
       }
-      if (!users.needsSetup()) throw new Error('conflict');
-      issue(res, await users.setup(field(req, 'password')));
+      if (!users.needsSetup()) {
+        clearFailure(key);
+        throw new Error('conflict');
+      }
+      const user = await users.setup(field(req, 'password'));
+      clearFailure(key);
+      issue(res, user);
     }),
   );
   router.post(
@@ -153,16 +191,12 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
       const username = field(req, 'username');
       const password = field(req, 'password');
       const now = Date.now();
-      for (const [key, bucket] of failures) {
-        if (bucket.expires <= now) failures.delete(key);
-      }
-      const ip = req.ip ?? req.socket.remoteAddress ?? '';
-      const bucket = failures.get(ip) ?? { count: 0, expires: now + 60_000 };
-      if (bucket.count >= 10) throw new Error('rate_limited');
-      bucket.count++;
-      failures.set(ip, bucket);
-      issue(res, await users.authenticate(username, password));
-      bucket.count--;
+      const key = failureKey(req, 'login', username);
+      assertAllowed(key, now);
+      recordFailure(key, now);
+      const user = await users.authenticate(username, password);
+      if (user) clearFailure(key);
+      issue(res, user);
     }),
   );
 

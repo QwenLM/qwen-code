@@ -9,6 +9,7 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { readTeamPassword } from './team-password';
+import { getTeamCopy } from './team-copy';
 import styles from './TeamMembers.module.css';
 
 interface Props {
@@ -28,28 +29,19 @@ export function TeamMembers(props: Props) {
 }
 
 function MembersPanel({ token, onUnauthorized }: Props) {
-  const zh = useI18n().language.startsWith('zh');
+  const copy = getTeamCopy(useI18n().language);
   const id = useId();
   const [users, setUsers] = useState<User[]>();
   const [target, setTarget] = useState<User>();
   const [busy, setBusy] = useState(true);
-  const errors = {
-    conflict: zh
-      ? '用户信息冲突，请检查用户名或刷新列表。'
-      : 'User conflict. Check the username or refresh the list.',
-    failure: zh ? '请求失败，请重试。' : 'Request failed. Please try again.',
-    full: zh
-      ? '成员数量已达到上限，无法继续添加。'
-      : 'Member limit reached. No more members can be added.',
-    password: zh
-      ? '密码应为 12–128 个字符。'
-      : 'Password must be 12–128 characters.',
-  };
-  const [error, setError] = useState<keyof typeof errors | ''>('');
+  const [error, setError] = useState<
+    'conflict' | 'failure' | 'full' | 'password' | ''
+  >('');
   const [notice, setNotice] = useState('');
   const request = useRef<AbortController | null>(null);
   const unauthorized = useRef(onUnauthorized);
   const trigger = useRef<HTMLButtonElement | null>(null);
+  const username = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -125,13 +117,13 @@ function MembersPanel({ token, onUnauthorized }: Props) {
     };
   }, [send]);
 
-  const reset = zh ? '重置密码' : 'Reset password';
-  const create = zh ? '创建成员' : 'Create member';
+  const reset = copy.members.reset;
+  const create = copy.members.create;
   return (
     <section className={styles.panel} aria-labelledby={id}>
       <div className={styles.row}>
         <h2 id={id} className="text-base font-semibold">
-          {zh ? '团队成员' : 'Team members'}
+          {copy.members.heading}
         </h2>
         <Button
           type="button"
@@ -139,13 +131,13 @@ function MembersPanel({ token, onUnauthorized }: Props) {
           disabled={busy || !!target}
           onClick={() => void send()}
         >
-          {zh ? '刷新' : 'Refresh'}
+          {copy.members.refresh}
         </Button>
       </div>
-      <div role="status">{busy ? (zh ? '处理中…' : 'Working…') : notice}</div>
+      <div role="status">{busy ? copy.members.working : notice}</div>
       {error && (
         <p role="alert" className="text-destructive">
-          {errors[error]}
+          {copy.members[error]}
         </p>
       )}
       {users && (
@@ -165,70 +157,86 @@ function MembersPanel({ token, onUnauthorized }: Props) {
                   `/${encodeURIComponent(target.actorId)}/reset-password`,
                   { password: secret },
                   async () => {
-                    setNotice(
-                      zh
-                        ? `已重置 ${target.username} 的密码。`
-                        : `Password reset for ${target.username}.`,
-                    );
+                    setNotice(copy.members.resetDone(target.username));
                     setTarget(undefined);
                   },
                 );
               } else {
                 const form = event.currentTarget;
-                const username = String(new FormData(form).get('username'));
+                const usernameValue = String(
+                  new FormData(form).get('username'),
+                );
                 void send(
                   '',
-                  { username, password: secret },
+                  { username: usernameValue, password: secret },
                   async (response) => {
                     const { user } = await response.json();
                     setUsers([...users, user]);
                     form.reset();
-                    setNotice(
-                      zh ? `已创建 ${username}。` : `Created ${username}.`,
-                    );
+                    setNotice(copy.members.created(usernameValue));
                   },
                 );
               }
             }}
           >
             {target ? (
-              <strong>
+              <strong id={`${id}-target`}>
                 {reset}: {target.username}
               </strong>
             ) : (
-              <label>
-                {zh ? '用户名' : 'Username'}
+              <div className={styles.field}>
+                <label htmlFor={`${id}-username`}>
+                  {copy.members.username}
+                </label>
                 <Input
+                  ref={username}
+                  id={`${id}-username`}
                   name="username"
                   required
                   pattern="[a-z][a-z0-9_\-]{0,31}"
                   autoCapitalize="none"
                   autoComplete="off"
                   readOnly={busy}
+                  aria-invalid={error === 'conflict' ? true : undefined}
                   aria-describedby={`${id}-name`}
+                  onChange={() => {
+                    if (error) setError('');
+                  }}
                 />
                 <span id={`${id}-name`} className="text-muted-foreground">
-                  {zh
-                    ? '1–32 位，以小写字母开头，仅限小写字母、数字、_ 和 -。'
-                    : '1–32 characters. Start with a lowercase letter; use lowercase letters, digits, _ or -.'}
+                  {copy.members.usernameHint}
                 </span>
-              </label>
+              </div>
             )}
-            <label>
-              {zh ? '新密码' : 'New password'}
+            <div className={styles.field}>
+              <label htmlFor={`${id}-password`}>
+                {copy.members.newPassword}
+              </label>
               <Input
                 ref={password}
+                id={`${id}-password`}
                 name="password"
                 type="password"
                 autoComplete="new-password"
                 required
                 readOnly={busy}
-                aria-describedby={`${id}-password`}
+                aria-invalid={error === 'password' ? true : undefined}
+                aria-describedby={
+                  target
+                    ? `${id}-target ${id}-password-hint`
+                    : `${id}-password-hint`
+                }
+                onChange={() => {
+                  if (error) setError('');
+                }}
               />
-              <span id={`${id}-password`} className="text-muted-foreground">
-                {zh ? '12–128 个字符' : '12–128 characters'}
+              <span
+                id={`${id}-password-hint`}
+                className="text-muted-foreground"
+              >
+                {copy.members.passwordHint}
               </span>
-            </label>
+            </div>
             <div className={styles.actions}>
               <Button type="submit" disabled={busy}>
                 {target ? reset : create}
@@ -243,42 +251,27 @@ function MembersPanel({ token, onUnauthorized }: Props) {
                     setError('');
                   }}
                 >
-                  {zh ? '取消' : 'Cancel'}
+                  {copy.members.cancel}
                 </Button>
               )}
             </div>
           </form>
-          {!users.length && <p>{zh ? '暂无成员' : 'No members yet'}</p>}
-          <ul>
+          {!users.length && <p>{copy.members.noMembers}</p>}
+          <ul role="list">
             {users.map((user) => {
               const admin = user.role === 'ADMIN';
               const toggle = user.enabled
-                ? zh
-                  ? '禁用'
-                  : 'Disable'
-                : zh
-                  ? '启用'
-                  : 'Enable';
+                ? copy.members.disable
+                : copy.members.enable;
               return (
                 <li key={user.actorId} className={styles.row}>
                   <div>
                     <strong>{user.username}</strong>
                     <div className="text-muted-foreground">
-                      {admin
-                        ? zh
-                          ? '管理员'
-                          : 'Admin'
-                        : zh
-                          ? '成员'
-                          : 'Member'}{' '}
-                      ·{' '}
+                      {admin ? copy.members.admin : copy.members.member} ·{' '}
                       {user.enabled
-                        ? zh
-                          ? '已启用'
-                          : 'Enabled'
-                        : zh
-                          ? '已禁用'
-                          : 'Disabled'}
+                        ? copy.members.enabled
+                        : copy.members.disabled}
                     </div>
                   </div>
                   {!admin && (
@@ -290,6 +283,15 @@ function MembersPanel({ token, onUnauthorized }: Props) {
                         aria-label={`${reset}: ${user.username}`}
                         onClick={(event) => {
                           trigger.current = event.currentTarget;
+                          const hasDraft = Boolean(
+                            username.current?.value || password.current?.value,
+                          );
+                          if (
+                            hasDraft &&
+                            !window.confirm(copy.members.discardDraft)
+                          ) {
+                            return;
+                          }
                           setTarget(user);
                           setError('');
                           setNotice('');
@@ -314,9 +316,9 @@ function MembersPanel({ token, onUnauthorized }: Props) {
                                 ),
                               );
                               setNotice(
-                                zh
-                                  ? `已${toggle} ${user.username}。`
-                                  : `${enabled ? 'Enabled' : 'Disabled'} ${user.username}.`,
+                                enabled
+                                  ? copy.members.enabledNotice(user.username)
+                                  : copy.members.disabledNotice(user.username),
                               );
                             },
                           );

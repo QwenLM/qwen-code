@@ -109,6 +109,7 @@ export function isAuditUnavailableStatus(status: number): boolean {
 }
 
 const cachedDaemonTokens = new Map<string, string>();
+const memoryDaemonTokens = new Map<string, string>();
 const DAEMON_AUTH_MESSAGE_TYPE = 'qwen-daemon-auth';
 const DEFAULT_TOKEN_MESSAGE_TIMEOUT_MS = 2500;
 const DAEMON_TOKEN_STORAGE_KEY = 'qwen-daemon-token';
@@ -147,6 +148,7 @@ function readStoredDaemonToken(key: string): string | undefined {
 
 export function persistDaemonToken(token: string, baseUrl?: string): void {
   const key = daemonTokenStorageKey(baseUrl);
+  memoryDaemonTokens.delete(key);
   if (!token) {
     cachedDaemonTokens.delete(key);
     try {
@@ -163,6 +165,15 @@ export function persistDaemonToken(token: string, baseUrl?: string): void {
     // Storage unavailable — the token still works for this load via the
     // in-memory cache; a refresh will lose it, matching the old behavior.
   }
+}
+
+export function setMemoryDaemonToken(
+  token: string | undefined,
+  baseUrl?: string,
+): void {
+  const key = daemonTokenStorageKey(baseUrl);
+  if (token) memoryDaemonTokens.set(key, token);
+  else memoryDaemonTokens.delete(key);
 }
 
 /**
@@ -207,6 +218,8 @@ export function getDaemonToken(baseUrl?: string): string | undefined {
     return undefined;
   }
   const key = daemonTokenStorageKey(baseUrl);
+  const memory = memoryDaemonTokens.get(key);
+  if (memory) return memory;
   const cached = cachedDaemonTokens.get(key);
   if (cached) return cached;
   const fromUrl =

@@ -729,6 +729,7 @@ export function resolveManagedLocalLogFile(
 export async function probeManagedLocalFrontDoorReady(
   record: DaemonDiscoveryRecord,
   timeoutMs: number = 1_500,
+  requireInitializedSetup: boolean = true,
 ): Promise<boolean> {
   try {
     if (record.managedLocal?.team) {
@@ -749,9 +750,11 @@ export async function probeManagedLocalFrontDoorReady(
         signal: AbortSignal.timeout(timeoutMs),
         redirect: 'error',
       });
+      const body = await status.json();
       return (
         status.status === 200 &&
-        (await status.json()).needsSetup === false &&
+        typeof body.needsSetup === 'boolean' &&
+        (!requireInitializedSetup || body.needsSetup === false) &&
         listenerIdentityVerified(record)
       );
     }

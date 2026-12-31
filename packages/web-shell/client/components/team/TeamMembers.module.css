@@ -33,7 +33,7 @@
   margin-block: 1rem;
 }
 
-.form label {
+.form .field {
   display: grid;
   align-content: start;
   gap: 0.25rem;

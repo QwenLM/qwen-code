@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -157,11 +164,26 @@ it('refuses a write that would exceed the restart read limit', async () => {
   expect(await readFile(file, 'utf8')).toBe(original);
 });
 
+it('keeps state permission errors distinct from a username conflict', async () => {
+  await chmod(file, 0o644);
+  await expect(users.setup(first)).rejects.toThrow(
+    /private regular file \(mode 0600\)/,
+  );
+  expect(users.needsSetup()).toBe(true);
+  await chmod(file, 0o600);
+});
+
 it('does not overwrite corrupted state or publish a failed write', async () => {
-  const original = await readFile(file, 'utf8');
   await writeFile(file, '{');
-  await expect(users.setup(first)).rejects.toThrow('conflict');
+  await expect(users.setup(first)).rejects.toThrow(/JSON/u);
   expect(await readFile(file, 'utf8')).toBe('{');
+  expect(users.needsSetup()).toBe(true);
+});
+
+it('reports a read-back mismatch as a conflict without changing memory state', async () => {
+  const original = await readFile(file, 'utf8');
+  await writeFile(file, JSON.stringify({ ...handle.state, padding: 'other' }));
+  await expect(users.setup(first)).rejects.toThrow('conflict');
   expect(users.needsSetup()).toBe(true);
   await writeFile(file, original);
   await users.setup(second);

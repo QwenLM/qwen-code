@@ -6,7 +6,7 @@
 
 export function readTeamPassword(
   form: HTMLFormElement,
-  name: 'password' | 'currentPassword' = 'password',
+  name: 'password' | 'currentPassword' | 'confirmPassword' = 'password',
 ): string | undefined {
   // FormData replaces unpaired surrogates before we can reject them.
   const input = form.elements.namedItem(name);

@@ -13,7 +13,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { TeamMembers } from './TeamMembers';
 
 const admin = { actorId: 'a', username: 'admin', role: 'ADMIN', enabled: true };
@@ -27,7 +27,7 @@ const secret = 'test-password';
 const request = vi.fn<typeof fetch>();
 const unauthorized = vi.fn();
 
-function panel(token = 'test', language: 'en' | 'zh-CN' = 'en') {
+function panel(token = 'test', language: WebShellLanguage = 'en') {
   return (
     <I18nProvider language={language}>
       <TeamMembers token={token} onUnauthorized={unauthorized} />
@@ -61,6 +61,12 @@ afterEach(() => {
 
 it('lists users, protects the administrator and creates a member with valid credentials', async () => {
   await mount();
+  expect(screen.getByRole('list')).toBeTruthy();
+  const usernameField = screen.getByLabelText('Username');
+  const nameHint = document.getElementById(
+    usernameField.getAttribute('aria-describedby')!,
+  );
+  expect(nameHint?.textContent).toContain('1–32 characters');
   expect(request).toHaveBeenCalledWith(
     '/team/users',
     expect.objectContaining({
@@ -122,6 +128,50 @@ it('focuses the reset field and clears the password on cancel and on 204', async
       method: 'POST',
       body: JSON.stringify({ password: secret }),
     }),
+  );
+});
+
+it('associates reset mode with the selected member and password hint', async () => {
+  await mount();
+  fireEvent.click(button('Reset password: bob_2-x'));
+  const input = screen.getByLabelText('New password');
+  const described = input
+    .getAttribute('aria-describedby')!
+    .split(' ')
+    .map((id) => document.getElementById(id)?.textContent ?? '')
+    .join(' ');
+  expect(described).toContain('Reset password: bob_2-x');
+  expect(described).toContain('12–128 characters');
+});
+
+it('marks the offending password field and clears the error on edit', async () => {
+  await mount();
+  enter(/^Username/, 'alice');
+  const password = enter(/^New password/, 'x'.repeat(11));
+  fireEvent.click(button('Create member'));
+  await screen.findByRole('alert');
+  expect(password.getAttribute('aria-invalid')).toBe('true');
+  fireEvent.change(password, { target: { value: secret } });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(password.getAttribute('aria-invalid')).toBeNull();
+});
+
+it('asks before discarding create fields when switching to reset mode', async () => {
+  const confirm = vi.fn().mockReturnValue(false);
+  vi.stubGlobal('confirm', confirm);
+  await mount();
+  const username = enter(/^Username/, 'draft_user');
+  const password = enter(/^New password/, secret);
+  fireEvent.click(button('Reset password: bob_2-x'));
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(username.value).toBe('draft_user');
+  expect(password.value).toBe(secret);
+  confirm.mockReturnValue(true);
+  fireEvent.click(button('Reset password: bob_2-x'));
+  expect(screen.queryByLabelText('Username')).toBeNull();
+  expect(screen.getByText('Reset password: bob_2-x')).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>('New password').value).toBe(
+    '',
   );
 });
 
@@ -203,6 +253,21 @@ it('only changes enabled state on success and reports expired authorization', as
   fireEvent.click(disable);
   await waitFor(() => expect(unauthorized).toHaveBeenCalledTimes(1));
 });
+
+it.each([
+  ['zh-TW', '團隊成員', '重新整理', '重設密碼'],
+  ['ar', 'أعضاء الفريق', 'تحديث', 'إعادة تعيين كلمة المرور'],
+] as const)(
+  'localizes member management for %s',
+  async (language, heading, refresh, reset) => {
+    vi.stubGlobal('fetch', request);
+    request.mockResolvedValueOnce(Response.json({ users: [admin, member] }));
+    render(panel('test', language));
+    expect(await screen.findByRole('heading', { name: heading })).toBeTruthy();
+    expect(button(refresh)).toBeTruthy();
+    expect(button(`${reset}: bob_2-x`)).toBeTruthy();
+  },
+);
 
 it('discards old credentials on token change and retries in Chinese', async () => {
   const view = await mount();

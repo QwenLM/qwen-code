@@ -463,7 +463,7 @@ export async function waitForDaemonReady(
   identityVerified: () => boolean = () => listenerIdentityVerified(record),
   probeManagedReady: (record: DaemonDiscoveryRecord) => Promise<boolean> = (
     candidate,
-  ) => probeManagedLocalFrontDoorReady(candidate, DETAIL_TIMEOUT_MS),
+  ) => probeManagedLocalFrontDoorReady(candidate, DETAIL_TIMEOUT_MS, false),
 ): Promise<DaemonDetailSummary | string> {
   const deadline = Date.now() + timeoutMs;
   const effectiveToken =
@@ -1198,6 +1198,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
           return (await probeManagedLocalFrontDoorReady(
             candidate,
             DETAIL_TIMEOUT_MS,
+            false,
           ))
             ? ({ status: 'ok', issues: [] } as DaemonDetailSummary)
             : DAEMON_DETAIL_AUTH_REQUIRED;

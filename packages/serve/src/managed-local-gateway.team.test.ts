@@ -76,6 +76,18 @@ describe('managed local team gateway', () => {
           controller: new ManagedLocalPersonalWorker(root, 'test', {}),
           authorized: () => false,
         },
+        workerManagement: {
+          publicUrl: `http://127.0.0.1:${address.port}`,
+          tenantId: 'tenant',
+          actorId: owner.actorId,
+          authorized: () => false,
+          java: {
+            url: `http://127.0.0.1:${address.port}`,
+            internalUrl: `http://127.0.0.1:${address.port}`,
+            signingKey: '0123456789abcdef0123456789abcdef',
+            operatorToken: 'operator-token',
+          },
+        },
         javaUrl: `http://127.0.0.1:${address.port}`,
         signingKey: '0123456789abcdef0123456789abcdef',
         tenantId: 'tenant',
@@ -97,7 +109,10 @@ describe('managed local team gateway', () => {
 
   it('serves anonymous login assets and same-origin account JSON only after Host validation', async () => {
     const client = request(gateway.url);
-    await client.get('/index.html').expect(200, /login/);
+    const index = await client.get('/index.html').expect(200, /login/);
+    expect(index.text).toContain(
+      '<meta name="qwen-local-team" content="true">',
+    );
     await client
       .post('/team/login')
       .set('Origin', gateway.url)
@@ -199,8 +214,24 @@ describe('managed local team gateway', () => {
     expect(upstream).toHaveLength(1);
   });
 
+  it('applies the team session gate to worker management routes', async () => {
+    const client = request(gateway.url);
+    await client
+      .get('/v1/personal-workers/nodes')
+      .set('Authorization', 'Bearer member')
+      .expect(401);
+    expect(
+      (
+        await client
+          .get('/v1/personal-workers/nodes')
+          .set('Authorization', 'Bearer admin')
+      ).status,
+    ).not.toBe(403);
+    await client.get('/v1/personal-workers/nodes').expect(401);
+  });
+
   it.each(['/acp', '/api/agent/web-shell/v1/sessions/sess-1/terminal'])(
-    'checks the team session independently of the Java ticket for %s',
+    'rejects WebSocket upgrades in team mode for %s',
     async (route) => {
       const upgrade = (credential: string, origin = gateway.url) =>
         request(gateway.url)
@@ -214,18 +245,18 @@ describe('managed local team gateway', () => {
             'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.ticket',
             ...(credential ? { Authorization: `Bearer ${credential}` } : {}),
           });
-      for (const credential of ['', 'fixed', 'member', 'disabled', 'other'])
+      for (const credential of [
+        '',
+        'fixed',
+        'member',
+        'disabled',
+        'other',
+        'admin',
+      ]) {
         await upgrade(credential).expect(401);
+      }
       await upgrade('admin', 'https://other.example').expect(403);
       expect(upstream).toHaveLength(0);
-      await upgrade('admin').expect(200);
-      expect(upstream[0].headers.authorization).toBeUndefined();
-      expect(upstream[0].headers['sec-websocket-protocol']).toBe(
-        'qwen-ws, qwen-bearer.ticket',
-      );
-      sessions.delete('admin');
-      await upgrade('admin').expect(401);
-      expect(upstream).toHaveLength(1);
     },
   );
 });

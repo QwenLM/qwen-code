@@ -250,12 +250,12 @@ it('rechecks queued authorization after a concurrent password change', async () 
   expect(users.changePassword).toHaveBeenCalledTimes(1);
 });
 
-it('limits failed logins across usernames and recovers after the window', async () => {
+it('limits failed logins per account and recovers after the window', async () => {
   const { api, login, users } = fixture();
   for (let i = 0; i < 10; i++) {
     await api
       .post('/team/auth/login')
-      .send({ username: String(i), password })
+      .send({ username: member.username, password: 'wrong-password' })
       .expect(401);
   }
   await api
@@ -263,8 +263,25 @@ it('limits failed logins across usernames and recovers after the window', async 
     .send(credentials)
     .expect(429, { error: 'rate_limited' });
   expect(users.authenticate).toHaveBeenCalledTimes(10);
+  await login(admin);
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
   await login();
+});
+
+it('limits bootstrap setup attempts and keeps constant-time rejection', async () => {
+  const { api, users } = fixture(true);
+  const attempt = (token: string) =>
+    api.post('/team/auth/setup').auth(token, { type: 'bearer' }).send({
+      password,
+    });
+  for (let i = 0; i < 10; i++) {
+    await attempt('wrong').expect(401, { error: 'invalid_credentials' });
+  }
+  await attempt('initial').expect(429, { error: 'rate_limited' });
+  expect(users.setup).not.toHaveBeenCalled();
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+  await attempt('initial').expect(200);
+  expect(users.setup).toHaveBeenCalledOnce();
 });
 
 it('reports full team state distinctly from a username conflict', async () => {
