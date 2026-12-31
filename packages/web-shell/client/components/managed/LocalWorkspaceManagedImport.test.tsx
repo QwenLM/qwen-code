@@ -944,6 +944,87 @@ describe('LocalWorkspaceManagedImport', () => {
     ).toBeUndefined();
   });
 
+  it('ignores late retryCreate completion after storageKey changes mid-flight', async () => {
+    const parent = { workspaceId: 'mws-parent3', displayName: 'P3' };
+    const child = makeManagedWorkspace('mws-child-late', 'child3');
+    let release!: () => void;
+    const createWorkspace = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(
+          409,
+          'workspace_storage_removed',
+          'removed',
+          undefined,
+          undefined,
+          'mws-parent3',
+        ),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentWorkspace>((r) => (release = () => r(child))),
+      );
+    const listRemovedWorkspaces = vi
+      .fn()
+      .mockImplementation(async (req: { localPath?: string }) =>
+        req.localPath ? { data: [] } : { data: [parent] },
+      );
+    const makeProvider = (key: string) =>
+      ({
+        storageKey: key,
+        workspaceBinding: {
+          agentId: 'qwen-code',
+          list: vi.fn(async () => ({
+            data: [],
+            supported: true,
+            canImportLocalDirectory: true,
+            canRestoreWorkspace: true,
+          })),
+          get: vi.fn(async () => child),
+          createWorkspace,
+          listRemovedWorkspaces,
+          restoreWorkspace: vi.fn(async () =>
+            makeManagedWorkspace('mws-parent3', 'P3'),
+          ),
+          createEmpty: vi.fn(),
+        },
+      }) as unknown as ManagedAgentProvider;
+    const repo = makeLocalWorkspace({
+      cwd: '/work/p3/child',
+      displayName: 'c3',
+    });
+    const onSelectManagedWorkspace = vi.fn();
+    let latest: LocalWorkspaceManagedImportController | undefined;
+    const view = (p: ManagedAgentProvider) => (
+      <ImportHarness
+        provider={p}
+        repo={repo}
+        onSelectManagedWorkspace={onSelectManagedWorkspace}
+        onController={(c) => {
+          latest = c;
+        }}
+      />
+    );
+    const { rerender } = render(view(makeProvider('sk-a')));
+    await waitFor(() => expect(latest?.enabled).toBe(true));
+    await act(async () => {
+      await latest!.openOrImportWorkspace(repo);
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Restore workspace' }),
+    );
+    await waitFor(() => expect(createWorkspace).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      rerender(view(makeProvider('sk-b')));
+    });
+    await act(async () => {
+      release();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(onSelectManagedWorkspace).not.toHaveBeenCalledWith('mws-child-late');
+    expect(latest!.getActionState(repo.cwd)).toBe('import');
+  });
+
   it('provides all managed-import message keys across all 5 locales and keeps transcript stubs empty', () => {
     expect(
       importMessagesStub.LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN,

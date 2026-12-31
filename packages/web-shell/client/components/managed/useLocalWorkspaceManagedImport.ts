@@ -505,18 +505,27 @@ export function useLocalWorkspaceManagedImport({
             'local',
           );
           const retryCreate = async () => {
+            const retryAbort = new AbortController();
+            const onRetryLifecycleAbort = () => retryAbort.abort();
+            if (lifecycle?.signal.aborted) retryAbort.abort();
+            else
+              lifecycle?.signal.addEventListener(
+                'abort',
+                onRetryLifecycleAbort,
+                { once: true },
+              );
             inFlightRef.current.add(normalized);
             setImportingPaths((prev) => new Set(prev).add(normalized));
             try {
               const created = await binding.createWorkspace!(
                 { displayName: stableName, localPath: normalized },
-                { clientId, idempotencyKey, signal: abort.signal },
+                { clientId, idempotencyKey, signal: retryAbort.signal },
               );
-              if (!abort.signal.aborted) completeImport(created);
+              if (!retryAbort.signal.aborted) completeImport(created);
             } catch (failure) {
               const message =
                 failure instanceof Error ? failure.message : String(failure);
-              if (!abort.signal.aborted) {
+              if (!retryAbort.signal.aborted) {
                 setErrorsByPath((prev) => ({ ...prev, [normalized]: message }));
                 if (onToast && translate) {
                   onToast(
@@ -529,14 +538,16 @@ export function useLocalWorkspaceManagedImport({
                 }
               }
             } finally {
+              lifecycle?.signal.removeEventListener(
+                'abort',
+                onRetryLifecycleAbort,
+              );
               inFlightRef.current.delete(normalized);
-              if (!abort.signal.aborted) {
-                setImportingPaths((prev) => {
-                  const next = new Set(prev);
-                  next.delete(normalized);
-                  return next;
-                });
-              }
+              setImportingPaths((prev) => {
+                const next = new Set(prev);
+                next.delete(normalized);
+                return next;
+              });
             }
           };
           const startRestorePrompt = (
