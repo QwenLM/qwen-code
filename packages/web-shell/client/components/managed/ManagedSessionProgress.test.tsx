@@ -52,8 +52,14 @@ it('times the current mount wait separately from the turn', async () => {
     expect(host.textContent).toContain('已等待 3 秒');
     await show([
       wait,
-      { ...wait, id: 2, at: 19000 },
-      { ...wait, id: 3, turnId: 'other' },
+      {
+        ...wait,
+        id: 2,
+        at: 18000,
+        turnId: 'other',
+        type: 'workspace_wait_ended',
+      },
+      { ...wait, id: 3, at: 19000 },
     ]);
     expect(host.textContent).toContain('已等待 3 秒');
     await show([
