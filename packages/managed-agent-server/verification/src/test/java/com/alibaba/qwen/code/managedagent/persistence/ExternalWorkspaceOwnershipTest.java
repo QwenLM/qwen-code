@@ -14,15 +14,18 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
@@ -34,6 +37,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -61,6 +65,7 @@ import java.util.concurrent.CompletionStage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -972,6 +977,57 @@ class ExternalWorkspaceOwnershipTest {
         session = bindings.beginSessionRelease(sessions, executions, session);
         session = bindings.completeSessionRelease(sessions, session);
         assertThat(bindings.beginIdleDrain(binding, intent)).isNotNull();
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
+    }
+
+    @org.junit.jupiter.api.Tag("personal-files")
+    @Test
+    void personalDrainSkipsBusyWorkersButSurfacesFenceLossAfterAdmission() {
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user' WHERE session_id = 'harness'");
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        var provider = mock(RuntimeProvisioner.class);
+        when(provider.supportsDrainedStop(any(RuntimeBindingRecord.class))).thenReturn(true);
+        var fenced = new RuntimeBrokerException(503, "runtime_close_claim_pending", "Drain claim expired", true);
+        when(provider.stopDrained(any())).thenReturn(CompletableFuture.failedFuture(fenced));
+        var lease = binding.getLease();
+        try (var broker = new RuntimeBrokerService(mock(HarnessSessionResolver.class), provider, mock(RuntimeTransport.class),
+                bindings, sessions, executions, "shutdown", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            assertThat(broker.drainPersonalFiles("tenant", "workspace", lease.getLeaseId(), lease.getRuntimeInstanceId())
+                    .toCompletableFuture().join()).isFalse();
+            session = bindings.beginSessionRelease(sessions, executions, session);
+            session = bindings.completeSessionRelease(sessions, session);
+            assertThat(broker.drainPersonalFiles("tenant", "workspace", lease.getLeaseId(), "other")
+                    .toCompletableFuture().join()).isFalse();
+            assertThatThrownBy(() -> broker.drainPersonalFiles("tenant", "workspace", lease.getLeaseId(), lease.getRuntimeInstanceId())
+                    .toCompletableFuture().join()).hasRootCause(fenced);
+            assertThat(bindings.findById(binding.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.DRAINING);
+            assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
+        }
+    }
+
+    @org.junit.jupiter.api.Tag("personal-files")
+    @ParameterizedTest
+    @ValueSource(strings = {"other-binding", "stale-generation", "rewind"})
+    void shutdownSkipsUnverifiedHoldersWithoutChangingThem(String mismatch) {
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'local-user' WHERE session_id = 'harness'");
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        session = bindings.beginSessionRelease(sessions, executions, session);
+        session = bindings.completeSessionRelease(sessions, session);
+        switch (mismatch) {
+            case "other-binding" -> jdbc.update("UPDATE ma_storage_owner SET binding_id = 'other'");
+            case "stale-generation" -> jdbc.update("UPDATE ma_storage_owner SET runtime_generation = runtime_generation + 1");
+            case "rewind" -> jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending = TRUE");
+            default -> throw new AssertionError(mismatch);
+        }
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        binding = bindings.claimOperation(binding.getBindingId(), "shutdown", Duration.ofMinutes(1));
+        var intent = binding.withDrainRequested(true, Instant.now())
+                .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now());
+        assertThat(bindings.beginIdleDrain(binding, intent)).isNull();
+        assertThat(bindings.findById(binding.getBindingId()).isDrainRequested()).isFalse();
         assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
     }
 

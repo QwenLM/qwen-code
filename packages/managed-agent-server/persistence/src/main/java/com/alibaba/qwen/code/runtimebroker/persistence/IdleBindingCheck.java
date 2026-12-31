@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
@@ -47,17 +48,36 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
             """;
 
-    private static boolean personalFiles(JdbcExternalWorkspaceOwnership.Owner owner, RuntimeBindingRecord binding) {
-        var scope = binding.getRequest().getScope();
-        return !owner.fenced() && !owner.registration().ephemeral() && owner.registration().ownerSelfRecovery()
-                && "local-user".equals(owner.registration().privateOwnerActorId()) && "session".equals(scope.getIsolationClass())
-                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest());
+    private static boolean personalStorage(JdbcExternalWorkspaceOwnership.Owner owner) {
+        return !owner.fenced() && owner.registration().ownerSelfRecovery()
+                && "local-user".equals(owner.registration().privateOwnerActorId())
+                && (owner.empty() || owner.hasSessionHolder());
+    }
+
+    private static boolean personalCandidate(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+        try {
+            var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
+            if (!personalStorage(owner)) {
+                return false;
+            }
+            if (!binding.getBindingId().equals(owner.bindingId())) {
+                return releasedWaiter(connection, binding);
+            }
+            JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, binding);
+            return true;
+        } catch (RuntimeBrokerException refusal) {
+            if ("workspace_busy".equals(refusal.getCode()) || "workspace_close_identity_unverified".equals(refusal.getCode())) {
+                return false;
+            }
+            throw refusal;
+        }
     }
 
     static boolean drainingWaiter(Connection connection, JdbcExternalWorkspaceOwnership.Owner owner,
             RuntimeBindingRecord binding) throws SQLException {
         return !owner.empty() && !binding.getBindingId().equals(owner.bindingId()) && binding.isDrainRequested()
-                && binding.getState() == RuntimeBindingRecord.State.DRAINING && personalFiles(owner, binding)
+                && binding.getState() == RuntimeBindingRecord.State.DRAINING
+                && WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest()) && personalStorage(owner)
                 && releasedWaiter(connection, binding);
     }
 
@@ -89,20 +109,9 @@ final class IdleBindingCheck {
                 || !request.getProvisionerKind().equals(binding.getResourceHandle().getKind())) {
             return false;
         }
-        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
-            if (connection.getAutoCommit()) {
-                return false;
-            }
-            var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
-            if (!personalFiles(owner, binding)) {
-                return false;
-            }
-            if (binding.getBindingId().equals(owner.bindingId())) {
-                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, binding);
-            } else if (!releasedWaiter(connection, binding)) {
-                return false;
-            }
-        } else if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())) {
+        if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())
+                && (!WorkspaceExecutionProfile.isSessionFilesRequest(request) || connection.getAutoCommit()
+                        || !personalCandidate(connection, binding))) {
             return false;
         }
         try (var statement = connection.prepareStatement(IDLE)) {
