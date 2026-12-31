@@ -3322,6 +3322,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workspaceDirectories.removeFailed': 'Could not remove the directory',
   'sidebar.removeWorkspace': 'Remove workspace',
   'sidebar.workspaceActions': 'Workspace actions',
+  'sidebar.workerWorkspaceActions': 'Worker workspace actions',
   'sidebar.renameWorkspace': 'Rename…',
   'sidebar.renameWorkspaceTitle': 'Rename workspace',
   'sidebar.workspaceNamePrompt': 'Display name',

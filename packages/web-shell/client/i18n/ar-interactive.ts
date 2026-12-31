@@ -2539,6 +2539,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workspaceDirectories.removeFailed': 'تعذرت إزالة الدليل',
   'sidebar.removeWorkspace': 'إزالة مساحة العمل',
   'sidebar.workspaceActions': 'إجراءات مساحة العمل',
+  'sidebar.workerWorkspaceActions': 'إجراءات مساحة العمل البعيدة',
   'sidebar.renameWorkspace': 'إعادة التسمية…',
   'sidebar.renameWorkspaceTitle': 'إعادة تسمية مساحة العمل',
   'sidebar.workspaceNamePrompt': 'اسم العرض',

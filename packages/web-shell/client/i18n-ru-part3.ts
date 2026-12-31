@@ -1064,6 +1064,7 @@ export const RU_PART3: Record<
   'workspaceDirectories.removeFailed': 'Не удалось удалить каталог',
   'sidebar.removeWorkspace': 'Удалить рабочую область',
   'sidebar.workspaceActions': 'Действия рабочей области',
+  'sidebar.workerWorkspaceActions': 'Действия удалённой рабочей области',
   'sidebar.renameWorkspace': 'Переименовать…',
   'sidebar.renameWorkspaceTitle': 'Переименовать рабочую область',
   'sidebar.workspaceNamePrompt': 'Отображаемое имя',

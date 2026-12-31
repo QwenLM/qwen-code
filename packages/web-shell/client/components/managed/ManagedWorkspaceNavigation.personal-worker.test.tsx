@@ -147,7 +147,9 @@ describe('Personal worker workspace navigation', () => {
     const open = async () =>
       act(async () => {
         group(workspaceId)
-          .querySelector('button[aria-label="Workspace actions: Project"]')!
+          .querySelector(
+            'button[aria-label="Worker workspace actions: Project"]',
+          )!
           .dispatchEvent(
             new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
           );
@@ -586,7 +588,7 @@ describe('Personal worker workspace navigation', () => {
       const row = group(workspaceId);
       const newSession = row.querySelector('button[title="New session"]')!;
       const actions = row.querySelector(
-        'button[aria-label="Workspace actions: Project"]',
+        'button[aria-label="Worker workspace actions: Project"]',
       )!;
       const summary = row.querySelector('button[aria-label^="Diff"]')!;
       const buttons = Array.from(row.querySelectorAll('button'));

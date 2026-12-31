@@ -3040,6 +3040,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceDirectories.removeFailed': '無法移除該目錄',
   'sidebar.removeWorkspace': '移除工作區',
   'sidebar.workspaceActions': '工作區操作',
+  'sidebar.workerWorkspaceActions': '遠端工作區操作',
   'sidebar.renameWorkspace': '重新命名…',
   'sidebar.renameWorkspaceTitle': '重新命名工作區',
   'sidebar.workspaceNamePrompt': '顯示名稱',

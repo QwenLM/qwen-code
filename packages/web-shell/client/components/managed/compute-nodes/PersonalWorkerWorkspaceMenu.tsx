@@ -250,8 +250,8 @@ export function PersonalWorkerWorkspaceMenu({
           <button
             type="button"
             className={sidebarStyles.workspaceHeaderAction}
-            title={t('sidebar.workspaceActions')}
-            aria-label={`${t('sidebar.workspaceActions')}: ${label}`}
+            title={t('sidebar.workerWorkspaceActions')}
+            aria-label={`${t('sidebar.workerWorkspaceActions')}: ${label}`}
           >
             <EllipsisIcon size={16} aria-hidden="true" />
           </button>

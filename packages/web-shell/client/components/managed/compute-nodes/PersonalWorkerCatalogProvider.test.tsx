@@ -8,7 +8,10 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { subscribeManagedWorkspaceRefresh } from '../local-workspace-managed-import-state';
+import {
+  subscribeManagedWorkspaceRefresh,
+  subscribeManagedWorkspaceRemoval,
+} from '../local-workspace-managed-import-state';
 import type { ManagedAgentProvider } from '../managed-agent-provider';
 import { useAppPersonalWorkerBridge } from './AppPersonalWorkerBridge';
 import {
@@ -565,7 +568,11 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       return jsonResponse({ nodes: [makeWorkerNode()] });
     };
     const refresh = vi.fn();
-    const unsubscribe = subscribeManagedWorkspaceRefresh(
+    const unsubscribeRefresh = subscribeManagedWorkspaceRefresh(
+      'provider:local',
+      refresh,
+    );
+    const unsubscribeRemoval = subscribeManagedWorkspaceRemoval(
       'provider:local',
       refresh,
     );
@@ -616,7 +623,8 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       expect(refresh).toHaveBeenLastCalledWith(ws.workspaceId);
       expect(latest.workspaces).toEqual([]);
     } finally {
-      unsubscribe();
+      unsubscribeRefresh();
+      unsubscribeRemoval();
     }
   });
 

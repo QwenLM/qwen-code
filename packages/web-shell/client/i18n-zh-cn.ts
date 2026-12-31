@@ -3198,6 +3198,7 @@ export const ZH: Messages = {
   'workspaceDirectories.removeFailed': '无法移除该目录',
   'sidebar.removeWorkspace': '移除工作区',
   'sidebar.workspaceActions': '工作区操作',
+  'sidebar.workerWorkspaceActions': '远程工作区操作',
   'sidebar.renameWorkspace': '重命名…',
   'sidebar.renameWorkspaceTitle': '重命名工作区',
   'sidebar.workspaceNamePrompt': '显示名称',
