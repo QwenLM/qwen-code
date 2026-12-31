@@ -106,8 +106,10 @@ class HostedSessionDelegationIT {
     private String writerLease = "14s";
     /** Gives the Sessions of each Workspace a default Skill of the same name. */
     private boolean workspaceSkills;
-    /** The last model request with each prompt. */
-    private final Map<String, String> asked = new ConcurrentHashMap<>();
+    /** The cgroup that Linux needs for the extensions that hold the Skills. */
+    private Path extensionRoot;
+    /** The model requests with each prompt. */
+    private final Map<String, List<String>> asked = new ConcurrentHashMap<>();
     /** What the next follow-up call names besides the destination and the prompt. */
     private volatile Map<String, Object> followUp = Map.of();
     /** The arguments of each {@code SOURCE_STOPPED} call, by the number in its prompt. */
@@ -188,9 +190,12 @@ class HostedSessionDelegationIT {
         assertThat(targetTasks.get()).isEqualTo(3);
         assertThat(notifications).hasSize(1);
         // The Skills of a Session join its menu with its second Turn.
-        assertThat(asked.get("SOURCE_SENT")).contains("RULE_OF_workspace-0", "SKILL_OF_workspace-0");
-        assertThat(asked.get("TARGET_TASK")).contains("RULE_OF_workspace-1");
-        assertThat(asked.get("TARGET_LATER")).contains("RULE_OF_workspace-1", "SKILL_OF_workspace-1");
+        assertThat(asked.get("SOURCE_SENT")).allSatisfy(request ->
+                assertThat(request).contains("RULE_OF_workspace-0", "SKILL_OF_workspace-0"));
+        assertThat(asked.get("TARGET_TASK")).allSatisfy(request ->
+                assertThat(request).contains("RULE_OF_workspace-1"));
+        assertThat(asked.get("TARGET_LATER")).allSatisfy(request ->
+                assertThat(request).contains("RULE_OF_workspace-1", "SKILL_OF_workspace-1"));
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -311,19 +316,19 @@ class HostedSessionDelegationIT {
 
     /** Stops one delegation at each step, all at the same time, so that one crash covers every step. */
     private void stopBetweenAnyTwoCommits(Crash crash) throws Exception {
-        turnSlots = 24;
+        turnSlots = 32;
         boot();
         // The relay's own four threads could hold only four delegations at once.
         var threads = spring.getBean("childRelayExecutor", ThreadPoolTaskExecutor.class);
-        threads.setMaxPoolSize(24);
-        threads.setCorePoolSize(24);
+        threads.setMaxPoolSize(32);
+        threads.setCorePoolSize(32);
         var stops = new Stops();
         relay.fault(stops);
         Map<String, String> turns = new LinkedHashMap<>();
         Map<String, String> targets = new HashMap<>();
         for (Stop stop : Stop.values()) {
             // A new Session is waited for; an existing one answers with a notification.
-            for (boolean existing : stop.afterDelivery ? List.of(true) : List.of(false, true)) {
+            for (boolean existing : List.of(false, true)) {
                 String source = createSession("workspace-0");
                 stops.at.put(source, stop);
                 if (existing) {
@@ -436,13 +441,11 @@ class HostedSessionDelegationIT {
         private final String command;
         /** Whether the request takes effect, and only its answer is lost. */
         private final boolean answerLost;
-        private final boolean afterDelivery;
 
         Stop(String operation, String command, boolean answerLost) {
             this.operation = operation;
             this.command = command;
             this.answerLost = answerLost;
-            this.afterDelivery = ":consume".equals(command);
         }
 
         boolean matches(HostedLifecycleRelay.Request request) {
@@ -450,7 +453,8 @@ class HostedSessionDelegationIT {
                 return request.path().endsWith("/delegations:dispatch");
             }
             String body = new String(request.body(), StandardCharsets.UTF_8);
-            return body.contains("\"operation\":\"" + operation + "\"") && body.contains(command + "\"");
+            return body.contains("\"operation\":\"" + operation + "\"")
+                    && body.matches("(?s).*\"commandId\":\"[^\"]*" + command + "\".*");
         }
     }
 
@@ -596,8 +600,13 @@ class HostedSessionDelegationIT {
                     "--qwen.managed-agent.extensions.allowed-actors[0]=actor",
                     "--qwen.managed-agent.extensions.artifact-directory=" + temporary.resolve("artifacts"),
                     "--qwen.managed-agent.managed-extensions.enabled=true",
-                    "--qwen.managed-agent.managed-extensions.mode=developer-process-group",
                     "--qwen.managed-agent.managed-extensions.cache-directory=" + temporary.resolve("cache")));
+            if ("Linux".equals(System.getProperty("os.name"))) {
+                extensionRoot = HostedGateTestSupport.createCgroup("delegation");
+                arguments.add("--qwen.managed-agent.managed-extensions.cgroup-root=" + extensionRoot);
+            } else {
+                arguments.add("--qwen.managed-agent.managed-extensions.mode=developer-process-group");
+            }
         }
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
                 .initializers(context -> {
@@ -684,7 +693,7 @@ class HostedSessionDelegationIT {
                     said = message.path("content").asText();
                 }
             }
-            asked.put(prompt, body.toString());
+            asked.computeIfAbsent(prompt, key -> new CopyOnWriteArrayList<>()).add(body.toString());
             boolean source = prompt.startsWith("SOURCE_") || prompt.equals(NOTIFICATION);
             assertThat(body.toString()).doesNotContain(source ? "_OF_workspace-1" : "_OF_workspace-0");
             List<String> tools = new ArrayList<>();
@@ -735,6 +744,11 @@ class HostedSessionDelegationIT {
                     }
                 }
                 case NOTIFICATION -> {
+                    Matcher launch = LAUNCH.matcher(body.path("messages").toString());
+                    if (launch.find()) {
+                        assertThat(content).as("result of another delegation")
+                                .contains((String) launches.get(Integer.parseInt(launch.group(1))).get("sessionId"));
+                    }
                     notifications.add(content);
                     say(exchange, "Result received.");
                 }
@@ -921,6 +935,9 @@ class HostedSessionDelegationIT {
                 }
                 if (database != null) {
                     database.close();
+                }
+                if (extensionRoot != null) {
+                    HostedGateTestSupport.removeCgroup(extensionRoot);
                 }
             }
         }

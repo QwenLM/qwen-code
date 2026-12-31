@@ -59,6 +59,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,6 +74,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 // #14147: the helpers the hosted gate probes and ITs used to carry as
 // per-class private copies (the FG6e/FG8/FG10a rounds; see
@@ -454,6 +456,24 @@ public final class HostedGateTestSupport {
         return key;
     }
 
+    /** Creates a cgroup for the extensions of one test, which Linux needs. */
+    static Path createCgroup(String name) throws IOException {
+        String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
+        assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
+        return Files.createDirectory(Path.of(delegated).resolve(name + "-" + UUID.randomUUID()));
+    }
+
+    static void removeCgroup(Path cgroup) throws IOException {
+        Files.writeString(cgroup.resolve("cgroup.kill"), "1");
+        await().atMost(Duration.ofSeconds(10)).until(() -> Files.readAllLines(
+                cgroup.resolve("cgroup.events")).contains("populated 0"));
+        try (var entries = Files.walk(cgroup)) {
+            for (Path entry : entries.filter(Files::isDirectory).sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(entry);
+            }
+        }
+    }
+
     /** Serves the links through which a Harness fetches a package that it prepares. The caller stops the server. */
     static HttpServer servePackageLinks(ConfigurableApplicationContext spring) throws IOException {
         Map<String, byte[]> linkObjects = new ConcurrentHashMap<>();
@@ -479,7 +499,6 @@ public final class HostedGateTestSupport {
                 }
             }
         });
-        linkServer.start();
         int linkPort = linkServer.getAddress().getPort();
         var linkStore = new ToolPublicationObjectStore() {
             @Override
@@ -521,6 +540,7 @@ public final class HostedGateTestSupport {
                 .usePackagePreparationLinks(linkStore, 120_000L);
         spring.getBean(HarnessWorkPoll.class)
                 .usePackagePreparationLinks(linkStore);
+        linkServer.start();
         return linkServer;
     }
 
