@@ -138,18 +138,24 @@ function isDependencyDeclarationNote(note: string): boolean {
 
 const prMention =
   /#\d+|\bPR\s*\d+\b|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/i;
+const prLink =
+  /^https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*(?:[/?#]|$)/i;
 
 function isAmbiguousContinuationLine(line: string): boolean {
+  // In the continuation view U+FFFC marks a link to a PR. At the start
+  // of a line its label matters ("See #8" is just context). After a
+  // connective, the destination alone can supply the second reference.
   const token = line
-    .replace(/^[*_\s]+/, '')
-    .replace(/^(?:then|also|next|followed\s+by)\b[:\s*_]*\uFFFC?/i, '');
+    .replace(/^[*_\s\uFFFC]+/, '')
+    .replace(/^(?:then|also|next|followed\s+by)\b[:\s*_]*/i, '');
+  if (token.startsWith('\uFFFC')) return true;
   if (
     !/^(?:[,&+]|(?:and|or|plus)\b|https?:\/\/|#\d|PR\s*#?\d|[\w.-]+\/[\w.-]+#)/i.test(
       token,
     )
   )
     return false;
-  return prMention.test(token);
+  return line.includes('\uFFFC') || prMention.test(token);
 }
 
 const MAX_BODY_LENGTH = 20_000;
@@ -222,30 +228,59 @@ type Paragraph = Extract<
   { type: 'paragraph' }
 >;
 
-function paragraphLines(body: string, block: Paragraph): string[] {
+function linkLabel(children: Paragraph['children']): string {
+  const parts: string[] = [];
+  const pending = [...children].reverse();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.type === 'text') parts.push(node.value);
+    else if ('children' in node) {
+      for (let i = node.children.length - 1; i >= 0; i -= 1)
+        pending.push(node.children[i]);
+    } else if (node.type !== 'html') parts.push(' ');
+  }
+  return parts.join('').replace(/[\r\n]+/g, ' ');
+}
+
+function paragraphLines(
+  body: string,
+  block: Paragraph,
+  definitions: ReadonlyMap<string, boolean>,
+) {
   if (!block.position) return [];
   const parts: string[] = [];
+  const visible: string[] = [];
   let cursor = block.position.start.offset;
   const pending = [...block.children].reverse();
   while (pending.length) {
     const node = pending.pop()!;
     if (excludedInlineTypes.has(node.type) && node.position) {
       const { start, end } = node.position;
-      // Keep excluded spans opaque so their punctuation cannot start a clause.
-      // A linked PR can still make "and [#N](...)" ambiguous.
-      const mention =
-        node.type === 'link' || node.type === 'linkReference'
-          ? prMention.exec(body.slice(start.offset, end.offset))?.[0]
-          : undefined;
-      parts.push(body.slice(cursor, start.offset), '\uFFFC', mention ?? '');
+      const prefix = body.slice(cursor, start.offset);
+      // Link labels can rule out a candidate, but must never introduce a
+      // declaration or an order clause. Keep the two views line-aligned.
+      parts.push(prefix, '\uFFFC');
+      if (node.type === 'link' || node.type === 'linkReference') {
+        const linksToPr =
+          node.type === 'link'
+            ? prLink.test(node.url)
+            : definitions.get(node.identifier);
+        const label = linkLabel(node.children);
+        visible.push(prefix, linksToPr ? '\uFFFC' : '', label);
+      } else {
+        visible.push(prefix, node.type === 'html' ? '' : ' ');
+      }
       cursor = end.offset;
     } else if ('children' in node) {
       for (let i = node.children.length - 1; i >= 0; i -= 1)
         pending.push(node.children[i]);
     }
   }
-  parts.push(body.slice(cursor, block.position.end.offset));
-  return parts.join('').split(/\r\n?|\n/);
+  const tail = body.slice(cursor, block.position.end.offset);
+  const labels = (visible.join('') + tail).split(/\r\n?|\n/);
+  return (parts.join('') + tail)
+    .split(/\r\n?|\n/)
+    .map((raw, index) => ({ raw, visible: labels[index] }));
 }
 
 export function prBodyDependencyCandidate(
@@ -256,6 +291,11 @@ export function prBodyDependencyCandidate(
   if (body.length > MAX_BODY_LENGTH || exceedsMarkdownLimits(body))
     return undefined;
   const { children } = markdown.parse(body);
+  const definitions = new Map<string, boolean>();
+  for (const node of children) {
+    if (node.type === 'definition' && !definitions.has(node.identifier))
+      definitions.set(node.identifier, prLink.test(node.url));
+  }
   const blocks = children.flatMap((block): typeof children =>
     block.type === 'list'
       ? block.children.flatMap((item) => item.children)
@@ -275,10 +315,10 @@ export function prBodyDependencyCandidate(
       ambiguousContinuation = false;
     }
     previousEndLine = block.position?.end.line;
-    const lines = paragraphLines(body, block);
+    const lines = paragraphLines(body, block, definitions);
     let pendingDeclaration: string | undefined;
     let pendingMarker: string | undefined;
-    for (const [index, raw] of lines.entries()) {
+    for (const [index, { raw, visible }] of lines.entries()) {
       let line = raw.trim();
       if (index < lines.length - 1 && line.endsWith('\\'))
         line = line.slice(0, -1).trim();
@@ -307,12 +347,16 @@ export function prBodyDependencyCandidate(
       const sentences = splitSentences(
         prefix ? unwrapLeadingEmphasis(line.slice(prefix[0].length)) : line,
       );
+      if (
+        !prefix &&
+        isAmbiguousContinuationLine(
+          visible === raw ? sentences[0] : splitSentences(visible)[0],
+        )
+      )
+        ambiguousContinuation = true;
       for (const [position, sentence] of sentences.entries()) {
         const declares = position === 0 && !!prefix;
-        if (
-          (position > 0 && isDependencyDeclarationNote(sentence)) ||
-          (!prefix && position === 0 && isAmbiguousContinuationLine(sentence))
-        )
+        if (position > 0 && isDependencyDeclarationNote(sentence))
           ambiguousContinuation = true;
 
         const clause = declares ? sentence : orderClauseText(sentence);

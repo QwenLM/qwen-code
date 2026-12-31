@@ -71,6 +71,14 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #12\nOrder: **#12** -> **this PR**.',
     'Depends on #12\nExample: `Wait. Stacked on #8.`',
     'Depends on #12\n[Example. Order: #8 -> this PR.](https://example.com)',
+    'Depends on #12\n[Stacked on #8](https://github.com/org/repo/pull/8)',
+    'Depends on #12\n[See #8 for context](https://github.com/org/repo/pull/8)',
+    'Depends on #12\nSee [and #8](https://github.com/org/repo/pull/8)',
+    'Depends on #12\n\n- [and #8](https://github.com/org/repo/pull/8)',
+    'Depends on #12\n[and the docs](https://example.com)',
+    'Depends on #12\n[and the docs](https://example.com "issue #8")',
+    'Depends on #12\nand [the docs](https://example.com/#8)',
+    'Depends on #12\n![and #8](https://example.com/icon.png)',
     '<details>\n\nDepends on #12\n\n</details>',
     '<div>\n\nDepends on #12\n\n</div>',
     '`a\nDepends on #99\nb`\nmiddle\n`c\nDepends on #98\nd`\nDepends on #12',
@@ -146,6 +154,27 @@ describe('prBodyDependencyCandidate', () => {
     'Depends on #7\nand [#8](https://github.com/org/repo/pull/8)',
     'Depends on #7\nand [another PR](https://github.com/org/repo/pull/8)',
     'Depends on #7\nthen [#8](https://github.com/org/repo/pull/8)',
+    'Depends on #7\n[and #8](https://github.com/org/repo/pull/8)',
+    'Depends on #7\n[then #8](https://github.com/org/repo/pull/8)',
+    'Depends on #7\n[#8](https://github.com/org/repo/pull/8)',
+    'Depends on #7\n**[and #8](https://github.com/org/repo/pull/8)**',
+    'Depends on #7\n[and #8][r]\n\n[r]: https://github.com/org/repo/pull/8',
+    'Depends on #7\n- [and #8](https://github.com/org/repo/pull/8)',
+    'Depends on #7\n1. [then #8](https://github.com/org/repo/pull/8)',
+    'Depends on #7\n[**and** #8](https://example.com)',
+    'Depends on #7\n[and](https://example.com) #8',
+    'Depends on #7\n[then](https://example.com) [#8](https://example.com)',
+    'Depends on #7\n[and &#35;8](https://example.com)',
+    'Depends on #7\n[and another PR](https://github.com/org/repo/pull/8)',
+    'Depends on #7\nand [the diff](https://github.com/org/repo/pull/8/files)',
+    'Depends on #7\n[and](https://example.com) [the base](https://github.com/org/repo/pull/8)',
+    'Depends on #7\nthen [another PR](https://github.com/org/repo/pull/8)',
+    'Depends on #7\n<em>[and #8](https://github.com/org/repo/pull/8)</em>',
+    'Depends on #7\n<em>and #8</em>',
+    'Depends on #7\nand [another PR][r]\n\n[r]: https://github.com/org/repo/pull/8',
+    'Depends on #7\n<https://github.com/org/repo/pull/8>',
+    '[Depends on #7](https://github.com/org/repo/pull/7)',
+    '[Merge order: #7 -> this PR](https://example.com)',
     'Depends on #1`comment`2',
     'Depends on #7\nand https://github.com/org/repo/pull/8',
     'Depends on #7.\nWait. Merge order: #8 -> this PR.',
@@ -281,23 +310,40 @@ describe('prBodyDependencyCandidate', () => {
     );
   }, 20_000);
 
-  it('declines pathological emphasis runs without overflowing the stack', () => {
-    for (const count of [1025, 8_000, 16_384, 32_761]) {
+  it('bounds emphasis runs independently of the body length limit', () => {
+    const limit = '*'.repeat(1024);
+    expect(candidate(limit + 'Depends on #12' + limit)).toBe(12);
+    for (const count of [1025, 8_000, 9_993]) {
       const body = `${'*'.repeat(count)}Depends on #12${'*'.repeat(count)}`;
+      expect(body.length).toBeLessThanOrEqual(20_000);
       const started = performance.now();
       expect(candidate(body)).toBeUndefined();
       expect(performance.now() - started).toBeLessThan(1000);
     }
-    const alternating = `${'*a*'.repeat(21_845)}x`;
+    const alternating = `${'*a*'.repeat(6_666)}x`;
     const started = performance.now();
     expect(candidate(alternating)).toBeUndefined();
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('rejects oversized Markdown before parsing', () => {
+    for (const count of [16_384, 32_761]) {
+      const markers = '*'.repeat(count);
+      expect(candidate(markers + 'Depends on #12' + markers)).toBeUndefined();
+    }
     for (const length of [20_000, 32_000, 65_536]) {
       const brackets = `${'['.repeat(length / 2)}${']'.repeat(length / 2)}`;
       const bracketStart = performance.now();
       expect(candidate(brackets)).toBeUndefined();
       expect(performance.now() - bracketStart).toBeLessThan(1000);
     }
+  });
+
+  it('counts UTF-16 code units for the body length limit', () => {
+    const body = 'Depends on #12\nx' + '😀'.repeat(9992);
+    expect(body.length).toBe(20_000);
+    expect(candidate(body)).toBe(12);
+    expect(candidate(body + 'x')).toBeUndefined();
   });
 
   it('bounds total body length while preserving real long PR bodies', () => {
