@@ -5672,7 +5672,6 @@ export class Config {
     );
     // Only assign to instance properties after successful initialization
     this.contentGeneratorConfig = newContentGeneratorConfig;
-    this.classifierHealth = undefined;
     this.contentGeneratorConfigSources = sources;
     this.modelPreferenceDefaults = preferenceDefaults;
     // Auth flows call refreshAuth directly — no model-change notification

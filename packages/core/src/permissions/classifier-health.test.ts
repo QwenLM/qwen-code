@@ -11,6 +11,7 @@ import {
   deriveApprovalModeConfig,
 } from '../config/config.js';
 import { CoreToolScheduler } from '../core/coreToolScheduler.js';
+import { AuthType } from '../core/contentGenerator.js';
 import { MockTool } from '../test-utils/mock-tool.js';
 import { Kind } from '../tools/tools.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
@@ -25,6 +26,19 @@ import { recordFallbackApprove } from './denialTracking.js';
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock('../utils/sideQuery.js', () => ({ runSideQuery: query }));
+vi.mock('../core/contentGenerator.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../core/contentGenerator.js')>();
+  return {
+    ...actual,
+    createContentGenerator: vi.fn().mockResolvedValue({
+      generateContent: vi.fn(),
+      generateContentStream: vi.fn(),
+      countTokens: vi.fn(),
+      embedContent: vi.fn(),
+    }),
+  };
+});
 
 function session() {
   const config = new Config({
@@ -456,6 +470,42 @@ it('rejects cancellation that lands while a paused review resolves', async () =>
   await expect(review({ signal: controller.signal })).rejects.toMatchObject({
     name: 'AbortError',
   });
+});
+
+it('keeps the pause across refreshAuth when the route is unchanged', async () => {
+  const stable = new Config({
+    sessionId: 'stable-route',
+    cwd: process.cwd(),
+    targetDir: process.cwd(),
+    model: 'main',
+    debugMode: false,
+    approvalMode: ApprovalMode.AUTO,
+    trustedFolder: true,
+    interactive: false,
+    authType: AuthType.USE_OPENAI,
+    generationConfig: {
+      apiKey: 'test-key',
+      baseUrl: 'https://classifier.example.test/v1',
+    },
+    generationConfigSources: {
+      model: { kind: 'cli', detail: '--model' },
+      apiKey: { kind: 'env', envKey: 'OPENAI_API_KEY' },
+      baseUrl: { kind: 'env', envKey: 'OPENAI_BASE_URL' },
+    },
+  });
+  vi.spyOn(stable, 'getToolRegistry').mockReturnValue(new ToolRegistry(stable));
+  await stable.refreshAuth(AuthType.USE_OPENAI);
+  for (let i = 0; i < 2; i++) {
+    expect(await review({ config: stable })).toMatchObject({
+      via: 'classifier',
+      unavailable: true,
+    });
+  }
+  expect(await review({ config: stable })).toMatchObject(paused);
+  const calls = query.mock.calls.length;
+  await stable.refreshAuth(AuthType.USE_OPENAI);
+  expect(await review({ config: stable })).toMatchObject(paused);
+  expect(query).toHaveBeenCalledTimes(calls);
 });
 
 it('ignores in-flight results invalidated when the breaker opens', async () => {
