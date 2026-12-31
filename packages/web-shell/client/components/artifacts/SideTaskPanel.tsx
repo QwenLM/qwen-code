@@ -298,7 +298,9 @@ function SideTaskStatusBridge({
     },
     false,
   );
-  const [terminal, setTerminal] = useState<SidebarSessionStatusKind | null>();
+  const [terminal, setTerminal] = useState<
+    SidebarSessionStatusKind | null | undefined
+  >();
   useDaemonPromptSettled((event) => {
     if (!connected || event.replay || event.sessionId !== sessionId) return;
     setTerminal(
@@ -309,7 +311,7 @@ function SideTaskStatusBridge({
           : null,
     );
   });
-  const activeKindRef = useRef(kind);
+  const activeKindRef = useRef<SidebarSessionStatusKind | undefined>(kind);
   useLayoutEffect(() => {
     if (!connected) {
       activeKindRef.current = undefined;
