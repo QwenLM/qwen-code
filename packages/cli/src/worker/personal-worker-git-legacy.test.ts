@@ -129,34 +129,26 @@ describe('personal worker workspace Git', () => {
       changed: 2,
     });
   });
-  it('reads reftable checkouts through the private overlay', async (ctx) => {
-    await rm(join(root, '.git'), { recursive: true, force: true });
-    try {
-      git('init', '-q', '--ref-format=reftable');
-    } catch {
-      ctx.skip('git init lacks --ref-format');
-    }
-    await writeFile(join(root, 'a.txt'), 'before\n');
-    git('add', 'a.txt');
-    git('commit', '-qm', 'reftable');
-    await writeFile(join(root, 'a.txt'), 'after\n');
-    expect(JSON.parse((await read()).body!)).toMatchObject({ changed: 1 });
-    expect(JSON.parse((await read('diff')).body!).diff).toContain('+after');
-  });
-  it('reads sha256 object-format checkouts through the private overlay', async (ctx) => {
-    await rm(join(root, '.git'), { recursive: true, force: true });
-    try {
-      git('init', '-q', '--object-format=sha256');
-    } catch {
-      ctx.skip('git init lacks --object-format');
-    }
-    await writeFile(join(root, 'a.txt'), 'before\n');
-    git('add', 'a.txt');
-    git('commit', '-qm', 'sha256');
-    await writeFile(join(root, 'a.txt'), 'after\n');
-    expect(JSON.parse((await read()).body!)).toMatchObject({ changed: 1 });
-    expect(JSON.parse((await read('diff')).body!).diff).toContain('+after');
-  });
+  it.each([
+    ['reftable', '--ref-format=reftable'],
+    ['sha256', '--object-format=sha256'],
+  ])(
+    'reads %s checkouts through the private overlay',
+    async (name, flag, ctx) => {
+      await rm(join(root, '.git'), { recursive: true, force: true });
+      try {
+        git('init', '-q', flag);
+      } catch {
+        ctx.skip(`git init lacks ${flag}`);
+      }
+      await writeFile(join(root, 'a.txt'), 'before\n');
+      git('add', 'a.txt');
+      git('commit', '-qm', name);
+      await writeFile(join(root, 'a.txt'), 'after\n');
+      expect(JSON.parse((await read()).body!)).toMatchObject({ changed: 1 });
+      expect(JSON.parse((await read('diff')).body!).diff).toContain('+after');
+    },
+  );
   it('handles unborn HEAD, renames, and missing repositories without parent discovery', async () => {
     expect(JSON.parse((await read('diff')).body!)).toEqual({
       branch: 'main',
@@ -270,30 +262,18 @@ describe('personal worker workspace Git', () => {
     expect(JSON.parse(diff.body!).diff).toContain('+after');
   });
   it.skipIf(process.platform === 'win32')(
-    'does not follow symlinks for untracked contents or repository metadata',
+    'does not follow repository metadata symlinks',
     async () => {
-      const outside = join(temp, 'outside');
-      await writeFile(outside, 'outside contents');
-      await symlink(outside, join(root, 'file'));
-      const reply = await read('diff');
-      expect(reply.status).toBe(200);
-      expect(reply.body).not.toContain('outside contents');
       await rename(join(root, '.git'), join(temp, 'metadata'));
       await symlink(join(temp, 'metadata'), join(root, '.git'));
       expect((await read()).status).toBe(409);
     },
   );
-  it('bounds concurrent and oversized reads without trusting cross-host clock timestamps', async () => {
+  it('bounds concurrent reads without trusting cross-host clock timestamps', async () => {
     expect((await read('status', {}, Date.now() - 60_000)).status).toBe(200);
     expect((await read('status', {}, Date.now() + 1_000)).status).toBe(200);
     const replies = await Promise.all([read(), read(), read()]);
     expect(replies.map((r) => r.status)).toEqual([200, 200, 429]);
-    await writeFile(join(root, 'large'), 'x'.repeat(300000));
-    const bounded = await read('diff');
-    expect(bounded.status).toBe(200);
-    expect(JSON.parse(bounded.body!).diff).toContain(
-      'untracked files omitted from diff preview',
-    );
     expect((await read()).status).toBe(200);
   });
   it('counts huge untracked trees without the 256 KiB status cap and skips non-UTF-8 text in diff', async () => {

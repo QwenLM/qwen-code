@@ -33,40 +33,24 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it('routes numeric protocolVersion requests to the v1 handler', async () => {
+it.each([
+  [{ protocolVersion: 1 }, 'Workspace Git request is invalid.'],
+  [{}, 'Workspace Git unavailable.'],
+  [{ protocolVersion: '1' }, 'Workspace Git unavailable.'],
+])('dispatches %j to the matching Git handler', async (version, error) => {
   const reply = await agent.handleRequest({
-    requestId: 'v1',
+    requestId: 'dispatch',
     kind: 'WORKSPACE_GIT',
     method: 'POST',
     path: '/workspace-git',
     headers: {},
-    body: JSON.stringify({ protocolVersion: 1 }),
+    body: JSON.stringify({
+      ...version,
+      path: root,
+      markerId: 'marker',
+      operation: 'rename',
+    }),
   });
   expect(reply.status).toBe(400);
-  expect(JSON.parse(reply.body!)).toMatchObject({
-    error: 'Workspace Git request is invalid.',
-  });
+  expect(JSON.parse(reply.body!)).toMatchObject({ error });
 });
-
-it.each([{}, { protocolVersion: '1' }])(
-  'routes requests without a numeric version to the legacy handler (%j)',
-  async (version) => {
-    const reply = await agent.handleRequest({
-      requestId: 'legacy',
-      kind: 'WORKSPACE_GIT',
-      method: 'POST',
-      path: '/workspace-git',
-      headers: {},
-      body: JSON.stringify({
-        ...version,
-        path: root,
-        markerId: 'marker',
-        operation: 'rename',
-      }),
-    });
-    expect(reply.status).toBe(400);
-    expect(JSON.parse(reply.body!)).toEqual({
-      error: 'Workspace Git unavailable.',
-    });
-  },
-);
