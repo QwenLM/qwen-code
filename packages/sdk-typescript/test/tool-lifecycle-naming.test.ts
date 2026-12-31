@@ -783,4 +783,39 @@ describe('tool lifecycle naming conformance fixture', () => {
     expect(rendered).not.toContain('ghost_tool');
     expect(rendered).not.toContain('undefined');
   });
+
+  it('conformance fixture keeps metadata-only autoApproval frames out of cards and terminal output', async () => {
+    const {
+      DAEMON_UI_CONFORMANCE_FIXTURES,
+      normalizeDaemonEvent: normalize,
+      daemonUiEventToTerminalText: toTerminalText,
+    } = await import('../src/daemon/ui/index.js');
+
+    const fixture = DAEMON_UI_CONFORMANCE_FIXTURES.find(
+      (fx) => fx.name === 'auto-approval-name-only',
+    );
+    expect(fixture).toBeDefined();
+
+    const events = fixture!.envelopes.flatMap((env) =>
+      normalize(env as never, fixture!.normalizeOptions ?? {}),
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'tool.update',
+      toolCallId: 'approval-orphan',
+      toolName: 'Bash',
+      nameOnly: true,
+      autoApproval: { source: 'classifier', result: 'approved' },
+    });
+    expect(toTerminalText(events[0])).toBe('');
+    const rendered = events.map(toTerminalText).join('\n');
+    for (const phrase of [
+      'approval-orphan',
+      'Bash',
+      'approved',
+      'classifier',
+    ]) {
+      expect(rendered).not.toContain(phrase);
+    }
+  });
 });

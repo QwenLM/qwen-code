@@ -249,8 +249,8 @@ describe('BaseLlmClient', () => {
       const onResponse = vi.fn();
       const localConfig = {
         ...mockConfig,
-        getModel: vi.fn().mockReturnValue('resolved-model'),
-        getFastModel: vi.fn().mockReturnValue('resolved-model'),
+        getModel: vi.fn().mockReturnValue('main-model'),
+        getFastModel: vi.fn().mockReturnValue('fast-model'),
       } as unknown as Mocked<Config>;
       const localClient = new BaseLlmClient(mockContentGenerator, localConfig);
 
@@ -260,7 +260,7 @@ describe('BaseLlmClient', () => {
         onResponse,
       });
 
-      expect(onResponse).toHaveBeenCalledWith('resolved-model', usage);
+      expect(onResponse).toHaveBeenCalledWith('fast-model', usage);
     });
 
     it('should respect configuration overrides', async () => {
