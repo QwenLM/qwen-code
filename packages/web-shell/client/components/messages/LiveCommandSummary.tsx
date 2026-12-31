@@ -320,7 +320,6 @@ export function LiveCommandSummary({
                   })}
                 </span>
                 {commands.length === 1 &&
-                  description !== undefined &&
                   truncatedDescription === description && (
                     <WaitActivity reason={description} now={now} />
                   )}

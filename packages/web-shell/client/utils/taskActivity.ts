@@ -58,6 +58,9 @@ export function getTaskActivityKey(messages: readonly Message[]): string {
   forEachBackgroundTaskToolCall(messages, (tool) => {
     parts.push(`${tool.callId}:${tool.status}`);
   });
+  // A restored wait can outlive a shell whose launch is outside the loaded
+  // history. Request a snapshot without treating the wait as a running task.
+  if (!parts.length && hasActiveTimedWait(messages)) return 'wait';
   return parts.join('|');
 }
 
@@ -121,7 +124,7 @@ export function hasActiveTimedWait(messages: readonly Message[]): boolean {
       return false;
     const description = getWaitReason(tool);
     return (
-      description !== undefined &&
+      description === undefined ||
       truncateText(description, 120) === description
     );
   };
