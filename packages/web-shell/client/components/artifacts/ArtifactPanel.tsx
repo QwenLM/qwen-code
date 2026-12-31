@@ -727,6 +727,7 @@ interface ArtifactPanelProps {
   ) => void;
   onScheduledTasksMutated?: () => void;
   deferSubagentMount?: boolean;
+  bannerExtra?: ReactNode;
   onClose: () => void;
   variant?: 'docked' | 'drawer';
   fullscreen?: boolean;
@@ -941,6 +942,7 @@ export function ArtifactPanel({
   onDurableScheduledTaskDeleted,
   onScheduledTasksMutated,
   deferSubagentMount = false,
+  bannerExtra,
   onClose,
   variant = 'docked',
   fullscreen = false,
@@ -1541,7 +1543,7 @@ export function ArtifactPanel({
           </button>
         ) : undefined
       }
-      banner={<DaemonConnectionBanner />}
+      banner={[<DaemonConnectionBanner key="banner" />, bannerExtra]}
       explain={
         taskExplanation &&
         explainTask &&

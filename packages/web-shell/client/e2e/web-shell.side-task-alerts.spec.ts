@@ -136,6 +136,10 @@ for (const width of [1440, 390]) {
         )
         .toBe(true);
     }
+    const firstEmptyAction = panel
+      .getByTestId('right-panel-empty-actions')
+      .getByRole('button')
+      .first();
     await expect
       .poll(async () => {
         const toastBox = await toast.boundingBox();
@@ -151,7 +155,12 @@ for (const width of [1440, 390]) {
               button.parentElement?.parentElement?.getBoundingClientRect()
                 .bottom ?? 0,
           );
-        return toastBox.y >= headerBottom;
+        const actionBox = await firstEmptyAction.boundingBox();
+        return Boolean(
+          actionBox &&
+            toastBox.y >= headerBottom &&
+            toastBox.y + toastBox.height <= actionBox.y,
+        );
       })
       .toBe(true);
     await capture('panel-alert');
@@ -159,6 +168,28 @@ for (const width of [1440, 390]) {
       await panel.getByRole('button', { name: 'Fullscreen' }).click();
       const fullscreen = page.getByRole('dialog', { name: 'Right panel' });
       await expect(fullscreen).toBeVisible();
+      await expect(
+        fullscreen.locator('[data-web-shell-toast-host]'),
+      ).toBeVisible();
+      await expect
+        .poll(async () => {
+          const toastBox = await toast.boundingBox();
+          const actionBox = await firstEmptyAction.boundingBox();
+          const headerBottom = await fullscreen
+            .getByRole('button', { name: 'Exit fullscreen' })
+            .evaluate(
+              (button) =>
+                button.parentElement?.parentElement?.getBoundingClientRect()
+                  .bottom ?? 0,
+            );
+          return Boolean(
+            toastBox &&
+              actionBox &&
+              toastBox.y >= headerBottom &&
+              toastBox.y + toastBox.height <= actionBox.y,
+          );
+        })
+        .toBe(true);
       let reachedAction = false;
       for (let index = 0; index < 80; index += 1) {
         reachedAction = await page.evaluate(() =>
@@ -172,16 +203,20 @@ for (const width of [1440, 390]) {
         await page.keyboard.press('Tab');
       }
       expect(reachedAction).toBe(true);
+      await fullscreen
+        .getByTestId('right-panel-empty-actions')
+        .getByRole('button')
+        .last()
+        .focus();
       await page.keyboard.press('Tab');
       await expect
         .poll(() =>
-          page.evaluate(() =>
-            Boolean(
-              document.activeElement?.closest(
-                '[role="dialog"][aria-label="Right panel"], [data-web-shell-toast-host]',
-              ),
-            ),
-          ),
+          fullscreen.evaluate((dialog) => {
+            const first = dialog.querySelector<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            return Boolean(first && document.activeElement === first);
+          }),
         )
         .toBe(true);
       await fullscreen.getByRole('button', { name: 'Exit fullscreen' }).click();

@@ -179,9 +179,31 @@ it('ignores stale requests, foreign rows, background work and ambiguous stops', 
   publish({});
   expect(alerts()).toHaveLength(0);
   publish(running);
+  publish({
+    backgroundTurn: { kind: 'agent', taskId: 't', turnId: 'r', startedAt: 1 },
+  });
+  expect(alerts()).toHaveLength(0);
+  publish(running);
+  publish({ activeWorkState: 'unknown' });
+  expect(alerts()).toHaveLength(0);
+  publish(running);
   publish({ hasRunningBackgroundTasks: true });
   publish({});
   expect(alerts()).toHaveLength(0);
+});
+it('drops an observation started before the current subscription baseline', () => {
+  const now = vi.spyOn(performance, 'now');
+  try {
+    now.mockReturnValue(100);
+    const root = mountReact(view('a'));
+    now.mockReturnValue(200);
+    rerenderReact(root, view('a', undefined, [...tasks]));
+    publish(running, 150);
+    publish(approval, 250);
+    expect(alerts()).toHaveLength(0);
+  } finally {
+    now.mockRestore();
+  }
 });
 it('truncates titles without splitting a surrogate pair', () => {
   const title = task.title;

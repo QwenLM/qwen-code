@@ -11715,11 +11715,8 @@ export function App({
     };
   }, [dockedFullscreenActive, portalRoot]);
   const handleArtifactPanelSurfaceKeyDown = useArtifactPanelSurfaceFocus({
-    artifactPanelOpen,
     artifactPanelFullscreen,
     useFloatingArtifactPanel,
-    portalRoot,
-    surfaceRef: artifactPanelFullscreenSurfaceRef,
   });
   const floatingArtifactLayerActive =
     !managedMode && floatingArtifactPanelVisible;
@@ -28328,7 +28325,22 @@ export function App({
     open: openSideTask,
     setToasts,
   });
-  const appToastList = floatingArtifactLayerActive ? [] : toasts;
+  const panelFlowToasts =
+    toasts.length > 0 &&
+    (floatingArtifactLayerActive ||
+      (!managedMode &&
+        artifactPanelOpen &&
+        !useFloatingArtifactPanel &&
+        artifactPanelFullscreen));
+  const appToastList = panelFlowToasts ? [] : toasts;
+  const panelBannerExtra = panelFlowToasts ? (
+    <ToastHost
+      key="panel-toasts"
+      toasts={toasts}
+      onDismiss={dismissToast}
+      className={styles.sideTaskToastInFlow}
+    />
+  ) : undefined;
   const hasAppSideTaskToast = appToastList.some((toast) => toast.onOpen);
   const dockedPanelOpen = artifactPanelOpen && !useFloatingArtifactPanel;
   const placeAppToasts =
@@ -28337,6 +28349,7 @@ export function App({
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    bannerExtra: panelBannerExtra,
     tableComposer:
       tableComposer &&
       workspaceContextActive &&
@@ -32805,11 +32818,6 @@ export function App({
                         variant="drawer"
                       />
                     </WebShellCustomizationProvider>
-                    <ToastHost
-                      toasts={toasts}
-                      onDismiss={dismissToast}
-                      className={styles.sideTaskToastBelowPanelHeader}
-                    />
                   </div>
                 </DrawerContent>
               </Drawer>

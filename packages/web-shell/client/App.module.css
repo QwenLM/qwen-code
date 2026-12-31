@@ -244,6 +244,17 @@
   );
 }
 
+.sideTaskToastInFlow[data-web-shell-toast-host] {
+  position: relative;
+  top: auto;
+  inset-inline-end: auto;
+  width: auto;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 8px 12px 0;
+  z-index: auto;
+}
+
 .sideTaskToastBelowPanelHeader[data-web-shell-toast-host] {
   top: calc(env(safe-area-inset-top, 0px) + 60px);
   inset-inline-end: calc(12px + env(safe-area-inset-right, 0px));
