@@ -132,96 +132,187 @@ export function usePersonalWorkerCatalogController({
   const [workspaces, setWorkspaces] = useState<
     readonly PersonalWorkspaceRecord[]
   >([]);
+  const [workspacesFailed, setWorkspacesFailed] = useState(false);
+  const workspacesFailedRef = useRef(false);
+  const optimisticBoundRef = useRef<
+    Map<string, { record: PersonalWorkspaceRecord; addedAt: number }>
+  >(new Map());
   const [refreshTick, setRefreshTick] = useState(0);
-  const inFlightRef = useRef(false);
+  const inFlightRef = useRef<'load' | 'poll' | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const prevClientRef = useRef<WorkerGatewayClient | null>(client);
   const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
 
-  const load = useCallback(async () => {
-    const scopeOrClientChanged =
-      prevClientRef.current !== client || prevScopeKeyRef.current !== scopeKey;
-    prevClientRef.current = client;
-    prevScopeKeyRef.current = scopeKey;
+  const load = useCallback(
+    async (poll = false) => {
+      const scopeOrClientChanged =
+        prevClientRef.current !== client ||
+        prevScopeKeyRef.current !== scopeKey;
+      prevClientRef.current = client;
+      prevScopeKeyRef.current = scopeKey;
 
-    if (!effectiveEnabled || !client) {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      inFlightRef.current = false;
-      setSupported(false);
-      setLoading(false);
-      setError(null);
-      setNodes([]);
-      setWorkspaces([]);
-      return;
-    }
-
-    if (scopeOrClientChanged) {
-      setSupported(null);
-      setNodes([]);
-      setWorkspaces([]);
-      setError(null);
-    }
-
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    inFlightRef.current = true;
-    setLoading(true);
-
-    // Keep the retry controls mounted until the next node result arrives.
-    try {
-      const nodeResult = await withWorkerTimeout(controller.signal, (signal) =>
-        client.listNodes({ signal, includeRevoked: true }),
-      );
-      if (controller.signal.aborted) return;
-      setError(null);
-      if (!nodeResult.supported) {
+      if (!effectiveEnabled || !client) {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        inFlightRef.current = null;
         setSupported(false);
-        setNodes([]);
-        setWorkspaces([]);
-        return;
-      }
-      setSupported(true);
-      setNodes(sortPersonalWorkerNodes(nodeResult.nodes));
-
-      try {
-        const wsResult = await withWorkerTimeout(controller.signal, (signal) =>
-          client.listWorkspaces(signal),
-        );
-        if (!controller.signal.aborted && wsResult.supported) {
-          setWorkspaces(wsResult.workspaces);
-        }
-      } catch {
-        // Supplemental metadata lookup; preserve loaded nodes and pw_ fallback detection.
-      }
-    } catch (failure) {
-      if (controller.signal.aborted) return;
-      if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
-        setError(null);
-        setSupported(false);
-        setNodes([]);
-        setWorkspaces([]);
-        return;
-      }
-      // Transient/slow failure: never block local UI and preserve any previously loaded metadata.
-      setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      if (!controller.signal.aborted) {
-        inFlightRef.current = false;
         setLoading(false);
+        setError(null);
+        setNodes([]);
+        setWorkspaces([]);
+        optimisticBoundRef.current.clear();
+        workspacesFailedRef.current = false;
+        setWorkspacesFailed(false);
+        return;
       }
-    }
-  }, [effectiveEnabled, client, scopeKey]);
+
+      if (scopeOrClientChanged) {
+        setSupported(null);
+        setNodes([]);
+        setWorkspaces([]);
+        optimisticBoundRef.current.clear();
+        setError(null);
+        workspacesFailedRef.current = false;
+        setWorkspacesFailed(false);
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      inFlightRef.current = poll ? 'poll' : 'load';
+      if (!poll) setLoading(true);
+
+      // Keep the retry controls mounted until the next node result arrives.
+      try {
+        const nodeResult = await withWorkerTimeout(
+          controller.signal,
+          (signal) => client.listNodes({ signal, includeRevoked: true }),
+        );
+        if (controller.signal.aborted) return;
+        setError(null);
+        if (!nodeResult.supported) {
+          setSupported(false);
+          setNodes([]);
+          setWorkspaces([]);
+          optimisticBoundRef.current.clear();
+          workspacesFailedRef.current = false;
+          setWorkspacesFailed(false);
+          return;
+        }
+        setSupported(true);
+        setNodes(sortPersonalWorkerNodes(nodeResult.nodes));
+        if (poll && !workspacesFailedRef.current) return;
+
+        try {
+          const wsResult = await withWorkerTimeout(
+            controller.signal,
+            (signal) => client.listWorkspaces(signal),
+          );
+          if (!controller.signal.aborted && wsResult.supported) {
+            const loadedIds = new Set(
+              wsResult.workspaces.map((item) => item.workspaceId),
+            );
+            const now = Date.now();
+            for (const [id, entry] of optimisticBoundRef.current) {
+              if (loadedIds.has(id) || now - entry.addedAt > 60_000) {
+                optimisticBoundRef.current.delete(id);
+              }
+            }
+            const mergedWorkspaces = [...wsResult.workspaces];
+            for (const { record } of optimisticBoundRef.current.values()) {
+              if (!loadedIds.has(record.workspaceId))
+                mergedWorkspaces.push(record);
+            }
+            setWorkspaces(mergedWorkspaces);
+            workspacesFailedRef.current = false;
+            setWorkspacesFailed(false);
+          } else if (!controller.signal.aborted) {
+            workspacesFailedRef.current = false;
+            setWorkspacesFailed(false);
+          }
+        } catch (failure) {
+          // Supplemental metadata lookup; retry transient failures on background polls while nodes stay available.
+          if (!controller.signal.aborted) {
+            const permanentFailure =
+              isWorkerGatewayClientError(failure) &&
+              failure.status >= 400 &&
+              failure.status < 500 &&
+              failure.status !== 408 &&
+              failure.status !== 429;
+            workspacesFailedRef.current = !permanentFailure;
+            setWorkspacesFailed(!permanentFailure);
+          }
+        }
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
+          setError(null);
+          setSupported(false);
+          setNodes([]);
+          setWorkspaces([]);
+          optimisticBoundRef.current.clear();
+          workspacesFailedRef.current = false;
+          setWorkspacesFailed(false);
+          return;
+        }
+        // Preserve identity and limits for retries, but don't display stale occupancy.
+        setNodes((current) =>
+          current.some(
+            (node) =>
+              node.activeSessions !== undefined ||
+              node.activeTurns !== undefined,
+          )
+            ? current.map((node) => ({
+                ...node,
+                activeSessions: undefined,
+                activeTurns: undefined,
+              }))
+            : current,
+        );
+        if (!poll) {
+          setError(
+            failure instanceof Error ? failure.message : String(failure),
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          inFlightRef.current = null;
+          setLoading(false);
+        }
+      }
+    },
+    [effectiveEnabled, client, scopeKey],
+  );
 
   useEffect(() => {
     void load();
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
-      inFlightRef.current = false;
+      inFlightRef.current = null;
     };
   }, [load, refreshTick]);
+
+  const pollCapacity =
+    effectiveEnabled &&
+    (workspaces.length > 0 || workspacesFailed) &&
+    nodes.some((node) =>
+      [node.maxSessions, node.maxTurns].some(
+        (limit) => Number.isSafeInteger(limit) && (limit ?? 0) > 0,
+      ),
+    );
+  useEffect(() => {
+    if (!pollCapacity) return;
+    const poll = () => {
+      if (!document.hidden && !inFlightRef.current) void load(true);
+    };
+    const timer = window.setInterval(poll, 10_000);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [load, pollCapacity]);
 
   useEffect(() => {
     if (!effectiveEnabled) return;
@@ -231,12 +322,16 @@ export function usePersonalWorkerCatalogController({
   }, [effectiveEnabled]);
 
   const refresh = useCallback(() => {
-    if (!effectiveEnabled || inFlightRef.current) return;
+    if (!effectiveEnabled || inFlightRef.current === 'load') return;
     setRefreshTick((current) => current + 1);
   }, [effectiveEnabled]);
 
   const notifyWorkspaceBound = useCallback(
     (workspace: PersonalWorkspaceRecord) => {
+      optimisticBoundRef.current.set(workspace.workspaceId, {
+        record: workspace,
+        addedAt: Date.now(),
+      });
       setSupported((current) => (current === false ? current : true));
       setWorkspaces((current) => [
         ...current.filter((item) => item.workspaceId !== workspace.workspaceId),

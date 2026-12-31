@@ -9,9 +9,16 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
 } from '../status.js';
+import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import type {
+  DaemonToChildRequests,
+  ParamsOf,
+  ResultOf,
+} from '@qwen-code/acp-protocol/child/contract.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import { requestChild } from './request-child.js';
 import { WorkspaceChangePartiallyAppliedError } from '../bridgeErrors.js';
 import { raceLongLived } from '../utils/race-long-lived.js';
 import { withTimeout } from '../utils/with-timeout.js';
@@ -19,12 +26,7 @@ import { withTimeout } from '../utils/with-timeout.js';
 export interface ShardBroadcastTarget {
   readonly id: string;
   readonly harness: HarnessChannel;
-  readonly connection: {
-    extMethod(
-      method: string,
-      params: Record<string, unknown>,
-    ): Promise<Record<string, unknown>>;
-  };
+  readonly connection: Pick<ClientSideConnection, 'extMethod'>;
 }
 
 export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
@@ -36,12 +38,12 @@ export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
     recordUse?: boolean,
     retireOnTimeout?: boolean,
   ) => Promise<R>;
-  readonly invokeChannel: (
+  readonly invokeChannel: <M extends keyof DaemonToChildRequests>(
     target: T,
-    method: string,
-    params: Record<string, unknown>,
+    method: M,
+    params: ParamsOf<DaemonToChildRequests, M>,
     timeoutMs: number,
-  ) => Promise<Record<string, unknown>>;
+  ) => Promise<ResultOf<DaemonToChildRequests, M>>;
   readonly onWarning: (message: string) => void;
   readonly retireUnacknowledged?: (target: T) => Promise<unknown>;
 }
@@ -75,11 +77,11 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 
 async function throwIfUnacknowledged<T extends ShardBroadcastTarget>(
   ctx: ShardBroadcastContext<T>,
-  settled: ReadonlyArray<PromiseSettledResult<Record<string, unknown>>>,
+  settled: ReadonlyArray<PromiseSettledResult<unknown>>,
   siblings: readonly T[],
   kind: string,
   result: unknown,
-  validateFulfilled?: (value: Record<string, unknown>) => string | undefined,
+  validateFulfilled?: (value: unknown) => string | undefined,
 ): Promise<void> {
   const failures: Array<{ sibling: T; reason: string }> = [];
   siblings.forEach((sibling, index) => {
@@ -123,7 +125,7 @@ async function throwIfUnacknowledged<T extends ShardBroadcastTarget>(
 
 function mergeWorkspaceCommandResult(
   primaryResult: unknown,
-  settled: ReadonlyArray<PromiseSettledResult<Record<string, unknown>>>,
+  settled: ReadonlyArray<PromiseSettledResult<unknown>>,
 ): unknown {
   if (!isObjectRecord(primaryResult)) return primaryResult;
   const responses = [
@@ -196,14 +198,16 @@ function mergeWorkspaceCommandResult(
  */
 export async function fanOutWorkspaceCommandToShards<
   T extends ShardBroadcastTarget,
+  M extends keyof DaemonToChildRequests,
 >(
   ctx: ShardBroadcastContext<T>,
   primary: T,
   primaryResult: unknown,
-  method: string,
-  params: Record<string, unknown> | undefined,
+  method: M,
+  request: ParamsOf<DaemonToChildRequests, M>,
   timeoutMs: number,
 ): Promise<unknown> {
+  const params = request as Record<string, unknown>;
   const isDirect = DIRECT_FANOUT_METHODS.has(method);
   const isPermissions = method === PERMISSIONS_SET_RULES_METHOD;
   if (!isDirect && !isPermissions) return primaryResult;
@@ -215,41 +219,45 @@ export async function fanOutWorkspaceCommandToShards<
 
   const isDirectories =
     method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories;
-  const fanoutMethod =
-    isPermissions || isDirectories
-      ? SERVE_CONTROL_EXT_METHODS.workspaceChange
-      : method;
-  const fanoutParams: Record<string, unknown> = isDirectories
+  const change: WorkspaceChangeParams | undefined = isDirectories
     ? ({
         v: 1,
         revision: 0,
         kind: 'directories',
         tightening: false,
         cwd: ctx.boundWorkspace,
-        action: params?.['action'],
-        path: params?.['path'],
+        action: params['action'],
+        path: params['path'],
       } as WorkspaceChangeParams)
     : isPermissions
-      ? ({
+      ? {
           v: 1,
           revision: 0,
           kind: 'permissions',
           tightening: false,
           cwd: ctx.boundWorkspace,
-          ...(params?.['scope'] === 'user' || params?.['scope'] === 'workspace'
+          ...(params['scope'] === 'user' || params['scope'] === 'workspace'
             ? { scope: params['scope'] }
             : {}),
-        } satisfies WorkspaceChangeParams)
-      : (params ?? {});
+        }
+      : undefined;
 
   const isModelPreferencesReload =
     method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-    params?.['modelPreferencesOnly'] === true;
+    params['modelPreferencesOnly'] === true;
   const settled = await Promise.allSettled(
     siblings.map((sibling) =>
       ctx.withWorkspaceControl(
         sibling.harness,
-        () => ctx.invokeChannel(sibling, fanoutMethod, fanoutParams, timeoutMs),
+        (): Promise<unknown> =>
+          change
+            ? ctx.invokeChannel(
+                sibling,
+                SERVE_CONTROL_EXT_METHODS.workspaceChange,
+                change,
+                timeoutMs,
+              )
+            : ctx.invokeChannel(sibling, method, request, timeoutMs),
         true,
         !isModelPreferencesReload,
       ),
@@ -258,11 +266,11 @@ export async function fanOutWorkspaceCommandToShards<
 
   const isSettingsReload =
     method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-    params?.['generatedUiOnly'] !== true &&
-    params?.['modelPreferencesOnly'] !== true;
+    params['generatedUiOnly'] !== true &&
+    params['modelPreferencesOnly'] !== true;
   const validateCompiledIndexAck =
     method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
-      ? (value: Record<string, unknown>): string | undefined => {
+      ? (value: unknown): string | undefined => {
           if (!isObjectRecord(value) || value['accepted'] !== true) {
             return 'did not accept compiled index reload';
           }
@@ -273,7 +281,7 @@ export async function fanOutWorkspaceCommandToShards<
             return 'accepted compiled index reload while primary shard did not';
           }
           if (
-            params?.['restorePrevious'] !== true &&
+            params['restorePrevious'] !== true &&
             typeof primaryResult['rev'] === 'string' &&
             value['rev'] !== primaryResult['rev']
           ) {
@@ -345,7 +353,8 @@ export async function fanOutWorkspaceCommandToShards<
         settled.every(
           (outcome) =>
             outcome.status === 'fulfilled' &&
-            outcome.value?.['reloaded'] === true,
+            isObjectRecord(outcome.value) &&
+            outcome.value['reloaded'] === true,
         ),
     };
   }
@@ -377,11 +386,12 @@ export async function fanOutWorkspaceCommandToShards<
  */
 export async function fanOutExtMethodToSiblingShards<
   T extends ShardBroadcastTarget,
+  M extends keyof DaemonToChildRequests,
 >(
   ctx: ShardBroadcastContext<T>,
   primary: T,
-  method: string,
-  params: Record<string, unknown>,
+  method: M,
+  params: ParamsOf<DaemonToChildRequests, M>,
   timeoutMs: number,
   requiredChange?: { kind: string; result: unknown },
 ): Promise<void> {
@@ -437,10 +447,7 @@ export function createShardBroadcastContext<
   liveChannels: () => T[];
   withWorkspaceControl: ShardBroadcastContext<T>['withWorkspaceControl'];
   closedReject: (target: T) => Promise<never>;
-  trackReload: (
-    target: T,
-    pending: Promise<Record<string, unknown>>,
-  ) => Promise<Record<string, unknown>>;
+  trackReload: <R>(target: T, pending: Promise<R>) => Promise<R>;
   onWarning: (message: string) => void;
   retire: (target: T) => Promise<unknown>;
 }): ShardBroadcastContext<T> {
@@ -448,9 +455,10 @@ export function createShardBroadcastContext<
     boundWorkspace: deps.boundWorkspace,
     liveChannels: deps.liveChannels,
     withWorkspaceControl: deps.withWorkspaceControl,
-    invokeChannel: async (target, method, params, timeoutMs) => {
+    invokeChannel: async (target, method, request, timeoutMs) => {
+      const params = request as Record<string, unknown>;
       const pending = raceLongLived(
-        target.connection.extMethod(method, params),
+        requestChild(target.connection, method, request),
         deps.closedReject(target),
       );
       return await withTimeout(

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { HttpManagedSessionStores } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   assertManagedSessionDurableRef,
@@ -12,21 +13,44 @@ import {
 import {
   parseManagedTurnSettings,
   type ManagedTurnSettings,
+  type ManagedWakeTurnSettings,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import { readHostedInstructions } from './hosted-agent-definition.js';
 
-/** An empty environment is the same as no value. */
+/** An empty environment or list is the same as no value. */
 export function parseHostedTurnSettings(
   record: Readonly<Record<string, unknown>>,
 ): ManagedTurnSettings {
-  const { shellEnvironment, hostInstructionsRef } =
+  const { shellEnvironment, hostInstructionsRef, disabledSkills } =
     parseManagedTurnSettings(record);
   return {
     ...(shellEnvironment && Object.keys(shellEnvironment).length
       ? { shellEnvironment }
       : {}),
     ...(hostInstructionsRef ? { hostInstructionsRef } : {}),
+    ...(disabledSkills?.length ? { disabledSkills } : {}),
   };
+}
+
+/**
+ * What the Store froze for a Turn this Harness started itself. A Session runs
+ * one Turn at a time, so keeping the last answer is enough to ask once per Turn.
+ */
+export async function readHostedWakeSettings(
+  session: {
+    readonly stores?: Pick<HttpManagedSessionStores, 'turnSettings'>;
+    wakeSettings?: {
+      readonly promptId: string;
+      readonly value: ManagedWakeTurnSettings;
+    };
+  },
+  promptId: string,
+): Promise<ManagedWakeTurnSettings> {
+  if (session.wakeSettings?.promptId === promptId)
+    return session.wakeSettings.value;
+  const value = (await session.stores?.turnSettings(promptId)) ?? {};
+  session.wakeSettings = { promptId, value };
+  return value;
 }
 
 /**
@@ -63,7 +87,8 @@ export async function readHostedTurnSettings(
   const fields = admission as Record<string, unknown>;
   if (
     fields['shellEnvironment'] === undefined &&
-    fields['hostInstructionsRef'] === undefined
+    fields['hostInstructionsRef'] === undefined &&
+    fields['disabledSkills'] === undefined
   )
     return {};
   if (fields['promptId'] !== promptId)

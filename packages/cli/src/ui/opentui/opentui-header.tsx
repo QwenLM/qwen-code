@@ -7,18 +7,13 @@
  */
 
 /**
- * OpenTUI header banner — visual-parity restore of the ink `AppHeader`/`Header`
- * (ASCII logo + info panel), ported back from the pre-batch
- * `feat/opentui-migrate` implementation that the batched merge dropped.
- *
- * Memoized on visible account, model and theme values, so streaming does not
- * rebuild the banner; resize re-renders without flicker via the erase-free
- * painter. Honours the same custom-banner resolution as ink (hideBanner /
- * customAsciiArt / customBannerTitle / customBannerSubtitle) and suppresses in
- * screen-reader mode.
+ * OpenTUI header banner — visual-parity with Ink `Header`:
+ * two-tone neutral Qwen ASCII logo + aligned metadata grid (version, model,
+ * auth, cwd, loaded context files) with hover + click interactivity,
+ * gracefully stacking on narrow terminals.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useTerminalDimensions } from '@opentui/react';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { findProviderByCredentials } from '@qwen-code/qwen-code-core/providers/all-providers.js';
@@ -29,13 +24,20 @@ import {
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { formatVersionLabel } from '../../utils/version.js';
-import { C, GRADIENT, THEME_REVISION } from './theme.js';
 import { shortAsciiLogo } from '../components/AsciiArt.js';
-import { getAsciiArtWidth, getCachedStringWidth } from '../utils/textUtils.js';
+import { C, GRADIENT, THEME_REVISION } from './theme.js';
+import {
+  getAsciiArtWidth,
+  getCachedStringWidth,
+  truncateToWidth,
+} from '../utils/textUtils.js';
 import {
   pickAsciiArtTier,
   resolveCustomBanner,
 } from '../utils/customBanner.js';
+import { formatShortContextFileLabel } from '../utils/system-notice.js';
+
+const META_LABEL_WIDTH = 9;
 
 function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
@@ -48,16 +50,6 @@ function rgbToHex(rgb: readonly number[]): string {
   );
 }
 
-/**
- * One line of the wordmark, sampled the way ink samples it. `ink-gradient`
- * wraps ink's `Transform`, which runs `gradient.multiline()` per laid-out
- * line, so each line builds its own `tinygradient.rgb(steps)`: the segments
- * between stops get `round((steps - 1) / segments)` substeps, rebalanced
- * until they sum to `steps - 1`, and each segment then steps from its own
- * start. Sharing one ramp across lines, or lerping on a plain
- * `t = i / (len - 1)`, drifts a unit or two per channel and leaves a shorter
- * line one step short of the last stop.
- */
 function lineRamp(stops: string[], steps: number): string[] {
   const rgb = stops.map(hexToRgb);
   const segments = rgb.length - 1;
@@ -88,7 +80,7 @@ function lineRamp(stops: string[], steps: number): string[] {
 /** ASCII logo with the active theme's horizontal gradient (ink `ui.gradient`). */
 function GradientLogo({ logo }: { logo: string }) {
   const stops = GRADIENT;
-  const lines = logo.replace(/^\n/, '').split('\n');
+  const lines = logo.replace(/^\n/, '').replace(/\n$/, '').split('\n');
   return (
     <box flexDirection="column" flexShrink={0}>
       {lines.map((line, li) => {
@@ -111,155 +103,25 @@ function GradientLogo({ logo }: { logo: string }) {
   );
 }
 
-/**
- * Faithful port of the ink `Header`: a single-border info panel with title,
- * optional subtitle/spacer, auth|model(+hint), and directory —
- * laid out two-column (gradient logo + panel) when wide, panel-only when
- * narrow. Same data sources as the original, including the AppHeader
- * custom-banner resolution.
- */
-function buildBanner(
-  config: Config,
-  settings: LoadedSettings,
-  width: number,
-  subscriptionPlan?: 'plus' | 'pro',
-) {
-  const versionLabel = formatVersionLabel(config.getCliVersion() ?? 'unknown');
-  const cg = config.getContentGeneratorConfig();
-  const model = config.getModelDisplayName();
-  const targetDir = config.getTargetDir();
-  // auth label (mirrors AppHeader.getAuthDisplayType)
-  let authLabel = '';
-  try {
-    if (cg?.authType && cg.authType !== 'qwen-subscription') {
-      const matched = findProviderByCredentials(cg.baseUrl, cg.apiKeyEnvKey);
-      authLabel =
-        (matched && resolveMetadataKey(matched) && matched.label) ||
-        (cg.authType === 'qwen-oauth' ? 'Qwen OAuth' : 'API Key');
-    }
-  } catch {
-    authLabel = '';
-  }
-  const authModelText =
-    cg?.authType === 'qwen-subscription'
-      ? `${subscriptionPlan ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} | ` : ''}[Qwen Subscription] ${model}`
-      : authLabel
-        ? `${authLabel} | ${model}`
-        : model;
-  const hint = ' (/model to change)';
-
-  const custom = resolveCustomBanner(settings);
-  const containerMarginX = 2;
-  const logoGap = 2;
-  const infoPanelChromeWidth = 2 + 1 * 2; // border(2) + paddingX(1*2)
-  const minInfoPanelWidth = 40 + infoPanelChromeWidth;
-  const available = Math.max(0, width - containerMarginX * 2);
-  // ink Header parity: a fitting custom tier wins; custom art that fits
-  // nowhere hides the logo column (no silent fallback to the bundled logo —
-  // that would undo a white-label deployment on narrow terminals); no custom
-  // art falls through to the bundled shortAsciiLogo.
-  const hasCustomArt = Boolean(custom.asciiArt.small || custom.asciiArt.large);
-  const customTier = pickAsciiArtTier(
-    custom.asciiArt.small,
-    custom.asciiArt.large,
-    available,
-    logoGap,
-    minInfoPanelWidth,
-    getAsciiArtWidth,
-  );
-  const displayLogo = customTier ?? (hasCustomArt ? '' : shortAsciiLogo);
-  const logoWidth = getAsciiArtWidth(displayLogo);
-  const showLogo =
-    displayLogo !== '' && available >= logoWidth + logoGap + minInfoPanelWidth;
-  const maxInfoPanelWidth = 60;
-  const infoPanelWidth = showLogo
-    ? Math.min(available - logoWidth - logoGap, maxInfoPanelWidth)
-    : available;
-  const maxPathLength = Math.max(0, infoPanelWidth - infoPanelChromeWidth);
-  const infoPanelContentWidth = Math.max(
-    0,
-    infoPanelWidth - infoPanelChromeWidth,
-  );
-  const showModelHint =
-    infoPanelContentWidth > 0 &&
-    getCachedStringWidth(authModelText + hint) <= infoPanelContentWidth;
-  const shortenedPath = shortenPath(
-    tildeifyPath(targetDir),
-    Math.max(3, maxPathLength),
-  );
-  const displayPath =
-    maxPathLength <= 0
-      ? ''
-      : shortenedPath.length > maxPathLength
-        ? shortenedPath.slice(0, maxPathLength)
-        : shortenedPath;
-
-  const infoPanel = (
-    <box
-      flexDirection="column"
-      borderStyle="single"
-      borderColor={C.borderDefault}
-      paddingX={1}
-      width={infoPanelWidth}
-      flexGrow={showLogo ? 0 : 1}
-    >
-      <box flexDirection="row">
-        <text fg={C.accent} attributes={1}>
-          {custom.title ?? '>_ Qwen Code'}
-        </text>
-        <text fg={C.dim}>{` (${versionLabel})`}</text>
-      </box>
-      {/* Subscription headers omit the default spacer, while custom subtitles remain. */}
-      {custom.subtitle ? (
-        <text fg={C.dim}>{custom.subtitle}</text>
-      ) : cg?.authType === 'qwen-subscription' ? null : (
-        <text> </text>
-      )}
-      <box flexDirection="row">
-        <text fg={C.dim}>{authModelText}</text>
-        {showModelHint && <text fg={C.dim}>{hint}</text>}
-      </box>
-      <text fg={C.dim}>{displayPath}</text>
-    </box>
-  );
-
-  if (!showLogo) {
-    return (
-      <box
-        marginLeft={containerMarginX}
-        marginRight={containerMarginX}
-        flexShrink={0}
-      >
-        {infoPanel}
-      </box>
-    );
-  }
-  return (
-    <box
-      flexDirection="row"
-      alignItems="center"
-      marginLeft={containerMarginX}
-      marginRight={containerMarginX}
-      flexShrink={0}
-    >
-      <GradientLogo logo={displayLogo} />
-      <box width={logoGap} />
-      {infoPanel}
-    </box>
-  );
-}
-
 export interface OpenTuiBannerProps {
   config: Config;
   settings: LoadedSettings;
+  onModelClick?: () => void;
 }
 
 /**
- * Renders the banner and subscription usage tip with their visibility settings.
- * Memoized on its inputs so streaming does not rebuild the banner.
+ * Renders the banner with visual & interactive parity to ink `AppHeader`/`Header`.
  */
-export function OpenTuiBanner({ config, settings }: OpenTuiBannerProps) {
+export function OpenTuiBanner({
+  config,
+  settings,
+  onModelClick,
+}: OpenTuiBannerProps) {
   const { width } = useTerminalDimensions();
+  const [modelHovered, setModelHovered] = useState(false);
+  const [contextHovered, setContextHovered] = useState(false);
+  const [contextExpanded, setContextExpanded] = useState(false);
+
   const showBanner =
     !config.getScreenReader() && !settings.merged.ui?.hideBanner;
   const generatorConfig = config.getContentGeneratorConfig();
@@ -268,26 +130,261 @@ export function OpenTuiBanner({ config, settings }: OpenTuiBannerProps) {
     generatorConfig?.authType === 'qwen-subscription'
       ? config.getSubscriptionPlan()
       : undefined;
-  const banner = useMemo(
-    () =>
-      showBanner
-        ? buildBanner(config, settings, width, subscriptionPlan)
-        : null,
-    // The palette is mutated in place and `settings` keeps its identity when
-    // `/theme` writes it, so the revision is the only dep that sees a repaint.
+  const contextFiles = config.getContextFilePaths?.() ?? [];
+  const contextKey = contextFiles.join('\0');
+
+  const computed = useMemo(() => {
+    if (!showBanner) return null;
+    const versionLabel = formatVersionLabel(
+      config.getCliVersion() ?? 'unknown',
+    );
+    const targetDir = config.getTargetDir();
+    let authLabel = '';
+    try {
+      if (
+        generatorConfig?.authType &&
+        generatorConfig.authType !== 'qwen-subscription'
+      ) {
+        const matched = findProviderByCredentials(
+          generatorConfig.baseUrl,
+          generatorConfig.apiKeyEnvKey,
+        );
+        authLabel =
+          (matched && resolveMetadataKey(matched) && matched.label) ||
+          (generatorConfig.authType === 'qwen-oauth'
+            ? 'Qwen OAuth'
+            : 'API Key');
+      }
+    } catch {
+      authLabel = '';
+    }
+    const isSubscription = generatorConfig?.authType === 'qwen-subscription';
+    const subscriptionLabel = subscriptionPlan
+      ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} · Qwen Subscription`
+      : 'Qwen Subscription';
+    const authValue = isSubscription ? subscriptionLabel : authLabel;
+
+    const custom = resolveCustomBanner(settings);
+    const containerMarginX = 2;
+    const logoGap = 3;
+    const minInfoWidth = 38;
+    const available = Math.max(0, width - containerMarginX * 2);
+    const hasCustomAsciiArt = Boolean(
+      custom.asciiArt.small || custom.asciiArt.large,
+    );
+    const customTier = pickAsciiArtTier(
+      custom.asciiArt.small,
+      custom.asciiArt.large,
+      available,
+      logoGap,
+      minInfoWidth,
+      getAsciiArtWidth,
+    );
+    const displayLogo = hasCustomAsciiArt ? (customTier ?? '') : shortAsciiLogo;
+    const logoWidth = getAsciiArtWidth(displayLogo);
+    const showSideBySide =
+      displayLogo !== '' && available >= logoWidth + logoGap + minInfoWidth;
+    const showStackedLogo =
+      displayLogo !== '' && !showSideBySide && available >= logoWidth;
+    const infoContentWidth = showSideBySide
+      ? Math.max(0, available - logoWidth - logoGap)
+      : available;
+    const valueWidth = Math.max(8, infoContentWidth - META_LABEL_WIDTH);
+
+    const modelHint = '  /model';
+    const showModelHint =
+      getCachedStringWidth(model) + getCachedStringWidth(modelHint) <=
+      valueWidth;
+    const shortenedPath = shortenPath(
+      tildeifyPath(targetDir),
+      Math.max(3, valueWidth),
+    );
+    const displayPath =
+      valueWidth <= 0
+        ? ''
+        : shortenedPath.length > valueWidth
+          ? shortenedPath.slice(0, valueWidth)
+          : shortenedPath;
+    const contextShortLabels = contextFiles.map((file) =>
+      formatShortContextFileLabel(file, targetDir),
+    );
+    const contextSummary = truncateToWidth(
+      contextShortLabels.join(' · '),
+      Math.max(6, valueWidth - 3),
+    );
+    const dividerWidth = Math.max(0, Math.min(infoContentWidth, 44));
+
+    return {
+      versionLabel,
+      authValue,
+      custom,
+      containerMarginX,
+      logoGap,
+      displayLogo,
+      showSideBySide,
+      showStackedLogo,
+      valueWidth,
+      modelHint,
+      showModelHint,
+      displayPath,
+      contextSummary,
+      dividerWidth,
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      showBanner,
-      config,
-      settings,
-      width,
-      THEME_REVISION,
-      generatorConfig?.authType,
-      generatorConfig?.baseUrl,
-      generatorConfig?.apiKeyEnvKey,
-      model,
-      subscriptionPlan,
-    ],
+  }, [
+    showBanner,
+    config,
+    settings,
+    width,
+    THEME_REVISION,
+    generatorConfig?.authType,
+    generatorConfig?.baseUrl,
+    generatorConfig?.apiKeyEnvKey,
+    model,
+    subscriptionPlan,
+    contextKey,
+  ]);
+
+  if (!computed) return null;
+
+  const {
+    versionLabel,
+    authValue,
+    custom,
+    containerMarginX,
+    logoGap,
+    displayLogo,
+    showSideBySide,
+    showStackedLogo,
+    valueWidth,
+    modelHint,
+    showModelHint,
+    displayPath,
+    contextSummary,
+    dividerWidth,
+  } = computed;
+
+  const infoBlock = (
+    <box flexDirection="column" flexGrow={1}>
+      <box flexDirection="row">
+        <text fg={C.text} attributes={1}>
+          {custom.title ?? 'Qwen Code'}
+        </text>
+        <text fg={C.dim}>{`  ${versionLabel}`}</text>
+      </box>
+      {custom.subtitle ? (
+        <text fg={C.secondary ?? C.dim}>{custom.subtitle}</text>
+      ) : null}
+      {dividerWidth > 0 ? (
+        <text fg={C.borderDefault}>{'─'.repeat(dividerWidth)}</text>
+      ) : null}
+      <box flexDirection="row">
+        <box width={META_LABEL_WIDTH} flexShrink={0}>
+          <text fg={C.dim}>model</text>
+        </box>
+        <box
+          flexDirection="row"
+          backgroundColor={modelHovered && onModelClick ? C.hover : undefined}
+          onMouseOver={() => {
+            if (onModelClick) setModelHovered(true);
+          }}
+          onMouseOut={() => setModelHovered(false)}
+          onMouseUp={() => onModelClick?.()}
+        >
+          <text
+            fg={modelHovered && onModelClick ? C.accent : C.text}
+            attributes={modelHovered && onModelClick ? 8 : 0}
+          >
+            {truncateToWidth(model, valueWidth)}
+          </text>
+          {showModelHint ? (
+            <text fg={modelHovered && onModelClick ? C.accent : C.dim}>
+              {modelHint}
+            </text>
+          ) : null}
+        </box>
+      </box>
+      {authValue ? (
+        <box flexDirection="row">
+          <box width={META_LABEL_WIDTH} flexShrink={0}>
+            <text fg={C.dim}>auth</text>
+          </box>
+          <text fg={C.secondary ?? C.dim}>
+            {truncateToWidth(authValue, valueWidth)}
+          </text>
+        </box>
+      ) : null}
+      <box flexDirection="row">
+        <box width={META_LABEL_WIDTH} flexShrink={0}>
+          <text fg={C.dim}>cwd</text>
+        </box>
+        <text fg={C.dim}>{displayPath}</text>
+      </box>
+      {contextFiles.length > 0 ? (
+        <box flexDirection="column">
+          <box flexDirection="row">
+            <box width={META_LABEL_WIDTH} flexShrink={0}>
+              <text fg={C.dim}>context</text>
+            </box>
+            <box
+              flexDirection="row"
+              backgroundColor={contextHovered ? C.hover : undefined}
+              onMouseOver={() => setContextHovered(true)}
+              onMouseOut={() => setContextHovered(false)}
+              onMouseUp={() => setContextExpanded((v) => !v)}
+            >
+              <text fg={contextHovered ? C.text : (C.secondary ?? C.dim)}>
+                {contextSummary}
+              </text>
+              <text fg={contextHovered ? C.accent : C.dim}>
+                {contextExpanded ? ' ▾' : ' ▸'}
+              </text>
+            </box>
+          </box>
+          {contextExpanded &&
+            contextFiles.map((filePath) => (
+              <box key={filePath} paddingLeft={META_LABEL_WIDTH}>
+                <text fg={C.dim}>
+                  {truncateToWidth(tildeifyPath(filePath), valueWidth)}
+                </text>
+              </box>
+            ))}
+        </box>
+      ) : null}
+    </box>
   );
-  return banner;
+
+  if (showSideBySide) {
+    return (
+      <box
+        flexDirection="row"
+        alignItems="center"
+        marginLeft={containerMarginX}
+        marginRight={containerMarginX}
+        marginBottom={1}
+        flexShrink={0}
+      >
+        <GradientLogo logo={displayLogo} />
+        <box width={logoGap} flexShrink={0} />
+        {infoBlock}
+      </box>
+    );
+  }
+
+  return (
+    <box
+      flexDirection="column"
+      marginLeft={containerMarginX}
+      marginRight={containerMarginX}
+      marginBottom={1}
+      flexShrink={0}
+    >
+      {showStackedLogo ? (
+        <box marginBottom={1}>
+          <GradientLogo logo={displayLogo} />
+        </box>
+      ) : null}
+      {infoBlock}
+    </box>
+  );
 }

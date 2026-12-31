@@ -18,6 +18,7 @@ import {
   type ManagedSession,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import type { ManagedDeliveryEntry } from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
@@ -34,6 +35,18 @@ import {
   ManagedShellPublisherRegistry,
 } from './managed-shell-publisher.js';
 import type { WorkerBackgroundCaptureSink } from './managed-background-delivery.js';
+import { MANAGED_OBSERVATION_PULL_ROUTE } from './managed-runtime-route-definitions.js';
+import {
+  followStagedDeliveries,
+  recoverStagedDeliveries,
+  type BackgroundDeliveryRecoveryLane,
+} from './hosted-background-delivery-recovery.js';
+import type { StagedDeliverySource } from './hosted-staged-delivery-reader.js';
+import {
+  HostedWorkspaceBroker,
+  HostedWorkspaceBrokerRejection,
+} from './hosted-workspace-broker.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 
 /**
  * Phase 3b acceptance (§10) against real background processes: the worker's
@@ -49,6 +62,7 @@ const publishers: HostedShellPublisher[] = [];
 const children: Array<ChildProcessByStdio<null, Readable, Readable>> = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const child of children.splice(0)) {
     if (child.exitCode === null && child.signalCode === null)
       child.kill('SIGKILL');
@@ -89,7 +103,7 @@ function resourceStore(
 
 const EXECUTION = 'execution-bg';
 
-async function rig() {
+async function rig(options: { external?: boolean } = {}) {
   root = await mkdtemp(path.join(tmpdir(), 'qwen-bg-process-'));
   const key = {
     tenantId: 'tenant-a',
@@ -158,11 +172,12 @@ async function rig() {
     return publisher;
   };
   const first = newPublisher();
-  first.register(
-    request as Parameters<HostedShellPublisher['register']>[0],
-    'model-call-a',
-    'prompt-a',
-  );
+  if (!options.external)
+    first.register(
+      request as Parameters<HostedShellPublisher['register']>[0],
+      'model-call-a',
+      'prompt-a',
+    );
 
   const registry = new ManagedShellPublisherRegistry({
     enabled: true,
@@ -239,13 +254,14 @@ async function rig() {
     { runtimeBindingId: 'binding-a', generation: '1' },
     { pid: 0 },
   );
-  await install(first, 1);
+  if (!options.external) await install(first, 1);
   const prepared = await registry.prepare(
     request as Parameters<ManagedShellPublisherRegistry['prepare']>[0],
   );
   return {
     key,
     childRuns,
+    monitors,
     registry,
     resources,
     request,
@@ -315,6 +331,71 @@ async function waitFor(
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   expect(predicate()).toBe(true);
+}
+
+/** Pulls from the worker as the Broker does, and stages what it gets. */
+function pullingBroker(r: Awaited<ReturnType<typeof rig>>) {
+  let staged: ManagedDeliveryEntry[] = [];
+  let pulled = 0;
+  const givenUp: string[] = [];
+  const acknowledged: number[] = [];
+  const source: StagedDeliverySource = {
+    async list() {
+      const response = await fetch(
+        r.workerBase + MANAGED_OBSERVATION_PULL_ROUTE.path,
+        {
+          method: 'POST',
+          headers: r.headers,
+          body: JSON.stringify({
+            protocolVersion: 3,
+            toolResult: MANAGED_TOOL_RESULT_PROTOCOL,
+            executionCallId: EXECUTION,
+            afterSeq: pulled,
+            ackThrough: pulled,
+          }),
+        },
+      );
+      const { entries = [] } = (await response.json()) as {
+        entries?: Array<
+          ManagedDeliveryEntry & {
+            resources: Array<{
+              ref: ManagedSessionDurableRef;
+              bytesBase64: string;
+            }>;
+          }
+        >;
+      };
+      for (const { resources, ...entry } of entries) {
+        for (const { ref, bytesBase64 } of resources)
+          await r.resources.publish(
+            ref.kind,
+            Buffer.from(bytesBase64, 'base64'),
+            ref.resourceId,
+          );
+        staged.push({ ...entry, resources: [] } as ManagedDeliveryEntry);
+        pulled = entry.deliverySeq;
+      }
+      return { entries: [...staged], givenUp };
+    },
+    async acknowledge(_, throughSeq) {
+      acknowledged.push(throughSeq);
+      staged = staged.filter((entry) => entry.deliverySeq > throughSeq);
+    },
+  };
+  return { source, givenUp, acknowledged };
+}
+
+function exitedWith(exitCode: number | null) {
+  return {
+    exitCode,
+    signal: null,
+    rawOutput: Buffer.alloc(0),
+    output: '',
+    error: null,
+    aborted: false,
+    pid: 0,
+    executionMethod: 'child_process' as const,
+  };
 }
 
 /** The settled manifest's per-stream declaration: bytes and digest. */
@@ -628,4 +709,197 @@ describe.skipIf(process.platform === 'win32')('real-process delivery', () => {
       createHash('sha256').update(prefix).digest('hex'),
     );
   }, 30_000);
+
+  it('a new Harness goes on reading what the Broker pulled from an external Worker (#23129)', async () => {
+    const r = await rig({ external: true });
+    const broker = pullingBroker(r);
+    const { exited, drained } = driveRealProcess(
+      r.sink,
+      'echo first; while [ ! -e go ]; do sleep 0.05; done; echo second',
+    );
+    publishers[0]!.followStaged(broker.source);
+    await waitFor(() => r.childRuns.record(EXECUTION)!.outputRef !== null);
+    await publishers[0]!.close();
+    expect(broker.acknowledged.length).toBeGreaterThan(0);
+
+    const digest = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'capabilityDigest', 'get')
+      .mockReturnValue('another');
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'resolveCapabilities',
+    ).mockResolvedValue();
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'listStagedDeliveries',
+    ).mockImplementation(() => broker.source.list());
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'acknowledgeStagedDeliveries',
+    ).mockImplementation((_, id, seq) => broker.source.acknowledge(id, seq));
+    const lane: BackgroundDeliveryRecoveryLane = {
+      resources: r.resources,
+      assertWritable: async () => {},
+    };
+    const recovery = {
+      managed: session!,
+      lane,
+      writerOwner: {
+        owner: async () => ({ writerId: 'worker-b', writerGeneration: 2 }),
+      },
+      brokerOptions: { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      childRuns: r.childRuns,
+      monitors: r.monitors,
+    };
+    // The publisher re-attaches itself to any other Worker.
+    expect(await recoverStagedDeliveries(recovery)).toBe(false);
+    expect(lane.publisher).toBeUndefined();
+    digest.mockReturnValue(MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
+    expect(await recoverStagedDeliveries(recovery)).toBe(true);
+    publishers.push(lane.publisher!);
+    await writeFile(path.join(root!, 'go'), '');
+    const { code } = await exited;
+    await drained;
+    r.sink.setProcessResult(exitedWith(code));
+    void r.sink.finalize('success', []);
+    await waitFor(() => r.childRuns.record(EXECUTION)!.run.state === 'settled');
+
+    const settled = r.childRuns.record(EXECUTION)!;
+    expect(settled).toMatchObject({ stopReason: 'exited', exitCode: 0 });
+    expect(
+      (await streamSummary(r, settled.outputRef!)).find(
+        (stream) => stream.streamId === 'stdout',
+      )?.byteLength,
+    ).toBe('first\nsecond\n'.length);
+    expect(await recoverStagedDeliveries(recovery)).toBe(false);
+  }, 30_000);
+
+  it('ends a Monitor that was lost with its external Worker', async () => {
+    const r = await rig({ external: true });
+    const broker = pullingBroker(r);
+    const runtime = { runtimeBindingId: 'binding-a', generation: '1' };
+    await r.monitors.admit({
+      monitorId: 'watch',
+      ownerScopeId: r.key.sessionId,
+      executionCallId: 'watch',
+      args: { command: 'tail -f app.log' },
+      maxEvents: 100,
+      idleTimeoutMs: 60_000,
+      debounceMs: 1_000,
+    });
+    await r.monitors.dispatchStarted('watch', runtime);
+    broker.givenUp.push('watch');
+    publishers[0]!.followStaged(broker.source);
+    await publishers[0]!.readStaged();
+    expect(r.monitors.record('watch')!.stopReason).toBeNull();
+
+    await r.monitors.attach('watch', runtime, { pid: 0 });
+    await publishers[0]!.readStaged();
+    expect(r.monitors.record('watch')).toMatchObject({
+      stopReason: 'watch_failed',
+      run: { state: 'failed', execution: 'settled' },
+    });
+  });
+
+  it('ends a run that was lost with its external Worker, after its output', async () => {
+    const r = await rig({ external: true });
+    const broker = pullingBroker(r);
+    const { drained } = driveRealProcess(r.sink, 'echo first');
+    await drained;
+    broker.givenUp.push(EXECUTION, 'unknown');
+    publishers[0]!.followStaged(broker.source);
+    await waitFor(() => r.childRuns.record(EXECUTION)!.stopReason !== null);
+
+    const lost = r.childRuns.record(EXECUTION)!;
+    expect(lost).toMatchObject({
+      stopReason: 'process_failed',
+      run: { state: 'failed', execution: 'settled' },
+    });
+    expect(lost.outputRef).not.toBeNull();
+    // The close of the Session does not ask the Broker when no run is left.
+    broker.source.list = vi.fn().mockRejectedValue(new Error('unreachable'));
+    await publishers[0]!.readStaged();
+    expect(broker.source.list).not.toHaveBeenCalled();
+    expect(r.childRuns.record(EXECUTION)).toEqual(lost);
+  });
+
+  it('opens while the Broker cannot name the Worker, and reads as soon as it can', async () => {
+    const r = await rig({ external: true });
+    const refusal = (status: number, code: string) =>
+      new HostedWorkspaceBrokerRejection(status, code);
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'capabilityDigest',
+      'get',
+    ).mockReturnValue(MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
+    const probe = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'resolveCapabilities')
+      .mockRejectedValueOnce(refusal(400, 'runtime_request_invalid'))
+      .mockRejectedValueOnce(refusal(503, 'runtime_unavailable'))
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValue();
+    const list = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'listStagedDeliveries')
+      .mockResolvedValue({ entries: [], givenUp: [] });
+    const lane: BackgroundDeliveryRecoveryLane = {
+      resources: r.resources,
+      assertWritable: async () => {},
+    };
+    const recovery = {
+      managed: session!,
+      lane,
+      writerOwner: {
+        owner: async () => ({ writerId: 'worker-b', writerGeneration: 2 }),
+      },
+      brokerOptions: { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      childRuns: r.childRuns,
+      monitors: r.monitors,
+    };
+    await expect(recoverStagedDeliveries(recovery)).rejects.toMatchObject({
+      status: 400,
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(await recoverStagedDeliveries(recovery)).toBeUndefined();
+      followStagedDeliveries(recovery);
+      publishers.push(lane.publisher!);
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(probe).toHaveBeenCalledTimes(3);
+      expect(list).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(list).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // A server without the route has nothing to read, and any other failure
+    // stops the close, because the last output would be lost.
+    list.mockRejectedValue(refusal(404, 'not_found'));
+    await lane.publisher!.readStaged();
+    list.mockRejectedValue(refusal(503, 'runtime_unavailable'));
+    await expect(lane.publisher!.readStaged()).rejects.toMatchObject({
+      status: 503,
+    });
+  });
+
+  it('leaves the output of a run without a start receipt with the Broker', async () => {
+    const r = await rig({ external: true });
+    const broker = pullingBroker(r);
+    const { drained } = driveRealProcess(r.sink, 'echo first');
+    await drained;
+    const record = vi
+      .spyOn(r.childRuns, 'record')
+      .mockReturnValue({ startReceiptRef: null } as ReturnType<
+        typeof r.childRuns.record
+      >);
+    publishers[0]!.followStaged(broker.source);
+    await publishers[0]!.readStaged();
+    expect(broker.acknowledged).toEqual([]);
+
+    record.mockRestore();
+    await publishers[0]!.readStaged();
+    expect(broker.acknowledged).toHaveLength(1);
+    expect(r.childRuns.record(EXECUTION)!.outputRef).not.toBeNull();
+  });
 });

@@ -1389,6 +1389,27 @@ describe('computeTodoDetails', () => {
     });
   });
 
+  it('prefers recorded snapshot times over a shared replay clock', () => {
+    const start = todoWriteMessage('m1', [todo('1', 'in_progress')]);
+    const end = todoWriteMessage('m2', [todo('1', 'completed')]);
+    if (start.role !== 'tool_group' || end.role !== 'tool_group')
+      throw new Error('Expected tool groups');
+    const details = computeTodoDetails([
+      {
+        ...start,
+        timestamp: 90000,
+        tools: [
+          { ...start.tools[0]!, endTime: 90000, snapshotTime: 1000 },
+          { ...end.tools[0]!, endTime: 90000, snapshotTime: 5000 },
+        ],
+      },
+    ]);
+    expect(details.get(todoStateKey(todo('1', 'pending')))).toMatchObject({
+      startTs: 1000,
+      endTs: 5000,
+    });
+  });
+
   it('uses todo tool timestamps inside a merged tool group', () => {
     const start = todoWriteMessage('m1', [todo('1', 'in_progress')]);
     const end = todoWriteMessage('m2', [todo('1', 'completed')]);

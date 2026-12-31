@@ -11,6 +11,7 @@ import {
 } from './compute-nodes/PersonalWorkerCatalogProvider';
 import type { WorkerGatewayNode } from './compute-nodes/worker-gateway-client';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -161,6 +162,31 @@ describe('Managed workspace navigation', () => {
     )!;
   }
 
+  function trigger(id = 'a') {
+    return group(id).querySelector<HTMLButtonElement>(
+      '[aria-label^="Workspace actions:"]',
+    )!;
+  }
+
+  async function toggle(id = 'a') {
+    await act(async () => {
+      trigger(id).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+  }
+
+  function item(label: string) {
+    return Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent === label);
+  }
+
+  async function choose(label: string) {
+    await toggle();
+    await act(async () => item(label)!.click());
+  }
+
   it.each(['resolve', 'reject'])(
     'keeps the Git trigger mounted during a background list refresh (%s)',
     async (outcome) => {
@@ -227,6 +253,9 @@ describe('Managed workspace navigation', () => {
         await new Promise((done) => setTimeout(done, 20));
       });
       expect(container.querySelector('[aria-label="Git: Project"]')).toBeNull();
+      await toggle();
+      expect(item('Workspace details')).toBeDefined();
+      expect(item('Git')).toBeUndefined();
     },
   );
 
@@ -256,22 +285,17 @@ describe('Managed workspace navigation', () => {
       onOpenGit,
     });
     expect(group('a').querySelector('[aria-label="Git: First"]')).toBeNull();
-    const trigger = group('b').querySelector<HTMLButtonElement>(
-      '[aria-label="Git: Second"]',
-    )!;
-    await act(async () => {
-      trigger.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-      );
-    });
-    const items = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    );
-    expect(items.map((el) => el.textContent)).toEqual(['Git']);
-    await act(async () => items[0]!.click());
+    await toggle();
+    expect(item('Workspace details')).toBeDefined();
+    expect(item('Git')).toBeUndefined();
+    await toggle();
+    await toggle('b');
+    expect(item('Workspace details')).toBeDefined();
+    expect(item('Git HTTPS credentials')).toBeUndefined();
+    await act(async () => item('Git')!.click());
     expect(onOpenGit).toHaveBeenCalledWith(
       { workspaceId: 'b', cwdRelative: 'only-b' },
-      trigger,
+      trigger('b'),
     );
   });
 
@@ -692,13 +716,7 @@ describe('Managed workspace navigation', () => {
       },
       onOpenArtifactLibrary: openLibrary,
     });
-    await act(async () =>
-      group('a')
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Artifact library: Project"]',
-        )!
-        .click(),
-    );
+    await choose('Artifact library');
     expect(openLibrary).toHaveBeenCalledWith('a', 'Project');
     expect(selectWorkspace).not.toHaveBeenCalled();
 
@@ -711,8 +729,11 @@ describe('Managed workspace navigation', () => {
     expect(group('a').textContent).toContain('Task one');
     expect(container.querySelector('p[role="status"]')).toBeNull();
     expect(
-      group('a').querySelector('button[aria-label^="Artifact library: "]'),
+      group('a').querySelector('[aria-label^="Artifact library:"]'),
     ).toBeNull();
+    await toggle();
+    expect(item('Workspace details')).toBeDefined();
+    expect(item('Artifact library')).toBeUndefined();
   });
 
   it('requires both preview capabilities and revokes preview on pagination', async () => {
@@ -730,10 +751,12 @@ describe('Managed workspace navigation', () => {
       ],
       nextCursor: 'next',
     };
-    const preview = () =>
-      group('a').querySelector<HTMLButtonElement>(
-        'button[aria-label="PR quick preview: Project"]',
-      );
+    const checkNoPreview = async (id = 'a') => {
+      await toggle(id);
+      expect(item('PR quick preview')).toBeUndefined();
+      expect(item('Pull requests')).toBeDefined();
+      await toggle(id);
+    };
     list.mockResolvedValue({ ...page, githubPrCiPreview: true });
     await render({
       provider: {
@@ -743,38 +766,27 @@ describe('Managed workspace navigation', () => {
       onOpenGitHubPrs: open,
       onInvalidatePrPreview: invalidate,
     });
-    expect(preview()).toBeNull();
+    await checkNoPreview();
     list.mockResolvedValue({ ...page, githubPrCiPreview: 1 });
     await render({ provider: { ...provider, githubPrs } });
-    expect(preview()).toBeNull();
+    await checkNoPreview();
     list.mockResolvedValue({ ...page, githubPrCiPreview: true });
     await render({
       revision: 1,
       sessions: [session('one', 'a'), session('outside', 'unpaged')],
     });
-    expect(
-      group('unpaged').querySelector('button[aria-label^="PR quick preview:"]'),
-    ).toBeNull();
-    const remote = group('pw_0011223344556677');
-    expect(
-      remote.querySelector('[aria-label^="PR quick preview:"]'),
-    ).toBeNull();
-    expect(
-      remote.querySelector('[aria-label^="Pull requests:"]'),
-    ).not.toBeNull();
-    await act(async () => preview()!.click());
-    expect(open).toHaveBeenCalledWith('a', 'Project', 'src', preview());
+    await checkNoPreview('unpaged');
+    await checkNoPreview('pw_0011223344556677');
+    await choose('PR quick preview');
+    expect(open).toHaveBeenCalledWith('a', 'Project', 'src', trigger());
     list.mockResolvedValue({ data: [], supported: true });
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>('[aria-label="Load more Workspace"]')!
         .click(),
     );
-    expect(preview()).toBeNull();
+    await checkNoPreview();
     expect(invalidate).toHaveBeenCalledOnce();
-    expect(
-      group('a').querySelector('button[aria-label="Pull requests: Project"]'),
-    ).not.toBeNull();
   });
 
   it('opts discovered workspaces into list caching independently of preview', async () => {
@@ -791,13 +803,7 @@ describe('Managed workspace navigation', () => {
       },
       onOpenGitHubPrs: open,
     });
-    await act(async () =>
-      group('a')
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Pull requests: Project"]',
-        )!
-        .click(),
-    );
+    await choose('Pull requests');
     expect(open).toHaveBeenCalledWith('a', 'Project', 'src', undefined, true);
   });
 
@@ -814,13 +820,7 @@ describe('Managed workspace navigation', () => {
       },
       onOpenGitHubPrs: openGitHubPrs,
     });
-    await act(async () =>
-      group('a')
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Pull requests: Project"]',
-        )!
-        .click(),
-    );
+    await choose('Pull requests');
     expect(openGitHubPrs).toHaveBeenCalledWith(
       'a',
       'Project',
@@ -853,13 +853,389 @@ describe('Managed workspace navigation', () => {
         },
         onOpenArtifactLibrary: vi.fn(),
       });
-      expect(
-        group('a').querySelector(
-          'button[aria-label="Artifact library: Project"]',
-        ),
-      ).toBeNull();
+      await toggle();
+      expect(item('Workspace details')).toBeDefined();
+      expect(item('Artifact library')).toBeUndefined();
     },
   );
+
+  it('opens details from the header context menu without changing selection or expansion', async () => {
+    list.mockResolvedValue({
+      supported: true,
+      data: [
+        {
+          ...workspace,
+          defaultCwdRelative: 'src',
+          capabilities: {
+            rename: false,
+            remove: false,
+            sharedStorage: false,
+            blocked: false,
+          },
+        },
+      ],
+    });
+    provider.workspaceBinding!.renameWorkspace = vi.fn();
+    provider.workspaceBinding!.removeWorkspace = vi.fn();
+    await render();
+    const header = group('a').querySelector('button')!;
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      header.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(item('Workspace details')).toBeDefined();
+    expect(item('Copy workspace ID')).toBeDefined();
+    expect(item('Rename…')).toBeUndefined();
+    expect(item('Remove workspace')).toBeUndefined();
+    await act(async () => item('Workspace details')!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('Project · a');
+    expect(dialog.textContent).toContain('src');
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    expect(selectWorkspace).not.toHaveBeenCalled();
+    await act(async () => dialog.querySelector('button')!.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
+  });
+
+  it('opens by touch and copies the stable ID, not the display name', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      await render();
+      await act(async () => {
+        trigger().dispatchEvent(
+          Object.assign(new MouseEvent('pointerdown', { bubbles: true }), {
+            pointerType: 'touch',
+          }),
+        );
+      });
+      await act(async () => item('Copy workspace ID')!.click());
+      expect(writeText).toHaveBeenCalledWith('a');
+      const status = document.querySelector('[role="status"]');
+      expect(status?.textContent).toBe('Copied!');
+      expect(status?.closest('[role="menu"]')).toBeNull();
+      expect(document.querySelector('[role="menu"]')?.textContent).toContain(
+        'Copied!',
+      );
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  const submit = () =>
+    document.querySelector<HTMLButtonElement>(
+      '[role="dialog"] button[type="submit"]',
+    )!;
+  it('renames by ID only on success, preserves selection and allows retry', async () => {
+    const rename = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValue(undefined);
+    const renamed = vi.fn();
+    provider.workspaceBinding!.renameWorkspace = rename;
+    list.mockResolvedValue({
+      supported: true,
+      data: [{ ...workspace, capabilities: { rename: true, remove: true } }],
+      nextCursor: 'next',
+    });
+    await render({ onWorkspaceRenamed: renamed });
+    const stale = createDeferred<unknown>();
+    list.mockReturnValueOnce(stale.promise);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Load more Workspace"]')!
+        .click(),
+    );
+    await act(async () => {
+      group('a')
+        .querySelector('button')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'F10',
+            shiftKey: true,
+            bubbles: true,
+          }),
+        );
+    });
+    expect(item('Rename…')).toBeDefined();
+    expect(item('Remove workspace')).toBeUndefined();
+    await act(async () => item('Rename…')!.click());
+    const input = document.querySelector('input')!;
+    expect(input.value).toBe('Project');
+    for (const text of ['   ', '  Next ']) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, text);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(submit().disabled).toBe(!text.trim());
+    }
+    await act(async () => submit().click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'Unavailable',
+    );
+    expect(renamed).not.toHaveBeenCalled();
+    expect(group('a').textContent).toContain('Project');
+    await act(async () => submit().click());
+    expect(rename).toHaveBeenCalledWith('a', 'Next');
+    expect(renamed).toHaveBeenCalledWith('a', 'Next');
+    await act(async () =>
+      stale.resolve({ supported: true, data: [workspace] }),
+    );
+    expect(group('a').textContent).toContain('Next');
+    expect(group('a').querySelector('[aria-current="page"]')).not.toBeNull();
+  });
+
+  it('confirms retention, handles cancellation and conflict, and hides removed groups even with stale sessions', async () => {
+    const pending = createDeferred<void>();
+    const remove = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Busy'))
+      .mockReturnValue(pending.promise);
+    const removed = vi.fn();
+    provider.workspaceBinding!.removeWorkspace = remove;
+    list.mockResolvedValue({
+      supported: true,
+      data: [{ ...workspace, capabilities: { remove: true } }],
+    });
+    const first = vi.fn();
+    const changed = vi.fn();
+    await render({
+      workspaceId: 'a',
+      onWorkspaceRemoved: first,
+      onWorkspacesChange: changed,
+    });
+    await choose('Remove workspace');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Files and session history will be kept',
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('form button[type="button"]')!
+        .click(),
+    );
+    expect(remove).not.toHaveBeenCalled();
+    await choose('Remove workspace');
+    await act(async () => submit().click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'Busy',
+    );
+    expect(first).not.toHaveBeenCalled();
+    expect(group('a')).not.toBeNull();
+    await act(async () => submit().click());
+    expect(submit().disabled).toBe(true);
+    await render({ onWorkspaceRemoved: removed });
+    await act(async () => pending.resolve());
+    expect(first).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenLastCalledWith([], false);
+    expect(remove).toHaveBeenCalledWith('a');
+    expect(removed).toHaveBeenCalledWith('a');
+    expect(group('a')).toBeNull();
+    list.mockResolvedValue({ supported: true, data: [] });
+    await render({ revision: 1 });
+    expect(group('a')).toBeNull();
+  });
+
+  it.each(['navigation', 'reimport'])(
+    'reveals a removed group after explicit restoration via %s',
+    async (source) => {
+      const restored = vi.fn();
+      const restore = vi.fn().mockResolvedValue(workspace);
+      const lookup = vi.fn().mockResolvedValue({ data: [workspace] });
+      Object.assign(provider.workspaceBinding!, {
+        removeWorkspace: vi.fn(),
+        restoreWorkspace: restore,
+        listRemovedWorkspaces: lookup,
+      });
+      list.mockResolvedValue({
+        supported: true,
+        canRestoreWorkspace: true,
+        data: [{ ...workspace, capabilities: { remove: true } }],
+      });
+      await render({ onWorkspaceRestored: restored });
+      await choose('Remove workspace');
+      await act(async () => submit().click());
+      expect(group('a')).toBeNull();
+      if (source === 'navigation') {
+        const click = async (text: string) =>
+          act(async () =>
+            Array.from(document.querySelectorAll('button'))
+              .find((el) => el.textContent === text)!
+              .click(),
+          );
+        await click('Removed workspaces');
+        expect(lookup).toHaveBeenCalledWith({}, expect.anything());
+        await click('Project · a');
+        expect(restore).not.toHaveBeenCalled();
+        await click('Restore workspace');
+        expect(restore).toHaveBeenCalledWith(
+          { workspaceId: 'a' },
+          expect.anything(),
+        );
+      } else {
+        await act(async () =>
+          notifyManagedWorkspaceRefresh(
+            provider.storageKey,
+            workspace.workspaceId,
+          ),
+        );
+        expect(restore).not.toHaveBeenCalled();
+      }
+      expect(restored).toHaveBeenCalledWith(workspace.workspaceId);
+      expect(group('a').textContent).toContain('Project');
+    },
+  );
+
+  it('closes the removed list when restore availability drops and does not reopen it after recovery', async () => {
+    const lookup = vi.fn().mockResolvedValue({
+      data: [{ workspaceId: 'ws-old', displayName: 'Old' }],
+    });
+    const restoreWorkspace = vi.fn();
+    Object.assign(provider.workspaceBinding!, {
+      restoreWorkspace,
+      listRemovedWorkspaces: lookup,
+    });
+    list.mockResolvedValue({
+      supported: true,
+      canRestoreWorkspace: true,
+      data: [workspace],
+    });
+    await render();
+    const clickButton = async (text: string) => {
+      const button = Array.from(document.querySelectorAll('button')).find(
+        (el) => el.textContent === text,
+      );
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    await clickButton('Removed workspaces');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Old · ws-old',
+      ),
+    );
+
+    list.mockRejectedValueOnce(new Error('Workspace list offline'));
+    await render({ revision: 1 });
+    await vi.waitFor(() =>
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Workspace list offline',
+      ),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    list.mockResolvedValueOnce({
+      supported: true,
+      canRestoreWorkspace: true,
+      data: [workspace],
+    });
+    await render({ revision: 2 });
+    await vi.waitFor(() =>
+      expect(
+        Array.from(document.querySelectorAll('button')).some(
+          (el) => el.textContent === 'Removed workspaces',
+        ),
+      ).toBe(true),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(restoreWorkspace).not.toHaveBeenCalled();
+
+    await clickButton('Removed workspaces');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull(),
+    );
+    await clickButton('Cancel');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).toBeNull(),
+    );
+  });
+
+  it('explains shared storage instead of offering removal', async () => {
+    provider.workspaceBinding!.removeWorkspace = vi.fn();
+    Object.assign(provider.workspaceBinding!, {
+      restoreWorkspace: vi.fn(),
+      listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
+    });
+    list.mockResolvedValue({
+      supported: true,
+      canRestoreWorkspace: true,
+      data: [
+        { ...workspace, capabilities: { remove: true, sharedStorage: true } },
+      ],
+    });
+    await render();
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (element) => element.textContent === 'Removed workspaces',
+      ),
+    ).toBe(true);
+    await toggle();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(item('Workspace details')).toBeDefined();
+    expect(item('Remove workspace')).toBeUndefined();
+    expect(document.body.textContent).toContain('shared storage');
+  });
+
+  it('explains busy removal instead of offering it', async () => {
+    provider.workspaceBinding!.removeWorkspace = vi.fn();
+    list.mockResolvedValue({
+      supported: true,
+      data: [{ ...workspace, capabilities: { remove: false, blocked: true } }],
+    });
+    await render();
+    await toggle();
+    expect(item('Remove workspace')).toBeUndefined();
+    expect(document.body.textContent).toContain(
+      'Close open sessions and finish running work',
+    );
+  });
+
+  it('returns focus to the removed list after a successful removal', async () => {
+    Object.assign(provider.workspaceBinding!, {
+      removeWorkspace: vi.fn(),
+      restoreWorkspace: vi.fn(),
+      listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
+    });
+    list.mockResolvedValue({
+      supported: true,
+      canRestoreWorkspace: true,
+      data: [{ ...workspace, capabilities: { remove: true } }],
+    });
+    await render();
+    await choose('Remove workspace');
+    await act(async () => submit().click());
+    const removed = Array.from(document.querySelectorAll('button')).find(
+      (element) => element.textContent === 'Removed workspaces',
+    );
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(removed);
+    });
+  });
+
+  it('does not leave focus on the body when removal succeeds without restore support', async () => {
+    provider.workspaceBinding!.removeWorkspace = vi.fn();
+    list.mockResolvedValue({
+      supported: true,
+      data: [{ ...workspace, capabilities: { remove: true } }],
+    });
+    await render();
+    await choose('Remove workspace');
+    await act(async () => submit().click());
+    await vi.waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+    });
+  });
 
   it('scopes expansion preferences to the provider even for the same workspace ID', async () => {
     await render({ active: false });
