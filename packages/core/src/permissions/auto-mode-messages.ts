@@ -24,13 +24,40 @@ export const AUTO_MODE_MESSAGES = {
     'Auto mode could not classify consecutive actions. Review this action manually.',
   classifier_unavailable:
     "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.",
-} satisfies Record<AutoModeFallbackConfirmation['reason'], string>;
+  plan_classifier_unavailable:
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually.",
+} satisfies Record<
+  AutoModeFallbackConfirmation['reason'] | 'plan_classifier_unavailable',
+  string
+>;
+
+export function offersSwitchToDefault(
+  fallback?: AutoModeFallbackConfirmation,
+): boolean {
+  return (
+    !fallback?.inPlan &&
+    (fallback?.reason === 'classifier_unavailable' ||
+      fallback?.reason === 'consecutive_unavailable')
+  );
+}
+
+/** Keep the recovery reason intact while localizing the Plan-specific prompt. */
+export function autoModeMessageKey(
+  reason: AutoModeFallbackConfirmation['reason'],
+  inPlan?: boolean,
+) {
+  return inPlan && reason === 'classifier_unavailable'
+    ? 'plan_classifier_unavailable'
+    : reason;
+}
 
 export function formatAutoModeMessage(
   reason: AutoModeFallbackConfirmation['reason'],
   detail?: string,
+  inPlan?: boolean,
 ): string {
-  return AUTO_MODE_MESSAGES[reason].replace('{{detail}}', () =>
-    detail ? ` (${detail})` : '',
+  return AUTO_MODE_MESSAGES[autoModeMessageKey(reason, inPlan)].replace(
+    '{{detail}}',
+    () => (detail ? ` (${detail})` : ''),
   );
 }

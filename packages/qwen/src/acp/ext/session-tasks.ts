@@ -14,11 +14,31 @@ import {
 } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type {
+  ServeSessionAgentTaskStatus,
+  ServeSessionMonitorTaskStatus,
+  ServeSessionProcessTaskLifecycleStatus,
+  ServeSessionScheduledTaskStatus,
+  ServeSessionShellTaskRuntime,
+  ServeSessionShellTaskStatus,
+  ServeSessionTaskLifecycleStatus,
+  ServeSessionTaskRuntimeStatus,
+  ServeSessionTaskStatus,
+  ServeSessionWorkflowTaskStatus,
+  SessionTaskCancelParams,
+  SessionTaskCancelResult,
+  SessionTaskRuntimeParams,
+  SessionTasksParams,
+  SessionTasksResponseWithAnchor,
+  VideoTaskSnapshot,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import {
+  IN_PROCESS_TEAMMATE_TASK_TYPE,
   isAgentTask,
   isBashTask,
   isVideoGenTask,
@@ -39,32 +59,26 @@ import {
   type WorkflowRunSnapshot,
   type WorkflowUnifiedTask,
 } from '@qwen-code/core';
+import {
+  asWireRecord,
+  type ProtocolHandler,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
-const STATUS_SCHEMA_VERSION = 1 as const;
 const DEFAULT_OUTPUT_TAIL_BYTES = 8 * 1024;
 const MAX_OUTPUT_TAIL_BYTES = 64 * 1024;
 const MAX_RETAINED_WORKFLOW_SNAPSHOTS = 30;
 
-export type SessionTaskLifecycleStatus =
-  | 'running'
-  | 'paused'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
+export type SessionTaskLifecycleStatus = ServeSessionTaskLifecycleStatus;
 export type SessionProcessTaskLifecycleStatus =
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+  ServeSessionProcessTaskLifecycleStatus;
+export type CancelTaskKind = SessionTaskCancelParams['taskKind'];
 
-export type CancelTaskKind =
-  | 'agent'
-  | 'shell'
-  | 'monitor'
-  | 'workflow'
-  | 'cron';
+export type SessionTasksMethod =
+  | typeof SERVE_STATUS_EXT_METHODS.sessionTasks
+  | typeof SERVE_STATUS_EXT_METHODS.sessionTaskRuntime
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionTaskCancel;
 
 export interface CronWakeupDetails {
   readonly scheduledAt: number;
@@ -202,7 +216,7 @@ export function projectAgentTask(
   task: AgentUnifiedTask,
   now: number,
   lineage?: AgentTaskLineage,
-): Record<string, unknown> {
+): ServeSessionAgentTaskStatus {
   const runtimeMs = computeRuntimeMs(task.startTime, task.endTime, now);
   const activityTimestamp = task.endTime ?? task.startTime;
   const recentActivities = task.progress?.recentActivity
@@ -227,6 +241,7 @@ export function projectAgentTask(
     ...(task.outputPath ? { outputFile: task.outputPath } : {}),
     ...(task.agentType ? { subagentType: task.agentType } : {}),
     isBackgrounded: task.isBackgrounded,
+    isIdle: task.type === IN_PROCESS_TEAMMATE_TASK_TYPE && task.isIdle === true,
     ...(task.ownerAgentId ? { parentAgentId: task.ownerAgentId } : {}),
     ...(lineage?.parentName ? { parentName: lineage.parentName } : {}),
     ...(lineage?.depth !== undefined && lineage.depth > 0
@@ -254,9 +269,10 @@ export function projectShellTask(
   task: BashUnifiedTask,
   cwd: string,
   now: number,
-): Record<string, unknown> {
+): ServeSessionShellTaskStatus {
   return {
     kind: 'shell',
+    isBackgrounded: task.isBackgrounded,
     id: task.id,
     label: task.description || task.command,
     description: task.description,
@@ -277,7 +293,7 @@ export function projectMonitorTask(
   task: (BashUnifiedTask & { kind: 'monitor' }) | WebSocketMonitorTask,
   cwd: string | undefined,
   now: number,
-): Record<string, unknown> {
+): ServeSessionMonitorTaskStatus {
   const isBashMonitor = task.type === 'local_bash';
   return {
     kind: 'monitor',
@@ -370,7 +386,7 @@ export function projectWorkflowTask(
   task: WorkflowUnifiedTask,
   sessionId: string,
   now: number,
-): Record<string, unknown> {
+): ServeSessionWorkflowTaskStatus {
   const id = task.workflowRunId || task.publicId || task.id;
   const summary = summarizeWorkflowProgress(task.progress, task.phases);
   const plannedPhases = projectPlannedPhases(task.phases);
@@ -407,7 +423,7 @@ export function projectWorkflowTask(
 export function projectWorkflowRunSnapshot(
   snapshot: WorkflowRunSnapshot,
   sessionId: string,
-): Record<string, unknown> {
+): ServeSessionWorkflowTaskStatus {
   const summary = summarizeWorkflowProgress(snapshot.progress, snapshot.phases);
   const plannedPhases = projectPlannedPhases(snapshot.phases);
   return {
@@ -450,7 +466,7 @@ export function projectWorkflowRunSnapshot(
 export function projectVideoTask(
   task: VideoGenUnifiedTask,
   sessionId: string,
-): Record<string, unknown> {
+): VideoTaskSnapshot {
   const phase =
     task.status === 'completed'
       ? 'completed'
@@ -479,7 +495,7 @@ export function projectVideoTask(
 export function projectCronTask(
   task: CronTask,
   now: number,
-): Record<string, unknown> {
+): ServeSessionScheduledTaskStatus {
   const rawAnchor =
     task.recurring === true
       ? (task.lastFiredAt ?? task.createdAt)
@@ -509,7 +525,7 @@ export function projectWakeupTask(
   sessionId: string,
   wakeup: CronWakeupDetails,
   createdAt: number,
-): Record<string, unknown> {
+): ServeSessionScheduledTaskStatus {
   return {
     id: wakeupTaskIdForSession(sessionId),
     source: 'wakeup',
@@ -683,9 +699,9 @@ export async function readShellTaskRuntime(
   task: BashUnifiedTask,
   now: number,
   options?: { tailBytes?: number },
-): Promise<Record<string, unknown>> {
+): Promise<ServeSessionShellTaskRuntime> {
   const maxBytes = clampTailBytes(options?.tailBytes);
-  const runtime: Record<string, unknown> = {};
+  const runtime: ServeSessionShellTaskRuntime = {};
   let hasDiskFile = false;
 
   if (task.outputPath) {
@@ -693,13 +709,13 @@ export async function readShellTaskRuntime(
       const stat = await lstat(task.outputPath);
       if (stat.isFile()) {
         hasDiskFile = true;
-        runtime['outputBytes'] = stat.size;
-        runtime['outputModifiedAt'] = stat.mtimeMs;
-        runtime['outputAgeMs'] = Math.max(0, Math.floor(now - stat.mtimeMs));
+        runtime.outputBytes = stat.size;
+        runtime.outputModifiedAt = stat.mtimeMs;
+        runtime.outputAgeMs = Math.max(0, Math.floor(now - stat.mtimeMs));
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        runtime['outputError'] =
+        runtime.outputError =
           error instanceof Error ? error.message : String(error);
       }
     }
@@ -708,14 +724,14 @@ export async function readShellTaskRuntime(
       const read = readOutputFileTail(task.outputPath, maxBytes, now);
       if (read) {
         if ('error' in read) {
-          runtime['outputError'] ??= read.error;
+          runtime.outputError ??= read.error;
         } else {
-          runtime['outputBytes'] = read.bytes;
-          runtime['outputModifiedAt'] = read.modifiedAt;
-          runtime['outputAgeMs'] = read.ageMs;
+          runtime.outputBytes = read.bytes;
+          runtime.outputModifiedAt = read.modifiedAt;
+          runtime.outputAgeMs = read.ageMs;
           if (read.tail) {
-            runtime['outputTail'] = read.tail.text;
-            if (read.tail.truncated) runtime['outputTailTruncated'] = true;
+            runtime.outputTail = read.tail.text;
+            if (read.tail.truncated) runtime.outputTailTruncated = true;
           }
         }
       }
@@ -723,14 +739,14 @@ export async function readShellTaskRuntime(
   }
 
   const canFallbackToMemory =
-    runtime['outputError'] === undefined &&
-    (!hasDiskFile || runtime['outputBytes'] === 0);
+    runtime.outputError === undefined &&
+    (!hasDiskFile || runtime.outputBytes === 0);
   if (
     canFallbackToMemory &&
-    runtime['outputTail'] === undefined &&
+    runtime.outputTail === undefined &&
     task.output.length > 0
   ) {
-    runtime['outputBytes'] = Buffer.byteLength(task.output, 'utf8');
+    runtime.outputBytes = Buffer.byteLength(task.output, 'utf8');
     // Each UTF-16 code unit encodes to at least 1 UTF-8 byte, so slicing the
     // last (maxBytes + 1) code units preserves at least maxBytes of UTF-8 tail
     // without allocating a multi-megabyte Buffer on every poll.
@@ -744,9 +760,9 @@ export async function readShellTaskRuntime(
     }
     const tail = sliceBufferTail(Buffer.from(suffix, 'utf8'), maxBytes);
     if (tail) {
-      runtime['outputTail'] = tail.text;
+      runtime.outputTail = tail.text;
       if (tail.truncated || suffixStart > 0) {
-        runtime['outputTailTruncated'] = true;
+        runtime.outputTailTruncated = true;
       }
     }
   }
@@ -882,14 +898,11 @@ function resolveAgentLineage(
 }
 
 export interface SessionTaskController {
-  handlers(): Array<
-    [
-      string,
-      (
-        params: Record<string, unknown>,
-      ) => Record<string, unknown> | Promise<Record<string, unknown>>,
-    ]
-  >;
+  handlers(): readonly [
+    ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.sessionTasks>,
+    ProtocolHandlerEntry<typeof SERVE_STATUS_EXT_METHODS.sessionTaskRuntime>,
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionTaskCancel>,
+  ];
   cleanupSession(sessionId: string): void;
 }
 
@@ -921,22 +934,25 @@ export function createSessionTaskController(
     return createdAt;
   };
 
-  const handleSessionTasks = async (
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> => {
-    const sessionId = requireLiveSessionId(params, host);
+  const handleSessionTasks: ProtocolHandler<
+    typeof SERVE_STATUS_EXT_METHODS.sessionTasks
+  > = async (
+    params: SessionTasksParams,
+  ): Promise<SessionTasksResponseWithAnchor> => {
+    const raw = asWireRecord(params);
+    const sessionId = requireLiveSessionId(raw, host);
     const now = getNow();
     const cwd = host.getWorkspaceCwd(sessionId);
     const includeWorkflows =
-      params['includeWorkflows'] === true &&
+      raw['includeWorkflows'] === true &&
       isWorkflowAllowedForSession(host, sessionId);
     const registry = host.getTaskRegistry(sessionId);
     const rawTasks = (registry?.all() ?? []).filter((task) =>
       belongsToSession(task, sessionId),
     );
 
-    const tasks: Array<Record<string, unknown>> = [];
-    const videoTasks: Array<Record<string, unknown>> = [];
+    const tasks: ServeSessionTaskStatus[] = [];
+    const videoTasks: VideoTaskSnapshot[] = [];
     const liveWorkflowRunIds = new Set<string>();
     const agentById = new Map<string, AgentUnifiedTask>();
     for (const task of rawTasks) {
@@ -957,7 +973,7 @@ export function createSessionTaskController(
       } else if (isWorkflowTask(task)) {
         if (!includeWorkflows) continue;
         const projected = projectWorkflowTask(task, sessionId, now);
-        liveWorkflowRunIds.add(String(projected['id']));
+        liveWorkflowRunIds.add(projected.id);
         tasks.push(projected);
       } else if (isVideoGenTask(task)) {
         videoTasks.push(projectVideoTask(task, sessionId));
@@ -985,9 +1001,9 @@ export function createSessionTaskController(
       }
     }
 
-    tasks.sort((a, b) => Number(a['startTime']) - Number(b['startTime']));
+    tasks.sort((a, b) => a.startTime - b.startTime);
 
-    const scheduledTasks: Array<Record<string, unknown>> = [];
+    const scheduledTasks: ServeSessionScheduledTaskStatus[] = [];
     const cronManager = host.getCronManager(sessionId);
     if (cronManager) {
       for (const cronTask of cronManager.getSessionTasks()) {
@@ -1006,9 +1022,7 @@ export function createSessionTaskController(
         wakeupFirstSeen.delete(sessionId);
       }
     }
-    scheduledTasks.sort(
-      (a, b) => Number(a['createdAt']) - Number(b['createdAt']),
-    );
+    scheduledTasks.sort((a, b) => a.createdAt - b.createdAt);
 
     return {
       v: STATUS_SCHEMA_VERSION,
@@ -1020,11 +1034,14 @@ export function createSessionTaskController(
     };
   };
 
-  const handleSessionTaskRuntime = async (
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> => {
-    const rawSessionId = params['sessionId'];
-    const rawTaskId = params['taskId'];
+  const handleSessionTaskRuntime: ProtocolHandler<
+    typeof SERVE_STATUS_EXT_METHODS.sessionTaskRuntime
+  > = async (
+    params: SessionTaskRuntimeParams,
+  ): Promise<ServeSessionTaskRuntimeStatus> => {
+    const raw = asWireRecord(params);
+    const rawSessionId = raw['sessionId'];
+    const rawTaskId = raw['taskId'];
     if (
       typeof rawSessionId !== 'string' ||
       rawSessionId.length === 0 ||
@@ -1036,7 +1053,7 @@ export function createSessionTaskController(
         'Invalid or missing sessionId/taskId',
       );
     }
-    const tailBytes = params['tailBytes'];
+    const tailBytes = raw['tailBytes'];
     if (
       tailBytes !== undefined &&
       (typeof tailBytes !== 'number' ||
@@ -1082,28 +1099,31 @@ export function createSessionTaskController(
     };
   };
 
-  const handleSessionTaskCancel = async (
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> => {
-    const rawSessionId = params['sessionId'];
+  const handleSessionTaskCancel: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionTaskCancel
+  > = async (
+    params: SessionTaskCancelParams,
+  ): Promise<SessionTaskCancelResult> => {
+    const raw = asWireRecord(params);
+    const rawSessionId = raw['sessionId'];
     if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
       throw RequestError.invalidParams(
         undefined,
         'Invalid or missing sessionId',
       );
     }
-    const taskId = params['taskId'];
+    const taskId = raw['taskId'];
     if (typeof taskId !== 'string' || taskId.length === 0) {
       throw RequestError.invalidParams(undefined, 'Invalid or missing taskId');
     }
-    const source = params['source'];
+    const source = raw['source'];
     if (source !== undefined && source !== 'cron' && source !== 'wakeup') {
       throw RequestError.invalidParams(
         undefined,
         'source must be "cron" or "wakeup"',
       );
     }
-    const taskKind = params['taskKind'];
+    const taskKind = raw['taskKind'];
     if (
       taskKind !== 'agent' &&
       taskKind !== 'shell' &&
@@ -1238,11 +1258,12 @@ export function createSessionTaskController(
   };
 
   return {
-    handlers: () => [
-      [SERVE_STATUS_EXT_METHODS.sessionTasks, handleSessionTasks],
-      [SERVE_STATUS_EXT_METHODS.sessionTaskRuntime, handleSessionTaskRuntime],
-      [SERVE_CONTROL_EXT_METHODS.sessionTaskCancel, handleSessionTaskCancel],
-    ],
+    handlers: () =>
+      [
+        [SERVE_STATUS_EXT_METHODS.sessionTasks, handleSessionTasks],
+        [SERVE_STATUS_EXT_METHODS.sessionTaskRuntime, handleSessionTaskRuntime],
+        [SERVE_CONTROL_EXT_METHODS.sessionTaskCancel, handleSessionTaskCancel],
+      ] as const,
     cleanupSession(sessionId: string) {
       wakeupFirstSeen.delete(normalizeSessionId(sessionId));
     },

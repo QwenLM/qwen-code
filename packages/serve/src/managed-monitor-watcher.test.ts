@@ -66,6 +66,25 @@ function rig() {
 }
 
 describe('ManagedMonitorWatcher', () => {
+  it('refuses to derive an enabled policy root from the watch cwd', async () => {
+    vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', '1');
+    vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_SESSION_ROOT', undefined);
+    const { watcher, supervisor } = rig();
+    try {
+      await expect(
+        watcher.start(
+          { command: 'echo ready' },
+          () => {},
+          () => {},
+          { unitName: 'qwen-mon-watch-1', cwd: '/workspace/nested' },
+        ),
+      ).rejects.toThrow('no execution policy root');
+      expect(supervisor.start).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('refuses a watch without a command', async () => {
     const { watcher } = rig();
     await expect(

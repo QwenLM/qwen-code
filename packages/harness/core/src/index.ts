@@ -738,7 +738,11 @@ export {
 } from './permissions/config-checker-deps.js';
 export { PermissionModeUnavailableError } from './permissions/manager/policy.js';
 export type { PermissionPolicySnapshot } from './permissions/manager/policy.js';
-export { permissionRulesFromStartup } from './permissions/settings/startup-rules.js';
+export {
+  diskPermissionRulesFromLoadedSettings,
+  permissionRulesFromStartup,
+} from './permissions/settings/startup-rules.js';
+export { resolveStartupPermissionMode } from './permissions/settings/startup-mode.js';
 export {
   hasManagedPermissionRulesOnly,
   loadPermissionRulesFromLoadedSettings,

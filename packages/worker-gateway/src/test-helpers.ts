@@ -91,6 +91,7 @@ export async function connectSimulatedWorker(params: {
   deviceToken: string;
   connectionId: string;
   capabilities?: readonly string[];
+  resources?: Record<string, unknown>;
   onRequest?: (
     req: Record<string, unknown>,
   ) => Promise<Record<string, unknown>> | Record<string, unknown>;
@@ -134,6 +135,7 @@ export async function connectSimulatedWorker(params: {
         protocolVersion: 1,
         clientVersion: '0.30.9',
         platform: 'darwin',
+        resources: params.resources,
         capabilities: params.capabilities ?? ['terminal/1', 'fg-shell/1'],
         allowedRoots: ['/Users/alice/My Project', 'C:\\Users\\alice\\My Repo'],
       });

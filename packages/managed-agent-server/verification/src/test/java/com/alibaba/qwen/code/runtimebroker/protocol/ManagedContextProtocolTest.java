@@ -66,6 +66,24 @@ public class ManagedContextProtocolTest {
     }
 
     @Test
+    void validatesNegotiatedWorkerEnvironmentWithoutRelaxingIdentity() throws Exception {
+        var expected = ManagedContextProtocol.receipt(seed(), "op-1", "session-1", binding());
+        var receipt = new LinkedHashMap<>(expected);
+        for (JsonNode item : fixtures().required("workerEnvironmentCases")) {
+            receipt.put("workerEnvironment", JSON.treeToValue(item.required("value"), Object.class));
+            if (item.required("valid").asBoolean()) {
+                ManagedContextProtocol.verifyReceipt(receipt, expected);
+                assertThrows(RuntimeBrokerException.class, () -> ManagedContextProtocol.verify(receipt, expected));
+                receipt.put("epoch", 5);
+                assertThrows(RuntimeBrokerException.class, () -> ManagedContextProtocol.verifyReceipt(receipt, expected));
+                receipt.put("epoch", expected.get("epoch"));
+            } else {
+                assertThrows(RuntimeBrokerException.class, () -> ManagedContextProtocol.verifyReceipt(receipt, expected));
+            }
+        }
+    }
+
+    @Test
     void encodesInstallationAndReceiptExactlyLikeTheSharedFixture()
             throws Exception {
         JsonNode suite = fixtures();

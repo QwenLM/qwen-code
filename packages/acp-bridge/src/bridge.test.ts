@@ -3163,7 +3163,10 @@ describe('createAcpSessionBridge', () => {
     });
     expect(handle.killed).toBe(true);
     await expect(
-      bridge.invokeWorkspaceCommand('qwen/control/workspace/other'),
+      bridge.invokeWorkspaceCommand(
+        SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+        { cwd: WS_A },
+      ),
     ).rejects.toBeInstanceOf(SessionNotFoundError);
     expect(channelFactory).toHaveBeenCalledTimes(1);
 
@@ -26937,114 +26940,135 @@ describe('createAcpSessionBridge', () => {
       shellSpy.mockRestore();
     });
 
-    it('executes direct shell in each session effective cwd', async () => {
-      const shellSpy = mockShellExecute();
-      const handle = makeChannel({
-        extMethodImpl: async (method, params) => {
-          if (method === SERVE_CONTROL_EXT_METHODS.sessionCd) {
-            return {
-              previousCwd: WS_A,
-              newCwd: (params as { path: string }).path,
-              warnings: [],
-            };
+    it.each(['spawnOrAttach', 'loadSession', 'resumeSession'] as const)(
+      '%s keeps each direct shell rooted at its acknowledged initial cwd after cd',
+      async (action) => {
+        const shellSpy = mockShellExecute();
+        const root = (id: string) => path.join(WS_A, 'sessions', id);
+        const receipt = (sessionId: string) => ({
+          sessionId,
+          _meta: { [SESSION_INITIAL_CWD_META_KEY]: root(sessionId) },
+        });
+        const handle = makeChannel({
+          newSessionImpl: (params) =>
+            receipt(String(params._meta?.[REQUESTED_SESSION_ID_META_KEY])),
+          loadSessionImpl: ({ sessionId }) => receipt(sessionId),
+          resumeSessionImpl: ({ sessionId }) => receipt(sessionId),
+          extMethodImpl: (method, params) =>
+            method === SERVE_CONTROL_EXT_METHODS.sessionCd
+              ? {
+                  previousCwd: root(String(params['sessionId'])),
+                  newCwd: params['path'],
+                  warnings: [],
+                }
+              : {},
+        });
+        const bridge = makeBridge({
+          sessionShellCommandEnabled: true,
+          channelFactory: async () => handle.channel,
+        });
+        try {
+          const sessions = [];
+          for (const sessionId of [
+            '11111111-1111-4111-8111-111111111111',
+            '22222222-2222-4222-8222-222222222222',
+          ]) {
+            sessions.push(
+              await bridge[action]({
+                workspaceCwd: WS_A,
+                sessionId,
+                initialCwd: { path: root(sessionId), allowedRoots: [WS_A] },
+              }),
+            );
           }
-          return {};
-        },
-      });
-      const bridge = makeBridge({
-        sessionShellCommandEnabled: true,
-        channelFactory: async () => handle.channel,
-      });
-      const firstSession = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sessionScope: 'thread',
-      });
-      const secondSession = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sessionScope: 'thread',
-      });
-
-      await Promise.all([
-        bridge.changeSessionCwd(firstSession.sessionId, { path: WS_A }),
-        bridge.changeSessionCwd(secondSession.sessionId, { path: WS_B }),
-      ]);
-      await Promise.all([
-        bridge.executeShellCommand(
-          firstSession.sessionId,
-          'echo first',
-          undefined,
-          { clientId: firstSession.clientId },
-        ),
-        bridge.executeShellCommand(
-          secondSession.sessionId,
-          'echo second',
-          undefined,
-          { clientId: secondSession.clientId },
-        ),
-      ]);
-
-      expect(shellSpy).toHaveBeenCalledTimes(2);
-      expect(
-        shellSpy.mock.calls.map(([command, cwd]) => [command, cwd]),
-      ).toEqual(
-        expect.arrayContaining([
-          ['echo first', WS_A],
-          ['echo second', WS_B],
-        ]),
-      );
-
-      await bridge.shutdown();
-      shellSpy.mockRestore();
-    });
-
-    it('waits for a pending cwd change before executing direct shell', async () => {
-      const shellSpy = mockShellExecute();
-      const cdResult = deferred<{
-        previousCwd: string;
-        newCwd: string;
-        warnings: string[];
-      }>();
-      const handle = makeChannel({
-        extMethodImpl: async (method) => {
-          if (method === SERVE_CONTROL_EXT_METHODS.sessionCd) {
-            return cdResult.promise;
+          await Promise.all(
+            sessions.map(async ({ sessionId, clientId }) => {
+              const cwd = path.join(root(sessionId), 'analysis');
+              await bridge.changeSessionCwd(sessionId, { path: cwd });
+              await bridge.executeShellCommand(
+                sessionId,
+                `echo ${sessionId}`,
+                undefined,
+                { clientId },
+              );
+            }),
+          );
+          expect(shellSpy).toHaveBeenCalledTimes(2);
+          for (const { sessionId } of sessions) {
+            expect(shellSpy).toHaveBeenCalledWith(
+              `echo ${sessionId}`,
+              path.join(root(sessionId), 'analysis'),
+              expect.any(Function),
+              expect.any(AbortSignal),
+              false,
+              expect.objectContaining({ sessionRoot: root(sessionId) }),
+              expect.any(Object),
+            );
           }
-          return {};
-        },
-      });
-      const bridge = makeBridge({
-        sessionShellCommandEnabled: true,
-        channelFactory: async () => handle.channel,
-      });
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        } finally {
+          await bridge.shutdown();
+          shellSpy.mockRestore();
+        }
+      },
+    );
 
-      const cd = bridge.changeSessionCwd(session.sessionId, { path: WS_B });
-      await vi.waitFor(() =>
-        expect(handle.agent.extMethodCalls).toContainEqual({
-          method: SERVE_CONTROL_EXT_METHODS.sessionCd,
-          params: {
-            sessionId: session.sessionId,
-            path: WS_B,
+    it.each([false, true])(
+      'waits for cd and keeps the workspace root without an acknowledged initial cwd (requested: %s)',
+      async (requested) => {
+        const shellSpy = mockShellExecute();
+        const cdResult = deferred<{
+          previousCwd: string;
+          newCwd: string;
+          warnings: string[];
+        }>();
+        const handle = makeChannel({
+          extMethodImpl: async (method) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionCd) {
+              return cdResult.promise;
+            }
+            return {};
           },
-        }),
-      );
-      const shell = bridge.executeShellCommand(
-        session.sessionId,
-        'echo after-cd',
-        undefined,
-        { clientId: session.clientId },
-      );
+        });
+        const bridge = makeBridge({
+          sessionShellCommandEnabled: true,
+          channelFactory: async () => handle.channel,
+        });
+        const session = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          ...(requested
+            ? { initialCwd: { path: path.join(WS_A, 'unconfirmed') } }
+            : {}),
+        });
 
-      await Promise.resolve();
-      expect(shellSpy).not.toHaveBeenCalled();
-      cdResult.resolve({ previousCwd: WS_A, newCwd: WS_B, warnings: [] });
-      await Promise.all([cd, shell]);
+        const cd = bridge.changeSessionCwd(session.sessionId, { path: WS_B });
+        await vi.waitFor(() =>
+          expect(handle.agent.extMethodCalls).toContainEqual({
+            method: SERVE_CONTROL_EXT_METHODS.sessionCd,
+            params: {
+              sessionId: session.sessionId,
+              path: WS_B,
+            },
+          }),
+        );
+        const shell = bridge.executeShellCommand(
+          session.sessionId,
+          'echo after-cd',
+          undefined,
+          { clientId: session.clientId },
+        );
 
-      expect(shellSpy.mock.calls[0]?.[1]).toBe(WS_B);
+        await Promise.resolve();
+        expect(shellSpy).not.toHaveBeenCalled();
+        cdResult.resolve({ previousCwd: WS_A, newCwd: WS_B, warnings: [] });
+        await Promise.all([cd, shell]);
 
-      await bridge.shutdown();
-      shellSpy.mockRestore();
-    });
+        expect(shellSpy.mock.calls[0]?.[1]).toBe(WS_B);
+        expect(shellSpy.mock.calls[0]?.[5].sessionRoot).toBe(WS_A);
+
+        await bridge.shutdown();
+        shellSpy.mockRestore();
+      },
+    );
 
     it('fences both queued and new shell requests while a session closes', async () => {
       const shellSpy = mockShellExecute();
@@ -36892,7 +36916,7 @@ describe('preheat', () => {
 
   it('reaps an idle-timeout-zero preheat after workspace status settles', async () => {
     const statusResult = deferred<Record<string, unknown>>();
-    const statusMethod = 'qwen/status/workspace/test';
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceHooks;
     const handle = makeChannel({
       extMethodImpl: async (method) => {
         if (method === statusMethod) return await statusResult.promise;
@@ -36905,9 +36929,7 @@ describe('preheat', () => {
     });
     await bridge.preheat();
 
-    const status = bridge.queryWorkspaceStatus(statusMethod, () => ({
-      idle: true,
-    }));
+    const status = bridge.queryWorkspaceStatus(statusMethod, vi.fn());
     await vi.waitFor(() =>
       expect(handle.agent.extMethodCalls).toContainEqual({
         method: statusMethod,
@@ -37407,7 +37429,7 @@ describe('preheat', () => {
   it('transfers an outer reservation before an idle workspace call drains', async () => {
     const statusResult = deferred<Record<string, unknown>>();
     const initializeResult = deferred<Record<string, unknown>>();
-    const statusMethod = 'qwen/status/workspace/reservation-race';
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceHooks;
     const handle = makeChannel({
       extMethodImpl: async (method) => {
         if (method === statusMethod) return await statusResult.promise;
@@ -37423,9 +37445,7 @@ describe('preheat', () => {
     });
     await bridge.preheat();
 
-    const status = bridge.queryWorkspaceStatus(statusMethod, () => ({
-      idle: true,
-    }));
+    const status = bridge.queryWorkspaceStatus(statusMethod, vi.fn());
     await vi.waitFor(() =>
       expect(handle.agent.extMethodCalls).toContainEqual({
         method: statusMethod,

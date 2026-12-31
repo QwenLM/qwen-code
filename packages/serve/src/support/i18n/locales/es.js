@@ -25,6 +25,8 @@ export default {
     'El modo automático no pudo clasificar varias acciones consecutivas. Revisa esta acción manualmente.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'El modo automático no pudo clasificar esta acción{{detail}}. Revísala manualmente. Para continuar sin el clasificador, se recomienda cambiar al modo predeterminado.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'El modo automático no pudo clasificar esta acción{{detail}}. Revísala manualmente.',
   'Media upload failed. No video generation request was sent.':
     'No se pudo subir el archivo multimedia. No se envió ninguna solicitud de generación de vídeo.',
   'Video submission timed out.':
@@ -1616,12 +1618,12 @@ export default {
     'Ninguna entrada de memoria automática gestionada coincidió: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincular un pull request de GitHub a esta sesión',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Uso: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Uso: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'No hay PR vinculados a esta sesión.',
   'Bound PRs: {{list}}': 'PR vinculados: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Referencia de PR no válida. Uso: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Referencia de PR no válida. Uso: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'No se pudo resolver el PR #{{number}} con gh. Pasa la URL completa del PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3227,6 +3229,8 @@ export default {
     'Varias vinculaciones coinciden con la PR #{{number}}; no se puede elegir una dependencia.',
   'Failed to update PR dependency: {{message}}':
     'No se pudo actualizar la dependencia de PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Conflicto de dependencia de PR. Actualiza la lista con /pr antes de volver a intentarlo.',
   'Failed to update PR dependency.':
     'No se pudo actualizar la dependencia de PR.',
 };
