@@ -76,6 +76,7 @@ import {
 } from './ManagedSessionActions';
 import { ManagedSessionHooksDialog } from './ManagedSessionHooksDialog';
 import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
+import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { downloadManagedSession } from './managed-session-export';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type { ManagedLifecycleAction } from './managed-agent-provider';
@@ -878,6 +879,7 @@ function ManagedSessionsContent({
     },
   );
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
+  const [pickerRevision, setPickerRevision] = useState(0);
   // A failure is raised on one conversation (or the new-task page). Only its
   // owner shows it, and only a request failure reads as a conversation turn —
   // an export or side-command refusal is not a failed turn in this Session.
@@ -1274,6 +1276,7 @@ function ManagedSessionsContent({
     lifecycleSummaries,
     (id, action, targetWorkspace) => {
       setListRevision((value) => value + 1);
+      notifyManagedWorkspaceRefresh(provider.storageKey);
       if (selection.current !== id) return;
       if (
         action === 'delete' ||
@@ -3334,6 +3337,26 @@ function ManagedSessionsContent({
           active={navigationActive}
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}
+          onWorkspaceRenamed={() => setPickerRevision((value) => value + 1)}
+          onWorkspaceRestored={() => {
+            setListRevision((value) => value + 1);
+            setPickerRevision((value) => value + 1);
+          }}
+          onWorkspaceRemoved={(id) => {
+            listLifetime.current?.abort();
+            const exclude = (rows: ManagedAgentSessionSummary[]) =>
+              rows.filter((row) => row.workspace?.workspaceId !== id);
+            setSessions(exclude);
+            setUnfilteredSessions(exclude);
+            setArchivedSummaries(exclude);
+            sidebarHostFilters?.onWorkspaceRemoved?.(id);
+            setListRevision((value) => value + 1);
+            setPickerRevision((value) => value + 1);
+            if (activeManagedWorkspaceId === id) {
+              onSessionWorkspaceChange?.(null);
+              onSelectSession(undefined);
+            }
+          }}
           onSelectWorkspace={workersNav.leave(onSelectWorkspace)}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
@@ -4018,6 +4041,7 @@ function ManagedSessionsContent({
             (!sessionId || workspaceCreationOpen) && (
               <WorkspaceBindingCreator
                 key={!sessionId ? 'new' : 'workspace'}
+                workspaceRevision={pickerRevision}
                 provider={provider}
                 workspaceCreationOpen={workspaceCreationOpen}
                 onWorkspaceCreationOpenChange={onWorkspaceCreationOpenChange}
@@ -4037,12 +4061,16 @@ function ManagedSessionsContent({
                 creationSkills={creationSkills}
                 modelHealthById={healthByModelId}
                 onRefreshModelHealth={refreshModelHealth}
+                onWorkspaceRestored={() =>
+                  setListRevision((value) => value + 1)
+                }
                 onWorkspaceCreated={(id) => {
                   setWorkspaceRevision((current) => current + 1);
                   onWorkspaceCreated?.(id);
                 }}
                 onCreated={(createdId, createdWorkspaceId) => {
                   setListRevision((current) => current + 1);
+                  notifyManagedWorkspaceRefresh(provider.storageKey);
                   onSelectSession(createdId, createdWorkspaceId);
                 }}
                 onAbandoned={() => setListRevision((current) => current + 1)}

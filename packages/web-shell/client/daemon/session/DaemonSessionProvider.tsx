@@ -65,6 +65,7 @@ import {
   type DaemonUnrecognizedDiagnostic,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import { createReplayToolTiming } from './replay-tool-timing.js';
 import { parseSwarmUpdatedEvent } from './actions-swarm.js';
 import {
   prefetchHistoryPage,
@@ -134,6 +135,7 @@ import {
   isSessionArchivedHttpError,
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
+import * as retainedState from './retained-worktree-state.js';
 import {
   parseTranscriptTooLargeError,
   retainTranscriptTooLarge,
@@ -1921,6 +1923,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       const replayOpts = {
         ...eventOptionsRef.current,
         suppressOwnUserEcho: false,
+        replayToolTiming: createReplayToolTiming(),
       };
       const uiEvents: DaemonUiEvent[] = [];
       const encounteredRecordIds = new Set<string>();
@@ -2362,6 +2365,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         skipMetadataRefresh = false;
         let metadataApplied = false;
         let loadingRequestedSession = false;
+        const retained = retainedState.createRetainedWorktreeTracker(
+          pendingSessionLoadIdRef,
+          sessionRef,
+          setConnection,
+        );
         let generatedUiRestoreTarget:
           | { scopeId: string; sessionId: string }
           | undefined;
@@ -2447,6 +2455,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 ...current,
                 status: 'connecting',
                 worktreeRestoreCode: undefined,
+                retainedWorktree: undefined,
                 error: undefined,
                 errorStatus: resolveConnectionErrorStatus(
                   undefined,
@@ -2852,6 +2861,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const standaloneAdapter = standalone
                 ? sessionAdapterRef.current
                 : undefined;
+              retained.track(effectSessionContext, targetSessionId);
               if (workspaceAdapter && effectWorkspaceCwd) {
                 nextSession = await workspaceAdapter.load(
                   client,
@@ -2895,6 +2905,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   requestClientId,
                 );
               }
+              retained.clear();
               if (
                 standaloneAdapter ||
                 (workspaceAdapter && effectWorkspaceCwd)
@@ -3478,6 +3489,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             const replayOpts = {
               ...eventOptionsRef.current,
               suppressOwnUserEcho: false,
+              replayToolTiming: createReplayToolTiming(),
             };
             const sourceEvents =
               repairingEpisode && repairSuffix && markerStillVisible
@@ -5442,6 +5454,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               pendingLoad.sessionContext,
               activeSessionContextRef.current,
             );
+          const retainedOutcome = retained.resolve(
+            error,
+            pendingLoadContextMatches,
+            pendingLoad?.sessionId,
+          );
+          if (retainedOutcome === 'stale') return;
           const restoreRetryDelayMs = getRestoreInProgressRetryDelayMs(error);
           const pendingLoadMatches =
             pendingLoadContextMatches &&
@@ -5530,7 +5548,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (pendingLoad.timeout !== undefined) {
               clearTimeout(pendingLoad.timeout);
             }
-            pendingLoad.reject(error);
+            pendingLoad.reject(retained.formatRejection(error));
+          }
+          if (retainedOutcome === 'park') {
+            retained.park(
+              runnerSession,
+              preservingTranscriptDuringLoad,
+              capabilities,
+              message,
+              errorStatus,
+            );
+            return;
           }
           if (
             capacityRejected ||
@@ -6541,6 +6569,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         const replayOpts = {
           ...eventOptionsRef.current,
           suppressOwnUserEcho: false,
+          replayToolTiming: createReplayToolTiming(),
         };
         const nextBeforeRecordId = page.events
           .map(getPersistedReplayRecordId)
@@ -7279,7 +7308,11 @@ function isPromptLifecycleTurnEvent(event: DaemonEvent): boolean {
 function normalizeAndFilterEvent(
   event: DaemonEvent,
   clientId: string | undefined,
-  opts: { suppressOwnUserEcho: boolean; includeRawEvent: boolean },
+  opts: {
+    suppressOwnUserEcho: boolean;
+    includeRawEvent: boolean;
+    replayToolTiming?: ReturnType<typeof createReplayToolTiming>;
+  },
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
   behavior: { updateConnection?: boolean; suppressLog?: boolean } = {},
 ): DaemonUiEvent[] {
@@ -7294,6 +7327,7 @@ function normalizeAndFilterEvent(
     suppressOwnUserEcho: opts.suppressOwnUserEcho,
     includeRawEvent: opts.includeRawEvent,
   });
+  opts.replayToolTiming?.(event, normalized);
   const goalStatusEvent = normalizeGoalStatusEvent(event);
   if (isPromptLifecycleTurnEvent(event)) {
     const cancellation = normalized.filter(

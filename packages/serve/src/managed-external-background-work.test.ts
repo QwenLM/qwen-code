@@ -355,7 +355,10 @@ describe.skipIf(process.platform === 'win32')(
 
     it.each([
       ['declares it without any setting', undefined, '1'],
-      ['does not declare it once the operator turned it off', '0', null],
+      ['declares it with the opt-in of other workers', '1', '1'],
+      ['does not declare it once it is set to 0', '0', null],
+      ['does not declare it once it is set to false', 'false', null],
+      ['does not declare it once it is set to nothing', '', null],
     ])('%s', async (_, setting, declared) => {
       vi.stubEnv('QWEN_MANAGED_RUNTIME_OBSERVATION', setting);
       await startContainer();

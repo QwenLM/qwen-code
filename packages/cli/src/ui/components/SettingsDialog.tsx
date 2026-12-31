@@ -8,6 +8,7 @@ import type React from 'react';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Box, Text, type DOMElement } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import { themeManager } from '../themes/theme-manager.js';
 import { MouseTarget } from './shared/MouseTarget.js';
 import { RowMouseController } from './shared/RowMouseController.js';
@@ -1548,7 +1549,7 @@ export function SettingsDialog({
                   flexDirection="row"
                   alignItems="center"
                   backgroundColor={
-                    isActive ? theme.background.surface : undefined
+                    isActive ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   <Box minWidth={2} flexShrink={0}>

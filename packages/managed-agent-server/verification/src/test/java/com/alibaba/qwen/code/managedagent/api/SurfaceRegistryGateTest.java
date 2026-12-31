@@ -88,6 +88,18 @@ class SurfaceRegistryGateTest {
     }
 
     @Test
+    void workspaceActionsRequireWorkspaceOwnership() {
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_RENAME.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_OWNER);
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_REMOVE.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_OWNER);
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_REMOVED_QUERY.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_OWNER);
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_RESTORE.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.WORKSPACE_OWNER);
+    }
+
+    @Test
     void capabilityTwinsShareOneRuleClass() {
         Map<SurfaceRegistry.Capability, SurfaceRegistry.RuleClass> classes =
                 new EnumMap<>(SurfaceRegistry.Capability.class);
