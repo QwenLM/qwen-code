@@ -34,6 +34,7 @@ const EXCLUDED_PATH_PARTS = new Set([
   '.env',
   'AGENTS.md',
   'QWEN.md',
+  '.mcp.json',
 ]);
 type Request = Readonly<
   Pick<
@@ -105,10 +106,23 @@ function assertSafePath(file: Buffer) {
 
 function displayPath(file: Buffer) {
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(file);
+    return escapeControls(
+      new TextDecoder('utf-8', { fatal: true }).decode(file),
+    );
   } catch {
     return `base64:${file.toString('base64')}`;
   }
+}
+
+function escapeControls(text: string) {
+  return [...text]
+    .map((char) => {
+      const code = char.charCodeAt(0);
+      return code < 0x20 || code === 0x7f
+        ? `\\x${code.toString(16).padStart(2, '0')}`
+        : char;
+    })
+    .join('');
 }
 
 function localGitEnv() {
@@ -334,7 +348,7 @@ async function diffPatch(
         `git diff failed${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
       );
     signal.throwIfAborted();
-    return Buffer.concat(chunks).toString('utf8');
+    return Buffer.concat(chunks);
   } catch (error) {
     stop();
     await exit;
@@ -585,8 +599,11 @@ export function dockerPrIsolation(options: {
         const trustedDir = join(root, 'trusted');
         await mkdir(trustedDir);
         const changedPaths = await diffPaths(objects, base, head, signal);
-        const patch = await diffPatch(objects, base, head, signal);
-        if (!patch.trim()) throw new Error('No review diff');
+        const patchBytes = await diffPatch(objects, base, head, signal);
+        if (!patchBytes.length) throw new Error('No review diff');
+        const patch = patchBytes.toString('utf8');
+        if (/^Binary files .* differ$/m.test(patch))
+          throw new Error('Binary PR diff is unsupported');
         await materializePrHead(
           objects,
           head,
@@ -595,8 +612,10 @@ export function dockerPrIsolation(options: {
           changedPaths,
           join(trustedDir, 'tree.txt'),
         );
-        const patchSha256 = createHash('sha256').update(patch).digest('hex');
-        await writeFile(join(trustedDir, 'review.diff'), patch, {
+        const patchSha256 = createHash('sha256')
+          .update(patchBytes)
+          .digest('hex');
+        await writeFile(join(trustedDir, 'review.diff'), patchBytes, {
           mode: 0o400,
         });
         signal.throwIfAborted();
