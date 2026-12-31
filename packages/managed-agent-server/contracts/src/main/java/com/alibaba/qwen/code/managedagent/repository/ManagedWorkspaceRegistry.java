@@ -87,6 +87,9 @@ public interface ManagedWorkspaceRegistry {
         return allowed;
     }
 
+    /** Effective profile for built-in creation, or null for a non-external Workspace. */
+    String externalCreationProfile(String tenantId, String actorId, String workspaceId, boolean shellEnabled);
+
     /** Whether the external foreground-Shell profile is negotiated and current. */
     public boolean externalShellAllowed(ContextBinding binding);
 

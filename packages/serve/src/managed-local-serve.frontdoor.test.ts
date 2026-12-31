@@ -636,6 +636,12 @@ describe('runManagedLocalServe front-door parity', () => {
             );
           expect(instructions[0]).toContain('qwen serve --managed --team');
           expect(instructions[0]).toContain('--managed-data-dir');
+          expect(mocks.startWeb.mock.calls[0]![0].teamAuth).toEqual(
+            expect.objectContaining({
+              resolve: expect.any(Function),
+              router: expect.anything(),
+            }),
+          );
         }
         expect(mocks.startWeb.mock.calls[0]?.[0]).toMatchObject({
           team,

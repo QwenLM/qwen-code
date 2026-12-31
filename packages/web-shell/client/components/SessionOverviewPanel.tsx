@@ -297,6 +297,11 @@ interface SessionOverviewPanelProps {
   includeOtherWorkspaces?: boolean;
   workspaceCwd?: string;
   manageLiveState?: boolean;
+  /**
+   * Keeps the mounted panel's background polling idle while a host keeps it
+   * alive but hidden (for example behind another tab of the same panel).
+   */
+  pollingPaused?: boolean;
   onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
   hostLiveStateWorkspaceCwds?: readonly string[];
   sideSessionHost?: OverviewSideSessionHost;
@@ -315,6 +320,7 @@ function SessionOverviewPanelInner({
   includeOtherWorkspaces,
   workspaceCwd,
   manageLiveState,
+  pollingPaused = false,
   onLiveStateWorkspaceCwdsChange,
   hostLiveStateWorkspaceCwds,
   sideSessionHost,
@@ -471,6 +477,7 @@ function SessionOverviewPanelInner({
   );
   const ownLiveStateActive =
     manageLiveState &&
+    !pollingPaused &&
     liveStateSupported &&
     pollableLiveStateWorkspaceCwds.length > 0;
   useWorkspaceSessionLiveState(workspace.client, {
@@ -532,8 +539,9 @@ function SessionOverviewPanelInner({
     truncated,
     liveMergeFailed,
   } = useScopedSessions(workspaceCwd, {
-    autoLoad: true,
-    pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
+    autoLoad: !pollingPaused,
+    pollIntervalMs:
+      scopedCoveredByLiveState || pollingPaused ? undefined : LIST_POLL_MS,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
     ...(organizationEnabled
@@ -558,7 +566,7 @@ function SessionOverviewPanelInner({
     stale: otherWorkspaceStale,
     reload: reloadOther,
   } = useOtherWorkspaceSessions(
-    includeOtherWorkspaces && !workspaceCwd,
+    includeOtherWorkspaces && !workspaceCwd && !pollingPaused,
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
     undefined,
@@ -570,7 +578,7 @@ function SessionOverviewPanelInner({
     useStandaloneOverviewSessions({
       workspaceCwd,
       features: connection.capabilities?.features,
-      available,
+      available: available && !pollingPaused,
       availability,
       client: workspace.client,
       activePollMs: LIST_POLL_MS,
@@ -620,7 +628,7 @@ function SessionOverviewPanelInner({
     visibleWorkspaces,
   ]);
   const status = useStatusReport({
-    autoLoad: needsFullStatusReport,
+    autoLoad: needsFullStatusReport && !pollingPaused,
     detail: 'full',
   });
   const statusReload = status.reload;
@@ -628,7 +636,7 @@ function SessionOverviewPanelInner({
 
   const statusInFlight = useRef(false);
   useEffect(() => {
-    if (!available || !needsFullStatusReport) return;
+    if (!available || !needsFullStatusReport || pollingPaused) return;
     const timer = window.setInterval(() => {
       if (document.hidden || statusInFlight.current) return;
       statusInFlight.current = true;
@@ -637,7 +645,7 @@ function SessionOverviewPanelInner({
       });
     }, STATUS_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [available, needsFullStatusReport, statusReload]);
+  }, [available, needsFullStatusReport, pollingPaused, statusReload]);
 
   const fallbackStatusSessions = useMemo(() => {
     if (!needsFullStatusReport) return [];
@@ -1041,7 +1049,7 @@ function SessionOverviewPanelInner({
           ...sessionByIdentity.get(getSessionIdentity(card)),
           sessionId: card.sessionId,
           workspaceCwd: card.workspaceCwd,
-          hasActivePrompt: card.hasActivePrompt || card.status === 'running',
+          hasActivePrompt: card.hasActivePrompt,
           hasRunningBackgroundTasks: card.hasRunningBackgroundTasks,
           hasTurnError: card.status === 'error',
           isWaitingForPermission: card.status === 'needsApproval',
@@ -1306,7 +1314,7 @@ function SessionOverviewPanelInner({
 
   const refresh = useCallback(() => startRefresh(true), [startRefresh]);
   useOverviewResumeRefresh({
-    enabled: available,
+    enabled: available && !pollingPaused,
     onResume: () => startRefresh(false),
   });
 
@@ -3311,7 +3319,12 @@ function SessionOverviewPanelInner({
             )}
           </div>
         )}
-        <div className="min-h-0 overflow-auto">{subSessionsOverview}</div>
+        <div
+          className="min-h-0 flex-1 overflow-auto"
+          data-web-shell-parent-overview-scroll
+        >
+          {subSessionsOverview}
+        </div>
       </>
     );
   }
