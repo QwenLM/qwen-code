@@ -45,18 +45,22 @@ describe('transcriptBlocksToDaemonMessages autoApproval', () => {
       result: 'approved',
       stages: [],
     };
-    const events = normalizeDaemonEvent({
-      v: 1,
-      type: 'session_update',
-      data: {
-        sessionId: 'test',
-        update: {
-          sessionUpdate: 'tool_call',
-          toolCallId: 'shell-1',
-          _meta: { toolName: 'run_shell_command', autoApproval },
-        },
+    const events = [
+      { sessionUpdate: 'tool_call', title: 'pwd', status: 'in_progress' },
+      {
+        sessionUpdate: 'tool_call_update',
+        _meta: { toolName: 'run_shell_command', autoApproval },
       },
-    });
+    ].flatMap((update) =>
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: 'test',
+          update: { ...update, toolCallId: 'shell-1' },
+        },
+      }),
+    );
     const { blocks } = reduceDaemonTranscriptEvents(
       createDaemonTranscriptState(),
       events,

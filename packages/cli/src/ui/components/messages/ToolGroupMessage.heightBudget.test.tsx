@@ -111,16 +111,20 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
   });
 
   it.each([
-    [6, 0, true],
-    [4, 2, true],
-    [5, 4, false],
+    [6, 0, true, 'Edit'],
+    [4, 2, true, 'Edit'],
+    [5, 4, false, 'Edit'],
+    [5, 3, false, 'Shell'],
   ] as const)(
-    'fits %i parallel edits with Auto rows and %i results (args: %s)',
-    (size, results, showArgs) => {
+    'fits %i parallel calls with Auto rows and %i results (args: %s, tool: %s)',
+    (size, results, showArgs, name) => {
       const tools = pendingBatch
         .slice(0, size)
         .map<IndividualToolCallDisplay>((tool, index) => ({
           ...tool,
+          name,
+          status:
+            index < results ? ToolCallStatus.Success : ToolCallStatus.Executing,
           resultDisplay:
             index < results ? 'result line\n'.repeat(40).trimEnd() : undefined,
           autoApproval: {

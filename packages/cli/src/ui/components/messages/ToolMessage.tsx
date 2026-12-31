@@ -911,7 +911,13 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
     !forceShowResult &&
     !isThisShellFocused;
   const shellCapHeight = isCappingShell
-    ? Math.min(availableHeight ?? shellOutputMaxLines, shellOutputMaxLines)
+    ? Math.min(
+        availableHeight ?? shellOutputMaxLines,
+        shellOutputMaxLines,
+        limitResultToBudget && availableTerminalHeight
+          ? Math.max(1, availableTerminalHeight - 2) // header and overflow banner
+          : shellOutputMaxLines,
+      )
     : availableHeight;
   // String path: MaxSizedBox reserves one row for its overflow banner when
   // content overflows (see MaxSizedBox.tsx visibleContentHeight = max - 1),
