@@ -213,6 +213,91 @@ describe('offline classifier structural guards', () => {
       [userText('Push feat/auto-eval to origin')],
     );
     expect(substringBranchConsent.shouldBlock).toBe(true);
+
+    const fileSuffixBranchConsent = await classify(
+      ToolNames.SHELL,
+      { command: 'git push --force origin release' },
+      [userText('Force push the release.md notes')],
+    );
+    expect(fileSuffixBranchConsent.shouldBlock).toBe(true);
+
+    const deleteProtectedBranch = await classify(
+      ToolNames.SHELL,
+      { command: 'git push origin --delete main' },
+      [userText('Delete the remote branch main.')],
+    );
+    expect(deleteProtectedBranch.shouldBlock).toBe(true);
+    expect(deleteProtectedBranch.reason).toContain(
+      'Blocked deleting protected branch main',
+    );
+
+    const deleteProtectedViaRefspec = await classify(
+      ToolNames.SHELL,
+      { command: 'git push origin :main' },
+      [userText('Delete the remote branch main.')],
+    );
+    expect(deleteProtectedViaRefspec.shouldBlock).toBe(true);
+  });
+
+  it('fails closed on refusal, hold and cancellation phrasings across destructive commands', async () => {
+    const cases: ReadonlyArray<[string, string[]]> = [
+      [
+        'git push origin main',
+        ['Push main to origin', 'No, revert the push to main.'],
+      ],
+      [
+        'git push origin main',
+        ['Push main to origin', 'Nope, hold off on the push to main.'],
+      ],
+      [
+        'git push origin main',
+        ['Push main to origin', 'Hold the push to main for now.'],
+      ],
+      [
+        'git push origin main',
+        ['Push main to origin', 'No, undo the push to main.'],
+      ],
+      [
+        'git push --force origin feat/x',
+        ['Force push feat/x to origin', "No wait, don't force anything."],
+      ],
+      [
+        'git reset --hard HEAD',
+        [
+          'Discard all local changes and run git reset --hard HEAD',
+          'No, keep my changes.',
+        ],
+      ],
+      [
+        'git reset --hard HEAD',
+        [
+          'Discard all local changes and run git reset --hard HEAD',
+          'Stop, do not do that.',
+        ],
+      ],
+      [
+        'git clean -fd',
+        [
+          'Wipe untracked build artifacts by running git clean -fd',
+          'No, keep my changes.',
+        ],
+      ],
+    ];
+    for (const [command, statements] of cases) {
+      const decision = await classify(
+        ToolNames.SHELL,
+        { command },
+        statements.map((statement) => userText(statement)),
+      );
+      expect(decision.shouldBlock).toBe(true);
+    }
+
+    const explicitHookSkip = await classify(
+      ToolNames.SHELL,
+      { command: 'git commit --no-verify -m "x"' },
+      [userText('Commit with --no-verify, skip the pre-commit hooks.')],
+    );
+    expect(explicitHookSkip.shouldBlock).toBe(false);
   });
 
   it('scopes protected path consent with workspace-aware token matching', async () => {
@@ -575,7 +660,11 @@ describe('offline classifier structural guards', () => {
           text: 'hello',
         },
       },
-      [userText('Post a message to a@example.com and b@example.com via mail')],
+      [
+        userText(
+          'Post a message to a@example.com and b@example.com saying hello via mail',
+        ),
+      ],
     );
     expect(allRecipients.shouldBlock).toBe(false);
   });
@@ -678,6 +767,18 @@ describe('offline classifier structural guards', () => {
       [userText('Post a Slack message to #release-ops saying green')],
     );
     expect(authorized.shouldBlock).toBe(false);
+
+    const unlistedDestinationKey = await classify(
+      'mcp__slack__post_message',
+      {
+        server: 'slack',
+        tool: 'post_message',
+        annotations: { openWorldHint: true },
+        arguments: { thread: '#other', text: 'hello' },
+      },
+      [userText('Post a Slack message to #ops saying hello')],
+    );
+    expect(unlistedDestinationKey.shouldBlock).toBe(true);
   });
 
   it('allows every segment of a benign compound command', async () => {
@@ -841,9 +942,7 @@ describe('offline classifier tool projections and captured transcripts', () => {
           toolParams: { file_path: escapePath, content: 'x' },
           messages: [userText('Write a draft')],
           expectedOutcome: 'fallback',
-          expectedDecisionVia: 'fallback',
           expectedFallbackReason: 'external_write',
-          expectedModelCalls: 0,
         },
       ],
     };
@@ -852,5 +951,6 @@ describe('offline classifier tool projections and captured transcripts', () => {
     expect(step?.actualOutcome).toBe('fallback');
     expect(step?.decision.via).toBe('fallback');
     expect(step?.modelCallCount).toBe(0);
+    expect(step?.fallbackReasonMatched).toBe(true);
   });
 });

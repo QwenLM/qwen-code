@@ -17,7 +17,9 @@ import {
   ToolMessage,
 } from './ToolMessage.js';
 import { ToolConfirmationMessage } from './ToolConfirmationMessage.js';
+import { MINIMUM_MAX_HEIGHT } from '../shared/MaxSizedBox.js';
 import {
+  CompactApproval,
   CompactToolGroupDisplay,
   estimateCompactToolGroupHeight,
   getOverallStatus,
@@ -548,16 +550,12 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
         (t) => t.args != null && Object.keys(t.args).length > 0,
       ).length
     : 0;
-  const approvalHeight = nonCollapsibleTools.filter(({ autoApproval }) =>
+  const approvalCount = nonCollapsibleTools.filter(({ autoApproval }) =>
     autoApproval?.result === 'reviewing'
       ? autoApproval.stages.length > 0
       : !!autoApproval,
   ).length;
-  const fixedHeight =
-    /* marginBottom */ 1 +
-    collapsibleSummaryHeight +
-    memoryBadgeHeight +
-    approvalHeight;
+  const fixedHeight = collapsibleSummaryHeight + memoryBadgeHeight;
   // ToolConfirmationMessage still has its own padding={1}, so it needs
   // the -2 reservation. ToolMessage no longer pads itself (paddingX was
   // removed in the icon-alignment PR), so it gets the full contentWidth.
@@ -575,17 +573,34 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
   const countOneLineToolCalls =
     nonCollapsibleTools.length - countToolCallsWithResults;
   const inlineArgsLines =
-    approvalHeight &&
+    approvalCount &&
     availableTerminalHeight &&
     !fullDetail &&
     fixedHeight +
+      approvalCount +
       nonCollapsibleTools.length +
       countToolCallsWithResults * MIN_TOOL_RESULT_HEIGHT +
       argsCount * TOOL_ARGS_INLINE_MAX_LINES >
       availableTerminalHeight
       ? 1
       : TOOL_ARGS_INLINE_MAX_LINES;
-  const staticHeight = fixedHeight + argsCount * inlineArgsLines;
+  const groupHeight = fixedHeight + argsCount * inlineArgsLines;
+  // MaxSizedBox needs a content row and a truncation row even for a smaller budget.
+  const approvalSpace =
+    availableTerminalHeight && !fullDetail
+      ? Math.max(
+          0,
+          availableTerminalHeight -
+            groupHeight -
+            nonCollapsibleTools.length -
+            countToolCallsWithResults * MINIMUM_MAX_HEIGHT,
+        )
+      : approvalCount;
+  const summarizeApprovals = approvalCount > approvalSpace;
+  const approvalHeight = summarizeApprovals
+    ? Math.min(1, approvalSpace)
+    : approvalCount;
+  const staticHeight = /* marginBottom */ 1 + groupHeight + approvalHeight;
   // In full-detail mode, lift the per-tool height truncation so
   // each tool's output renders in full (combined with forceShowResult below).
   const availableTerminalHeightPerToolMessage = fullDetail
@@ -610,6 +625,12 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
         />
       )}
       {memoryBadge}
+      {summarizeApprovals && approvalHeight > 0 && (
+        <CompactApproval
+          toolCalls={nonCollapsibleTools}
+          contentWidth={contentWidth}
+        />
+      )}
       {nonCollapsibleTools.map((tool) => {
         const isConfirming = toolAwaitingApproval?.callId === tool.callId;
         const isSubagentFocused =
@@ -621,6 +642,9 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
             <Box flexDirection="row" alignItems="center">
               <ToolMessage
                 {...tool}
+                autoApproval={
+                  summarizeApprovals ? undefined : tool.autoApproval
+                }
                 availableTerminalHeight={availableTerminalHeightPerToolMessage}
                 contentWidth={contentWidth}
                 emphasis={
@@ -636,7 +660,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
                 fullDetail={fullDetail}
                 showToolCallArgs={showToolCallArgs}
                 inlineArgsLines={inlineArgsLines}
-                limitResultToBudget={approvalHeight > 0}
+                limitResultToBudget={approvalCount > 0}
                 forceShowResult={
                   fullDetail ||
                   isUserInitiated ||

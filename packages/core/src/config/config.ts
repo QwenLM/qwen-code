@@ -6135,7 +6135,7 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
-    this.classifierHealth = undefined;
+    if (isSessionTransition) this.classifierHealth = undefined;
     if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon

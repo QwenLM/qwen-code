@@ -115,7 +115,7 @@ export function estimateCompactToolGroupHeight(
   return toolCalls.some(({ autoApproval }) => autoApproval) ? 2 : 1;
 }
 
-function CompactApproval({
+export function CompactApproval({
   toolCalls,
   contentWidth,
 }: CompactToolGroupDisplayProps) {
