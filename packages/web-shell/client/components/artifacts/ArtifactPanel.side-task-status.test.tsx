@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { act, type ComponentProps, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type {
   DaemonClient,
@@ -56,6 +56,10 @@ vi.mock('../ChatPane', () => ({ ChatPane: () => null }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => {
   Object.assign(connection, child, { status: 'connected', catchingUp: false });
+  const mutableConnection = connection as unknown as Record<string, unknown>;
+  delete mutableConnection.backgroundTurn;
+  delete mutableConnection.loadingTranscript;
+  delete mutableConnection.retryStatus;
   blocks = [];
   prompt = 'idle';
 });
@@ -74,6 +78,7 @@ function live(
     hasTurnError: false,
     isWaitingForPermission: false,
     isWaitingForUserQuestion: false,
+    updatedAt: '2026-01-01T00:00:00.000Z',
     ...patch,
   };
 }
@@ -82,7 +87,12 @@ function publish(...rows: DaemonSessionLiveState[]) {
     store.applyLiveState('/w', rows, performance.now());
   });
 }
-function panel(open = true, parent = 'parent', archive = false) {
+function panel(
+  open = true,
+  parent = 'parent',
+  archive = false,
+  props: Partial<ComponentProps<typeof ArtifactPanel>> = {},
+) {
   return (
     <I18nProvider language="en">
       <ArtifactPanel
@@ -111,6 +121,7 @@ function panel(open = true, parent = 'parent', archive = false) {
         onCloseTab={vi.fn()}
         onOpenFilePreview={vi.fn()}
         onClose={vi.fn()}
+        {...props}
       />
     </I18nProvider>
   );
@@ -120,6 +131,9 @@ function status() {
   return document
     .querySelector(`[role="tab"] ${icon}`)
     ?.getAttribute('data-web-shell-session-status-icon');
+}
+function setConnectionField(key: string, value: unknown) {
+  (connection as unknown as Record<string, unknown>)[key] = value;
 }
 it.each([true, false])(
   'shows only scoped live rows, without reordering (archive %s)',
@@ -580,4 +594,166 @@ it('accepts locally bound replay settlements and filters foreign outcomes', () =
   prompt = 'streaming';
   rerenderReact(root, panel());
   expect(status()).toBeUndefined();
+});
+it('keeps unread across identical idle polls and clears it on a newer updatedAt', () => {
+  mountReact(panel());
+  publish(live({ hasActivePrompt: true }));
+  publish(live());
+  expect(status()).toBe('unread');
+  publish(live());
+  expect(status()).toBe('unread');
+  publish(live({ updatedAt: '2026-01-01T00:00:01.000Z' }));
+  expect(status()).toBeUndefined();
+});
+it('prunes active work when the child leaves the live snapshot', () => {
+  mountReact(panel());
+  publish(live({ hasActivePrompt: true }));
+  publish(live({ sessionId: 'other' }));
+  publish(live());
+  expect(status()).toBeUndefined();
+});
+it('keeps a panel override when a newer live snapshot omits the child', () => {
+  mountReact(panel());
+  act(() =>
+    settle({ sessionId: 'child', promptId: 'turn', outcome: 'failed' }),
+  );
+  expect(status()).toBe('error');
+  act(() => {
+    store.applyLiveState(
+      '/w',
+      [live({ sessionId: 'other' })],
+      performance.now(),
+    );
+  });
+  expect(status()).toBe('error');
+});
+it('clears a failed panel override on a later explicit idle snapshot', () => {
+  mountReact(panel());
+  act(() =>
+    settle({ sessionId: 'child', promptId: 'turn', outcome: 'failed' }),
+  );
+  expect(status()).toBe('error');
+  publish(live());
+  expect(status()).toBeUndefined();
+});
+it.each<[string, Partial<DaemonSessionLiveState>, string]>([
+  [
+    'approval',
+    { hasActivePrompt: true, isWaitingForPermission: true },
+    'approval',
+  ],
+  ['running', { hasActivePrompt: true }, 'running'],
+])(
+  'retires a completed panel override on a later %s snapshot',
+  (_label, patch, expected) => {
+    mountReact(panel());
+    act(() =>
+      settle({ sessionId: 'child', promptId: 'turn', outcome: 'completed' }),
+    );
+    expect(status()).toBe('unread');
+    act(() => {
+      store.applyLiveState('/w', [live(patch)], performance.now());
+    });
+    expect(status()).toBe(expected);
+  },
+);
+it('masks bridge status while catching up or loading the transcript', () => {
+  const root = mountReact(panel());
+  prompt = 'streaming';
+  rerenderReact(root, panel());
+  expect(status()).toBe('running');
+  setConnectionField('catchingUp', true);
+  rerenderReact(root, panel());
+  expect(status()).toBeUndefined();
+  setConnectionField('catchingUp', false);
+  setConnectionField('loadingTranscript', true);
+  rerenderReact(root, panel());
+  expect(status()).toBeUndefined();
+  setConnectionField('loadingTranscript', false);
+  rerenderReact(root, panel());
+  expect(status()).toBe('running');
+});
+it('maps retryStatus and backgroundTurn connection state', () => {
+  const root = mountReact(panel());
+  prompt = 'waiting';
+  setConnectionField('retryStatus', {
+    attempt: 1,
+    maxRetries: 3,
+    delayMs: 100,
+    retryAt: 1,
+  });
+  rerenderReact(root, panel());
+  expect(status()).toBe('retrying');
+  expect(
+    document.querySelector('[role="tab"]')?.getAttribute('title'),
+  ).toContain('Retrying');
+  setConnectionField('retryStatus', undefined);
+  prompt = 'idle';
+  setConnectionField('backgroundTurn', { turnId: 'bg' });
+  rerenderReact(root, panel());
+  expect(status()).toBe('running');
+  setConnectionField('backgroundTurn', undefined);
+  rerenderReact(root, panel());
+  expect(status()).toBeUndefined();
+});
+it('maps snapshot retryStatus', () => {
+  publish(
+    live({
+      hasActivePrompt: true,
+      retryStatus: {
+        attempt: 1,
+        maxRetries: 3,
+        delayMs: 100,
+        retryAt: 1,
+      },
+    }),
+  );
+  mountReact(panel());
+  expect(status()).toBe('retrying');
+});
+it('does not subscribe or show status when live state is disabled', () => {
+  publish(live({ hasActivePrompt: true }));
+  const subscribeSpy = vi.spyOn(store, 'subscribeLiveSessionObservations');
+  mountReact(panel(true, 'parent', false, { sideTaskLiveStateEnabled: false }));
+  expect(status()).toBeUndefined();
+  expect(subscribeSpy).not.toHaveBeenCalled();
+  subscribeSpy.mockRestore();
+});
+it('does not show snapshot status without parent or workspace', () => {
+  publish(live({ hasActivePrompt: true }));
+  const root = mountReact(
+    panel(true, 'parent', false, { currentSessionId: undefined }),
+  );
+  expect(status()).toBeUndefined();
+  rerenderReact(
+    root,
+    panel(true, 'parent', false, { workspaceCwd: undefined }),
+  );
+  expect(status()).toBeUndefined();
+});
+it('keeps the tab status icon decorative', () => {
+  mountReact(panel());
+  publish(live({ hasActivePrompt: true }));
+  publish(live());
+  const tabElement = document.querySelector('[role="tab"]');
+  const tabIcon = tabElement?.querySelector(icon);
+  expect(tabIcon?.getAttribute('aria-hidden')).toBe('true');
+  expect(tabIcon?.hasAttribute('role')).toBe(false);
+  expect(tabIcon?.hasAttribute('aria-label')).toBe(false);
+  expect(tabElement?.textContent).toContain('Build · Finished');
+});
+it('keeps a settlement across an active kind change before idle', () => {
+  const root = mountReact(panel());
+  prompt = 'streaming';
+  rerenderReact(root, panel());
+  act(() =>
+    settle({ sessionId: 'child', promptId: 'turn', outcome: 'completed' }),
+  );
+  blocks = [{ kind: 'permission', sessionId: 'child' }];
+  rerenderReact(root, panel());
+  expect(status()).toBe('approval');
+  blocks = [];
+  prompt = 'idle';
+  rerenderReact(root, panel());
+  expect(status()).toBe('unread');
 });

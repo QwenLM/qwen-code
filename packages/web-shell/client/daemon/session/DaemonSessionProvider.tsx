@@ -1964,13 +1964,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               ? projectMainTranscriptEvents(normalized)
               : normalized;
           for (const uiEvent of projected) appendFreshEvent(uiEvent);
-          if (event.type === 'turn_complete') {
-            const stopReason =
-              (event.data as DaemonTurnCompleteData | undefined)?.stopReason ??
-              'end_turn';
-            appendFreshEvent(assistantDoneFromTurnEvent(event, stopReason));
-          } else if (event.type === 'turn_error') {
-            appendFreshEvent(assistantDoneFromTurnEvent(event, 'error'));
+          if (!isQueuedOnlyTerminalEvent(event)) {
+            if (event.type === 'turn_complete') {
+              const stopReason =
+                (event.data as DaemonTurnCompleteData | undefined)
+                  ?.stopReason ?? 'end_turn';
+              appendFreshEvent(assistantDoneFromTurnEvent(event, stopReason));
+            } else if (event.type === 'turn_error') {
+              appendFreshEvent(assistantDoneFromTurnEvent(event, 'error'));
+            }
           }
         } catch (error) {
           console.warn(
@@ -3539,28 +3541,34 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       repairingEpisode !== undefined && !isNewRepairEvent,
                   },
                 );
-                const projectedEvents =
-                  subagentTranscriptModeRef.current === 'summary'
+                const queuedOnlyTerminal =
+                  isQueuedOnlyTerminalEvent(replayEvent);
+                const projectedEvents = queuedOnlyTerminal
+                  ? []
+                  : subagentTranscriptModeRef.current === 'summary'
                     ? projectMainTranscriptEvents(transcriptEvents)
                     : transcriptEvents;
                 const groupEvents = [...projectedEvents];
-                if (replayEvent.type === 'turn_complete') {
-                  const stopReason =
-                    (replayEvent.data as DaemonTurnCompleteData | undefined)
-                      ?.stopReason ?? 'end_turn';
-                  groupEvents.push(
-                    assistantDoneFromTurnEvent(replayEvent, stopReason),
-                  );
-                } else if (replayEvent.type === 'turn_error') {
-                  groupEvents.push(
-                    assistantDoneFromTurnEvent(replayEvent, 'error'),
-                  );
+                if (!isQueuedOnlyTerminalEvent(replayEvent)) {
+                  if (replayEvent.type === 'turn_complete') {
+                    const stopReason =
+                      (replayEvent.data as DaemonTurnCompleteData | undefined)
+                        ?.stopReason ?? 'end_turn';
+                    groupEvents.push(
+                      assistantDoneFromTurnEvent(replayEvent, stopReason),
+                    );
+                  } else if (replayEvent.type === 'turn_error') {
+                    groupEvents.push(
+                      assistantDoneFromTurnEvent(replayEvent, 'error'),
+                    );
+                  }
                 }
                 notificationReplayEvents.push(replayEvent);
                 eventGroups.push({
                   transcript: groupEvents,
-                  sideEffects:
-                    repairingEpisode === undefined
+                  sideEffects: queuedOnlyTerminal
+                    ? []
+                    : repairingEpisode === undefined
                       ? projectedEvents
                       : isNewRepairEvent
                         ? replayUiEvents
@@ -4656,6 +4664,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 (!localPrompt ||
                   (localPrompt.promptId !== undefined &&
                     eventPromptId(event) !== localPrompt.promptId));
+              const queuedOnlyTerminal = isQueuedOnlyTerminalEvent(event);
               const normalizedUiEvents = normalizeAndFilterEvent(
                 event,
                 activeSession.clientId,
@@ -4671,12 +4680,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   }
                 },
               );
-              const uiEvents = filterDaemonUiEventsForTranscript(
-                event,
-                normalizedUiEvents,
-                addNotice,
-                dismissNotice,
-              );
+              const uiEvents = queuedOnlyTerminal
+                ? []
+                : filterDaemonUiEventsForTranscript(
+                    event,
+                    normalizedUiEvents,
+                    addNotice,
+                    dismissNotice,
+                  );
               // A `/send` message is recorded here without a turn here, so it
               // never says this session is working.
               const turnEvents = uiEvents.filter((e) => !isSentMessageEvent(e));
@@ -4890,7 +4901,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   setPromptStatus,
                   passiveAssistantDoneTimerRef,
                 );
-              const queuedOnlyTerminal = isQueuedOnlyTerminalEvent(event);
               let restoredPromptSettled = false;
               if (
                 !activePromptSettled &&
