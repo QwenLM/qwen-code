@@ -1020,7 +1020,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_334;
+// Merging main a50133652a58 (through #23391) with this PR's transcript-stubbed
+// skill editor messages measures 2,198,080 injected JS bytes on Node 22.23.4
+// (component CSS 2,077,789, separate), crossing the prior 2,198,047 ceiling by
+// 33 B after main's post-#23155 i18n additions; third-party top inputs and
+// FORBIDDEN_DOCUMENT_INPUTS are unchanged. Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_080;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
