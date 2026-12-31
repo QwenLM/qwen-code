@@ -181,7 +181,7 @@ it('reloads the catalog when the available route changes for the same client', a
   );
 });
 it('distinguishes identical terminal names in sessions with the same title', async () => {
-  const ids = ['12345678-a', '87654321-b'];
+  const ids = ['12345678-a', '12345678-b'];
   vi.mocked(loadSessionCatalogOnce).mockResolvedValueOnce({
     sessions: ids.map((sessionId) => ({
       workspaceCwd: cwd,
@@ -195,12 +195,12 @@ it('distinguishes identical terminal names in sessions with the same title', asy
   );
   expect(buttons).toHaveLength(2);
   expect(buttons[0].ariaLabel).not.toBe(buttons[1].ariaLabel);
-  expect(buttons[0].ariaLabel).toContain('12345678');
-  expect(buttons[1].ariaLabel).toContain('87654321');
-  expect(buttons[0].closest('li')?.textContent).toContain('12345678');
-  expect(buttons[1].closest('li')?.textContent).toContain('87654321');
+  expect(buttons[0].ariaLabel).toContain('12345678-a');
+  expect(buttons[1].ariaLabel).toContain('12345678-b');
+  expect(buttons[0].closest('li')?.textContent).not.toBe(
+    buttons[1].closest('li')?.textContent,
+  );
   expect(dialog.textContent).not.toContain('Tests · #');
-  expect(dialog.textContent).not.toContain(ids[0]);
   act(() => buttons[1].click());
   expect(catalog.locate).toHaveBeenCalledWith(ids[1], 'terminal:two');
 });

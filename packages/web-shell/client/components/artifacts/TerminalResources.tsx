@@ -129,8 +129,7 @@ export function TerminalManagerHost({
     const target =
       returnTarget &&
       returnTarget !== document.body &&
-      returnTarget !== document.documentElement &&
-      !returnTarget.closest('[role="alert"]')
+      returnTarget !== document.documentElement
         ? returnTarget
         : fallback;
     if (target?.isConnected) target.focus();
@@ -316,9 +315,22 @@ export function TerminalResources({
     if (row.sessionId) ids.add(row.sessionId);
     ownerSessions.set(row.owner, ids);
   }
+  const ownerPrefix = new Map<string, number>();
+  for (const [owner, ids] of ownerSessions) {
+    if (ids.size <= 1) continue;
+    const list = [...ids];
+    let length = 8;
+    while (
+      length < Math.max(...list.map((id) => id.length)) &&
+      new Set(list.map((id) => id.slice(0, length))).size !== list.length
+    )
+      length++;
+    ownerPrefix.set(owner, length);
+  }
   for (const row of rows) {
-    if ((ownerSessions.get(row.owner)?.size ?? 0) > 1 && row.sessionId)
-      row.owner = `${row.owner} · ${row.sessionId.slice(0, 8)}`;
+    const length = ownerPrefix.get(row.owner);
+    if (length && row.sessionId)
+      row.owner = `${row.owner} · ${row.sessionId.slice(0, length)}`;
   }
   const names = new Map<string, number>();
   for (const { owner, tab } of rows) {

@@ -140,7 +140,7 @@ it('offers the terminal manager from an empty panel and restores focus', async (
   expect(document.activeElement).toBe(manage);
 });
 
-it('returns focus to Add panel for a connected capacity alert trigger', async () => {
+it('returns focus to a connected capacity alert trigger', async () => {
   renderMenu(false);
   const trigger = Array.from(container.querySelectorAll('button')).find(
     (button) => button.textContent === 'Manage from alert',
@@ -155,9 +155,7 @@ it('returns focus to Add panel for a connected capacity alert trigger', async ()
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(
-    container.querySelector('button[aria-label="Add panel"]'),
-  );
+  expect(document.activeElement).toBe(trigger);
 });
 
 it('returns focus to Add panel when the alert trigger is detached before dismiss', async () => {
