@@ -168,6 +168,7 @@ const SETTINGS_DIALOG_ORDER: readonly string[] = [
   // Localization - users often set this first
   'general.language',
   'general.outputLanguage',
+  'general.displayLanguage',
 
   // Theme
   'ui.theme',
@@ -227,22 +228,44 @@ export function validateSettingValue(
       if (def.maximum !== undefined && value > def.maximum)
         return `Value must be <= ${def.maximum}`;
       break;
-    case 'string':
+    case 'string': {
       if (typeof value !== 'string') return 'Value must be a string';
       if (value.length > MAX_SETTING_STRING_VALUE_LENGTH)
         return `Value exceeds ${MAX_SETTING_STRING_VALUE_LENGTH}-character limit`;
+      const minLength = def.jsonSchemaOverride?.['minLength'];
+      if (typeof minLength === 'number' && value.length < minLength) {
+        return `Value must have at least ${minLength} characters`;
+      }
       break;
+    }
     case 'enum':
       if (!def.options?.some((opt) => opt.value === value)) {
         const allowed = def.options?.map((o) => o.value).join(', ') ?? '';
         return `Value must be one of: ${allowed}`;
       }
       break;
-    case 'object':
+    case 'object': {
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         return 'Value must be an object';
       }
+      const itemDef = def.jsonSchemaOverride?.['additionalProperties'];
+      if (
+        itemDef &&
+        typeof itemDef === 'object' &&
+        'type' in itemDef &&
+        itemDef.type === 'string' &&
+        'minLength' in itemDef &&
+        typeof itemDef.minLength === 'number'
+      ) {
+        for (const item of Object.values(value as Record<string, unknown>)) {
+          if (typeof item !== 'string') return 'Value must be a string';
+          if (item.length < itemDef.minLength) {
+            return `Value must have at least ${itemDef.minLength} characters`;
+          }
+        }
+      }
       break;
+    }
     default:
       return `Settings of type '${def.type}' cannot be modified via this API`;
   }
@@ -294,7 +317,9 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'goals', key: 'modelProposed' },
   { section: 'outboundCorrelation', key: 'allowDynamicHeaderValues' },
   { section: 'serve', key: 'tokenQr' },
+  { section: 'serve', key: 'allowedOrigins' },
   { section: 'serve', key: 'maxSessions' },
+  { section: 'serve', key: 'maxSubSessionDepth' },
   // A repository must not spend daemon-wide gh budget or inject prompts into
   // sessions across workspaces; the trust-gated channel alias is its path.
   { section: 'serve', key: 'sessionPrWatch' },
@@ -304,10 +329,20 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'serve', key: 'cleanup' },
   // A repository must not redirect the Java runtime executed by local Managed.
   { section: 'managed', key: 'javaHome' },
+  // A repository must not redirect Managed local persistence or probe local
+  // env vars/files via database credential settings.
+  { section: 'managed', key: 'database' },
   { section: 'serve', key: 'oauth' },
   // A repository must not raise daemon autofix concurrency, enable the central
   // driver, or opt into automated worktree detach / branch cleanup.
   { section: 'serve', key: 'autofixPr' },
+  { section: 'serve', key: 'eventInbox' },
+  // A repository must not opt the daemon into background session archiving.
+  { section: 'serve', key: 'inboxAutopilot' },
+  { section: 'serve', key: 'inboxAgent' },
+  { section: 'serve', key: 'inboxHttpModelBaseUrls' },
+  // A repository must not opt the daemon into unattended restart auto-continuation.
+  { section: 'serve', key: 'restartRecovery' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;
@@ -321,6 +356,9 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
  * the write — read it beside `WORKSPACE_RESTRICTED_SETTINGS`.
  */
 export const WORKSPACE_RESTRICTED_ROOT_SETTINGS = [
+  // PR automation instructions and trusted-report markers decide what the
+  // operator's autofix loop does, so a cloned repository must not supply them.
+  'autofixPr',
   'advisorModel',
   'advisorMaxUses',
   'pluginConfigs',

@@ -255,6 +255,7 @@ describe('WorkflowTool execution', () => {
   });
 
   it('launches a workflow, persists run state, updates the task, and queues completion notification', async () => {
+
     const projectRoot = mkdtempSync(path.join(tmpdir(), 'test-workflow-tool-'));
     const artifactProjectRoot = path.join(projectRoot, 'session-artifacts');
     try {
@@ -417,6 +418,7 @@ return { ok: true };
       );
       expect(markNotifiedSpy).toHaveBeenCalledWith(launch.taskId);
     } finally {
+
       rmSync(projectRoot, { recursive: true, force: true });
     }
   });

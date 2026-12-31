@@ -14,10 +14,13 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/config/storage.js', () => ({
   Storage: {
     setRuntimeBaseDir: mockSetRuntimeBaseDir,
   },
+}));
+
+vi.mock('@qwen-code/qwen-code-core/services/sessionService.js', () => ({
   SessionService: mockSessionServiceConstructor,
 }));
 

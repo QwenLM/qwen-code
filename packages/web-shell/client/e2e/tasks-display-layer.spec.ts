@@ -150,8 +150,9 @@ for (const width of [1280, 390]) {
     ]);
     const chip = page
       .getByTestId('composer-task-chips')
-      .getByRole('button', { name: '1 shell' });
+      .locator('[data-kind="shell"]');
     await expect(chip).toBeVisible();
+    await expect(chip).toHaveAccessibleName(/shell/i);
     // A single-task chip opens its detail directly (no list row).
     await chip.click();
     const stop = page.getByRole('button', { name: 'Stop', exact: true });
@@ -172,8 +173,9 @@ for (const width of [1280, 390]) {
     ]);
     const chip = page
       .getByTestId('composer-task-chips')
-      .getByRole('button', { name: '1 monitor' });
+      .locator('[data-kind="monitor"]');
     await expect(chip).toBeVisible();
+    await expect(chip).toHaveAccessibleName(/monitor/i);
     await chip.click();
     const stop = page.getByRole('button', { name: 'Stop', exact: true });
     await expect(stop).toBeVisible();
@@ -341,6 +343,10 @@ async function openManagedTasks(page: Page, width: number) {
       return route.fulfill({
         json: { operationId: 'op-cancel', status: 'accepted' },
       });
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     return route.fulfill({
       status: 500,
       json: { error: `Unexpected request: ${path}` },
@@ -357,10 +363,7 @@ async function openManagedTasks(page: Page, width: number) {
     .getByRole('button', { name: /managed-tasks-session/ })
     .first()
     .click();
-  const tasksButton = page.getByRole('button', {
-    name: 'Session tasks',
-    exact: true,
-  });
+  const tasksButton = page.locator('[data-web-shell-environment-toggle]');
   await expect(tasksButton).toBeVisible();
   await tasksButton.click();
   await expect(page.locator('[data-managed-task-panel]')).toBeVisible();

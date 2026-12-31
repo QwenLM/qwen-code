@@ -443,6 +443,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     onSubmit: (text) => voiceSubmitRef.current(text),
     voiceMicWarnedStatusRef: sessionVoiceMicWarnedStatusRef,
   });
+  const cancelVoiceRecording = voiceInput.cancelRecording;
+  const prevFocusForVoiceRef = useRef(focus);
+  useEffect(() => {
+    if (prevFocusForVoiceRef.current && !focus) {
+      cancelVoiceRecording?.();
+    }
+    prevFocusForVoiceRef.current = focus;
+  }, [focus, cancelVoiceRecording]);
 
   const resetCompletionState = completion.resetCompletionState;
   const dismissCompletion = completion.dismissCompletion;
@@ -870,7 +878,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         // terminal-delivered text: key.pasteImage is only ever broadcast
         // with an empty key.sequence — a text-bearing paste arrives through
         // key.paste instead.
-        const text = await readClipboardText();
+        const text = await readClipboardText((message) => {
+          if (submitEpochRef.current === submitEpoch) {
+            uiState.historyManager?.addItem(
+              { type: 'error', text: message },
+              Date.now(),
+            );
+          }
+        });
         if (text && submitEpochRef.current === submitEpoch) {
           await insertClipboardText(text);
         }
@@ -882,7 +897,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         }
       }
     },
-    [reportClipboardUnavailable, insertClipboardText],
+    [reportClipboardUnavailable, insertClipboardText, uiState.historyManager],
   );
 
   // Handle deletion of an attachment from the list
@@ -2267,6 +2282,27 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
       completion,
     ],
   );
+  const handleSuggestionWheel = useCallback(
+    (direction: 'up' | 'down') => {
+      const target = commandSearchActive
+        ? commandSearchCompletion
+        : reverseSearchActive
+          ? reverseSearchCompletion
+          : completion;
+      if (direction === 'up') {
+        target.navigateUp(false);
+      } else {
+        target.navigateDown(false);
+      }
+    },
+    [
+      commandSearchActive,
+      reverseSearchActive,
+      commandSearchCompletion,
+      reverseSearchCompletion,
+      completion,
+    ],
+  );
   const handleSuggestionSelect = useCallback(
     (index: number) => {
       if (commandSearchActive || reverseSearchActive) {
@@ -2495,9 +2531,15 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
             : undefined
         }
         bottomRightLabelColor={getApprovalModeIndicatorColor(approvalMode)}
-        isActive={!isEmbeddedShellFocused && !uiState.isStatusLineDialogOpen}
+        isActive={
+          !isEmbeddedShellFocused &&
+          !uiState.isStatusLineDialogOpen &&
+          !uiState.dialogsVisible
+        }
         renderLine={renderLineWithHighlighting}
-        mouseEnabled={mouseInteractionsEnabled}
+        mouseEnabled={
+          mouseInteractionsEnabled && focus && !uiState.dialogsVisible
+        }
       />
       {shouldShowSuggestions && (
         <Box marginLeft={2} marginRight={2}>
@@ -2533,6 +2575,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
             onSelectIndex={
               suggestionsFromExport ? undefined : handleSuggestionSelect
             }
+            onWheel={suggestionsFromExport ? undefined : handleSuggestionWheel}
             onSelectCategory={
               suggestionsFromExport ||
               commandSearchActive ||

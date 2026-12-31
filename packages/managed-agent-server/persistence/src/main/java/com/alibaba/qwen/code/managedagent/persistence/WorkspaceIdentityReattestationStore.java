@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -40,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 public final class WorkspaceIdentityReattestationStore {
     public static final String TYPE = "same-path-identity-reattest/1";
     private static final String PHASE = "IDENTITY_REATTESTATION";
+    private static final int MAX_WORKTREE_JSON_BYTES = 65_535;
     private static final WorkspaceOperations.Kind KIND = WorkspaceOperations.Kind.STORAGE_MIGRATION;
     private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.USE_LONG_FOR_INTS);
     private final JdbcTemplate jdbc;
@@ -121,6 +123,9 @@ public final class WorkspaceIdentityReattestationStore {
                 newPlan = next.get("plan");
                 newIdentity = next.get("identity");
             }
+            check(newPlan.getBytes(StandardCharsets.UTF_8).length <= MAX_WORKTREE_JSON_BYTES
+                    && newIdentity.getBytes(StandardCharsets.UTF_8).length <= MAX_WORKTREE_JSON_BYTES,
+                    "worktree_identity_conflict");
             ((ObjectNode) checkout).put("new_plan_json", newPlan).put("new_identity_json", newIdentity);
             Path container = Path.of(plan.root()).resolve(".qwen-managed-worktrees");
             Path planFile = container.resolve(plan.worktreeId() + ".json");
@@ -241,10 +246,15 @@ public final class WorkspaceIdentityReattestationStore {
             jdbc.update("UPDATE ma_storage SET physical_id = ?, registration_revision = registration_revision + 1,"
                     + " fence_operation_id = NULL WHERE physical_id = ? AND fence_operation_id = ?", next, previous, id);
             for (JsonNode checkout : inventory.path("worktrees")) {
+                String newPlan = checkout.path("new_plan_json").asText();
+                String newIdentity = checkout.path("new_identity_json").asText();
+                check(newPlan.getBytes(StandardCharsets.UTF_8).length <= MAX_WORKTREE_JSON_BYTES
+                        && newIdentity.getBytes(StandardCharsets.UTF_8).length <= MAX_WORKTREE_JSON_BYTES,
+                        "worktree_identity_conflict");
                 check(jdbc.update("UPDATE ma_session_worktree SET physical_id = ?, plan_json = ?, identity_json = ?,"
                         + " state = 'READY', failure_code = NULL, revision = revision + 1"
                         + " WHERE tenant_id = ? AND session_id = ? AND physical_id = ? AND revision = ?",
-                        next, checkout.path("new_plan_json").asText(), checkout.path("new_identity_json").asText(),
+                        next, newPlan, newIdentity,
                         checkout.path("tenant_id").asText(), checkout.path("session_id").asText(), previous,
                         checkout.path("revision").asLong()) == 1, "worktree_conflict");
                 check(jdbc.update("UPDATE ma_operation SET physical_id = ? WHERE operation_kind = 'SESSION_WORKTREE'"
@@ -379,12 +389,18 @@ public final class WorkspaceIdentityReattestationStore {
     }
 
     private void lock(JsonNode request) {
+        var guards = new TreeSet<String>();
         for (JsonNode alias : request.path("inventory").path("aliases")) {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, alias.path("tenant_id").asText());
+            guards.add(alias.path("tenant_id").asText());
+        }
+        guards.add("local-storage-host/" + text(request, "hostId"));
+        for (String guard : guards) {
+            WorkspaceStorageKindGuard.lockDomain(jdbc, guard);
+        }
+        for (JsonNode alias : request.path("inventory").path("aliases")) {
             jdbc.queryForList("SELECT tenant_id, storage_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ? FOR UPDATE",
                     alias.path("tenant_id").asText(), alias.path("storage_id").asText());
         }
-        WorkspaceStorageKindGuard.lockDomain(jdbc, "local-storage-host/" + text(request, "hostId"));
     }
 
     private void requireFences(JsonNode request) {

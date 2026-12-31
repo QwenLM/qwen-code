@@ -120,7 +120,7 @@ export function TrajectorySummaryBar({
             className={styles.stats}
             data-testid="trajectory-metrics"
           >
-            <span className={styles.stat}>
+            <span className={styles.scope}>
               {t('trajectory.summary.scope')}{' '}
               <ChevronDownIcon size={13} aria-hidden="true" />
             </span>
@@ -143,7 +143,7 @@ export function TrajectorySummaryBar({
                 duration(summary?.mainRequestMs),
               )}
             </span>
-            <span className={styles.stat} data-testid="trajectory-totals">
+            <span className={styles.totals} data-testid="trajectory-totals">
               <span className={styles.value}>
                 {requestStatsAvailable === false
                   ? '—'

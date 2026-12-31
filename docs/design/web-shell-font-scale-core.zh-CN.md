@@ -117,9 +117,9 @@
    - 展示 5 档选择并支持 WAI-ARIA 方向键导航；在嵌入式场景中选中 `'system'` 时明确提示不会读取宿主页面根字号并将回退至 `100%`。
    - 内置**实时预览样例气泡**（含标题、正文、辅助说明），使用当前语义排版变量实时渲染，方便老年用户直观判断可读性。
 2. **`FontSizeQuickSwitcher.tsx`**：
-   - 作为侧栏 footer 项 `'fontScale'` 纳入 `DEFAULT_FOOTER_ITEMS` 与 `DESKTOP_DEFAULT_FOOTER_ITEMS`（同时尊重宿主显式传入 `footer.items` 或 `footer={false}` 的裁剪）。
-   - 在桌面展开态 rail 布局下直接常驻显示于 `.homeFooter`，无需翻找多层设置即可点击 `A-` / `A+` 调节；在普通展开态、移动端抽屉以及 rail 的更多/手机导航抽屉中通过 `SidebarFooter` 展示。
-   - 在窄侧栏（`footerCompact`）或 `56px` 折叠态下自动切换为单按钮紧凑循环控件（`Aa`），确保绝不溢出侧栏宽度边界。
+   - 作为侧栏 footer 项 `'fontScale'` 纳入 `DEFAULT_FOOTER_ITEMS`（同时尊重宿主显式传入 `footer.items` 或 `footer={false}` 的裁剪）。
+   - 在 rail 布局下（包括桌面展开/收起态与手机导航抽屉），统一收进左下角「更多」菜单 / `SidebarFooter`，与主题切换同级展示，不在桌面会话列表底部常驻占位；在普通单栏布局（`single`）中渲染于 `SidebarFooter`，并在窄侧栏（`footerCompact`）或 `56px` 折叠态下自动切换为单按钮紧凑循环控件（`Aa`），确保绝不溢出侧栏宽度边界。
+   - 在 `ManagedStandaloneSidebar` 中，展开态以紧凑 `Aa` 按钮置于侧栏头部操作区，收起态置于底部窄栏中，同样不挤占会话列表纵向空间。
 
 ### 5.3 高频核心面接入
 

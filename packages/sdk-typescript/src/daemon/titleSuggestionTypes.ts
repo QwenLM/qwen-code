@@ -10,6 +10,11 @@ export type DaemonSessionTitleSuggestionReason =
   | 'no_client'
   | 'empty_result'
   | 'aborted'
+  | 'rate_limited'
+  | 'auth_error'
+  | 'network_error'
+  | 'timeout'
+  | 'invalid_response'
   | 'model_error'
   | 'transcript_too_large';
 

@@ -7,6 +7,10 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import {
+  statMissingLazyCdTarget,
+  untrustedDeferredLazyCdTarget,
+} from './acp-agent-lazy-cd.js';
 import type {
   Config,
   ConfigInitializeOptions,
@@ -103,15 +107,50 @@ export async function resolveInitialSessionWorkingDir(options: {
     allowedRoots = rawAllowedRoots;
   }
 
+  const canonicalWorkspace = await fs
+    .realpath(options.workspaceCwd)
+    .catch(() => path.resolve(options.workspaceCwd));
+  const folderTrustEnabled =
+    options.settings.merged.security?.folderTrust?.enabled ?? false;
+  const trustedFolders = folderTrustEnabled ? loadTrustedFolders() : undefined;
   const targetPath = path.resolve(options.workspaceCwd, rawPath);
   let stats;
   try {
     stats = await fs.stat(targetPath);
   } catch {
-    throw new RequestError(-32002, `Directory not found: ${targetPath}`, {
-      errorKind: 'directory_not_found',
-      path: targetPath,
-    });
+    if (trustedFolders) {
+      const untrustedTarget = await untrustedDeferredLazyCdTarget(
+        targetPath,
+        (candidate) => trustedFolders.isPathTrusted(candidate) === true,
+      );
+      if (untrustedTarget && untrustedTarget !== canonicalWorkspace) {
+        throw new RequestError(
+          -32001,
+          `Directory not trusted: ${untrustedTarget}`,
+          { errorKind: 'directory_not_trusted', path: untrustedTarget },
+        );
+      }
+    }
+    try {
+      stats = await statMissingLazyCdTarget(targetPath, allowedRoots);
+    } catch (error) {
+      throw new RequestError(
+        -32603,
+        `Failed to materialize directory: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        {
+          errorKind: 'directory_materialization_failed',
+          path: targetPath,
+        },
+      );
+    }
+    if (!stats) {
+      throw new RequestError(-32002, `Directory not found: ${targetPath}`, {
+        errorKind: 'directory_not_found',
+        path: targetPath,
+      });
+    }
   }
   if (!stats.isDirectory()) {
     throw new RequestError(-32002, `Not a directory: ${targetPath}`, {
@@ -153,13 +192,7 @@ export async function resolveInitialSessionWorkingDir(options: {
     }
   }
 
-  const canonicalWorkspace = await fs
-    .realpath(options.workspaceCwd)
-    .catch(() => path.resolve(options.workspaceCwd));
-  const folderTrustEnabled =
-    options.settings.merged.security?.folderTrust?.enabled ?? false;
-  if (canonicalPath !== canonicalWorkspace && folderTrustEnabled) {
-    const trustedFolders = loadTrustedFolders();
+  if (canonicalPath !== canonicalWorkspace && trustedFolders) {
     if (trustedFolders.isPathTrusted(canonicalPath) !== true) {
       throw new RequestError(
         -32001,
@@ -183,15 +216,13 @@ export async function resolveNewSessionCwdOptions(
   initialWorkingDir?: string;
   initializeOptions?: ConfigInitializeOptions;
 }> {
-  const initialWorkingDir = await resolveInitialSessionWorkingDir({
-    meta: params._meta,
-    workspaceCwd: params.cwd,
+  const initialWorkingDir = await resolveRestoreCwd(
+    params,
     settings,
     trustedManagedParent,
     executionEngine,
-    provisionalStandalone: isReservedStandaloneSessionSourceType(sourceType),
-    agentHostReadOnly: sourceType === AGENT_HOST_SESSION_SOURCE_TYPE,
-  });
+    sourceType,
+  );
   const deferMcpDiscovery =
     initialWorkingDir === undefined &&
     isPlainRecord(params._meta) &&
@@ -206,6 +237,24 @@ export async function resolveNewSessionCwdOptions(
   return { initialWorkingDir, initializeOptions };
 }
 
+export function resolveRestoreCwd(
+  params: { cwd: string; _meta?: unknown },
+  settings: LoadedSettings,
+  trustedManagedParent: boolean,
+  executionEngine: SessionExecutionEngine | undefined,
+  sourceType: string | undefined,
+): Promise<string | undefined> {
+  return resolveInitialSessionWorkingDir({
+    meta: params._meta,
+    workspaceCwd: params.cwd,
+    settings,
+    trustedManagedParent,
+    executionEngine,
+    provisionalStandalone: isReservedStandaloneSessionSourceType(sourceType),
+    agentHostReadOnly: sourceType === AGENT_HOST_SESSION_SOURCE_TYPE,
+  });
+}
+
 export function assertConfigAllowed(
   config: Config,
   initialWorkingDir: string | undefined,
@@ -215,6 +264,12 @@ export function assertConfigAllowed(
     throw new RequestError(-32003, 'Restrictive sandbox mode active', {
       errorKind: 'restrictive_sandbox',
     });
+  }
+  if (config.getShellExecutionSandbox?.()) {
+    throw RequestError.invalidParams(
+      { errorKind: 'unsupported_operation' },
+      `\`_meta["${SESSION_INITIAL_CWD_META_KEY}"]\` is unavailable with tools.executionSandbox`,
+    );
   }
   if (config.getExecutionEnvironment?.()) {
     throw RequestError.invalidParams(
@@ -251,6 +306,25 @@ export function responseMeta(
       ...(initialWorkingDir !== undefined
         ? { [SESSION_INITIAL_CWD_META_KEY]: initialWorkingDir }
         : {}),
+    },
+  };
+}
+
+export function withMeta<T extends { _meta?: Record<string, unknown> | null }>(
+  response: T,
+  config: Config,
+  initialWorkingDir: string | undefined,
+): T {
+  if (initialWorkingDir === undefined) return response;
+  const extra = responseMeta(config, initialWorkingDir)._meta;
+  if (!extra) return response;
+  return {
+    ...response,
+    _meta: {
+      ...(response._meta && typeof response._meta === 'object'
+        ? response._meta
+        : {}),
+      ...extra,
     },
   };
 }

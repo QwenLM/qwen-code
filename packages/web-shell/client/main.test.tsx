@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react';
+import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -14,6 +14,8 @@ import { createJavaManagedAgentProvider } from './components/managed/java-manage
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
 import type { WebShellResolvedBrand } from './brandContext';
 import { extractInlineScript, readIndexHtml } from './test/indexHtmlTestUtils';
+import { PromptLinkContext } from './config/standalone';
+import type { ParsedPromptLink } from './utils/prompt-link';
 
 interface CapturedWorkspaceSessionProps {
   urlNavigation?: { basePath?: string };
@@ -28,6 +30,10 @@ interface CapturedWorkspaceSessionProps {
 const testState = vi.hoisted(() => ({
   props: undefined as CapturedWorkspaceSessionProps | undefined,
   notificationEnabled: undefined as boolean | undefined,
+  promptLink: undefined as
+    | { link: ParsedPromptLink; dismiss: () => void }
+    | null
+    | undefined,
   throwOnRender: false,
   tokenSurvivesReload: true,
   renderCount: 0,
@@ -49,6 +55,7 @@ vi.mock('./components/WorkspaceSessionProvider', () => ({
     }
     testState.props = props;
     testState.notificationEnabled = useBrowserNotificationSettings()?.enabled;
+    testState.promptLink = useContext(PromptLinkContext);
     return null;
   },
 }));
@@ -67,7 +74,48 @@ vi.mock('./config/daemon', () => ({
   waitForDaemonTokenMessage: vi.fn(),
 }));
 
-import { StandaloneApp } from './main';
+import {
+  LocalStandaloneApp,
+  resolvePromptLinkBoot,
+  StandaloneApp,
+} from './main';
+
+describe('resolvePromptLinkBoot', () => {
+  const link: ParsedPromptLink = { text: 'hello', removed: 0 };
+
+  it('takes and applies prompt links for the local default target', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: false,
+        requestedDaemonTarget: '',
+      }),
+    ).toEqual({ initialPromptLink: link, promptLinksEnabled: true });
+    expect(take).toHaveBeenCalledOnce();
+  });
+
+  it('scrubs but ignores prompt links when another daemon target is requested', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: false,
+        requestedDaemonTarget: 'https://other.example',
+      }),
+    ).toEqual({ initialPromptLink: undefined, promptLinksEnabled: false });
+    expect(take).toHaveBeenCalledOnce();
+  });
+
+  it('ignores prompt links in the managed host without consuming the fragment', () => {
+    const take = vi.fn(() => link);
+    expect(
+      resolvePromptLinkBoot(take, {
+        managedApp: true,
+        requestedDaemonTarget: '',
+      }),
+    ).toEqual({ initialPromptLink: undefined, promptLinksEnabled: false });
+    expect(take).not.toHaveBeenCalled();
+  });
+});
 
 describe('StandaloneApp', () => {
   let container: HTMLDivElement;
@@ -75,6 +123,7 @@ describe('StandaloneApp', () => {
 
   beforeEach(() => {
     testState.props = undefined;
+    testState.promptLink = undefined;
     testState.throwOnRender = false;
     testState.tokenSurvivesReload = true;
     testState.renderCount = 0;
@@ -102,6 +151,49 @@ describe('StandaloneApp', () => {
     // A failing assertion mid-test must not leak the console.error spy into
     // later tests in this file.
     vi.restoreAllMocks();
+  });
+
+  it('provides the initial prompt link and follows same-document fragment links', () => {
+    const initial: ParsedPromptLink = {
+      text: 'first',
+      removed: 0,
+    };
+    act(() =>
+      root.render(
+        <LocalStandaloneApp
+          token="token"
+          initialPromptLink={initial}
+          promptLinksEnabled
+        />,
+      ),
+    );
+    expect(testState.promptLink?.link).toEqual(initial);
+    act(() => {
+      window.history.replaceState(null, '', '/#prompt=second');
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(testState.promptLink?.link).toMatchObject({ text: 'second' });
+    act(() => testState.promptLink?.dismiss());
+    expect(testState.promptLink).toBeNull();
+  });
+
+  it('ignores and scrubs prompt fragments when prompt links are disabled', () => {
+    const initial: ParsedPromptLink = { text: 'first', removed: 0 };
+    act(() =>
+      root.render(
+        <LocalStandaloneApp
+          token="token"
+          initialPromptLink={initial}
+          promptLinksEnabled={false}
+        />,
+      ),
+    );
+    act(() => {
+      window.history.replaceState(null, '', '/#prompt=second');
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(testState.promptLink?.link).toEqual(initial);
+    expect(window.location.hash).toBe('');
   });
 
   it.each([undefined, false, true])(
@@ -360,22 +452,19 @@ describe('StandaloneApp', () => {
     expect(reloadUrl).toContain('workspace=workspace-1');
   });
 
-  it('passes no app opinion while retaining standalone document defaults (#11955)', () => {
-    // "No opinion" (undefined) lets App resolve the daemon's effective
-    // ui.theme / general.language. The concrete document fallbacks stay on
-    // the separate chrome channel, where they cannot shadow settings.json.
+  it('provides the browser theme while allowing daemon language settings', () => {
     window.localStorage.clear();
     vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
     act(() => root.render(<StandaloneApp daemonToken="token" />));
 
-    expect(testState.props?.webShellProps.theme).toBeUndefined();
+    expect(testState.props?.webShellProps.theme).toBe('light');
     expect(testState.props?.webShellProps.language).toBeUndefined();
-    expect(testState.props?.chromeTheme).toBe('dark');
+    expect(testState.props?.chromeTheme).toBe('light');
     expect(testState.props?.chromeLanguage).toBe('zh-CN');
-    expect(document.documentElement.classList.contains('theme-dark')).toBe(
+    expect(document.documentElement.classList.contains('theme-light')).toBe(
       true,
     );
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
   it('keeps the stored theme and language as the entry opinion', () => {
@@ -390,26 +479,10 @@ describe('StandaloneApp', () => {
     window.localStorage.clear();
   });
 
-  it('syncs document chrome to settings-resolved values without adopting them as its opinion', () => {
+  it('keeps the document theme local while syncing the resolved language', () => {
     window.localStorage.clear();
-    document.documentElement.classList.add('theme-dark', 'dark');
     act(() => root.render(<StandaloneApp daemonToken="token" />));
-    expect(document.documentElement.classList.contains('theme-dark')).toBe(
-      true,
-    );
-
-    act(() => {
-      testState.props?.webShellProps.onThemeResolved?.('light');
-    });
-
-    expect(document.documentElement.classList.contains('theme-light')).toBe(
-      true,
-    );
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-    // The resolved value stays settings-owned: never re-issued as a host
-    // prop and never written to localStorage, or the next settings.json
-    // edit would be shadowed by the stale copy.
-    expect(testState.props?.webShellProps.theme).toBeUndefined();
+    expect(testState.props?.webShellProps.onThemeResolved).toBeUndefined();
     expect(testState.props?.chromeTheme).toBe('light');
     expect(window.localStorage.getItem('qwen-code-web-shell-theme')).toBeNull();
 

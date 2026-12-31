@@ -33,6 +33,7 @@ import {
   collectDirectoryTreePathsForWatch,
   HIERARCHICAL_MAX_WATCHED_PATHS,
   lookupHierarchicalMemorySnapshot,
+  resolveMemoryCacheScope,
   storeHierarchicalMemorySnapshot,
 } from './memory-bootstrap-cache.js';
 
@@ -555,6 +556,7 @@ export async function loadServerHierarchicalMemory(
   const userHomePath = homedir();
   const globalQwenDir = Storage.getGlobalQwenDir();
   const callerLoadReason = options.loadReason ?? 'session_start';
+  const scope = await resolveMemoryCacheScope(currentWorkingDirectory);
   const cacheKey = buildHierarchicalMemoryCacheKey({
     currentWorkingDirectory,
     includeDirectories: includeDirectoriesToReadMemory,
@@ -567,8 +569,14 @@ export async function loadServerHierarchicalMemory(
     contextRuleExcludes,
     extensionRuleSources: options.extensionRuleSources ?? [],
     memoryFilenames: getAllMemoryFilenames(),
+    repositoryIdentity: scope.repositoryIdentity,
+    relativeWorkingDirectory: scope.relativeWorkingDirectory,
   });
-  const cachedSnapshot = await lookupHierarchicalMemorySnapshot(cacheKey);
+  const cachedSnapshot = await lookupHierarchicalMemorySnapshot(
+    cacheKey,
+    Date.now(),
+    { projectRoot: scope.projectRoot, currentWorkingDirectory },
+  );
   const loadStartedAtMs = Date.now();
   if (cachedSnapshot) {
     if (options.onInstructionsLoaded) {
@@ -625,7 +633,7 @@ export async function loadServerHierarchicalMemory(
   // Resolve project root once — needed both for the QWEN.local.md slot
   // (below) and for rules discovery (further down).
   const resolvedCwd = path.resolve(currentWorkingDirectory);
-  const foundRoot = await findProjectRoot(resolvedCwd);
+  const foundRoot = scope.projectRoot;
   const effectiveRoot = foundRoot ?? resolvedCwd;
 
   // Append the per-developer local context file slot:
@@ -818,6 +826,8 @@ export async function loadServerHierarchicalMemory(
         recordedNotifications,
         response,
         loadStartedAtMs,
+        Date.now(),
+        currentWorkingDirectory,
       );
     }
   }

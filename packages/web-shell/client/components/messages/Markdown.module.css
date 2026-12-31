@@ -224,6 +224,22 @@
   unicode-bidi: plaintext;
 }
 
+.imageLoading {
+  display: inline-block;
+  max-width: 100%;
+  margin: 1.5rem 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
+  opacity: 0.75;
+  unicode-bidi: plaintext;
+}
+
 .codeBlock {
   margin: 8px 0;
   min-width: 0;
@@ -239,7 +255,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 4px 12px;
-  background: var(--secondary);
+  background: var(--code-block-bg, var(--secondary));
 }
 
 .codeBlockLang {
@@ -282,7 +298,7 @@
   overflow-y: auto;
   font-size: var(--web-shell-text-code, 13px);
   line-height: 1.5;
-  background: var(--secondary);
+  background: var(--code-block-bg, var(--secondary));
   margin-top: 0;
 }
 

@@ -939,16 +939,20 @@ export function fileExtensionLabel(value: string): string {
 export function createProviderArtifactDownloader(
   provider: WebShellArtifactsProvider | undefined,
   fallbackSessionId?: string,
-): ((artifact: WebShellSessionArtifact) => Promise<void>) | undefined {
+):
+  | ((artifact: WebShellSessionArtifact, signal?: AbortSignal) => Promise<void>)
+  | undefined {
   const readContent = provider?.readArtifactContent;
   if (!provider || !readContent) return undefined;
-  return async (artifact: WebShellSessionArtifact) => {
+  return async (artifact: WebShellSessionArtifact, signal?: AbortSignal) => {
     if (isArtifactContentReadBlocked(artifact)) return;
     // Keep the receiver: a host may implement the provider as a class whose
     // `readArtifactContent` reads `this`, which a detached method loses.
     const blob = await readContent.call(provider, artifact, {
       sessionId: artifact.sessionId ?? fallbackSessionId,
+      signal,
     });
+    if (signal?.aborted) return;
     downloadBlobFile(blob, artifactDisplayName(artifact));
   };
 }
@@ -966,7 +970,7 @@ export function getArtifactPanelTabStops(
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
     acceptNode(node) {
       const element = node as HTMLElement;
-      if (element.hidden) return NodeFilter.FILTER_SKIP;
+      if (element.hidden || element.inert) return NodeFilter.FILTER_REJECT;
       if (element instanceof HTMLInputElement && element.type === 'hidden') {
         return NodeFilter.FILTER_SKIP;
       }

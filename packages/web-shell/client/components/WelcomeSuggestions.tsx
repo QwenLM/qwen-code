@@ -28,6 +28,12 @@ import {
 import { useI18n } from '../i18n';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import { Button } from './ui/button';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from './ui/tooltip';
 
 export function useWelcomeSuggestions(
   options: WebShellWelcomeSuggestionsOptions | undefined,
@@ -162,27 +168,29 @@ export function useFirstTaskSuggestions(
   useEffect(() => {
     if (sessionId && capabilities?.firstTaskAvailable) setVisitedSession(true);
   }, [sessionId, capabilities?.firstTaskAvailable]);
-  if (
-    !cwd ||
-    sessionId ||
-    visitedSession ||
-    status !== 'connected' ||
-    capabilities?.firstTaskAvailable !== true
-  )
-    return undefined;
-  const workspace = capabilities.workspaces?.find(
-    (entry) =>
-      entry.primary &&
-      entry.trusted === true &&
-      !entry.ssh &&
-      entry.kind !== 'live' &&
-      entry.cwd === cwd,
-  );
-  return workspace
-    ? (editor: EditorHandle) => (
+  const workspace =
+    cwd &&
+    !sessionId &&
+    !visitedSession &&
+    status === 'connected' &&
+    capabilities?.firstTaskAvailable === true
+      ? capabilities.workspaces?.find(
+          (entry) =>
+            entry.primary &&
+            entry.trusted === true &&
+            !entry.ssh &&
+            entry.kind !== 'live' &&
+            entry.cwd === cwd,
+        )
+      : undefined;
+  const renderFirstTasks = useCallback(
+    (editor: EditorHandle) =>
+      workspace ? (
         <FirstTaskSuggestions workspace={workspace} editor={editor} />
-      )
-    : undefined;
+      ) : null,
+    [workspace],
+  );
+  return workspace ? renderFirstTasks : undefined;
 }
 
 export function FirstTaskSuggestions({
@@ -237,41 +245,54 @@ export function WelcomeSuggestions({
           : 'mx-0 mt-0 mb-2 flex list-none flex-col p-0'
       }
     >
-      {props.suggestions.map(({ title, description, prompt }, index) => (
-        <li
-          key={`${index}:${prompt}`}
-          className={
-            compact
-              ? 'min-w-0'
-              : 'min-w-0 border-b border-border/60 last:border-b-0'
-          }
-        >
-          <Button
-            type="button"
-            variant="ghost"
-            title={description ? `${title} — ${description}` : title}
-            className="h-auto w-full cursor-pointer justify-start gap-2.5 rounded-md px-3 py-1.5 text-start text-[13px] font-normal text-foreground hover:bg-accent/70 dark:hover:bg-accent/70"
-            onClick={() => props.onSelect(index)}
+      <TooltipProvider>
+        {props.suggestions.map(({ title, description, prompt }, index) => (
+          <li
+            key={`${index}:${prompt}`}
+            className={
+              compact
+                ? 'min-w-0'
+                : 'min-w-0 border-b border-border/60 last:border-b-0'
+            }
           >
-            <SparklesIcon
-              aria-hidden="true"
-              strokeWidth={1.75}
-              className="size-3.5 shrink-0 text-foreground/50 transition-colors group-hover/button:text-foreground/80"
-            />
-            <span className="min-w-0 flex-1 truncate leading-snug">
-              <span className="font-medium text-foreground">{title}</span>
-              {description && (
-                <>
-                  {' '}
-                  <span className="ms-1.5 text-foreground/55 transition-colors group-hover/button:text-foreground/75">
-                    {description}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="h-auto w-full cursor-pointer justify-start gap-2.5 rounded-md px-3 py-1.5 text-start text-[13px] font-normal text-foreground hover:bg-accent/70 dark:hover:bg-accent/70"
+                  onClick={() => props.onSelect(index)}
+                >
+                  <SparklesIcon
+                    aria-hidden="true"
+                    strokeWidth={1.75}
+                    className="size-3.5 shrink-0 text-foreground/50 transition-colors group-hover/button:text-foreground/80"
+                  />
+                  <span className="min-w-0 flex-1 truncate leading-snug">
+                    <span className="font-medium text-foreground">{title}</span>
+                    {description && (
+                      <>
+                        {' '}
+                        <span className="ms-1.5 text-foreground/55 transition-colors group-hover/button:text-foreground/75">
+                          {description}
+                        </span>
+                      </>
+                    )}
                   </span>
-                </>
-              )}
-            </span>
-          </Button>
-        </li>
-      ))}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                align="start"
+                sideOffset={4}
+                className="wrap-anywhere"
+              >
+                {description ? `${title} — ${description}` : title}
+              </TooltipContent>
+            </Tooltip>
+          </li>
+        ))}
+      </TooltipProvider>
     </ul>
   );
 }

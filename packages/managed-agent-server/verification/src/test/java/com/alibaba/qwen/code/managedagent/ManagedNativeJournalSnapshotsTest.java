@@ -95,8 +95,8 @@ class ManagedNativeJournalSnapshotsTest {
             var hold = holder.submit(() -> tx.executeWithoutResult(status -> {
                 JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, TENANT);
                 jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?,"
-                        + " 'output_publication') ON DUPLICATE KEY UPDATE tenant_id = tenant_id", TENANT);
-                jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'output_publication'"
+                        + " 'publication') ON DUPLICATE KEY UPDATE tenant_id = tenant_id", TENANT);
+                jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'publication'"
                         + " AND tenant_id = ? FOR UPDATE", TENANT);
                 held.countDown();
                 try {

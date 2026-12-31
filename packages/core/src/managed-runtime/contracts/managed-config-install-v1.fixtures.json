@@ -246,6 +246,437 @@
         "enableAckRefs": [],
         "error": null
       }
+    },
+    {
+      "name": "moved",
+      "content": {
+        "kind": "hosted-extension-config",
+        "formatVersion": 1,
+        "command": {
+          "operationId": "11111111-1111-4111-8111-111111111111",
+          "actorKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expectedRevision": 0,
+          "extensions": []
+        },
+        "mode": "apply",
+        "phaseOperationId": "11111111-1111-4111-8111-111111111111",
+        "configRevision": 1,
+        "previousConfigRevision": 0,
+        "phase": "active",
+        "previousBundleRef": null,
+        "restoresBundleRef": null,
+        "bundleRef": {
+          "resourceId": "bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "rootSnapshotRef": {
+          "resourceId": "next-root",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "stageAckRefs": [
+          {
+            "resourceId": "hstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "rstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "enableAckRefs": [
+          {
+            "resourceId": "henable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "renable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "moved_with_other_packages",
+      "content": {
+        "kind": "hosted-extension-config",
+        "formatVersion": 1,
+        "command": {
+          "operationId": "11111111-1111-4111-8111-111111111111",
+          "actorKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expectedRevision": 0,
+          "extensions": []
+        },
+        "mode": "apply",
+        "phaseOperationId": "11111111-1111-4111-8111-111111111111",
+        "configRevision": 1,
+        "previousConfigRevision": 0,
+        "phase": "active",
+        "previousBundleRef": null,
+        "restoresBundleRef": null,
+        "bundleRef": {
+          "resourceId": "other-bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "rootSnapshotRef": {
+          "resourceId": "next-root",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "stageAckRefs": [
+          {
+            "resourceId": "hstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "rstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "enableAckRefs": [
+          {
+            "resourceId": "henable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "renable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "failed_change",
+      "content": {
+        "kind": "hosted-extension-config",
+        "formatVersion": 1,
+        "command": {
+          "operationId": "22222222-2222-4222-8222-222222222222",
+          "actorKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expectedRevision": 1,
+          "extensions": []
+        },
+        "mode": "apply",
+        "phaseOperationId": "22222222-2222-4222-8222-222222222222",
+        "configRevision": 2,
+        "previousConfigRevision": 1,
+        "phase": "failed",
+        "previousBundleRef": {
+          "resourceId": "bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "restoresBundleRef": null,
+        "bundleRef": null,
+        "rootSnapshotRef": {
+          "resourceId": "root",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "stageAckRefs": [],
+        "enableAckRefs": [],
+        "error": {
+          "code": "extension_prepare_failed"
+        }
+      }
+    },
+    {
+      "name": "failed_compensation",
+      "content": {
+        "kind": "hosted-extension-config",
+        "formatVersion": 1,
+        "command": {
+          "operationId": "11111111-1111-4111-8111-111111111111",
+          "actorKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expectedRevision": 0,
+          "extensions": []
+        },
+        "mode": "recoverPrevious",
+        "phaseOperationId": "a6204ca0-0013-58fe-8c73-2e92f96c3a7a",
+        "configRevision": 2,
+        "previousConfigRevision": 1,
+        "phase": "failed",
+        "previousBundleRef": {
+          "resourceId": "bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "restoresBundleRef": {
+          "resourceId": "old-bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "bundleRef": null,
+        "rootSnapshotRef": {
+          "resourceId": "root",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "stageAckRefs": [],
+        "enableAckRefs": [],
+        "error": {
+          "code": "extension_prepare_failed"
+        }
+      }
+    },
+    {
+      "name": "moved_with_other_command",
+      "content": {
+        "kind": "hosted-extension-config",
+        "formatVersion": 1,
+        "command": {
+          "operationId": "33333333-3333-4333-8333-333333333333",
+          "actorKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expectedRevision": 0,
+          "extensions": [
+            {
+              "extensionId": "other",
+              "packageRevision": 1,
+              "packageDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ]
+        },
+        "mode": "apply",
+        "phaseOperationId": "33333333-3333-4333-8333-333333333333",
+        "configRevision": 1,
+        "previousConfigRevision": 0,
+        "phase": "active",
+        "previousBundleRef": null,
+        "restoresBundleRef": null,
+        "bundleRef": {
+          "resourceId": "bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "rootSnapshotRef": {
+          "resourceId": "next-root",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "stageAckRefs": [
+          {
+            "resourceId": "hstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "rstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "enableAckRefs": [
+          {
+            "resourceId": "henable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "renable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "moved_with_other_acks",
+      "content": {
+        "kind": "hosted-extension-config",
+        "formatVersion": 1,
+        "command": {
+          "operationId": "11111111-1111-4111-8111-111111111111",
+          "actorKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expectedRevision": 0,
+          "extensions": []
+        },
+        "mode": "apply",
+        "phaseOperationId": "11111111-1111-4111-8111-111111111111",
+        "configRevision": 1,
+        "previousConfigRevision": 0,
+        "phase": "active",
+        "previousBundleRef": null,
+        "restoresBundleRef": null,
+        "bundleRef": {
+          "resourceId": "bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "rootSnapshotRef": {
+          "resourceId": "next-root",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "stageAckRefs": [
+          {
+            "resourceId": "other-hstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "rstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "enableAckRefs": [
+          {
+            "resourceId": "henable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "renable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "moved_with_other_previous_bundle",
+      "content": {
+        "kind": "hosted-extension-config",
+        "formatVersion": 1,
+        "command": {
+          "operationId": "11111111-1111-4111-8111-111111111111",
+          "actorKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expectedRevision": 0,
+          "extensions": []
+        },
+        "mode": "apply",
+        "phaseOperationId": "11111111-1111-4111-8111-111111111111",
+        "configRevision": 1,
+        "previousConfigRevision": 0,
+        "phase": "active",
+        "previousBundleRef": {
+          "resourceId": "old-bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "restoresBundleRef": null,
+        "bundleRef": {
+          "resourceId": "bundle",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "rootSnapshotRef": {
+          "resourceId": "next-root",
+          "kind": "managed-test",
+          "schemaVersion": 1,
+          "byteLength": 2,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "stageAckRefs": [
+          {
+            "resourceId": "hstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "rstage",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "enableAckRefs": [
+          {
+            "resourceId": "henable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "resourceId": "renable",
+            "kind": "managed-test",
+            "schemaVersion": 1,
+            "byteLength": 2,
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "error": null
+      }
     }
   ],
   "invalid": [
@@ -514,6 +945,91 @@
       "name": "cannot_repeat_active",
       "previous": "active",
       "next": "active",
+      "valid": false
+    },
+    {
+      "name": "move_to_the_next_runtime",
+      "previous": "active",
+      "next": "moved",
+      "valid": true
+    },
+    {
+      "name": "cannot_move_and_change_the_packages",
+      "previous": "active",
+      "next": "moved_with_other_packages",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_before_active",
+      "previous": "committed",
+      "next": "moved",
+      "valid": false
+    },
+    {
+      "name": "move_after_a_failed_change",
+      "previous": "failed_change",
+      "active": "active",
+      "next": "moved",
+      "valid": true
+    },
+    {
+      "name": "cannot_activate_other_packages_after_a_failed_change",
+      "previous": "failed_change",
+      "active": "active",
+      "next": "moved_with_other_packages",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_after_a_failed_compensation",
+      "previous": "failed_compensation",
+      "active": "active",
+      "next": "moved",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_after_a_failed_change_without_active_predecessor",
+      "previous": "failed_change",
+      "next": "moved",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_after_a_failed_change_with_same_root",
+      "previous": "failed_change",
+      "active": "active",
+      "next": "active",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_with_other_command",
+      "previous": "active",
+      "next": "moved_with_other_command",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_after_a_failed_change_with_other_command",
+      "previous": "failed_change",
+      "active": "active",
+      "next": "moved_with_other_command",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_with_other_acks",
+      "previous": "active",
+      "next": "moved_with_other_acks",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_after_a_failed_change_with_other_acks",
+      "previous": "failed_change",
+      "active": "active",
+      "next": "moved_with_other_acks",
+      "valid": false
+    },
+    {
+      "name": "cannot_move_after_a_failed_change_with_other_previous_bundle",
+      "previous": "failed_change",
+      "active": "active",
+      "next": "moved_with_other_previous_bundle",
       "valid": false
     }
   ],

@@ -325,7 +325,82 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     });
   });
 
-  it('splits >20 PRs into bounded chunks and delegates single-PR tails/groups to gh pr view', async () => {
+  it('requests rich github.com fields for a single-PR chunk instead of gh pr view', async () => {
+    mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
+      const args = rawArgs as string[];
+      const query = getFieldArg(args, 'query')!;
+      const repoObj: Record<string, unknown> = {};
+      for (const [alias, num] of extractAliasedNumbers(query)) {
+        repoObj[alias] = {
+          ...graphqlPrNode(num, { url: `https://github.com/o/r/pull/${num}` }),
+          isCrossRepository: true,
+          headRepositoryOwner: { login: 'fork-user' },
+          mergeQueueRemovals: {
+            nodes: [
+              {
+                id: 'MQ_1',
+                createdAt: '2026-12-16T02:00:00Z',
+                reason: 'CHECKS_FAILED',
+              },
+            ],
+          },
+          ...rollupPageNode(
+            `sha-${num}`,
+            [
+              {
+                __typename: 'CheckRun',
+                name: 'unit',
+                checkSuite: { workflowRun: { workflow: { name: 'CI' } } },
+                status: 'COMPLETED',
+                conclusion: 'SUCCESS',
+                isRequired: true,
+                detailsUrl: 'https://github.com/o/r/actions/runs/5/job/9',
+              },
+            ],
+            false,
+            null,
+          ),
+        };
+      }
+      (cb as GhExecCallback)(null, graphqlOk(repoObj), '');
+      return {} as ReturnType<typeof execFile>;
+    });
+
+    const res = await fetchGitHubPullRequestViewsBatch(
+      ['https://github.com/o/r/pull/1'],
+      tmpDir,
+      baseEnv,
+    );
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+    const callArgs = mockExecFile.mock.calls[0]![1] as string[];
+    expect(callArgs.slice(0, 2)).toEqual(['api', 'graphql']);
+    const query = getFieldArg(callArgs, 'query')!;
+    expect(query).toContain('isRequired(pullRequestNumber: 1)');
+    expect(query).toContain('isCrossRepository');
+    expect(query).toContain('headRepositoryOwner');
+    expect(query).toContain('mergeQueueRemovals');
+    const view = res.get('https://github.com/o/r/pull/1');
+    expect(view?.kind).toBe('ok');
+    if (view?.kind === 'ok') {
+      expect(view.view.isCrossRepository).toBe(true);
+      expect(view.view.headRepositoryOwner).toBe('fork-user');
+      expect(view.view.mergeQueueRemoval).toEqual({
+        id: 'MQ_1',
+        removedAt: '2026-12-16T02:00:00Z',
+        reason: 'CHECKS_FAILED',
+      });
+      expect(view.view.checkEntries).toEqual([
+        {
+          name: 'CI / unit',
+          status: 'success',
+          required: true,
+          url: 'https://github.com/o/r/actions/runs/5/job/9',
+        },
+      ]);
+    }
+  });
+
+  it('splits >20 PRs into bounded chunks and keeps github.com single-PR tails on the rich GraphQL path', async () => {
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       if (args[0] === 'api' && args[1] === 'graphql') {
@@ -355,11 +430,15 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
       'api',
       'graphql',
     ]);
-    expect((mockExecFile.mock.calls[1]![1] as string[]).slice(0, 3)).toEqual([
-      'pr',
-      'view',
-      'https://github.com/o/r/pull/21',
+    expect((mockExecFile.mock.calls[1]![1] as string[]).slice(0, 2)).toEqual([
+      'api',
+      'graphql',
     ]);
+    expect(
+      extractAliasedNumbers(
+        getFieldArg(mockExecFile.mock.calls[1]![1] as string[], 'query')!,
+      ),
+    ).toEqual([['pr0', 21]]);
     expect(res21.size).toBe(21);
 
     mockExecFile.mockClear();
@@ -459,11 +538,14 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
       ['pr0', 10],
       ['pr1', 11],
     ]);
-    expect(calls[3]!.args.slice(0, 3)).toEqual([
-      'pr',
-      'view',
-      'https://github.com/other/repo/pull/9',
+    expect(calls[3]!.args.slice(0, 4)).toEqual([
+      'api',
+      'graphql',
+      '--hostname',
+      'github.com',
     ]);
+    expect(getFieldArg(calls[3]!.args, 'owner')).toBe('other');
+    expect(getFieldArg(calls[3]!.args, 'repo')).toBe('repo');
     expect(results.get(urls[0]!)).toEqual(results.get(urls[1]!));
     for (const url of urls) expect(results.get(url)?.kind).toBe('ok');
   });

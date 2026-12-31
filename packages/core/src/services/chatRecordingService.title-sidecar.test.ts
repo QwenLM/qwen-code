@@ -71,6 +71,7 @@ describe('ChatRecordingService - list title sidecar', () => {
       getDebugMode: () => false,
       getResumedSessionData: () => undefined,
       storage: {
+        getRuntimeBaseDir: () => path.join(root, '.qwen'),
         getProjectDir: () => projectDir,
         getProjectTempDir: () => path.join(root, '.qwen', 'tmp'),
       },

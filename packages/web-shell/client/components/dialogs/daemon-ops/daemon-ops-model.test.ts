@@ -4,13 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   DaemonChannelWorkerGroupSnapshot,
   DaemonStatusReport,
   DaemonStatusReportSession,
 } from '@qwen-code/sdk/daemon';
 import { makeDaemonStatusReport } from '../daemon-status-test-fixtures';
+import {
+  releaseDiagnosticsSession,
+  ReleaseRunningSessionError,
+} from './daemon-ops-actions';
 import {
   ACTIVE_LONG_HELD_MS,
   IDLE_LONG_HELD_MS,
@@ -61,6 +65,17 @@ function makeWorker(
 }
 
 describe('daemon-ops-model: diagnostics sessions', () => {
+  it('rejects release of a background-only session at the action boundary', async () => {
+    const closeSession = vi.fn();
+    await expect(
+      releaseDiagnosticsSession(
+        { closeSession },
+        makeSession({ hasRunningBackgroundTasks: true }),
+      ),
+    ).rejects.toBeInstanceOf(ReleaseRunningSessionError);
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
   it('flags evictions, prompt backlog, long-held sessions, and pending permissions accurately', () => {
     const evictedQueued = classifyDiagnosticsSession(
       makeSession({
@@ -107,16 +122,29 @@ describe('daemon-ops-model: diagnostics sessions', () => {
     expect(currentIdle.isCurrent).toBe(true);
     expect(currentIdle.canRelease).toBe(false);
 
+    const background = classifyDiagnosticsSession(
+      makeSession({ hasRunningBackgroundTasks: true }),
+      NOW,
+    );
+    expect(matchesDiagnosticsSessionFilter(background, 'background')).toBe(
+      true,
+    );
+    expect(background.canCancel).toBe(false);
+    expect(background.canRelease).toBe(false);
+
     const counts = computeDiagnosticsSessionCounts([
       evictedQueued,
       idleLongHeld,
       currentIdle,
+      background,
     ]);
     expect(counts).toEqual({
-      all: 3,
+      all: 4,
       running: 1,
+      background: 1,
       evicted: 1,
       releasable: 1,
+      pending_permissions: 1,
     });
     expect(matchesDiagnosticsSessionFilter(evictedQueued, 'evicted')).toBe(
       true,
@@ -127,6 +155,12 @@ describe('daemon-ops-model: diagnostics sessions', () => {
     expect(matchesDiagnosticsSessionFilter(currentIdle, 'releasable')).toBe(
       false,
     );
+    expect(
+      matchesDiagnosticsSessionFilter(evictedQueued, 'pending_permissions'),
+    ).toBe(true);
+    expect(
+      matchesDiagnosticsSessionFilter(idleLongHeld, 'pending_permissions'),
+    ).toBe(false);
   });
 });
 

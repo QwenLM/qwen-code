@@ -25,7 +25,11 @@ import {
 } from './agent-team-runtime.js';
 import { runLocalAgentInvocation } from '../local-agent-runner.js';
 import { formatTeammateMessage } from './agent-team-peer-message.js';
-import { AgentTerminateMode } from '../types.js';
+import {
+  AgentTerminateMode,
+  isCompletedAgentTerminateMode,
+  resolveMaxTurnsModelResultContent,
+} from '../types.js';
 import {
   getSubagentArtifactContext,
   readSubagentTranscript,
@@ -205,11 +209,13 @@ export async function wakeTeamMemberIfIdle(params: {
   });
   const wakeFinalization = wakeRun
     .then(async (outcome) => {
-      const completed = outcome.terminateReason === AgentTerminateMode.GOAL;
+      const completed = isCompletedAgentTerminateMode(outcome.terminateReason);
+      const isMaxTurns =
+        outcome.terminateReason === AgentTerminateMode.MAX_TURNS;
       let transcript:
         | Awaited<ReturnType<typeof readSubagentTranscript>>
         | undefined;
-      if (completed) {
+      if (completed && !isMaxTurns) {
         try {
           transcript = await readSubagentTranscript(
             getSubagentArtifactContext(context.config),
@@ -241,10 +247,12 @@ export async function wakeTeamMemberIfIdle(params: {
         agentId: outcome.agentId,
         taskId: outcome.taskId,
         idleReason: completed ? 'available' : 'failed',
-        summary: completed
-          ? outcome.teammateIdleSummary ??
-            deriveTeammateIdleSummary(transcript?.messages ?? [])
-          : undefined,
+        summary: isMaxTurns
+          ? resolveMaxTurnsModelResultContent(outcome, memberName)
+          : completed
+            ? outcome.teammateIdleSummary ??
+              deriveTeammateIdleSummary(transcript?.messages ?? [])
+            : undefined,
         failureReason: completed ? undefined : outcome.finalResult,
       });
     })

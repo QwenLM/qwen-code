@@ -104,6 +104,8 @@ export interface CommandHookConfig {
    * these arguments and no shell.
    */
   args?: string[];
+  /** Only false opts this command out of eager checkout during lazy session startup. */
+  requiresCheckout?: boolean;
   /** Executable as configured, before settings environment expansion. */
   commandForDisplay?: string;
   /** Args as configured, before settings environment expansion, for display. */
@@ -1299,6 +1301,7 @@ export interface SessionStartInput extends HookInput {
   source: SessionStartSource;
   model: string;
   agent_type?: AgentType;
+  session_title?: string;
 }
 
 /**
@@ -1309,6 +1312,9 @@ export interface SessionStartOutput extends HookOutput {
     hookEventName: 'SessionStart';
     additionalContext?: string;
     watchPaths?: string[];
+    sessionTitle?: string;
+    reloadSkills?: boolean;
+    initialUserMessage?: string;
   };
 }
 
@@ -1627,6 +1633,13 @@ export interface HookExecutionPlan {
   hookConfigs: HookConfig[];
   hookSources?: HooksConfigSource[];
   sequential: boolean;
+  /**
+   * Optional per-hook sequential group identifier aligned 1:1 with
+   * `hookConfigs`. Hooks sharing a non-undefined group id run serially with
+   * input chaining; hooks with `undefined` or distinct group ids run
+   * concurrently.
+   */
+  sequentialGroupIds?: ReadonlyArray<string | undefined>;
 }
 
 /**

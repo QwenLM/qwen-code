@@ -404,7 +404,7 @@ jobs:
             -e HOME=/tmp -e QWEN_HOME=/tmp/.qwen -e REPOSITORY -e GH_TOKEN \
             -e SAFE_GH_REAL=/usr/local/bin/gh-real -e OPENAI_API_KEY -e OPENAI_BASE_URL \
             -e OPENAI_MODEL \
-            node:22-bookworm@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e \
+            ghcr.io/qwenlm/qwen-code-mirror/node@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e \
             timeout --kill-after=30 600 \
             /opt/qwen/node_modules/.bin/qwen --approval-mode yolo "${model_args[@]}" --prompt "${PROMPT_TEXT}" \
             2>&1 | tail -c 65536 > "${planner_log}" || {

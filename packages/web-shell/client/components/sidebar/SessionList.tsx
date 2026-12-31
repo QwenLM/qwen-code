@@ -1,14 +1,21 @@
 import {
   createContext,
+  forwardRef,
+  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
+  type CSSProperties,
   type HTMLAttributes,
 } from 'react';
 import styles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
 
 const ListScope = createContext<string | null>('');
+// Prevent Chromium scroll anchoring from latching onto a promoted row and
+// snapping the sidebar scroll container back to the top of the workspace when
+// React moves preceding siblings past it.
+const SESSION_LIST_STYLE: CSSProperties = { overflowAnchor: 'none' };
 
 type Positions = Map<HTMLElement, number>;
 
@@ -33,13 +40,24 @@ export function sessionMoves(before: Positions, after: Positions) {
   return moves;
 }
 
-export function SessionList({
-  scope,
-  ...props
-}: HTMLAttributes<HTMLDivElement> & { scope?: string | null }) {
+export const SessionList = forwardRef<
+  HTMLDivElement,
+  HTMLAttributes<HTMLDivElement> & { scope?: string | null }
+>(function SessionList({ scope, style, ...props }, forwardedRef) {
   const parent = useContext(ListScope);
   const key = scope === undefined ? parent : scope;
   const ref = useRef<HTMLDivElement>(null);
+  const setRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      ref.current = node;
+      if (typeof forwardedRef === 'function') {
+        forwardedRef(node);
+      } else if (forwardedRef) {
+        forwardedRef.current = node;
+      }
+    },
+    [forwardedRef],
+  );
   const previous = useRef<Positions>(new Map());
   const cleanups = useRef<Array<() => void>>([]);
   const preference = useRef<MediaQueryList | undefined>(undefined);
@@ -136,7 +154,11 @@ export function SessionList({
 
   return (
     <ListScope.Provider value={key}>
-      <div ref={ref} {...props} />
+      <div
+        ref={setRef}
+        style={style ? { ...SESSION_LIST_STYLE, ...style } : SESSION_LIST_STYLE}
+        {...props}
+      />
     </ListScope.Provider>
   );
-}
+});

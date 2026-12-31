@@ -24,6 +24,7 @@ import {
   markApiHistoryPrompt,
 } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isFirstTurnYieldActive } from '@qwen-code/qwen-code-core/utils/first-turn-yield-gate.js';
 
 const debugLogger = createDebugLogger('ACP_IDLE_HIBERNATION');
 
@@ -154,6 +155,10 @@ export async function rehydrateSessionHistoryFromTranscript(
   // the rebuilt history may already open with it; prepending would duplicate
   // the startup context and collapse the compressed-prefix accounting.
   const rebuilt = restored.apiHistory;
+  await config.restoreSessionImages?.(rebuilt);
+  if (isCancelled?.()) {
+    return { fullHistory: [], completedToolCallIds: [] };
+  }
   const fullHistory =
     getStartupContextLength(rebuilt) > 0 ? rebuilt : [...prelude, ...rebuilt];
   const llmClient = config.getLlmClient();
@@ -498,7 +503,7 @@ export class IdleSessionHibernationManager {
       return;
     }
     this.timer = setInterval(() => {
-      void this.sweepOnce();
+      if (!isFirstTurnYieldActive()) void this.sweepOnce();
     }, this.sweepIntervalMs);
     this.timer.unref?.();
   }

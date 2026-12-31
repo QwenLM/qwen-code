@@ -486,7 +486,12 @@ function serializedAgents(agents: AgentTask[]): ServeSessionAgentTaskStatus[] {
   );
 }
 
-describe('buildSessionTasksStatus agent lineage', () => {
+describe('buildSessionTasksStatus agent metadata', () => {
+  it('reports active background agents explicitly', () => {
+    const [task] = serializedAgents([agentTask({ isBackgrounded: true })]);
+    expect(task).toMatchObject({ isBackgrounded: true, isIdle: false });
+  });
+
   it('carries parentAgentId, parentName and depth for a nested agent', () => {
     const [parent, child] = serializedAgents([
       agentTask({ id: 'parent-1', agentId: 'parent-1' }),
@@ -549,6 +554,28 @@ describe('buildSessionTasksStatus monitor correlation', () => {
     expect('recentEvents' in task).toBe(false);
   });
 
+  it('names the source of an MCP event subscription and omits it otherwise', () => {
+    const base = {
+      kind: 'monitor',
+      id: 'mon_0123456789abcdef',
+      description: 'new issues',
+      status: 'running',
+      startTime: 1_000,
+      command: 'MCP events: tracker / issue.created',
+      eventCount: 0,
+      lastEventTime: 1_000,
+      droppedLines: 0,
+    } as MonitorTask;
+    const source = {
+      type: 'mcp_events' as const,
+      server: 'tracker',
+      event: 'issue.created',
+    };
+
+    expect(serializedMonitor({ ...base, source }).source).toEqual(source);
+    expect('source' in serializedMonitor(base)).toBe(false);
+  });
+
   it('forwards monitor maxEvents, idleTimeoutMs, cwd, and copies non-empty recentEvents', () => {
     const sourceEvents = [
       { at: 1_100, line: 'build started' },
@@ -606,6 +633,40 @@ describe('buildSessionTasksStatus monitor correlation', () => {
 });
 
 describe('buildSessionTasksStatus workflow graph', () => {
+  it('includes video jobs without requiring workflow support', () => {
+    const config = configWith([]);
+    const tasks = [
+      { taskId: 'vid_1', sessionId: 'session-1', phase: 'running' },
+    ];
+    Object.assign(config, {
+      getVideoTaskManager: () => ({ list: () => tasks }),
+    });
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000).videoTasks,
+    ).toEqual(tasks);
+  });
+
+  it('exposes starting background workflow ids only for workflow snapshots', () => {
+    const config = configWith([]);
+    const listStartingBackgroundRunIds = vi.fn(() => ['wf-start']);
+    Object.assign(config, {
+      getWorkflowRunRegistry: () => ({
+        list: () => [],
+        listStartingBackgroundRunIds,
+      }),
+    });
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000, [], {
+        includeWorkflows: true,
+      }).startingWorkflowRunIds,
+    ).toEqual(['wf-start']);
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000)
+        .startingWorkflowRunIds,
+    ).toBeUndefined();
+    expect(listStartingBackgroundRunIds).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves the owner of project history viewed from another chat', () => {
     const source = { ...workflowSnapshot(), parentSessionId: 'original-chat' };
     const result = buildSessionTasksStatus(
@@ -1210,12 +1271,13 @@ describe('buildSessionTasksStatus shell identity', () => {
             description: 'Capture review-pr completion (stage 20)',
             toolUseId: 'call_stage20',
             cwd: '/repo',
-            status: 'completed',
+            status: 'failed',
             startTime: 1_000,
             endTime: 2_000,
             outputFile: '/tmp/shell-bg_stage20.output',
             outputPath: '/tmp/shell-bg_stage20.output',
-            exitCode: 0,
+            exitCode: 143,
+            signal: 15,
           },
         ],
       }),
@@ -1228,6 +1290,10 @@ describe('buildSessionTasksStatus shell identity', () => {
       expect.objectContaining({
         kind: 'shell',
         id: 'bg_stage20',
+        isBackgrounded: true,
+        status: 'failed',
+        exitCode: 143,
+        signal: 15,
         label: 'Capture review-pr completion (stage 20)',
         description: 'Capture review-pr completion (stage 20)',
         command: 'sleep 590 && gh run view',

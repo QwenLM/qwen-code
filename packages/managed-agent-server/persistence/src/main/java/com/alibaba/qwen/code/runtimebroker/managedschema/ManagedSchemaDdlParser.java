@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 final class ManagedSchemaDdlParser {
     private static final Set<String> SUPPORTED_TYPES = Set.of(
             "VARBINARY", "VARCHAR", "CHAR", "BIGINT", "INT", "TINYINT",
-            "BOOLEAN", "DATETIME", "LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB");
+            "BOOLEAN", "DATETIME", "TEXT", "LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB");
     private static final Pattern INDEX_PREFIX =
             Pattern.compile("/\\*!50000\\s*\\((\\d+)\\)\\s*\\*/");
     private static final Pattern IDENTIFIER_HEAD =
@@ -44,6 +44,7 @@ final class ManagedSchemaDdlParser {
             boolean autoIncrement,
             boolean notNull,
             boolean inlinePrimaryKey,
+            String collation,
             String generatedExpression) {}
 
     record IndexSpec(
@@ -320,6 +321,7 @@ final class ManagedSchemaDdlParser {
         boolean autoIncrement = false;
         boolean notNull = false;
         boolean inlinePrimaryKey = false;
+        String collation = null;
         String generatedExpression = null;
 
         while (idx < tokens.size()) {
@@ -332,6 +334,9 @@ final class ManagedSchemaDdlParser {
             if ("UNSIGNED".equals(word)) {
                 unsigned = true;
                 idx++;
+            } else if ("COLLATE".equals(word) && idx + 1 < tokens.size()) {
+                collation = lower(unquote(tokens.get(idx + 1).text()));
+                idx += 2;
             } else if ("AUTO_INCREMENT".equals(word)) {
                 autoIncrement = true;
                 idx++;
@@ -363,7 +368,7 @@ final class ManagedSchemaDdlParser {
             }
         }
         return new ColumnSpec(
-                colName, typeName, length, unsigned, autoIncrement, notNull, inlinePrimaryKey, generatedExpression);
+                colName, typeName, length, unsigned, autoIncrement, notNull, inlinePrimaryKey, collation, generatedExpression);
     }
 
     record IndexFields(List<String> columns, List<Integer> prefixes) {}

@@ -83,95 +83,107 @@ class EventTransportTraceTest {
         SpanRecorder spans = new SpanRecorder();
         Producer producer = mock(Producer.class);
         SendReceipt receipt = receipt("msg-journal-1");
-        when(producer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(receipt));
+        CountDownLatch sentLatch = new CountDownLatch(3);
+        when(producer.sendAsync(any())).thenAnswer(invocation -> {
+            sentLatch.countDown();
+            return CompletableFuture.completedFuture(receipt);
+        });
 
-        var transport = new LiteTopicEventTransport(producer, ClientServiceProvider.loadService(),
-                TOPIC, "wake-bootstrap");
-        transport.configureTracer(spans.tracer);
+        ExecutorService journalExecutor = Executors.newSingleThreadExecutor();
+        try (var transport = new LiteTopicEventTransport(producer, ClientServiceProvider.loadService(),
+                TOPIC, "wake-bootstrap", 1, journalExecutor)) {
+            transport.configureTracer(spans.tracer);
 
-        TraceContext inbound = TraceContext.parse("00-" + TRACE_ID + "-" + PARENT_SPAN_ID + "-01", "vendor=mq");
-        String commitSpanId = spans.tracer.spanBuilder("managed_agent.session_store.commit")
-                .parent(inbound)
-                .call(span -> {
-                    transport.publishCommitted(journalRecord(
-                            eventRecord(1, "evt-1", "input.accepted"),
-                            eventRecord(2, "evt-2", ManagedEventEnvelopes.KIND_WAKE_REQUESTED)));
-                    return span.traceContext().orElseThrow().spanId();
-                });
+            TraceContext inbound = TraceContext.parse("00-" + TRACE_ID + "-" + PARENT_SPAN_ID + "-01", "vendor=mq");
+            String commitSpanId = spans.tracer.spanBuilder("managed_agent.session_store.commit")
+                    .parent(inbound)
+                    .call(span -> {
+                        transport.publishCommitted(journalRecord(
+                                eventRecord(1, "evt-1", "input.accepted"),
+                                eventRecord(2, "evt-2", ManagedEventEnvelopes.KIND_WAKE_REQUESTED)));
+                        return span.traceContext().orElseThrow().spanId();
+                    });
 
-        ArgumentCaptor<Message> sentCaptor = ArgumentCaptor.forClass(Message.class);
-        verify(producer, times(3)).sendAsync(sentCaptor.capture());
-        List<Message> sent = sentCaptor.getAllValues();
-        List<SpanData> publishes = spans.spans("managed_agent.event_transport.publish");
-        assertThat(publishes).hasSize(3);
+            assertThat(sentLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            journalExecutor.shutdown();
+            assertThat(journalExecutor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
 
-        for (int index = 0; index < 3; index++) {
-            SpanData publish = publishes.get(index);
-            Message message = sent.get(index);
-            assertThat(publish.getKind()).isEqualTo(SpanKind.PRODUCER);
-            assertThat(publish.getTraceId()).isEqualTo(TRACE_ID);
-            assertThat(publish.getParentSpanId()).isEqualTo(commitSpanId);
-            assertThat(SpanRecorder.attribute(publish, "messaging.system")).isEqualTo("rocketmq");
-            assertThat(SpanRecorder.attribute(publish, "messaging.destination.name")).isEqualTo(TOPIC);
-            assertThat(SpanRecorder.attribute(publish, "messaging.operation.type")).isEqualTo("send");
-            assertThat(SpanRecorder.attribute(publish, "managed_agent.event_transport.stream"))
-                    .isEqualTo(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL);
-            assertThat(SpanRecorder.attribute(publish, "managed_agent.tenant_id")).isEqualTo(TENANT);
-            assertThat(SpanRecorder.attribute(publish, "session.id")).isEqualTo(SESSION);
-            assertThat(SpanRecorder.attribute(publish, "messaging.message.id")).isEqualTo("msg-journal-1");
-            assertThat(publish.getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
+            ArgumentCaptor<Message> sentCaptor = ArgumentCaptor.forClass(Message.class);
+            verify(producer, times(3)).sendAsync(sentCaptor.capture());
+            List<Message> sent = sentCaptor.getAllValues();
+            List<SpanData> publishes = spans.spans("managed_agent.event_transport.publish");
+            assertThat(publishes).hasSize(3);
 
-            assertThat(message.getProperties()).containsEntry(TraceContext.TRACEPARENT,
-                    "00-" + TRACE_ID + "-" + publish.getSpanId() + "-01");
-            assertThat(message.getProperties()).containsEntry(TraceContext.TRACESTATE, "vendor=mq");
+            for (int index = 0; index < 3; index++) {
+                SpanData publish = publishes.get(index);
+                Message message = sent.get(index);
+                assertThat(publish.getKind()).isEqualTo(SpanKind.PRODUCER);
+                assertThat(publish.getTraceId()).isEqualTo(TRACE_ID);
+                assertThat(publish.getParentSpanId()).isEqualTo(commitSpanId);
+                assertThat(SpanRecorder.attribute(publish, "messaging.system")).isEqualTo("rocketmq");
+                assertThat(SpanRecorder.attribute(publish, "messaging.destination.name")).isEqualTo(TOPIC);
+                assertThat(SpanRecorder.attribute(publish, "messaging.operation.type")).isEqualTo("send");
+                assertThat(SpanRecorder.attribute(publish, "managed_agent.event_transport.stream"))
+                        .isEqualTo(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL);
+                assertThat(SpanRecorder.attribute(publish, "managed_agent.tenant_id")).isEqualTo(TENANT);
+                assertThat(SpanRecorder.attribute(publish, "session.id")).isEqualTo(SESSION);
+                assertThat(SpanRecorder.attribute(publish, "messaging.message.id")).isEqualTo("msg-journal-1");
+                assertThat(publish.getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
+
+                assertThat(message.getProperties()).containsEntry(TraceContext.TRACEPARENT,
+                        "00-" + TRACE_ID + "-" + publish.getSpanId() + "-01");
+                assertThat(message.getProperties()).containsEntry(TraceContext.TRACESTATE, "vendor=mq");
+            }
+
+            // Deliver the wake-bootstrap message into the consumer and verify context reaches the async wake loader.
+            Message wakeMessage = sent.get(2);
+            SpanData wakePublish = publishes.get(2);
+            TransportConsumerStore store = mock(TransportConsumerStore.class);
+            when(store.wakeFence(TENANT, SESSION))
+                    .thenReturn(Optional.of(new WakeFence("ACTIVE", WORKSPACE, "ACTIVE", 2L, false, false)));
+            when(store.claimWake(TENANT, SESSION, 2L)).thenReturn(true);
+            HarnessConnector harness = mock(HarnessConnector.class);
+            when(harness.isAvailable()).thenReturn(true);
+
+            CountDownLatch wakeRan = new CountDownLatch(1);
+            AtomicReference<TraceContext> wakeThreadContext = new AtomicReference<>();
+            doAnswer(invocation -> {
+                wakeThreadContext.set(spans.tracer.currentContext().orElse(null));
+                wakeRan.countDown();
+                return null;
+            }).when(harness).recoverForWake(TENANT, SESSION);
+
+            try (TransportWakeActivator wakes = new TransportWakeActivator(store, harness, ignored -> {});
+                    EventTransportConsumer consumer = new EventTransportConsumer(wakes, store,
+                            mock(MessageMaterializer.class))) {
+                wakes.configureTracer(spans.tracer);
+                consumer.configureTracer(spans.tracer);
+
+                MessageView view = messageView(wakeMessage, "msg-wake-42");
+                ConsumeResult result = RocketMqMessages.consume(consumer, view, spans.tracer, "wake-group");
+                assertThat(result).isEqualTo(ConsumeResult.SUCCESS);
+                assertThat(wakeRan.await(5, TimeUnit.SECONDS)).isTrue();
+            }
+
+            List<SpanData> consumes = spans.spans("managed_agent.event_transport.consume");
+            assertThat(consumes).hasSize(1);
+            SpanData consume = consumes.getFirst();
+            assertThat(consume.getKind()).isEqualTo(SpanKind.CONSUMER);
+            assertThat(consume.getTraceId()).isEqualTo(TRACE_ID);
+            assertThat(consume.getParentSpanId()).isEqualTo(wakePublish.getSpanId());
+            assertThat(SpanRecorder.attribute(consume, "messaging.system")).isEqualTo("rocketmq");
+            assertThat(SpanRecorder.attribute(consume, "messaging.destination.name")).isEqualTo(TOPIC);
+            assertThat(SpanRecorder.attribute(consume, "messaging.operation.type")).isEqualTo("process");
+            assertThat(SpanRecorder.attribute(consume, "messaging.consumer.group.name")).isEqualTo("wake-group");
+            assertThat(SpanRecorder.attribute(consume, "messaging.message.id")).isEqualTo("msg-wake-42");
+            assertThat(consume.getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
+
+            assertThat(wakeThreadContext.get()).isNotNull();
+            assertThat(wakeThreadContext.get().traceId()).isEqualTo(TRACE_ID);
+            assertThat(wakeThreadContext.get().spanId()).isEqualTo(consume.getSpanId());
+        } finally {
+            journalExecutor.shutdownNow();
         }
-
-        // Deliver the wake-bootstrap message into the consumer and verify context reaches the async wake loader.
-        Message wakeMessage = sent.get(2);
-        SpanData wakePublish = publishes.get(2);
-        TransportConsumerStore store = mock(TransportConsumerStore.class);
-        when(store.wakeFence(TENANT, SESSION))
-                .thenReturn(Optional.of(new WakeFence("ACTIVE", WORKSPACE, "ACTIVE", 2L, false, false)));
-        when(store.claimWake(TENANT, SESSION, 2L)).thenReturn(true);
-        HarnessConnector harness = mock(HarnessConnector.class);
-        when(harness.isAvailable()).thenReturn(true);
-
-        CountDownLatch wakeRan = new CountDownLatch(1);
-        AtomicReference<TraceContext> wakeThreadContext = new AtomicReference<>();
-        doAnswer(invocation -> {
-            wakeThreadContext.set(spans.tracer.currentContext().orElse(null));
-            wakeRan.countDown();
-            return null;
-        }).when(harness).recoverForWake(TENANT, SESSION);
-
-        try (TransportWakeActivator wakes = new TransportWakeActivator(store, harness, ignored -> {});
-                EventTransportConsumer consumer = new EventTransportConsumer(wakes, store,
-                        mock(MessageMaterializer.class))) {
-            wakes.configureTracer(spans.tracer);
-            consumer.configureTracer(spans.tracer);
-
-            MessageView view = messageView(wakeMessage, "msg-wake-42");
-            ConsumeResult result = RocketMqMessages.consume(consumer, view, spans.tracer, "wake-group");
-            assertThat(result).isEqualTo(ConsumeResult.SUCCESS);
-            assertThat(wakeRan.await(5, TimeUnit.SECONDS)).isTrue();
-        }
-
-        List<SpanData> consumes = spans.spans("managed_agent.event_transport.consume");
-        assertThat(consumes).hasSize(1);
-        SpanData consume = consumes.getFirst();
-        assertThat(consume.getKind()).isEqualTo(SpanKind.CONSUMER);
-        assertThat(consume.getTraceId()).isEqualTo(TRACE_ID);
-        assertThat(consume.getParentSpanId()).isEqualTo(wakePublish.getSpanId());
-        assertThat(SpanRecorder.attribute(consume, "messaging.system")).isEqualTo("rocketmq");
-        assertThat(SpanRecorder.attribute(consume, "messaging.destination.name")).isEqualTo(TOPIC);
-        assertThat(SpanRecorder.attribute(consume, "messaging.operation.type")).isEqualTo("process");
-        assertThat(SpanRecorder.attribute(consume, "messaging.consumer.group.name")).isEqualTo("wake-group");
-        assertThat(SpanRecorder.attribute(consume, "messaging.message.id")).isEqualTo("msg-wake-42");
-        assertThat(consume.getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
-
-        assertThat(wakeThreadContext.get()).isNotNull();
-        assertThat(wakeThreadContext.get().traceId()).isEqualTo(TRACE_ID);
-        assertThat(wakeThreadContext.get().spanId()).isEqualTo(consume.getSpanId());
     }
 
     @Test
@@ -251,7 +263,8 @@ class EventTransportTraceTest {
         when(failingProvider.newMessageBuilder())
                 .thenThrow(new IllegalArgumentException("secret-envelope-payload"));
 
-        var buildFailTransport = new LiteTopicEventTransport(producer, failingProvider, TOPIC, "wake-bootstrap");
+        var buildFailTransport = new LiteTopicEventTransport(producer, failingProvider,
+                TOPIC, "wake-bootstrap", 1, Runnable::run);
         buildFailTransport.configureTracer(spans.tracer);
         buildFailTransport.publishCommitted(journalRecord(eventRecord(1, "evt-1", "input.accepted")));
         verify(producer, never()).sendAsync(any());
@@ -261,7 +274,7 @@ class EventTransportTraceTest {
                 .thenReturn(CompletableFuture.failedFuture(
                         new CompletionException(new IllegalArgumentException("secret-async-broker-error"))));
         var transport = new LiteTopicEventTransport(producer, ClientServiceProvider.loadService(),
-                TOPIC, "wake-bootstrap");
+                TOPIC, "wake-bootstrap", 1, Runnable::run);
         transport.configureTracer(spans.tracer);
         transport.publishCommitted(journalRecord(
                 eventRecord(2, "evt-2", "input.accepted"),
@@ -311,7 +324,7 @@ class EventTransportTraceTest {
         SendReceipt noopReceipt = receipt("msg-noop");
         when(noopProducer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(noopReceipt));
         var noopTransport = new LiteTopicEventTransport(noopProducer, ClientServiceProvider.loadService(),
-                TOPIC, "wake-bootstrap");
+                TOPIC, "wake-bootstrap", 1, Runnable::run);
         noopTransport.publishCommitted(journalRecord(eventRecord(1, "evt-1", "input.accepted")));
         ArgumentCaptor<Message> noopSent = ArgumentCaptor.forClass(Message.class);
         verify(noopProducer).sendAsync(noopSent.capture());
@@ -350,6 +363,7 @@ class EventTransportTraceTest {
         when(provider.newMessageBuilder()).thenAnswer(invocation -> real.newMessageBuilder());
         Producer wiredProducer = mock(Producer.class);
         SendReceipt wiredReceipt = receipt("msg-wired");
+        CountDownLatch journalPublished = new CountDownLatch(3);
         CountDownLatch publicPublished = new CountDownLatch(1);
         AtomicReference<Message> publicMessage = new AtomicReference<>();
         AtomicReference<Message> wakeMessage = new AtomicReference<>();
@@ -362,8 +376,11 @@ class EventTransportTraceTest {
             if (payload.contains(ManagedEventEnvelopes.STREAM_PUBLIC_EVENT)) {
                 publicMessage.set(sent);
                 publicPublished.countDown();
-            } else if (payload.contains(ManagedEventEnvelopes.KIND_WAKE_REQUESTED)) {
-                wakeMessage.set(sent);
+            } else {
+                if (payload.contains(ManagedEventEnvelopes.KIND_WAKE_REQUESTED)) {
+                    wakeMessage.set(sent);
+                }
+                journalPublished.countDown();
             }
             return CompletableFuture.completedFuture(wiredReceipt);
         });
@@ -420,10 +437,15 @@ class EventTransportTraceTest {
                     // Startup capability probe emitted no event_transport spans.
                     assertThat(spans.spans("managed_agent.event_transport.publish")).isEmpty();
 
-                    context.getBean(LiteTopicEventTransport.class)
-                            .publishCommitted(journalRecord(
-                                    eventRecord(1, "evt-wired-1", "input.accepted"),
-                                    eventRecord(2, "evt-wired-2", ManagedEventEnvelopes.KIND_WAKE_REQUESTED)));
+                    String journalCallerSpanId = spans.tracer.spanBuilder("wired-journal-commit").root().call(span -> {
+                        context.getBean(LiteTopicEventTransport.class)
+                                .publishCommitted(journalRecord(
+                                        eventRecord(1, "evt-wired-1", "input.accepted"),
+                                        eventRecord(2, "evt-wired-2", ManagedEventEnvelopes.KIND_WAKE_REQUESTED)));
+                        return span.traceContext().orElseThrow().spanId();
+                    });
+                    assertThat(journalPublished.await(5, TimeUnit.SECONDS)).isTrue();
+                    context.getBean(LiteTopicEventTransport.class).close();
                     assertThat(wakeMessage.get()).isNotNull();
 
                     String publicCallerSpanId = spans.tracer.spanBuilder("wired-public-commit").root().call(span -> {
@@ -438,6 +460,7 @@ class EventTransportTraceTest {
                     List<SpanData> wiredPublishes = spans.spans("managed_agent.event_transport.publish");
                     assertThat(wiredPublishes).hasSize(4);
                     SpanData wakePublish = wiredPublishes.get(2);
+                    assertThat(wakePublish.getParentSpanId()).isEqualTo(journalCallerSpanId);
                     SpanData publicPublish = wiredPublishes.stream()
                             .filter(s -> ManagedEventEnvelopes.STREAM_PUBLIC_EVENT.equals(
                                     SpanRecorder.attribute(s, "managed_agent.event_transport.stream")))

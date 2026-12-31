@@ -6,6 +6,7 @@ import { getModelDisplayName } from '../utils/modelDisplay';
 
 const changed = 'web-shell:model-shortcuts';
 const digest = (value: string) => bytesToHex(sha256(value));
+export { digest as shortcutDigest };
 
 function normalizeDaemonBaseUrl(baseUrl: string): [string, string] | undefined {
   const trimmed = baseUrl.trim();
@@ -31,10 +32,20 @@ export function modelShortcutKey(scope: {
   if (scope.providerKey && scope.workspaceId) {
     return `qwen:model-shortcuts:managed:${digest(JSON.stringify([scope.providerKey, scope.workspaceId]))}`;
   }
+  return daemonShortcutKey('model', scope);
+}
+
+export function daemonShortcutKey(
+  kind: 'model' | 'skill',
+  scope: {
+    daemonBaseUrl?: string;
+    workspaceCwd?: string;
+  },
+) {
   if (scope.workspaceCwd && scope.daemonBaseUrl !== undefined) {
     const endpoint = normalizeDaemonBaseUrl(scope.daemonBaseUrl);
     if (!endpoint) return undefined;
-    return `qwen:model-shortcuts:daemon:${digest(JSON.stringify([...endpoint, scope.workspaceCwd]))}`;
+    return `qwen:${kind}-shortcuts:daemon:${digest(JSON.stringify([...endpoint, scope.workspaceCwd]))}`;
   }
   return undefined;
 }
@@ -120,11 +131,30 @@ function subscribe(refresh: () => void) {
   };
 }
 
+export function useShortcutPreferences(key?: string) {
+  const raw = useSyncExternalStore(
+    subscribe,
+    () => read(key),
+    () => null,
+  );
+  return useMemo(
+    () => ({
+      ...parse(raw),
+      toggleFavorite: (id: string) => {
+        if (key) update(key, id, true);
+      },
+    }),
+    [key, raw],
+  );
+}
+
 export interface ModelShortcutItem {
   id: string;
   label: string;
+  channelKey?: string;
   accessibleName?: string;
   section?: 'model.favorites' | 'model.recent' | 'model.section';
+  flat?: boolean;
   toggleFavorite?: () => void;
 }
 
@@ -134,13 +164,9 @@ export function useModelShortcuts(
   unavailable: Parameters<typeof appendUnavailableComposerModels>[1],
   routes?: ReadonlyMap<string, string>,
 ) {
-  const raw = useSyncExternalStore(
-    subscribe,
-    () => read(key),
-    () => null,
-  );
+  const preferences = useShortcutPreferences(key);
   return useMemo(() => {
-    const { favorites, recent } = parse(raw);
+    const { favorites, recent } = preferences;
     type ComposerModel = (typeof available)[number];
     type UnavailableModel = NonNullable<
       Parameters<typeof appendUnavailableComposerModels>[1]
@@ -165,7 +191,7 @@ export function useModelShortcuts(
       }),
     );
     const items: (ModelShortcutItem & (typeof catalog)[number])[] = [];
-    if (!key) return { items: catalog, shortcuts: [] };
+    if (!key) return catalog;
     const seenLabels = new Set<string>();
     const duplicateLabels = new Set<string>();
     for (const item of catalog) {
@@ -183,13 +209,14 @@ export function useModelShortcuts(
         ...item,
         section,
         accessibleName: duplicateLabels.has(item.label) ? item.id : undefined,
-        toggleFavorite: item.disabled ? undefined : () => update(key, id, true),
+        toggleFavorite: item.disabled
+          ? undefined
+          : () => preferences.toggleFavorite(id),
       });
     };
     favorites.forEach((id) => add(id, 'model.favorites'));
     recent.forEach((id) => add(id, 'model.recent'));
-    const shortcuts = items.slice(0, 4);
     for (const id of remaining.keys()) add(id, 'model.section');
-    return { items, shortcuts };
-  }, [key, raw, available, unavailable, routes]);
+    return items;
+  }, [key, preferences, available, unavailable, routes]);
 }

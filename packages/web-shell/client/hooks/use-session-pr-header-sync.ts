@@ -22,9 +22,14 @@ import type {
 import {
   loadSessionCatalogOnce,
   peekSessionCatalogSummary,
+  resolveSessionCatalogRouteKind,
   subscribeSessionCatalogWorkspacePages,
+  type SessionCatalogRouteCapabilities,
 } from '../session-catalog/session-catalog-store';
-import { canonicalSessionPrUrl } from '../utils/pr-command';
+import {
+  canonicalPrUrl,
+  canonicalSessionPrBindingUrl,
+} from '../utils/pr-command';
 
 export type SessionSummaryMergeSource = 'catalog' | 'status' | 'standalone';
 
@@ -119,10 +124,35 @@ function mergePrActivity(
       ...base,
       commentsObservedAt: other.commentsObservedAt,
     };
+    if (other.approvedBy !== undefined) {
+      nextActivity.approvedBy = [...other.approvedBy];
+    } else {
+      delete nextActivity.approvedBy;
+    }
+    if (other.approvedByTotal !== undefined) {
+      nextActivity.approvedByTotal = other.approvedByTotal;
+    } else {
+      delete nextActivity.approvedByTotal;
+    }
+    if (other.changesRequestedBy !== undefined) {
+      nextActivity.changesRequestedBy = [...other.changesRequestedBy];
+    } else {
+      delete nextActivity.changesRequestedBy;
+    }
+    if (other.changesRequestedByTotal !== undefined) {
+      nextActivity.changesRequestedByTotal = other.changesRequestedByTotal;
+    } else {
+      delete nextActivity.changesRequestedByTotal;
+    }
     if (other.latestComment !== undefined) {
       nextActivity.latestComment = other.latestComment;
     } else {
       delete nextActivity.latestComment;
+    }
+    if (other.verification !== undefined) {
+      nextActivity.verification = other.verification;
+    } else {
+      delete nextActivity.verification;
     }
     // The daemon advances `commentsObservedAt` only alongside a valid
     // thread-count observation (pr-watch-observation.ts), so the stamp and the
@@ -139,6 +169,18 @@ function mergePrActivity(
     } else {
       delete nextActivity.unresolvedReviewThreadsTruncated;
     }
+    if (other.unresolvedReviewThreadAuthors !== undefined) {
+      nextActivity.unresolvedReviewThreadAuthors =
+        other.unresolvedReviewThreadAuthors.map((entry) => ({ ...entry }));
+    } else {
+      delete nextActivity.unresolvedReviewThreadAuthors;
+    }
+    if (other.unresolvedReviewThreadAuthorsTotal !== undefined) {
+      nextActivity.unresolvedReviewThreadAuthorsTotal =
+        other.unresolvedReviewThreadAuthorsTotal;
+    } else {
+      delete nextActivity.unresolvedReviewThreadAuthorsTotal;
+    }
     return {
       usedPrevBase,
       activity: nextActivity,
@@ -148,7 +190,14 @@ function mergePrActivity(
 }
 
 function sessionPrIdentityKey(pr: DaemonSessionPrInfo): string {
-  return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
+  return `${pr.number}\0${canonicalSessionPrBindingUrl(pr.url)}`;
+}
+
+function canonicalDependencyDeliveryUrl(url: string): string {
+  const parsed = canonicalPrUrl(url);
+  return parsed
+    ? parsed.url.replace(/^http:/i, 'https:')
+    : canonicalSessionPrBindingUrl(url);
 }
 
 function mergeSingleStatusPr(
@@ -162,7 +211,10 @@ function mergeSingleStatusPr(
   // Same-number rebind to another repository: a frozen /status response still
   // pointing at the replaced URL must not overwrite the catalog's rebound PR
   // unless /status carries a provably newer activity stamp.
-  if (canonicalSessionPrUrl(prev.url) !== canonicalSessionPrUrl(next.url)) {
+  if (
+    canonicalSessionPrBindingUrl(prev.url) !==
+    canonicalSessionPrBindingUrl(next.url)
+  ) {
     return hasPrevObs && hasNextObs && nextObsMs > prevObsMs ? next : prev;
   }
   const { activity, usedPrevBase } = mergePrActivity(
@@ -199,7 +251,46 @@ function mergeSingleStatusPr(
   const issues = usedPrevBase
     ? (prev.issues ?? next.issues)
     : (next.issues ?? prev.issues);
-  return {
+  const statusSnapshotIsStale =
+    hasPrevObs && (!hasNextObs || prevObsMs > nextObsMs);
+  const nextProvidesFreshObservation =
+    hasNextObs && (!hasPrevObs || nextObsMs > prevObsMs);
+  const role = statusSnapshotIsStale
+    ? prev.role
+    : (next.role ?? (nextProvidesFreshObservation ? undefined : prev.role));
+  const prevDependencyTime = parseTimestampMs(prev.dependsOnPrsUpdatedAt);
+  const nextDependencyTime = parseTimestampMs(next.dependsOnPrsUpdatedAt);
+  let dependencySource: DaemonSessionPrInfo;
+  if (
+    Number.isFinite(prevDependencyTime) ||
+    Number.isFinite(nextDependencyTime)
+  ) {
+    if (prevDependencyTime > nextDependencyTime) {
+      dependencySource = prev;
+    } else if (nextDependencyTime > prevDependencyTime) {
+      dependencySource = next;
+    } else if (prev.dependsOnPrs && next.dependsOnPrs) {
+      dependencySource =
+        JSON.stringify(prev.dependsOnPrs) <= JSON.stringify(next.dependsOnPrs)
+          ? prev
+          : next;
+    } else if (!prev.dependsOnPrs && !next.dependsOnPrs) {
+      dependencySource = prev;
+    } else {
+      dependencySource = prev.dependsOnPrs ? prev : next;
+    }
+  } else {
+    dependencySource = statusSnapshotIsStale ? prev : next;
+  }
+  const delivery =
+    (source === 'create' || source === 'worktree') &&
+    role !== 'review' &&
+    role !== 'verify';
+  const dependsOnPrs = delivery ? dependencySource.dependsOnPrs : undefined;
+  const dependsOnPrsUpdatedAt = delivery
+    ? dependencySource.dependsOnPrsUpdatedAt
+    : undefined;
+  const merged: DaemonSessionPrInfo = {
     ...prev,
     ...next,
     ...(state !== undefined ? { state } : {}),
@@ -207,6 +298,16 @@ function mergeSingleStatusPr(
     ...(source !== undefined ? { source } : {}),
     ...(issues !== undefined ? { issues } : {}),
   };
+  delete merged.role;
+  if (role !== undefined) merged.role = role;
+  if (dependsOnPrs === undefined) delete merged.dependsOnPrs;
+  else {
+    merged.dependsOnPrs = dependsOnPrs;
+    merged.url = canonicalDependencyDeliveryUrl(dependencySource.url);
+  }
+  if (dependsOnPrsUpdatedAt === undefined) delete merged.dependsOnPrsUpdatedAt;
+  else merged.dependsOnPrsUpdatedAt = dependsOnPrsUpdatedAt;
+  return merged;
 }
 
 /**
@@ -338,6 +439,7 @@ export function mergeSessionSummary(
   const branch =
     source === 'catalog' ? (next.branch ?? prev.branch) : next.branch;
   const displayName = next.displayName ?? prev.displayName;
+  const retryStatus = next.retryStatus;
   const merged: DaemonSessionSummary = {
     ...prev,
     ...next,
@@ -347,6 +449,11 @@ export function mergeSessionSummary(
     branch,
     displayName,
   };
+  if (retryStatus === undefined) {
+    delete merged.retryStatus;
+  } else {
+    merged.retryStatus = retryStatus;
+  }
   return summariesEqual(prev, merged) ? prev : merged;
 }
 
@@ -462,9 +569,16 @@ function fetchStandaloneStatus(
 
 interface RestoreSessionStatusOptions extends SessionStatusSetters {
   sessionContextKind: string | undefined;
+  capabilities?: SessionCatalogRouteCapabilities;
   connectionStatus: string;
   loadingTranscript: boolean | undefined;
   catchingUp: boolean | undefined;
+  /**
+   * When true (freshly created empty session), skip the follow-up full
+   * `GET /workspaces/:ws/sessions?pageSize=200` catalog scan because the
+   * session was already seeded locally by `sessionCreated`.
+   */
+  freshEmptySession?: boolean;
   setWorktreeResolvedSessionId: Dispatch<SetStateAction<string | undefined>>;
 }
 
@@ -485,6 +599,7 @@ export function restoreSessionStatusSummary(
     connectionStatus,
     loadingTranscript,
     catchingUp,
+    freshEmptySession,
     setCurrentSessionSummary,
     setSessionWorktree,
     setSessionBranch,
@@ -517,11 +632,15 @@ export function restoreSessionStatusSummary(
       if (isCurrentRequest()) {
         applyStatusSummary(options, sessionId, summary, !isLive);
       }
-      if (isLive) return;
+      if (isLive || freshEmptySession) return;
       return loadSessionCatalogOnce(
         client,
         {
-          routeKind: 'legacy',
+          routeKind: resolveSessionCatalogRouteKind(
+            client,
+            options.capabilities,
+            summary.workspaceCwd,
+          ),
           workspaceCwd: summary.workspaceCwd,
           options: { pageSize: 200 },
         },

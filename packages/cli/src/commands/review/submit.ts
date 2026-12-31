@@ -2276,6 +2276,36 @@ function submit(
     comments: reviewComments,
   };
 
+  // On the commentOnly lane, carried-reply thread diversion only runs in the
+  // non-commentOnly branch above, so `post.comments` stays 1:1 with
+  // `floorKeptIndices` (the pre-compose indices remaining after floor
+  // enforcement). HTTP 422 anchor recovery maps invalid post indices back to
+  // `preComposePayload.comments` through `floorKeptIndices`; assert that
+  // bijection here so any future pre-recovery diversion fails loudly instead
+  // of silently shifting indices.
+  if (commentOnly) {
+    const preComments = preComposePayload.comments ?? [];
+    if (
+      post.comments.length !== floorKeptIndices.length ||
+      floorKeptIndices.some((preIndex, postIndex) => {
+        const preComment = preComments[preIndex];
+        const postComment = post.comments[postIndex];
+        return (
+          preComment === undefined ||
+          postComment === undefined ||
+          preComment.path !== postComment.path ||
+          !Object.is(preComment.line, postComment.line)
+        );
+      })
+    ) {
+      throw new Error(
+        `COMMENT-only post.comments (${post.comments.length}) diverged from ` +
+          `floorKeptIndices (${floorKeptIndices.length}); HTTP 422 anchor ` +
+          `recovery requires a 1:1 index mapping.`,
+      );
+    }
+  }
+
   const target = aoneWrite
     ? `a1 repo mr comment create --mr ${args.pr} --repo ${args.repo}` +
       ` (${finalComments.length} inline + summary` +
@@ -2610,8 +2640,14 @@ function submit(
     let discardedSuggestions = 0;
     for (const postIndex of invalidPostIndices) {
       const preIndex = floorKeptIndices[postIndex];
-      const comment = preComments[preIndex];
-      if (preIndex === undefined || comment === undefined) continue;
+      const comment =
+        preIndex === undefined ? undefined : preComments[preIndex];
+      if (preIndex === undefined || comment === undefined) {
+        throw new Error(
+          `COMMENT-only 422 anchor recovery lost 1:1 index mapping at ` +
+            `postIndex=${postIndex} (preIndex=${String(preIndex)}).`,
+        );
+      }
       invalidPreIndices.add(preIndex);
       if (severityOf(comment) === 'critical') {
         relocatedCriticals.push(relocatedCriticalEntry(comment, true));

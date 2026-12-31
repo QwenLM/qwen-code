@@ -4,6 +4,7 @@ import {
   type HTMLAttributes,
   type ReactElement,
   type ReactNode,
+  type Ref,
 } from 'react';
 import { FolderClosedIcon, FolderOpenIcon } from 'lucide-react';
 import {
@@ -38,7 +39,9 @@ export interface WorkspaceGroupProps {
   labelTitle?: string;
   renderHeader?: (open: boolean) => ReactNode;
   headerActions?: ReactNode;
-  headerRowProps?: HTMLAttributes<HTMLDivElement>;
+  headerRowProps?: HTMLAttributes<HTMLDivElement> & {
+    [key: `data-${string}`]: string | undefined;
+  };
   dragHandleProps?: Pick<
     HTMLAttributes<HTMLButtonElement>,
     'draggable' | 'onDragStart' | 'onDragEnd'
@@ -51,12 +54,15 @@ export interface WorkspaceGroupProps {
   renderBody?: boolean;
   /** Keep the body mounted but hidden (display: none). */
   bodyHidden?: boolean;
+  listRef?: Ref<HTMLDivElement>;
   listScope?: string | null;
   isEmpty?: boolean;
   emptyLabel?: string;
   /** Replaces the standard empty paragraph (e.g. a large icon empty state). */
   emptyNode?: ReactNode;
   showMore?: ShowMoreButtonProps;
+  /** Optional footer slot rendered after `showMore` inside the session list. */
+  footer?: ReactNode;
   children?: ReactNode;
 }
 
@@ -87,11 +93,13 @@ export function WorkspaceGroup({
   wrapHeader,
   renderBody = true,
   bodyHidden = false,
+  listRef,
   listScope = null,
   isEmpty = false,
   emptyLabel,
   emptyNode,
   showMore,
+  footer,
   children,
 }: WorkspaceGroupProps) {
   const [internalExpanded, setInternalExpanded] = useState(() =>
@@ -117,6 +125,7 @@ export function WorkspaceGroup({
 
   const { className: headerRowClassName, ...headerRowRest } =
     headerRowProps ?? {};
+  const { className: sectionClassName, ...sectionRest } = sectionProps ?? {};
   const Icon = headerExpanded ? FolderOpenIcon : FolderClosedIcon;
   const headerRow = (
     <div
@@ -153,10 +162,14 @@ export function WorkspaceGroup({
   );
 
   return (
-    <div className={styles.section} {...sectionProps}>
+    <div
+      className={[styles.section, sectionClassName].filter(Boolean).join(' ')}
+      {...sectionRest}
+    >
       {hideHeader ? null : wrapHeader ? wrapHeader(headerRow) : headerRow}
       {renderBody && open && !disabled && (
         <SessionList
+          ref={listRef}
           scope={listScope}
           className={styles.sessions}
           style={bodyHidden ? { display: 'none' } : undefined}
@@ -168,6 +181,7 @@ export function WorkspaceGroup({
                 <div className={styles.empty}>{emptyLabel}</div>
               ) : null))}
           {showMore && <ShowMoreButton {...showMore} />}
+          {footer}
         </SessionList>
       )}
     </div>

@@ -23,7 +23,14 @@ import {
   type DaemonSessionSummary,
   type DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
-import { ChevronDown, FileText, LoaderCircle, Plus, X } from 'lucide-react';
+import {
+  ChevronDown,
+  FileText,
+  LoaderCircle,
+  Paperclip,
+  Plus,
+  X,
+} from 'lucide-react';
 import { useVSCode } from './hooks/useVSCode.js';
 import { QwenOnboarding } from './components/QwenOnboarding.js';
 import {
@@ -44,6 +51,11 @@ import {
 } from './utils/copyTranscript.js';
 import { resolveFileLinkFromAnchor } from './utils/fileLinks.js';
 import { isDiscontinuedModel } from './utils/discontinuedModel.js';
+import {
+  DAEMON_PROXY_TRANSPORT,
+  type DaemonTransportMode,
+} from './daemonProxyProtocol.js';
+import { createWebviewDaemonProxyFetch } from './utils/daemonProxyFetch.js';
 
 const SESSION_SWITCH_TIMEOUT_MS = 15_000;
 const SESSION_SWITCH_MIN_VISIBLE_MS = 120;
@@ -268,6 +280,7 @@ function readTheme(): WebShellTheme {
 interface RuntimeConfig {
   baseUrl: string;
   token?: string;
+  daemonTransport?: DaemonTransportMode;
   clientId?: string;
   workspaceCwd?: string;
   subscriptionEnabled?: boolean;
@@ -469,18 +482,34 @@ export function EmbeddedApp() {
   const webShellPermissionRequestIdRef = useRef<string | undefined>(undefined);
   const focusedPermissionRequestIdRef = useRef<string | undefined>(undefined);
   const contextMenuRowKeyRef = useRef<string | null>(null);
+  const [bootstrapGeneration, setBootstrapGeneration] = useState(0);
   const daemonBaseUrl = runtime?.baseUrl;
   const daemonToken = runtime?.token;
+  const daemonTransport = runtime?.daemonTransport;
+  const daemonProxy = useMemo(() => {
+    // Re-create on each bootstrap so proxy mode (where baseUrl/token stay
+    // constant) disposes stale requests and rebuilds DaemonWorkspaceProvider.
+    if (daemonTransport !== DAEMON_PROXY_TRANSPORT || bootstrapGeneration < 0) {
+      return null;
+    }
+    return createWebviewDaemonProxyFetch(vscode);
+  }, [daemonTransport, bootstrapGeneration, vscode]);
+  useEffect(() => {
+    daemonProxy?.attach();
+    return () => daemonProxy?.dispose();
+  }, [daemonProxy]);
+  const daemonFetch = daemonProxy?.fetch;
   const daemonClient = useMemo(
     () =>
       daemonBaseUrl
         ? new DaemonClient({
             baseUrl: daemonBaseUrl,
             token: daemonToken,
+            ...(daemonFetch ? { fetch: daemonFetch } : {}),
             subscriptionPaywallScene: 'plugin',
           })
         : null,
-    [daemonBaseUrl, daemonToken],
+    [daemonBaseUrl, daemonToken, daemonFetch],
   );
 
   const authRequest = useRef<AbortController | null>(null);
@@ -1109,6 +1138,7 @@ export function EmbeddedApp() {
         setSessionListLoading(false);
         setSessionListError(undefined);
         setSessionListNotice(undefined);
+        setBootstrapGeneration((current) => current + 1);
         setRuntime(nextRuntime);
       } else if (message.type === 'webShellBootstrapError') {
         const errorData = message.data as {
@@ -1974,8 +2004,10 @@ export function EmbeddedApp() {
         )
       ) : (
         <WebShellWithProviders
+          clientType="vscode"
           baseUrl={runtime.baseUrl}
           token={runtime.token}
+          fetch={daemonFetch}
           clientId={runtime.clientId}
           lockWorkspaceCwd={runtime.workspaceCwd}
           sessionId={runtime.sessionId}
@@ -2056,6 +2088,7 @@ export function EmbeddedApp() {
           askUserFreeTextLabel={t('askUser.other')}
           additionalSlashCommands={slashCommands}
           hiddenSlashCommands={[...VSCODE_HIDDEN_SLASH_COMMANDS]}
+          hiddenSlashCommandScope="builtins"
           onSlashCommand={({ command, input }) => {
             if (command === 'auth' || command === 'login') {
               void openAuthentication();
@@ -2358,8 +2391,8 @@ export function EmbeddedApp() {
                 <button
                   type="button"
                   className="qwen-vscode-toolbar-button"
-                  title={t('composer.addContext')}
-                  aria-label={t('composer.addContext')}
+                  title={t('composer.attachFile')}
+                  aria-label={t('composer.attachFile')}
                   disabled={disabled}
                   onClick={() =>
                     vscode.postMessage({ type: 'attachFile', data: {} })
@@ -2380,7 +2413,7 @@ export function EmbeddedApp() {
                     cursor: disabled ? 'default' : 'pointer',
                   }}
                 >
-                  <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <Paperclip size={15} strokeWidth={1.75} aria-hidden="true" />
                 </button>
                 {activeFile && (
                   <button

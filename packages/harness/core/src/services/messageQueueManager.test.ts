@@ -22,12 +22,16 @@ import {
   hasCommandsInQueue,
   clearCommandQueue,
   getCommandQueue,
+  getSessionCommandQueue,
+  updateQueuedCommandById,
   recheckCommandQueue,
   isSlashCommand,
   getCommandQueueSnapshot,
   getCommandQueueLength,
   getCommandQueueRevision,
   subscribeToCommandQueue,
+  subscribeCommandQueueChanges,
+  type CommandQueueChangeEvent,
   setInFlightDrainBatch,
   clearInFlightDrainBatch,
   someInFlightDrainCommand,
@@ -572,9 +576,21 @@ describe('messageQueueManager', () => {
       expect(
         isSlashCommand({ prompt: '  /compact  ', commandMode: 'prompt' }),
       ).toBe(true);
+      expect(
+        isSlashCommand({
+          prompt: '/apps/web:deploy staging',
+          commandMode: 'prompt',
+        }),
+      ).toBe(true);
     });
 
     it('should return false for non-slash commands', () => {
+      expect(
+        isSlashCommand({
+          prompt: '/src/main.ts:12:3 看下这里',
+          commandMode: 'prompt',
+        }),
+      ).toBe(false);
       expect(isSlashCommand({ prompt: 'hello', commandMode: 'prompt' })).toBe(
         false,
       );
@@ -671,6 +687,121 @@ describe('messageQueueManager', () => {
       _resetQueueForTest();
 
       expect(consumeCancelPending('message-uuid')).toBe(false);
+    });
+  });
+
+  describe('getSessionCommandQueue', () => {
+    it('isolates main-thread commands by sessionId and excludes subagent commands', () => {
+      enqueue({ prompt: 'a1', commandMode: 'prompt', sessionId: 's1', queueId: 'q1' });
+      enqueue({ prompt: 'b1', commandMode: 'prompt', sessionId: 's2', queueId: 'q2' });
+      enqueue({ prompt: 'sub', commandMode: 'prompt', sessionId: 's1', targetAgentId: 'child', queueId: 'q3' });
+      enqueue({ prompt: 'unscoped', commandMode: 'prompt', queueId: 'q4' });
+      enqueue({ prompt: 'a2', commandMode: 'prompt', sessionId: 's1', queueId: 'q5' });
+
+      expect(getSessionCommandQueue('s1').map((c) => c.queueId)).toEqual(['q1', 'q5']);
+      expect(getSessionCommandQueue('s2').map((c) => c.queueId)).toEqual(['q2']);
+      expect(
+        getSessionCommandQueue('s1', { includeUnscoped: true }).map((c) => c.queueId),
+      ).toEqual(['q1', 'q4', 'q5']);
+    });
+  });
+
+  describe('updateQueuedCommandById', () => {
+    it('updates a queued command in place while preserving FIFO order, queueId, and sessionId', () => {
+      enqueue({ prompt: 'first', commandMode: 'prompt', sessionId: 's1', queueId: 'q1' });
+      enqueue({ prompt: 'second', commandMode: 'prompt', sessionId: 's1', queueId: 'q2' });
+      const revBefore = getCommandQueueRevision();
+
+      const updated = updateQueuedCommandById('q1', (cmd) => ({
+        ...cmd,
+        prompt: 'first-edited',
+        queueId: 'hijack',
+        sessionId: 'other',
+      }));
+
+      expect(updated).toMatchObject({
+        queueId: 'q1',
+        sessionId: 's1',
+        prompt: 'first-edited',
+      });
+      expect(getCommandQueueRevision()).toBe(revBefore + 1);
+      expect(getSessionCommandQueue('s1')).toMatchObject([
+        { queueId: 'q1', sessionId: 's1', prompt: 'first-edited' },
+        { queueId: 'q2', sessionId: 's1', prompt: 'second' },
+      ]);
+    });
+
+    it('returns undefined when queueId is empty or absent', () => {
+      expect(updateQueuedCommandById('', (c) => c)).toBeUndefined();
+      expect(updateQueuedCommandById('q-missing', (c) => c)).toBeUndefined();
+    });
+  });
+
+  describe('subscribeCommandQueueChanges', () => {
+    it('emits typed reasons for enqueued, edited, removed, and consumed mutations', () => {
+      const events: CommandQueueChangeEvent[] = [];
+      const unsub = subscribeCommandQueueChanges((e) => events.push(e));
+
+      enqueue({ prompt: 'a', commandMode: 'prompt', sessionId: 's1', queueId: 'q1' });
+      updateQueuedCommandById('q1', (c) => ({ ...c, prompt: 'a2' }));
+      enqueue({ prompt: 'b', commandMode: 'prompt', sessionId: 's1', queueId: 'q2' });
+      removeByFilter((c) => c.queueId === 'q2');
+      dequeue((c) => c.sessionId === 's1');
+
+      expect(events).toEqual([
+        { reason: 'enqueued', sessionId: 's1', queueIds: ['q1'] },
+        { reason: 'edited', sessionId: 's1', queueIds: ['q1'] },
+        { reason: 'enqueued', sessionId: 's1', queueIds: ['q2'] },
+        { reason: 'removed', sessionId: 's1', queueIds: ['q2'] },
+        { reason: 'consumed', sessionId: 's1', queueIds: ['q1'] },
+      ]);
+
+      unsub();
+      enqueue({ prompt: 'c', commandMode: 'prompt', sessionId: 's1', queueId: 'q3' });
+      expect(events).toHaveLength(5);
+    });
+
+    it('distinguishes remove(cmds, "consumed") from default remove(cmds) and groups clears by session', () => {
+      const events: CommandQueueChangeEvent[] = [];
+      subscribeCommandQueueChanges((e) => events.push(e));
+
+      enqueue({ prompt: 'm1', commandMode: 'prompt', sessionId: 's1', queueId: 'q1' });
+      const [stored] = getCommandQueue();
+      remove([stored!], 'consumed');
+
+      enqueue({ prompt: 's1-item', commandMode: 'prompt', sessionId: 's1', queueId: 'q2' });
+      enqueue({ prompt: 's2-item', commandMode: 'prompt', sessionId: 's2', queueId: 'q3' });
+      clearCommandQueue();
+
+      expect(events).toEqual([
+        { reason: 'enqueued', sessionId: 's1', queueIds: ['q1'] },
+        { reason: 'consumed', sessionId: 's1', queueIds: ['q1'] },
+        { reason: 'enqueued', sessionId: 's1', queueIds: ['q2'] },
+        { reason: 'enqueued', sessionId: 's2', queueIds: ['q3'] },
+        { reason: 'removed', sessionId: 's1', queueIds: ['q2'] },
+        { reason: 'removed', sessionId: 's2', queueIds: ['q3'] },
+      ]);
+    });
+
+    it('isolates exceptions thrown by change listeners so core queue mutations never fail', () => {
+      const seen: CommandQueueChangeEvent[] = [];
+      subscribeCommandQueueChanges(() => {
+        throw new Error('listener boom');
+      });
+      subscribeCommandQueueChanges((event) => seen.push(event));
+
+      expect(() =>
+        enqueue({
+          prompt: 'safe',
+          commandMode: 'prompt',
+          sessionId: 's1',
+          queueId: 'q-safe',
+        }),
+      ).not.toThrow();
+      expect(getCommandQueue()).toHaveLength(1);
+      expect(seen).toEqual([
+        { reason: 'enqueued', sessionId: 's1', queueIds: ['q-safe'] },
+      ]);
     });
   });
 });

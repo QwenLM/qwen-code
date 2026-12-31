@@ -88,6 +88,7 @@ fn is_export_droppable_internal_system_subtype(subtype: &str) -> bool {
             | "microcompaction"
             | "memory_catalog_snapshot"
             | "permission_context_snapshot"
+            | "input_rejected"
             | "session_clear"
             | "ui_telemetry"
             | "at_command"

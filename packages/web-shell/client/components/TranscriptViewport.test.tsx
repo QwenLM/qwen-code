@@ -54,7 +54,7 @@ vi.mock('../daemon-react-sdk', () => ({
 }));
 vi.mock('../i18n', () => {
   const t = (key: string) => key;
-  return { useI18n: () => ({ t }) };
+  return { useI18n: () => ({ t, language: 'en' }) };
 });
 vi.mock('./MessageList', () => ({
   MessageList: forwardRef<MessageListHandle, MessageListProps>(
@@ -210,6 +210,7 @@ async function setup(supported = true, cursorOnly = false, turnCount = 4) {
     ],
     sourceSessionId: 'session',
     onSourceOpen: vi.fn(),
+    userShellActions: { onRerunCommand: vi.fn() },
     sessionViewportComponent: DaemonTranscriptViewport,
   };
   act(() => root!.render(<TranscriptViewport {...props} ref={ref} />));
@@ -234,6 +235,68 @@ async function setup(supported = true, cursorOnly = false, turnCount = 4) {
 }
 
 describe('TranscriptViewport', () => {
+  it('only mounts loaded ACP history for the active live session without pagination', async () => {
+    const { props, legacyLoad, getTranscriptPage } = await setup();
+    const text =
+      'data-result/v1 {"columns":[{"name":"n","type":"int"}],"rows":[[1]],"truncated":false,"displaySql":"select 1"}';
+    const messages: Message[] = [
+      {
+        role: 'tool_group',
+        id: 'group',
+        tools: [
+          {
+            callId: 'one',
+            toolName: 'query',
+            status: 'completed',
+            content: [{ type: 'content', content: { type: 'text', text } }],
+          },
+        ],
+      },
+    ];
+    function render(
+      sourceSessionId: string,
+      hasOlderHistory = false,
+      overrides: Partial<TranscriptViewportProps> = {},
+    ) {
+      act(() =>
+        root!.render(
+          <TranscriptViewport
+            {...props}
+            {...overrides}
+            messages={messages}
+            sourceSessionId={sourceSessionId}
+            hasOlderHistory={hasOlderHistory}
+          />,
+        ),
+      );
+    }
+    render('session');
+    expect(container!.querySelector('summary')?.textContent).toContain(
+      'Analysis history',
+    );
+    expect(container!.querySelector('code')?.textContent).toBe('select 1');
+    act(() => container!.querySelector('summary')!.click());
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label^="Jump"]')!
+        .click(),
+    );
+    expect(container!.querySelector('details')?.open).toBe(false);
+    act(() => container!.querySelector('summary')!.click());
+    render('session', false, { workspaceCwd: '/other' });
+    expect(container!.querySelector('details')?.open).toBe(false);
+    render('session', false, { catchingUp: true });
+    expect(container!.querySelector('summary')).toBeNull();
+    render('session', false, { mcpAppSessionId: 'other' });
+    expect(container!.querySelector('summary')).toBeNull();
+    render('other');
+    expect(container!.querySelector('summary')).toBeNull();
+    render('session', true);
+    expect(container!.querySelector('summary')).toBeNull();
+    expect(legacyLoad).not.toHaveBeenCalled();
+    expect(getTranscriptPage).not.toHaveBeenCalled();
+  });
+
   it('centers navigation for approval footers without treating them as tool approvals', async () => {
     const { props } = await setup(true, false, 6);
     for (const approvalOverlayActive of [false, true, false]) {
@@ -454,6 +517,60 @@ describe('TranscriptViewport', () => {
       ).toBe(count >= 4);
     },
   );
+  it('does not undo a wheel scroll that lands after a newer page commits', async () => {
+    const { client, click, getTranscriptPage } = await setup();
+    getTranscriptPage.mockResolvedValueOnce({
+      v: 1,
+      sessionId: 'session',
+      events: [],
+      targetRecordId: 'old',
+      hasOlder: false,
+      hasMore: true,
+      nextCursor: 'next',
+    });
+    await click('history.openEarlier');
+    client.materializeTranscriptEvents = () => ({
+      blocks: [
+        {
+          id: 'next',
+          kind: 'user',
+          text: 'next',
+          sourceRecordIds: ['next'],
+          createdAt: 2,
+          updatedAt: 2,
+          clientReceivedAt: 2,
+        },
+      ],
+      nextBlockOrdinal: 3,
+      encounteredRecordIds: ['next'],
+    });
+    const list = container!.querySelector<HTMLElement>(
+      '[data-web-shell-message-list]',
+    )!;
+    Object.defineProperties(list, {
+      clientHeight: { value: 600 },
+      scrollHeight: { value: 1200 },
+    });
+    list.scrollTop = 500;
+    const first = list.querySelector<HTMLElement>('[data-source-block-ids]')!;
+    vi.spyOn(first, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 500 - list.scrollTop, 400, 300),
+    );
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+      frames.push(cb),
+    );
+    await click('history.loadNewer');
+    expect(list.querySelectorAll('[data-source-block-ids]')).toHaveLength(2);
+    expect(frames.length).toBeGreaterThan(0);
+    list.scrollTop += 80;
+    act(() => {
+      list.dispatchEvent(new Event('scroll'));
+      for (const cb of frames.splice(0)) cb(0);
+    });
+    expect(list.scrollTop).toBe(580);
+  });
+
   it('pins the visible child of an expanded cross-page tool group', async () => {
     const { store, client, click, getTranscriptPage } = await setup();
     let toolId = 'newer-tool';
@@ -573,6 +690,7 @@ describe('TranscriptViewport', () => {
     expect(observed.props?.sourceSessionId).toBeUndefined();
     expect(observed.props?.hookStatisticsSessionId).toBe('session');
     expect(observed.props?.onSourceOpen).toBeUndefined();
+    expect(observed.props?.userShellActions).toBeUndefined();
     const historical = observed.props?.messages;
     const nextLive: Message[] = [
       ...live,
@@ -590,6 +708,7 @@ describe('TranscriptViewport', () => {
     expect(observed.props?.sourceEntries).toBe(props.sourceEntries);
     expect(observed.props?.sourceSessionId).toBe('session');
     expect(observed.props?.onSourceOpen).toBe(props.onSourceOpen);
+    expect(observed.props?.userShellActions).toBe(props.userShellActions);
   });
 
   it('preserves the original loader with turn navigation enabled', async () => {

@@ -1,6 +1,14 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 export const CARE_MODE_STORAGE_KEY = 'qwen-code-web-shell-care-mode';
 export const CARE_MODE_ATTRIBUTE = 'data-web-shell-care-mode';
 export const CARE_MODE_CHANGE_EVENT = 'qwen-web-shell-care-mode-change';
+/** Minimum effective font scale enforced while Care Mode is active (matches xlarge). */
+export const CARE_MODE_MIN_FONT_SCALE = 1.3;
 
 export interface CareModeStorageLike {
   getItem(key: string): string | null;

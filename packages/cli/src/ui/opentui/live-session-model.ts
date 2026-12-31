@@ -276,6 +276,7 @@ function foldLiveEventData(
             text: ev.text,
             recallText: ev.recallText,
             promptId: ev.promptId,
+            ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
             sentToModel: ev.sentToModel,
           };
           return items;
@@ -299,6 +300,7 @@ function foldLiveEventData(
         text: ev.text,
         ...(ev.recallText === undefined ? {} : { recallText: ev.recallText }),
         promptId: ev.promptId,
+        ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
         sentToModel: ev.sentToModel,
         ...(ev.historyId === undefined ? {} : { historyId: ev.historyId }),
       });
@@ -355,6 +357,7 @@ function foldLiveEventData(
         items[i] = {
           ...t,
           tool: ev.tool,
+          ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
           title: ev.title,
           confirm: t.confirm === 'pending' ? 'approved' : t.confirm,
         };
@@ -367,6 +370,7 @@ function foldLiveEventData(
         id: ev.id,
         ...(i >= 0 ? { renderId: nid('tool-card') } : {}),
         tool: ev.tool,
+        ...(ev.skillActivation && { skillActivation: ev.skillActivation }),
         title: ev.title,
         output: '',
         done: false,
@@ -783,6 +787,130 @@ export function rewindBoundaryHistory(
   });
 }
 
+function hasOpenStreamingTail(items: readonly LiveHistoryItem[]): boolean {
+  const last = items[items.length - 1];
+  if (!last) return false;
+  return (
+    (last.kind === 'assistant' && last.streaming) ||
+    (last.kind === 'thinking' && !last.done)
+  );
+}
+
+function closeOpenTail(
+  prev: readonly LiveHistoryItem[],
+): readonly LiveHistoryItem[] {
+  if (!hasOpenStreamingTail(prev)) return prev;
+  return foldLiveEventData(foldLiveEventData(prev, { type: 'segment-end' }), {
+    type: 'thinking-end',
+  });
+}
+
+function captureCanonicalItems(
+  next: readonly LiveHistoryItem[],
+  source: CanonicalHistoryItem,
+  historyDisplay: OpenTuiStreamEvent['historyDisplay'],
+): LiveHistoryItem[] {
+  return next.map((item) => ({
+    ...item,
+    ...(item.kind === 'tool'
+      ? { renderId: item.renderId ?? `history-${source.id}` }
+      : {}),
+    historyId: source.id,
+    canonicalHistoryItem: source,
+    ...(historyDisplay ? { display: historyDisplay } : {}),
+  }));
+}
+
+/**
+ * Batch fold for session resume / switch / preview: avoids O(N^2) repeated
+ * array clones and scans when folding sequential canonical history events.
+ */
+export function foldLiveEvents(
+  initial: readonly LiveHistoryItem[],
+  events: readonly OpenTuiStreamEvent[],
+): readonly LiveHistoryItem[] {
+  let items: LiveHistoryItem[] = [...initial];
+  const seenCanonicalIds = new Set<number>();
+  for (const item of items) {
+    const id = item.canonicalHistoryItem?.id;
+    if (id !== undefined) seenCanonicalIds.add(id);
+  }
+
+  for (const event of events) {
+    const source =
+      event.type === 'canonical-history-replace'
+        ? undefined
+        : event.canonicalHistoryItem;
+    if (source) {
+      if (source.id <= nextCanonicalId) nextCanonicalId = source.id - 1;
+      const tailId = items[items.length - 1]?.canonicalHistoryItem?.id;
+      if (!seenCanonicalIds.has(source.id)) {
+        if (hasOpenStreamingTail(items)) {
+          items = [...closeOpenTail(items)];
+        }
+        const folded =
+          event.type === 'canonical-history'
+            ? [
+                {
+                  kind: 'info' as const,
+                  id: nid('canonical'),
+                  text: '',
+                  canonicalOnly: true as const,
+                  ...(isSyntheticHistoryItem(source)
+                    ? {}
+                    : { historyIsSynthetic: false as const }),
+                },
+              ]
+            : foldLiveEventData([], event);
+        items.push(
+          ...captureCanonicalItems(folded, source, event.historyDisplay),
+        );
+        seenCanonicalIds.add(source.id);
+        continue;
+      }
+      if (tailId === source.id) {
+        let blockStart = items.length - 1;
+        while (
+          blockStart > 0 &&
+          items[blockStart - 1]?.canonicalHistoryItem?.id === source.id
+        ) {
+          blockStart--;
+        }
+        // Only take the tail fast path when no earlier non-contiguous item
+        // shares this canonical id.
+        let hasEarlier = false;
+        for (let i = 0; i < blockStart; i++) {
+          if (items[i]?.canonicalHistoryItem?.id === source.id) {
+            hasEarlier = true;
+            break;
+          }
+        }
+        if (!hasEarlier) {
+          const block = items.slice(blockStart);
+          items.length = blockStart;
+          const folded =
+            event.type === 'canonical-history'
+              ? block
+              : foldLiveEventData(block, event);
+          items.push(
+            ...captureCanonicalItems(folded, source, event.historyDisplay),
+          );
+          continue;
+        }
+      }
+    }
+
+    const folded = foldLiveEvent(items, event);
+    items = [...folded];
+    seenCanonicalIds.clear();
+    for (const item of items) {
+      const id = item.canonicalHistoryItem?.id;
+      if (id !== undefined) seenCanonicalIds.add(id);
+    }
+  }
+  return items;
+}
+
 export function foldLiveEvent(
   prev: readonly LiveHistoryItem[],
   event: OpenTuiStreamEvent,
@@ -836,18 +964,22 @@ export function foldLiveEvent(
     const previous =
       prev.at(-1)?.canonicalHistoryItem?.id === source.id
         ? prev
-        : foldLiveEventData(foldLiveEventData(prev, { type: 'segment-end' }), {
-            type: 'thinking-end',
-          });
+        : closeOpenTail(prev);
     const first = previous.findIndex(
       (item) => item.canonicalHistoryItem?.id === source.id,
     );
-    const block = previous.filter(
-      (item) => item.canonicalHistoryItem?.id === source.id,
-    );
-    const retained = previous.filter(
-      (item) => item.canonicalHistoryItem?.id !== source.id,
-    );
+    const block =
+      first < 0
+        ? []
+        : previous.filter(
+            (item) => item.canonicalHistoryItem?.id === source.id,
+          );
+    const retained =
+      first < 0
+        ? previous
+        : previous.filter(
+            (item) => item.canonicalHistoryItem?.id !== source.id,
+          );
     const next =
       event.type === 'canonical-history'
         ? block.length
@@ -864,15 +996,7 @@ export function foldLiveEvent(
               },
             ]
         : foldLiveEventData(block, event);
-    const captured = next.map((item) => ({
-      ...item,
-      ...(item.kind === 'tool'
-        ? { renderId: item.renderId ?? `history-${source.id}` }
-        : {}),
-      historyId: source.id,
-      canonicalHistoryItem: source,
-      ...(event.historyDisplay ? { display: event.historyDisplay } : {}),
-    }));
+    const captured = captureCanonicalItems(next, source, event.historyDisplay);
     const index = first < 0 ? retained.length : first;
     return [...retained.slice(0, index), ...captured, ...retained.slice(index)];
   }
@@ -970,6 +1094,9 @@ function retainNativeCanonicalHistory(
         text: event.text,
         promptId: event.promptId,
         sentToModel: event.sentToModel,
+        ...(event.skillActivation && {
+          skillActivation: event.skillActivation,
+        }),
       });
       break;
     case 'text': {

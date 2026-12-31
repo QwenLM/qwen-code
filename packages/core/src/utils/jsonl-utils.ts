@@ -213,7 +213,7 @@ export function parseLineTolerant<T>(line: string, filePath: string): T[] {
   return parseLineTolerantWithIntegrity<T>(line, filePath).records;
 }
 
-async function closeLineReader(
+export async function closeLineReader(
   rl: readline.Interface | undefined,
   fileStream: Readable | undefined,
 ): Promise<void> {

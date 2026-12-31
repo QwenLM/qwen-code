@@ -14,27 +14,27 @@ import type { Config } from './config.js';
 
 export type Waiter = (signal: AbortSignal) => Promise<boolean>;
 
-export function getWaiter(config: Config, waiter: Waiter | undefined) {
+export function canDeclareAsyncQuestions(config: Config): boolean {
   if (
-    !waiter ||
-    !config.getAsyncUserQuestionHostSupported() ||
+    !config.getAsyncUserQuestionHostSupported?.() ||
     config.getApprovalMode() === ApprovalMode.PLAN ||
     isSubagentLikeExecutionContext()
   ) {
-    return undefined;
+    return false;
   }
   const permissions = config.getPermissionManager();
-  if (
-    permissions?.findMatchingDenyRule({
+  return (
+    !permissions?.findMatchingDenyRule({
       toolName: ToolNames.ASK_USER_QUESTION,
-    }) ||
-    permissions?.findMatchingDenyRule({
+    }) &&
+    !permissions?.findMatchingDenyRule({
       toolName: ToolNames.ASK_USER_QUESTION_ASYNC,
     })
-  ) {
-    return undefined;
-  }
-  return waiter;
+  );
+}
+
+export function getWaiter(config: Config, waiter: Waiter | undefined) {
+  return waiter && canDeclareAsyncQuestions(config) ? waiter : undefined;
 }
 
 export async function registerTools(

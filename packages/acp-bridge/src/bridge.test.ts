@@ -47,47 +47,53 @@ import {
   WorkspaceMismatchError,
 } from './bridgeErrors.js';
 import type { StandaloneSessionSpawnError } from './bridgeErrors.js';
-import { SessionRetirementLedger } from './session-retirement.js';
+import { SessionRetirementLedger } from './session/session-retirement.js';
 import {
   DAEMON_OWNED_STANDALONE_CREATION_KEY,
   SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
   SESSION_SOURCE_META_KEY,
-} from './session-source.js';
+} from './session/session-source.js';
 import {
   classifyTurnErrorKind,
   extractErrorMessage,
   extractErrorCode,
 } from './bridge.js';
-import { NdJsonQueueLimitError } from './ndJsonStream.js';
+import { NdJsonQueueLimitError } from './channel/ndJsonStream.js';
 import { BridgeClient } from './bridgeClient.js';
 import {
   BridgeChannelClosedError,
   BridgeTimeoutError,
   SessionRestoreTimeoutError,
+  createIdleWorkspaceMcpStatus,
+  createIdleWorkspaceSkillsStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from './status.js';
+import type {
+  MemoryImportPlanParams,
+  MemoryImportPlanResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
-} from './externalToolGuard.js';
-import type { ChannelFactory } from './channel.js';
+} from './permission/externalToolGuard.js';
+import type { ChannelFactory } from './channel/channel.js';
 import type {
   BridgeOptions,
   BridgeFreshSessionAdmissionContext,
   BridgeRuntimeEpochSource,
   BridgeTelemetry,
 } from './bridgeOptions.js';
-import { createInMemoryChannel } from './inMemoryChannel.js';
-import { createTranscriptHookLifecycleUpdate } from './transcript-replay.js';
+import { createInMemoryChannel } from './channel/inMemoryChannel.js';
+import { createTranscriptHookLifecycleUpdate } from './replay/transcript-replay.js';
 import {
   EventBus,
   DEFAULT_RING_MAX_BYTES,
   MAX_RING_MAX_BYTES,
   type BridgeEvent,
 } from './eventBus.js';
-import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
+import { TurnBoundaryCompactionEngine } from './replay/compactionEngine.js';
 import {
   ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -119,8 +125,6 @@ import {
   MID_TURN_QUEUE_DRAIN_METHOD,
   PROMPT_CANCEL_METHOD,
   PROMPT_CANCEL_REASON_META_KEY,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-  TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   ACTIVE_WORK_CLOSE_RETRY_BASE_MS,
   ACTIVE_WORK_CLOSE_RETRY_CEILING_MS,
   activeWorkCloseRetryDelayMs,
@@ -131,8 +135,8 @@ import {
   CHANNEL_LIVENESS_INTERVAL_MS,
   CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
   CHANNEL_LIVENESS_TIMEOUT_CODE,
-} from './channel-liveness.js';
-import { sampleChannelProcess } from './channel-process-sample.js';
+} from './channel/channel-liveness.js';
+import { sampleChannelProcess } from './channel/channel-process-sample.js';
 import {
   ApprovalMode,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
@@ -170,14 +174,14 @@ import {
 import {
   SessionArtifactAuthorizationError,
   SessionArtifactStore,
-} from './sessionArtifacts.js';
-import { SessionAttachmentStore } from './sessionAttachments.js';
-import { MultiClientPermissionMediator } from './permissionMediator.js';
+} from './session/sessionArtifacts.js';
+import { SessionAttachmentStore } from './session/sessionAttachments.js';
+import { MultiClientPermissionMediator } from './permission/permissionMediator.js';
 
 // The wiring tests below control the process snapshot deterministically;
 // every other test in this file runs channels without a pid, where the real
 // sampler returns undefined anyway.
-vi.mock('./channel-process-sample.js', () => ({
+vi.mock('./channel/channel-process-sample.js', () => ({
   sampleChannelProcess: vi.fn(() => undefined),
 }));
 
@@ -1024,7 +1028,10 @@ describe('createAcpSessionBridge', () => {
       ).toEqual({
         'qwen.goalProposals': true,
         'qwen.asyncUserQuestions': true,
+        'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
+        'qwen.videoArtifacts': true,
+        'qwen.recoveredShellReportsAck': true,
         'qwen.modRows': ['AssistantMessage', 'Thinking'],
       });
 
@@ -1516,6 +1523,43 @@ describe('createAcpSessionBridge', () => {
       );
       // Partially applying it would have cleared the hold.
       expect(bridge.activeWork).toBe(true);
+
+      await bridge.shutdown();
+    });
+
+    it('emits the detach reason when a detached session closes unheld', async () => {
+      // The automatic paths pass no `closeOpts`, so
+      // `reason: opts.closeReason` inside `closeIfChildUnheld` is the only
+      // source of the emitted reason there. Observe it through the lifecycle
+      // hook: subscribing to the session would pin it as a watched Session and
+      // skip the close-on-last-detach path entirely.
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: activeWorkCloseImpl,
+      });
+      const removed: Array<{ sessionId: string; reason: string }> = [];
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        sessionReapIntervalMs: 0,
+        sessionLifecycle: (event) => {
+          if (event.type === 'removed')
+            removed.push({ sessionId: event.sessionId, reason: event.reason });
+        },
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      await sendActiveWorkSnapshot(handle, 1, [
+        { sessionId: session.sessionId, holds: [] },
+      ]);
+      await bridge.detachClient(session.sessionId, session.clientId);
+      await vi.waitFor(() =>
+        expect(
+          removed.find((entry) => entry.sessionId === session.sessionId),
+        ).toBeDefined(),
+      );
+      expect(
+        removed.find((entry) => entry.sessionId === session.sessionId)?.reason,
+      ).toBe('last_client_detached');
 
       await bridge.shutdown();
     });
@@ -3038,9 +3082,8 @@ describe('createAcpSessionBridge', () => {
     });
     expect(handle.killed).toBe(true);
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3052,20 +3095,26 @@ describe('createAcpSessionBridge', () => {
   });
 
   it('starts a workspace-owned channel for import consolidation without a chat session', async () => {
-    const proposal = {
-      decision: 'skip',
-      reason: 'No durable knowledge.',
-      documents: [],
+    const id = 'a'.repeat(64);
+    const proposal: MemoryImportPlanResult = {
+      items: [
+        {
+          id,
+          decision: 'skip',
+          reason: 'No durable knowledge.',
+          documents: [],
+        },
+      ],
     };
-    const input = {
+    const input: MemoryImportPlanParams = {
       scope: 'project',
-      source: 'Synthetic historical context',
+      sources: [{ id, content: 'Synthetic historical context' }],
       existing: [],
     };
     const handle = makeChannel({
       extMethodImpl: async (method) =>
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan
-          ? proposal
+          ? { ...proposal }
           : {},
     });
     const channelFactory = vi.fn().mockResolvedValue(handle.channel);
@@ -3114,7 +3163,10 @@ describe('createAcpSessionBridge', () => {
     });
     expect(handle.killed).toBe(true);
     await expect(
-      bridge.invokeWorkspaceCommand('qwen/control/workspace/other'),
+      bridge.invokeWorkspaceCommand(
+        SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+        { cwd: WS_A },
+      ),
     ).rejects.toBeInstanceOf(SessionNotFoundError);
     expect(channelFactory).toHaveBeenCalledTimes(1);
 
@@ -3167,6 +3219,17 @@ describe('createAcpSessionBridge', () => {
         },
       });
 
+      const output = {
+        language: 'zh',
+        syncOutputLanguage: true,
+        scope: 'workspace',
+        outputOnly: true,
+      } as const;
+      await bridge.setUserLanguage(output);
+      expect(handle.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.userLanguage,
+        params: output,
+      });
       await bridge.shutdown();
     });
   });
@@ -3224,9 +3287,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.initializeWorkspaceMcp();
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3236,9 +3298,8 @@ describe('createAcpSessionBridge', () => {
     expect(handle.killed).toBe(true);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3282,9 +3343,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.initializeWorkspaceMcp();
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3294,9 +3354,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.preheat({ keepAliveMs: 600_000 });
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3498,14 +3557,13 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.manageMcpServer('aone', 'disable', undefined);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3585,14 +3643,13 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.manageMcpServer('aone', 'authenticate', undefined);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3654,7 +3711,7 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
@@ -3662,9 +3719,8 @@ describe('createAcpSessionBridge', () => {
     );
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3728,7 +3784,7 @@ describe('createAcpSessionBridge', () => {
     );
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     expect(handle.killed).toBe(true);
     expect(toolsRequests).toBe(2);
@@ -18019,104 +18075,7 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
-    it('clears the Guard wait owner when a queued prompt is promoted', async () => {
-      let resolveFirst!: () => void;
-      const firstDone = new Promise<void>((resolve) => {
-        resolveFirst = resolve;
-      });
-      let resolveSecond!: () => void;
-      const secondDone = new Promise<void>((resolve) => {
-        resolveSecond = resolve;
-      });
-      const handle = makeChannel({
-        promptImpl: async (req: PromptRequest) => {
-          const text = (req.prompt[0] as { text?: string }).text;
-          if (text === 'first') await firstDone;
-          if (text === 'second') await secondDone;
-          return { stopReason: 'end_turn' } as PromptResponse;
-        },
-      });
-      const bridge = makeBridge({
-        channelFactory: async () => handle.channel,
-      });
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-
-      const first = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'first' }],
-        },
-        undefined,
-        { promptId: 'promotion-owner' },
-      );
-      const second = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'second' }],
-        },
-        undefined,
-        { promptId: 'promoted-prompt' },
-      );
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toMatchObject([
-          { promptId: 'promotion-owner', state: 'running' },
-          { promptId: 'promoted-prompt', state: 'queued' },
-        ]);
-      });
-      await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          {
-            sessionId: session.sessionId,
-            promptId: 'promotion-owner',
-          },
-        ),
-      ).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
-
-      resolveFirst();
-      await first;
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toMatchObject([
-          { promptId: 'promoted-prompt', state: 'running' },
-        ]);
-      });
-
-      const third = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'third' }],
-        },
-        undefined,
-        { promptId: 'removed-after-promotion' },
-      );
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(2);
-      });
-      expect(
-        bridge.removePendingPrompt(
-          session.sessionId,
-          'removed-after-promotion',
-        ),
-      ).toEqual({ removed: true });
-      expect(
-        handle.agent.extMethodCalls.some(
-          (call) => call.method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-        ),
-      ).toBe(false);
-
-      resolveSecond();
-      await second;
-      await expect(third).rejects.toBeDefined();
-      await bridge.shutdown();
-    });
-
-    it('publishes a terminal and releases the Guard when queued dispatch expires', async () => {
+    it('publishes a terminal when queued dispatch expires', async () => {
       let releaseFirst!: () => void;
       const firstDone = new Promise<void>((resolve) => {
         releaseFirst = resolve;
@@ -18148,15 +18107,6 @@ describe('createAcpSessionBridge', () => {
         undefined,
         { promptId: 'queued', dispatchSignal: dispatch.signal },
       );
-      const claim = () =>
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          { sessionId, promptId: 'running' },
-        );
-      await expect(claim()).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
 
       const timeout = new DOMException('Dispatch timed out', 'TimeoutError');
       dispatch.abort(timeout);
@@ -18169,16 +18119,6 @@ describe('createAcpSessionBridge', () => {
         state: 'error',
         error: { message: timeout.message },
       });
-      await vi.waitFor(() => {
-        expect(handle.agent.extMethodCalls).toContainEqual({
-          method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-          params: { sessionId, promptId: 'running' },
-        });
-      });
-      await expect(claim()).resolves.toEqual({
-        claimed: true,
-        hasQueuedPrompt: false,
-      });
       releaseFirst();
       await expect(first).resolves.toEqual({ stopReason: 'end_turn' });
       await expect(second).rejects.toBe(timeout);
@@ -18187,7 +18127,7 @@ describe('createAcpSessionBridge', () => {
     });
 
     it.each(['dispatch guard', 'ACP rejection'] as const)(
-      'releases the Guard wait owner when a promoted prompt fails at %s',
+      'settles a promoted prompt that fails at %s',
       async (failure) => {
         let releaseFirst!: () => void;
         const firstDone = new Promise<void>((resolve) => {
@@ -18236,23 +18176,13 @@ describe('createAcpSessionBridge', () => {
           },
         );
         void second.catch(() => {});
-        await expect(
-          handle.agentConnection.extMethod(
-            TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-            { sessionId, promptId: 'running' },
-          ),
-        ).resolves.toEqual({ claimed: false, hasQueuedPrompt: true });
 
         releaseFirst();
         await first;
         await expect(second).rejects.toThrow(refusal);
         await vi.waitFor(() => {
-          expect(handle.agent.extMethodCalls).toContainEqual({
-            method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-            params: { sessionId, promptId: 'running' },
-          });
+          expect(bridge.getPendingPrompts(sessionId)).toEqual([]);
         });
-        expect(bridge.getPendingPrompts(sessionId)).toEqual([]);
         expect(handle.agent.promptCalls).toHaveLength(
           failure === 'dispatch guard' ? 1 : 2,
         );
@@ -18271,12 +18201,6 @@ describe('createAcpSessionBridge', () => {
             await firstDone;
           }
           return { stopReason: 'end_turn' } as PromptResponse;
-        },
-        extMethodImpl: async (method) => {
-          if (method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD) {
-            throw new Error('release failed');
-          }
-          return {};
         },
       });
       const bridge = makeBridge({
@@ -18316,52 +18240,10 @@ describe('createAcpSessionBridge', () => {
       const queuedId = pending[1]?.promptId;
       expect(queuedId).toBe('prompt-removed');
 
-      await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          {
-            sessionId: session.sessionId,
-            promptId: 'prompt-running',
-          },
-        ),
-      ).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
-      await expect(
-        handle.agentConnection.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
-          sessionId: session.sessionId,
-          todoStopGuardWatchQueuedPrompt: true,
-        }),
-      ).resolves.toMatchObject({ hasQueuedPrompt: true });
-
-      const stderrSpy = vi
-        .spyOn(process.stderr, 'write')
-        .mockImplementation(() => true);
-      try {
-        const result = bridge.removePendingPrompt(session.sessionId, queuedId!);
-        expect(result.removed).toBe(true);
-        expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0);
-        expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(1);
-        await vi.waitFor(() => {
-          expect(handle.agent.extMethodCalls).toContainEqual({
-            method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-            params: {
-              sessionId: session.sessionId,
-              promptId: 'prompt-running',
-            },
-          });
-        });
-        await vi.waitFor(() => {
-          expect(stderrSpy).toHaveBeenCalledWith(
-            expect.stringContaining(
-              'Todo Stop Guard queued-prompt release failed',
-            ),
-          );
-        });
-      } finally {
-        stderrSpy.mockRestore();
-      }
+      const result = bridge.removePendingPrompt(session.sessionId, queuedId!);
+      expect(result.removed).toBe(true);
+      expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0);
+      expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(1);
 
       const again = bridge.removePendingPrompt(
         session.sessionId,
@@ -20266,22 +20148,12 @@ describe('createAcpSessionBridge', () => {
     });
 
     it('publishes a deadline turn_error, unlocks the FIFO, and clears active state when the agent wedges (DAEMON-003)', async () => {
-      let markFollowupStarted!: () => void;
-      const followupStarted = new Promise<void>((resolve) => {
-        markFollowupStarted = resolve;
-      });
-      let releaseFollowup!: () => void;
-      const followupGate = new Promise<void>((resolve) => {
-        releaseFollowup = resolve;
-      });
       const handle = makeChannel({
         promptImpl: async (request) => {
           const text = (request.prompt[0] as { text?: string }).text;
           if (text === 'wedge') {
             return new Promise<PromptResponse>(() => {});
           }
-          markFollowupStarted();
-          await followupGate;
           return { stopReason: 'end_turn' };
         },
         cancelImpl: () => new Promise<void>(() => {}),
@@ -20320,27 +20192,17 @@ describe('createAcpSessionBridge', () => {
         expect(handle.agent.cancelCalls.length).toBeGreaterThan(0);
       });
       // FIFO released: a follow-up prompt dispatches and completes.
-      const followup = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'after the wedge' }],
-        },
-        undefined,
-        { promptId: 'prompt-after' },
-      );
-      await followupStarted;
       await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
+        bridge.sendPrompt(
+          session.sessionId,
           {
             sessionId: session.sessionId,
-            promptId: 'prompt-wedged',
+            prompt: [{ type: 'text', text: 'after the wedge' }],
           },
+          undefined,
+          { promptId: 'prompt-after' },
         ),
-      ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-      releaseFollowup();
-      await expect(followup).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toEqual({ stopReason: 'end_turn' });
       expect(terminalsFor(events, 'prompt-wedged')).toHaveLength(1);
       await vi.waitFor(() => {
         expect(terminalsFor(events, 'prompt-after')).toHaveLength(1);
@@ -27008,6 +26870,7 @@ describe('createAcpSessionBridge', () => {
         exitCode: 0,
         output: 'hello\n',
         aborted: false,
+        timedOut: false,
       });
       expect(shellSpy).toHaveBeenCalledTimes(1);
       expect(shellSpy).toHaveBeenCalledWith(
@@ -27071,119 +26934,141 @@ describe('createAcpSessionBridge', () => {
         exitCode: 0,
         output: 'done\n',
         aborted: false,
+        timedOut: false,
       });
       await bridge.shutdown();
       shellSpy.mockRestore();
     });
 
-    it('executes direct shell in each session effective cwd', async () => {
-      const shellSpy = mockShellExecute();
-      const handle = makeChannel({
-        extMethodImpl: async (method, params) => {
-          if (method === SERVE_CONTROL_EXT_METHODS.sessionCd) {
-            return {
-              previousCwd: WS_A,
-              newCwd: (params as { path: string }).path,
-              warnings: [],
-            };
+    it.each(['spawnOrAttach', 'loadSession', 'resumeSession'] as const)(
+      '%s keeps each direct shell rooted at its acknowledged initial cwd after cd',
+      async (action) => {
+        const shellSpy = mockShellExecute();
+        const root = (id: string) => path.join(WS_A, 'sessions', id);
+        const receipt = (sessionId: string) => ({
+          sessionId,
+          _meta: { [SESSION_INITIAL_CWD_META_KEY]: root(sessionId) },
+        });
+        const handle = makeChannel({
+          newSessionImpl: (params) =>
+            receipt(String(params._meta?.[REQUESTED_SESSION_ID_META_KEY])),
+          loadSessionImpl: ({ sessionId }) => receipt(sessionId),
+          resumeSessionImpl: ({ sessionId }) => receipt(sessionId),
+          extMethodImpl: (method, params) =>
+            method === SERVE_CONTROL_EXT_METHODS.sessionCd
+              ? {
+                  previousCwd: root(String(params['sessionId'])),
+                  newCwd: params['path'],
+                  warnings: [],
+                }
+              : {},
+        });
+        const bridge = makeBridge({
+          sessionShellCommandEnabled: true,
+          channelFactory: async () => handle.channel,
+        });
+        try {
+          const sessions = [];
+          for (const sessionId of [
+            '11111111-1111-4111-8111-111111111111',
+            '22222222-2222-4222-8222-222222222222',
+          ]) {
+            sessions.push(
+              await bridge[action]({
+                workspaceCwd: WS_A,
+                sessionId,
+                initialCwd: { path: root(sessionId), allowedRoots: [WS_A] },
+              }),
+            );
           }
-          return {};
-        },
-      });
-      const bridge = makeBridge({
-        sessionShellCommandEnabled: true,
-        channelFactory: async () => handle.channel,
-      });
-      const firstSession = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sessionScope: 'thread',
-      });
-      const secondSession = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sessionScope: 'thread',
-      });
-
-      await Promise.all([
-        bridge.changeSessionCwd(firstSession.sessionId, { path: WS_A }),
-        bridge.changeSessionCwd(secondSession.sessionId, { path: WS_B }),
-      ]);
-      await Promise.all([
-        bridge.executeShellCommand(
-          firstSession.sessionId,
-          'echo first',
-          undefined,
-          { clientId: firstSession.clientId },
-        ),
-        bridge.executeShellCommand(
-          secondSession.sessionId,
-          'echo second',
-          undefined,
-          { clientId: secondSession.clientId },
-        ),
-      ]);
-
-      expect(shellSpy).toHaveBeenCalledTimes(2);
-      expect(
-        shellSpy.mock.calls.map(([command, cwd]) => [command, cwd]),
-      ).toEqual(
-        expect.arrayContaining([
-          ['echo first', WS_A],
-          ['echo second', WS_B],
-        ]),
-      );
-
-      await bridge.shutdown();
-      shellSpy.mockRestore();
-    });
-
-    it('waits for a pending cwd change before executing direct shell', async () => {
-      const shellSpy = mockShellExecute();
-      const cdResult = deferred<{
-        previousCwd: string;
-        newCwd: string;
-        warnings: string[];
-      }>();
-      const handle = makeChannel({
-        extMethodImpl: async (method) => {
-          if (method === SERVE_CONTROL_EXT_METHODS.sessionCd) {
-            return cdResult.promise;
+          await Promise.all(
+            sessions.map(async ({ sessionId, clientId }) => {
+              const cwd = path.join(root(sessionId), 'analysis');
+              await bridge.changeSessionCwd(sessionId, { path: cwd });
+              await bridge.executeShellCommand(
+                sessionId,
+                `echo ${sessionId}`,
+                undefined,
+                { clientId },
+              );
+            }),
+          );
+          expect(shellSpy).toHaveBeenCalledTimes(2);
+          for (const { sessionId } of sessions) {
+            expect(shellSpy).toHaveBeenCalledWith(
+              `echo ${sessionId}`,
+              path.join(root(sessionId), 'analysis'),
+              expect.any(Function),
+              expect.any(AbortSignal),
+              false,
+              expect.objectContaining({ sessionRoot: root(sessionId) }),
+              expect.any(Object),
+            );
           }
-          return {};
-        },
-      });
-      const bridge = makeBridge({
-        sessionShellCommandEnabled: true,
-        channelFactory: async () => handle.channel,
-      });
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        } finally {
+          await bridge.shutdown();
+          shellSpy.mockRestore();
+        }
+      },
+    );
 
-      const cd = bridge.changeSessionCwd(session.sessionId, { path: WS_B });
-      await vi.waitFor(() =>
-        expect(handle.agent.extMethodCalls).toContainEqual({
-          method: SERVE_CONTROL_EXT_METHODS.sessionCd,
-          params: {
-            sessionId: session.sessionId,
-            path: WS_B,
+    it.each([false, true])(
+      'waits for cd and keeps the workspace root without an acknowledged initial cwd (requested: %s)',
+      async (requested) => {
+        const shellSpy = mockShellExecute();
+        const cdResult = deferred<{
+          previousCwd: string;
+          newCwd: string;
+          warnings: string[];
+        }>();
+        const handle = makeChannel({
+          extMethodImpl: async (method) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionCd) {
+              return cdResult.promise;
+            }
+            return {};
           },
-        }),
-      );
-      const shell = bridge.executeShellCommand(
-        session.sessionId,
-        'echo after-cd',
-        undefined,
-        { clientId: session.clientId },
-      );
+        });
+        const bridge = makeBridge({
+          sessionShellCommandEnabled: true,
+          channelFactory: async () => handle.channel,
+        });
+        const session = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          ...(requested
+            ? { initialCwd: { path: path.join(WS_A, 'unconfirmed') } }
+            : {}),
+        });
 
-      await Promise.resolve();
-      expect(shellSpy).not.toHaveBeenCalled();
-      cdResult.resolve({ previousCwd: WS_A, newCwd: WS_B, warnings: [] });
-      await Promise.all([cd, shell]);
+        const cd = bridge.changeSessionCwd(session.sessionId, { path: WS_B });
+        await vi.waitFor(() =>
+          expect(handle.agent.extMethodCalls).toContainEqual({
+            method: SERVE_CONTROL_EXT_METHODS.sessionCd,
+            params: {
+              sessionId: session.sessionId,
+              path: WS_B,
+            },
+          }),
+        );
+        const shell = bridge.executeShellCommand(
+          session.sessionId,
+          'echo after-cd',
+          undefined,
+          { clientId: session.clientId },
+        );
 
-      expect(shellSpy.mock.calls[0]?.[1]).toBe(WS_B);
+        await Promise.resolve();
+        expect(shellSpy).not.toHaveBeenCalled();
+        cdResult.resolve({ previousCwd: WS_A, newCwd: WS_B, warnings: [] });
+        await Promise.all([cd, shell]);
 
-      await bridge.shutdown();
-      shellSpy.mockRestore();
-    });
+        expect(shellSpy.mock.calls[0]?.[1]).toBe(WS_B);
+        expect(shellSpy.mock.calls[0]?.[5].sessionRoot).toBe(WS_A);
+
+        await bridge.shutdown();
+        shellSpy.mockRestore();
+      },
+    );
 
     it('fences both queued and new shell requests while a session closes', async () => {
       const shellSpy = mockShellExecute();
@@ -27346,6 +27231,7 @@ describe('createAcpSessionBridge', () => {
         exitCode: null,
         output: '',
         aborted: true,
+        timedOut: false,
       });
       expect(shellSpy).not.toHaveBeenCalled();
 
@@ -29018,7 +28904,7 @@ describe('createAcpSessionBridge', () => {
         'daemon-channel',
       );
 
-      expect(calls.slice(-2)).toEqual([
+      expect(calls.slice(-2)).toStrictEqual([
         {
           method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
           params: {
@@ -29036,6 +28922,33 @@ describe('createAcpSessionBridge', () => {
             originatorClientId: 'daemon-channel',
           },
         },
+      ]);
+
+      await bridge.addSessionRuntimeMcpServer(
+        target.sessionId,
+        'channel_loop',
+        { type: 'sdk' },
+        'daemon-channel',
+        { firstParty: true },
+      );
+      await bridge.removeSessionRuntimeMcpServer(
+        target.sessionId,
+        'channel_loop',
+        'daemon-channel',
+        { firstParty: true },
+      );
+      const params = {
+        sessionId: target.sessionId,
+        name: 'channel_loop',
+        originatorClientId: 'daemon-channel',
+        firstParty: true,
+      };
+      expect(calls.slice(-2)).toEqual([
+        {
+          method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
+          params: { ...params, config: { type: 'sdk' } },
+        },
+        { method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove, params },
       ]);
       await bridge.shutdown();
     });
@@ -30601,6 +30514,9 @@ describe('createAcpSessionBridge', () => {
         displayName: 'Fix login button on mobile',
         titleSource: 'auto',
       });
+      expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
+        'Fix login button on mobile',
+      );
       abort.abort();
       await bridge.shutdown();
     });
@@ -32215,13 +32131,69 @@ describe('createAcpSessionBridge', () => {
       await new Promise((r) => setImmediate(r));
 
       await bridge.closeSession(session.sessionId);
+      // The count verifies removal from the session map. The drain and
+      // `session_closed` assertion verify the separate event-bus teardown.
+      expect(bridge.sessionCount).toBe(0);
       await drain;
 
-      expect(bridge.sessionCount).toBe(0);
       const closedEvent = events.find((e) => e.type === 'session_closed');
       expect(closedEvent).toBeDefined();
       expect((closedEvent?.data as { reason: string }).reason).toBe(
         'client_close',
+      );
+
+      await bridge.shutdown();
+    });
+
+    it('closes the session when a conditional close finds no active work', async () => {
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: activeWorkCloseImpl,
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const events: BridgeEvent[] = [];
+      const abort = new AbortController();
+      const collecting = (async () => {
+        for await (const ev of bridge.subscribeEvents(session.sessionId, {
+          signal: abort.signal,
+        }))
+          events.push(ev);
+      })();
+      await new Promise((r) => setImmediate(r));
+
+      await bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+        reason: 'scheduled_task_deleted',
+      });
+      // A granted close must publish `session_closed` on the bus. Waiting for
+      // that event is what makes a bus left open observable; the
+      // `sessionCount` assertion below cannot stand in for it, because the
+      // teardown deletes from `byId` before it closes the bus.
+      await vi.waitFor(() =>
+        expect(events.some((e) => e.type === 'session_closed')).toBe(true),
+      );
+      abort.abort();
+      await collecting;
+
+      expect(bridge.sessionCount).toBe(0);
+      expect(
+        handle.agent.extMethodCalls.filter(
+          (call) =>
+            call.method === SERVE_CONTROL_EXT_METHODS.sessionClose &&
+            call.params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
+        ),
+      ).toHaveLength(1);
+      // Pins the wire-level reason on the explicit path. This case cannot
+      // witness the `reason: opts.closeReason` hand-off in
+      // `closeIfChildUnheld`: the spread of `closeOpts` already carries the
+      // same literal, so dropping the hand-off leaves this green. The
+      // automatic paths (no `closeOpts`) are where it is the only source.
+      const closedEvent = events.find((e) => e.type === 'session_closed');
+      expect(closedEvent).toBeDefined();
+      expect((closedEvent?.data as { reason: string }).reason).toBe(
+        'scheduled_task_deleted',
       );
 
       await bridge.shutdown();
@@ -32313,10 +32285,7 @@ describe('createAcpSessionBridge', () => {
       const handle = makeChannel({
         initializeImpl: () => activeWorkInitializeResponse(),
         loadSessionImpl: () => lateRestore.promise,
-        extMethodImpl: (method) =>
-          method === SERVE_CONTROL_EXT_METHODS.sessionClose
-            ? { closed: true, holds: [] }
-            : {},
+        extMethodImpl: activeWorkCloseImpl,
       });
       const bridge = makeBridge({
         sessionScope: 'thread',
@@ -32369,10 +32338,7 @@ describe('createAcpSessionBridge', () => {
     it('atomically refuses a required-idle close until active work settles', async () => {
       const handle = makeChannel({
         initializeImpl: () => activeWorkInitializeResponse(),
-        extMethodImpl: async (method) =>
-          method === SERVE_CONTROL_EXT_METHODS.sessionClose
-            ? { closed: true, holds: [] }
-            : {},
+        extMethodImpl: activeWorkCloseImpl,
       });
       const bridge = makeBridge({ channelFactory: async () => handle.channel });
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
@@ -32401,8 +32367,18 @@ describe('createAcpSessionBridge', () => {
       await expect(
         bridge.closeSession(session.sessionId, undefined, {
           requireIdle: true,
+          requireAgentClose: true,
+          skipTitleReanchor: true,
         }),
       ).resolves.toBeUndefined();
+      expect(handle.agent.extMethodCalls.at(-1)).toMatchObject({
+        method: 'qwen/control/session/close',
+        params: {
+          requireFlush: true,
+          onlyIfUnheld: true,
+          skipTitleReanchor: true,
+        },
+      });
       expect(bridge.sessionCount).toBe(0);
       await bridge.shutdown();
     });
@@ -33134,7 +33110,10 @@ describe('createAcpSessionBridge', () => {
 
         expect(
           bridge.initializeSessionTitle?.(sessionId, 'First prompt'),
-        ).toEqual({ displayName: undefined });
+        ).toEqual({ displayName: 'First prompt' });
+        expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+          'First prompt',
+        );
         await vi.waitFor(() => expect(titleUpdates).toHaveLength(1));
         expect(titleUpdates[0]).toEqual({
           sessionId,
@@ -33378,12 +33357,13 @@ describe('createAcpSessionBridge', () => {
       await new Promise((r) => setImmediate(r));
 
       const pr = { number: 9517, url: 'https://github.com/o/r/pull/9517' };
+      const bound = { ...pr, source: 'create' as const };
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr,
       });
 
-      expect(effective.prs).toEqual([pr]);
-      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([pr]);
+      expect(effective.prs).toEqual([bound]);
+      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
       await new Promise((r) => setImmediate(r));
       const metaEvent = events.find(
         (e) =>
@@ -33391,7 +33371,8 @@ describe('createAcpSessionBridge', () => {
           (e.data as { prs?: unknown }).prs !== undefined,
       );
       expect(metaEvent).toBeDefined();
-      expect((metaEvent?.data as { prs: Array<typeof pr> }).prs).toEqual([pr]);
+      const eventPrs = (metaEvent?.data as { prs: unknown[] }).prs;
+      expect(eventPrs).toEqual([bound]);
 
       await bridge.closeSession(session.sessionId);
       await drain;
@@ -33423,14 +33404,15 @@ describe('createAcpSessionBridge', () => {
       bridge.seedSessionPrs?.(session.sessionId, [persisted]);
 
       const fresh = { number: 9517, url: 'https://github.com/o/r/pull/9517' };
+      const bound = { ...fresh, source: 'create' as const };
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr: fresh,
       });
 
-      expect(effective.prs).toEqual([persisted, fresh]);
+      expect(effective.prs).toEqual([persisted, bound]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
         persisted,
-        fresh,
+        bound,
       ]);
       await new Promise((r) => setImmediate(r));
       const metaEvent = events.find(
@@ -33439,10 +33421,8 @@ describe('createAcpSessionBridge', () => {
           (e.data as { prs?: unknown }).prs !== undefined,
       );
       expect(metaEvent).toBeDefined();
-      expect((metaEvent?.data as { prs: Array<typeof fresh> }).prs).toEqual([
-        persisted,
-        fresh,
-      ]);
+      const eventPrs = (metaEvent?.data as { prs: unknown[] }).prs;
+      expect(eventPrs).toEqual([persisted, bound]);
 
       await bridge.closeSession(session.sessionId);
       await drain;
@@ -33463,7 +33443,9 @@ describe('createAcpSessionBridge', () => {
         { number: 1, url: 'https://github.com/o/r/pull/1' },
       ]);
 
-      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
+      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
+        { ...bound, source: 'create' },
+      ]);
 
       await bridge.closeSession(session.sessionId);
       await bridge.shutdown();
@@ -33662,7 +33644,9 @@ describe('createAcpSessionBridge', () => {
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr: prB,
       });
-      expect(effective.prs).toEqual([prA, prB]);
+      const boundA = { ...prA, source: 'create' as const };
+      const boundB = { ...prB, source: 'create' as const };
+      expect(effective.prs).toEqual([boundA, boundB]);
 
       const prA2 = {
         number: 9500,
@@ -33671,7 +33655,7 @@ describe('createAcpSessionBridge', () => {
       const rebound = bridge.updateSessionMetadata(session.sessionId, {
         pr: prA2,
       });
-      expect(rebound.prs).toEqual([prB, prA2]);
+      expect(rebound.prs).toEqual([boundB, { ...prA2, source: 'create' }]);
 
       await bridge.closeSession(session.sessionId);
       await bridge.shutdown();
@@ -33743,6 +33727,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: prUrl,
           state: 'open',
+          source: 'create',
           role: 'fix',
           activity: daemonActivity,
         },
@@ -33789,6 +33774,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
@@ -33842,6 +33828,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517?v=2',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
@@ -33885,7 +33872,11 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 9517, url: 'https://github.com/repo-b/o/pull/9517' },
+        {
+          number: 9517,
+          url: 'https://github.com/repo-b/o/pull/9517',
+          source: 'create',
+        },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
         effective.prs,
@@ -33977,6 +33968,7 @@ describe('createAcpSessionBridge', () => {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'merged',
+          source: 'create',
           issues,
         },
       ]);
@@ -34023,9 +34015,14 @@ describe('createAcpSessionBridge', () => {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'open',
+          source: 'create',
           issues: seeded,
         },
-        { number: 9501, url: 'https://github.com/o/r/pull/9501' },
+        {
+          number: 9501,
+          url: 'https://github.com/o/r/pull/9501',
+          source: 'create',
+        },
       ]);
 
       await bridge.closeSession(session.sessionId);
@@ -34091,6 +34088,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionCatalogVersion().revision).toBe(before + 2);
@@ -34129,7 +34127,11 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 5, url: 'https://github.com/repo-b/r/pull/5' },
+        {
+          number: 5,
+          url: 'https://github.com/repo-b/r/pull/5',
+          source: 'create',
+        },
       ]);
 
       await bridge.closeSession(session.sessionId);
@@ -34164,11 +34166,16 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 9517, url: 'https://github.com/o/r/pull/9517' },
+        {
+          number: 9517,
+          url: 'https://github.com/o/r/pull/9517',
+          source: 'create',
+        },
         {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'merged',
+          source: 'create',
         },
       ]);
 
@@ -36909,7 +36916,7 @@ describe('preheat', () => {
 
   it('reaps an idle-timeout-zero preheat after workspace status settles', async () => {
     const statusResult = deferred<Record<string, unknown>>();
-    const statusMethod = 'qwen/status/workspace/test';
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceHooks;
     const handle = makeChannel({
       extMethodImpl: async (method) => {
         if (method === statusMethod) return await statusResult.promise;
@@ -36922,9 +36929,7 @@ describe('preheat', () => {
     });
     await bridge.preheat();
 
-    const status = bridge.queryWorkspaceStatus(statusMethod, () => ({
-      idle: true,
-    }));
+    const status = bridge.queryWorkspaceStatus(statusMethod, vi.fn());
     await vi.waitFor(() =>
       expect(handle.agent.extMethodCalls).toContainEqual({
         method: statusMethod,
@@ -36969,7 +36974,7 @@ describe('preheat', () => {
     await expect(
       bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceSkills,
-        () => ({ initialized: false, skills: [] }),
+        () => createIdleWorkspaceSkillsStatus(WS_A),
       ),
     ).resolves.toMatchObject({ initialized: true, runtimeEpoch: 1 });
 
@@ -37176,7 +37181,14 @@ describe('preheat', () => {
             workspaceCwd: WS_A,
             initialized: true,
             discoveryState: 'completed',
-            servers: [{ name: 'aone', mcpStatus: 'connected' }],
+            servers: [
+              { name: 'aone', mcpStatus: 'connected' },
+              {
+                name: 'generated-ui',
+                mcpStatus: 'connected',
+                configOrigin: 'bundled',
+              },
+            ],
           };
         }
         if (
@@ -37202,7 +37214,7 @@ describe('preheat', () => {
       await bridge.preheat({ keepAliveMs: 600_000 });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       void status.catch(() => undefined);
       await vi.advanceTimersByTimeAsync(0);
@@ -37216,6 +37228,11 @@ describe('preheat', () => {
           }),
         ]),
       );
+      expect(
+        firstHandle.agent.extMethodCalls.filter(
+          (call) => call.params['serverName'] === 'generated-ui',
+        ),
+      ).toEqual([]);
 
       await vi.advanceTimersByTimeAsync(50);
       await expect(status).resolves.toMatchObject({
@@ -37277,7 +37294,7 @@ describe('preheat', () => {
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       await vi.advanceTimersByTimeAsync(50);
 
@@ -37320,7 +37337,7 @@ describe('preheat', () => {
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       void status.catch(() => undefined);
 
@@ -37412,7 +37429,7 @@ describe('preheat', () => {
   it('transfers an outer reservation before an idle workspace call drains', async () => {
     const statusResult = deferred<Record<string, unknown>>();
     const initializeResult = deferred<Record<string, unknown>>();
-    const statusMethod = 'qwen/status/workspace/reservation-race';
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceHooks;
     const handle = makeChannel({
       extMethodImpl: async (method) => {
         if (method === statusMethod) return await statusResult.promise;
@@ -37428,9 +37445,7 @@ describe('preheat', () => {
     });
     await bridge.preheat();
 
-    const status = bridge.queryWorkspaceStatus(statusMethod, () => ({
-      idle: true,
-    }));
+    const status = bridge.queryWorkspaceStatus(statusMethod, vi.fn());
     await vi.waitFor(() =>
       expect(handle.agent.extMethodCalls).toContainEqual({
         method: statusMethod,

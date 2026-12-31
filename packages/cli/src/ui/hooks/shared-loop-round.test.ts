@@ -106,7 +106,7 @@ const okExecutor = () => {
   return { run };
 };
 
-describe.each([false, true])('startSharedLoopRound (kernel=%s)', (kernel) => {
+describe('startSharedLoopRound', () => {
   const start = (
     client: LlmClient,
     extra: Partial<SharedLoopRoundOptions> = {},
@@ -116,7 +116,6 @@ describe.each([false, true])('startSharedLoopRound (kernel=%s)', (kernel) => {
       signal: new AbortController().signal,
       toolSignal: new AbortController().signal,
       deferRecording: true,
-      useEventBus: kernel,
       onModelEvent: () => {},
       ...extra,
     });
@@ -308,7 +307,6 @@ describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close clea
           config: realConfig,
           signal: new AbortController().signal,
           deferRecording: true,
-          useEventBus: true,
           streamingToolDispatch: true,
           onModelEvent: () => {},
         },
@@ -414,7 +412,6 @@ describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close clea
           config: realConfig,
           signal: new AbortController().signal,
           deferRecording: true,
-          useEventBus: true,
           streamingToolDispatch: true,
           onModelEvent: () => {},
         },

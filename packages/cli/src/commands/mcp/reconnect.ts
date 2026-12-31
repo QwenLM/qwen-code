@@ -7,20 +7,25 @@
 import type { CommandModule } from 'yargs';
 import { loadSettings } from '../../config/settings.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
+import { parseBooleanEnvFlag } from '@qwen-code/qwen-code-core/telemetry/config.js';
 import {
-  Config,
-  FileDiscoveryService,
-  ExtensionManager,
   getMCPServerLastError,
   getMCPServerStatus,
   MCPServerStatus,
-  parseBooleanEnvFlag,
-} from '@qwen-code/qwen-code-core';
-import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  isWorkspaceTrusted,
+  loadTrustedFolders,
+} from '../../config/trustedFolders.js';
+import { configureLazyMaterializationPathTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { getPendingGatedMcpServers } from '../../config/mcpApprovals.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
 import { getCurrentLanguage } from '../../i18n/index.js';
+import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { formatMcpErrorSummary } from './list.js';
 
 async function getMcpServersFromConfig(
@@ -64,7 +69,7 @@ async function getMcpServersFromConfig(
   return mcpServers;
 }
 
-async function createMinimalConfig(): Promise<Config> {
+async function createMinimalConfig(safeMode: boolean): Promise<Config> {
   const settings = loadSettings();
   const cwd = process.cwd();
   const fileFiltering = settings.merged.context?.fileFiltering;
@@ -90,6 +95,7 @@ async function createMinimalConfig(): Promise<Config> {
     sessionId: 'mcp-reconnect',
     targetDir: cwd,
     cwd,
+    safeMode,
     debugMode: false,
     chatRecording: false,
     mcpServers,
@@ -137,6 +143,12 @@ async function createMinimalConfig(): Promise<Config> {
       process.env['http_proxy'],
     ...(fileFiltering !== undefined ? { fileFiltering } : {}),
   });
+
+  configureLazyMaterializationPathTrust(
+    config,
+    settings.merged.security?.folderTrust?.enabled === true,
+    () => loadTrustedFolders(),
+  );
 
   // This command runs its own targeted per-server discovery below
   // (`discoverToolsForServer`); it does not need the background incremental
@@ -268,7 +280,10 @@ async function discoverAndVerifyConnection(
   }
 }
 
-async function reconnectMcpServer(serverName: string): Promise<void> {
+async function reconnectMcpServer(
+  serverName: string,
+  safeMode: boolean,
+): Promise<void> {
   const mcpServers = await getMcpServersFromConfig();
 
   if (!mcpServers[serverName]) {
@@ -279,6 +294,11 @@ async function reconnectMcpServer(serverName: string): Promise<void> {
 
   writeStdoutLine(`Reconnecting to server "${serverName}"...`);
 
+  if (safeMode) {
+    writeStdoutLine(`- ${serverName}: Skipped - safe mode`);
+    return;
+  }
+
   // Shutdown must run on the failure path too: `discoverAndVerifyConnection`
   // throws on a non-CONNECTED status, the handler then `process.exit(1)`s,
   // and `process.exit` does not terminate stdio MCP servers the failed
@@ -286,7 +306,7 @@ async function reconnectMcpServer(serverName: string): Promise<void> {
   // `--all` try/finally structure (issue #9944).
   let config: Config | undefined;
   try {
-    config = await createMinimalConfig();
+    config = await createMinimalConfig(safeMode);
     await discoverAndVerifyConnection(config, serverName);
     writeStdoutLine(`Successfully reconnected to server "${serverName}".`);
     writeStdoutLine(SESSION_SCOPE_NOTE);
@@ -307,7 +327,7 @@ async function reconnectMcpServer(serverName: string): Promise<void> {
   }
 }
 
-async function reconnectAllMcpServers(): Promise<void> {
+async function reconnectAllMcpServers(safeMode: boolean): Promise<void> {
   const settings = loadSettings();
   const extensionManager = new ExtensionManager({
     isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted === true,
@@ -329,10 +349,14 @@ async function reconnectAllMcpServers(): Promise<void> {
   let config: Config | undefined;
   let failedCount = 0;
   try {
-    config = await createMinimalConfig();
+    config = await createMinimalConfig(safeMode);
 
     for (const serverName of serverNames) {
       try {
+        if (safeMode) {
+          writeStdoutLine(`- ${serverName}: Skipped - safe mode`);
+          continue;
+        }
         await discoverAndVerifyConnection(config, serverName);
         writeStdoutLine(`✓ ${serverName}: Reconnected successfully`);
       } catch (error) {
@@ -386,6 +410,11 @@ export const reconnectCommand: CommandModule = {
         type: 'boolean',
         default: false,
       })
+      .option('safe-mode', {
+        describe: 'Skip all MCP servers without connecting or expanding env',
+        type: 'boolean',
+        default: false,
+      })
       .conflicts('server-name', 'all')
       .check((argv) => {
         const serverName = argv['server-name'];
@@ -400,12 +429,13 @@ export const reconnectCommand: CommandModule = {
   handler: async (argv) => {
     const serverName = argv['server-name'] as string | undefined;
     const all = argv['all'] as boolean;
+    const safeMode = argv['safeMode'] === true || isSafeModeEnv();
 
     try {
       if (all) {
-        await reconnectAllMcpServers();
+        await reconnectAllMcpServers(safeMode);
       } else if (serverName) {
-        await reconnectMcpServer(serverName);
+        await reconnectMcpServer(serverName, safeMode);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

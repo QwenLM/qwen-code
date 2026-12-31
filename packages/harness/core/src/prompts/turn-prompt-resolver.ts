@@ -25,6 +25,7 @@ import {
   getPromptPolicySnapshot,
   type PromptPolicySnapshot,
 } from '../config-service/features/promptPolicy.js';
+import { generatedMemoryPromptVersion } from '../memory/auto-memory-prompt.js';
 import {
   resolveLocalPromptMode,
   resolvePromptPolicy,
@@ -95,7 +96,7 @@ function resolveFixedSdkMemoryState(
   return Object.freeze({
     owner: 'sdk',
     prompt: state.promptsByBundle[bundle],
-    version: 'skill',
+    version: generatedMemoryPromptVersion(bundle),
     shapeKey: state.shapeKey,
   });
 }
@@ -138,6 +139,7 @@ export async function createTurnPromptResolver(
       : undefined;
   let cachedAssembly: AssembledPromptPrep | undefined;
   let assembledModel: Model | string | undefined;
+  let assembledToolNames: string | undefined;
   const fixedSdkMemoryPolicy =
     assembledPolicy === undefined &&
     sdkMemoryState.owner === 'sdk' &&
@@ -152,8 +154,21 @@ export async function createTurnPromptResolver(
 
   return async (effectiveModel, selectedModel) => {
     const renderModel = selectedModel ?? effectiveModel;
-    if (assembledPolicy && assembledModel !== renderModel) {
-      // A model switch can change the tools available to the next request.
+    const declaredToolNames = assembledPolicy
+      ? (await agentLoopContext.toolRegistry.getSchema(effectiveModel)).map(
+          ({ name }) => name,
+        )
+      : undefined;
+    const toolNamesKey = declaredToolNames
+      ? JSON.stringify([...new Set(declaredToolNames)].sort())
+      : undefined;
+    if (
+      assembledPolicy &&
+      (assembledModel !== renderModel || assembledToolNames !== toolNamesKey)
+    ) {
+      // A model, permission or visibility change can alter the next request's
+      // tools even when its model stays the same. Schema array identity is not
+      // stable after async filters, so cache by the actual declared name set.
       cachedAssembly = {
         ...assembledPolicy,
         renderInputs: createPromptRenderInputs(
@@ -161,9 +176,12 @@ export async function createTurnPromptResolver(
           assembledPolicy.source,
           promptSurface,
           sdkMemoryState,
+          effectiveModel,
+          declaredToolNames,
         ),
       };
       assembledModel = renderModel;
+      assembledToolNames = toolNamesKey;
     }
     const assembled = cachedAssembly;
     let frontendGuidance: PromptAssemblyContext['frontendGuidance'];
@@ -252,13 +270,19 @@ function buildAssemblyContext(
     policy: prep.policy,
     behaviorOverrides: prep.behaviorOverrides,
   });
+  const modelBehavior =
+    prep.policy.behaviorByModel &&
+    Object.hasOwn(prep.policy.behaviorByModel, effectiveModel)
+      ? prep.policy.behaviorByModel[effectiveModel]
+      : undefined;
   return Object.freeze({
     source: 'default',
     bundle: resolvedPolicy.bundle,
     frontendGuidance,
     skillApplicabilityGuidance:
-      prep.policy.behaviorByModel?.[effectiveModel]?.skillApplicabilityGuidance ===
-      true,
+      modelBehavior?.skillApplicabilityGuidance === true,
+    agentExplicitRequestGuidance:
+      modelBehavior?.agentExplicitRequestGuidance === true,
     surface,
     renderInputs: prep.renderInputs,
     enabledSectionGates: resolvedPolicy.enabledSectionGates,

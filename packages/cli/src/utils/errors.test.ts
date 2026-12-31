@@ -20,6 +20,12 @@ import {
   handleMaxTurnsExceededError,
 } from './errors.js';
 import { _resetCleanupFunctionsForTest, registerCleanup } from './cleanup.js';
+import { exitAfterStdout, limitStdoutFlush } from './flush-stdout.js';
+
+vi.mock('./flush-stdout.js', () => ({
+  exitAfterStdout: vi.fn((code: number) => process.exit(code)),
+  limitStdoutFlush: vi.fn(),
+}));
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const debugLoggerSpy = vi.hoisted(() => ({
@@ -79,17 +85,17 @@ vi.mock('@qwen-code/qwen-code-core/utils/errors.js', async (importOriginal) => {
       exitCode: number;
     },
     FatalCancellationError: class extends Error {
-      constructor(message: string) {
+      constructor(message: string, exitCode = 130) {
         super(message);
         this.name = 'FatalCancellationError';
-        this.exitCode = 130;
+        this.exitCode = exitCode;
       }
       exitCode: number;
     },
   };
 });
 
-vi.mock('./stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStdoutLine: vi.fn(),
   clearScreen: vi.fn(),
@@ -711,10 +717,13 @@ describe('errors', () => {
         ).mockReturnValue(OutputFormat.JSON);
       });
 
-      it('should format cancellation as JSON and exit with 130', async () => {
-        await expect(handleCancellationError(mockConfig)).rejects.toThrow(
-          'process.exit called with code: 130',
-        );
+      it.each([
+        [undefined, 130],
+        [143, 143],
+      ] as const)('should report exit code %s as %s', async (given, code) => {
+        await expect(
+          handleCancellationError(mockConfig, undefined, given),
+        ).rejects.toThrow(`process.exit called with code: ${code}`);
 
         expect(mockWriteStderrLine).toHaveBeenCalledWith(
           JSON.stringify(
@@ -722,7 +731,7 @@ describe('errors', () => {
               error: {
                 type: 'FatalCancellationError',
                 message: 'Operation cancelled.',
-                code: 130,
+                code,
               },
             },
             null,
@@ -967,6 +976,35 @@ describe('errors', () => {
 
       expect(cleanupOrder).toEqual(['cleanup', 'exit:53']);
     });
+
+    it.each([
+      ['cancelled', () => handleCancellationError(mockConfig), 1],
+      ['out of turns', () => handleMaxTurnsExceededError(mockConfig), 1],
+      [
+        'over budget',
+        () =>
+          handleBudgetExceededError(mockConfig, {
+            kind: 'wall-time',
+            limit: 1,
+            observed: 1,
+            message: 'Run aborted',
+          }),
+        1,
+      ],
+      ['failed', () => handleError(new Error('failed'), mockConfig), 0],
+    ])(
+      'waits for the reader of stdout after a run that %s',
+      async (_, exit, limits) => {
+        vi.mocked(exitAfterStdout).mockClear();
+        vi.mocked(limitStdoutFlush).mockClear();
+        (
+          mockConfig.getOutputFormat as ReturnType<typeof vi.fn>
+        ).mockReturnValue(OutputFormat.JSON);
+        await expect(exit()).rejects.toThrow('process.exit called');
+        expect(exitAfterStdout).toHaveBeenCalledOnce();
+        expect(limitStdoutFlush).toHaveBeenCalledTimes(limits);
+      },
+    );
 
     it('handleError drains registered cleanups before exit (JSON mode)', async () => {
       (mockConfig.getOutputFormat as ReturnType<typeof vi.fn>).mockReturnValue(

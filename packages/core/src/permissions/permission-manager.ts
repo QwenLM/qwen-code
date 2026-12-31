@@ -5,8 +5,6 @@
  */
 
 import os from 'node:os';
-import path from 'node:path';
-import { getTurnSkillSourcePath } from '../skills/turn-skill-snapshot.js';
 import {
   partitionDataSinkHeredocs,
   trimBashSpaces,
@@ -27,13 +25,15 @@ import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
+import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
   classifyShellCommandSafetyInDirectory,
-  isShellCommandReadOnlyAST,
-  isShellCommandReadOnlyASTInDirectory,
+  getShellReadContextChange,
+  shellOutputPartsAfterDirectoryChanges,
 } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
+  hasNonPlainMonitorWrapper,
   normalizeMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -325,7 +325,14 @@ export class PermissionManager {
    */
   private eagerToolAllowList: string[] | null = null;
 
-  constructor(private readonly config: PermissionManagerConfig) {}
+  /**
+   * @param canRead Whether a shell command that no rule matches may read this
+   * path without approval. By default it may read none.
+   */
+  constructor(
+    private readonly config: PermissionManagerConfig,
+    private readonly canRead: (filePath: string) => boolean = () => false,
+  ) {}
 
   /**
    * Initialise from the config's permission parameters.
@@ -487,7 +494,7 @@ export class PermissionManager {
         });
         if (bashDecision === 'default') {
           bashDecision = await this.resolveDefaultPermission(
-            partition.outerWithoutBodies,
+            ctx.shellReadCommand ?? partition.outerWithoutBodies,
             ctx.cwd ?? this.config.getCwd?.(),
           );
         }
@@ -531,7 +538,7 @@ export class PermissionManager {
           command !== undefined
         ) {
           bashDecision = await this.resolveDefaultPermission(
-            command,
+            ctx.shellReadCommand ?? command,
             ctx.cwd ?? this.config.getCwd?.(),
           );
         }
@@ -677,28 +684,20 @@ export class PermissionManager {
       toolAliases,
       mcpIdentity,
     } = ctx;
-    const sourcePath =
-      filePath &&
-      getTurnSkillSourcePath(
-        path.resolve(pathCtx?.cwd ?? process.cwd(), filePath),
-      );
-    const filePaths = sourcePath ? [filePath, sourcePath] : [filePath];
     return (rule, restrictive = false) =>
-      filePaths.some((permissionPath) =>
-        matchesRule(
-          rule,
-          toolName,
-          command,
-          permissionPath,
-          domain,
-          pathCtx,
-          specifier,
-          toolParams,
-          toolAliases,
-          restrictive ? 'canonical' : 'lexical',
-          mcpIdentity,
-          restrictive,
-        ),
+      matchesRule(
+        rule,
+        toolName,
+        command,
+        filePath,
+        domain,
+        pathCtx,
+        specifier,
+        toolParams,
+        toolAliases,
+        restrictive ? 'canonical' : 'lexical',
+        mcpIdentity,
+        restrictive,
       );
   }
 
@@ -763,6 +762,13 @@ export class PermissionManager {
     );
   }
 
+  hasRestrictiveReadRules(): boolean {
+    return (
+      this.hasDenyOrAskRuleForTool(ToolNames.READ_FILE) ||
+      this.hasDenyOrAskRuleForTool(ToolNames.LS)
+    );
+  }
+
   /**
    * Evaluate a compound command by splitting it into sub-commands,
    * evaluating each independently, and returning the most restrictive result.
@@ -792,12 +798,30 @@ export class PermissionManager {
     };
 
     let mostRestrictive: ResolvedDecision = 'allow';
+    // In interpreter heredocs, the rule splitter can expose directory changes
+    // that the outer Bash tree sees as heredoc text.
     const changesDirectory = subCommands.some((command) =>
       /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
     );
+    const wholeReadCommand =
+      ctx.shellReadCommand ??
+      (ctx.command !== undefined &&
+      (changesDirectory ||
+        (await getShellReadContextChange(ctx.command)) === 'directory')
+        ? ctx.command
+        : undefined);
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
+    const independentOutputs =
+      wholeReadCommand !== undefined &&
+      ctx.shellReadCommand === undefined &&
+      getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(
+            wholeReadCommand,
+            subCommands,
+          )
+        : undefined;
 
-    for (const subCmd of subCommands) {
+    for (const [index, subCmd] of subCommands.entries()) {
       const subCtx: PermissionCheckContext = {
         ...ctx,
         command: subCmd,
@@ -806,16 +830,19 @@ export class PermissionManager {
 
       // Resolve 'default' to actual permission using AST analysis
       // (same logic as ShellToolInvocation.getDefaultPermission).
-      // Memoize the full-command AST parse when `changesDirectory` is true, and
+      // Memoize the full-command AST parse when the read check needs it, and
       // skip further AST calls once `mostRestrictive` is already `'ask'` since
       // `resolveDefaultPermission` can only ever return `'allow' | 'ask'`.
       let decision: ResolvedDecision;
       if (rawDecision === 'default') {
         if (mostRestrictive === 'ask') {
           decision = 'ask';
-        } else if (changesDirectory) {
+        } else if (
+          wholeReadCommand !== undefined &&
+          !independentOutputs?.has(index)
+        ) {
           fullCommandDefaultDecision ??= await this.resolveDefaultPermission(
-            ctx.command!,
+            wholeReadCommand,
             ctx.cwd ?? this.config.getCwd?.(),
           );
           decision = fullCommandDefaultDecision;
@@ -1182,7 +1209,7 @@ export class PermissionManager {
    * "relevant" rules for the surrounding compound command.
    *
    * @param command - The shell command to analyze.
-   * @returns 'allow' for read-only, 'ask' otherwise.
+   * @returns 'allow' for reads that need no approval, 'ask' otherwise.
    */
   private async resolveDefaultPermission(
     command: string,
@@ -1190,10 +1217,15 @@ export class PermissionManager {
   ): Promise<'allow' | 'ask'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
-      const isReadOnly = cwd
-        ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
-        : await isShellCommandReadOnlyAST(command);
-      if (isReadOnly) {
+      if (
+        await isUnpromptedShellRead(
+          command,
+          cwd ?? process.cwd(),
+          (filePath, context) =>
+            (context !== 'leading-glob' || !this.hasRestrictiveReadRules()) &&
+            this.canRead(filePath),
+        )
+      ) {
         return 'allow';
       }
     } catch (e) {
@@ -1222,9 +1254,13 @@ export class PermissionManager {
     // virtual shell ops in evaluateSingle() — resolve against the monitor's
     // working directory rather than the global config cwd. Direct callers
     // of `evaluate()` that bypass that helper must pass `cwd` themselves.
+    const normalized = normalizeMonitorCommand(ctx.command);
     return {
       ...ctx,
-      command: normalizeMonitorCommand(ctx.command).safetyCommand,
+      command: normalized.safetyCommand,
+      ...(hasNonPlainMonitorWrapper(normalized)
+        ? { shellReadCommand: normalized.spawnCommand }
+        : {}),
     };
   }
 
@@ -1406,11 +1442,8 @@ export class PermissionManager {
    *   `run_shell_command`'s schema says to use `task_stop` to stop a
    *   background command (and not to use broad process-name kills), and
    *   the background-promotion result instructs `task_stop({ task_id })`
-   *   verbatim. It is `shouldDefer=true` (task-stop.ts), the exact
-   *   property the computer_use__* exemption below cites: deferred
-   *   schemas never enter the eager model request, so gating it buys
-   *   nothing for the schema-shrink goal and only strips the sanctioned
-   *   stop flow while the tool that advertises it stays listed (#9827).
+   *   verbatim. Keep that direct call available from the first turn,
+   *   even with an empty eager list, unless explicitly denied.
    * - Computer Use tools (`computer_use__*`): the generated cua-driver
    *   surface (35 tools, `computerUseEnabled` defaults to true) has no
    *   alias entry, meta-category, or wildcard rule form — the wire names
@@ -1680,11 +1713,13 @@ export class PermissionManager {
   async isCommandAllowed(
     command: string,
     cwd?: string,
+    shellReadCommand?: string,
   ): Promise<PermissionDecision> {
     return this.evaluate({
       toolName: 'run_shell_command',
       command,
       cwd,
+      shellReadCommand,
     });
   }
 

@@ -17,12 +17,12 @@
  * callbacks the live turn uses (approval requests included).
  */
 
-import {
-  CoreToolScheduler,
-  type Config,
-  type ToolCallConfirmationDetails,
-  type ToolCallRequestInfo,
+import type {
+  Config,
+  ToolCallConfirmationDetails,
+  ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
+import { CoreToolScheduler } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import { toolResultEvent, type OpenTuiStreamEvent } from './event-adapter.js';
 
 interface LooseCompletedCall {

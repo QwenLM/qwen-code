@@ -11,7 +11,7 @@
  * stubbed to a text marker that also records the props it received, so the
  * wiring is observable without booting a renderer:
  *
- *  - each of the 25 OpenTuiDialogRequest kinds renders its own dialog marker;
+ *  - each OpenTuiDialogRequest kind renders its own dialog marker;
  *  - the callbacks the mount hands a dialog do the real thing — persist through
  *    the data helpers, reach the composer owner, or report a seam this shell
  *    does not wire rather than closing over a no-op;
@@ -179,6 +179,9 @@ vi.mock('./dialog-data.js', () => ({
   applyThemeSelection: vi.fn(() => ({ applied: undefined, error: undefined })),
 }));
 
+vi.mock('./ArtifactsDialog.js', () => ({
+  OpenTuiArtifactsDialog: mocks.stub('artifacts'),
+}));
 vi.mock('./help-overlay.js', () => ({ HelpOverlay: mocks.stub('help') }));
 vi.mock('./dialogs-theme.js', () => ({
   OpenTuiThemeDialog: mocks.stub('theme'),
@@ -332,6 +335,7 @@ const REQUESTS: Array<[string, OpenTuiDialogRequest]> = [
   ['hooks', { dialog: 'hooks' }],
   ['mcp', { dialog: 'mcp' }],
   ['rewind', { dialog: 'rewind' }],
+  ['artifacts', { dialog: 'artifacts' }],
   ['diff', { dialog: 'diff' }],
   ['stats', { dialog: 'stats' }],
   ['arena', { dialog: 'arena', mode: 'start' }],
@@ -466,7 +470,7 @@ describe('OpenTuiDialogMount routing', () => {
   });
 
   it('routes every dialog request to its own component', () => {
-    expect(REQUESTS).toHaveLength(25);
+    expect(REQUESTS).toHaveLength(26);
     for (const [expected, request] of REQUESTS) {
       const { unmount } = mount(request);
       expect(screen.getByText(expected)).toBeTruthy();
@@ -518,8 +522,10 @@ describe('OpenTuiDialogMount routing', () => {
       // The help overlay's budget arrives as its derived bodyRows.
       if (dialog === 'help') continue;
       const { unmount } = mount(request, { availableTerminalHeight: 23 });
+      const heightProp =
+        dialog === 'artifacts' ? 'height' : 'availableTerminalHeight';
       expect(
-        mocks.state.dialogProps[dialog]?.['availableTerminalHeight'],
+        mocks.state.dialogProps[dialog]?.[heightProp],
         `mount did not forward the region budget to ${dialog}`,
       ).toBe(23);
       unmount();
@@ -863,29 +869,18 @@ describe('OpenTuiDialogMount routing', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('writes the kept-model row once when Escape arrives twice', () => {
+  it('closes the model dialog silently once when Escape arrives twice', () => {
     const onClose = vi.fn();
     mount({ dialog: 'model', mode: 'primary' }, { onClose });
     const close = dialogProp('model', 'onClose');
     close();
     close();
-    expect(addItem).toHaveBeenCalledTimes(1);
-    expect(addItem.mock.calls[0]![0]).toMatchObject({
-      text: expect.stringContaining('Kept model as'),
-    });
-    // ink ModelDialog records the row it adds, so a resumed session replays it.
-    expect(recordSlashCommand).toHaveBeenCalledTimes(1);
-    expect(recordSlashCommand).toHaveBeenCalledWith({
-      phase: 'result',
-      rawCommand: '/model',
-      outputHistoryItems: [
-        { type: 'info', text: expect.stringContaining('Kept model as') },
-      ],
-    });
+    expect(addItem).not.toHaveBeenCalled();
+    expect(recordSlashCommand).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('holds the kept-model row while a pick is still being applied', async () => {
+  it('ignores Escape while a model pick is still being applied', async () => {
     let settle!: (outcome: { ok: true; message?: string }) => void;
     vi.mocked(applyModelSelection).mockImplementationOnce(
       () =>

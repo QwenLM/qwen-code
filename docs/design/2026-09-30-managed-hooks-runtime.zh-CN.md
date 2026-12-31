@@ -195,6 +195,16 @@ prompt ID 和接管后的 Hook owner 都不能标识原执行。
 HTTP 使用原生 URL/DNS、凭据环境变量与超时策略，拒绝重定向。收到失败响应可以结算；
 Runtime URL 白名单与 HTTP 执行器使用相同的允许变量插值，仍限制内部密钥并执行原生
 SSRF 检查。
+该检查拒绝私有、链路本地和共享（100.64.0.0/10）地址。Hook 服务部署在内网时，启动
+Worker 时设置 `QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`，它对应 CLI 的
+`security.allowPrivateNetworkHooks`。开关对该 Worker 上的所有 HTTP Hook 生效，
+包括 Workspace operator 发布的扩展包中的 Hook，因此它们能访问哪些地址由 Worker 的
+网络策略决定。`169.254.169.254`、`100.100.100.200` 和已知的元数据主机名始终拒绝。
+其他元数据地址（例如 AWS 的 `169.254.170.2` 和 `fd00:ec2::254`）在开关放开的地址
+范围内，必须由网络策略拦截。不在拒绝范围内的地址（例如 Oracle Cloud 的
+`192.0.0.192`）即使不打开开关也要由网络策略拦截。Worker 不加载设置文件，所以开关是
+环境变量。
+SSH Worker 启动时会清除所有 `QWEN_MANAGED_*` 变量，开关在那里不生效。
 执行器在派发前构造失败时，按保存的失败策略结算；
 发送后丢失响应保持 unknown，不自动重试。Managed HTTP Hook 已派发后，用户取消
 保留原请求及响应体读取，最多等待配置的 HTTP 超时，用完整响应作为结算证据；
@@ -299,6 +309,13 @@ Runtime-only continue/cancel 路由在修改记录或 Runtime owner 前，以
 tenant/actor scope 的 `GET /v1/agents/sessions/{sessionId}/hook-catalog` 只投影展示
 元数据，不暴露 recipe、凭据、模块路径或 handler 引用。未配置 Hook pin 的 Session
 保持原有行为。
+
+Managed WebShell 通过可选的 `ManagedAgentProvider.hooks.list` reader 消费既有公开
+目录。仅在 provider 提供该 reader 时，会话操作菜单才显示只读对话框。打开时沿用
+现有身份认证与请求取消机制读取所选 Session，不切换 Session，也不修改 Hook 配置。
+对话框拒绝不匹配的 Session 或目录响应，区分空目录和错误，并允许失败读取重试。
+不新增旧 WebShell RPC、服务端能力标志或 Hook 管理操作。验收覆盖 provider 请求契约、
+不支持的 provider、后台 Session 选择、目录展示、权限拒绝、响应不匹配及重试后的空状态。
 
 变更涉及 Core Hook dispatch/activation/record 校验、CLI Hosted 编排与 Runtime 执行、
 Java Broker transport 和 Session Store 投影，以及对应同目录测试。Migration V27 将首次

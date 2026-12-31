@@ -198,7 +198,7 @@ describe('<ToolMessage />', () => {
       StreamingState.Idle,
     );
     const output = lastFrame();
-    expect(output).toContain('✓');
+    expect(output).toContain('●');
     expect(output).toContain('ReadFile');
     expect(output).not.toContain('MockMarkdown:Test result'); // collapsed
   });
@@ -436,7 +436,7 @@ describe('<ToolMessage />', () => {
       StreamingState.Idle,
     );
     const output = lastFrame();
-    expect(output).toContain('✓');
+    expect(output).toContain('●');
     expect(output).toContain('test-tool');
     expect(output).toContain('MockMarkdown:Test result'); // not collapsed
   });
@@ -481,7 +481,7 @@ describe('<ToolMessage />', () => {
       StreamingState.Idle,
     );
     const output = lastFrame();
-    expect(output).toContain('✓');
+    expect(output).toContain('●');
     expect(output).toContain('Grep');
     expect(output).not.toContain('MockMarkdown:Test result'); // result hidden
   });
@@ -702,12 +702,12 @@ describe('<ToolMessage />', () => {
   });
 
   describe('ToolStatusIndicator rendering', () => {
-    it('shows ✓ for Success status', () => {
+    it('shows ● for Success status', () => {
       const { lastFrame } = renderWithContext(
         <ToolMessage {...baseProps} status={ToolCallStatus.Success} />,
         StreamingState.Idle,
       );
-      expect(lastFrame()).toContain('✓');
+      expect(lastFrame()).toContain('●');
     });
 
     it('shows o for Pending status', () => {
@@ -808,12 +808,12 @@ describe('<ToolMessage />', () => {
       expect(lastFrame()).toContain('-');
     });
 
-    it('shows x for Error status', () => {
+    it('shows ● for Error status', () => {
       const { lastFrame } = renderWithContext(
         <ToolMessage {...baseProps} status={ToolCallStatus.Error} />,
         StreamingState.Idle,
       );
-      expect(lastFrame()).toContain('x');
+      expect(lastFrame()).toContain('●');
     });
 
     it('shows paused spinner for Executing status when streamingState is Idle', () => {
@@ -823,7 +823,7 @@ describe('<ToolMessage />', () => {
       );
       expect(lastFrame()).toContain('⊷');
       expect(lastFrame()).not.toContain('MockRespondingSpinner');
-      expect(lastFrame()).not.toContain('✓');
+      expect(lastFrame()).not.toContain('●');
     });
 
     it('shows paused spinner for Executing status when streamingState is WaitingForConfirmation', () => {
@@ -833,7 +833,7 @@ describe('<ToolMessage />', () => {
       );
       expect(lastFrame()).toContain('⊷');
       expect(lastFrame()).not.toContain('MockRespondingSpinner');
-      expect(lastFrame()).not.toContain('✓');
+      expect(lastFrame()).not.toContain('●');
     });
 
     it('shows MockRespondingSpinner for Executing status when streamingState is Responding', () => {
@@ -842,7 +842,7 @@ describe('<ToolMessage />', () => {
         StreamingState.Responding, // Simulate app still responding
       );
       expect(lastFrame()).toContain('MockRespondingSpinner');
-      expect(lastFrame()).not.toContain('✓');
+      expect(lastFrame()).not.toContain('●');
     });
   });
 
@@ -1031,6 +1031,7 @@ describe('<ToolMessage />', () => {
         taskPrompt: string;
         status: 'running' | 'completed' | 'failed' | 'cancelled';
         pendingConfirmation?: object;
+        pendingConfirmationAgent?: string;
         terminateReason?: string;
         executionSummary?: object;
         toolCalls?: Array<{
@@ -1273,6 +1274,39 @@ describe('<ToolMessage />', () => {
       expect(output).toContain('fg-agent');
       expect(output).toContain('MockApprovalPrompt');
     });
+
+    it.each([true, false])(
+      'names the nested agent that asks (focused=%s)',
+      (isFocused) => {
+        const { lastFrame } = renderWithContext(
+          <ToolMessage
+            {...buildProps({
+              data: {
+                subagentName: 'outer-agent',
+                taskDescription: 'Search for files',
+                taskPrompt: 'Search',
+                status: 'running',
+                pendingConfirmation: {} as object,
+                pendingConfirmationAgent: 'nested-agent',
+                toolCalls: [
+                  {
+                    callId: 'c1',
+                    name: 'read_file',
+                    status: 'success',
+                    description: 'outer.ts',
+                  },
+                ],
+              },
+              isFocused,
+            })}
+          />,
+          StreamingState.Responding,
+        );
+        const output = lastFrame() ?? '';
+        expect(output).toContain('nested-agent');
+        expect(output).not.toContain('outer');
+      },
+    );
 
     it('focused approval shows the last three prior tool calls as context', () => {
       // Permission-context ask of issue #6569: the user should see what

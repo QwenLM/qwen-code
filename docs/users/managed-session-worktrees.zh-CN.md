@@ -16,16 +16,18 @@ Skills、MCP 和 Extensions 继续使用 Managed 会话固定的配置版本。
 忽略的内容。清理只删除干净的目录，保留所有分支，不自动将修改合回源目录。
 
 部署通过 `qwen.managed-agent.runtime-broker.session-worktrees-enabled` 启用，默认关闭；
-`qwen serve --managed` 为符合条件的本机主机启用。首版支持 macOS/Linux 的 LOCAL 存储、
-按 Session 隔离的持久化 local-process worker，以及 Git 2.40 或更新版本。
-仓库及其 Git common directory 必须在已登记存储根内。已有 linked checkout 的 Git
-元数据位于外部时，请选择原始 checkout，或由管理员登记同时包含两者的根目录。
-首版不支持 SSH 和 CSI。
+`qwen serve --managed` 为符合条件的本机主机启用。当前版本支持 macOS/Linux 的 LOCAL
+存储（配合按 Session 隔离的持久化 local-process worker）、已配置 Linux/macOS SSH
+节点上的 `SSH_LOCAL` 存储（配合按 Session 隔离的 `local-process` 或 `ssh-process`
+worker），以及 Git 2.40 或更新版本。仓库及其 Git common directory 必须在已登记存储根内。
+已有 linked checkout 的 Git 元数据位于外部时，请选择原始 checkout，或由管理员登记同时
+包含两者的根目录。CSI 暂不支持。
 
 已就绪会话重启后继续使用原目录。目录丢失或替换会阻止执行。如果服务在 Git 创建或
 删除 worktree 时被强杀，原 Git 进程停止状态无法确认，操作将保持受阻及原维护占用。
 重新检查不会强制恢复；首版不包含 macOS 对该场景的自动恢复。在原执行能够对账前，
-保留目录和分支。
+保留目录和分支。SSH 存储上，需要运行离线 `maintenance-recovery ssh-reconcile` 从已登记的
+远端节点取得绑定停止证明，之后维护占用才能释放。
 
 公开 Session 创建请求新增 `worktree: {"base_ref":"main"}`；`worktree: {}` 选择 HEAD，
 省略该字段使用当前目录。同时发送已授权的显式 `workspace`，重试沿用原 Idempotency-Key。

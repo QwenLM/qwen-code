@@ -14,8 +14,10 @@ import {
   ARCHIVE_METADATA_COMPACT_MIN_LINES,
   ARCHIVE_METADATA_FILENAME,
   ARCHIVE_METADATA_MAX_READ_BYTES,
+  archiveMetadataGenerationPath,
   archiveMetadataPath,
   clearSessionArchived,
+  isArchiveMetadataFilename,
   parseArchiveMetadataContent,
   readArchiveMetadataMap,
   recordSessionArchived,
@@ -313,9 +315,12 @@ describe('session-archive-metadata', () => {
       archivedAt: '2026-11-25T10:00:00.000Z',
     });
 
-    // Compaction ran (the ledger shrank back inside the window) and was
-    // lossless: the record that fell outside the tail window survived.
-    expect(fs.statSync(ledgerPath).size).toBeLessThan(
+    // Compaction ran into a new generation file (total ledger size shrank back
+    // inside the window) and was lossless: the record outside the tail window survived.
+    const compactedPath = archiveMetadataGenerationPath(archiveDir, 1);
+    expect(fs.existsSync(ledgerPath)).toBe(false);
+    expect(fs.existsSync(compactedPath)).toBe(true);
+    expect(fs.statSync(compactedPath).size).toBeLessThan(
       ARCHIVE_METADATA_MAX_READ_BYTES,
     );
     const map = await readArchiveMetadataMap(archiveDir);
@@ -344,7 +349,7 @@ describe('session-archive-metadata', () => {
   it('clears a timestamp outside the read window on unarchive', async () => {
     const archiveDir = path.join(tmpDir, 'archive-clear');
     const id = makeUuid('8');
-    const ledgerPath = writeOversizedLedgerWithLiveRecordOutsideWindow(
+    writeOversizedLedgerWithLiveRecordOutsideWindow(
       archiveDir,
       id,
       '2026-01-01T00:00:00.000Z',
@@ -352,10 +357,14 @@ describe('session-archive-metadata', () => {
 
     await clearSessionArchived(archiveDir, id);
 
-    expect(readFullLedgerEntries(ledgerPath).has(id)).toBe(false);
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.has(id)).toBe(false);
+    expect(fs.existsSync(archiveMetadataGenerationPath(archiveDir, 1))).toBe(
+      true,
+    );
   });
 
-  it('lazily compacts cleared and orphaned entries while keeping live archives', async () => {
+  it('lazily compacts cleared and orphaned entries into a new generation while keeping live archives', async () => {
     const archiveDir = path.join(tmpDir, 'archive');
     fs.mkdirSync(archiveDir, { recursive: true });
     const liveId = makeUuid('1');
@@ -388,11 +397,22 @@ describe('session-archive-metadata', () => {
       archivedAt: '2026-11-25T10:00:00.000Z',
     });
 
-    const compactedRaw = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n');
-    expect(compactedRaw).toHaveLength(1);
+    const compactedPath = archiveMetadataGenerationPath(archiveDir, 1);
+    expect(fs.existsSync(ledgerPath)).toBe(false);
+    const compactedRaw = fs
+      .readFileSync(compactedPath, 'utf8')
+      .trim()
+      .split('\n');
+    expect(compactedRaw).toHaveLength(3);
+    expect(JSON.parse(compactedRaw[0]!)).toEqual({ v: 1, op: 'snapshot' });
+    expect(JSON.parse(compactedRaw[2]!)).toEqual({ v: 1, op: 'snapshot-end' });
     const map = await readArchiveMetadataMap(archiveDir);
     expect(map.get(liveId)).toBe('2026-11-25T10:00:00.000Z');
     expect(map.has(orphanId)).toBe(false);
+
+    // Clearing after compaction targets the active generation file.
+    await clearSessionArchived(archiveDir, liveId);
+    expect((await readArchiveMetadataMap(archiveDir)).has(liveId)).toBe(false);
   });
 
   it('skips size-based compaction until enough dead lines accumulate', async () => {
@@ -445,14 +465,220 @@ describe('session-archive-metadata', () => {
       archivedAt: '2026-11-26T10:00:00.000Z',
     });
 
+    const compactedPath = archiveMetadataGenerationPath(archiveDir, 1);
+    expect(fs.existsSync(ledgerPath)).toBe(false);
     const compactedLines = fs
-      .readFileSync(ledgerPath, 'utf8')
+      .readFileSync(compactedPath, 'utf8')
       .trim()
       .split('\n');
-    expect(compactedLines).toHaveLength(1);
+    expect(compactedLines).toHaveLength(3);
     const compacted = await readArchiveMetadataMap(archiveDir);
     expect(compacted.size).toBe(1);
     expect(compacted.get(keptId)).toBe('2026-11-26T10:00:00.000Z');
+  });
+
+  it('preserves a peer write and fails the stalled holder with EEXIST when link() stalls past stale-lock takeover', async () => {
+    const archiveDir = path.join(tmpDir, 'archive-stall-link');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    // Symlink gives the simulated second process a distinct in-process queue
+    // key while sharing the exact same realpath lock directory and ledger dir.
+    const peerDir = path.join(tmpDir, 'archive-stall-link-peer');
+    fs.symlinkSync(archiveDir, peerDir, 'dir');
+
+    const holderId = makeUuid('1001');
+    const peerId = makeUuid('1002');
+    for (const id of [holderId, peerId]) {
+      fs.writeFileSync(path.join(archiveDir, `${id}.jsonl`), '{}\n', 'utf8');
+    }
+    // 85 live entries + 173 dead lines = 258 lines:
+    // - Holder A brings totals to 259 > 86 * 3 (258), triggering compaction.
+    // - Peer B brings totals to 260 <= 87 * 3 (261), leaving gen 1 in place so
+    //   Holder A's resumed link() hits EEXIST directly.
+    const seedLines: string[] = [];
+    for (let i = 0; i < 85; i++) {
+      seedLines.push(
+        JSON.stringify({
+          v: 1,
+          op: 'archive',
+          sessionId: makeUuid(String(5000 + i)),
+          archivedAt: '2026-11-20T00:00:00.000Z',
+        }),
+      );
+    }
+    for (let i = 0; i < 173; i++) {
+      seedLines.push('bad');
+    }
+    fs.writeFileSync(
+      archiveMetadataPath(archiveDir),
+      `${seedLines.join('\n')}\n`,
+      'utf8',
+    );
+
+    const realLink = fs.promises.link.bind(fs.promises);
+    let signalLinkEntered!: () => void;
+    const linkEntered = new Promise<void>((resolve) => {
+      signalLinkEntered = resolve;
+    });
+    let releaseLink!: () => void;
+    const linkGate = new Promise<void>((resolve) => {
+      releaseLink = resolve;
+    });
+    let intercepted = false;
+    const linkSpy = vi
+      .spyOn(fs.promises, 'link')
+      .mockImplementation(async (existingPath, newPath) => {
+        if (!intercepted) {
+          intercepted = true;
+          signalLinkEntered();
+          await linkGate;
+        }
+        return realLink(existingPath, newPath);
+      });
+
+    try {
+      const holderPromise = recordSessionArchived(archiveDir, holderId, {
+        archivedAt: '2026-11-25T10:00:00.000Z',
+      });
+      await linkEntered;
+
+      // Age the lock past the 5 s stale window so the peer performs a real
+      // proper-lockfile stale takeover while the holder is stalled inside link.
+      const lockDir = `${archiveMetadataPath(archiveDir)}.lock`;
+      const staleDate = new Date(Date.now() - 10_000);
+      fs.utimesSync(lockDir, staleDate, staleDate);
+
+      await recordSessionArchived(peerDir, peerId, {
+        archivedAt: '2026-11-25T10:05:00.000Z',
+      });
+      expect(fs.existsSync(archiveMetadataGenerationPath(archiveDir, 1))).toBe(
+        true,
+      );
+      expect(fs.existsSync(archiveMetadataGenerationPath(archiveDir, 2))).toBe(
+        false,
+      );
+
+      releaseLink();
+      await expect(holderPromise).rejects.toThrow('Archive ledger lock lost');
+
+      const map = await readArchiveMetadataMap(archiveDir);
+      expect(map.get(peerId)).toBe('2026-11-25T10:05:00.000Z');
+      expect(map.get(holderId)).toBe('2026-11-25T10:00:00.000Z');
+    } finally {
+      releaseLink();
+      linkSpy.mockRestore();
+    }
+  });
+
+  it('keeps peer state intact even if a peer compacts past the stalled holder generation before link() resumes', async () => {
+    const archiveDir = path.join(tmpDir, 'archive-stall-past-gen');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const peerDir = path.join(tmpDir, 'archive-stall-past-gen-peer');
+    fs.symlinkSync(archiveDir, peerDir, 'dir');
+
+    const holderId = makeUuid('2001');
+    const peerId = makeUuid('2002');
+    for (const id of [holderId, peerId]) {
+      fs.writeFileSync(path.join(archiveDir, `${id}.jsonl`), '{}\n', 'utf8');
+    }
+    fs.writeFileSync(
+      archiveMetadataPath(archiveDir),
+      'bad\n'.repeat(ARCHIVE_METADATA_COMPACT_MIN_LINES),
+      'utf8',
+    );
+
+    const realLink = fs.promises.link.bind(fs.promises);
+    let signalLinkEntered!: () => void;
+    const linkEntered = new Promise<void>((resolve) => {
+      signalLinkEntered = resolve;
+    });
+    let releaseLink!: () => void;
+    const linkGate = new Promise<void>((resolve) => {
+      releaseLink = resolve;
+    });
+    let intercepted = false;
+    const linkSpy = vi
+      .spyOn(fs.promises, 'link')
+      .mockImplementation(async (existingPath, newPath) => {
+        if (!intercepted) {
+          intercepted = true;
+          signalLinkEntered();
+          await linkGate;
+        }
+        return realLink(existingPath, newPath);
+      });
+
+    try {
+      const holderPromise = recordSessionArchived(archiveDir, holderId, {
+        archivedAt: '2026-11-25T10:00:00.000Z',
+      });
+      await linkEntered;
+
+      const lockDir = `${archiveMetadataPath(archiveDir)}.lock`;
+      const staleDate = new Date(Date.now() - 10_000);
+      fs.utimesSync(lockDir, staleDate, staleDate);
+
+      // Peer takes over stale lock (sealing gen 1), records peerId, compacts to
+      // gen 2 (removing gen 0 & gen 1), and clears holderId before holder resumes.
+      await recordSessionArchived(peerDir, peerId, {
+        archivedAt: '2026-11-25T10:05:00.000Z',
+      });
+      await clearSessionArchived(peerDir, holderId);
+
+      // Holder's resumed link() can recreate gen 1, but post-commit verification
+      // rejects and gen 2's snapshot completely supersedes the stale gen 1 file.
+      releaseLink();
+      await expect(holderPromise).rejects.toThrow('Archive ledger lock lost');
+
+      const map = await readArchiveMetadataMap(archiveDir);
+      expect(map.get(peerId)).toBe('2026-11-25T10:05:00.000Z');
+      expect(map.has(holderId)).toBe(false);
+    } finally {
+      releaseLink();
+      linkSpy.mockRestore();
+    }
+  });
+
+  it('ignores an incomplete snapshot missing snapshot-end and recognizes generation filenames', async () => {
+    const archiveDir = path.join(tmpDir, 'archive-partial-snap');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const id = makeUuid('3001');
+    fs.writeFileSync(
+      archiveMetadataPath(archiveDir),
+      `${JSON.stringify({
+        v: 1,
+        op: 'archive',
+        sessionId: id,
+        archivedAt: '2026-11-25T09:00:00.000Z',
+      })}\n`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      archiveMetadataGenerationPath(archiveDir, 1),
+      `${JSON.stringify({ v: 1, op: 'snapshot' })}\n`,
+      'utf8',
+    );
+
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.get(id)).toBe('2026-11-25T09:00:00.000Z');
+
+    // Subsequent appends after an unclosed snapshot must still be visible.
+    const nextId = makeUuid('3002');
+    await recordSessionArchived(archiveDir, nextId, {
+      archivedAt: '2026-11-25T09:30:00.000Z',
+    });
+    const afterAppend = await readArchiveMetadataMap(archiveDir);
+    expect(afterAppend.get(id)).toBe('2026-11-25T09:00:00.000Z');
+    expect(afterAppend.get(nextId)).toBe('2026-11-25T09:30:00.000Z');
+
+    expect(isArchiveMetadataFilename(ARCHIVE_METADATA_FILENAME)).toBe(true);
+    expect(isArchiveMetadataFilename('archive-meta.gen-0000000001.jsonl')).toBe(
+      true,
+    );
+    expect(isArchiveMetadataFilename('archive-meta.gen-0000000000.jsonl')).toBe(
+      false,
+    );
+    expect(isArchiveMetadataFilename('archive-meta.jsonl.lock')).toBe(false);
+    expect(isArchiveMetadataFilename(`${id}.jsonl`)).toBe(false);
   });
 
   it('recovers a fresh lock left behind by a crashed holder after the stale timeout', async () => {

@@ -5,6 +5,7 @@
  */
 
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,8 +14,12 @@ import {
   type ComponentProps,
   type ReactNode,
 } from 'react';
-import type { DaemonSessionTurnChapter } from '@qwen-code/sdk/daemon';
 import type {
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnChapter,
+} from '@qwen-code/sdk/daemon';
+import type {
+  DaemonTurnBookmarkFallback,
   DaemonTurnNavigationSnapshot,
   DaemonHistoryNavigationStore,
 } from '../daemon/session/turn-navigation-store';
@@ -22,12 +27,9 @@ import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../constants/sessions';
 import { useI18n } from '../i18n';
 import { Button } from './ui/button';
 import { TurnChapterMarker } from './TurnChapterMarker';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from './ui/tooltip';
+import { TurnMarker } from './TurnMarker';
+import { requestToast } from './ToastHost';
+import { TooltipProvider } from './ui/tooltip';
 import timelineStyles from './MessageList.module.css';
 
 const MARK_GAP = 8;
@@ -85,14 +87,16 @@ export function GlobalTurnNavigation({
   follow,
   onSelect,
   action,
+  visible = true,
 }: {
   action?: ReactNode;
   state: DaemonTurnNavigationSnapshot;
   store: DaemonHistoryNavigationStore;
   follow?: { start: number; end: number; current: number };
   onSelect: (ordinal: number) => void;
+  visible?: boolean;
 }) {
-  const { t, isRtl } = useI18n();
+  const { t } = useI18n();
   const rail = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(0);
@@ -105,6 +109,61 @@ export function GlobalTurnNavigation({
   const previousChapterRows = useRef<readonly RailRow[]>(undefined);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [bookmarkAnnouncement, setBookmarkAnnouncement] = useState('');
+  const bookmarks = state.bookmarks;
+  const bookmarkedByOrdinal = useMemo(
+    () => new Map(bookmarks.map((bookmark) => [bookmark.ordinal, bookmark])),
+    [bookmarks],
+  );
+  const bookmarksByChapter = useMemo(() => {
+    const chapters = state.chapters;
+    const map = new Map<
+      DaemonSessionTurnChapter,
+      DaemonSessionTurnBookmark[]
+    >();
+    if (!chapters || bookmarks.length === 0) return map;
+    for (const chapter of chapters) {
+      const items = bookmarks.filter(
+        (bookmark) =>
+          bookmark.ordinal >= chapter.start &&
+          bookmark.ordinal < chapter.endExclusive,
+      );
+      if (items.length > 0) map.set(chapter, items);
+    }
+    return map;
+  }, [bookmarks, state.chapters]);
+  const handleToggleBookmark = useCallback(
+    (
+      turnId: string,
+      fallback?: DaemonTurnBookmarkFallback,
+      scope?: Element | null,
+      announceOrdinal?: number,
+    ) => {
+      const wasBookmarked = bookmarks.some((item) => item.turnId === turnId);
+      void store.toggleBookmark(turnId, fallback).then(
+        (bookmarkedNow) => {
+          if (announceOrdinal === undefined) return;
+          if (bookmarkedNow !== !wasBookmarked) {
+            setBookmarkAnnouncement('');
+            return;
+          }
+          setBookmarkAnnouncement(
+            `${t('timeline.turnPrefix', { index: announceOrdinal + 1 })} · ${
+              wasBookmarked
+                ? t('timeline.bookmarkRemoved')
+                : t('timeline.bookmarkAdded')
+            }`,
+          );
+        },
+        () => {
+          if (announceOrdinal !== undefined) setBookmarkAnnouncement('');
+          const toastScope = scope?.isConnected ? scope : rail.current;
+          requestToast('error', t('timeline.bookmarkUpdateFailed'), toastScope);
+        },
+      );
+    },
+    [bookmarks, store, t],
+  );
   const count = state.effectiveTurnCount;
   const selected = state.selected;
   const currentOrdinal =
@@ -306,6 +365,9 @@ export function GlobalTurnNavigation({
         <span className="sr-only">
           {t('timeline.sessionTimeline')} · {count}
         </span>
+        <span className="sr-only" aria-live="polite">
+          {bookmarkAnnouncement}
+        </span>
         {/* Allow hover ticks to expand past the gutter without covering message hit targets. */}
         <div
           ref={viewport}
@@ -324,10 +386,34 @@ export function GlobalTurnNavigation({
                 ordinal: row,
               };
               const entry = entries.get(ordinal);
+              const bookmark = bookmarkedByOrdinal.get(ordinal);
+              const isBookmarked = !chapter && bookmark !== undefined;
+              const turnId = entry?.turnId ?? bookmark?.turnId;
               const label =
                 entry?.label ??
+                bookmark?.label ??
                 state.provisionalTurns[ordinal - state.totalTurns]?.label;
-              const title = `${t('timeline.turnPrefix', { index: ordinal + 1 })}${label ? ` · ${label}` : ''}`;
+              const toggleBookmark =
+                state.bookmarksSupported && turnId
+                  ? (target: HTMLButtonElement) =>
+                      handleToggleBookmark(
+                        turnId,
+                        {
+                          ordinal,
+                          label,
+                          timestamp: entry?.timestamp ?? bookmark?.timestamp,
+                        },
+                        target,
+                        ordinal,
+                      )
+                  : undefined;
+              const title = [
+                t('timeline.turnPrefix', { index: ordinal + 1 }),
+                isBookmarked ? t('timeline.bookmarked') : undefined,
+                label,
+              ]
+                .filter(Boolean)
+                .join(' · ');
               const isCurrent = ordinal === currentOrdinal;
               const inRange =
                 follow !== undefined &&
@@ -412,43 +498,56 @@ export function GlobalTurnNavigation({
                     <TurnChapterMarker
                       chapter={chapter}
                       entries={entries}
+                      bookmarks={bookmarksByChapter.get(chapter)}
+                      bookmarksSupported={state.bookmarksSupported}
                       store={store}
                       triggerWidth={triggerWidth}
                       buttonProps={buttonProps}
                       onSelect={onSelect}
+                      onToggleBookmark={
+                        state.bookmarksSupported
+                          ? (targetTurnId, fallback, scope) =>
+                              handleToggleBookmark(
+                                targetTurnId,
+                                fallback,
+                                scope,
+                              )
+                          : undefined
+                      }
                     />
                   ) : (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          {...buttonProps}
-                          aria-label={title}
-                          data-turn-ordinal={ordinal}
-                          onClick={() => onSelect(ordinal)}
-                        >
-                          <span
-                            className={timelineStyles.sessionTimelineTick}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent
-                        side={isRtl ? 'left' : 'right'}
-                        sideOffset={36 - triggerWidth}
-                        collisionPadding={12}
-                        className={`${timelineStyles.sessionTimelinePreview} !animate-none max-w-none ring-0 [&_[data-slot=tooltip-arrow]]:hidden!`}
-                      >
-                        <span className="line-clamp-2 text-sm font-semibold">
-                          {label ??
-                            t('timeline.turnPrefix', { index: ordinal + 1 })}
-                        </span>
-                        {entry?.detail && (
-                          <span className="line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
-                            {entry.detail}
-                          </span>
-                        )}
-                      </TooltipContent>
-                    </Tooltip>
+                    <TurnMarker
+                      key={visible ? 'visible' : 'hidden'}
+                      ordinal={ordinal}
+                      label={
+                        label ??
+                        t('timeline.turnPrefix', { index: ordinal + 1 })
+                      }
+                      detail={entry?.detail}
+                      triggerWidth={triggerWidth}
+                      bookmarked={isBookmarked}
+                      onSelect={() => onSelect(ordinal)}
+                      onToggleBookmark={toggleBookmark}
+                      buttonProps={{
+                        ...buttonProps,
+                        'aria-label': title,
+                        onKeyDown: (event) => {
+                          if (
+                            toggleBookmark &&
+                            !event.repeat &&
+                            !event.ctrlKey &&
+                            !event.metaKey &&
+                            !event.altKey &&
+                            (event.key === 'b' || event.key === 'B')
+                          ) {
+                            event.preventDefault();
+                            toggleBookmark(event.currentTarget);
+                            return;
+                          }
+                          buttonProps.onKeyDown?.(event);
+                        },
+                      }}
+                    />
                   )}
                 </li>
               );

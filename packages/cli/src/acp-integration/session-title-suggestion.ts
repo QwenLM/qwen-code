@@ -10,7 +10,7 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type {
   BridgeSessionTitleSuggestionReason,
   BridgeSessionTitleSuggestionResult,
-} from '@qwen-code/acp-bridge';
+} from '@qwen-code/acp-protocol/child/families/generation.js';
 import type { Config, ResumedSessionData } from '@qwen-code/qwen-code-core';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -21,6 +21,7 @@ import {
   type SessionTitleOutcome,
 } from '@qwen-code/qwen-code-core/services/sessionTitle.js';
 import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
+import { requestIdOf, sessionIdOf } from './child-protocol.js';
 
 const REQUEST_KEY_PREFIX = 'title-suggest:';
 // Must be less than SESSION_TITLE_SUGGESTION_TIMEOUT_MS (30s) in acp-bridge
@@ -82,10 +83,10 @@ function mapTitleOutcome(
   let reason: BridgeSessionTitleSuggestionReason =
     outcome.reason === 'no_fast_model' ? 'no_model' : outcome.reason;
   // The child's own generation timeout aborts the same controller that carries
-  // caller cancellation; report it as a model failure so consumers surface an
-  // error instead of treating it as a silent user abort.
+  // caller cancellation; report it as a timeout so consumers surface an
+  // actionable error instead of treating it as a silent user abort.
   if (reason === 'aborted' && timedOut) {
-    reason = 'model_error';
+    reason = 'timeout';
   }
   return { sessionId, title: null, reason };
 }
@@ -108,10 +109,7 @@ export function cancelSessionTitleSuggestion(
   controllers: Map<string, AbortController>,
   params: Record<string, unknown>,
 ): { requestId: string; cancelled: boolean } {
-  const requestId = params['requestId'];
-  if (typeof requestId !== 'string' || requestId.length === 0) {
-    throw RequestError.invalidParams(undefined, 'Invalid or missing requestId');
-  }
+  const requestId = requestIdOf(params);
   const key = `${REQUEST_KEY_PREFIX}${requestId}`;
   const controller = controllers.get(key);
   const cancelled = controller !== undefined;
@@ -126,10 +124,7 @@ export async function handleSessionTitleSuggest(
   host: SessionTitleSuggestionHost,
   params: Record<string, unknown>,
 ): Promise<BridgeSessionTitleSuggestionResult> {
-  const sessionId = params['sessionId'];
-  if (typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
-  }
+  const sessionId = sessionIdOf(params);
   const archiveState = parseOptionalArchiveState(params['archiveState']);
   const storageSessionId = parseOptionalStorageSessionId(
     params['storageSessionId'],

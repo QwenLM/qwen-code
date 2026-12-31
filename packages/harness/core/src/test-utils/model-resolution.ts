@@ -9,6 +9,7 @@ import type { Config } from '../config/config.js';
 import { CustomProviderAccess } from '../config/custom-provider-access.js';
 import type { ReasoningEffortLevel } from '../config/model-values.js';
 import { CronManager } from '../cron/cronManager.js';
+import { createSessionState } from '../thread-manager/session/sessionState.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import type { Model } from '../provider/model/model.js';
 import type { ModelSelection } from '../provider/model/modelSelection.js';
@@ -82,7 +83,9 @@ export function testRequestConfig(
   | 'waitForCustomProviderAccess'
   | 'assertCustomProviderAccess'
   | 'getCronManager'
+  | 'getSessionState'
   | 'getRetryFetchErrors'
+  | 'getCliMaxOutputTokens'
   | 'getWorkspaceContext'
   | 'getBuiltinSessionContext'
   | 'getProjectRoot'
@@ -94,6 +97,7 @@ export function testRequestConfig(
     check: async () => true,
   });
   const cronManager = new CronManager({ getSessionId: () => 'test-session' });
+  const sessionState = createSessionState({ sessionId: 'test-session' });
   const builtinSessionContext = {} as ReturnType<
     Config['getBuiltinSessionContext']
   >;
@@ -104,7 +108,9 @@ export function testRequestConfig(
     getModelRequestIdentity,
     getEffectiveContextWindow: (model) => model?.limits.maxContextTokens ?? 1_000_000,
     getCronManager: () => cronManager,
+    getSessionState: () => sessionState,
     getRetryFetchErrors: () => true,
+    getCliMaxOutputTokens: () => undefined,
     getWorkspaceContext: () => ({ getDirectories: () => [] }) as unknown as WorkspaceContext,
     getCustomProviderRegistry: () => registry,
     isConfiguredCustomProviderModelKey: (model) =>

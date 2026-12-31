@@ -7,12 +7,8 @@ export const AgentsManagerPage = lazy(async () => ({
   default: (await import('./agents/AgentsManagerPage')).AgentsManagerPage,
 }));
 
-export const ChannelEventsPage = lazy(async () => ({
-  default: (await import('./channels/ChannelEventsPage')).ChannelEventsPage,
-}));
-
-export const ChannelsManagerPage = lazy(async () => ({
-  default: (await import('./channels/ChannelsManagerPage')).ChannelsManagerPage,
+export const ChannelsHubPage = lazy(async () => ({
+  default: (await import('./channels/ChannelsHubPage')).ChannelsHubPage,
 }));
 
 const Connections = lazy(async () => ({
@@ -37,10 +33,6 @@ export const DaemonStatusDialog = lazy(async () => ({
 export const ExtensionsManagerPage = lazy(async () => ({
   default: (await import('./extensions/ExtensionsManagerPage'))
     .ExtensionsManagerPage,
-}));
-
-export const LiveMonitorGrid = lazy(async () => ({
-  default: (await import('./monitor/LiveMonitorGrid')).LiveMonitorGrid,
 }));
 
 export const ManagedMcpManagerPage = lazy(async () => ({

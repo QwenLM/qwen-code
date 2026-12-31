@@ -29,6 +29,11 @@ export interface ExposureContext {
   patterns: readonly string[];
   /** CodeMode exposes MCP tools through script discovery by default. */
   mcpViaCodeMode: boolean;
+  /**
+   * 当前 Agent 对话（主会话或独立子 Agent）首轮请求已锁存的直注 MCP 限定名集合。
+   * 锁存生效后，不在该集合内的晚到 MCP 工具降级走 CodeMode 或 `mcp_call`，避免改动原生 `tools` 前缀。
+   */
+  declaredMcpTools?: ReadonlySet<string>;
   /** This agent's CodeMode exposure; undefined when the agent has no CodeMode. */
   codeMode?: CodeModeExposure;
   /** This agent declares mcp_call, the path to deferred MCP tools without CodeMode. */
@@ -64,10 +69,20 @@ function compile(patterns: readonly string[]): CompiledPatterns {
   return compiled;
 }
 
-type DeferralContext = Pick<ExposureContext, 'patterns' | 'mcpViaCodeMode'>;
+type DeferralContext = Pick<
+  ExposureContext,
+  'patterns' | 'mcpViaCodeMode' | 'declaredMcpTools'
+>;
 
 function isDeferred(tool: ExposureTool, context: DeferralContext): boolean {
   const hints = tool.exposureHints;
+  if (
+    hints.namespace?.kind === 'mcp' &&
+    context.declaredMcpTools !== undefined &&
+    !context.declaredMcpTools.has(tool.name)
+  ) {
+    return true;
+  }
   if (hints.pinned) return false;
   const { include, exclude } = compile(context.patterns);
   if (exclude.some((pattern) => pattern.test(tool.name))) return false;

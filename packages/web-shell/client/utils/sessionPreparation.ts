@@ -15,14 +15,31 @@ import { isAbortError } from './errorDetail.js';
 
 const SESSION_CREATED_CALLBACK_TIMEOUT_MS = 30_000;
 
-type CreatedPromptSession = {
+export type CreatedPromptSession = {
   sessionId: string;
   worktree?: { slug: string; path: string; branch: string };
   branch?: { name: string; baseBranch: string };
   modelApplied?: boolean;
   planModeApplied?: boolean;
+  displayName?: string;
   updateMetadata?: DaemonSessionClient['updateMetadata'];
 };
+
+const CREATE_DISPLAY_NAME_MAX_LENGTH = 200;
+
+function sanitizeCreateDisplayName(
+  value: string | undefined,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const sliced = value.slice(0, CREATE_DISPLAY_NAME_MAX_LENGTH);
+  const trimmed = sliced.trim();
+  if (!trimmed) return undefined;
+  for (const character of trimmed) {
+    const code = character.charCodeAt(0);
+    if (code <= 31 || code === 127) return undefined;
+  }
+  return trimmed;
+}
 
 type PromptSessionActions = {
   createSession: (options?: {
@@ -31,10 +48,18 @@ type PromptSessionActions = {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: SessionStartupConfig;
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
-    worktree?: { slug?: string };
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
+    worktree?: {
+      slug?: string;
+      baseRef?: string;
+      branch?: string;
+      lazy?: boolean;
+    };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -73,6 +98,7 @@ export async function createAndAttachSessionForPrompt({
   startupConfig,
   supportsSessionStartupConfig,
   reasoningEffort,
+  persistWelcomeReasoning,
   modeId,
   planMode = false,
   workspaceCwd,
@@ -80,8 +106,11 @@ export async function createAndAttachSessionForPrompt({
   worktree,
   branch,
   sessionSourceType = WEB_SHELL_SESSION_SOURCE_TYPE,
+  displayName,
+  titleSource,
   onSessionCreated,
   onSessionAllocated,
+  onSessionMetadataFallback,
   getCurrentSessionId,
   getCurrentWorkspaceCwd,
   sourceVersion,
@@ -94,17 +123,32 @@ export async function createAndAttachSessionForPrompt({
   startupConfig?: SessionStartupConfig;
   supportsSessionStartupConfig?: boolean;
   reasoningEffort?: ReasoningSelection;
+  /**
+   * True only when `reasoningEffort` came from the user's pending Welcome
+   * selection, never from a resolved policy. Controls both create-time and
+   * fallback reasoning persistence.
+   */
+  persistWelcomeReasoning?: boolean;
   modeId?: string;
   planMode?: boolean;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
-  worktree?: { slug?: string };
+  worktree?: {
+    slug?: string;
+    baseRef?: string;
+    branch?: string;
+    lazy?: boolean;
+  };
   branch?: { name: string };
   /**
    * Creator attribution recorded on the session. Embedded hosts pass their own
    * value so their sessions stay distinguishable from browser Web Shell ones.
    */
   sessionSourceType?: string;
+  /** Optional initial title folded into workspace `POST /session` when valid. */
+  displayName?: string;
+  /** Provenance paired with `displayName` (`'auto'` by default on the daemon). */
+  titleSource?: 'manual' | 'auto';
   /**
    * `detachedSession` is set when navigation takes ownership of the view.
    * Session-targeted actions must then use the created client directly.
@@ -115,6 +159,18 @@ export async function createAndAttachSessionForPrompt({
     createdSession: CreatedPromptSession,
   ) => Promise<void> | void;
   onSessionAllocated?: (sessionId: string) => void;
+  /**
+   * Non-blocking hook invoked synchronously after `onSessionCreated` (if any)
+   * and before `attachSession()` so callers can inspect
+   * `createdSession.displayName` and kick off an unawaited fallback metadata
+   * write on older daemons without blocking `attachSession()` or the first
+   * prompt.
+   */
+  onSessionMetadataFallback?: (
+    sessionId: string,
+    detachedSession: DaemonSessionClient | undefined,
+    createdSession: CreatedPromptSession,
+  ) => void;
   getCurrentSessionId: () => string | undefined;
   getCurrentWorkspaceCwd?: () => string | undefined;
   sourceVersion?: number;
@@ -185,6 +241,14 @@ export async function createAndAttachSessionForPrompt({
     planMode &&
     approvalMode !== undefined &&
     approvalMode !== 'plan';
+  const persistEffortPreference =
+    !isStandalone && persistWelcomeReasoning === true;
+  const persistReasoningPreferenceAtCreate =
+    persistEffortPreference &&
+    resolvedStartupConfig?.reasoningEffort !== undefined;
+  const createDisplayName = !isStandalone
+    ? sanitizeCreateDisplayName(displayName)
+    : undefined;
   const created = await sessionActions.createSession(
     isStandalone
       ? {
@@ -204,11 +268,20 @@ export async function createAndAttachSessionForPrompt({
           getCurrentWorkspaceCwd,
           sessionContext,
           sourceType: sessionSourceType,
+          ...(createDisplayName !== undefined
+            ? {
+                displayName: createDisplayName,
+                ...(titleSource !== undefined ? { titleSource } : {}),
+              }
+            : {}),
           ...(resolvedStartupConfig
             ? { startupConfig: resolvedStartupConfig }
             : sendWorkspaceModelAtCreate
               ? { modelServiceId: normalizedModelId }
               : {}),
+          ...(persistReasoningPreferenceAtCreate
+            ? { persistReasoningPreference: true }
+            : {}),
           ...(approvalMode ? { approvalMode } : {}),
           ...(sendPlanModeAtCreate ? { planMode: true } : {}),
           ...(worktree ? { worktree } : {}),
@@ -249,6 +322,7 @@ export async function createAndAttachSessionForPrompt({
         clearTimeout(timeout);
       }
     }
+    onSessionMetadataFallback?.(sessionId, getDetachedSession(), created);
     if (navigationOutcome.bound) {
       preparationStep = 'verify session identity';
       const sessionIdBeforeAttach = getCurrentSessionId();
@@ -361,7 +435,7 @@ export async function createAndAttachSessionForPrompt({
       preparationStep = 'set reasoning effort';
       const detachedSession = getDetachedSession();
       const reasoningOptions = {
-        persistIfUnset: sessionContext?.kind !== 'standalone',
+        persistModelPreference: persistEffortPreference,
       };
       if (detachedSession) {
         await detachedSession.setConfigOption(

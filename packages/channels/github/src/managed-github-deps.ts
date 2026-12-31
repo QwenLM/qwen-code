@@ -5,12 +5,20 @@
  */
 
 import { Octokit } from '@octokit/rest';
+import {
+  isRateLimitAnswer,
+  MAX_TIMER_DELAY_MS,
+  rateLimitWaitHintMs,
+  type GithubRequestError,
+} from './github-protocol.js';
 import type {
   ManagedGithubAdapterDeps,
   ManagedGithubClient,
   GithubSettings,
   GithubSendFailure,
 } from './managed-github-adapter.js';
+
+export { isRateLimitAnswer };
 
 // H5f of #12827: the production dependencies of the managed GitHub adapter.
 // Token auth and configurable baseUrl mirror the Legacy channel; the egress
@@ -24,7 +32,6 @@ import type {
 // definitive refusal is `rejected`, everything ambiguous (rate limits, 5xx,
 // network) is `unknown` for the lease reconciler to settle.
 
-const SECONDARY_RATE_LIMIT_MESSAGE = /secondary rate limit|abuse detection/i;
 // Conservative REST check-run failure predicate: a cancelled, timed-out,
 // action-required, startup-failed or stale run counts as failing with no
 // per-check deduplication, both short-circuiting pagination on the first
@@ -46,61 +53,6 @@ const MAX_REPORTED_FAILED_CHECKS = 5;
 // GitHub-derived check names ride into a prompt's evidence line; cap each like
 // the Legacy prompt's other GitHub-derived display values (%title%, %sender%).
 const MAX_CHECK_NAME_CHARS = 200;
-// Mirror the Legacy guard (GithubAdapter.ts MAX_TIMER_DELAY_MS): a hint above
-// Node's 32-bit timer limit is clamped to ~1 ms, turning a rate-limit cooldown
-// into an immediate retry storm against the already-limited endpoint.
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
-interface GithubRequestError {
-  status?: number;
-  message?: unknown;
-  response?: { headers?: Record<string, string | number> };
-}
-
-function parseRateLimitCount(value: unknown): number | undefined {
-  if (typeof value === 'number') {
-    return Number.isInteger(value) && value >= 0 ? value : undefined;
-  }
-  return typeof value === 'string' && /^\d+$/.test(value)
-    ? Number(value)
-    : undefined;
-}
-
-function rateLimitRemaining(err: unknown): number | undefined {
-  return parseRateLimitCount(
-    (err as GithubRequestError).response?.headers?.['x-ratelimit-remaining'],
-  );
-}
-
-/**
- * A 403 or 429 carrying one of GitHub's rate-limit signals: an exhausted
- * budget, `retry-after`, or the secondary-limit wording. Same shape as the
- * Legacy classifier; no single signal is required. Exported for the adapter's
- * watch-pass abort classifier (the retired watch's isWatchPassAbortError).
- */
-export function isRateLimitAnswer(err: unknown): boolean {
-  const e = err as GithubRequestError;
-  return (
-    (e.status === 403 || e.status === 429) &&
-    (rateLimitRemaining(err) === 0 ||
-      e.response?.headers?.['retry-after'] !== undefined ||
-      SECONDARY_RATE_LIMIT_MESSAGE.test(String(e.message)))
-  );
-}
-
-/**
- * How long a rate-limit answer asks to wait: a positive `retry-after`, or a
- * future `x-ratelimit-reset` when the budget is exhausted.
- */
-function rateLimitWaitHintMs(err: unknown): number | undefined {
-  const headers = (err as GithubRequestError)?.response?.headers;
-  if (!headers) return undefined;
-  const retryAfter = Number(headers['retry-after'] ?? NaN);
-  if (Number.isFinite(retryAfter) && retryAfter > 0) return retryAfter * 1000;
-  if (rateLimitRemaining(err) !== 0) return undefined;
-  const untilReset = Number(headers['x-ratelimit-reset']) * 1000 - Date.now();
-  return Number.isFinite(untilReset) && untilReset > 0 ? untilReset : undefined;
-}
 
 /**
  * The send verdict. Definitive (provably unwritten, permanent): credential

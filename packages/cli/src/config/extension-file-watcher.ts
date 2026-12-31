@@ -51,6 +51,7 @@ export class ExtensionFileWatcher {
   private readonly storeStatePath: string;
   private readonly workspaceManifestPath?: string;
   private generationPoller?: ReturnType<typeof setInterval>;
+  private initialGenerationRead = false;
   private observedStoreGeneration?: number;
 
   constructor(
@@ -73,6 +74,7 @@ export class ExtensionFileWatcher {
       );
     }
     this.observedStoreGeneration = this.readStoreGeneration();
+    this.initialGenerationRead = this.observedStoreGeneration !== undefined;
   }
 
   startWatching(): void {
@@ -388,7 +390,11 @@ export class ExtensionFileWatcher {
 
   private startGenerationPolling(): void {
     if (this.generationPoller) clearInterval(this.generationPoller);
-    this.pollStoreGeneration();
+    if (this.initialGenerationRead) {
+      this.initialGenerationRead = false;
+    } else {
+      this.pollStoreGeneration();
+    }
     this.generationPoller = setInterval(
       () => this.pollStoreGeneration(),
       30_000,

@@ -140,6 +140,9 @@ export class HookAggregator {
         ) {
           const specific = { ...result.output.hookSpecificOutput };
           delete specific['watchPaths'];
+          delete specific['sessionTitle'];
+          delete specific['reloadSkills'];
+          delete specific['initialUserMessage'];
           allOutputs.push({ ...result.output, hookSpecificOutput: specific });
         } else {
           allOutputs.push(result.output);

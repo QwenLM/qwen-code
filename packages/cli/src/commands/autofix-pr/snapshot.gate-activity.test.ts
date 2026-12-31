@@ -35,21 +35,27 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   gh: mockGh,
   ensureLocalAuth: () => {},
 }));
-vi.mock('./state.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./state.js')>();
-  return {
-    ...actual,
-    watchRoot: () => mocks.root,
-    resolveWatchRoot: () => mocks.root,
-    withWatchLock: <T>(
-      ...args: Parameters<typeof actual.withWatchLock<T>>
-    ): T => {
-      mocks.onBeforeLock?.();
-      return actual.withWatchLock(...args);
-    },
-  };
-});
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+      >();
+    return {
+      ...actual,
+      watchRoot: () => mocks.root,
+      resolveWatchRoot: () => mocks.root,
+      withWatchLock: <T>(
+        ...args: Parameters<typeof actual.withWatchLock<T>>
+      ): T => {
+        mocks.onBeforeLock?.();
+        return actual.withWatchLock(...args);
+      },
+    };
+  },
+);
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},
 }));

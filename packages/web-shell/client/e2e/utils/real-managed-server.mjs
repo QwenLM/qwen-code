@@ -346,6 +346,10 @@ const server = http.createServer((req, res) => {
       });
       return;
     }
+    if (path.endsWith('/deliverables/query')) {
+      json(200, { data: [], nextCursor: null, hasMore: false });
+      return;
+    }
     json(500, { error: `unexpected ${path}` });
   });
 });

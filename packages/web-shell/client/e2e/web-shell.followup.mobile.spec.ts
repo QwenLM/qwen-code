@@ -112,6 +112,30 @@ test.describe('desktop single suggestion', () => {
     hasTouch: false,
     viewport: { width: 1280, height: 800 },
   });
+  test('hidden desktop hints do not intercept navigation or global shortcuts', async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario();
+    const daemon = await installScenario(page, scenario, testInfo);
+    await gotoHarness(page, scenario, daemon, 'simple');
+    const editor = page.locator('.cm-content');
+    const hint = editor.locator('.cm-followup-ghost');
+    await editor.focus();
+    await pushSuggestion(daemon, scenario.sessionId);
+    await expect(hint).toBeVisible();
+    await page.keyboard.type('run');
+    await editor.press('ArrowLeft');
+    await expect(hint).toHaveCount(0);
+    await editor.press('ArrowRight');
+    await expect(hint).toHaveText(' the tests');
+    await editor.press('Shift+ArrowLeft');
+    await expect(hint).toHaveCount(0);
+    await editor.evaluate((el) => el.blur());
+    await page.keyboard.press('Tab');
+    await expect(editor).toHaveText('run');
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+
   for (const action of [
     'Tab',
     'ArrowRight',
@@ -193,7 +217,7 @@ test('@smoke mobile suggestion bar fills the textarea without submitting', async
   await expect(textarea).toHaveValue('');
 });
 
-test('@smoke mobile suggestion dismiss clears the placeholder and send', async ({
+test('mobile suggestion dismiss clears the placeholder and send', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -211,7 +235,7 @@ test('@smoke mobile suggestion dismiss clears the placeholder and send', async (
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile clearing a matching prefix disables Send again', async ({
+test('mobile clearing a matching prefix disables Send again', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -247,7 +271,7 @@ test('@smoke mobile typing hides the suggestion bar and sends the draft', async 
   );
 });
 
-test('@smoke mobile prefix typing sends only the draft without the bar', async ({
+test('mobile prefix typing sends only the draft without the bar', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -266,7 +290,7 @@ test('@smoke mobile prefix typing sends only the draft without the bar', async (
   );
 });
 
-test('@smoke mobile editing row carries no follow-up key while the chip bar accepts', async ({
+test('mobile editing row carries no follow-up key while the chip bar accepts', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -294,7 +318,7 @@ test('@smoke mobile editing row carries no follow-up key while the chip bar acce
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile slash-suggestion chip fills without submitting', async ({
+test('mobile slash-suggestion chip fills without submitting', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -315,7 +339,7 @@ test('@smoke mobile slash-suggestion chip fills without submitting', async ({
   await expect(page.getByRole('dialog', { name: 'Help' })).toBeVisible();
 });
 
-test('@smoke mobile slash-prefix Send does not complete a local command', async ({
+test('mobile slash-prefix Send does not complete a local command', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -341,7 +365,7 @@ test('@smoke mobile slash-prefix Send does not complete a local command', async 
   await expect(page.getByRole('dialog', { name: 'Help' })).toHaveCount(0);
 });
 
-test('@smoke mobile a fully typed slash command keeps direct Send', async ({
+test('mobile a fully typed slash command keeps direct Send', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -357,7 +381,7 @@ test('@smoke mobile a fully typed slash command keeps direct Send', async ({
   await expect(page.getByRole('dialog', { name: 'Help' })).toBeVisible();
 });
 
-test('@smoke mobile switching sessions clears a pending slash suggestion without submitting', async ({
+test('mobile switching sessions clears a pending slash suggestion without submitting', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -382,7 +406,7 @@ test('@smoke mobile switching sessions clears a pending slash suggestion without
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile editing-row direction keys move the caret', async ({
+test('mobile editing-row direction keys move the caret', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -419,7 +443,7 @@ test('@smoke mobile editing-row direction keys move the caret', async ({
   });
 });
 
-test('@smoke mobile editing controls keep the keyboard and expand tail right aligned', async ({
+test('mobile editing controls keep the keyboard and expand tail right aligned', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -566,7 +590,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   ).toHaveCount(0);
 });
 
-test('@smoke mobile right key accepts the visible suggestion', async ({
+test('mobile right key accepts the visible suggestion', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -583,7 +607,7 @@ test('@smoke mobile right key accepts the visible suggestion', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile right key label and accept stay in sync on a typed prefix', async ({
+test('mobile right key only moves on a typed prefix', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -593,19 +617,28 @@ test('@smoke mobile right key label and accept stay in sync on a typed prefix', 
   await pushSuggestion(daemon, scenario.sessionId);
   await expect(page.locator(FOLLOWUP_BAR)).toBeVisible();
   await textarea.fill('run');
-  // The chip hides on a non-empty draft, but the right key still accepts the
-  // completion, so its label must announce the accept, not caret movement.
   await expect(page.locator(FOLLOWUP_BAR)).toHaveCount(0);
   const rightKey = page.locator('[data-web-shell-mobile-caret-right]');
-  await expect(rightKey).toHaveAttribute('aria-label', 'Accept suggestion');
+  await expect(rightKey).toHaveAttribute('aria-label', 'Move cursor right');
+  await expect(rightKey).toHaveAttribute('title', 'Move cursor right');
   await rightKey.tap();
-  await expect(textarea).toHaveValue(SUGGESTION);
-  expect(daemon.promptRequests()).toHaveLength(0);
+  await expect(textarea).toHaveValue('run');
+  await textarea.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(1, 1),
+  );
+  await rightKey.tap();
+  await expect(textarea).toHaveJSProperty('selectionStart', 2);
+  await page.locator(COMPOSER_SUBMIT).tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    'run',
+  );
 });
 
 // Give each emoji a fresh page: refilling after a slash tap can disturb WebKit's caret.
 for (const emoji of ['😀', '👨‍👩‍👧‍👦']) {
-  test(`@smoke mobile right key steps whole graphemes and slash keeps emoji intact: ${emoji}`, async ({
+  test(`mobile right key steps whole graphemes and slash keeps emoji intact: ${emoji}`, async ({
     page,
   }, testInfo) => {
     const scenario = createWebShellDaemonScenario();
@@ -631,7 +664,7 @@ for (const emoji of ['😀', '👨‍👩‍👧‍👦']) {
   });
 }
 
-test('@smoke mobile vertical keys follow soft-wrapped lines like the native arrows', async ({
+test('mobile vertical keys follow soft-wrapped lines like the native arrows', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -663,7 +696,7 @@ test('@smoke mobile vertical keys follow soft-wrapped lines like the native arro
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile up-move to a wrapped line end keeps the emoji whole', async ({
+test('mobile up-move to a wrapped line end keeps the emoji whole', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -698,7 +731,7 @@ test('@smoke mobile up-move to a wrapped line end keeps the emoji whole', async 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile down after a horizontal move does not restore the old column', async ({
+test('mobile down after a horizontal move does not restore the old column', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -750,7 +783,7 @@ test('mobile keys stay responsive on a 50k draft without full-draft measurement'
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile vertical run holds the preferred column through short lines', async ({
+test('mobile vertical run holds the preferred column through short lines', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -776,7 +809,7 @@ test('@smoke mobile vertical run holds the preferred column through short lines'
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile caret keys scroll long drafts back into the visible window', async ({
+test('mobile caret keys scroll long drafts back into the visible window', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -810,7 +843,7 @@ test('@smoke mobile caret keys scroll long drafts back into the visible window',
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile dismiss does not focus the empty composer', async ({
+test('mobile dismiss does not focus the empty composer', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -829,7 +862,7 @@ test('@smoke mobile dismiss does not focus the empty composer', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile expanded dialog keeps the suggestion on its placeholder', async ({
+test('mobile expanded dialog keeps the suggestion on its placeholder', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -859,7 +892,7 @@ test('@smoke mobile expanded dialog keeps the suggestion on its placeholder', as
   );
 });
 
-test('@smoke mobile mirror does not accumulate and is discarded on clear', async ({
+test('mobile mirror does not accumulate and is discarded on clear', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -882,7 +915,7 @@ test('@smoke mobile mirror does not accumulate and is discarded on clear', async
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile down lands on an empty next line and continues', async ({
+test('mobile down lands on an empty next line and continues', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -909,7 +942,7 @@ test('@smoke mobile down lands on an empty next line and continues', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile repeated up crosses a wrap boundary like native arrows', async ({
+test('mobile repeated up crosses a wrap boundary like native arrows', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -942,7 +975,7 @@ test('@smoke mobile repeated up crosses a wrap boundary like native arrows', asy
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile caret and dismiss icons share the 18px sibling geometry', async ({
+test('mobile caret and dismiss icons share the 18px sibling geometry', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1000,7 +1033,7 @@ test('mobile caret keys yield to an active IME composition', async ({
   expect(before.value).toBe('abnicd');
   await expect(
     page.locator('[data-web-shell-mobile-caret-right]'),
-  ).toHaveAttribute('aria-label', 'Accept suggestion');
+  ).toHaveAttribute('aria-label', 'Move cursor right');
   await page.locator('[data-web-shell-mobile-caret-up]').tap();
   await page.locator('[data-web-shell-mobile-caret-right]').tap();
   await page.locator('[data-web-shell-mobile-insert-slash]').tap();
@@ -1024,9 +1057,7 @@ test('mobile caret keys yield to an active IME composition', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile slash key inserts a literal slash', async ({
-  page,
-}, testInfo) => {
+test('mobile slash key inserts a literal slash', async ({ page }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoHarness(page, scenario, daemon, 'default');
@@ -1037,7 +1068,7 @@ test('@smoke mobile slash key inserts a literal slash', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile follow-up bar renders in Simplified Chinese', async ({
+test('mobile follow-up bar renders in Simplified Chinese', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1062,7 +1093,7 @@ test('@smoke mobile follow-up bar renders in Simplified Chinese', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('@smoke mobile chip bar accepts in Simplified Chinese with caret keys only', async ({
+test('mobile chip bar accepts in Simplified Chinese with caret keys only', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

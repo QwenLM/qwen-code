@@ -12,6 +12,15 @@ type MessageEntry =
 
 export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'Back to list',
+  'githubPrDetail.fullDiff': 'Full PR diff',
+  'githubPrDetail.comparison': 'Upstream vs. downstream',
+  'githubPrDetail.compareScope':
+    'GitHub compares from the merge base. The diff may include other changes.',
+  'githubPrDetail.pinned': 'Compare pinned SHAs',
+  'githubPrDetail.latest': 'Compare latest heads',
+  'githubPrDetail.stale':
+    'Snapshot may be stale: head or recorded base differs.',
+  'githubPrDetail.unknown': 'Not enough evidence to compare pinned SHAs.',
   'githubPrDetail.openOnGitHub': 'Open on GitHub',
   'githubPrDetail.state.open': 'Open',
   'githubPrDetail.state.draft': 'Draft',
@@ -54,10 +63,71 @@ export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
     `Draft Pull Request #${v?.['number'] ?? ''} created`,
   'gitPrCreate.templateLoaded': 'Repository PR template loaded',
 };
+export const WORKSPACE_PRS_S3_MESSAGES_JA: Record<string, MessageEntry> = {
+  'githubPrDetail.back': '一覧に戻る',
+  'githubPrDetail.openOnGitHub': 'GitHub で開く',
+  'githubPrDetail.fullDiff': 'PR 全体の差分',
+  'githubPrDetail.comparison': '上流と下流の比較',
+  'githubPrDetail.compareScope':
+    'GitHub は共通の祖先から比較するため、他の変更も含まれる場合があります。',
+  'githubPrDetail.pinned': '固定 SHA を比較',
+  'githubPrDetail.latest': '最新のコミットを比較',
+  'githubPrDetail.stale':
+    '先頭または記録されたベースが異なるため、古い可能性があります。',
+  'githubPrDetail.unknown': '固定 SHA で比較する情報が不足しています。',
+  'githubPrDetail.state.open': '開く',
+  'githubPrDetail.state.draft': '下書き',
+  'githubPrDetail.state.merged': 'マージ済み',
+  'githubPrDetail.state.closed': 'クローズ済み',
+  'githubPrDetail.checks.none': 'チェックなし',
+  'githubPrDetail.files.heading': '変更されたファイル',
+  'githubPrDetail.files.count': (v) => `${v?.['count'] ?? 0} ファイル`,
+  'githubPrDetail.files.loading': '変更されたファイルを読み込み中…',
+  'githubPrDetail.files.empty':
+    'このプルリクエストで報告された変更ファイルはありません。',
+  'githubPrDetail.files.unavailable':
+    'このワークスペースでは変更されたファイルを利用できません。',
+  'githubPrDetail.files.error': '変更されたファイルの読み込みに失敗しました。',
+  'githubPrDetail.files.retry': '再試行',
+  'githubPrDetail.files.filterPlaceholder': 'ファイルをパスでフィルター…',
+  'githubPrDetail.files.filterAria': '変更されたファイルをパスでフィルター',
+  'githubPrDetail.files.filterClear': 'ファイルフィルターをクリア',
+  'githubPrDetail.files.filterMatches': (v) =>
+    `${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0} 表示中`,
+  'githubPrDetail.files.filterMatchesLoaded': (v) =>
+    `${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0} 件読み込み済みを表示中`,
+  'githubPrDetail.files.filterNoMatches':
+    'そのパスフィルターに一致する変更ファイルはありません。',
+  'githubPrDetail.files.filterNoMatchesLoaded':
+    '読み込まれた変更ファイルの中で、そのパスフィルターに一致するものはありません。',
+  'githubPrDetail.files.truncated': (v) => {
+    const n = Number(v?.['count'] ?? 0);
+    return `さらに ${n} 件のファイルは非表示 — GitHub で開いてすべて表示`;
+  },
+  'githubPrDetail.files.statusAdded': '追加のみ',
+  'githubPrDetail.files.statusDeleted': '削除のみ',
+  'githubPrDetail.files.statusModified': '変更済み',
+  'githubPrDetail.files.statusNeutral': '行差分なし',
+  'githubPrDetail.headSha': (v) => `コミット ${v?.['sha'] ?? ''}`,
+  'gitPrCreate.newPrButton': '新しいPR',
+  'gitPrCreate.draftCheckbox': '下書きとして作成',
+  'gitPrCreate.submitDraft': '下書きを作成',
+  'gitPrCreate.draftCreated': (v) =>
+    `ドラフトプルリクエスト #${v?.['number'] ?? ''} を作成しました`,
+  'gitPrCreate.templateLoaded': 'リポジトリの PR テンプレートを読み込みました',
+};
 
 export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
   'githubPrDetail.back': '返回列表',
   'githubPrDetail.openOnGitHub': '在 GitHub 打开',
+  'githubPrDetail.fullDiff': '完整 PR 差异',
+  'githubPrDetail.comparison': '上下游对比',
+  'githubPrDetail.compareScope':
+    'GitHub 从共同祖先开始比较，结果可能包含其他变更。',
+  'githubPrDetail.pinned': '比较固定 SHA',
+  'githubPrDetail.latest': '比较最新提交',
+  'githubPrDetail.stale': '快照可能已过期：最新提交或记录的基线不一致。',
+  'githubPrDetail.unknown': '证据不足，无法按固定 SHA 比较。',
   'githubPrDetail.state.open': '开放',
   'githubPrDetail.state.draft': '草稿',
   'githubPrDetail.state.merged': '已合并',
@@ -97,6 +167,14 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'githubPrDetail.back': '返回清單',
   'githubPrDetail.openOnGitHub': '在 GitHub 開啟',
+  'githubPrDetail.fullDiff': '完整 PR 差異',
+  'githubPrDetail.comparison': '上下游比較',
+  'githubPrDetail.compareScope':
+    'GitHub 從共同祖先開始比較，結果可能包含其他變更。',
+  'githubPrDetail.pinned': '比較固定 SHA',
+  'githubPrDetail.latest': '比較最新提交',
+  'githubPrDetail.stale': '快照可能已過期：最新提交或記錄的基準不一致。',
+  'githubPrDetail.unknown': '證據不足，無法按固定 SHA 比較。',
   'githubPrDetail.state.open': '開啟中',
   'githubPrDetail.state.draft': '草稿',
   'githubPrDetail.state.merged': '已合併',
@@ -136,6 +214,15 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_RU: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'К списку',
   'githubPrDetail.openOnGitHub': 'Открыть на GitHub',
+  'githubPrDetail.fullDiff': 'Все изменения PR',
+  'githubPrDetail.comparison': 'Сравнение исходного и зависимого PR',
+  'githubPrDetail.compareScope':
+    'GitHub сравнивает с общим предком. В разницу могут попасть и другие изменения.',
+  'githubPrDetail.pinned': 'Сравнить по SHA',
+  'githubPrDetail.latest': 'Сравнить последние коммиты',
+  'githubPrDetail.stale':
+    'Снимок мог устареть: отличается последний коммит или исходная база.',
+  'githubPrDetail.unknown': 'Недостаточно данных для сравнения по SHA.',
   'githubPrDetail.state.open': 'Открыт',
   'githubPrDetail.state.draft': 'Черновик',
   'githubPrDetail.state.merged': 'Слит',
@@ -185,6 +272,15 @@ export const WORKSPACE_PRS_S3_MESSAGES_RU: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_AR: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'العودة إلى القائمة',
   'githubPrDetail.openOnGitHub': 'فتح على GitHub',
+  'githubPrDetail.fullDiff': 'كامل تغييرات الطلب',
+  'githubPrDetail.comparison': 'مقارنة الطلب الأصلي بالطلب التابع',
+  'githubPrDetail.compareScope':
+    'يبدأ GitHub المقارنة من السلف المشترك، وقد تشمل النتيجة تغييرات أخرى.',
+  'githubPrDetail.pinned': 'مقارنة معرّفات SHA المثبتة',
+  'githubPrDetail.latest': 'مقارنة أحدث التغييرات',
+  'githubPrDetail.stale':
+    'قد تكون اللقطة قديمة لاختلاف الرأس أو القاعدة المسجّلة.',
+  'githubPrDetail.unknown': 'لا تتوفر أدلة كافية للمقارنة بمعرّفات SHA مثبتة.',
   'githubPrDetail.state.open': 'مفتوح',
   'githubPrDetail.state.draft': 'مسودة',
   'githubPrDetail.state.merged': 'مدمج',

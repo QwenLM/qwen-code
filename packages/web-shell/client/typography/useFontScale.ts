@@ -11,7 +11,7 @@ import {
   useLayoutEffect,
   type RefObject,
 } from 'react';
-import { applyFontScaleToElement } from './font-scale';
+import { applyFontScaleToElement, clampFontScale } from './font-scale';
 import {
   FontScaleContext,
   type FontScaleContextValue,
@@ -57,11 +57,15 @@ export function useSyncFontScaleToElements(
   useEffect(() => {
     if (
       rootRef.current &&
-      rootRef.current.getAttribute('data-web-shell-font-scale') !== preference
+      (rootRef.current.getAttribute('data-web-shell-font-scale') !==
+        preference ||
+        rootRef.current.style
+          .getPropertyValue('--web-shell-font-scale')
+          .trim() !== String(clampFontScale(scale)))
     ) {
       sync();
     }
-  }, [preference, rootRef, sync]);
+  }, [preference, rootRef, scale, sync]);
 }
 
 export interface FontScaleRootSyncProps {

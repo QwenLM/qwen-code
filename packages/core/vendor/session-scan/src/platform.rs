@@ -299,6 +299,21 @@ pub(crate) fn default_threads() -> usize {
         .unwrap_or(4)
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(crate) fn trim_heap() {
+    extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    // SAFETY: malloc_trim(0) is a glibc allocator maintenance call with no
+    // pointer preconditions.
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub(crate) fn trim_heap() {}
+
 pub(crate) struct BatchMemoryBudget<'a> {
     pub(crate) global_retained: &'a AtomicUsize,
     pub(crate) active_workers: &'a AtomicUsize,

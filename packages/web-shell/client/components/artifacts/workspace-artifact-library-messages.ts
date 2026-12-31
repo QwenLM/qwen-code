@@ -36,6 +36,40 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN: Record<string, string> = {
   'workspaceArtifactLibrary.refresh': 'Refresh',
   'workspaceArtifactLibrary.retry': 'Retry',
 };
+export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA: Record<string, string> = {
+  'workspaceArtifactLibrary.title': 'アーティファクト',
+  'workspaceArtifactLibrary.description':
+    'このワークスペースの各セッションで生成されたアーティファクトを新しい順に表示します。',
+  'workspaceArtifactLibrary.filterPlaceholder':
+    '成果物またはセッションをフィルター…',
+  'workspaceArtifactLibrary.scanning': 'セッションをスキャン中…',
+  'workspaceArtifactLibrary.enumerationComplete': '列挙が完了しました',
+  'workspaceArtifactLibrary.finishedWithErrors':
+    '一部のセッションで失敗したままスキャンが終了しました',
+  'workspaceArtifactLibrary.partialBanner':
+    'スキャンが完了前に終了しました。部分的な結果を表示しています。',
+  'workspaceArtifactLibrary.empty':
+    'このワークスペースではまだ成果物が生成されていません。',
+  'workspaceArtifactLibrary.filterEmpty':
+    '現在のフィルターに一致する成果物はありません。',
+  'workspaceArtifactLibrary.persistenceUnavailable':
+    'このデーモンではアーティファクトの永続化が無効になっています。',
+  'workspaceArtifactLibrary.runtimeUnavailable':
+    'ワークスペースのランタイムを利用できません。',
+  'workspaceArtifactLibrary.loadFailed':
+    'アーティファクトライブラリを読み込めませんでした:',
+  'workspaceArtifactLibrary.sessionErrorsTitle': 'セッションごとのスキャン失敗',
+  'workspaceArtifactLibrary.sessionFallback': 'セッション',
+  'workspaceArtifactLibrary.archivedBadge': 'アーカイブ済み',
+  'workspaceArtifactLibrary.activeBadge': 'アクティブ',
+  'workspaceArtifactLibrary.openSession': 'セッションを開く',
+  'workspaceArtifactLibrary.jumpToPreview': 'セッションを開いてプレビュー',
+  'workspaceArtifactLibrary.selectPrompt':
+    'アーティファクトを選択すると、ここにプレビューが表示されます。',
+  'workspaceArtifactLibrary.loadMore': 'もっと見る',
+  'workspaceArtifactLibrary.refresh': '更新',
+  'workspaceArtifactLibrary.retry': '再試行',
+};
 
 export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH: Record<string, string> = {
   'workspaceArtifactLibrary.title': '产物',

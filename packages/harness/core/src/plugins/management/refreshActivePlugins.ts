@@ -11,6 +11,7 @@ import { runLogger } from '../../utils/runLogger.js';
 import stableStringify from 'json-stable-stringify';
 import { clearAllPluginCaches } from '../refresh.js';
 import type { LoadedPlugin, PluginError } from '../types.js';
+import { getLoadedPluginId } from './pluginDependencies.js';
 import { toMcpPluginOwner } from './pluginMcpOwner.js';
 
 export interface RefreshActivePluginsOptions {
@@ -29,7 +30,7 @@ export interface RefreshActivePluginsResult {
 function mcpSignature(plugin: LoadedPlugin): string {
   // Key order changes across reloads are not a config change; JSON.stringify
   // would restart an unchanged (possibly failed) MCP for no reason.
-  return stableStringify(plugin.mcpServers ?? {}) ?? '';
+  return stableStringify([plugin.path, plugin.projectDirectory, plugin.manifest?.version, plugin.mcpServers]) ?? '';
 }
 
 /** Start a plugin's MCP without making the caller wait for each connection. */
@@ -75,16 +76,14 @@ export async function refreshActivePlugins(
       pluginIds !== undefined && pluginIds.length > 0
         ? new Set(pluginIds)
         : undefined;
-    const inTargets = (id: string) => targets === undefined || targets.has(id);
 
     clearAllPluginCaches({
       clearOrphanExclusions: reason === 'reload-command',
     });
 
     const oldPlugins = config.getEnabledPlugins();
-    const oldSigs = new Map(
-      oldPlugins.map((p) => [`${p.name}@${p.source}`, mcpSignature(p)]),
-    );
+    const oldMcp = config.getEnabledMcpPlugins?.() ?? oldPlugins;
+    const oldSigs = new Map(oldMcp.map((p) => [getLoadedPluginId(p), mcpSignature(p)]));
 
     const result = await config.reloadPlugins?.().catch((error: unknown) => {
       coreEvents.emit(CoreEvent.HookDiagnosticsChanged, {
@@ -100,55 +99,31 @@ export async function refreshActivePlugins(
 
     const mcp = config.getSessionMcpManager();
     if (mcp) {
-      const newPluginIds = new Set(
-        activeReloaded.map((p) => `${p.name}@${p.source}`),
+      const nextMcp = config.getEnabledMcpPlugins?.() ?? activeReloaded;
+      // An edit can move a server between same-name plugins. Release all
+      // changed owners before publishing the replacement under that name.
+      const changedNames = targets && new Set(
+        [...oldMcp, ...nextMcp].filter((p) => targets.has(getLoadedPluginId(p))).map((p) => p.name),
       );
-
-      // Stop removed plugins
-      for (const old of oldPlugins) {
-        const id = `${old.name}@${old.source}`;
-        if (
-          inTargets(id) &&
-          !newPluginIds.has(id) &&
-          old.mcpServers &&
-          Object.keys(old.mcpServers).length > 0
-        ) {
-          try {
-            await mcp.stopPlugin(toMcpPluginOwner(old));
-          } catch (e) {
-            runLogger.warn(
-              `[Plugin Refresh] Failed to stop MCP for "${old.name}": ${e instanceof Error ? e.message : String(e)}`,
-            );
-          }
+      const nextSigs = new Map(nextMcp.map((p) => [getLoadedPluginId(p), mcpSignature(p)]));
+      const needsSync = (plugin: LoadedPlugin) => {
+        if (changedNames && !changedNames.has(plugin.name)) return false;
+        if (!plugin.mcpServers || !Object.keys(plugin.mcpServers).length) return false;
+        const id = getLoadedPluginId(plugin);
+        return oldSigs.get(id) !== nextSigs.get(id);
+      };
+      for (const old of oldMcp) {
+        if (!needsSync(old)) continue;
+        try {
+          await mcp.stopPlugin(toMcpPluginOwner(old));
+        } catch (error) {
+          runLogger.warn(
+            `[Plugin Refresh] Failed to stop MCP for "${old.name}": ${error instanceof Error ? error.message : String(error)}`,
+          );
         }
       }
-
-      // Start new or changed plugins
-      for (const p of activeReloaded) {
-        if (!p.mcpServers || Object.keys(p.mcpServers).length === 0) continue;
-        const id = `${p.name}@${p.source}`;
-        if (!inTargets(id)) continue;
-        const oldSig = oldSigs.get(id);
-        const newSig = mcpSignature(p);
-
-        if (oldSig === undefined) {
-          // New plugin: connections start in the background so an unrelated
-          // slow MCP cannot hold this refresh (and the caller) hostage.
-          startPluginInBackground(mcp, p);
-        } else if (oldSig !== newSig) {
-          // Changed plugin — stop then start
-          const oldPlugin = oldPlugins.find(
-            (o) => `${o.name}@${o.source}` === id,
-          );
-          if (oldPlugin) {
-            try {
-              await mcp.stopPlugin(toMcpPluginOwner(oldPlugin));
-            } catch {
-              /* best effort */
-            }
-          }
-          startPluginInBackground(mcp, p);
-        }
+      for (const plugin of nextMcp) {
+        if (needsSync(plugin)) startPluginInBackground(mcp, plugin);
       }
     }
 
@@ -172,6 +147,13 @@ export async function refreshActivePlugins(
         await agentRegistry.reload();
       } else {
         await config.reloadAgents?.();
+      }
+      if (
+        [...oldPlugins, ...activeReloaded].some(
+          (p) => p.rulesPath || p.rulesPaths?.length,
+        )
+      ) {
+        await config.getMemoryContextManager?.()?.refresh();
       }
     }
 

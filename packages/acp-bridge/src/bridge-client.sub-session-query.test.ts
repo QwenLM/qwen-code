@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SubSessionQueryResult } from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_CONCURRENT_SUB_SESSION_QUERIES,
@@ -13,6 +14,8 @@ import {
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { BridgeClient } from './bridgeClient.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+
+const ABORTED: SubSessionQueryResult = { tasks: [], timedOut: false };
 
 const noFlow = async () => {
   throw new Error('not expected');
@@ -93,8 +96,8 @@ describe('BridgeClient — query and cancel sub-session waits', () => {
   it('cancels only the matching wait, releasing its id after settlement', async () => {
     const query = vi.fn(
       (_info: unknown, signal: AbortSignal) =>
-        new Promise<Record<string, unknown>>((resolve) => {
-          signal.addEventListener('abort', () => resolve({ cancelled: true }));
+        new Promise<SubSessionQueryResult>((resolve) => {
+          signal.addEventListener('abort', () => resolve(ABORTED));
         }),
     );
     const bridge = makeQueryClient(query);
@@ -114,7 +117,7 @@ describe('BridgeClient — query and cancel sub-session waits', () => {
     ).rejects.toMatchObject({ code: -32602 });
     expect(query.mock.calls[0][1].aborted).toBe(false);
     await bridge.extMethod(cancelSubSessionQuery, caller);
-    await expect(first).resolves.toEqual({ cancelled: true });
+    await expect(first).resolves.toEqual(ABORTED);
     expect(query.mock.calls[1][1].aborted).toBe(false);
     const third = bridge.extMethod(querySubSessions, wait);
     bridge.abortSubSessionQueries();
@@ -125,8 +128,8 @@ describe('BridgeClient — query and cancel sub-session waits', () => {
   it('caps concurrent blocking waits per connection and frees slots on abort', async () => {
     const query = vi.fn(
       (_info: unknown, signal: AbortSignal) =>
-        new Promise<Record<string, unknown>>((resolve) => {
-          signal.addEventListener('abort', () => resolve({ cancelled: true }));
+        new Promise<SubSessionQueryResult>((resolve) => {
+          signal.addEventListener('abort', () => resolve(ABORTED));
         }),
     );
     const bridge = makeQueryClient(query);
@@ -144,7 +147,7 @@ describe('BridgeClient — query and cancel sub-session waits', () => {
       requestId: 'overflow',
     });
     bridge.abortSubSessionQueries();
-    await expect(afterCleanup).resolves.toEqual({ cancelled: true });
+    await expect(afterCleanup).resolves.toEqual(ABORTED);
   });
 
   it('frees the slot of a rejected query, so invalid params cannot exhaust the cap', async () => {
@@ -181,7 +184,7 @@ describe('BridgeClient — query and cancel sub-session waits', () => {
         requestId: 'r-0',
       }),
     ).resolves.toEqual({});
-    await expect(inflight[0]).resolves.toEqual({ cancelled: true });
+    await expect(inflight[0]).resolves.toEqual(ABORTED);
     // The freed slot admits one more wait even though the rest still park.
     const admitted = bridge.extMethod(querySubSessions, {
       ...wait,
@@ -193,7 +196,7 @@ describe('BridgeClient — query and cancel sub-session waits', () => {
         requestId: 'overflow',
       }),
     ).resolves.toEqual({});
-    await expect(admitted).resolves.toEqual({ cancelled: true });
+    await expect(admitted).resolves.toEqual(ABORTED);
     bridge.abortSubSessionQueries();
     await Promise.all(inflight);
   });
@@ -204,11 +207,14 @@ describe('BridgeClient — query and cancel sub-session waits', () => {
 function parkingQuery() {
   return vi.fn(
     (_info: unknown, signal: AbortSignal) =>
-      new Promise<Record<string, unknown>>((resolve) => {
-        const timer = setTimeout(() => resolve({ timedOut: true }), 250);
+      new Promise<SubSessionQueryResult>((resolve) => {
+        const timer = setTimeout(
+          () => resolve({ tasks: [], timedOut: true }),
+          250,
+        );
         signal.addEventListener('abort', () => {
           clearTimeout(timer);
-          resolve({ cancelled: true });
+          resolve(ABORTED);
         });
       }),
   );
@@ -238,7 +244,7 @@ describe('BridgeClient — filterless list queries share the registration path',
       requestId: 'list',
     });
     bridge.abortSubSessionQueries();
-    await expect(afterCleanup).resolves.toEqual({ cancelled: true });
+    await expect(afterCleanup).resolves.toEqual(ABORTED);
   });
 
   it('cancels a filterless list by requestId and frees its id on settlement', async () => {
@@ -246,10 +252,10 @@ describe('BridgeClient — filterless list queries share the registration path',
     const bridge = makeQueryClient(query);
     const first = bridge.extMethod(querySubSessions, caller);
     await bridge.extMethod(cancelSubSessionQuery, caller);
-    await expect(first).resolves.toEqual({ cancelled: true });
+    await expect(first).resolves.toEqual(ABORTED);
     const second = bridge.extMethod(querySubSessions, caller);
     bridge.abortSubSessionQueries();
-    await expect(second).resolves.toEqual({ cancelled: true });
+    await expect(second).resolves.toEqual(ABORTED);
     expect(query).toHaveBeenCalledTimes(2);
   });
 
@@ -258,7 +264,7 @@ describe('BridgeClient — filterless list queries share the registration path',
     const bridge = makeQueryClient(query);
     const inflight = bridge.extMethod(querySubSessions, caller);
     bridge.abortSubSessionQueries();
-    await expect(inflight).resolves.toEqual({ cancelled: true });
+    await expect(inflight).resolves.toEqual(ABORTED);
   });
 
   it('still rejects a duplicate requestId while a filterless list is in flight', async () => {
@@ -269,7 +275,7 @@ describe('BridgeClient — filterless list queries share the registration path',
       bridge.extMethod(querySubSessions, caller),
     ).rejects.toMatchObject({ code: -32602 });
     bridge.abortSubSessionQueries();
-    await expect(first).resolves.toEqual({ cancelled: true });
+    await expect(first).resolves.toEqual(ABORTED);
     expect(query).toHaveBeenCalledTimes(1);
   });
 });

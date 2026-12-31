@@ -8,20 +8,13 @@ import {
   RequestError,
   type ClientCapabilities,
 } from '@agentclientprotocol/sdk';
-import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import {
   MOD_ROWS_CLIENT_CAPABILITY,
   type BridgeModRowAnswer,
 } from '@qwen-code/acp-bridge/status';
+import { MOD_LOG_NOTIFICATION } from '@qwen-code/acp-protocol/child/methods.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import {
-  StreamEventType,
-  type StreamEvent,
-} from '@qwen-code/qwen-code-core/core/llm-chat.js';
-import {
-  LlmEventType,
-  type ServerLlmStreamEvent,
-} from '@qwen-code/qwen-code-core/core/turn.js';
+import type { ServerLlmStreamEvent } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ModAssistantMessageInput,
   ModRenderSite,
@@ -35,6 +28,7 @@ import {
   drawsTranslatedRows,
   modsWanted,
 } from '../../services/display-translation-mod.js';
+import { notifyDaemon } from '../child-protocol.js';
 import { AcpDisplayTranslationRows } from './acp-display-translation-rows.js';
 
 const debugLogger = createDebugLogger('MODS');
@@ -119,8 +113,7 @@ async function settled(
   }
 }
 
-/** The notification each Mod log line reaches the client with. */
-export const MOD_LOG_NOTIFICATION = 'qwen/notify/session/mod-log';
+export { MOD_LOG_NOTIFICATION };
 
 /** The error a prompt is refused with while the session's Mods failed to load. */
 export const ACP_MODS_FAILED =
@@ -154,11 +147,13 @@ export class AcpModSession {
       this.translationRows = new AcpDisplayTranslationRows(config);
     }
     const send = (plugin: string, text: string) =>
-      void client
-        .extNotification(MOD_LOG_NOTIFICATION, { sessionId, plugin, text })
-        .catch((error: unknown) =>
-          debugLogger.debug(`Mod log not delivered: ${String(error)}`),
-        );
+      void notifyDaemon(client, MOD_LOG_NOTIFICATION, {
+        sessionId,
+        plugin,
+        text,
+      }).catch((error: unknown) =>
+        debugLogger.debug(`Mod log not delivered: ${String(error)}`),
+      );
     // A client that draws rows is the desktop the Mods draw on.
     this.session = ModSession.create(config, settings, {
       surface: sites.length ? 'desktop' : null,
@@ -280,10 +275,7 @@ export class AcpModSession {
   }
 }
 
-/**
- * A turn as the Mods hear it. The shared agent loop hands it its model
- * events; the legacy loop hands it the raw stream, read the same way.
- */
+/** A turn as the Mods hear it: the shared agent loop hands it its model events. */
 export class AcpModTurn {
   private failed = false;
 
@@ -293,31 +285,7 @@ export class AcpModTurn {
     this.turn.saw(event);
   }
 
-  sawStream(event: StreamEvent): void {
-    if (event.type === StreamEventType.CHUNK) {
-      for (const part of event.value.candidates?.[0]?.content?.parts ?? [])
-        if (part.text && !part.thought)
-          this.turn.saw({ type: LlmEventType.Content, value: part.text });
-    } else if (event.type === StreamEventType.RETRY) {
-      this.turn.saw({
-        type: LlmEventType.Retry,
-        ...(event.isContinuation && { isContinuation: true }),
-      });
-    } else if (event.type === StreamEventType.MODEL_FALLBACK) {
-      // A fallback restarts the response, as a fresh retry does.
-      this.turn.saw({ type: LlmEventType.Retry });
-    }
-  }
-
-  /** A legacy stream ended: its response is complete. */
-  finishStream(usageMetadata?: GenerateContentResponseUsageMetadata): void {
-    this.turn.saw({
-      type: LlmEventType.Finished,
-      value: { reason: undefined, usageMetadata },
-    });
-  }
-
-  /** A legacy model round failed. */
+  /** A model round failed. */
   fail(): void {
     this.failed = true;
   }

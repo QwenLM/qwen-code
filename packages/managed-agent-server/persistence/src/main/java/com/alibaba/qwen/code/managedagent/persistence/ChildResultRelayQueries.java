@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+
 /** The child result relay's discovery SQL, split from the store's execution logic. */
 final class ChildResultRelayQueries {
     private ChildResultRelayQueries() { }
@@ -18,7 +20,7 @@ final class ChildResultRelayQueries {
     // every row whose classification is terminal (delivered, orphaned or
     // given up), because the bounded discovery set is for work still
     // owed — accumulated terminal rows would otherwise starve the
-    // fleet-wide scan behind an ORDER BY gmt_create LIMIT. The
+    // fleet-wide scan behind its LIMIT. The
     // eligibility halves apply to both delivery arms: an unfiltered
     // accepted/consumed arm lets backed-off or foreign-leased rows squat
     // every slot of the bounded page, so a newer due launch is never
@@ -42,15 +44,20 @@ final class ChildResultRelayQueries {
     // Debts sort after every other due row: they accumulate one per
     // finished child where close is unavailable, and ahead of the page
     // they would keep a newer launch from ever being reached.
+    // Within each arm the row that has been due the longest comes first.
+    // Every look parks a row, so the page turns over even when more
+    // children run than it holds; by age, the oldest would fill it for as
+    // long as they run. A launch without a ledger row is due since its
+    // creation.
     // H2 otherwise retains the first branch limit across repeated executions.
     // The ledger's operation_id and the record_id it mirrors are both VARCHAR
     // under utf8mb4_bin, so plain equality is byte-exact (admission bans the
     // trailing spaces a PAD SPACE collation would fold).
     static String pendingSql() {
         return "SELECT pending.tenant_id, pending.session_id, pending.record_id, pending.revision, pending.delivery_state, pending.record_resource_id FROM ("
-                    + " SELECT tenant_id, session_id, record_id, revision, delivery_state, record_resource_id, priority, gmt_create"
+                    + " SELECT tenant_id, session_id, record_id, revision, delivery_state, record_resource_id, priority, due_at, gmt_create"
                     + " FROM (SELECT r.tenant_id, r.session_id, r.record_id, r.revision, r.delivery_state, r.record_resource_id,"
-                    + " 0 AS priority, r.gmt_create FROM ma_session_record r LEFT JOIN ma_operation l"
+                    + " 0 AS priority, COALESCE(l.available_at, r.gmt_create) AS due_at, r.gmt_create FROM ma_session_record r LEFT JOIN ma_operation l"
                     + " ON l.tenant_id = r.tenant_id AND l.session_id = r.session_id AND "
                     + "l.operation_id = r.record_id"
                     + " AND l.operation_kind = 'CHILD_SESSION_START' WHERE r.domain = 'child_run'"
@@ -61,19 +68,19 @@ final class ChildResultRelayQueries {
                     + " AND (l.state IS NULL OR l.state NOT IN ('done', 'orphaned', 'unknown')))"
                     + " OR (r.delivery_state IN ('accepted', 'consumed', 'cancelled')"
                     + " AND l.state NOT IN ('done', 'orphaned', 'unknown')))"
-                    + " AND (l.available_at IS NULL OR l.available_at <= ?)"
-                    + " AND (l.claim_until IS NULL OR l.claim_until <= ? OR l.claim_owner = ?)"
-                    + " ORDER BY r.gmt_create, r.session_id, r.record_id LIMIT ?) due_work"
-                    + " UNION ALL SELECT tenant_id, session_id, record_id, revision, delivery_state, record_resource_id, priority, gmt_create"
+                    + " AND (l.available_at IS NULL OR l.available_at <= " + ManagedSchemaTime.SQL_NOW + ")"
+                    + " AND (l.claim_until IS NULL OR l.claim_until <= " + ManagedSchemaTime.SQL_NOW + " OR l.claim_owner = ?)"
+                    + " ORDER BY due_at, r.gmt_create, r.session_id, r.record_id LIMIT ?) due_work"
+                    + " UNION ALL SELECT tenant_id, session_id, record_id, revision, delivery_state, record_resource_id, priority, due_at, gmt_create"
                     + " FROM (SELECT o.tenant_id, o.session_id, o.operation_id AS record_id,"
                     + " COALESCE(r.revision, 0) AS revision, COALESCE(r.delivery_state, 'accepted') AS delivery_state,"
-                    + " r.record_resource_id, 1 AS priority, o.gmt_create FROM ma_operation o"
+                    + " r.record_resource_id, 1 AS priority, o.available_at AS due_at, o.gmt_create FROM ma_operation o"
                     + " LEFT JOIN ma_session_record r ON r.tenant_id = o.tenant_id AND r.session_id = o.session_id"
                     + " AND r.domain = 'child_run' AND r.record_id = o.operation_id"
                     + " WHERE o.operation_kind = 'CHILD_SESSION_CLOSE' AND o.state = 'close_debt'"
-                    + " AND o.available_at <= ?"
-                    + " AND (o.claim_until IS NULL OR o.claim_until <= ? OR o.claim_owner = ?)"
-                    + " ORDER BY o.gmt_create, o.session_id, o.operation_id LIMIT ?) close_work"
-                    + " ) pending ORDER BY pending.priority, pending.gmt_create, pending.session_id, pending.record_id LIMIT ?";
+                    + " AND o.available_at <= " + ManagedSchemaTime.SQL_NOW
+                    + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + " OR o.claim_owner = ?)"
+                    + " ORDER BY due_at, o.gmt_create, o.session_id, o.operation_id LIMIT ?) close_work"
+                    + " ) pending ORDER BY pending.priority, pending.due_at, pending.gmt_create, pending.session_id, pending.record_id LIMIT ?";
     }
 }

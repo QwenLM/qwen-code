@@ -13,23 +13,25 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
-import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
-import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
-import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.BeanFactoryUtils;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -41,7 +43,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
-import java.net.http.HttpClient;
 import java.util.concurrent.CompletableFuture;
 
 @Configuration
@@ -94,9 +95,11 @@ public class RuntimeBrokerConfiguration {
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
     public ToolExecutionRepository toolExecutionRepository(
-            @Qualifier("managedAgentDataSource") DataSource dataSource, RuntimeBindingRepository bindings) {
+            @Qualifier("managedAgentDataSource") DataSource dataSource, RuntimeBindingRepository bindings,
+            ManagedAgentProperties properties) {
         return new JdbcToolExecutionRepository(dataSource,
-                bindings instanceof JdbcRuntimeBindingRepository original ? original : null);
+                bindings instanceof JdbcRuntimeBindingRepository original ? original : null,
+                properties.getDiagnostics().isPhaseTimingsPersistenceEnabled());
     }
 
     @Bean(destroyMethod = "close")
@@ -113,22 +116,46 @@ public class RuntimeBrokerConfiguration {
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
             SshWorkspaceService ssh,
+            ObjectProvider<ExternalRuntimeClient> externalRuntime,
+            ObjectProvider<WorkspacePhysicalTransport> externalRuntimeTransport,
             ManagedExtensionPackageService extensions,
+            ObjectProvider<ManagedSessionSkills> sessionSkills,
             ManagedExtensionCommandVerifier extensionCommands,
             ObjectProvider<ManagedTracer> tracer,
             ObjectProvider<ActionParkingMetrics> actionParkingMetrics,
-            ObjectProvider<ManagedMetrics> metrics) {
+            ObjectProvider<ManagedMetrics> metrics,
+            ListableBeanFactory beans) {
+        properties.rejectSharedSecurityProfile();
+        // A primary candidate must not hide a second host, nor a null factory result look like opt-out.
+        String[] hosts = BeanFactoryUtils.beanNamesForTypeIncludingAncestors(beans, DeploymentEvidenceHost.class);
+        if (hosts.length > 1 || hosts.length == 1 && !beans.isSingleton(hosts[0])) {
+            throw new IllegalStateException("Expected a single deployment evidence host singleton");
+        }
+        DeploymentEvidenceHost host = hosts.length == 0 ? null : beans.getBean(hosts[0], DeploymentEvidenceHost.class);
         var broker = new EmbeddedRuntimeBroker(store, properties,
                 bindingRepository, sessionRepository, executionRepository,
                 workspaceExecutionStore, publications.getIfAvailable(),
-                publicationData.getIfAvailable(), jdbc, manager, ssh);
-        broker.configureExtensions(extensions);
-        broker.service().configureExtensionCommandVerifier(extensionCommands);
-        broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
-        broker.configureActionParkingMetrics(
-                actionParkingMetrics.getIfAvailable(() -> ActionParkingMetrics.NOOP));
-        broker.configureMetrics(metrics.getIfAvailable(() -> ManagedMetrics.NOOP));
-        return broker;
+                publicationData.getIfAvailable(), jdbc, manager, ssh, externalRuntime.getIfAvailable(),
+                externalRuntimeTransport.getIfAvailable());
+        try {
+            if (host != null) {
+                host.attach().accept(broker.service().requireDeploymentEvidence(host.scope()));
+            }
+            broker.configureExtensions(extensions, sessionSkills.getIfAvailable());
+            broker.service().configureExtensionCommandVerifier(extensionCommands);
+            broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+            broker.configureActionParkingMetrics(
+                    actionParkingMetrics.getIfAvailable(() -> ActionParkingMetrics.NOOP));
+            broker.configureMetrics(metrics.getIfAvailable(() -> ManagedMetrics.NOOP));
+            return broker;
+        } catch (RuntimeException | Error failure) {
+            try {
+                broker.close();
+            } catch (RuntimeException | Error closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
     }
 
     // The child result relay and the close cascade probe bindings across
@@ -159,14 +186,9 @@ public class RuntimeBrokerConfiguration {
     @Bean
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
-    public WorkspaceUserShellService workspaceUserShellService(
-            ManagedAgentService sessions,
-            RuntimeBrokerService broker,
-            WorkspaceTerminalRelayService terminal,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
-            ObjectProvider<HttpClient> httpClient) {
-        return new WorkspaceUserShellService(sessions, broker, terminal, json,
-                httpClient.getIfAvailable());
+    public ExternalOwnerLossDeclarer externalOwnerLossDeclarer(
+            EmbeddedRuntimeBroker broker) {
+        return broker.externalOwnerLossDeclarer();
     }
 
     @Bean

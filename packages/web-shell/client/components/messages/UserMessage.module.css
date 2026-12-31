@@ -4,7 +4,7 @@
   gap: 8px;
   align-items: baseline;
   padding: 5px 0;
-  background: var(--accent);
+  background: var(--message-user-bg, var(--accent));
 }
 
 .prefix {
@@ -56,12 +56,58 @@
    message's own side. */
 .sentFrom {
   min-width: 0;
+  max-width: 100%;
   margin-bottom: 4px;
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Incoming sender lineage: a compact pill that reads apart from local text. */
+.senderPill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 60%, var(--background));
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.sentFromButton {
+  cursor: pointer;
+}
+
+.sentFromButton:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sentFromIcon {
+  flex-shrink: 0;
+}
+
+.sentFromLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sentFromPersonBadge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .author {
@@ -87,7 +133,7 @@
   max-width: 100%;
   padding: 8px 12px;
   border-radius: 6px;
-  background: var(--accent);
+  background: var(--message-user-bg, var(--accent));
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--web-shell-text-base, 14px);
@@ -100,6 +146,17 @@
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
+  background: color-mix(
+    in srgb,
+    var(--message-user-bg, var(--accent)) 82%,
+    var(--background)
+  );
+}
+
+/* A prompt forwarded from another session: bordered and lightly tinted so it
+   reads apart from a locally typed bubble without becoming a full card. */
+.forwardedBubble {
+  border: 1px solid var(--border);
   background: color-mix(in srgb, var(--accent) 82%, var(--background));
 }
 
@@ -312,6 +369,14 @@
   outline-offset: -1px;
 }
 
+.editError {
+  color: var(--destructive, var(--vscode-errorForeground, #c42b1c));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
 .editActions {
   display: flex;
   justify-content: flex-end;
@@ -461,6 +526,7 @@
   opacity: 1;
 }
 
+/* Keep in sync with COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX in UserMessage.tsx. */
 .chatContentCollapsed {
   max-height: 400px;
   overflow: hidden;
@@ -557,4 +623,65 @@
   flex: 0 0 auto;
   margin-inline-start: 8px;
   color: var(--muted-foreground);
+}
+
+.replyQuoteList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.replyQuoteListWithBody {
+  margin-bottom: 6px;
+}
+
+.replyQuoteChip,
+.replyQuoteChipStatic {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(320px, 100%);
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  background: var(--background, rgba(255, 255, 255, 0.08));
+  color: var(--muted-foreground, inherit);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1;
+  text-align: start;
+}
+
+.replyQuoteChip {
+  cursor: pointer;
+}
+
+.replyQuoteChip:hover {
+  color: var(--foreground, inherit);
+  border-color: var(--ring, var(--border));
+}
+
+.replyQuoteChip:focus-visible {
+  color: var(--foreground, inherit);
+  border-color: var(--ring, var(--border));
+  outline: 2px solid var(--ring, var(--chat-editor-accent-color, currentColor));
+  outline-offset: 1px;
+}
+
+.replyQuoteIcon {
+  flex: 0 0 auto;
+  opacity: 0.8;
+}
+
+.replyQuotePreview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

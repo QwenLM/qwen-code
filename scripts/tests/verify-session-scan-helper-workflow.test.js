@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { NATIVE_PLATFORM_SPECS } from '../release-packages.mjs';
 
 const WORKFLOW = '.github/workflows/verify-session-scan-helper.yml';
 const BATTERY = '.github/scripts/verify-session-scan-helper-parity.cjs';
@@ -88,5 +89,55 @@ describe('verify-session-scan-helper triggers on its own parity battery', () => 
 
   it('has the battery script present in the tree', () => {
     expect(existsSync(BATTERY)).toBe(true);
+  });
+});
+
+describe('verify-session-scan-helper matrix covers every shipped prebuilt target', () => {
+  const include = parsed.jobs.verify.strategy.matrix.include;
+
+  it('runs one matrix job per release target that ships session-scan', () => {
+    const shipped = NATIVE_PLATFORM_SPECS.filter((spec) =>
+      spec.requiredTools.includes('session-scan'),
+    )
+      .map((spec) => spec.vendorDir)
+      .sort();
+    expect(shipped.length).toBeGreaterThan(0);
+    expect(include.map((entry) => entry.target).sort()).toEqual(shipped);
+  });
+
+  it('builds the Windows helper natively with the .exe committed binary suffix', () => {
+    const win = include.find((entry) => entry.target === 'x64-win32');
+    expect(win).toBeDefined();
+    expect(win.runner).toMatch(/windows/);
+    expect(win.rust_target).toBe('');
+    expect(win.binary_suffix).toBe('.exe');
+  });
+
+  it('runs native cargo test on every natively built target, x64-win32 included', () => {
+    const testStep = parsed.jobs.verify.steps.find(
+      (step) => step.name === 'Run Rust unit tests',
+    );
+    expect(testStep).toBeDefined();
+    // Only cross-compiled legs (riscv64) skip; the Windows leg builds natively
+    // and must exercise the NTFS junction containment case.
+    expect(testStep.if).toBe("${{ matrix.rust_target == '' }}");
+    const nativeTargets = include
+      .filter((entry) => (entry.rust_target ?? '') === '')
+      .map((entry) => entry.target);
+    expect(nativeTargets).toContain('x64-win32');
+  });
+
+  it('asserts presence rather than a POSIX exec bit for the Windows committed binary', () => {
+    const verifyStep = parsed.jobs.verify.steps.find((step) =>
+      String(step.name ?? '').startsWith('Verify committed binary'),
+    );
+    expect(verifyStep).toBeDefined();
+    const run = String(verifyStep.run);
+    // The committed .exe is 0644 like ripgrep's, so a blanket `test -x` would
+    // red the Windows leg on a file that is correct by convention.
+    expect(run).toContain('if [ "${TARGET}" = \'x64-win32\' ]; then');
+    expect(run).toContain('test -f "${committed}"');
+    expect(run).toContain('test -x "${committed}"');
+    expect(run.indexOf('test -f')).toBeLessThan(run.indexOf('test -x'));
   });
 });

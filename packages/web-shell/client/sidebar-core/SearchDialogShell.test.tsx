@@ -127,6 +127,20 @@ it('closes through the close button and restores focus to the trigger', async ()
   await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
+it('skips restoring focus when shouldRestoreFocus returns false', async () => {
+  const props = await renderShell({
+    onClose: vi.fn(() => root.render(null)),
+    shouldRestoreFocus: () => false,
+  });
+  const close = portal.querySelector<HTMLButtonElement>(
+    'button[aria-label="close"]',
+  )!;
+  await act(async () => close.click());
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(input()).toBeNull();
+  await vi.waitFor(() => expect(document.activeElement).not.toBe(trigger));
+});
+
 it('keeps a composing Escape from dismissing the dialog', async () => {
   const props = await renderShell();
   await act(async () => {

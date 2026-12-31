@@ -23,6 +23,12 @@ It preserves table definitions, indexes, constraints, and `flyway_schema_history
 The catalog must be a dedicated application catalog; missing and MySQL system
 catalogs are refused.
 
+The full Hosted profile requires a MySQL server. Supply a `jdbc:mysql://` URL
+and `-Dmysql.user`. The profile sets the JUnit configuration parameter
+`qwen.hosted.mysql.isolation` to `true`, which takes precedence over
+`-Dqwen.hosted.mysql.isolation=false` on the Maven command line. MariaDB
+timings in test budget comments record earlier measurements.
+
 Foreign-key checks are disabled and restored on the same short-lived connection
 as the truncation. A cleanup failure fails class setup before Spring or a
 recovery scanner starts. Cleaning before class setup also removes leftovers

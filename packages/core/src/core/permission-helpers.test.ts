@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import os from 'node:os';
 import path from 'node:path';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -16,6 +17,16 @@ import {
 import type { PermissionManager } from '../permissions/permission-manager.js';
 
 describe('buildPermissionCheckContext', () => {
+  it.each(['grep_search', 'glob'])(
+    'expands the %s root like the tool',
+    (tool) => {
+      const params = { path: '~/.ssh' };
+      expect(buildPermissionCheckContext(tool, params, '/repo').filePath).toBe(
+        path.join(os.homedir(), '.ssh'),
+      );
+    },
+  );
+
   it('uses an absolute directory as the permission cwd', () => {
     expect(
       buildPermissionCheckContext(
@@ -109,6 +120,19 @@ describe('buildPermissionCheckContext', () => {
     ).toMatchObject({
       toolName: 'read_mcp_resource',
       specifier: 'asys-mcp',
+    });
+  });
+
+  it('normalizes trailing DNS root dots on URL hostnames', () => {
+    expect(
+      buildPermissionCheckContext(
+        'web_fetch',
+        { url: 'https://Sub.Example.COM./secret' },
+        '/project',
+      ),
+    ).toMatchObject({
+      toolName: 'web_fetch',
+      domain: 'sub.example.com',
     });
   });
 });

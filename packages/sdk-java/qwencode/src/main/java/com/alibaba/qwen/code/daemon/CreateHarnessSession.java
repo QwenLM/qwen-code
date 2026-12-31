@@ -26,11 +26,14 @@ public final class CreateHarnessSession {
     private final Map<String, Object> lineage;
     private final boolean suppressChildAgents;
     private final int publicChildAgentsVersion;
+    private final boolean externalPackageChildren;
     private final Map<String, Object> publicChildModelRoute;
     private final Map<String, Object> publicChildExtensionAgent;
     private final boolean childWorkspaces;
     private final boolean foregroundOnly;
     private final boolean childSnapshots;
+    private final boolean crossWorkspaceDelegation;
+    private final boolean askUserQuestionEnabled;
 
     private CreateHarnessSession(Builder builder) {
         this.harnessSessionId = HostedHarnessClient.requireUuid(
@@ -59,11 +62,14 @@ public final class CreateHarnessSession {
         this.lineage = builder.lineage;
         this.suppressChildAgents = builder.suppressChildAgents;
         this.publicChildAgentsVersion = builder.publicChildAgentsVersion;
+        this.externalPackageChildren = builder.externalPackageChildren;
         this.publicChildModelRoute = builder.publicChildModelRoute;
         this.publicChildExtensionAgent = builder.publicChildExtensionAgent;
         this.childWorkspaces = builder.childWorkspaces;
         this.foregroundOnly = builder.foregroundOnly;
         this.childSnapshots = builder.childWorkspaces && builder.childSnapshots;
+        this.crossWorkspaceDelegation = builder.crossWorkspaceDelegation;
+        this.askUserQuestionEnabled = builder.askUserQuestionEnabled;
     }
 
     public static Builder builder() {
@@ -98,6 +104,9 @@ public final class CreateHarnessSession {
         }
         if (publicChildAgentsVersion != 0) {
             result.put("publicChildAgentsVersion", publicChildAgentsVersion);
+        }
+        if (externalPackageChildren) {
+            result.put("externalPackageChildren", true);
         }
         if (suppressChildAgents) {
             result.put("suppressChildAgents", true);
@@ -147,6 +156,12 @@ public final class CreateHarnessSession {
         if (childSnapshots) {
             result.put("childSnapshots", true);
         }
+        if (crossWorkspaceDelegation) {
+            result.put("crossWorkspaceDelegation", true);
+        }
+        if (!askUserQuestionEnabled) {
+            result.put("askUserQuestionEnabled", false);
+        }
         return result;
     }
 
@@ -170,15 +185,24 @@ public final class CreateHarnessSession {
         private Map<String, Object> lineage;
         private boolean suppressChildAgents;
         private int publicChildAgentsVersion;
+        private boolean externalPackageChildren;
         private Map<String, Object> publicChildModelRoute;
         private Map<String, Object> publicChildExtensionAgent;
         private boolean childWorkspaces;
         private boolean foregroundOnly;
         private boolean childSnapshots;
+        private boolean crossWorkspaceDelegation;
+        private boolean askUserQuestionEnabled = true;
 
         /** Restricts the saved Session to files and foreground Shell on an SSH Runtime. */
         public Builder foregroundOnly(boolean value) {
             this.foregroundOnly = value;
+            return this;
+        }
+
+        /** Opts this Session out of structured ask_user_question prompts when false. */
+        public Builder askUserQuestionEnabled(boolean value) {
+            this.askUserQuestionEnabled = value;
             return this;
         }
 
@@ -201,6 +225,16 @@ public final class CreateHarnessSession {
          */
         public Builder childSnapshots(boolean value) {
             this.childSnapshots = value;
+            return this;
+        }
+
+        /**
+         * #22906: whether this Session may hand work to another Workspace,
+         * so the Hosted side offers it {@code create_sub_session}. The
+         * control plane decides it anew for every create and load.
+         */
+        public Builder crossWorkspaceDelegation(boolean value) {
+            this.crossWorkspaceDelegation = value;
             return this;
         }
 
@@ -327,6 +361,11 @@ public final class CreateHarnessSession {
                 throw new IllegalArgumentException("Invalid public child agents version");
             }
             this.publicChildAgentsVersion = value;
+            return this;
+        }
+
+        public Builder externalPackageChildren(boolean value) {
+            this.externalPackageChildren = value;
             return this;
         }
 

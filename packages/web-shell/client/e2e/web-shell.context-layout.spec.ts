@@ -7,7 +7,7 @@ import {
 } from './utils/mockDaemon';
 
 for (const theme of ['light', 'dark']) {
-  test(`@smoke context details stay readable and keyboard accessible in ${theme}`, async ({
+  test(`context details stay readable and keyboard accessible in ${theme}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -90,7 +90,7 @@ for (const theme of ['light', 'dark']) {
     const surface = page.locator('[data-web-shell-composer-surface]');
     const composer = page.locator('[data-web-shell-composer-content]');
     const restingColor =
-      theme === 'dark' ? 'rgb(42, 45, 52)' : 'rgb(212, 215, 226)';
+      theme === 'dark' ? 'rgb(42, 45, 52)' : 'rgb(205, 211, 221)';
     const { focusColor, rawAccentColor } = await composer.evaluate(
       (element) => {
         const probe = document.createElement('div');
@@ -110,6 +110,10 @@ for (const theme of ['light', 'dark']) {
       (document.activeElement as HTMLElement | null)?.blur(),
     );
     await expect(composer).toHaveCSS('border-top-color', restingColor);
+    await expect(composer).toHaveCSS(
+      'box-shadow',
+      theme === 'dark' ? 'none' : 'rgba(23, 43, 80, 0.06) 0px 2px 9px 0px',
+    );
     for (const trigger of [
       page.locator('[data-web-shell-mode-button]'),
       page.locator('[data-web-shell-model-button]'),
@@ -155,11 +159,12 @@ for (const theme of ['light', 'dark']) {
     const usage = page.locator('[data-web-shell-context-usage]');
     const percentage = usage.getByText('60.0%', { exact: true });
     const secondaryColor =
-      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(76, 79, 71)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(80, 87, 101)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     await expect(percentage).toBeVisible();
     await expect(percentage).toHaveCSS('color', secondaryColor);
+    await editor.fill('Draft');
     for (const width of [520, 521]) {
       await surface.evaluate((element, width) => {
         (element as HTMLElement).style.width = `${width}px`;
@@ -323,15 +328,18 @@ for (const theme of ['light', 'dark']) {
     await expect(tools.locator('summary')).toHaveText(
       'Built-in tools 10.0k (16.7%)',
     );
-    const plainCategoryLabel = await panel
-      .getByText('System prompt', { exact: true })
-      .boundingBox();
-    const expandableCategoryLabel = await tools
-      .getByText('Built-in tools', { exact: true })
-      .boundingBox();
-    expect(plainCategoryLabel).not.toBeNull();
-    expect(expandableCategoryLabel).not.toBeNull();
-    expect(expandableCategoryLabel!.x).toBe(plainCategoryLabel!.x);
+    const plainLabel = panel.getByText('System prompt', { exact: true });
+    const expandableLabel = tools.getByText('Built-in tools', { exact: true });
+    await expect(plainLabel).toBeVisible();
+    await expect(expandableLabel).toBeVisible();
+    // Measure both labels in the same frame while the panel slides in.
+    const positions = await plainLabel
+      .or(expandableLabel)
+      .evaluateAll((labels) =>
+        labels.map((label) => label.getBoundingClientRect().x),
+      );
+    expect(positions).toHaveLength(2);
+    expect(positions[0]).toBe(positions[1]);
     await expect(tools.locator('summary [class*="ratio"]')).toHaveCSS(
       'color',
       secondaryColor,

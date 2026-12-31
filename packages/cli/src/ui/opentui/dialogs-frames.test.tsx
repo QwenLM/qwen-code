@@ -190,10 +190,10 @@ describe('sibling dialog frames (region clips, frame does not shrink)', () => {
   });
 
   it.each([
-    [12, false],
-    [13, false],
-    [14, false],
-    [15, false],
+    [9, false],
+    [10, false],
+    [11, true],
+    [12, true],
     [16, true],
   ] as const)(
     'keeps useful statusline options at the %i-row boundary',

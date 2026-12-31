@@ -8,7 +8,7 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { clearCommand } from './clearCommand.js';
 import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
-import { SessionEndReason } from '@qwen-code/qwen-code-core';
+import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
 
 const { telemetryMock, persistSessionUsageMock } = vi.hoisted(() => ({
   telemetryMock: {
@@ -38,15 +38,6 @@ vi.mock(
     persistSessionUsage: persistSessionUsageMock,
   }),
 );
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual('@qwen-code/qwen-code-core');
-  return {
-    ...actual,
-    uiTelemetryService: telemetryMock,
-    persistSessionUsage: persistSessionUsageMock,
-  };
-});
-
 import type { LlmClient, SessionMetrics } from '@qwen-code/qwen-code-core';
 
 describe('clearCommand', () => {

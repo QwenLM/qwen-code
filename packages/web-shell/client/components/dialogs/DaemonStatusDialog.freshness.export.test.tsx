@@ -18,6 +18,7 @@ import {
   DISK_ISSUE_MESSAGE,
   fullWithCriticalDisk,
   fullWithLowDisk,
+  GIB,
   LOW_DISK_ISSUE_MESSAGE,
   lowMount,
   OVERLOAD_ISSUE_MESSAGE,
@@ -25,6 +26,7 @@ import {
   summaryWithDisk,
   type HookState,
 } from './daemon-status-freshness-fixtures';
+import { topBadgeText } from './daemon-status-test-fixtures';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -434,4 +436,126 @@ describe('DaemonStatusDialog freshness export and card surfaces', () => {
     expect(inodeMarker).not.toBeNull();
     expect(inodeMarker!.textContent).toContain('2026-12-11T08:00:00.000Z');
   });
+
+  it.each([
+    {
+      label: 'an unsampled daemon-tree snapshot',
+      unrevalidated: {
+        enabled: true,
+        level: 'ok' as const,
+        source: 'daemon_tree' as const,
+        scope: 'daemon_tree' as const,
+        usedBytes: 0,
+        availableBytes: 0,
+        totalBytes: 0,
+        usedRatio: 0,
+        sampledAtMs: 0,
+      },
+    },
+    {
+      label: 'an enabled but unsampled host snapshot',
+      unrevalidated: {
+        enabled: true,
+        level: 'ok' as const,
+        source: 'meminfo' as const,
+        scope: 'host' as const,
+        usedBytes: 0,
+        availableBytes: 0,
+        totalBytes: 0,
+        usedRatio: 0,
+        sampledAtMs: 0,
+      },
+    },
+  ])(
+    'retains a cached host-memory alert while the fresher summary only has $label',
+    async ({ unrevalidated }) => {
+      const writeText = vi.fn(async () => undefined);
+      const originalClipboard = navigator.clipboard;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      const hostIssue = {
+        code: 'daemon_host_memory_critical' as const,
+        severity: 'error' as const,
+        message:
+          'Host memory is critically low (94% used, 4.0 GB available of 64.0 GB).',
+      };
+      fullState = {
+        report: {
+          ...baseReport,
+          detail: 'full',
+          generatedAt: '2026-12-11T08:00:00.000Z',
+          status: 'error',
+          issues: [hostIssue],
+        },
+        loading: false,
+        error: undefined,
+      };
+      const summaryWithHost = (
+        hostMemory: NonNullable<typeof baseReport.runtime.hostMemory>,
+      ) => ({
+        ...baseReport,
+        generatedAt: '2026-12-11T08:05:00.000Z',
+        status: 'ok' as const,
+        issues: [],
+        runtime: { ...baseReport.runtime, hostMemory },
+      });
+      summaryState = {
+        report: summaryWithHost(unrevalidated),
+        loading: false,
+        error: undefined,
+      };
+      try {
+        mountDialog();
+        expect(container!.textContent).toContain(hostIssue.message);
+        expect(topBadgeText(container!)).toBe('Error');
+        await act(async () => {
+          container!
+            .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
+            .click();
+          await Promise.resolve();
+        });
+        expect((writeText.mock.calls[0] as unknown as [string])[0]).toContain(
+          'daemon_host_memory_critical',
+        );
+
+        act(() => root!.unmount());
+        root = null;
+        container?.remove();
+        container = null;
+        summaryState = {
+          report: summaryWithHost({
+            enabled: true,
+            level: 'ok',
+            source: 'meminfo',
+            scope: 'host',
+            usedBytes: 32 * GIB,
+            availableBytes: 32 * GIB,
+            totalBytes: 64 * GIB,
+            usedRatio: 0.5,
+            sampledAtMs: 5_000,
+          }),
+          loading: false,
+          error: undefined,
+        };
+        mountDialog();
+        expect(container!.textContent).not.toContain(hostIssue.message);
+        await act(async () => {
+          container!
+            .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
+            .click();
+          await Promise.resolve();
+        });
+        expect(
+          (writeText.mock.calls[1] as unknown as [string])[0],
+        ).not.toContain('daemon_host_memory_critical');
+      } finally {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: originalClipboard,
+        });
+      }
+    },
+  );
 });

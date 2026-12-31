@@ -5,13 +5,11 @@
  */
 
 import { join } from 'node:path';
-import {
-  Storage,
-  type Config,
-  createDebugLogger,
-  getSubagentsRootDir,
-  sessionIdContext,
-} from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { cleanupEmptyProjectDirs } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {

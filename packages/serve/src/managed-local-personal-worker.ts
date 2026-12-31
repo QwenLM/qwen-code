@@ -1,0 +1,350 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
+
+// Allow two 20s polls or three 15s stream heartbeats before losing confidence.
+const GATEWAY_ACK_TTL_MS = 45_000;
+
+type GatewayState =
+  | 'connecting'
+  | 'online'
+  | 'reconnecting'
+  | 'offline'
+  | 'unknown';
+
+interface WorkerStatus {
+  paired: boolean;
+  running: boolean;
+  enabled: boolean;
+  serverUrl?: string;
+  gatewayState?: GatewayState;
+  lastGatewayAckAt?: number;
+  allowedRoots?: string[];
+  allowShell?: boolean;
+}
+
+export class ManagedLocalPersonalWorker {
+  private readonly home: string;
+  private readonly config: string;
+  private readonly enabled: string;
+  private readonly childEnv: {
+    PATH?: string;
+    SystemRoot?: string;
+  };
+  private child?: ChildProcess;
+  private gatewayState: GatewayState = 'offline';
+  private gatewayEventAt = 0;
+  private pairing?: ChildProcess;
+  private queue = Promise.resolve();
+  private closed = false;
+
+  constructor(
+    directory: string,
+    private readonly cliEntry: string,
+    launcherEnv: NodeJS.ProcessEnv,
+  ) {
+    this.home = path.join(directory, 'personal-worker');
+    this.config = path.join(this.home, 'config.json');
+    this.enabled = path.join(this.home, 'enabled');
+    const envValue = (name: string): string | undefined => {
+      const key = Object.keys(launcherEnv).find(
+        (candidate) => candidate.toLowerCase() === name.toLowerCase(),
+      );
+      return key ? launcherEnv[key] : undefined;
+    };
+    this.childEnv = {
+      PATH: envValue('PATH'),
+      SystemRoot: envValue('SystemRoot'),
+    };
+  }
+
+  private serialize<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.closed)
+      return Promise.reject(new Error('Personal worker controller closed.'));
+    const result = this.queue.then(operation);
+    this.queue = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+
+  private checkDirectory() {
+    const dir = lstatSync(this.home, { throwIfNoEntry: false });
+    if (
+      dir &&
+      (!dir.isDirectory() || (process.platform !== 'win32' && dir.mode & 0o077))
+    ) {
+      throw new Error('Invalid personal worker directory.');
+    }
+  }
+
+  async status(): Promise<WorkerStatus> {
+    this.checkDirectory();
+    const running = !!this.child;
+    const file = lstatSync(this.config, { throwIfNoEntry: false });
+    if (this.pairing || !file)
+      return {
+        paired: false,
+        running,
+        enabled: false,
+        gatewayState: 'offline',
+      };
+    const age = Date.now() - this.gatewayEventAt;
+    if (
+      (this.gatewayState === 'online' ||
+        this.gatewayState === 'connecting' ||
+        this.gatewayState === 'reconnecting') &&
+      (age < 0 || age >= GATEWAY_ACK_TTL_MS)
+    ) {
+      this.gatewayState = 'unknown';
+    }
+    try {
+      if (
+        !file.isFile() ||
+        (process.platform !== 'win32' && file.mode & 0o077)
+      ) {
+        throw new Error();
+      }
+      const {
+        version,
+        serverUrl,
+        displayName,
+        allowedRoots,
+        allowShell,
+        nodeId,
+        deviceToken,
+      } = JSON.parse(readFileSync(this.config, 'utf8'));
+      if (
+        version !== 1 ||
+        typeof serverUrl !== 'string' ||
+        typeof displayName !== 'string' ||
+        typeof allowShell !== 'boolean' ||
+        typeof nodeId !== 'string' ||
+        !nodeId ||
+        typeof deviceToken !== 'string' ||
+        !deviceToken ||
+        !Array.isArray(allowedRoots) ||
+        !allowedRoots.length ||
+        !allowedRoots.every(
+          (root: unknown) => typeof root === 'string' && path.isAbsolute(root),
+        )
+      )
+        throw new Error();
+      return {
+        paired: true,
+        running,
+        enabled:
+          lstatSync(this.enabled, { throwIfNoEntry: false })?.isFile() ?? false,
+        gatewayState: this.gatewayState,
+        ...(this.gatewayState === 'online'
+          ? { lastGatewayAckAt: this.gatewayEventAt }
+          : {}),
+        serverUrl,
+        allowedRoots,
+        allowShell,
+      };
+    } catch {
+      throw new Error('Invalid personal worker configuration.');
+    }
+  }
+
+  private launch(args: string[], token?: string) {
+    if (this.closed) throw new Error('Personal worker controller closed.');
+    const child = spawn(
+      process.execPath,
+      [this.cliEntry, 'worker', ...args, `--config=${this.config}`],
+      {
+        cwd: this.home,
+        env: {
+          ...this.childEnv,
+          HOME: this.home,
+          USERPROFILE: this.home,
+          QWEN_HOME: this.home,
+          QWEN_MANAGED_WORKER_IPC: args[0] === 'start' ? '1' : undefined,
+        },
+        stdio:
+          args[0] === 'start'
+            ? ['ignore', 'ignore', 'ignore', 'ipc']
+            : ['pipe', 'ignore', 'ignore'],
+        windowsHide: true,
+      },
+    );
+    child.on('error', () => {
+      // Spawn failures are handled by once(); later signal errors must not crash serve.
+    });
+    child.stdin?.on('error', () => child.kill('SIGKILL'));
+    child.stdin?.end(token);
+    return child;
+  }
+
+  pair(input: {
+    serverUrl: string;
+    token: string;
+    allowedRoots: string[];
+    allowShell: boolean;
+  }): Promise<WorkerStatus> {
+    return this.serialize(async () => {
+      let existingPaired = false;
+      try {
+        existingPaired = (await this.status()).paired;
+      } catch {
+        // A damaged private configuration can be replaced by pairing again.
+      }
+      if (existingPaired || this.child) {
+        throw new Error('Disconnect the personal worker before pairing again.');
+      }
+      if (this.closed || !input.allowedRoots.length || !input.token.trim()) {
+        throw new Error('Cannot pair personal worker.');
+      }
+      mkdirSync(this.home, { recursive: true, mode: 0o700 });
+      rmSync(this.enabled, { force: true });
+      const child = this.launch(
+        [
+          'connect',
+          `--server=${input.serverUrl}`,
+          ...input.allowedRoots.map((root) => `--root=${root}`),
+          input.allowShell ? '--shell' : '--no-shell',
+          '--token-stdin',
+        ],
+        input.token,
+      );
+      this.pairing = child;
+      const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+      try {
+        const [code] = await once(child, 'close');
+        this.pairing = undefined;
+        const result = await this.status();
+        if (this.closed || code !== 0 || !result.paired) throw new Error();
+        return result;
+      } catch {
+        rmSync(this.config, { force: true });
+        throw new Error('Personal worker pairing failed.');
+      } finally {
+        clearTimeout(timer);
+        this.pairing = undefined;
+      }
+    });
+  }
+
+  start(): Promise<WorkerStatus> {
+    return this.serialize(() => this.startWorker(false));
+  }
+
+  private async startWorker(resume: boolean): Promise<WorkerStatus> {
+    const status = await this.status();
+    if (resume && !status.enabled) return status;
+    if (!status.paired || this.closed)
+      throw new Error('Cannot start personal worker.');
+    if (!this.child) {
+      const child = this.launch(['start']);
+      this.child = child;
+      this.gatewayState = 'connecting';
+      this.gatewayEventAt = Date.now();
+      child.on('message', (message: unknown) => {
+        if (this.child !== child || !child.connected || child.killed) return;
+        if (!message || typeof message !== 'object') return;
+        const { type, event, at } = message as Record<string, unknown>;
+        if (
+          type !== 'worker.gateway' ||
+          typeof at !== 'number' ||
+          !Number.isSafeInteger(at) ||
+          at < this.gatewayEventAt ||
+          at > Date.now()
+        )
+          return;
+        if (event === 'ack') this.gatewayState = 'online';
+        else if (event === 'reconnecting' || event === 'offline')
+          this.gatewayState = event;
+        else return;
+        this.gatewayEventAt = at;
+      });
+      child.once('disconnect', () => {
+        if (this.child === child) this.gatewayState = 'unknown';
+      });
+      child.once('close', () => {
+        if (this.child !== child) return;
+        this.child = undefined;
+        this.gatewayState = 'offline';
+      });
+      try {
+        await once(child, 'spawn');
+        if (!status.enabled)
+          writeFileSync(this.enabled, '', { flag: 'wx', mode: 0o600 });
+      } catch {
+        await this.terminate();
+        throw new Error('Personal worker start failed.');
+      }
+    }
+    return this.status();
+  }
+
+  async resume(): Promise<void> {
+    try {
+      await this.serialize(() => this.startWorker(true));
+    } catch {
+      // An optional worker must never block managed-local startup.
+    }
+  }
+
+  private async terminate() {
+    const child = this.child;
+    if (!child) return;
+    const closed = new Promise<void>((resolve) =>
+      child.once('close', () => resolve()),
+    );
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
+    try {
+      child.kill('SIGTERM');
+      await closed;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async disable() {
+    try {
+      this.checkDirectory();
+      rmSync(this.enabled, { force: true });
+    } finally {
+      await this.terminate();
+    }
+  }
+
+  stop(): Promise<WorkerStatus> {
+    return this.serialize(async () => {
+      await this.disable();
+      return this.status();
+    });
+  }
+
+  disconnect(): Promise<WorkerStatus> {
+    return this.serialize(async () => {
+      await this.disable();
+      rmSync(this.config, { force: true });
+      return this.status();
+    });
+  }
+
+  close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      this.pairing?.kill('SIGKILL');
+      this.queue = this.queue.then(() => this.terminate());
+    }
+    return this.queue;
+  }
+}

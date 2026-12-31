@@ -16,13 +16,15 @@ import type {
 import { deriveWebSocketBase } from './voice-stream-session.js';
 import { escapeAnsiCtrlCodes } from '../../utils/escape-ansi-ctrl-codes.js';
 import { parseProviderUsage } from '../../services/provider-usage.js';
+import type { VoicePinnedLookup } from '../../services/voice-transcriber.js';
 
 export interface QwenRealtimeDeps {
   createWebSocket?: (
     url: string,
-    options: { headers: Record<string, string> },
+    options: { headers: Record<string, string>; lookup?: VoicePinnedLookup },
   ) => SocketLike;
   abortSignal?: AbortSignal;
+  lookup?: VoicePinnedLookup;
 }
 
 const CONNECT_TIMEOUT_MS = 8000;
@@ -60,6 +62,7 @@ export function openQwenAsrRealtimeStream(
     ((url, options) =>
       new WebSocket(url, {
         headers: options.headers,
+        ...(options.lookup ? { lookup: options.lookup } : {}),
       }) as unknown as SocketLike);
 
   return new Promise<VoiceStreamSession>((resolve, reject) => {
@@ -73,6 +76,7 @@ export function openQwenAsrRealtimeStream(
         headers: config.apiKey
           ? { Authorization: `Bearer ${config.apiKey}` }
           : {},
+        ...(deps.lookup ? { lookup: deps.lookup } : {}),
       },
     );
     let opened = false;

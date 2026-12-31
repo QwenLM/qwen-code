@@ -14,7 +14,6 @@ import {
   mockClient,
   mockConfig,
   mockToolRegistry,
-  pinLegacyLoop,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
@@ -23,7 +22,6 @@ describe('Session PostToolUse updatedToolOutput', () => {
   setupSessionTests();
 
   it('sends the replacement to the model and drops the saved output file', async () => {
-    pinLegacyLoop();
     mockConfig.getMessageBus = vi.fn().mockReturnValue({
       request: vi.fn(async (request: { eventName: string }) => ({
         success: true,
@@ -92,5 +90,30 @@ describe('Session PostToolUse updatedToolOutput', () => {
     );
     expect(recorded).toContain('API_KEY=[redacted]');
     expect(recorded).not.toContain('/tmp/full-output.txt');
+  });
+  it('publishes channel samples for session sends', async () => {
+    mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: 'hello' }],
+    });
+    const options = vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[4];
+    expect(options?.onChannelSample).toEqual(expect.any(Function));
+    const sample = {
+      channelKey: 'b'.repeat(64),
+      executionId: '11111111-1111-1111-1111-111111111111',
+      at: 1,
+      success: true,
+    };
+    options?.onChannelSample?.(sample);
+    await vi.waitFor(() =>
+      expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+        sessionId: 'test-session-id',
+        update: {
+          sessionUpdate: 'session_info_update',
+          _meta: { modelChannel: sample },
+        },
+      }),
+    );
   });
 });

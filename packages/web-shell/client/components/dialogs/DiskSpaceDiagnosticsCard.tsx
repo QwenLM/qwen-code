@@ -5,8 +5,11 @@
  */
 
 import { HardDriveIcon } from 'lucide-react';
-import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
-import type { WebShellLanguage } from '../../i18n.js';
+import type {
+  DaemonCleanupSnapshot,
+  DaemonDiskSpaceSnapshot,
+} from '../../daemon/index.js';
+import { useI18n, type WebShellLanguage } from '../../i18n.js';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import {
   warnClipboardWriteFailure,
@@ -22,19 +25,25 @@ import {
   getDiskFreshness,
   type DaemonDiskCopy,
 } from './daemon-disk-copy';
+import { DaemonCleanupStatusSummary } from './DaemonCleanupSection';
 import styles from './DaemonStatusDialog.module.css';
 
 export interface DiskSpaceDiagnosticsCardProps {
   readonly diskSpace: DaemonDiskSpaceSnapshot;
   readonly language: WebShellLanguage;
   readonly copy: DaemonDiskCopy;
+  readonly cleanup?: DaemonCleanupSnapshot;
+  readonly onOpenWorktrees?: () => void;
 }
 
 export function DiskSpaceDiagnosticsCard({
   diskSpace,
   language,
   copy,
+  cleanup,
+  onOpenWorktrees,
 }: DiskSpaceDiagnosticsCardProps) {
+  const { t } = useI18n();
   const [copied, flashCopied] = useCopiedFlash();
   const isCritical = diskSpace.level === 'critical';
   // The rendered card must show the same freshness evidence as its copied text:
@@ -76,6 +85,16 @@ export function DiskSpaceDiagnosticsCard({
           </span>
         </div>
         <div className={styles.overloadActions}>
+          {onOpenWorktrees && (
+            <button
+              type="button"
+              className={styles.refreshButton}
+              onClick={onOpenWorktrees}
+              data-daemon-cleanup-open-worktrees
+            >
+              {t('daemon.cleanup.worktreesShortcut')}
+            </button>
+          )}
           <button
             type="button"
             className={styles.refreshButton}
@@ -87,6 +106,8 @@ export function DiskSpaceDiagnosticsCard({
       </div>
 
       <p className={styles.overloadImpact}>{copy.advisoryNote}</p>
+
+      {cleanup && <DaemonCleanupStatusSummary cleanup={cleanup} />}
 
       <div
         className={styles.diskMountMeta}

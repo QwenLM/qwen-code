@@ -7,7 +7,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { openNoFollow } from '../utils/no-follow-open.js';
-import { MOD_MAX_BYTES, type ModDefinition } from './types.js';
+import { MOD_MAX_SOURCE_BYTES, type ModDefinition } from './types.js';
 import { parseModDependencies } from './dependencies.js';
 
 function isContainedFile(root: string, file: string): boolean {
@@ -47,19 +47,20 @@ export async function readModFile(
   const handle = await openNoFollow(entry);
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MOD_MAX_BYTES) {
-      throw new Error('Mod file exceeds the 256 KiB regular-file limit.');
+    if (!stat.isFile() || stat.size > MOD_MAX_SOURCE_BYTES) {
+      throw new Error('Mod file exceeds the 1 MiB regular-file limit.');
     }
-    const buffer = Buffer.alloc(MOD_MAX_BYTES + 1);
+    const buffer = Buffer.alloc(MOD_MAX_SOURCE_BYTES + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > MOD_MAX_BYTES) throw new Error('Mod file is too large.');
+    if (bytesRead > MOD_MAX_SOURCE_BYTES)
+      throw new Error('Mod file is too large.');
     return { entry, source: buffer.subarray(0, bytesRead).toString('utf8') };
   } finally {
     await handle.close();
   }
 }
 
-async function readManifest(
+export async function readManifest(
   root: string,
   relative: string,
 ): Promise<Record<string, unknown> | undefined> {
