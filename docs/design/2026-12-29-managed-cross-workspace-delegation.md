@@ -388,6 +388,9 @@ An External Workspace has one holder at a time, and a Session keeps its mount wh
 it waits. Two Sessions that wait for work in each other's External Workspaces would
 therefore never finish. On such a Workspace, a `first-turn` call is refused while A
 holds the mount or the same tool round needs it, and the answer advises `sent`.
+Every call of that round other than an agent, a workflow or another delegation
+counts as needing the mount, as it does for a waiting agent or workflow. This
+also refuses a round that could have waited, for example one with a message.
 
 ### 4.8 Cancel and Close
 

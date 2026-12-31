@@ -234,7 +234,7 @@ Turn 完成但没有文本时，投递一句说明这一情况的固定文案。
 
 `first-turn` 的等待使用与 `agent` 工具相同的子任务等待计数，因此等待中的 Turn 不占 Turn 名额（[Turn 名额设计](2026-12-06-managed-harness-turn-slots.zh-CN.md) §4.5）。那里的论证假设链条只有一层；这里 A 可能等待 B，而 B 又在等待自己的子代理，但链条仍然有限，因为由委托创建的 Session 不能再委托。Harness 重启后，这一等待与前台子任务的等待以同样方式恢复，并受 A 的 Turn 截止时间约束。
 
-External Workspace 同一时刻只有一个持有者，而 Session 在等待期间不会放开挂载。如果两个 Session 互相等待对方 External Workspace 里的工作，就永远不会结束。因此在这类 Workspace 上，只要 A 持有挂载，或同一轮工具调用需要挂载，`first-turn` 调用就会被拒绝，答复会建议改用 `sent`。
+External Workspace 同一时刻只有一个持有者，而 Session 在等待期间不会放开挂载。如果两个 Session 互相等待对方 External Workspace 里的工作，就永远不会结束。因此在这类 Workspace 上，只要 A 持有挂载，或同一轮工具调用需要挂载，`first-turn` 调用就会被拒绝，答复会建议改用 `sent`。除 agent、workflow 和其他委派之外，同一轮里的任何调用都算作需要挂载，这与等待 agent 或 workflow 时的规则一致。因此，有些本来可以等待的组合也会被拒绝，例如同时发送一条消息。
 
 ### 4.8 取消与关闭
 

@@ -1725,8 +1725,9 @@ jobs:
     # measured ~28 s runtime), moving the fork to 14552 s and Verify to
     # 253 minutes; HostedShellEnvironmentProcessIT adds 115 s (2x its
     # measured 57.5 s on Linux JDK 21 + MySQL 8.4.4), moving the fork to
-    # 14667 s and Verify to 255 minutes; HostedSessionDelegationIT adds a
-    # provisional 120 s (no Linux sample yet), moving the fork to 14787 s
+    # 14667 s and Verify to 255 minutes; HostedSessionDelegationIT adds
+    # 120 s (measured 119.1 s on Linux JDK 21 + MySQL 8.4; the setup
+    # allowance below leaves no room for 2x), moving the fork to 14787 s
     # and Verify to 257 minutes;
     # the Broker fault gates use 20,
     # and admission plus O4 keep per-fork ceilings) plus a 13-minute
