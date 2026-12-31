@@ -116,19 +116,17 @@ export function buildConfigFromEnv(
 async function main(): Promise<void> {
   const config = buildConfigFromEnv();
   const gateway = await createWorkerGateway(config);
-  process.stdout.write(
-    `[worker-gateway] listening public=${gateway.publicUrl} provider=${gateway.providerUrl} proxy=${gateway.proxyOrigin}\n`,
-  );
-
   let shuttingDown = false;
-  const shutdown = (signal: string) => {
+  const shutdown = (signal?: string) => {
     if (shuttingDown) {
       return;
     }
     shuttingDown = true;
-    process.stdout.write(
-      `[worker-gateway] received ${signal}, shutting down...\n`,
-    );
+    if (signal) {
+      process.stdout.write(
+        `[worker-gateway] received ${signal}, shutting down...\n`,
+      );
+    }
     const forceExit = setTimeout(() => {
       process.exit(1);
     }, 5_000);
@@ -140,6 +138,11 @@ async function main(): Promise<void> {
   };
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
+  if (process.connected === false) return shutdown();
+  if (process.connected) process.once('disconnect', shutdown);
+  process.stdout.write(
+    `[worker-gateway] listening public=${gateway.publicUrl} provider=${gateway.providerUrl} proxy=${gateway.proxyOrigin}\n`,
+  );
 }
 
 export function isDirectCliEntry(

@@ -4116,6 +4116,22 @@ non-primary workspace. Invalid formats return `400 invalid_export_format`;
 missing active sessions return `404`; archived, transitioning, or conflicting
 storage returns `409`. The TypeScript SDK method is `exportSession()`.
 
+### `GET /session/:id/report`
+
+Read the persisted analysis-report draft for a session from its owning runtime storage. Scope: `persisted-workspace`. Responses use `Cache-Control: no-store`. `200` returns `{ revision, document }`, where `document` is a versioned v1 report snapshot or `null` after deletion. A recoverable v1 draft that needs replacement returns `422` with `{ code: "report_replacement_required", revision }`; drafts this daemon cannot read return `500` without exposing content. Conflicting active/archived transcripts return `409 session_conflict`. The TypeScript SDK method is `DaemonClient.sessionReport.get(id)`.
+
+### `PUT /session/:id/report`
+
+Save a report draft with compare-and-swap. Scope: `persisted-workspace`. The JSON body is `{ expectedRevision, document }`; `expectedRevision` must match the stored revision, and `document` is a v1 report snapshot. A successful save returns `200 { revision, document }` with the new revision and `Cache-Control: no-store`. Stale revisions return `409 report_revision_conflict` with the current revision. A held draft lock can return retryable `409 report_busy`. A runtime that denies writes returns `403`. Invalid payloads return `400`, capacity violations return `413`, and an unreadable saved draft returns `500`. The TypeScript SDK method is `DaemonClient.sessionReport.put(id, request)`.
+
+### `DELETE /session/:id/report`
+
+Delete a report draft with compare-and-swap. Scope: `persisted-workspace`. Send exactly one of `{ expectedRevision }` or `{ discard: true }`. The first clears a readable draft at the matching revision and returns `200 { revision, document: null }`. The second clears a recoverable unreadable draft and writes a new deletion revision without exposing the corrupt body. Supplying `discard: true` for a readable saved draft returns `409`. Future schema versions, drafts above the read limit and unreadable storage that cannot be safely replaced return `500` for either request. Treat revisions as equality tokens. The server starts a new numeric sequence when the old counter is unavailable or has reached the safe integer limit. The TypeScript SDK methods are `DaemonClient.sessionReport.delete(id, expectedRevision)` and `DaemonClient.sessionReport.discard(id)`.
+
+### `POST /session/:id/report/preview`
+
+Render the saved report revision as the final self-contained HTML document. Scope: `persisted-workspace`. Send `{ expectedRevision }`; a matching `200` returns `{ revision, html }` with `Cache-Control: no-store`. A stale revision returns `409`, missing or deleted drafts return `404`, a recoverable legacy draft returns `422 report_replacement_required`, and rendered HTML above the output limit returns `413`. Preview does not mutate the draft or create a live session. The TypeScript SDK method is `DaemonClient.sessionReport.preview(id, expectedRevision)`.
+
 ### `GET /workspaces/:workspace/session/:id/transcript`
 
 Return the same `DaemonSessionTranscriptPage` projection as the singular route from the selected registered workspace's active persisted JSONL. Pre-flight `workspace_persisted_transcript`; this capability is independent of `multi_workspace_sessions` and works for a trusted single-workspace primary selected by id or cwd.
@@ -4799,6 +4815,8 @@ History-only moves retain every source file. With files selected the destination
 The sender rejects moves with an unfinished Goal (`409 session_goal_unsupported`). Finish or clear the Goal before moving the session.
 
 The sender rejects moves with PR bindings (`409 session_pr_bindings_unsupported`). Remove the bindings before moving the session. The sender checks again before source cleanup when retrying after a receipt.
+
+The sender rejects moves with any saved report state, including a deletion revision. The receiver checks for report state at the destination before upload and again during import. A conflict returns `409 session_artifact_snapshot`. Use a different destination for a linked transfer. For direct import, select a fresh session ID if the bundle supports regeneration. Otherwise the operator must inspect and resolve the saved report state in the destination runtime store before retrying with the original ID.
 
 A pin, group or color belongs to the source workspace. Clear those assignments before moving the session (`409 session_organization_unsupported`). Moving a session never edits the shared workspace organization store.
 

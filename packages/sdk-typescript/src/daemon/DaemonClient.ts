@@ -51,6 +51,7 @@ import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
+import { makeSessionReport } from './report-draft.js';
 import { makeSessionSwarmRequests } from './session-swarm-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
@@ -281,6 +282,7 @@ import type {
   DaemonGitWorktreeStatus,
   DaemonGitWorktreeArtifactReleasePreviewResult,
   DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernatePreviewResult,
   DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
@@ -5731,6 +5733,8 @@ export class DaemonClient {
     return (await res.json()) as DaemonSessionRecapResult;
   }
 
+  readonly sessionReport = makeSessionReport(this.jsonRequest.bind(this));
+
   suggestSessionTitle(
     sessionId: string,
     opts?: DaemonSessionTitleSuggestionOptions,
@@ -10251,6 +10255,17 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       '/git/worktrees/artifacts/release',
       'POST /workspaces/:workspace/git/worktrees/artifacts/release',
       { method: 'POST', body: { path, planId }, mode: 'rest' },
+    );
+  }
+
+  workspaceGitWorktreeHibernatePreview(
+    path: string,
+  ): Promise<DaemonGitWorktreeHibernatePreviewResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeHibernatePreviewResult>(
+      this.workspaceSelector,
+      '/git/worktrees/hibernate/preview',
+      'POST /workspaces/:workspace/git/worktrees/hibernate/preview',
+      { method: 'POST', body: { path }, mode: 'rest' },
     );
   }
   workspaceGitWorktreeStatuses(

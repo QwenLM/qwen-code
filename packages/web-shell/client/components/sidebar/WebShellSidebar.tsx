@@ -800,7 +800,7 @@ interface WebShellSidebarProps {
   layout?: 'single' | 'rail';
   activePage?: string;
   containerWidth?: number;
-  onOpenHome?: () => void;
+  onOpenHome?: () => boolean | void;
   onCollapsedChange: (collapsed: boolean) => void;
   onOpenSettings: () => void;
   onOpenAgents?: (view?: 'agents' | 'squads' | 'runtime') => void;
@@ -986,7 +986,7 @@ interface WebShellSidebarProps {
     displayName?: string,
   ) => Promise<void> | void;
   onStandaloneNotice?: (message: string) => void;
-  onSelectCustomItem?: (item: WebShellSidebarCustomItem) => void;
+  onSelectCustomItem?: (item: WebShellSidebarCustomItem) => unknown;
   commandPalette?: Parameters<typeof useSidebarPalette>[0];
 }
 
@@ -1226,16 +1226,17 @@ export function WebShellSidebar({
   // the mobile drawer forces `collapsed` false, and writing the expansion
   // from there would silently clear the user's desktop collapse preference.
   const openNavigation = (
-    open: (() => void) | undefined,
+    open: (() => unknown) | undefined,
     restoresColumn = false,
   ) => {
     runNavigationWithGuard(() => {
+      const opened = open?.();
+      if (opened === false) return;
       if (railLayout) {
         setMoreOpen(false);
         setHomePreviewOpen(false);
         if (restoresColumn && collapsed) onCollapsedChange(false);
       }
-      if (open) open();
     });
   };
   const handleLoadStandaloneSession = useMemo(
@@ -2643,14 +2644,18 @@ export function WebShellSidebar({
   }, [workspace.client, lockedWorkspaceCwd, activityEnabled]);
   const toggleActivity = useCallback(() => {
     if (!activityEnabled) return;
+    if (
+      !activityOpen &&
+      !homePreviewOpen &&
+      homeHidden &&
+      onOpenHome?.() === false
+    )
+      return;
     if (!activityOpen) {
       setSearchOpen(false);
     }
     setActivityOpen((value) => !value);
-    if (!homePreviewOpen) {
-      if (collapsed) onCollapsedChange(false);
-      if (homeHidden) onOpenHome?.();
-    }
+    if (!homePreviewOpen && collapsed) onCollapsedChange(false);
   }, [
     activityEnabled,
     activityOpen,
@@ -9140,12 +9145,9 @@ export function WebShellSidebar({
       icon: item.icon,
       onClick: () =>
         openNavigation(() => {
-          if (onSelectCustomItem) {
-            onSelectCustomItem(item);
-          } else {
-            if (mobileOpen) onMobileClose?.();
-            item.onClick?.();
-          }
+          if (onSelectCustomItem) return onSelectCustomItem(item);
+          if (mobileOpen) onMobileClose?.();
+          return item.onClick?.();
         }),
     });
   }
@@ -9270,8 +9272,8 @@ export function WebShellSidebar({
     disabled: item.disabled,
     onClick: () =>
       openNavigation(() => {
-        if (onSelectCustomItem) onSelectCustomItem(item);
-        else item.onClick?.();
+        if (onSelectCustomItem) return onSelectCustomItem(item);
+        return item.onClick?.();
       }),
   }));
   const showFooter = footer !== false || mobileOpen || footerCollapseShown;
