@@ -2721,6 +2721,7 @@ type CdResolution =
       kind: 'static';
       cwd: string;
       cwdUnknown: boolean;
+      physical: boolean;
       redirects: RedirectResult;
     };
 
@@ -2753,12 +2754,14 @@ function resolveCdTargetCwd(
   // Skip POSIX `cd` flags (-L, -P, --, -e, -@) without consuming the special
   // `cd -` (previous directory) which is non-static and should bail out.
   let targetIndex = 1;
+  let physical = false;
   while (
     targetIndex < words.length &&
     words[targetIndex]!.startsWith('-') &&
     words[targetIndex] !== '-' &&
     words[targetIndex] !== '--'
   ) {
+    physical ||= words[targetIndex]!.includes('P');
     targetIndex++;
   }
   if (words[targetIndex] === '--') {
@@ -2788,6 +2791,7 @@ function resolveCdTargetCwd(
     kind: 'static',
     cwd: resolvePath(target, cwd, targetBare),
     cwdUnknown: targetIsDecoded || (cwdUnknown && !isShellAbsolutePath(target)),
+    physical,
     redirects,
   };
 }
@@ -2998,6 +3002,9 @@ function walkCompoundCommand(
         if (cdTarget.kind === 'static') {
           effectiveCwd = cdTarget.cwd;
           cwdUnknown = cdTarget.cwdUnknown;
+          // With -P, symlinks resolve before .., so the lexical cwd used
+          // for permission rules cannot establish Auto's search root.
+          if (cdTarget.physical) workingDirectories?.add(undefined);
         } else {
           cwdUnknown = true;
           workingDirectories?.add(undefined);

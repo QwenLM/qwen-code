@@ -36,6 +36,7 @@ import {
 import { ToolNames } from '../tools/tool-names.js';
 import { isSubpaths } from '../utils/paths.js';
 import { getShellConfiguration } from '../utils/shell-utils.js';
+import { WorkspaceContext } from '../utils/workspaceContext.js';
 import type { Config } from '../config/config.js';
 import type { PermissionCheckContext } from './types.js';
 
@@ -1074,6 +1075,31 @@ describe('evaluateAutoMode', () => {
       expect(classifyAction).not.toHaveBeenCalled();
       for (const cwd of [target, alias]) {
         expect((await searchAfterCd(cwd)).via).toBe('classifier');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reviews physical cd through a workspace symlink but keeps logical round trips fast', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-cd-'));
+    try {
+      const cwd = path.join(dir, 'workspace');
+      const target = path.join(dir, '.ssh', 'child');
+      fs.mkdirSync(cwd);
+      fs.mkdirSync(target, { recursive: true });
+      fs.symlinkSync(target, path.join(cwd, 'alias'), 'junction');
+      const workspace = new WorkspaceContext(cwd);
+      const config = makeConfig([cwd]);
+      Object.assign(config, { getWorkspaceContext: () => workspace });
+      const search = (cd: string) =>
+        evaluate(
+          { toolName: ToolNames.SHELL, cwd, command: `${cd} && rg --hidden .` },
+          { config },
+        );
+      expect((await search('cd alias && cd ..')).via).toBe('fast-path:shell');
+      for (const cd of ['cd alias', 'cd -P alias && cd ..', 'cd -P alias/..']) {
+        expect((await search(cd)).via).toBe('classifier');
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
