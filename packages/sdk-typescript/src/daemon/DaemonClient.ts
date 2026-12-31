@@ -1787,11 +1787,13 @@ export class DaemonClient {
   }
 
   /** Download and verify the checked release without activating it. */
-  async prepareDaemonUpdate(): Promise<DaemonUpdateStatus> {
+  async prepareDaemonUpdate(options?: {
+    adoptRuntime: true;
+  }): Promise<DaemonUpdateStatus> {
     return await this.jsonRequest<DaemonUpdateStatus>(
       '/daemon/update/prepare',
       'POST /daemon/update/prepare',
-      { method: 'POST', body: {}, mode: 'rest' },
+      { method: 'POST', body: options ?? {}, mode: 'rest' },
     );
   }
 
@@ -5976,8 +5978,11 @@ export class DaemonClient {
     opts?: SessionAttachmentUploadOptions,
   ): Promise<DaemonSessionAttachmentReference> {
     opts?.signal?.throwIfAborted();
-    if (data.size > 8 * 1024 * 1024) {
-      throw new RangeError('Session attachments must not exceed 8 MiB');
+    const maxMiB = /^image\/(bmp|gif|jpeg|png|webp)$/i.test(mimeType.trim())
+      ? 8
+      : 50;
+    if (data.size > maxMiB * 1024 * 1024) {
+      throw new RangeError(`Session attachments must not exceed ${maxMiB} MiB`);
     }
     if (data.size > 512 * 1024) {
       let chunked: boolean;
@@ -5995,6 +6000,11 @@ export class DaemonClient {
           mimeType,
           opts,
         );
+      if (data.size > 8 * 1024 * 1024) {
+        throw new RangeError(
+          'Files over 8 MiB require chunked attachment uploads',
+        );
+      }
     }
     opts?.signal?.throwIfAborted();
     return await this.fetchWithTimeout(

@@ -54,7 +54,7 @@ export type HostedDelegationDispatch = (
 export const HOSTED_DELEGATION_TOOL: FunctionDeclaration = {
   name: ToolNames.CREATE_SUB_SESSION,
   description:
-    "Hand one task to a new, independent Session in another Workspace. That Session sees neither this conversation nor this Workspace, so the prompt must hold everything it needs. The result comes back into this Session, where everyone who can read this Session can read it. Whether the people behind this Session may use the destination is checked only after the call is approved, so a call can still be refused then. For work in this Session's own Workspace, use the agent tool instead.",
+    "Hand one task to an independent Session in another Workspace: a new one, or with sessionId an existing one that keeps its own context. That Session sees neither this conversation nor this Workspace, so the prompt must hold everything it needs from here. The result comes back into this Session, where everyone who can read this Session can read it. Whether the people behind this Session may use the destination is checked only after the call is approved, so a call can still be refused then. For work in this Session's own Workspace, use the agent tool instead.",
   parametersJsonSchema: {
     type: 'object',
     properties: {
@@ -64,17 +64,23 @@ export const HOSTED_DELEGATION_TOOL: FunctionDeclaration = {
       },
       prompt: {
         type: 'string',
-        description: 'The complete first prompt the new Session runs.',
+        description: 'The complete prompt that Session runs as one Turn.',
+      },
+      sessionId: {
+        type: 'string',
+        description:
+          'The ID of an existing Session in that Workspace to continue, such as one an earlier call named. Omit it to start a new Session. This sends a further prompt and is no status check. If that Session is busy, the prompt waits until it is free, for up to 10 minutes.',
       },
       completion: {
         type: 'string',
         enum: ['first-turn', 'sent'],
         description:
-          '"first-turn" (default) waits for the new Session\'s first Turn and returns its result. "sent" returns once the Session has started; the result arrives later as a notification input.',
+          '"first-turn" (default) waits for the Turn this prompt starts and returns its result. "sent" returns without waiting for it; the result arrives later as a notification input.',
       },
       name: {
         type: 'string',
-        description: 'An optional title for the new Session.',
+        description:
+          'An optional title for a new Session. Not allowed with sessionId.',
       },
     },
     required: ['workspace', 'prompt'],
@@ -94,7 +100,7 @@ const MAX_WORKSPACE_ID_LENGTH = 128;
 export const HOSTED_DELEGATION_UNAVAILABLE_TEXT =
   'Delegation to another Workspace is unavailable in this Session; do the work here instead.';
 export const HOSTED_DELEGATION_NOT_STARTED_TEXT =
-  'The turn was cancelled before this delegation was recorded; no Session was started.';
+  'The turn was cancelled before this delegation was recorded; nothing was started.';
 /** Nobody reads the result of an abandoned wait, so the work is stopped. */
 export const HOSTED_DELEGATION_WAIT_ABANDONED_TEXT =
   'The turn was cancelled before the delegated Session finished; that work was asked to stop. The delegated Session itself stays open in its own Workspace.';
@@ -112,7 +118,7 @@ export function hostedDelegationArgumentError(
   const unsupported = Object.keys(args).find((key) => !ARGUMENTS.includes(key));
   if (unsupported !== undefined)
     return `Hosted create_sub_session received unsupported argument ${JSON.stringify(unsupported)}. It takes only ${ARGUMENTS.join(', ')}.`;
-  const { workspace, prompt, completion, name } = args;
+  const { workspace, prompt, sessionId, completion, name } = args;
   try {
     if (
       assertManagedSessionStableId(workspace as string, 'workspace').length >
@@ -137,6 +143,18 @@ export function hostedDelegationArgumentError(
     return 'Hosted create_sub_session completion must be "first-turn" or "sent".';
   if (name !== undefined && (typeof name !== 'string' || !name.trim()))
     return 'Hosted create_sub_session name must be a nonempty string.';
+  if (sessionId !== undefined) {
+    if (name !== undefined)
+      return 'Hosted create_sub_session takes no name with sessionId; an existing Session keeps its title.';
+    try {
+      assertManagedSessionStableId(sessionId as string, 'sessionId');
+    } catch (cause) {
+      if (!(cause instanceof ManagedSessionRecordError)) throw cause;
+      return 'Hosted create_sub_session sessionId must be the ID of an existing Session in that Workspace.';
+    }
+    if ((sessionId as string).trim() !== sessionId)
+      return 'Hosted create_sub_session sessionId must not begin or end with a space.';
+  }
   if (Buffer.byteLength(prompt, 'utf8') > MANAGED_CHILD_LIMITS.maxEnvelopeBytes)
     return `Hosted create_sub_session prompt exceeds ${MANAGED_CHILD_LIMITS.maxEnvelopeBytes} bytes (byte_limit).`;
   return undefined;
@@ -167,6 +185,7 @@ export async function admitHostedDelegation(
   const envelope: DelegationLaunchEnvelope = {
     sourcePromptId: launch.sourcePromptId,
     targetWorkspaceId: args['workspace'] as string,
+    targetSessionId: (args['sessionId'] as string | undefined) ?? null,
     name: typeof args['name'] === 'string' ? args['name'].trim() : null,
     prompt: args['prompt'] as string,
   };
@@ -330,8 +349,8 @@ export function hostedDelegationRefusedText(
 ): string | undefined {
   if (answer === undefined || answer.state === 'dispatched') return undefined;
   return answer.state === 'refused'
-    ? `The delegation was refused (${answer.code}): ${answer.message} No Session was started.`
-    : 'The delegation was stopped before it started; no Session was started.';
+    ? `The delegation was refused (${answer.code}): ${answer.message} Nothing was started.`
+    : 'The delegation was stopped before it started; nothing was started.';
 }
 
 /** What a `sent` call answers, live and when recovery answers for it. */
@@ -346,8 +365,8 @@ export function hostedDelegationSentAnswer(
     return { error: true, text: childRunEndedText(record) };
   const started =
     record.targetSessionId === null
-      ? `The delegation is recorded as ${taskId}, but its start is not confirmed yet; do not send it again. Once it starts, the IDs of its Session and Turn appear on that task.`
-      : `Delegated Session ${record.targetSessionId} started in Workspace ${record.targetWorkspaceId} as ${taskId}.`;
+      ? `The delegation is recorded as ${taskId}, but its start is not confirmed yet; do not send it again. A Session that it continues may still be busy. Once it starts, the IDs of its Session and Turn appear on that task.`
+      : `Session ${record.targetSessionId} in Workspace ${record.targetWorkspaceId} started on it as ${taskId}.`;
   return {
     error: false,
     text: `${started} A completed delegation delivers its result as a durable notification input; one that is refused, fails or is stopped produces no notification — read the task surface instead of waiting.`,

@@ -265,12 +265,14 @@ describe('WebShellSidebar session source switch', () => {
       group().querySelector('[data-web-shell-scheduled-task-group]'),
     ).not.toBeNull();
     expect(header().getAttribute('aria-expanded')).toBe('false');
-    expect(header().textContent).toBe('Hourly review1 Approval1 Continue· 2');
+    expect(header().textContent).toBe(
+      'Hourly review1 Approval1 Input1 Continue· 2',
+    );
     expect(
       header()
         .querySelector('[data-web-shell-group-waiting]')
         ?.getAttribute('aria-label'),
-    ).toBe('2 sessions waiting for you');
+    ).toBe('3 sessions waiting for you');
 
     await act(async () => click(header()));
     // Own sessions stay first; the hidden prefix keeps the full run name.
@@ -308,6 +310,68 @@ describe('WebShellSidebar session source switch', () => {
 
     await act(async () => click(header()));
     expect(titles()).toEqual(['Own session']);
+  });
+
+  it('shows when a sub-session of a grouped run needs to continue', async () => {
+    const session = {
+      workspaceCwd: '/tmp/project',
+      sourceType: 'default',
+    };
+    active.sessions = [
+      {
+        ...session,
+        sessionId: 'scheduled-run',
+        displayName: 'Hourly review · 08-31 09:30',
+        sourceId: 'scheduled_task_run:task-1',
+        parentSessionId: 'controller',
+        color: 'blue',
+      },
+      {
+        ...session,
+        sessionId: 'scheduled-child',
+        displayName: 'Review follow-up',
+        parentSessionId: 'scheduled-run',
+        needsContinuation: true,
+      },
+      { ...session, sessionId: 'own', displayName: 'Own session' },
+    ];
+    connection.capabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'session_organization'],
+    };
+    workspace.capabilities = connection.capabilities;
+    renderSidebar();
+    await ensureWorkspaceExpanded('project');
+
+    const section = (label: string) =>
+      container.querySelector(`section[aria-label="${label}"]`)!;
+    const titles = (label: string) =>
+      Array.from(
+        section(label).querySelectorAll('[data-web-shell-session-title]'),
+        (title) => title.textContent,
+      );
+    expect(titles('Ungrouped')).toEqual(['Own session']);
+    expect(titles('Blue')).toEqual(['Hourly review · 08-31 09:30']);
+
+    const runToggle = section('Blue').querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-tree-count]',
+    )!;
+    expect(runToggle.getAttribute('aria-label')).toBe(
+      '1 sub-session · Continue execution needed',
+    );
+    expect(runToggle.textContent).toContain('Continue');
+    await act(async () => click(runToggle));
+    expect(titles('Blue')).toEqual([
+      'Hourly review · 08-31 09:30',
+      'Review follow-up',
+    ]);
+
+    const groupHeader = section('Blue').querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    await act(async () => click(groupHeader));
+    expect(titles('Blue')).toEqual([]);
+    expect(groupHeader.textContent).toBe('Blue1 Continue· 1');
   });
 
   it.each([

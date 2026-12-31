@@ -248,6 +248,11 @@ public interface RuntimeTransport {
         return CompletableFuture.completedFuture(null);
     }
 
+    /** Whether this Worker declared that it can run and supervise work that outlives its call. */
+    public default boolean supportsBackgroundWork(RuntimeLease lease) {
+        return false;
+    }
+
     public CompletionStage<Boolean> release(RuntimeLease lease,
             RuntimeSession session);
 

@@ -8,6 +8,12 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  SessionLanguageParams,
+  SessionLanguageResult,
+  UserLanguageParams,
+  UserLanguageResult,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import {
   getI18nService,
   normalizeLocale,
@@ -30,6 +36,7 @@ import { parse as parseEnvFile } from 'dotenv';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
 import { isRecord, type SettingsRoot } from '../../legacy-settings-keys.js';
 import { stripJsonc } from '../../legacy-settings-migration.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 export interface LanguageOutcome {
@@ -428,11 +435,9 @@ function defaultReadEffectiveOutputLanguage(
 
 export function createLanguageHandlers(host: LanguageHost): {
   sessionLanguage: (
-    params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>>;
-  userLanguage: (
-    params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>>;
+    params: SessionLanguageParams,
+  ) => Promise<SessionLanguageResult>;
+  userLanguage: (params: UserLanguageParams) => Promise<UserLanguageResult>;
 } {
   const env = host.env ?? process.env;
   let currentUiLanguage: string | undefined;
@@ -453,15 +458,16 @@ export function createLanguageHandlers(host: LanguageHost): {
 
   return {
     async sessionLanguage(params) {
-      const rawSessionId = params['sessionId'];
+      const raw = asWireRecord(params);
+      const rawSessionId = raw['sessionId'];
       if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
         throw RequestError.invalidParams(
           undefined,
           'Invalid or missing sessionId',
         );
       }
-      const language = assertAllowedLanguage(params['language']);
-      const syncOutputLanguage = params['syncOutputLanguage'] === true;
+      const language = assertAllowedLanguage(raw['language']);
+      const syncOutputLanguage = raw['syncOutputLanguage'] === true;
 
       const sessionId = normalizeSessionId(rawSessionId);
       if (!host.isLive(sessionId)) {
@@ -548,10 +554,11 @@ export function createLanguageHandlers(host: LanguageHost): {
     },
 
     async userLanguage(params) {
-      const language = assertAllowedLanguage(params['language']);
-      const syncOutputLanguage = params['syncOutputLanguage'] === true;
+      const raw = asWireRecord(params);
+      const language = assertAllowedLanguage(raw['language']);
+      const syncOutputLanguage = raw['syncOutputLanguage'] === true;
       const outputOnly =
-        params['scope'] === 'workspace' && params['outputOnly'] === true;
+        raw['scope'] === 'workspace' && raw['outputOnly'] === true;
 
       const resolvedLanguage = outputOnly
         ? (currentUiLanguage ?? resolveWireLanguage(language, env))

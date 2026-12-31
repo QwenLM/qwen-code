@@ -329,16 +329,20 @@ export function childWorkspaceOutcomeText(
 }
 
 /**
- * #13753 I2: what a foreground answer ends with for a worktree run — its
- * merge outcome, read from the receipt the acceptance names. Empty for a
- * `shared` run. Both the live wait and the recovery gap fill use it.
+ * What a foreground answer ends with: for a worktree run its merge outcome,
+ * read from the receipt the acceptance names (#13753 I2); for a delegation
+ * the Session, whose ID a follow-up needs (#22906). Empty for the rest. Both
+ * the live wait and the recovery gap fill use it.
  */
-export async function childWorkspaceAnswerSuffix(
-  record: ChildAgentRun | undefined,
+export async function childAnswerSuffix(
+  record: AcceptedResultRun | undefined,
   acceptance: ChildAcceptance,
   read: (ref: ManagedSessionDurableRef) => Promise<Buffer>,
 ): Promise<string> {
-  if (record?.workspaceMode !== 'worktree') return '';
+  if (record?.kind === 'session_delegation')
+    return `\n\n[delegated session] This is the answer of Session ${record.targetSessionId} in Workspace ${record.targetWorkspaceId}; to continue it, pass its ID as sessionId.`;
+  if (record?.kind !== 'child_agent' || record.workspaceMode !== 'worktree')
+    return '';
   return `\n\n[child workspace] ${childWorkspaceOutcomeText(
     parseChildWorkspaceReceipt(await read(acceptance.terminalReceiptRef)),
   )}`;
@@ -376,7 +380,7 @@ export function childKindLabel(
 
 /** What an ended delegation leaves behind: its Session, if one started. */
 function delegationEndedSuffix(record: SessionDelegationRun): string {
-  if (record.targetSessionId === null) return ' No Session was started.';
+  if (record.targetSessionId === null) return ' Nothing was started.';
   return `${
     record.stopReason === 'quota_exceeded'
       ? ' Its result is too large to return here.'

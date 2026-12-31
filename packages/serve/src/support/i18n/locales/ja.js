@@ -932,13 +932,13 @@ export default {
     '一致するマネージド自動メモリエントリなし: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub プルリクエストをこのセッションにバインド',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    '使用法: /pr [番号 | url | ~番号 | unbind <番号 | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '使用法: /pr [番号 | url | ~番号 | unbind <番号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.':
     'このセッションにバインドされた PR はありません。',
   'Bound PRs: {{list}}': 'バインド済み PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    '無効な PR 参照です。使用法: /pr [番号 | url | ~番号 | unbind <番号 | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '無効な PR 参照です。使用法: /pr [番号 | url | ~番号 | unbind <番号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh で PR #{{number}} を解決できませんでした。完全な PR URL を指定してください。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3300,5 +3300,7 @@ export default {
     'PR #{{number}} に複数のバインディングが一致するため、依存先を選択できません。',
   'Failed to update PR dependency: {{message}}':
     'PR 依存関係の更新に失敗しました: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR の依存関係が競合しています。/pr で更新してから再試行してください。',
   'Failed to update PR dependency.': 'PR 依存関係の更新に失敗しました。',
 };
