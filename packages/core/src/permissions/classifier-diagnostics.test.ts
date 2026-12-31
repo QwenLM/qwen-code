@@ -308,6 +308,10 @@ describe('diagnoseAutoModeConfig', () => {
       ['sk-live-123@openai', 'sk-live-123'],
       ['bob:sekret@classifier.internal/v1', 'sekret'],
       ['https://api.example.com/v1/sk-live-123', 'sk-live-123'],
+      ['api.example.com/v1/SEKRET', 'SEKRET'],
+      ['host:8080/v1/SEKRET', 'SEKRET'],
+      ['host:SEKRET/v1', 'SEKRET'],
+      ['localhost:8080/SEKRET', 'SEKRET'],
     ] as const) {
       const modelReport = diagnoseAutoModeConfig(
         makeMockConfig({
@@ -328,6 +332,36 @@ describe('diagnoseAutoModeConfig', () => {
       expect(JSON.stringify(baseUrlReport)).not.toContain(secret);
     }
 
+    for (const legitimate of ['provider/model-name', 'meta-llama/Llama-3']) {
+      const modelReport = diagnoseAutoModeConfig(
+        makeMockConfig({
+          fastModel: 'qwen-turbo',
+          autoMode: {
+            classifier: { stage1Model: legitimate },
+          },
+        }),
+      );
+      expect(modelReport.stages.stage1.configuredModel).toBe(legitimate);
+    }
+
+    const opaqueHostLeak = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        baseUrl: 'host:SEKRET/v1',
+      }),
+    );
+    expect(opaqueHostLeak.stages.stage1.baseUrl).toBeUndefined();
+    expect(JSON.stringify(opaqueHostLeak)).not.toContain('SEKRET');
+
+    const opaquePathLeak = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        baseUrl: 'localhost:8080/SEKRET',
+      }),
+    );
+    expect(opaquePathLeak.stages.stage1.baseUrl).toBe('localhost:8080');
+    expect(JSON.stringify(opaquePathLeak)).not.toContain('SEKRET');
+
     const atPathBaseUrl = diagnoseAutoModeConfig(
       makeMockConfig({
         fastModel: 'qwen-turbo',
@@ -337,6 +371,74 @@ describe('diagnoseAutoModeConfig', () => {
     expect(atPathBaseUrl.stages.stage1.baseUrl).toBeUndefined();
     expect(JSON.stringify(atPathBaseUrl)).not.toContain('sekret');
     expect(JSON.stringify(atPathBaseUrl)).not.toContain('evil.example');
+  });
+
+  it('preserves origins for non-allowlisted preset paths and still detects distinct endpoints', () => {
+    const dashscope = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    const qwenCloud = 'https://maas.qianwenaiapi.com/compatible-mode/v1';
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: dashscope,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: dashscope,
+          },
+          {
+            id: 'qwen-pro',
+            label: 'Qwen Pro',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: qwenCloud,
+          },
+        ],
+        autoMode: {
+          classifier: { stage1Model: 'openai:qwen-pro' },
+        },
+      }),
+    );
+
+    expect(report.stages.stage1.baseUrl).toBe('https://maas.qianwenaiapi.com');
+    expect(report.stages.mainFallback.route.baseUrl).toBe(
+      'https://dashscope.aliyuncs.com',
+    );
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.findings.map((f) => f.code)).toContain(
+      'cross_provider_data_flow',
+    );
+
+    const defaults = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        fastModel: 'qwen-turbo',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: dashscope,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: dashscope,
+          },
+          {
+            id: 'qwen-turbo',
+            label: 'Qwen Turbo',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: dashscope,
+          },
+        ],
+      }),
+    );
+    expect(defaults.stages.stage1.baseUrl).toBe(
+      'https://dashscope.aliyuncs.com',
+    );
+    expect(defaults.stages.mainFallback.route.baseUrl).toBe(
+      'https://dashscope.aliyuncs.com',
+    );
+    expect(defaults.dataFlow.usesDistinctClassifierEndpoint).toBe(false);
   });
 
   it('matches providers before removing endpoint query parameters', () => {
@@ -529,6 +631,7 @@ describe('diagnoseAutoModeConfig', () => {
             id: 'whisper-voice',
             label: 'Whisper Voice',
             authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://api.example.com/v1',
             voiceOnly: true,
           },
         ],

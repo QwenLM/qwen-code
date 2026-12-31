@@ -7,7 +7,7 @@
 import type { Config } from '../config/config.js';
 import { tryResolveModelProtocol } from '../models/modelRegistry.js';
 import { ToolNames } from '../tools/tool-names.js';
-import type { AuthType } from '../utils/auth-type.js';
+import { AuthType } from '../utils/auth-type.js';
 import { buildModelIdContext, resolveModelId } from '../utils/modelId.js';
 import {
   classifierStageFallsBackToMainModel,
@@ -856,7 +856,8 @@ function endpointMatchesMain(
     return false;
   }
   if (
-    candidate.baseUrl !== undefined &&
+    candidate.baseUrl === undefined ||
+    mainRoute.baseUrl === undefined ||
     candidate.baseUrl !== mainRoute.baseUrl
   ) {
     return false;
@@ -925,6 +926,7 @@ function sanitizeModelDisplayPart(model: string): string {
 const SAFE_MODEL_PART_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/;
 const SAFE_BASE_URL_PATH_PATTERN =
   /^\/(?:v\d+(?:alpha|beta)?\d*|api\/v\d+(?:alpha|beta)?\d*)$/i;
+const KNOWN_AUTH_TYPES = new Set<string>(Object.values(AuthType));
 
 function sanitizeModelPart(model: string): string {
   const trimmed = model.trim();
@@ -932,6 +934,21 @@ function sanitizeModelPart(model: string): string {
   if (trimmed.includes('://') || trimmed.startsWith('//')) {
     const redacted = sanitizeBaseUrl(trimmed);
     return sanitizeModelDisplayPart(redacted ?? '');
+  }
+  const firstSlash = trimmed.indexOf('/');
+  if (firstSlash > 0) {
+    const firstSegment = trimmed.slice(0, firstSlash);
+    const colonIndex = firstSegment.indexOf(':');
+    const hasKnownAuthPrefix =
+      colonIndex > 0 && KNOWN_AUTH_TYPES.has(firstSegment.slice(0, colonIndex));
+    const hostnameShaped =
+      firstSegment.includes('.') ||
+      firstSegment === 'localhost' ||
+      (colonIndex > 0 && !hasKnownAuthPrefix);
+    if (hostnameShaped) {
+      const redacted = sanitizeBaseUrl(trimmed);
+      return sanitizeModelDisplayPart(redacted ?? '');
+    }
   }
   if (!SAFE_MODEL_PART_PATTERN.test(trimmed)) return '';
   return sanitizeModelDisplayPart(model);
@@ -950,7 +967,6 @@ function sanitizeConfiguredModel(raw: string): string {
 function sanitizeSafeBaseUrlPath(pathname: string): string | undefined {
   const trimmed = pathname.replace(/\/+$/, '');
   if (!trimmed) return '';
-  if (pathname.includes('@')) return undefined;
   return SAFE_BASE_URL_PATH_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
@@ -965,27 +981,25 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
     parsed.search = '';
     parsed.hash = '';
     const pathname = parsed.pathname.replace(/\/+$/, '');
+    if (pathname.includes('@')) return undefined;
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       const safePath = sanitizeSafeBaseUrlPath(pathname);
-      return safePath === undefined ? undefined : `${parsed.origin}${safePath}`;
+      return `${parsed.origin}${safePath ?? ''}`;
     }
     if (parsed.host) {
       const safePath = sanitizeSafeBaseUrlPath(pathname);
-      return safePath === undefined
-        ? undefined
-        : `${parsed.protocol}//${parsed.host}${safePath}`;
+      return `${parsed.protocol}//${parsed.host}${safePath ?? ''}`;
     }
     // No trustworthy authority for opaque URLs; fail closed on query/hash,
-    // userinfo lookalikes, non-port hosts, or unsupported path segments.
-    if (hasQueryOrHash || pathname.includes('@')) return undefined;
+    // userinfo lookalikes, or non-port hosts.
+    if (hasQueryOrHash) return undefined;
     const firstSlash = pathname.indexOf('/');
     const firstSegment =
       firstSlash === -1 ? pathname : pathname.slice(0, firstSlash);
     if (!/^\d+$/.test(firstSegment)) return undefined;
     const remainder = firstSlash === -1 ? '' : pathname.slice(firstSlash);
     const safeRemainder = sanitizeSafeBaseUrlPath(remainder);
-    if (safeRemainder === undefined) return undefined;
-    return `${parsed.protocol}${firstSegment}${safeRemainder}`;
+    return `${parsed.protocol}${firstSegment}${safeRemainder ?? ''}`;
   } catch {
     return undefined;
   }
