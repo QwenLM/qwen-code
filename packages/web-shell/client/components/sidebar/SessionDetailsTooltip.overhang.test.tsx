@@ -183,6 +183,108 @@ describe('SessionDetailsTooltip desktop rows', () => {
     },
   );
 
+  it('lets a hover on a row without a desktop title supersede a pending keyboard reveal', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              sidebarRow
+              session={{ sessionId: 'first', workspaceCwd: '/work/repo' }}
+              label="First"
+              time=""
+              completedUnread={false}
+            >
+              <div role="button" tabIndex={0} data-test-first>
+                <span data-desktop-title="">First</span>
+              </div>
+            </SessionDetailsTooltip>
+            <SessionDetailsTooltip
+              sidebarRow
+              session={{ sessionId: 'second', workspaceCwd: '/work/repo' }}
+              label="Second"
+              time=""
+              completedUnread={false}
+            >
+              <div role="button" tabIndex={0} data-test-second>
+                <span>Second</span>
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+      const first = container.querySelector<HTMLElement>('[data-test-first]')!;
+      const second =
+        container.querySelector<HTMLElement>('[data-test-second]')!;
+      act(() => {
+        first.focus();
+        vi.advanceTimersByTime(40);
+      });
+      await act(async () => {
+        second.dispatchEvent(new Event('pointerover', { bubbles: true }));
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+      expect(
+        document.querySelector('[role="dialog"][aria-label="First"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Second"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('keeps a keyboard-focused row card open when the pointer passes over and leaves', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              sidebarRow
+              session={{ sessionId: 'row', workspaceCwd: '/work/repo' }}
+              label="Row"
+              time=""
+              completedUnread={false}
+            >
+              <div role="button" tabIndex={0} data-test-row>
+                <span data-desktop-title="">Row</span>
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+      const row = container.querySelector<HTMLElement>('[data-test-row]')!;
+      act(() => {
+        row.focus();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+      const dialog = () =>
+        document.querySelector('[role="dialog"][aria-label="Row"]');
+      expect(dialog()).not.toBeNull();
+      act(() => {
+        row.dispatchEvent(new Event('pointerover', { bubbles: true }));
+        row.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+        vi.advanceTimersByTime(150);
+      });
+      expect(dialog()).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it('measures the side gap when keyboard focus opens a PR badge preview', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

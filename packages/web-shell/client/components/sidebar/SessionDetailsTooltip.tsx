@@ -1503,10 +1503,8 @@ export function SessionDetailsTooltip({
     if (hoverSuppressedRef.current || open) return;
     cancelOpenTimer();
     // An older focus timer must not cancel a newer hover when it fires.
+    preemptSessionDetailsHover();
     const desktop = anchorRef.current?.querySelector('[data-desktop-title]');
-    if (desktop) {
-      preemptSessionDetailsHover();
-    }
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = undefined;
       if (hoverSuppressedRef.current) return;
@@ -1598,6 +1596,7 @@ export function SessionDetailsTooltip({
       if (
         sidebarRow &&
         (contentRef.current?.querySelector(':focus-visible') ||
+          anchorRef.current?.matches(':focus-visible') ||
           (keyboardOwnedRef.current &&
             anchorRef.current?.querySelector(
               '[data-web-shell-pr-badge]:focus-visible',
