@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -35,15 +42,17 @@ function parse(...args: string[]) {
     .parseAsync();
 }
 
-it.each(['src/commands/worker-runner.js', 'cli.js', 'chunks/shared.js'])(
-  'loads the installed runner from dist for %s',
-  (entry) => {
-    const dist = join(tmpdir(), 'installed cli', 'dist');
-    expect(runnerRuntimeDir(pathToFileURL(join(dist, entry)).href)).toBe(
-      join(dist, 'ephemeral-runner'),
-    );
-  },
-);
+it.each([
+  'src/commands/worker-runner.js',
+  'src/worker/runner-service.js',
+  'cli.js',
+  'chunks/shared.js',
+])('loads the installed runner from dist for %s', (entry) => {
+  const dist = join(tmpdir(), 'installed cli', 'dist');
+  expect(runnerRuntimeDir(pathToFileURL(join(dist, entry)).href)).toBe(
+    join(dist, 'ephemeral-runner'),
+  );
+});
 
 it('refuses non-Linux runtimes before accessing the pairing', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin' });
@@ -160,6 +169,16 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     } finally {
       lockSpy.mockRestore();
     }
+  });
+  it('preserves a clean foreground exit and removes both signal listeners', async () => {
+    const term = process.listenerCount('SIGTERM');
+    const interrupt = process.listenerCount('SIGINT');
+    process.exitCode = 0;
+    await parse('start', ...args);
+    expect(runFleet).toHaveBeenCalledOnce();
+    expect(process.exitCode).toBe(0);
+    expect(process.listenerCount('SIGTERM')).toBe(term);
+    expect(process.listenerCount('SIGINT')).toBe(interrupt);
   });
   it('passes the manager, pairing and shutdown signal to the foreground fleet', async () => {
     const before = process.listenerCount('SIGINT');
@@ -284,8 +303,16 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
   it.each(['status', 'resume', 'drain', 'disable'])(
     'routes %s without requiring the paired file',
     async (action) => {
-      await parse(action);
-      expect(service).toHaveBeenCalledWith(action);
+      const message = 'service result for ' + action;
+      service.mockResolvedValueOnce(message);
+      const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      try {
+        await parse(action);
+        expect(service).toHaveBeenCalledWith(action);
+        expect(output).toHaveBeenCalledWith(message + '\n');
+      } finally {
+        output.mockRestore();
+      }
     },
   );
   it.each([
@@ -351,6 +378,47 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       expect(service).not.toHaveBeenCalled();
     },
   );
+  it.each(['start', 'enable'])(
+    'keeps the runner executable search path outside workspace roots on %s',
+    async (action) => {
+      const workspace = join(dir, 'workspace');
+      vi.stubEnv('PATH', join(workspace, 'bin') + ':/usr/bin');
+      await writeFile(
+        worker,
+        JSON.stringify({ ...pairing, allowedRoots: [workspace] }),
+      );
+      await expect(parse(action, ...args)).rejects.toThrow(
+        /PATH entries.*outside worker roots/,
+      );
+      expect(runFleet).not.toHaveBeenCalled();
+      expect(service).not.toHaveBeenCalled();
+    },
+  );
+  it('checks a state directory against both the root spelling and its symlink target', async () => {
+    const workspace = join(dir, 'workspace');
+    const outside = join(dir, 'outside');
+    await mkdir(workspace);
+    await mkdir(outside);
+    await symlink(outside, join(workspace, 'out'));
+    await symlink(workspace, join(outside, 'in'));
+    await writeFile(
+      worker,
+      JSON.stringify({ ...pairing, allowedRoots: [workspace] }),
+    );
+    await writeManager({ stateDir: join(outside, 'state') });
+    await parse('start', ...args);
+    for (const stateDir of [
+      join(workspace, 'out', 'state'),
+      join(outside, 'in', 'state'),
+      workspace + '/out/../state',
+    ]) {
+      await writeManager({ stateDir });
+      await expect(parse('start', ...args)).rejects.toThrow(
+        /outside worker roots/,
+      );
+    }
+    expect(runFleet).toHaveBeenCalledOnce();
+  });
   it('keeps the actual runner modules outside the paired roots', async () => {
     await writeFile(
       worker,

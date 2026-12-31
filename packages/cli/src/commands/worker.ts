@@ -120,11 +120,11 @@ export async function connectPersonalWorker(
   }
   // A runner cannot restart with a shell-enabled or remote plaintext pairing.
   const server = new URL(normalizedUrl);
-  const beforePairing =
+  const requireDisconnected =
     options.allowShell ||
-    (server.protocol === 'http:' && !isLoopbackHost(server.hostname))
-      ? assertRunnerDisconnected
-      : checkRunnerPairing;
+    (server.protocol === 'http:' && !isLoopbackHost(server.hostname));
+  const beforePairing = (file: string, roots: readonly string[]) =>
+    checkRunnerPairing(file, roots, requireDisconnected);
   await beforePairing(configPath, allowedRoots);
   const clientVersion = await getCliVersion();
   const displayName = options.displayName?.trim() || os.hostname();
@@ -475,7 +475,13 @@ export const workerCommand: CommandModule = {
                 configPath: rawConfigPath,
               },
             );
-            await checkRunnerPairing(configPath, allowedRoots);
+            await checkRunnerPairing(
+              configPath,
+              allowedRoots,
+              argv.shell === true,
+            );
+          } else if (argv.shell === true) {
+            await assertRunnerDisconnected(configPath);
           }
           const allowShell =
             typeof argv.shell === 'boolean' ? argv.shell : loaded.allowShell;

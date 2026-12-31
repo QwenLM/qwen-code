@@ -17,10 +17,14 @@ import {
   withPersonalWorkerLock,
   type PersonalWorkerConfig,
 } from '../worker/personal-worker-policy.js';
-import { resolveWorkerLauncher } from '../worker/personal-worker-service.js';
+import {
+  buildServicePathEnv,
+  resolveWorkerLauncher,
+} from '../worker/personal-worker-service.js';
 import {
   assertRunnerPaths,
   assertRunnerRuntime,
+  assertRunnerSearchPath,
   manageRunnerService,
   runnerRuntimeDir,
 } from '../worker/runner-service.js';
@@ -120,6 +124,9 @@ async function prepare(options: Options) {
 
   const runtime = runnerRuntimeDir();
   assertRunnerRuntime(runtime, worker.allowedRoots);
+  if (process.env['PATH'] !== undefined) {
+    assertRunnerSearchPath(process.env['PATH'], worker.allowedRoots);
+  }
   const {
     validateManagerConfig,
   }: { validateManagerConfig: (config: Record<string, unknown>) => void } =
@@ -171,20 +178,29 @@ export function runnerCommand(
               config,
               'config',
               async (signal) => {
-                const { args, config: manager } = await prepare({
+                const {
+                  args,
+                  config: manager,
+                  worker,
+                } = await prepare({
                   ...argv,
                   config,
                 });
+                const launcher = resolveWorkerLauncher(
+                  'qwen worker runner enable',
+                );
+                assertRunnerSearchPath(
+                  buildServicePathEnv(
+                    launcher[0],
+                    process.env['PATH'],
+                    'linux',
+                  ),
+                  worker.allowedRoots,
+                );
                 signal.throwIfAborted();
                 return manageRunnerService(
                   'enable',
-                  [
-                    ...resolveWorkerLauncher('qwen worker runner enable'),
-                    'worker',
-                    'runner',
-                    'start',
-                    ...args,
-                  ],
+                  [...launcher, 'worker', 'runner', 'start', ...args],
                   Number(manager['drainTimeoutSeconds'] ?? 0) +
                     Number(manager['shutdownGraceSeconds']),
                 );

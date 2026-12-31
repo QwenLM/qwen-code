@@ -189,6 +189,9 @@ describe('worker roots subcommands', () => {
       await install();
       await expect(connect(true)).rejects.toThrow(/runner disable/);
       await expect(
+        runWorkerCli(['start', '--config', configPath, '--shell']),
+      ).rejects.toThrow(/runner disable/);
+      await expect(
         connect(false, 'http://gateway.example.com'),
       ).rejects.toThrow(/runner disable/);
       await expect(connect()).rejects.toThrow(/outside worker roots/);
@@ -201,11 +204,14 @@ describe('worker roots subcommands', () => {
     },
   );
 
-  it.runIf(process.platform === 'linux')(
-    'protects installed runner paths before widening worker roots',
-    async () => {
+  it.runIf(process.platform === 'linux').each(['same', 'different'])(
+    'protects installed runner paths before widening worker roots for a %s pairing',
+    async (profile) => {
       const base = await makeTempDir('qwen-worker-roots-runner-');
       const configPath = await seedConfig(base, []);
+      const ownerDir = await makeTempDir('qwen-runner-owner-');
+      const owner =
+        profile === 'same' ? configPath : await seedConfig(ownerDir, []);
       const stateDir = path.join(base, 'state');
       const logDir = path.join(base, 'logs');
       const repo = path.join(base, 'repo');
@@ -227,7 +233,7 @@ describe('worker roots subcommands', () => {
       });
       await fs.writeFile(
         path.join(base, 'qwen-worker-runner.service'),
-        `[Service]\nExecStart=/bin/qwen worker runner start --config "${configPath}" --manager-config "${manager}"\n`,
+        `[Service]\nExecStart=/bin/qwen worker runner start --config "${owner}" --manager-config "${manager}"\n`,
       );
       const add = (dir: string) =>
         runWorkerCli(['roots', 'add', dir, '--config', configPath]);
@@ -237,6 +243,23 @@ describe('worker roots subcommands', () => {
           runWorkerCli(['start', '--root', dir, '--config', configPath]),
         ).rejects.toThrow(/outside worker roots/);
       }
+      if (profile === 'different') {
+        await expect(add(ownerDir)).rejects.toThrow(/outside worker roots/);
+        const fetchImpl = vi.fn();
+        for (const allowShell of [false, true]) {
+          await expect(
+            connectPersonalWorker({
+              configPath,
+              serverUrl: 'https://gateway.example.com',
+              roots: [stateDir],
+              allowShell,
+              enrollmentToken: 'test-pairing',
+              fetchImpl,
+            }),
+          ).rejects.toThrow(/outside worker roots/);
+        }
+        expect(fetchImpl).not.toHaveBeenCalled();
+      }
       expect(
         (await loadPersonalWorkerConfig(configPath))?.allowedRoots,
       ).toEqual([]);
@@ -244,6 +267,11 @@ describe('worker roots subcommands', () => {
       expect(
         (await loadPersonalWorkerConfig(configPath))?.allowedRoots,
       ).toEqual([repo]);
+      if (profile === 'different') {
+        await runWorkerCli(['disconnect', '--config', configPath]);
+        expect(await loadPersonalWorkerConfig(configPath)).toBeNull();
+        expect(await loadPersonalWorkerConfig(owner)).not.toBeNull();
+      }
     },
   );
 

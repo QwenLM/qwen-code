@@ -3167,6 +3167,7 @@ export function createManager(config, dependencies = {}) {
     if (
       previous !== undefined &&
       (typeof previous?.repo !== 'string' ||
+        !REPO_PATTERN.test(previous.repo) ||
         !isFleetPool(previous.poolId) ||
         !validList(previous.retiredPools))
     )

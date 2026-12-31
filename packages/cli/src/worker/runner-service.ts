@@ -322,19 +322,25 @@ function assertPrivatePaths(
   privatePaths: readonly unknown[],
   roots: readonly string[],
 ) {
+  if (!roots.length) return;
   const canonicalRoots = roots.map(resolvePhysicalConfigPath);
   const lexicalRoots = roots.map((root) => path.resolve(root));
   if (
     privatePaths.some((p) => {
       if (typeof p !== 'string' || !path.isAbsolute(p)) return true;
-      return (
-        isPathWithinRoots(path.resolve(p), lexicalRoots) ||
-        isPathWithinRoots(resolvePhysicalConfigPath(p), canonicalRoots)
-      );
+      if (isPathWithinRoots(path.resolve(p), lexicalRoots)) return true;
+      try {
+        return isPathWithinRoots(resolvePhysicalConfigPath(p), canonicalRoots);
+      } catch (cause) {
+        throw new Error(
+          `Cannot check runner path ${p}. Check permissions and symlinks before changing worker roots.`,
+          { cause },
+        );
+      }
     })
   ) {
     throw new Error(
-      'Keep runner code, configuration, state, logs and the Docker socket outside worker roots.',
+      'Keep runner code, PATH entries, configuration, state, logs and the Docker socket outside worker roots.',
     );
   }
 }
@@ -355,6 +361,18 @@ export function assertRunnerRuntime(runtime: string, roots: readonly string[]) {
       path.join(runtime, 'fleet.mjs'),
       path.join(runtime, 'manager.mjs'),
     ],
+    roots,
+  );
+}
+
+export function assertRunnerSearchPath(
+  value: string,
+  roots: readonly string[],
+) {
+  assertPrivatePaths(
+    value
+      .split(path.delimiter)
+      .map((dir) => (path.isAbsolute(dir) ? dir : path.resolve(dir))),
     roots,
   );
 }
@@ -427,12 +445,14 @@ async function handleUnitReadError(file: string, error: NodeJS.ErrnoException) {
 export async function checkRunnerPairing(
   configPath: string,
   addedRoots?: readonly string[],
+  requireDisconnected = false,
 ): Promise<void> {
   if (process.platform !== 'linux') return;
   const files = userUnitPaths();
   const inspected = new Set<string>();
   for (const file of files) {
-    if (await inspectUnit(file, configPath, addedRoots)) inspected.add(file);
+    if (await inspectUnit(file, configPath, addedRoots, requireDisconnected))
+      inspected.add(file);
   }
   const manager = await serviceState().catch(() => undefined);
   if (manager?.['DropInPaths']) refuseDropIn();
@@ -464,10 +484,23 @@ function refuseDropIn(): never {
   );
 }
 
+function usesPairing(absolute: string, configPath: string) {
+  if (absolute === configPath) return true;
+  try {
+    return resolvePhysicalConfigPath(absolute) === configPath;
+  } catch (error) {
+    // A shared unit may reference another user's private directory.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'EACCES' || code === 'EPERM') return false;
+    throw error;
+  }
+}
+
 async function inspectUnit(
   file: string,
   configPath: string,
-  addedRoots?: readonly string[],
+  addedRoots: readonly string[] | undefined,
+  requireDisconnected: boolean,
 ) {
   const text = await readOwned(file, 'inspect').catch(
     (error: NodeJS.ErrnoException) => handleUnitReadError(file, error),
@@ -481,6 +514,13 @@ async function inspectUnit(
     .join('\n')
     .replace(/\\\n/g, ' ');
   for (const line of definition.split('\n')) {
+    // render() writes a single quoted PATH assignment. A later roots add
+    // must protect the installed search path, even from a different shell.
+    if (managed && addedRoots && line.startsWith('Environment=')) {
+      const [env] = systemdArguments(line.slice('Environment='.length));
+      if (env?.startsWith('PATH='))
+        assertRunnerSearchPath(env.slice(5).replaceAll('%%', '%'), addedRoots);
+    }
     const command =
       /^\s*Exec(?:Condition|Start(?:Pre|Post)?|Reload|Stop(?:Post)?)\s*=(.*)$/.exec(
         line,
@@ -489,23 +529,17 @@ async function inspectUnit(
     const args = runnerArguments(command, managed);
     if (!args) continue;
     const absolute = absoluteOption(args, '--config');
-    if (absolute !== configPath) {
-      try {
-        if (resolvePhysicalConfigPath(absolute) !== configPath) continue;
-      } catch (error) {
-        // A shared unit may reference another user's private directory.
-        // This user cannot start it with that path. Direct matches above
-        // remain protected even when the file is no longer accessible.
-        const { code } = error as NodeJS.ErrnoException;
-        if (code === 'EACCES' || code === 'EPERM') continue;
-        throw error;
-      }
-    }
-    if (!addedRoots) {
+    // Disconnect and incompatible changes concern only the pairing in use.
+    // New roots, however, must protect every runner owned by this account.
+    if (
+      (!addedRoots || requireDisconnected) &&
+      usesPairing(absolute, configPath)
+    ) {
       throw new Error(
         'Run "qwen worker runner disable" before disconnecting or changing this worker to an incompatible pairing. For a modified or linked unit, stop and remove it manually.',
       );
     }
+    if (!addedRoots) continue;
     const managerPath = absoluteOption(args, '--manager-config');
     let config: Record<string, unknown>;
     try {
@@ -515,7 +549,7 @@ async function inspectUnit(
         'Cannot read the installed runner manager configuration. Check it before adding worker roots.',
       );
     }
-    assertRunnerPaths(configPath, managerPath, config, addedRoots);
+    assertRunnerPaths(absolute, managerPath, config, addedRoots);
     // A stable QWEN_CODE_CLI launcher can be a shell shim in a separate
     // bin directory. Protect the actual runtime used by prepare() as well.
     assertRunnerRuntime(runnerRuntimeDir(), addedRoots);

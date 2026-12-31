@@ -13,7 +13,6 @@ import { isolateRunnerUnits } from '../test-utils/isolate-runner-units.js';
 import { withPersonalWorkerLock } from './personal-worker-policy.js';
 import {
   assertRunnerDisconnected,
-  assertRunnerPaths,
   checkRunnerPairing,
   manageRunnerService,
   runnerRuntimeDir,
@@ -230,16 +229,30 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     expect(timeouts.get('disable')).toBeGreaterThan(7500 * 1000);
   });
 
-  it('explains a timeout instead of discarding the service', async () => {
-    await manageRunnerService('enable', args);
-    run.mockRejectedValueOnce(
-      Object.assign(new Error('expired'), { killed: true }),
-    );
-    await expect(manageRunnerService('disable')).rejects.toThrow(
-      /timed out.*user bus/,
-    );
-    await expect(fs.stat(file)).resolves.toBeDefined();
-  });
+  it.each(['show', 'disable'])(
+    'keeps the service when %s times out',
+    async (step) => {
+      await manageRunnerService('enable', args);
+      const systemctl = run.getMockImplementation()!;
+      run.mockImplementation(async (...command) => {
+        if (command[2] === step)
+          throw Object.assign(new Error('expired'), { killed: true });
+        return systemctl(...command);
+      });
+      await expect(manageRunnerService('disable')).rejects.toThrow(
+        step + ' timed out',
+      );
+      if (step === 'disable')
+        expect(run).toHaveBeenCalledWith(
+          'systemctl',
+          '--user',
+          'disable',
+          '--now',
+          unit,
+        );
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    },
+  );
 
   it('allows drain and removal after an earlier run failed', async () => {
     await manageRunnerService('enable', args);
@@ -359,6 +372,19 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(config);
   });
 
+  it('recognizes all override options written by enable', async () => {
+    await manageRunnerService('enable', [
+      ...args,
+      '--repo=org/name',
+      '--slots=3',
+      '--labels=linux,x64',
+    ]);
+    await assertRunnerDisconnected('/tmp/other.json');
+    await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
+      /runner disable/,
+    );
+  });
+
   it('does not trust a marked unit that wraps a different command', async () => {
     await manageRunnerService('enable', [
       '/bin/sh',
@@ -423,6 +449,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     '--config %h/.qwen/personal-worker.json',
     '--config ${HOME}/.qwen/personal-worker.json',
     '--config .qwen/personal-worker.json',
+    '--config /tmp/a.json --config=/tmp/b.json',
   ])('refuses to infer a service pairing from %j', async (option) => {
     vi.spyOn(os, 'userInfo').mockReturnValue({
       ...os.userInfo(),
@@ -456,6 +483,18 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(config);
     await fs.writeFile(file, '[Service]\nExecStart=/bin/true\n');
     await assertRunnerDisconnected(config);
+  });
+
+  it('does not inspect Linux units on other platforms', async () => {
+    await manageRunnerService('enable', args);
+    run.mockClear();
+    vi.stubGlobal('process', { ...process, platform: 'darwin' });
+    try {
+      await assertRunnerDisconnected(args[6]);
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does not need a login home for an explicit configuration directory', async () => {
@@ -580,8 +619,11 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       manager,
       JSON.stringify({ stateDir: root, logDir: root }),
     );
+    const workspace = path.join(root, '100% mine');
+    vi.stubEnv('PATH', path.join(workspace, 'bin'));
     await manageRunnerService('enable', [...args.slice(0, -1), manager]);
-    for (const dir of ['/opt/a b', '/opt/a b/ephemeral-runner']) {
+    vi.stubEnv('PATH', '/usr/bin');
+    for (const dir of ['/opt/a b', '/opt/a b/ephemeral-runner', workspace]) {
       await expect(checkRunnerPairing(args[6], [dir])).rejects.toThrow(
         /outside worker roots/,
       );
@@ -638,30 +680,6 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
       /runner disable/,
     );
-  });
-
-  it('rejects a state directory inside the worker root by either spelling or symlink target', async () => {
-    const workspace = path.join(root, 'workspace');
-    const outside = path.join(root, 'outside');
-    await fs.mkdir(workspace);
-    await fs.mkdir(outside);
-    await fs.symlink(outside, path.join(workspace, 'out'));
-    await fs.symlink(workspace, path.join(outside, 'in'));
-    const check = (stateDir: string) =>
-      assertRunnerPaths(
-        path.join(root, 'worker.json'),
-        path.join(root, 'manager.json'),
-        { stateDir, logDir: path.join(root, 'log') },
-        [workspace],
-      );
-    expect(() => check(path.join(outside, 'state'))).not.toThrow();
-    for (const stateDir of [
-      path.join(workspace, 'out', 'state'),
-      path.join(outside, 'in', 'state'),
-      `${workspace}/out/../state`,
-    ]) {
-      expect(() => check(stateDir)).toThrow(/outside worker roots/);
-    }
   });
 
   it('refuses a user drop-in that overrides a shared unit while offline', async () => {

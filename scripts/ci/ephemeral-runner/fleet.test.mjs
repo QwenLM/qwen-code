@@ -705,6 +705,7 @@ test('a malformed predecessor cannot select a standalone pool for cleanup or log
   for (const record of [
     '{not json',
     { repo: 42, poolId },
+    { repo: 'invalid', poolId },
     { poolId: 42 },
     { poolId: f.config.poolId },
     { poolId, retiredPools: [f.config.poolId] },
