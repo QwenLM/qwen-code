@@ -36,7 +36,10 @@ import {
   getStartupContextLength,
   isSystemReminderContent,
   isWrappedSystemReminderPart,
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
 } from '../core/environmentContext.js';
+import { isSessionReferencesPartText } from '../services/session-reference-context.js';
 import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
 import { isLiveContext } from '../core/live-conversation-context.js';
 import { AUTO_MEMORY_RECALL_METADATA } from '../memory/request-context.js';
@@ -69,6 +72,7 @@ import {
   ToolNames,
 } from '../tools/tool-names.js';
 import {
+  CLARIFICATION_OMITTED_PLACEHOLDER,
   redactAsyncUserReplies,
   type TrustedUserAnswerRecord,
   type TrustedUserAnswerSnapshot,
@@ -77,14 +81,8 @@ import {
 /** Registered-name prefix every discovered MCP tool carries. */
 const MCP_TOOL_NAME_PREFIX = 'mcp__';
 
-const SYSTEM_REMINDER_OPEN = '<system-reminder>';
-const SYSTEM_REMINDER_CLOSE = '</system-reminder>';
-const SESSION_REFERENCES_OPEN = '<qwen:session-references>';
-const SESSION_REFERENCES_CLOSE = '</qwen:session-references>';
 const AUTO_MEMORY_SNAPSHOT_PREFIX =
   'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):';
-const REDACTED_ASYNC_REPLY_PLACEHOLDER =
-  '[Clarification omitted. Do not infer permission.]';
 const MID_TURN_USER_MESSAGE_PREFIX_PATTERN =
   /^\s*\[User message received during tool execution\]:\s*/;
 
@@ -95,6 +93,8 @@ const MID_TURN_USER_MESSAGE_PREFIX_PATTERN =
  */
 export const EARLIER_USER_INTENT_HEADER_PREFIX =
   'Earlier user messages from before the recent transcript window';
+
+export const EARLIER_USER_INTENT_TAIL_PREFIX = 'End of earlier user messages.';
 
 export const MAX_EARLIER_USER_INTENT_MESSAGES = 4;
 
@@ -522,8 +522,11 @@ export function extractEarlierUserIntent(
   if (!Number.isFinite(recentWindowSize) || recentWindowSize <= 0) {
     return EMPTY_EARLIER_USER_INTENT;
   }
-  const windowSize = Math.floor(recentWindowSize);
-  if (history.length <= windowSize) {
+  const windowSize = Math.min(
+    Math.floor(recentWindowSize),
+    MAX_TRANSCRIPT_MESSAGES,
+  );
+  if (windowSize <= 0 || history.length <= windowSize) {
     return EMPTY_EARLIER_USER_INTENT;
   }
 
@@ -589,7 +592,7 @@ function extractGenuineUserText(
     if (isSyntheticSystemPartMetadata(part)) {
       continue;
     }
-    const cleaned = sanitizeEarlierUserTextPart(part.text);
+    const cleaned = sanitizeClassifierUserTextPart(part.text);
     if (cleaned !== undefined) {
       texts.push(cleaned);
     }
@@ -624,14 +627,6 @@ function isPeerEnvelopeText(text: string): boolean {
     trimmed.endsWith(OWN_PROCESS_AUTHORITY_NOTICE) ||
     trimmed.endsWith('</session_authority>') ||
     trimmed.endsWith('</cross_session_message>')
-  );
-}
-
-function isSessionReferencesPartText(text: string): boolean {
-  const trimmed = text.trim();
-  return (
-    trimmed.startsWith(SESSION_REFERENCES_OPEN) &&
-    trimmed.endsWith(SESSION_REFERENCES_CLOSE)
   );
 }
 
@@ -682,7 +677,9 @@ function isNonUserEnvelopeText(text: string): boolean {
   );
 }
 
-function sanitizeEarlierUserTextPart(rawText: string): string | undefined {
+export function sanitizeClassifierUserTextPart(
+  rawText: string,
+): string | undefined {
   if (
     isWrappedSystemReminderPart({ text: rawText }) ||
     isStrippedAutoMemorySnapshot(rawText)
@@ -705,7 +702,7 @@ function sanitizeEarlierUserTextPart(rawText: string): string | undefined {
   const redacted = redactAsyncUserReplies(stripped);
   if (redacted !== stripped) {
     const residual = redacted
-      .replaceAll(REDACTED_ASYNC_REPLY_PLACEHOLDER, '')
+      .replaceAll(CLARIFICATION_OMITTED_PLACEHOLDER, '')
       .replace(MID_TURN_USER_MESSAGE_PREFIX_PATTERN, '')
       .trim();
     if (residual.length === 0) {
@@ -797,7 +794,7 @@ function formatEarlierUserIntentContent(
   for (let i = 0; i < snapshot.entries.length; i++) {
     const raw = snapshot.entries[i];
     if (!raw || typeof raw.text !== 'string') continue;
-    const cleaned = sanitizeEarlierUserTextPart(raw.text);
+    const cleaned = sanitizeClassifierUserTextPart(raw.text);
     if (cleaned === undefined) continue;
     const ordinal =
       Number.isInteger(raw.ordinal) && raw.ordinal >= 1 ? raw.ordinal : i + 1;
@@ -868,7 +865,7 @@ function formatEarlierUserIntentContent(
 
   lines.push(
     '',
-    'End of earlier user messages. The recent transcript window follows below; any user message below is newer than all messages above.',
+    `${EARLIER_USER_INTENT_TAIL_PREFIX} The recent transcript window follows below; any user message below is newer than all messages above.`,
   );
 
   return {

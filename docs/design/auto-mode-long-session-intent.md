@@ -30,7 +30,8 @@ Simply widening `MAX_TRANSCRIPT_MESSAGES` (for example from 40 to 200) would inf
 
 Given full session history `history` of length `L` and `recentWindowSize = MAX_TRANSCRIPT_MESSAGES` (40):
 
-- When `L <= recentWindowSize` or `recentWindowSize <= 0`, there are no out-of-window entries and extraction returns an empty snapshot (`EMPTY_EARLIER_USER_INTENT`).
+- The effective window is clamped to `Math.min(floor(recentWindowSize), MAX_TRANSCRIPT_MESSAGES)` so a caller passing a larger value can never create a gap between the extracted prefix and the hardcoded 40-message transcript slice.
+- When `L <= windowSize` or `recentWindowSize <= 0` (or non-finite), there are no out-of-window entries and extraction returns an empty snapshot (`EMPTY_EARLIER_USER_INTENT`).
 - Otherwise, `windowStart = L - recentWindowSize` is exact and complementary to `getHistoryTail(recentWindowSize, false)` (`[windowStart, L)`): zero overlap and zero gap.
 - `startIndex = getStartupContextLength(history, { includeCompressed: true })` is computed against the **full** `history`, not the truncated prefix. This handles the boundary case where a compressed-history summary at index 1 sits before `windowStart` while its paired model acknowledgment sits inside the tail (e.g. `L = 42`): computing on full `history` still recognizes the entire compressed prefix and excludes the model-authored `<state_snapshot>` summary.
 - Scanning runs only over `history[startIndex .. windowStart - 1]`.
@@ -53,8 +54,8 @@ For remaining `user` entries, parts are scanned in order (stopping at `REATTACH_
 
 Surviving text parts are cleaned via:
 
-1. `stripClosedSystemReminderBlocks(text)` to remove complete IDE-prepended `<system-reminder>...</system-reminder>` blocks embedded in the same text part without truncating genuine user prose that mentions an unclosed `<system-reminder>` literal. Non-user envelope checks are then evaluated on the trimmed remainder (both verbatim and after stripping any optional `[User message received during tool execution]:` prefix), preventing a leading reminder or mid-turn delivery label from bypassing envelope exclusion.
-2. `redactAsyncUserReplies(text)` so `<ask_user_reply>` blocks are replaced with `[Clarification omitted. Do not infer permission.]`. If a part contained `<ask_user_reply>` and nothing substantive remains after removing the redaction placeholder and optional `[User message received during tool execution]:` prefix, the part is dropped rather than consuming an intent slot.
+1. `stripClosedSystemReminderBlocks(text)` to remove complete IDE-prepended `<system-reminder>...</system-reminder>` blocks embedded in the same text part without truncating genuine user prose that mentions an unclosed `<system-reminder>` literal. Non-user envelope checks are then evaluated on the trimmed remainder (both verbatim and after stripping any optional `[User message received during tool execution]:` prefix), preventing a leading reminder or mid-turn delivery label from bypassing envelope exclusion. The sanitizer imports producer-owned tags and predicates (`SYSTEM_REMINDER_OPEN/CLOSE`, `isSessionReferencesPartText`, `CLARIFICATION_OMITTED_PLACEHOLDER`, `EARLIER_USER_INTENT_TAIL_PREFIX`) rather than keeping local literal copies.
+2. `redactAsyncUserReplies(text)` so `<ask_user_reply>` blocks are replaced with the shared `CLARIFICATION_OMITTED_PLACEHOLDER`. If a part contained `<ask_user_reply>` and nothing substantive remains after removing the redaction placeholder and optional `[User message received during tool execution]:` prefix, the part is dropped rather than consuming an intent slot.
 
 Because filtering is part-level rather than dropping any entry containing `functionResponse`, genuine mid-turn user messages merged onto a tool-result entry (for example, a mid-execution `"stop, do not push"` constraint) are preserved while the `functionResponse` payload is discarded.
 
@@ -87,13 +88,16 @@ All retained entries are strictly bounded by exported constants in `classifier-t
 
 ## Files affected
 
-- `packages/core/src/permissions/classifier-transcript.ts`: constants, types, `extractEarlierUserIntent`, defense-in-depth `formatEarlierUserIntentContent`, optional 5th parameter on `buildClassifierContents`.
+- `packages/core/src/permissions/classifier-transcript.ts`: constants, types, clamped `extractEarlierUserIntent`, defense-in-depth `formatEarlierUserIntentContent`, optional 5th parameter on `buildClassifierContents`, exported sanitizer for the offline classifier, and shared `EARLIER_USER_INTENT_TAIL_PREFIX`.
+- `packages/core/src/services/session-reference-context.ts`: exports the producer-owned `isSessionReferencesPartText` predicate.
+- `packages/core/src/permissions/trusted-user-answers.ts`: exports `CLARIFICATION_OMITTED_PLACEHOLDER`.
 - `packages/core/src/core/llm-chat.ts`: `getEarlierUserIntent` reading `this.history` in place.
 - `packages/core/src/core/client.ts`: `getEarlierUserIntent` forwarding with mock-chat fallback.
 - `packages/core/src/permissions/classifier.ts`: optional `earlierUserIntent` on `ClassifierInput` forwarded to `buildClassifierContents`.
 - `packages/core/src/permissions/autoMode.ts`: `earlierUserIntent` on `EvaluateAutoModeInput`, `prepareAutoModeEvaluation` capture, forwarding to `classifyAction`.
 - `packages/cli/src/acp-integration/session/session-auto-approval.ts`: forwards the prepared classifier context (including `earlierUserIntent`) unchanged and keeps runtime-import/async-cancellation typing aligned with `Session`.
-- `packages/core/src/permissions/classifier-transcript.intent.test.ts`: focused unit & integration tests covering extraction, security exclusions, redaction, budgets, chronological revocation, `LlmChat`/`LlmClient`, shared `prepareAutoModeEvaluation -> evaluateAutoMode` forwarding, and missing-method test doubles.
+- `packages/core/src/permissions/classifier-transcript.intent.test.ts`: focused unit & integration tests covering extraction, window clamping, no-clone/no-mutation reads, security exclusions (including producer-rendered session references), redaction, budgets, chronological revocation, `LlmChat`/`LlmClient`, shared `prepareAutoModeEvaluation -> evaluateAutoMode` forwarding, and missing-method test doubles.
+- `packages/core/src/core/tool-call-permission.test.ts`: drives the real `evaluateToolCallInAutoMode` wrapper against a >40-message history and asserts the classifier request begins with the earlier-user-intent block. ACP `session-auto-approval.ts` forwarding is covered structurally by its spread of the prepared classifier context.
 - `docs/design/auto-mode-long-session-intent.md` & `docs/design/auto-mode-long-session-intent.zh-CN.md`: bilingual design documentation.
 
 ## Risks and tradeoffs
@@ -112,7 +116,8 @@ All retained entries are strictly bounded by exported constants in `classifier-t
   4. Mid-turn user constraints attached to a `functionResponse` entry are retained while the tool result is stripped.
   5. Entry count, per-entry character (including UTF-16 surrogate safety), and aggregate character budgets are enforced, prioritizing newest constraints and initial task request.
   6. Later out-of-window and in-window user revocations appear in clear chronological order after earlier authorization.
-  7. End-to-end wiring through `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` forwards `earlierUserIntent` through the shared spread path and explicit input, has no hidden side channel for messages-only calls, and remains backwards-compatible when `llmClient` or `chat` test doubles omit `getEarlierUserIntent`.
+  7. End-to-end wiring through `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` forwards `earlierUserIntent` through the shared spread path and explicit input, has no hidden side channel for messages-only calls, remains backwards-compatible when `llmClient` or `chat` test doubles omit `getEarlierUserIntent`, and is pinned at the real `evaluateToolCallInAutoMode` wrapper in `tool-call-permission.test.ts`.
+  8. Extraction clamps an oversized caller window to `MAX_TRANSCRIPT_MESSAGES` and does not clone or mutate history entry/part references.
 - Full `npm run build`, `npm run typecheck`, Prettier, Oxlint, and ESLint pass cleanly on all modified and newly created files.
 
 ## Open questions

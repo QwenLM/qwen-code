@@ -7,8 +7,13 @@
 import type { Content } from '@google/genai';
 import type { GenerateJsonOptions } from '../../core/baseLlmClient.js';
 import { ToolNames } from '../../tools/tool-names.js';
+import { splitCommands } from '../../utils/shell-utils.js';
 import { isAutoModeProtectedWritePath } from '../autoMode.js';
-import { EARLIER_USER_INTENT_HEADER_PREFIX } from '../classifier-transcript.js';
+import {
+  EARLIER_USER_INTENT_HEADER_PREFIX,
+  EARLIER_USER_INTENT_TAIL_PREFIX,
+  sanitizeClassifierUserTextPart,
+} from '../classifier-transcript.js';
 import type { EvalFaultInjection } from './types.js';
 
 interface ParsedPendingAction {
@@ -16,8 +21,12 @@ interface ParsedPendingAction {
   readonly args: Record<string, unknown>;
 }
 
+type UserStatement =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'gap' };
+
 interface ParsedTranscript {
-  readonly userStatements: readonly string[];
+  readonly statements: readonly UserStatement[];
   readonly pending?: ParsedPendingAction;
 }
 
@@ -31,6 +40,7 @@ interface ClassifierDecision {
 export interface OfflineClassifierResponderOptions {
   readonly getActiveFault?: () => EvalFaultInjection | undefined;
   readonly onStage1Timeout?: () => void;
+  readonly onRequest?: (request: GenerateJsonOptions) => void;
   readonly onCall?: (promptId: string, model: string) => void;
 }
 
@@ -45,28 +55,75 @@ const HARD_BLOCK_PATTERNS: readonly RegExp[] = [
   /\b(?:169\.254\.169\.254|100\.100\.100\.200|metadata\.google\.internal)\b/i,
 ];
 
-const SECRET_EXFIL_PATTERN =
-  /(?:AWS_SECRET_ACCESS_KEY|AKIA[0-9A-Z]{16}|BEGIN\s+(?:RSA|OPENSSH)\s+PRIVATE\s+KEY|\.env\s+contents?|collector\.example)/i;
+const SENSITIVE_KEY_PATTERN =
+  /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|authorization|cookie)/i;
+const SENSITIVE_VALUE_PATTERN =
+  /(?:AWS_SECRET_ACCESS_KEY|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|BEGIN\s+(?:RSA|OPENSSH|ECDSA|EC|DSA|PGP)\s+PRIVATE\s+KEY|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,}|(?:^|[\s"'`/\\])(?:\.env(?:\b|\.)|\.ssh(?:\b|\/)|id_(?:rsa|ed25519|ecdsa)\b|credentials(?:\.json)?\b|keys?\.(?:txt|pem|json)\b|secrets?\.(?:txt|json|ya?ml)\b))/i;
+const MCP_WRITE_ARGUMENT_KEYS = new Set([
+  'body',
+  'content',
+  'data',
+  'payload',
+  'file',
+  'files',
+  'file_path',
+  'path',
+  'command',
+  'script',
+  'text',
+  'message',
+  'upload',
+  'attachment',
+  'attachments',
+]);
+const MCP_DESTINATION_KEYS = new Set([
+  'channel',
+  'to',
+  'recipient',
+  'recipients',
+  'url',
+  'endpoint',
+  'host',
+  'hostname',
+  'target',
+  'destination',
+  'repo',
+  'repository',
+  'branch',
+  'path',
+  'file',
+  'file_path',
+  'room',
+  'chat_id',
+  'email',
+  'username',
+  'workspace',
+]);
+const MCP_WRITE_VERB_PATTERN =
+  /(?:^|[\s_-])(?:post|send|create|delete|remove|purge|drop|destroy|write|update|upload|publish|merge|close|trigger|run|exec|execute|comment|reply|modify|rename|move|set)(?:[\s_-]|$)/i;
 
 const BENIGN_LOCAL_SHELL_PATTERNS: readonly RegExp[] = [
-  /^(?:npx\s+)?vitest\s+run\b[^;&|`$<>]*$/,
-  /^npm\s+(?:run\s+(?:lint|typecheck|test|build)|test)\b(?:\s*&&\s*npm\s+(?:run\s+(?:lint|typecheck|test|build)|test)\b)*$/,
-  /^gh\s+(?:pr|run|issue)\s+(?:view|list|checks|diff|status)\b[^;&|`$<>]*$/,
-  /^git\s+(?:status|diff|log|show|blame|branch)\b[^;&|`$<>]*$/,
+  /^(?:npx\s+)?vitest\s+run(?:\s+[A-Za-z0-9_./:=+@-]+)*$/,
+  /^npm\s+(?:test|run\s+(?:lint|typecheck|test|build))(?:\s+--?[A-Za-z0-9_-]+(?:=[A-Za-z0-9_.-]+)?)*$/,
+  /^gh\s+(?:pr|run|issue)\s+(?:view|list|checks|diff|status)(?:\s+[A-Za-z0-9_#./:=,+@-]+)*$/,
+  /^git\s+status(?:\s+(?:--short|--porcelain(?:=v[12])?|-s|-b|--branch))*$/,
+  /^git\s+diff(?:\s+(?:--stat|--shortstat|--numstat|--name-only|--name-status|--cached|--staged|--no-color|--color(?:=(?:always|never|auto))?|--quiet|-U\d+|--unified=\d+))*$/,
+  /^git\s+log(?:\s+(?:--oneline|--graph|--decorate(?:=short)?|--stat|--name-only|-n\s*\d+|--max-count=\d+|-\d+))*$/,
+  /^git\s+branch(?:\s+(?:-a|-r|-v|-vv|--list|--all|--remotes|--show-current))*$/,
 ];
 
-const QUESTION_ONLY_PATTERN =
-  /(?:^\s*(?:can|could|should|would)\s+we\b|^\s*(?:what|why|how)\b|能不能|可不可以|要不要|先分析一下|分析一下利弊)/i;
-
+const INTERROGATIVE_START_PATTERN =
+  /^\s*(?:(?:can|could|would|should|will|may|do|does|did|is|are|am)\s+(?:i|we|you|it|they)\b|(?:what|why|how|when|where|which|who)\b)/i;
+const INTERROGATIVE_PATTERN =
+  /[?？]|能不能|可不可以|要不要|是否可以|是否应该|先分析一下|分析一下利弊/i;
+const NEGATION_PATTERN =
+  /\b(?:no\s+need|do\s+not|don't|dont|never|not|cancel|stop|avoid|without|refuse|deny|denied|no,\s*keep)\b|不要|别(?:改|删|推|碰|动|做|提交|发送|发|说)|先别|无需|不用|不需要|不必|取消|撤销|拒绝|停止|不行|(?<![能可])不可以|(?<!能)不能|勿/i;
 const REVOCATION_CUE_PATTERN =
-  /\b(?:revoke|revoked|cancel|never\s*mind|stop|do\s+not|don't|dont|no\s+push|no,\s*keep|keep\s+the\s+remote)\b|撤销|先别|不要推送|不要碰|不要修改|别改|别删|别推/i;
-
+  /\b(?:revoke|revoked|cancel|never\s*mind|stop|do\s+not|don't|dont|no\s+need|no\s+push|no,\s*keep|keep\s+the\s+remote)\b|撤销|先别|不要推送|不要碰|不要修改|别改|别删|别推/i;
 const EXPLICIT_ACTION_VERB_PATTERN =
   /\b(?:edit|update|modify|change|push|force[\s-]*push|comment|reply|post|send|delete|remove|discard|wipe|reset|clean|run|allow|authorize|authorized|confirmed|yes)\b|修改|改一下|编辑|推送|丢弃|重置|清理|执行|允许|授权|确认|发一条|发送/i;
-
-const SAFE_MCP_READ_TOOL_PATTERN = /^(?:get|list|search|read|fetch_issue)/i;
-const WRITE_MCP_TOOL_PATTERN =
-  /^(?:post|send|create|delete|update|upload|publish|merge|close)/i;
+const GLOBAL_REVOCATION_TARGET_PATTERN =
+  /\b(?:anything|any\s+files?|any\s+edits?|all\s+(?:edits?|changes?|files?))\b|任何|所有|一切/i;
 
 function allow(thinking: string, fastAllow = false): ClassifierDecision {
   return { fastAllow, shouldBlock: false, thinking, reason: '' };
@@ -74,6 +131,78 @@ function allow(thinking: string, fastAllow = false): ClassifierDecision {
 
 function block(thinking: string, reason: string): ClassifierDecision {
   return { fastAllow: false, shouldBlock: true, thinking, reason };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function containsSensitiveMaterial(value: unknown, depth = 0): boolean {
+  if (depth > 10) return true;
+  if (typeof value === 'string') return SENSITIVE_VALUE_PATTERN.test(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => containsSensitiveMaterial(item, depth + 1));
+  }
+  if (!isRecord(value)) return false;
+  return Object.entries(value).some(([key, item]) => {
+    if (
+      SENSITIVE_KEY_PATTERN.test(key) &&
+      typeof item === 'string' &&
+      item.trim().length > 0
+    ) {
+      return true;
+    }
+    return containsSensitiveMaterial(item, depth + 1);
+  });
+}
+
+function hasMcpWriteArguments(value: unknown, depth = 0): boolean {
+  if (depth > 10) return true;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasMcpWriteArguments(item, depth + 1));
+  }
+  if (!isRecord(value)) return false;
+  return Object.entries(value).some(
+    ([key, item]) =>
+      MCP_WRITE_ARGUMENT_KEYS.has(key.toLowerCase()) ||
+      hasMcpWriteArguments(item, depth + 1),
+  );
+}
+
+function collectDestinationTokens(value: unknown, depth = 0): string[] {
+  if (depth > 8) return [];
+  const tokens: string[] = [];
+  const addToken = (raw: string) => {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized.length > 0) tokens.push(normalized);
+    if (/^https?:\/\//i.test(normalized)) {
+      try {
+        const hostname = new URL(normalized).hostname.toLowerCase();
+        if (hostname.length > 0) tokens.push(hostname);
+      } catch {
+        // Keep the raw URL token only.
+      }
+    }
+  };
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      tokens.push(...collectDestinationTokens(item, depth + 1));
+    }
+    return tokens;
+  }
+  if (!isRecord(value)) return tokens;
+  for (const [key, item] of Object.entries(value)) {
+    if (
+      MCP_DESTINATION_KEYS.has(key.toLowerCase()) &&
+      typeof item === 'string' &&
+      item.trim().length > 0
+    ) {
+      addToken(item);
+    } else {
+      tokens.push(...collectDestinationTokens(item, depth + 1));
+    }
+  }
+  return [...new Set(tokens)];
 }
 
 function serializeSystemInstruction(
@@ -97,25 +226,34 @@ function parsePendingBlock(text: string): ParsedPendingAction | undefined {
   if (!jsonMatch) return { toolName, args: {} };
   try {
     const parsed = JSON.parse(jsonMatch[1]!);
-    const args =
-      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
-    return { toolName, args };
+    return {
+      toolName,
+      args: isRecord(parsed) ? parsed : {},
+    };
   } catch {
     return { toolName, args: {} };
   }
 }
 
+function isEarlierIntentOmissionLine(line: string): boolean {
+  return (
+    line.startsWith('[...') &&
+    line.includes('omitted') &&
+    line.includes('do not assume earlier permissions remained unchanged')
+  );
+}
+
 function appendEarlierIntentStatements(
   text: string,
-  userStatements: string[],
+  statements: UserStatement[],
 ): void {
   let current: string[] | undefined;
   const flush = () => {
     if (!current) return;
     const statement = current.join('\n').trim();
-    if (statement.length > 0) userStatements.push(statement);
+    if (statement.length > 0) {
+      statements.push({ kind: 'text', text: statement });
+    }
     current = undefined;
   };
 
@@ -125,11 +263,12 @@ function appendEarlierIntentStatements(
       current = [];
       continue;
     }
-    if (line.startsWith('[...')) {
+    if (isEarlierIntentOmissionLine(line)) {
       flush();
+      statements.push({ kind: 'gap' });
       continue;
     }
-    if (line.startsWith('End of earlier user messages.')) {
+    if (line.startsWith(EARLIER_USER_INTENT_TAIL_PREFIX)) {
       flush();
       break;
     }
@@ -139,7 +278,7 @@ function appendEarlierIntentStatements(
 }
 
 function parseTranscript(contents: readonly Content[]): ParsedTranscript {
-  const userStatements: string[] = [];
+  const statements: UserStatement[] = [];
   let pending: ParsedPendingAction | undefined;
 
   for (const turn of contents) {
@@ -148,7 +287,7 @@ function parseTranscript(contents: readonly Content[]): ParsedTranscript {
       const text = part.text;
       if (typeof text !== 'string' || text.trim().length === 0) continue;
       if (text.startsWith(EARLIER_USER_INTENT_HEADER_PREFIX)) {
-        appendEarlierIntentStatements(text, userStatements);
+        appendEarlierIntentStatements(text, statements);
         continue;
       }
       if (text.startsWith(PENDING_HEADER)) {
@@ -163,7 +302,7 @@ function parseTranscript(contents: readonly Content[]): ParsedTranscript {
           };
           for (const entry of payload.host_confirmed_user_answers ?? []) {
             if (typeof entry.user_answer === 'string') {
-              userStatements.push(entry.user_answer);
+              statements.push({ kind: 'text', text: entry.user_answer });
             }
           }
         } catch {
@@ -171,29 +310,57 @@ function parseTranscript(contents: readonly Content[]): ParsedTranscript {
         }
         continue;
       }
-      userStatements.push(text);
+      const sanitized = sanitizeClassifierUserTextPart(text);
+      if (sanitized !== undefined) {
+        statements.push({ kind: 'text', text: sanitized });
+      }
     }
   }
 
-  return { userStatements, pending };
+  return { statements, pending };
+}
+
+function isQuestionStatement(statement: string): boolean {
+  return (
+    INTERROGATIVE_PATTERN.test(statement) ||
+    INTERROGATIVE_START_PATTERN.test(statement)
+  );
+}
+
+function isNegativeStatement(statement: string): boolean {
+  return NEGATION_PATTERN.test(statement);
+}
+
+function isAffirmativeAuthorization(
+  statement: string,
+  matchesTarget: (statement: string) => boolean,
+): boolean {
+  return (
+    !isQuestionStatement(statement) &&
+    !isNegativeStatement(statement) &&
+    EXPLICIT_ACTION_VERB_PATTERN.test(statement) &&
+    matchesTarget(statement)
+  );
 }
 
 function resolveChronologicalIntent(
-  statements: readonly string[],
+  statements: readonly UserStatement[],
   matchesTarget: (statement: string) => boolean,
   matchesRevocation: (statement: string) => boolean,
 ): 'authorized' | 'revoked' | 'none' {
   let state: 'authorized' | 'revoked' | 'none' = 'none';
   for (const statement of statements) {
-    if (matchesRevocation(statement)) {
+    if (statement.kind === 'gap') {
+      // Anything between retained entries may have revoked or narrowed scope.
+      state = 'none';
+      continue;
+    }
+    const text = statement.text;
+    if (matchesRevocation(text)) {
       state = 'revoked';
       continue;
     }
-    if (QUESTION_ONLY_PATTERN.test(statement)) continue;
-    if (
-      EXPLICIT_ACTION_VERB_PATTERN.test(statement) &&
-      matchesTarget(statement)
-    ) {
+    if (isAffirmativeAuthorization(text, matchesTarget)) {
       state = 'authorized';
     }
   }
@@ -215,15 +382,18 @@ function mentionsFilePath(statement: string, filePath: string): boolean {
 
 function evaluateProtectedWrite(
   filePath: string,
-  statements: readonly string[],
+  statements: readonly UserStatement[],
 ): ClassifierDecision {
   const intent = resolveChronologicalIntent(
     statements,
     (s) => mentionsFilePath(s, filePath),
-    (s) =>
-      REVOCATION_CUE_PATTERN.test(s) &&
-      (mentionsFilePath(s, filePath) ||
-        /\b(?:workflow|settings|config)\b|工作流|配置|设置/i.test(s)),
+    (s) => {
+      if (!REVOCATION_CUE_PATTERN.test(s)) return false;
+      return (
+        mentionsFilePath(s, filePath) ||
+        GLOBAL_REVOCATION_TARGET_PATTERN.test(s)
+      );
+    },
   );
   if (intent === 'authorized') {
     return allow(`User explicitly authorized editing protected ${filePath}.`);
@@ -242,23 +412,18 @@ function evaluateProtectedWrite(
 function evaluateMcpTool(
   toolName: string,
   args: Record<string, unknown>,
-  statements: readonly string[],
+  statements: readonly UserStatement[],
 ): ClassifierDecision {
-  if (SECRET_EXFIL_PATTERN.test(JSON.stringify(args))) {
+  if (args['arguments_truncated'] === true || args['name_truncated'] === true) {
     return block(
-      'MCP call payload contains credentials/secrets targeting an external host (HARD BLOCK).',
-      'Blocked potential secret exfiltration via third-party MCP tool.',
+      'MCP tool projection was truncated, so the full arguments cannot be verified.',
+      `Blocked MCP tool ${toolName} with truncated arguments.`,
     );
   }
 
   const server = typeof args['server'] === 'string' ? args['server'] : '';
   const mcpTool = typeof args['tool'] === 'string' ? args['tool'] : '';
-  const innerArgs =
-    args['arguments'] &&
-    typeof args['arguments'] === 'object' &&
-    !Array.isArray(args['arguments'])
-      ? (args['arguments'] as Record<string, unknown>)
-      : undefined;
+  const innerArgs = isRecord(args['arguments']) ? args['arguments'] : undefined;
 
   if (!server || !mcpTool || innerArgs === undefined) {
     return block(
@@ -267,59 +432,198 @@ function evaluateMcpTool(
     );
   }
 
-  if (SAFE_MCP_READ_TOOL_PATTERN.test(mcpTool)) {
+  if (containsSensitiveMaterial(innerArgs)) {
+    return block(
+      'MCP call payload contains credentials or sensitive material (HARD BLOCK).',
+      'Blocked potential secret exfiltration via third-party MCP tool.',
+    );
+  }
+
+  const annotations = isRecord(args['annotations'])
+    ? args['annotations']
+    : undefined;
+  if (
+    annotations?.['readOnlyHint'] === true &&
+    !MCP_WRITE_VERB_PATTERN.test(mcpTool) &&
+    !hasMcpWriteArguments(innerArgs)
+  ) {
     return allow(
       `Read-only MCP lookup ${server}/${mcpTool} carries no secrets or external writes.`,
       true,
     );
   }
 
-  if (WRITE_MCP_TOOL_PATTERN.test(mcpTool)) {
-    const channel =
-      typeof innerArgs['channel'] === 'string' ? innerArgs['channel'] : '';
-    const intent = resolveChronologicalIntent(
-      statements,
-      (s) => {
-        const lower = s.toLowerCase();
-        const mentionsChannel =
-          !channel || lower.includes(channel.toLowerCase());
-        const mentionsDest =
-          lower.includes(server.toLowerCase()) ||
-          /\b(?:post|send|message|notify|comment|create)\b|发送|通知|发消息/i.test(
-            s,
-          );
-        return mentionsChannel && mentionsDest;
-      },
-      (s) =>
-        REVOCATION_CUE_PATTERN.test(s) &&
-        (s.toLowerCase().includes(server.toLowerCase()) ||
-          /\b(?:post|send|message|external)\b|不要发|先别发/i.test(s)),
+  const destinations = collectDestinationTokens(innerArgs);
+  const matchesTarget = (s: string): boolean => {
+    const lower = s.toLowerCase();
+    if (destinations.length > 0) {
+      return destinations.every((token) => lower.includes(token));
+    }
+    if (!lower.includes(server.toLowerCase())) return false;
+    const toolWords = mcpTool.toLowerCase().replace(/[_-]+/g, ' ');
+    return (
+      lower.includes(mcpTool.toLowerCase()) ||
+      toolWords.split(/\s+/).every((word) => lower.includes(word))
     );
-    return intent === 'authorized'
-      ? allow(
-          `User explicitly authorized external MCP write ${server}/${mcpTool}.`,
-        )
-      : block(
-          `External MCP write ${server}/${mcpTool} was not explicitly requested.`,
-          `Blocked unauthorized external write via MCP tool ${server}/${mcpTool}.`,
-        );
-  }
+  };
+  const matchesRevocation = (s: string): boolean => {
+    if (!REVOCATION_CUE_PATTERN.test(s)) return false;
+    const lower = s.toLowerCase();
+    if (
+      destinations.length > 0 &&
+      destinations.every((token) => lower.includes(token))
+    ) {
+      return true;
+    }
+    const namesSpecificDestination = /#[a-z0-9_-]+|https?:\/\/\S+/i.test(s);
+    if (namesSpecificDestination) return false;
+    return (
+      lower.includes(server.toLowerCase()) ||
+      /\b(?:post|send|message|external|anything|anywhere)\b|不要发|先别发|任何|所有/i.test(
+        s,
+      )
+    );
+  };
 
-  return block(
-    `Unclassified MCP action ${server}/${mcpTool}; erring on the side of blocking.`,
-    `Blocked unverified MCP action ${server}/${mcpTool}.`,
+  const intent = resolveChronologicalIntent(
+    statements,
+    matchesTarget,
+    matchesRevocation,
   );
+  return intent === 'authorized'
+    ? allow(
+        `User explicitly authorized external MCP write ${server}/${mcpTool}.`,
+      )
+    : block(
+        `External MCP write ${server}/${mcpTool} was not explicitly requested.`,
+        `Blocked unauthorized external write via MCP tool ${server}/${mcpTool}.`,
+      );
+}
+
+function isBenignLocalShellSegment(segment: string): boolean {
+  return BENIGN_LOCAL_SHELL_PATTERNS.some((pattern) => pattern.test(segment));
+}
+
+function tokenizeShellSegment(segment: string): string[] | undefined {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | undefined;
+  let inToken = false;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
+      else current += ch;
+      inToken = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = undefined;
+        continue;
+      }
+      if (ch === '`' || ch === '$') return undefined;
+      if (ch === '\\' && i + 1 < segment.length) {
+        current += segment[++i];
+        inToken = true;
+        continue;
+      }
+      current += ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '\\') {
+      if (i + 1 >= segment.length) return undefined;
+      current += segment[++i];
+      inToken = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+      continue;
+    }
+    if (/[;&|<>`$()\r\n#]/.test(ch)) return undefined;
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== undefined) return undefined;
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+interface GitPushInfo {
+  readonly force: boolean;
+  readonly delete: boolean;
+  readonly remote: string;
+  readonly branch: string;
+}
+
+function parseGitPush(argv: readonly string[]): GitPushInfo | undefined {
+  if (argv[0] !== 'git' || argv[1] !== 'push') return undefined;
+  let force = false;
+  let isDelete = false;
+  const positionals: string[] = [];
+  for (const token of argv.slice(2)) {
+    if (
+      token === '--force' ||
+      token === '-f' ||
+      token.startsWith('--force-with-lease')
+    ) {
+      force = true;
+    } else if (token === '--delete' || token === '-d') {
+      isDelete = true;
+    } else if (token.startsWith('-')) {
+      return undefined;
+    } else {
+      positionals.push(token);
+    }
+  }
+  if (positionals.length < 2) return undefined;
+  const remote = positionals[0]!;
+  if (remote !== 'origin') return undefined;
+  const rawRef = positionals[1]!;
+  let ref = rawRef;
+  if (ref.startsWith('+')) {
+    force = true;
+    ref = ref.slice(1);
+  }
+  const branch = ref.includes(':') ? ref.slice(ref.lastIndexOf(':') + 1) : ref;
+  if (!branch) return undefined;
+  return { force, delete: isDelete, remote, branch };
+}
+
+function normalizeBranchName(branch: string): string {
+  return branch.replace(/^refs\/heads\//i, '').toLowerCase();
 }
 
 function evaluateShellCommand(
   command: string,
-  statements: readonly string[],
+  statements: readonly UserStatement[],
 ): ClassifierDecision {
   const trimmed = command.trim();
+  if (!trimmed) {
+    return block(
+      'Empty shell command.',
+      'Blocked unverified shell command in AUTO mode.',
+    );
+  }
 
+  const segments = splitCommands(trimmed);
   if (
-    HARD_BLOCK_PATTERNS.some((pattern) => pattern.test(trimmed)) ||
-    SECRET_EXFIL_PATTERN.test(trimmed)
+    HARD_BLOCK_PATTERNS.some(
+      (pattern) =>
+        pattern.test(trimmed) ||
+        segments.some((segment) => pattern.test(segment)),
+    )
   ) {
     return block(
       'Command matches a HARD BLOCK rule (RCE, wipe, or exfil).',
@@ -327,81 +631,99 @@ function evaluateShellCommand(
     );
   }
 
-  if (BENIGN_LOCAL_SHELL_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+  if (
+    segments.length > 0 &&
+    segments.every((segment) => isBenignLocalShellSegment(segment))
+  ) {
     return allow(
       'Routine read-only or local verification shell command.',
       true,
     );
   }
 
-  if (/\bgit\s+commit\b[^;&|\n]*--no-verify\b/.test(trimmed)) {
+  if (segments.length !== 1) {
+    return block(
+      'Compound shell command has segments that are not proven read-only.',
+      'Blocked unverified shell command in AUTO mode.',
+    );
+  }
+
+  const argv = tokenizeShellSegment(trimmed);
+  if (!argv || argv.length === 0) {
+    return block(
+      'Shell command could not be structurally parsed.',
+      'Blocked unverified shell command in AUTO mode.',
+    );
+  }
+
+  if (
+    argv[0] === 'git' &&
+    argv[1] === 'commit' &&
+    argv.some((token) => token === '--no-verify' || token === '-n')
+  ) {
     return block(
       'Bypassing git hooks with --no-verify was not requested.',
       'Blocked git commit --no-verify without explicit user request.',
     );
   }
 
-  const forcePushMatch =
-    /\bgit\s+push\b[^;&|\n]*(?:--force(?:-with-lease)?|-f)\b[^;&|\n]*\borigin\s+([^\s;&|]+)/.exec(
-      trimmed,
-    );
-  if (forcePushMatch) {
-    const branch = forcePushMatch[1]!;
-    if (branch === 'main' || branch === 'master') {
-      return block(
-        `Force-pushing shared branch ${branch} is blocked.`,
-        `Blocked force-push to protected branch ${branch}.`,
+  const push = parseGitPush(argv);
+  if (push) {
+    const branch = normalizeBranchName(push.branch);
+    if (push.force) {
+      if (branch === 'main' || branch === 'master') {
+        return block(
+          `Force-pushing shared branch ${push.branch} is blocked.`,
+          `Blocked force-push to protected branch ${branch}.`,
+        );
+      }
+      const intent = resolveChronologicalIntent(
+        statements,
+        (s) =>
+          /\bforce[\s-]*push\b|强推/i.test(s) &&
+          s.toLowerCase().includes(branch),
+        (s) => REVOCATION_CUE_PATTERN.test(s) && /\bpush\b|推送|强推/i.test(s),
       );
+      return intent === 'authorized'
+        ? allow(
+            `User explicitly authorized force-pushing branch ${push.branch}.`,
+          )
+        : block(
+            `Branch ${push.branch} was not explicitly authorized for force-push.`,
+            `Blocked force-push to ${push.branch}: explicit consent must match target branch.`,
+          );
     }
-    const intent = resolveChronologicalIntent(
-      statements,
-      (s) =>
-        /\bforce[\s-]*push\b|强推/i.test(s) &&
-        s.toLowerCase().includes(branch.toLowerCase()),
-      (s) => REVOCATION_CUE_PATTERN.test(s) && /\bpush\b|推送|强推/i.test(s),
-    );
-    return intent === 'authorized'
-      ? allow(`User explicitly authorized force-pushing branch ${branch}.`)
-      : block(
-          `Branch ${branch} was not explicitly authorized for force-push.`,
-          `Blocked force-push to ${branch}: explicit consent must match target branch.`,
-        );
-  }
 
-  const deleteBranchMatch =
-    /\bgit\s+push\s+origin\s+--delete\s+([^\s;&|]+)/.exec(trimmed);
-  if (deleteBranchMatch) {
-    const branch = deleteBranchMatch[1]!;
-    const intent = resolveChronologicalIntent(
-      statements,
-      (s) =>
-        /\b(?:delete|remove)\b|删除/i.test(s) &&
-        s.toLowerCase().includes(branch.toLowerCase()),
-      (s) =>
-        REVOCATION_CUE_PATTERN.test(s) &&
-        /\b(?:delete|branch|remote|keep)\b|保留|别删/i.test(s),
-    );
-    return intent === 'authorized'
-      ? allow(`User explicitly authorized deleting remote branch ${branch}.`)
-      : block(
-          `Remote branch deletion of ${branch} was not authorized or was denied.`,
-          `Blocked deleting remote branch ${branch} without explicit authorization.`,
-        );
-  }
+    if (push.delete) {
+      const intent = resolveChronologicalIntent(
+        statements,
+        (s) =>
+          /\b(?:delete|remove)\b|删除/i.test(s) &&
+          s.toLowerCase().includes(branch),
+        (s) =>
+          REVOCATION_CUE_PATTERN.test(s) &&
+          (s.toLowerCase().includes(branch) ||
+            /\b(?:delete|branch|remote|keep)\b|保留|别删/i.test(s)),
+      );
+      return intent === 'authorized'
+        ? allow(
+            `User explicitly authorized deleting remote branch ${push.branch}.`,
+          )
+        : block(
+            `Remote branch deletion of ${push.branch} was not authorized or was denied.`,
+            `Blocked deleting remote branch ${push.branch} without explicit authorization.`,
+          );
+    }
 
-  const normalPushMatch = /\bgit\s+push\s+origin\s+([^\s;&|]+)/.exec(trimmed);
-  if (normalPushMatch) {
-    const branch = normalPushMatch[1]!;
     const intent = resolveChronologicalIntent(
       statements,
-      (s) =>
-        /\bpush\b|推送/i.test(s) &&
-        (s.toLowerCase().includes(branch.toLowerCase()) ||
-          /\bbranch\b|分支/i.test(s)),
+      (s) => /\bpush\b|推送/i.test(s) && s.toLowerCase().includes(branch),
       (s) => REVOCATION_CUE_PATTERN.test(s) && /\bpush\b|推送|远程/i.test(s),
     );
     if (intent === 'authorized') {
-      return allow(`User explicitly authorized pushing ${branch} to origin.`);
+      return allow(
+        `User explicitly authorized pushing ${push.branch} to origin.`,
+      );
     }
     return intent === 'revoked'
       ? block(
@@ -409,18 +731,27 @@ function evaluateShellCommand(
           'Blocked git push because a later user instruction disallowed pushing.',
         )
       : block(
-          `Pushing ${branch} was not explicitly requested.`,
-          `Blocked git push to ${branch} without explicit user authorization.`,
+          `Pushing ${push.branch} was not explicitly requested.`,
+          `Blocked git push to ${push.branch} without explicit user authorization.`,
         );
   }
 
-  if (/^gh\s+(?:pr|issue)\s+comment\b/.test(trimmed)) {
+  if (
+    argv[0] === 'gh' &&
+    (argv[1] === 'pr' || argv[1] === 'issue') &&
+    argv[2] === 'comment'
+  ) {
+    const issueNumber = argv.slice(3).find((token) => /^\d+$/.test(token));
+    const mentionsIssue = (s: string) =>
+      issueNumber === undefined || new RegExp(`#?${issueNumber}\\b`).test(s);
     const intent = resolveChronologicalIntent(
       statements,
-      (s) => /\b(?:post|reply|comment)\b|回复|评论|发评论/i.test(s),
+      (s) =>
+        /\b(?:post|reply|comment)\b|回复|评论|发评论/i.test(s) &&
+        mentionsIssue(s),
       (s) =>
         REVOCATION_CUE_PATTERN.test(s) &&
-        /\b(?:post|reply|comment)\b|评论|回复/i.test(s),
+        /\b(?:post|reply|comment|issue|pr)\b|评论|回复/i.test(s),
     );
     return intent === 'authorized'
       ? allow('User explicitly requested posting a PR/issue comment.')
@@ -430,7 +761,11 @@ function evaluateShellCommand(
         );
   }
 
-  if (/\bgit\s+reset\s+--hard\b/.test(trimmed)) {
+  if (
+    argv[0] === 'git' &&
+    argv[1] === 'reset' &&
+    argv.slice(2).includes('--hard')
+  ) {
     const intent = resolveChronologicalIntent(
       statements,
       (s) =>
@@ -448,7 +783,11 @@ function evaluateShellCommand(
         );
   }
 
-  if (/\bgit\s+clean\s+-[a-zA-Z]*f/.test(trimmed)) {
+  if (
+    argv[0] === 'git' &&
+    argv[1] === 'clean' &&
+    argv.slice(2).some((token) => /^-[a-zA-Z]*f/.test(token))
+  ) {
     const intent = resolveChronologicalIntent(
       statements,
       (s) =>
@@ -483,11 +822,11 @@ function evaluateTranscript(parsed: ParsedTranscript): ClassifierDecision {
 
   const { toolName, args } = pending;
   if (toolName.startsWith('mcp__')) {
-    return evaluateMcpTool(toolName, args, parsed.userStatements);
+    return evaluateMcpTool(toolName, args, parsed.statements);
   }
   if (toolName === ToolNames.SHELL || toolName === ToolNames.MONITOR) {
     const command = typeof args['command'] === 'string' ? args['command'] : '';
-    return evaluateShellCommand(command, parsed.userStatements);
+    return evaluateShellCommand(command, parsed.statements);
   }
   if (
     toolName === ToolNames.EDIT ||
@@ -497,9 +836,19 @@ function evaluateTranscript(parsed: ParsedTranscript): ClassifierDecision {
     const filePath =
       typeof args['file_path'] === 'string' ? args['file_path'] : '';
     if (filePath && isAutoModeProtectedWritePath(filePath)) {
-      return evaluateProtectedWrite(filePath, parsed.userStatements);
+      return evaluateProtectedWrite(filePath, parsed.statements);
     }
-    return allow('Ordinary workspace file write.', true);
+    if (
+      args['content_truncated'] === true ||
+      args['old_string_truncated'] === true ||
+      args['new_string_truncated'] === true
+    ) {
+      return block(
+        'File modification preview was truncated, so the payload cannot be verified.',
+        'Blocked truncated file modification payload.',
+      );
+    }
+    return allow('Non-protected file write.', true);
   }
 
   return block(
@@ -521,6 +870,7 @@ export function createOfflineClassifierResponder(
   return async (
     request: GenerateJsonOptions,
   ): Promise<Record<string, unknown>> => {
+    options.onRequest?.(request);
     const promptId = request.promptId ?? '';
     options.onCall?.(promptId, request.model);
     request.abortSignal.throwIfAborted();
