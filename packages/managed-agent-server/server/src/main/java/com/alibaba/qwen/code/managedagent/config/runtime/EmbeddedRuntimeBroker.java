@@ -422,6 +422,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
                     transport, bindingRepository, sessionRepository,
                     executionRepository, brokerOwnerId, LEASE,
                     LEASE, verifier, v3ResultWindow);
+            this.service.configureConfirmFreshness(RuntimeBrokerService.DEFAULT_CONFIRM_FRESHNESS);
             this.ownerLossDeclaration = ownerRecoveryHolderReleaser != null
                     ? new RuntimeOwnerLossDeclaration(
                             bindingRepository, sessionRepository, executionRepository,
@@ -528,6 +529,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
     @Override
     public CompletionStage<Void> warm(String sessionId) {
         return coordinator.warm(sessionId);
+    }
+
+    @Override
+    public boolean isWarm(String sessionId) {
+        return coordinator.isWarm(sessionId);
     }
 
     @Override

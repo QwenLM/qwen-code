@@ -2088,6 +2088,34 @@ button.livePendingSession:hover {
   padding-inline-start: 24px;
 }
 
+[data-web-shell-sidebar-pr-preview] .sessionDetailsPrGroup {
+  border-block-end: 1px solid var(--border);
+  padding-block-end: 6px;
+}
+
+/* Only the watch trigger is a Radix PopoverTrigger, which always emits
+   aria-expanded (including when closed). That button already renders the
+   Watch status, so hide the sibling summary while the trigger exists. */
+.sessionDetailsPrRow:has([data-autofix-pr-state][aria-expanded])
+  [data-web-shell-pr-watch-summary] {
+  display: none;
+}
+
+[data-web-shell-sidebar-pr-preview] .sessionDetailsPrAttention {
+  flex-flow: row wrap;
+  column-gap: 12px;
+}
+
+[data-web-shell-sidebar-pr-preview]
+  .sessionDetailsPrAttention
+  > :is(
+    [data-pr-meta],
+    [data-pr-tone='danger'],
+    [data-pr-signal='latest_comment']
+  ) {
+  flex-basis: 100%;
+}
+
 .sessionDetailsTerminalPrSection {
   min-width: 0;
   display: flex;

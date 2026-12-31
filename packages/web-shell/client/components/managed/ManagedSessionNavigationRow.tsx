@@ -1,4 +1,9 @@
-import { useContext, type CSSProperties, type ReactNode } from 'react';
+import {
+  useContext,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
 import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
@@ -7,7 +12,7 @@ import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
 import { SessionActionsSlot } from '../../sidebar-core/SessionActions';
-import { SessionPrBadge } from '../SessionPrBadge';
+import { PrConsoleOpenerContext, SessionPrBadge } from '../SessionPrBadge';
 import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
@@ -32,6 +37,7 @@ export function ManagedSessionNavigationRow({
   const touch = useContext(ManagedSheetContext);
   // Embedded navigation can stay inline on phones without an action sheet.
   const desktopTitle = !touch && !isCoarsePointerDevice();
+  const [touchDetailsOpen, setTouchDetailsOpen] = useState(false);
   const statusLabel = t(
     session.lifecycleStatus && session.lifecycleStatus !== 'active'
       ? `managed.sessionState.${session.lifecycleStatus}`
@@ -57,7 +63,7 @@ export function ManagedSessionNavigationRow({
   const folder = session.workspace
     ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
     : t('sidebar.noWorkspace');
-  return (
+  const content = (
     <SessionDetailsTooltip
       // Mirror the row's own dot predicate verbatim so the hover popover
       // agrees with the row for every phase (including admitted/cancelling,
@@ -67,7 +73,14 @@ export function ManagedSessionNavigationRow({
         sessionId: session.sessionId,
         workspaceCwd: folder,
         hasActivePrompt: running,
+        prs: session.prs,
       }}
+      sidebarRow
+      readOnly
+      side={touch ? 'bottom' : 'right'}
+      {...(touch
+        ? { open: touchDetailsOpen, onOpenChange: setTouchDetailsOpen }
+        : {})}
       label={label}
       time={formatDateTime(
         new Date(session.updatedAt || session.createdAt).toISOString(),
@@ -115,7 +128,17 @@ export function ManagedSessionNavigationRow({
           title
         )}
         {session.prs && session.prs.length > 0 && (
-          <SessionPrBadge prs={session.prs} />
+          <SessionPrBadge
+            prs={session.prs}
+            sessionId={session.sessionId}
+            {...(touch
+              ? {
+                  // The badge dismisses all hover previews before activating.
+                  // Toggle from the state the user saw before that dismissal.
+                  onActivate: () => setTouchDetailsOpen(!touchDetailsOpen),
+                }
+              : {})}
+          />
         )}
         <div
           className={
@@ -133,5 +156,12 @@ export function ManagedSessionNavigationRow({
         </div>
       </SessionRow>
     </SessionDetailsTooltip>
+  );
+  // `folder` is display text, not a local path: keep read-only PR links on
+  // GitHub instead of routing them through the local console opener.
+  return (
+    <PrConsoleOpenerContext.Provider value={undefined}>
+      {content}
+    </PrConsoleOpenerContext.Provider>
   );
 }

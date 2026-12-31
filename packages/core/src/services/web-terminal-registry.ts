@@ -31,6 +31,11 @@ import {
   noteConPtyHostReleased,
   releaseConPtyHost,
 } from './conpty-host.js';
+import {
+  resolveSessionExecutionPolicy,
+  wrapCommandWithExecutionPolicy,
+  type CommandExecutionPolicy,
+} from './shell-execution-policy.js';
 
 /**
  * Minimal PTY surface used by the web terminal registry. Backed by node-pty.
@@ -71,8 +76,11 @@ export interface WebTerminalSnapshot {
 export interface CreateWebTerminalOptions {
   terminalId?: string;
   workspaceCwd: string;
+  /** Trusted session/workspace root used to anchor executionPolicy subdirs. */
+  sessionRoot?: string;
   env?: Readonly<NodeJS.ProcessEnv>;
   command?: { file: string; args: string[] };
+  executionPolicy?: CommandExecutionPolicy;
 }
 
 export interface CreateWebTerminalResult {
@@ -469,19 +477,33 @@ export class WebTerminalRegistry {
     let warnedInputQueue = false;
     let warnedInputQueueOnStderr = false;
     let errorDisposable: { dispose(): void } | undefined;
-    const spawnPty = (useBundled: boolean) =>
-      ptyImpl.module.spawn(file, args, {
+    const spawnPty = (useBundled: boolean) => {
+      const terminalEnv = {
+        ...env,
+        TERM: 'xterm-256color',
+        COLORTERM: 'truecolor',
+        CLICOLOR: '1',
+        PROMPT_EOL_MARK: '',
+      };
+      const effectivePolicy = resolveSessionExecutionPolicy(
+        options.executionPolicy,
+        options.sessionRoot ?? options.workspaceCwd,
+      );
+      const wrapped = wrapCommandWithExecutionPolicy(
+        {
+          executable: file,
+          args,
+          cwd: options.workspaceCwd,
+          env: terminalEnv,
+        },
+        effectivePolicy,
+      );
+      return ptyImpl.module.spawn(wrapped.executable, wrapped.args, {
         name: 'xterm-256color',
         cols: 80,
         rows: 24,
         cwd: options.workspaceCwd,
-        env: {
-          ...env,
-          TERM: 'xterm-256color',
-          COLORTERM: 'truecolor',
-          CLICOLOR: '1',
-          PROMPT_EOL_MARK: '',
-        },
+        env: wrapped.env,
         // Windows: with the inbox ConPTY backend a natural shell exit orphans
         // the `conhost.exe --headless` it spawned (microsoft/node-pty#965);
         // the bundled backend releases its host reference right after spawn.
@@ -489,6 +511,7 @@ export class WebTerminalRegistry {
         // `useConptyDll` appears nowhere in the POSIX prebuilds.
         useConptyDll: useBundled,
       });
+    };
     try {
       try {
         spawned = spawnPty(useBundledConpty) as SpawnedWebTerminalPty;
