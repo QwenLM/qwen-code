@@ -7,6 +7,9 @@
 import { checkReview } from './github-pr-review.js';
 import { PrTaskFailure } from './github-pr-store.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PromptDeadlineExceededError } from '@qwen-code/acp-bridge/bridgeErrors';
+import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
+import { BridgeTimeoutError } from '@qwen-code/acp-bridge/status';
 import type { BridgeSpawnRequest } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { WorkspaceEntry } from '../workspace-registry.js';
 import { normalizeGitHubPrTask } from './events.js';
@@ -118,14 +121,23 @@ function fixture(action: 'review' | 'verify-pr' = 'review') {
         _id: string,
         _request: { prompt: Array<{ text: string }> },
         _signal: AbortSignal,
-        options: { promptId: string },
+        options: { promptId: string; deadlineMs?: number },
       ) => {
         dispatch.resolve(options.promptId);
         return { stopReason: 'end_turn' };
       },
     ),
     cancelSession: vi.fn(async (_id: string) => {}),
-    closeSession: vi.fn(async (_id: string) => true),
+    closeSession: vi.fn(
+      async (
+        _id: string,
+        _context?: unknown,
+        _options?: {
+          requireAgentClose?: boolean;
+          agentCloseTimeoutMs?: number;
+        },
+      ) => true,
+    ),
     hasSessionOrPendingRegistration: vi.fn(() => false),
     detachClient: vi.fn(),
   };
@@ -214,15 +226,38 @@ function fixture(action: 'review' | 'verify-pr' = 'review') {
 }
 
 describe('GitHub PR fresh session executor', () => {
-  it('classifies a container startup timeout', async () => {
-    const { bridge, run } = fixture();
-    const { BridgeTimeoutError } = await import('@qwen-code/acp-bridge/status');
-    bridge.spawnOrAttach.mockRejectedValueOnce(
-      new BridgeTimeoutError('channel factory', 30000),
-    );
-    await expect(run()).rejects.toMatchObject({
-      code: 'container_start_timeout',
-    });
+  it.each(['channel factory', 'initialize', 'newSession'])(
+    'classifies a %s startup timeout',
+    async (label) => {
+      const { bridge, run, lease } = fixture();
+      bridge.spawnOrAttach.mockRejectedValueOnce(
+        new BridgeTimeoutError(label, 30000),
+      );
+      await expect(run()).rejects.toMatchObject({
+        code: 'container_start_timeout',
+      });
+      expect(lease.dispose).toHaveBeenCalledOnce();
+    },
+  );
+  it.each([
+    [
+      'rejected startup config',
+      () =>
+        new SessionStartupConfigError(
+          'startup_config_rejected',
+          'rejected',
+          'session',
+        ),
+    ],
+    [
+      'config option timeout',
+      () => new BridgeTimeoutError('setSessionConfigOption', 60_000),
+    ],
+  ])('classifies %s as model unavailability', async (_name, create) => {
+    const { bridge, run, lease } = fixture();
+    bridge.spawnOrAttach.mockRejectedValueOnce(create());
+    await expect(run()).rejects.toMatchObject({ code: 'model_unavailable' });
+    expect(lease.dispose).toHaveBeenCalledOnce();
   });
   it('classifies an unavailable Flash route', async () => {
     const { deps, run } = fixture();
@@ -240,6 +275,16 @@ describe('GitHub PR fresh session executor', () => {
     expect(bridge.spawnOrAttach).not.toHaveBeenCalled();
     expect(lease.dispose).toHaveBeenCalledOnce();
   });
+
+  it.each(['   ', 'bad\nmodel', 'x'.repeat(257)])(
+    'refuses invalid model route %j before isolation',
+    async (modelServiceId) => {
+      const { run, prepareIsolation, task } = fixture();
+      task.modelServiceId = modelServiceId;
+      await expect(run()).rejects.toThrow('Invalid PR task');
+      expect(prepareIsolation).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses verify-pr even when explicitly enabled', async () => {
     const { run, prepareIsolation, runtime, bridge } = fixture('verify-pr');
@@ -314,7 +359,11 @@ describe('GitHub PR fresh session executor', () => {
       id,
       expect.anything(),
       control.signal,
-      { dispatchSignal: control.signal, promptId: expect.any(String) },
+      {
+        dispatchSignal: control.signal,
+        promptId: expect.any(String),
+        deadlineMs: expect.any(Number),
+      },
     );
     expect(bridge.closeSession).not.toHaveBeenCalled();
     expect(lease.dispose).not.toHaveBeenCalled();
@@ -322,6 +371,7 @@ describe('GitHub PR fresh session executor', () => {
     await result;
     expect(bridge.closeSession).toHaveBeenCalledWith(id, undefined, {
       requireAgentClose: true,
+      agentCloseTimeoutMs: expect.any(Number),
     });
     expect(lease.dispose).toHaveBeenCalledOnce();
     control.abort();
@@ -405,6 +455,16 @@ describe('GitHub PR fresh session executor', () => {
     await expect(run()).rejects.toThrow();
     expect(lookup.mock.calls.every(([id]) => id === 'secondary')).toBe(true);
     expect(bridge.spawnOrAttach).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://github.com/team/repo',
+    'HTTPS://GitHub.com/Team/Repo/',
+    ' github.com/team/repo/ ',
+  ])('normalizes a configured repository key %s', async (key) => {
+    const { deps, run } = fixture();
+    deps.settings.repositories = { [key]: 'secondary' };
+    await run();
   });
 
   it.each([
@@ -499,7 +559,10 @@ describe('GitHub PR fresh session executor', () => {
     expect(bridge.closeSession).toHaveBeenCalledWith(
       onSession.mock.calls[0]![0],
       undefined,
-      { requireAgentClose: true },
+      {
+        requireAgentClose: true,
+        agentCloseTimeoutMs: expect.any(Number),
+      },
     );
     expect(lease.dispose).toHaveBeenCalledOnce();
   });
@@ -528,6 +591,7 @@ describe('GitHub PR fresh session executor', () => {
       expect(bridge.cancelSession).toHaveBeenCalledWith(id);
       expect(bridge.closeSession).toHaveBeenCalledWith(id, undefined, {
         requireAgentClose: true,
+        agentCloseTimeoutMs: expect.any(Number),
       });
       expect(onSession).not.toHaveBeenCalled();
       expect(lease.dispose).toHaveBeenCalledOnce();
@@ -617,6 +681,67 @@ describe('GitHub PR fresh session executor', () => {
     bridge.closeSession.mockRejectedValue(new Error('close refused'));
     await expect(run()).rejects.toThrow('close refused');
     expect(lease.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('bounds session close and still disposes the lease', async () => {
+    const { run, lease, bridge } = fixture();
+    bridge.closeSession.mockImplementation(async (_id, _context, options) => {
+      const timeout = options?.agentCloseTimeoutMs;
+      if (!timeout || !Number.isFinite(timeout) || timeout <= 0)
+        throw new Error('unbounded close');
+      await new Promise((_resolve, reject) =>
+        setTimeout(
+          () => reject(new BridgeTimeoutError('closeSession', timeout)),
+          5,
+        ),
+      );
+      return true;
+    });
+    await expect(run()).rejects.toThrow('closeSession timed out');
+    expect(lease.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('bounds the review turn and cleans up when the deadline expires', async () => {
+    const { run, bridge, lease } = fixture();
+    bridge.sendPrompt.mockImplementation(
+      (_id, _request, _signal, options) =>
+        new Promise<{ stopReason: string }>((_resolve, reject) => {
+          const deadlineMs = options.deadlineMs;
+          if (!deadlineMs || !Number.isFinite(deadlineMs) || deadlineMs <= 0)
+            return reject(new Error('missing deadline'));
+          setTimeout(
+            () => reject(new PromptDeadlineExceededError(deadlineMs)),
+            5,
+          );
+        }),
+    );
+    await expect(run()).rejects.toMatchObject({ code: 'model_unavailable' });
+    expect(bridge.closeSession).toHaveBeenCalledOnce();
+    expect(lease.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('preserves a task failure when cleanup also rejects', async () => {
+    const { run, lease, bridge } = fixture();
+    lease.confirmCompletion.mockRejectedValue(
+      new PrTaskFailure('invalid_report'),
+    );
+    bridge.closeSession.mockRejectedValue(new Error('shutdown failed'));
+    lease.dispose.mockRejectedValue(new Error('shutdown failed'));
+    await expect(run()).rejects.toMatchObject({ code: 'invalid_report' });
+    expect(lease.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('lets a disposal budget failure replace a task failure outcome', async () => {
+    const { run, lease } = fixture();
+    lease.confirmCompletion.mockRejectedValue(
+      new PrTaskFailure('invalid_report'),
+    );
+    lease.dispose.mockRejectedValue(
+      new PrTaskFailure('request_budget_exceeded'),
+    );
+    await expect(run()).rejects.toMatchObject({
+      code: 'request_budget_exceeded',
+    });
   });
 
   it('drains and disposes a lease that arrives after cancellation', async () => {

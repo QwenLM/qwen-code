@@ -5,12 +5,171 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it, vi, onTestFinished } from 'vitest';
+import { dockerPrArgs, dockerPrChannel } from './github-pr-docker.js';
 import { dockerPrIsolation } from './github-pr-isolation.js';
+
+it('builds hardened Docker args and rejects unsafe configuration', async () => {
+  const options = {
+    image: `sha256:${'a'.repeat(64)}`,
+    model: 'fixture-flash',
+    workspaceCwd: '/work',
+    bundleDir: '/cli',
+    snapshotDir: '/snapshot',
+    trustedDir: '/trusted',
+    proxyDir: '/relay',
+    signal: new AbortController().signal,
+  };
+  const args = dockerPrArgs(options, 1000, 1001, '/work');
+  expect(args.slice(0, 3)).toEqual(['create', '--pull=never', '--interactive']);
+  for (const flag of [
+    '--network=none',
+    '--read-only',
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges',
+    '--pids-limit=256',
+    '--memory=4g',
+    '--cpus=2',
+    '--tmpfs',
+  ])
+    expect(args).toContain(flag);
+  expect(args[args.indexOf('--user') + 1]).toBe('1000:1001');
+  expect(args[args.indexOf('--tmpfs') + 1]).toBe(
+    '/tmp:rw,nosuid,nodev,size=1g',
+  );
+  expect(args[args.indexOf('--workdir') + 1]).toBe('/work');
+  expect(args).toContain(options.image);
+  expect(args.filter((arg) => arg.startsWith('type=bind,'))).toEqual([
+    'type=bind,src=/cli,dst=/cli,readonly',
+    'type=bind,src=/snapshot,dst=/work,readonly',
+    'type=bind,src=/relay,dst=/relay,readonly',
+    'type=bind,src=/trusted,dst=/trusted,readonly',
+  ]);
+  const toolsAt = args.indexOf('--core-tools');
+  expect(args.slice(toolsAt + 1)).toEqual(['read_file', 'grep_search', 'glob']);
+  expect(args[args.indexOf('--system-prompt') + 1]).toContain(
+    '/trusted/review.diff',
+  );
+  expect(args[args.indexOf('--system-prompt') + 1]).toContain(
+    '/trusted/tree.txt',
+  );
+  expect(args.join(' ')).not.toContain('verify-pr');
+  for (const invalid of [
+    { image: 'node:22-bookworm' },
+    { snapshotDir: '/tmp/a,b' },
+    { proxyDir: '/tmp/a\nb' },
+    { workspaceCwd: '/' },
+  ]) {
+    const merged = { ...options, ...invalid };
+    await expect(
+      dockerPrChannel(merged)(merged.workspaceCwd, undefined),
+    ).rejects.toThrow('Invalid PR container configuration');
+  }
+});
+
+it.skipIf(
+  process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
+)(
+  'surfaces container stderr when Docker start fails',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-docker-stderr-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const id = 'a'.repeat(64);
+    await writeFile(
+      join(bin, 'docker'),
+      `#!/bin/sh
+if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
+if [ "$1" = start ]; then printf '%s\\n' 'container stderr detail' >&2; exit 2; fi
+if [ "$1" = rm ]; then exit 0; fi
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const snapshot = join(root, 'snapshot');
+    const trusted = join(root, 'trusted');
+    const proxy = join(root, 'relay');
+    for (const path of [snapshot, trusted, proxy]) await mkdir(path);
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((() => true) as typeof process.stderr.write);
+    const channel = await dockerPrChannel({
+      image: `sha256:${'b'.repeat(64)}`,
+      model: 'flash',
+      workspaceCwd: '/work',
+      bundleDir: root,
+      snapshotDir: snapshot,
+      trustedDir: trusted,
+      proxyDir: proxy,
+      signal: new AbortController().signal,
+    })('/work', undefined);
+    await expect(channel.exited).resolves.toMatchObject({ exitCode: 2 });
+    await vi.waitFor(() => expect(stderr).toHaveBeenCalled());
+    const output = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
+    expect(output).toContain('qwen serve: PR container');
+    expect(output).toContain('container stderr detail');
+    await channel.kill().catch(() => {});
+  },
+  15000,
+);
+
+it.skipIf(
+  process.platform === 'win32' || !process.getuid?.() || process.getuid() === 0,
+)(
+  'aborts a stuck Docker create when the lease signal aborts',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-docker-abort-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    await writeFile(
+      join(bin, 'docker'),
+      `#!/bin/sh
+if [ "$1" = create ]; then exec sleep 5; fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const snapshot = join(root, 'snapshot');
+    const trusted = join(root, 'trusted');
+    const proxy = join(root, 'relay');
+    for (const path of [snapshot, trusted, proxy]) await mkdir(path);
+    const started = performance.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 100);
+    const factory = dockerPrChannel({
+      image: `sha256:${'b'.repeat(64)}`,
+      model: 'flash',
+      workspaceCwd: '/work',
+      bundleDir: root,
+      snapshotDir: snapshot,
+      trustedDir: trusted,
+      proxyDir: proxy,
+      signal: controller.signal,
+    });
+    try {
+      await expect(factory('/work', undefined)).rejects.toThrow();
+    } finally {
+      clearTimeout(timer);
+    }
+    expect(performance.now() - started).toBeLessThan(2000);
+  },
+  10000,
+);
 
 it.skipIf(!process.env['PR_DOCKER_TEST_IMAGE']).each([16, 1])(
   'runs private Docker ACP through Flash with a %i request budget',
@@ -42,9 +201,7 @@ it.skipIf(!process.env['PR_DOCKER_TEST_IMAGE']).each([16, 1])(
       ).trim();
     git('init', '--template=', '-q', '-b', 'release/1');
     await writeFile(join(root, 'a'), 'old\n');
-    const marker = randomUUID();
-    await writeFile(join(root, 'source'), marker);
-    git('add', 'a', 'source');
+    git('add', 'a');
     git('commit', '-qm', 'base');
     const baseSha = git('rev-parse', 'HEAD');
     await writeFile(join(root, 'target-only'), 'unrelated');
@@ -52,8 +209,10 @@ it.skipIf(!process.env['PR_DOCKER_TEST_IMAGE']).each([16, 1])(
     git('commit', '-qm', 'advance target');
     const baseRefOid = git('rev-parse', 'HEAD');
     git('switch', '-qc', 'change', baseSha);
+    const marker = randomUUID();
     await writeFile(join(root, 'a'), 'new\n');
-    git('add', 'a');
+    await writeFile(join(root, 'source'), marker);
+    git('add', 'a', 'source');
     git('commit', '-qm', 'change');
     const headSha = git('rev-parse', 'HEAD');
     git('update-ref', 'refs/pull/42/head', headSha);
@@ -94,9 +253,13 @@ it.skipIf(!process.env['PR_DOCKER_TEST_IMAGE']).each([16, 1])(
           { headers: { 'Content-Type': 'text/event-stream' } },
         );
       });
-    const verifyAction = vi.fn(async () => {
-      throw new Error('invalid report');
-    });
+    const verifyAction = vi.fn(
+      async (_request: {
+        review: { patch: string; report: string; patchSha256: string };
+      }) => {
+        throw new Error('invalid report');
+      },
+    );
     const isolation = dockerPrIsolation({
       image: process.env['PR_DOCKER_TEST_IMAGE']!,
       bundleDir: process.env['PR_DOCKER_TEST_BUNDLE'] ?? resolve('../../dist'),
@@ -209,8 +372,13 @@ it.skipIf(!process.env['PR_DOCKER_TEST_IMAGE']).each([16, 1])(
           review: {
             patch: expect.stringContaining('+new'),
             report: 'not a report',
+            patchSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
           },
         }),
+      );
+      const request = verifyAction.mock.calls[0]![0];
+      expect(request.review.patchSha256).toBe(
+        createHash('sha256').update(request.review.patch).digest('hex'),
       );
     } finally {
       if (maxRequests === 1)

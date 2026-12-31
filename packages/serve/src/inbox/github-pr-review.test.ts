@@ -38,7 +38,17 @@ it('checks raw or uniquely fenced JSON and hashes the original report', () => {
     raw,
     JSON.stringify({ ...review, summary: 'mentions ```json' }),
     fence(raw),
+    fence(JSON.stringify({ ...review, summary: 'mentions ```json' })),
+    fence(
+      JSON.stringify({
+        ...review,
+        summary: 'quotes\n```ts\nconst x = 1;\n```',
+      }),
+    ),
     `Checked \`a\`.${fence(clean)}`,
+    `Checked \`{x}\`.${fence(clean)}`,
+    `Note {"path":"a"}.\n${fence(clean)}`,
+    fence(clean).replace('json', ' json'),
     `Result:\r\n${fence(raw).replaceAll('\n', '\r\n')}\r\n`,
   ]) {
     expect(checkReview(run, report, patch)).toMatchObject({
@@ -46,6 +56,22 @@ it('checks raw or uniquely fenced JSON and hashes the original report', () => {
       report,
       reportSha256: createHash('sha256').update(report).digest('hex'),
     });
+  }
+});
+
+it('decodes C-quoted diff paths before matching findings', () => {
+  for (const [path, headerPath] of [
+    ['quote"file.txt', 'quote\\"file.txt'],
+    ['tab\tfile.txt', 'tab\\tfile.txt'],
+    ['space name.txt', 'space name.txt'],
+  ] as const) {
+    const quoted = headerPath.includes('\\');
+    const diff = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ ${quoted ? `"b/${headerPath}"` : `b/${headerPath}\t`}\n@@ -0,0 +1 @@\n+new`;
+    const report = JSON.stringify({
+      ...review,
+      findings: [{ ...finding, path, line: 1 }],
+    });
+    expect(checkReview(run, report, diff).checked).toBe(true);
   }
 });
 

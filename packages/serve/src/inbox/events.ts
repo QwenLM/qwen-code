@@ -23,11 +23,16 @@ export const GITHUB_PR_TASK_ACTIONS = ['review', 'verify-pr'] as const;
 export type GitHubPrTaskAction = (typeof GITHUB_PR_TASK_ACTIONS)[number];
 
 const identifier = z.string().regex(/^[\w.-]{1,160}$/);
+export function normalizeRepositoryName(name: string) {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/+$/, '');
+}
 const repositoryName = z
   .string()
-  .trim()
-  .toLowerCase()
-  .transform((name) => name.replace(/^https?:\/\//, '').replace(/\/+$/, ''))
+  .transform(normalizeRepositoryName)
   .pipe(
     z
       .string()

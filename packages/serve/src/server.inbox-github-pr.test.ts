@@ -85,3 +85,45 @@ it('authenticates original bytes before channel webhooks or JSON parsing', async
   });
   expect(enqueueChannelWebhookTask).not.toHaveBeenCalled();
 });
+
+it('shares the pre-auth mutation limiter on the PR webhook route', async () => {
+  const secret = randomUUID();
+  const app = createServeApp(
+    { ...baseOpts, rateLimit: true, rateLimitMutation: 1 },
+    undefined,
+    {
+      bridge: fakeBridge(),
+      githubPrTasks: { secret, webhook: vi.fn(async () => true) },
+    },
+  );
+  const repo = {
+    full_name: 'Org/Repo',
+    html_url: 'https://github.com/Org/Repo',
+  };
+  const raw = JSON.stringify({
+    action: 'synchronize',
+    number: 7,
+    repository: repo,
+    pull_request: {
+      number: 7,
+      state: 'open',
+      merged: false,
+      head: { sha: 'a'.repeat(40) },
+      base: { repo },
+    },
+  });
+  const send = () =>
+    request(app)
+      .post('/channels/github/webhooks/pull_request')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .set('Content-Type', 'application/json')
+      .set('X-GitHub-Event', 'pull_request')
+      .set('X-GitHub-Delivery', randomUUID())
+      .set(
+        'X-Hub-Signature-256',
+        `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`,
+      )
+      .send(raw);
+  await send().expect(202);
+  await send().expect(429);
+});

@@ -317,12 +317,33 @@ describe('GitHubPrScheduler', () => {
     });
   });
 
-  it('fails closed on guard errors and does not persist raw worker errors', async () => {
+  it('retries a transient recheck failure instead of retiring the head', async () => {
+    const checks = vi.fn<GitHubPrSchedulerOptions['recheck']>();
+    checks
+      .mockRejectedValueOnce(new Error('sensitive'))
+      .mockResolvedValue('current');
+    const run = vi.fn<GitHubPrSchedulerOptions['run']>(async () => {});
+    scheduler = await GitHubPrScheduler.recover({
+      file,
+      maxConcurrentTasks: 1,
+      recheck: checks,
+      run,
+    });
+    await scheduler.enqueue(push('a'), 'flash');
+    await vi.waitFor(() =>
+      expect(scheduler.snapshot().tasks[0]?.state).toBe('succeeded'),
+    );
+    expect(checks).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledOnce();
+    expect(await readFile(file, 'utf8')).not.toContain('sensitive');
+  });
+
+  it('fails closed on guard verdicts and does not persist raw worker errors', async () => {
     scheduler = await GitHubPrScheduler.recover({
       file,
       maxConcurrentTasks: 1,
       async recheck(task) {
-        if (task.payload.headSha === 'a') throw new Error('sensitive');
+        if (task.payload.headSha === 'a') return 'blocked';
         if (task.payload.headSha === 'b') return 'stale';
         return 'current';
       },
