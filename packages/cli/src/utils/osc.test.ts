@@ -49,6 +49,11 @@ describe('detectTerminal', () => {
     expect(detectTerminal()).toBe('ghostty');
   });
 
+  it('detects witty via TERM_PROGRAM', () => {
+    process.env['TERM_PROGRAM'] = 'witty';
+    expect(detectTerminal()).toBe('witty');
+  });
+
   it('detects Apple_Terminal via TERM_PROGRAM', () => {
     process.env['TERM_PROGRAM'] = 'Apple_Terminal';
     expect(detectTerminal()).toBe('Apple_Terminal');
@@ -62,6 +67,11 @@ describe('detectTerminal', () => {
   it('detects ghostty via TERM=xterm-ghostty when TERM_PROGRAM is absent', () => {
     process.env['TERM'] = 'xterm-ghostty';
     expect(detectTerminal()).toBe('ghostty');
+  });
+
+  it('detects witty via TERM=xterm-witty when TERM_PROGRAM is absent', () => {
+    process.env['TERM'] = 'xterm-witty';
+    expect(detectTerminal()).toBe('witty');
   });
 
   it('detects kitty via KITTY_WINDOW_ID as fallback', () => {

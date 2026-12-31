@@ -133,7 +133,9 @@ export function supportsKittyImageProtocol(
   return Boolean(
     env['KITTY_WINDOW_ID'] ||
       term.includes('kitty') ||
-      termProgram.includes('ghostty'),
+      termProgram.includes('ghostty') ||
+      termProgram === 'witty' ||
+      term === 'xterm-witty',
   );
 }
 

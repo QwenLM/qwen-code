@@ -33,6 +33,8 @@ describe('terminalSupportsSynchronizedOutput', () => {
     [{ TERM_PROGRAM: 'WezTerm' }, true],
     [{ TERM_PROGRAM: 'WarpTerminal' }, true],
     [{ TERM_PROGRAM: 'ghostty' }, true],
+    [{ TERM_PROGRAM: 'witty' }, true],
+    [{ TERM: 'xterm-witty' }, true],
     [{ TERM_PROGRAM: 'iTerm.app' }, true],
     [{ TERM: 'xterm-kitty' }, true],
     [{ KITTY_WINDOW_ID: '1' }, true],

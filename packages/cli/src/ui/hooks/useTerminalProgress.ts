@@ -31,6 +31,7 @@ function isProgressBarSupported(): boolean {
   const term = detectTerminal();
   if (term === 'iTerm.app') return true;
   if (term === 'ghostty') return true;
+  if (term === 'witty') return true;
   if (process.env['ConEmuPID']) return true;
   if (process.env['WT_SESSION']) return true;
   return false;

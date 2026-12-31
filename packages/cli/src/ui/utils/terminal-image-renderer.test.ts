@@ -416,9 +416,21 @@ describe('terminalImageRenderer', () => {
     expect(supportsKittyImageProtocol({ TERM_PROGRAM: 'ghostty' }, true)).toBe(
       true,
     );
+    expect(supportsKittyImageProtocol({ TERM_PROGRAM: 'witty' }, true)).toBe(
+      true,
+    );
+    expect(supportsKittyImageProtocol({ TERM: 'xterm-witty' }, true)).toBe(
+      true,
+    );
     expect(
       supportsKittyImageProtocol(
         { TERM_PROGRAM: 'ghostty', TMUX: '/tmp/tmux' },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      supportsKittyImageProtocol(
+        { TERM_PROGRAM: 'witty', TMUX: '/tmp/tmux' },
         true,
       ),
     ).toBe(false);
