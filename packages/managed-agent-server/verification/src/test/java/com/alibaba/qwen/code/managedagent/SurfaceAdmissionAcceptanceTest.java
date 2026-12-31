@@ -617,6 +617,7 @@ public class SurfaceAdmissionAcceptanceTest {
                 } else if (entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
                         || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_INSTRUCTIONS_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_DISABLED_SKILLS_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)) {
                     expect(entry, OPERATOR, 409, "unsupported_feature");
                     expect(entry, OWNER_RANK, 409, "unsupported_feature");
@@ -630,6 +631,7 @@ public class SurfaceAdmissionAcceptanceTest {
                         || entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
                         || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_INSTRUCTIONS_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_DISABLED_SKILLS_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_QUERY)
                         || entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)
@@ -2166,6 +2168,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     : "{\"sessionId\":\"" + session + "\",\"title\":\"probe\","
                             + "\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SESSION_ENVIRONMENT_REPLACE -> "{\"expected_revision\":0,\"environment\":{}}";
+            case SESSION_DISABLED_SKILLS_REPLACE -> "{\"expected_revision\":0,\"disabled_skills\":[]}";
             case SESSION_INSTRUCTIONS_REPLACE -> "{\"expected_revision\":0,\"additional_instructions\":\"\"}";
             case SESSION_TERMINAL_TICKET -> "{\"sessionId\":\"" + session
                     + "\",\"terminalId\":\"terminal-probe\"}";

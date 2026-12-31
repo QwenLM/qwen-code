@@ -271,6 +271,8 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.UpdateShellEnvironmentRequest.class, List.of("UpdateShellEnvironmentRequest")),
                     entry(ApiModels.PublicHostInstructions.class, List.of("PublicHostInstructions")),
                     entry(ApiModels.UpdateHostInstructionsRequest.class, List.of("UpdateHostInstructionsRequest")),
+                    entry(ApiModels.PublicDisabledSkills.class, List.of("PublicDisabledSkills")),
+                    entry(ApiModels.UpdateDisabledSkillsRequest.class, List.of("UpdateDisabledSkillsRequest")),
                     entry(UpdateSessionRequest.class,
                             List.of("UpdateSessionRequest")),
                     entry(ApiModels.CompressSessionRequest.class, List.of("CompressSessionRequest")),
@@ -1116,6 +1118,27 @@ class ManagedAgentApiContractTest {
                             .header(IDEMPOTENCY_KEY, "contract-event-instructions"),
                     "{\"type\":" + refused + "}");
         }
+        exchange(drift, "getSessionDisabledSkills", 200,
+                get("/v1/agents/sessions/{id}/disabled-skills", sessionId).header(TENANT, tenant), null);
+        exchange(drift, "replaceSessionDisabledSkills", 409,
+                put("/v1/agents/sessions/{id}/disabled-skills", sessionId).header(TENANT, tenant)
+                        .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "contract-disabled-skills"),
+                "{\"expected_revision\":0,\"disabled_skills\":[\"export\"]}");
+        for (String refused : List.of("", ",\"disabled_skills\":null")) {
+            exchange(drift, "replaceSessionDisabledSkills", 400,
+                    put("/v1/agents/sessions/{id}/disabled-skills", sessionId).header(TENANT, tenant)
+                            .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "contract-disabled-skills-refused"),
+                    "{\"expected_revision\":0" + refused + "}");
+        }
+        for (String refused : List.of(
+                "\"agent.session.input.message\",\"input\":[{\"type\":\"input_text\",\"text\":\"hi\"}],"
+                        + "\"disabled_skills\":null",
+                "\"agent.session.cancel\",\"turn_id\":\"turn\",\"disabled_skills\":[]")) {
+            exchange(drift, "postSessionEvent", 400,
+                    post("/v1/agents/sessions/{id}/events", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                            .header(IDEMPOTENCY_KEY, "contract-event-disabled-skills"),
+                    "{\"type\":" + refused + "}");
+        }
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -1320,7 +1343,7 @@ class ManagedAgentApiContractTest {
                     post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                             .header(IDEMPOTENCY_KEY, "contract-no-harness"),
                     """
-                    {"agent_id":"qwen-code","environment":{},"additional_instructions":"",
+                    {"agent_id":"qwen-code","environment":{},"additional_instructions":"","disabled_skills":[],
                      "input":[{"type":"input_text","text":"hi"}]}
                     """);
             exchange(drift, "createSession", 400,
@@ -1331,6 +1354,10 @@ class ManagedAgentApiContractTest {
                     post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                             .header(IDEMPOTENCY_KEY, "contract-instructions"),
                     "{\"agent_id\":\"qwen-code\",\"additional_instructions\":\"Page: Alpha.\"}");
+            exchange(drift, "createSession", 409,
+                    post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
+                            .header(IDEMPOTENCY_KEY, "contract-disabled-skills"),
+                    "{\"agent_id\":\"qwen-code\",\"disabled_skills\":[\"export\"]}");
             exchange(drift, "webShellCreateSession", 503,
                     post(WEB_SHELL + "/sessions/create").principal(actor(tenant)).header(TENANT, tenant),
                     """

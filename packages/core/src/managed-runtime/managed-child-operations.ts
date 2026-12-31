@@ -317,6 +317,7 @@ export interface ChildLaunchEnvelope extends ManagedTurnSettings {
 const TURN_SETTINGS_KEYS: readonly string[] = [
   'shellEnvironment',
   'hostInstructionsRef',
+  'disabledSkills',
 ];
 
 function parsePublicChildLaunch(value: unknown): PublicChildLaunchSnapshot {
@@ -409,6 +410,7 @@ export function encodeChildLaunchEnvelope(
           }),
       shellEnvironment: envelope.shellEnvironment,
       hostInstructionsRef: envelope.hostInstructionsRef,
+      disabledSkills: envelope.disabledSkills,
     }),
     'utf8',
   );
@@ -500,6 +502,7 @@ export function encodeWorkflowLaunchEnvelope(
         args: envelope.args ?? null,
         shellEnvironment: envelope.shellEnvironment,
         hostInstructionsRef: envelope.hostInstructionsRef,
+        disabledSkills: envelope.disabledSkills,
       },
       // JSON.stringify silently DROPS function- and symbol-valued members
       // and rewrites a non-finite number as null instead of throwing;
