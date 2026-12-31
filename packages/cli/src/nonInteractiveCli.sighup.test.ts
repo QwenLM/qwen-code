@@ -67,7 +67,7 @@ describe('runNonInteractive SIGHUP shutdown', () => {
     ['SIGINT', 130],
     ['SIGTERM', 143],
   ] as const)(
-    'aborts the in-flight turn and exits with code %i when %s arrives',
+    'aborts the in-flight turn when %s arrives and exits with code %i',
     async (signal, expectedExitCode) => {
       const { mockConfig, mockSettings, mockLlmClient } = fixture;
       setupMetricsMock();
@@ -124,7 +124,7 @@ describe('runNonInteractive SIGHUP shutdown', () => {
     ['SIGTERM', 143],
     ['SIGINT', 130],
   ] as const)(
-    'preserves exit code %i when %s aborts an active sessionTurn after Session aborts the turn controller first',
+    'preserves %s exit code %i on an active sessionTurn after Session aborts the turn controller first',
     async (signal, expectedExitCode) => {
       const { mockConfig, mockSettings, mockLlmClient } = fixture;
       setupMetricsMock();
@@ -168,7 +168,8 @@ describe('runNonInteractive SIGHUP shutdown', () => {
           `session-turn-signal-${signal}`,
           {
             sessionTurn: true,
-            abortSignal: turnController.signal,
+            abortController: turnController,
+            recoverableCancellation: true,
           },
         ).then(
           () => undefined,
@@ -177,6 +178,7 @@ describe('runNonInteractive SIGHUP shutdown', () => {
         await vi.waitFor(() => {
           expect(turnSignal).toBeDefined();
         });
+        expect(turnSignal).toBe(turnController.signal);
         process.emit(signal, signal);
         const error = await settled;
 
