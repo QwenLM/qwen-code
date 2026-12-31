@@ -137,7 +137,19 @@ export function installHostedWakeScheduler({
     // recovery retries on the busy cadence, and seven hundred
     // identical lines an hour hide the one that matters.
     const deferredWakeRecovery = new Set<string>();
-    const deferredWakeSettings = new Set<string>();
+    const deferredWakeReads = new Set<string>();
+    const reportWakeReadWait = (
+      turnId: string,
+      read: 'settings' | 'cancellation',
+      cause: unknown,
+    ) => {
+      const key = `${read}:${turnId}`;
+      if (deferredWakeReads.has(key)) return;
+      deferredWakeReads.add(key);
+      writeStderrLineSafe(
+        `qwen serve: Wake turn ${turnId} waits for the Store to answer its ${read}: ${String(cause)}`,
+      );
+    };
     const settleInterruptedChannelWake = async (
       turn: HostedMonitorWakeTurn,
     ): Promise<'settled' | 'held' | 'busy' | false> => {
@@ -398,17 +410,26 @@ export function installHostedWakeScheduler({
               : Promise.resolve({ text, expanded: false }),
           busy: wakeBusy,
           held: (turn) => isStoppedMessage(session, turn.source),
-          cancelled: async (turn) =>
-            (turn.source === AUTOMATION_INPUT_SOURCE &&
-              session.automations?.cancelRequested(turn.turnId) === true) ||
-            (session.publicChildAgentsVersion === 1 &&
-              ((await session.childAgents!.cancelledNotification(
-                turn.turnId,
-              )) ||
-                (turn.notificationTurnId !== undefined &&
-                  (await session.childAgents!.cancelledNotification(
-                    turn.notificationTurnId,
-                  ))))),
+          cancelled: async (turn) => {
+            try {
+              return (
+                (turn.source === AUTOMATION_INPUT_SOURCE &&
+                  session.automations?.cancelRequested(turn.turnId) === true) ||
+                (session.publicChildAgentsVersion === 1 &&
+                  ((await session.childAgents!.cancelledNotification(
+                    turn.turnId,
+                  )) ||
+                    (turn.notificationTurnId !== undefined &&
+                      (await session.childAgents!.cancelledNotification(
+                        turn.notificationTurnId,
+                      )))))
+              );
+            } catch (cause) {
+              if (cause instanceof MonitorWakeTransientReadError)
+                reportWakeReadWait(turn.turnId, 'cancellation', cause);
+              throw cause;
+            }
+          },
           readSettings: async (turnId) => {
             try {
               const { hostInstructionsRef } = await readHostedWakeSettings(
@@ -419,12 +440,7 @@ export function installHostedWakeScheduler({
             } catch (cause) {
               // The Turn reads them again and reports any other failure.
               if (!isTransientStoreFault(cause)) return;
-              if (!deferredWakeSettings.has(turnId)) {
-                deferredWakeSettings.add(turnId);
-                writeStderrLineSafe(
-                  `qwen serve: Wake turn ${turnId} waits for the Store to answer its settings: ${String(cause)}`,
-                );
-              }
+              reportWakeReadWait(turnId, 'settings', cause);
               throw new MonitorWakeTransientReadError(String(cause), { cause });
             }
           },

@@ -20,6 +20,7 @@ import * as hostedModel from './hosted-harness-model.js';
 import { childAgentsOf } from './hosted-harness-session/interaction-routes.js';
 import type { HostedSession } from './hosted-harness-session/session-state.js';
 import { mockBrokerBroker } from './hosted-harness-session-wake.test-helper.js';
+import { MonitorWakeTransientReadError } from './hosted-monitor-wake.js';
 import {
   ManagedSessionStoreHttpError,
   ManagedSessionStoreTransportError,
@@ -187,6 +188,28 @@ describe('the model of a Turn the Harness starts itself', () => {
     expect(
       stderr.mock.calls.filter(([line]) =>
         line.includes('waits for the Store to answer its settings'),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('reports once that it waits to learn whether it was cancelled', async () => {
+    let start!: () => void;
+    wakeDeps.runTurnGate = new Promise<void>((resolve) => (start = resolve));
+    const stderr = vi.spyOn(stdio, 'writeStderrLineSafe');
+    await openSession([FIRST]);
+    const { session } = wakeDeps.last as { session: HostedSession };
+    session.publicChildAgentsVersion = 1;
+    const fault = new MonitorWakeTransientReadError('Store unreachable');
+    const cancelled = vi
+      .spyOn(session.childAgents!, 'cancelledNotification')
+      .mockRejectedValueOnce(fault)
+      .mockRejectedValueOnce(fault);
+    start();
+    expect(await resultOf(FIRST)).toMatchObject({ outcome: 'completed' });
+    expect(cancelled.mock.calls.length).toBeGreaterThan(2);
+    expect(
+      stderr.mock.calls.filter(([line]) =>
+        line.includes('waits for the Store to answer its cancellation'),
       ),
     ).toHaveLength(1);
   });

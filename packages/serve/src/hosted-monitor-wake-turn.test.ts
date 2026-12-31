@@ -137,7 +137,7 @@ describe('withChildAgentConsumption', () => {
       await expect(runTurn(TURN)).resolves.toBe('busy');
       expect(resume).not.toHaveBeenCalled();
       expect(session.blocked).toBe(false);
-      // The reader reports the wait itself, once per turn.
+      // The reads report the wait themselves, once per turn.
       expect(writeStderr).not.toHaveBeenCalled();
       await expect(runTurn(TURN)).resolves.toBe('settled');
     },
