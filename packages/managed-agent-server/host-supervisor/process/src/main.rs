@@ -24,13 +24,17 @@ unsafe extern "C" {
     fn dup2(oldfd: i32, newfd: i32) -> i32;
     fn close(fd: i32) -> i32;
     fn dup(fd: i32) -> i32;
-    fn fcntl(fd: i32, cmd: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
 }
 
 fn exited(handle: &OwnedFd, timeout: i32) -> io::Result<bool> {
     const POLLIN: i16 = 1;
     const POLLHUP: i16 = 16;
-    let mut p = PollFd { fd: handle.as_raw_fd(), events: POLLIN, revents: 0 };
+    let mut p = PollFd {
+        fd: handle.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    };
     // SAFETY: one writable pollfd, with its descriptor borrowed for the call.
     match unsafe { poll(&mut p, 1, timeout) } {
         -1 => Err(io::Error::last_os_error()),
@@ -40,7 +44,7 @@ fn exited(handle: &OwnedFd, timeout: i32) -> io::Result<bool> {
     }
 }
 
-fn handle_pid(handle: &OwnedFd) -> io::Result<u32> {
+fn handle_pid(handle: &OwnedFd) -> io::Result<i32> {
     let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", handle.as_raw_fd()))?;
     info.lines()
         .find_map(|line| line.strip_prefix("Pid:\t")?.parse().ok())
@@ -67,9 +71,8 @@ impl Fixture {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: fresh pipe descriptors are owned solely by us here.
-        let (r_pipe, w_pipe) = unsafe {
-            (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
-        };
+        let (r_pipe, w_pipe) =
+            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
         let mut command = Command::new("/proc/self/exe");
         if cfg!(test) {
             command.args(["--exact", "fixture_child_entry", "--ignored", "--quiet"]);
@@ -100,7 +103,10 @@ impl Fixture {
             .stderr(Stdio::null())
             .spawn()?;
         drop(w_pipe);
-        let fixture = Self { child, output: File::from(r_pipe) };
+        let fixture = Self {
+            child,
+            output: File::from(r_pipe),
+        };
         let pidfd = unsafe { pidfd_open(fixture.child.id() as i32, 0) };
         if pidfd < 0 {
             return Err(io::Error::last_os_error());
@@ -139,7 +145,7 @@ impl Fixture {
 }
 
 fn fixture(mode: &str) -> io::Result<()> {
-    // F_GETFD: refuse external --fixture runs that lack a valid fd 3 pipe.
+    // F_GETFD rejects a closed fd 3. Fixture::launch supplies the pipe.
     if unsafe { fcntl(3, 1) } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -223,18 +229,23 @@ fn supervise() -> io::Result<()> {
     assert!(exited(&first, 0)? && !exited(&fresh, 0)?);
     replacement.finish(&fresh, 2000)?;
     other.finish(&second, 2000)?;
-    println!("listener=closed accepted=retained pidfd=exited peer=live-at-exit restart=distinct domain=unconfirmed");
+    println!(
+        "listener=closed accepted=retained pidfd=exited peer=live-at-exit restart=distinct domain=unconfirmed"
+    );
     Ok(())
 }
 
 fn verify_live_handle(child: &Child, handle: &OwnedFd) -> io::Result<()> {
-    if handle_pid(handle)? != child.id() || exited(handle, 0)? {
+    if handle_pid(handle)? != child.id() as i32 || exited(handle, 0)? {
         return Err(io::Error::other("stale or mismatched pidfd"));
     }
     Ok(())
 }
 
-fn accepted_object(listener: (u64, u64), observed: io::Result<(u64, u64)>) -> io::Result<(u64, u64)> {
+fn accepted_object(
+    listener: (u64, u64),
+    observed: io::Result<(u64, u64)>,
+) -> io::Result<(u64, u64)> {
     let connected = observed?;
     if connected == listener {
         return Err(io::Error::other("listener alias"));
@@ -285,7 +296,7 @@ fn rejects_wrong_pidfd_and_false_socket_reports() -> io::Result<()> {
     let (a, ha) = Fixture::launch("--fixture-alias")?;
     let (b, hb) = Fixture::launch("--fixture")?;
     assert!(!exited(&ha, 50)? && !exited(&hb, 0)?);
-    assert_eq!(handle_pid(&ha)?, a.child.id());
+    assert_eq!(handle_pid(&ha)?, a.child.id() as i32);
     assert!(verify_live_handle(&a.child, &hb).is_err());
     assert!(a.finish(&hb, 2000).is_err());
     assert!(exited(&ha, 1000)?);
@@ -317,5 +328,10 @@ fn rejects_wrong_pidfd_and_false_socket_reports() -> io::Result<()> {
     assert!(exercise_sockets(&mut open).is_err());
     drop(open);
     assert!(exited(&h_open, 1000)?);
+
+    // A zombie is already pollable. Only after reaping does fdinfo report Pid: -1.
+    for handle in [&ha, &h_bad, &h_slow, &h_dead, &h_alias, &h_open] {
+        assert_eq!(handle_pid(handle)?, -1);
+    }
     Ok(())
 }

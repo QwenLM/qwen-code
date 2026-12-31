@@ -6,10 +6,10 @@ Delivery baseline `9b53944f256`: no process crate. Run serially from this direct
 (
 set -eo pipefail
 if [[ -n "${DOCKER_HOST:-}" ]] || [[ "$(docker context show)" != colima ]]; then exit 1; fi
-host=$(docker context inspect colima --format '{{.Endpoints.docker.Host}}')
+host=$(docker context inspect colima --format '{{.Endpoints.docker.Host}}') || exit 1
 case "$host" in unix:///*) ;; *) printf 'expected local unix socket: %s\n' "$host" >&2; exit 1 ;; esac
 image=sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c
-test "$(docker image inspect -f '{{.Architecture}} {{json (index .Config "Volumes")}} {{json (index .Config "Entrypoint")}}' "$image")" = 'arm64 null null'
+test "$(docker image inspect -f '{{.Architecture}} {{json (index .Config "Volumes")}} {{json (index .Config "Entrypoint")}}' "$image")" = 'arm64 null null' || exit 1
 id=''
 cleanup() {
   trap - EXIT INT TERM
@@ -33,8 +33,8 @@ id=$(docker create -i --pull=never --network none --read-only \
     rustc -V
     cargo -V
     tar -xf -
-    test_out=$(cargo test --frozen 2>&1) || { rc=$?; printf '%s\n' "$test_out" >&2; exit "$rc"; }
-    printf '%s\n' "$test_out" >&2
+    test_out=$(cargo test --frozen 2>&1) || { rc=$?; printf "%s\n" "$test_out" >&2; exit "$rc"; }
+    printf "%s\n" "$test_out" >&2
     case "$test_out" in
       *"test result: ok. 4 passed; 0 failed; 1 ignored;"*) ;;
       *) exit 1 ;;
@@ -42,21 +42,21 @@ id=$(docker create -i --pull=never --network none --read-only \
     cargo run --frozen
     rc=0; ./target/debug/d62-process --fixture </dev/null 3>&- 2>/dev/null || rc=$?
     [ "$rc" = 1 ]
-  ')
+  ') || exit 1
 [[ $id =~ ^[0-9a-f]{64}$ ]] || exit 1
-test "$(docker inspect -f '{{.Id}} {{.Image}} {{.State.Status}}' "$id")" = "$id $image created"
+test "$(docker inspect -f '{{.Id}} {{.Image}} {{.State.Status}}' "$id")" = "$id $image created" || exit 1
 output=$(COPYFILE_DISABLE=1 tar -cf - Cargo.toml Cargo.lock src/main.rs | docker start -ai "$id") || { rc=$?; printf '%s\n' "$output" >&2; exit "$rc"; }
 printf '%s\n' "$output"
 [[ $'\n'$output$'\n' == *$'\nlistener=closed accepted=retained pidfd=exited peer=live-at-exit restart=distinct domain=unconfirmed\n'* ]] || exit 1
 [[ "$output" != *domain=exited* ]] || exit 1
-state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$id")
+state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$id") || exit 1
 printf '%s\n' "$state"
-test "$state" = 'exited 0 false'
+test "$state" = 'exited 0 false' || exit 1
 cleanup
 )
 ```
 
-The outer Bash block runs the exact `[[ ... ]]` assertions with explicit `|| exit 1` because macOS Bash 3.2 ignores `set -e` on standalone `[[ ]]` inside a subshell. Also inside the container, `--fixture` with fd 3 closed must exit cleanly with code 1. Inside the container, the `cargo test` summary must match exactly `4 passed; 0 failed; 1 ignored` (the single ignored test is the libtest child entry), so marking a negative test `#[ignore]` fails the run. `cargo test` exercises the `supervise` lifecycle plus rejection of wrong/already-dead/too-slow handles, aliased or still-open listeners and non-zero exits. Keep the outer container timeout: `cargo test`/`cargo run` run without per-I/O deadlines and would block on a desynchronized fixture. Expect `domain=unconfirmed`, never Java authorization. This script does not force numeric PID reuse.
+The host checks exit explicitly because Bash 3.2 can ignore a failed `[[ ... ]]` under `set -e` and conditional callers can suppress `errexit`. In the container, `--fixture` with fd 3 closed must exit cleanly with code 1. The `cargo test` summary must match exactly `4 passed; 0 failed; 1 ignored` (the single ignored test is the libtest child entry), so marking a negative test `#[ignore]` fails the run. `cargo test` exercises the `supervise` lifecycle plus rejection of wrong/already-dead/too-slow handles, aliased or still-open listeners and non-zero exits. Keep the outer container timeout: `cargo test`/`cargo run` run without per-I/O deadlines and would block on a desynchronized fixture. Expect `domain=unconfirmed`, never Java authorization. This script does not force numeric PID reuse.
 
 ## Local record
 
