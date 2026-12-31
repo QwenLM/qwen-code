@@ -195,7 +195,7 @@ describe('SkillManager anchor for worktree-isolated sessions', () => {
     ]);
   });
 
-  it('never anchors above the repository when an ancestor carries a .git file', async () => {
+  it('never anchors above the bound workspace when an ancestor carries a .git file', async () => {
     const parent = createTempDir('qwen-skill-wt-escape-');
     const wsRoot = path.join(parent, 'ws');
     fs.mkdirSync(path.join(wsRoot, '.git', 'worktrees', 'x'), {
@@ -214,6 +214,35 @@ describe('SkillManager anchor for worktree-isolated sessions', () => {
     writeSkill(wsRoot, 'ws-skill');
 
     const skillManager = new SkillManager(worktreeConfig(wsRoot, wsRoot));
+
+    const baseDirs = skillManager.getSkillsBaseDirs('project');
+    expect(baseDirs).toContain(path.join(wsRoot, '.qwen', 'skills'));
+    expect(baseDirs).not.toContain(path.join(parent, '.qwen', 'skills'));
+
+    const projectSkills = await skillManager.listSkills({ level: 'project' });
+    expect(projectSkills.map((s) => s.name)).toEqual(['ws-skill']);
+  });
+
+  it('never anchors above the bound workspace on a self-referential ancestor gitfile', async () => {
+    const parent = createTempDir('qwen-skill-wt-selfref-');
+    const wsRoot = path.join(parent, 'ws');
+    const sessionDir = path.join(wsRoot, 'sessions', 'sess-1');
+    fs.mkdirSync(sessionDir, { recursive: true });
+    // The bound workspace is not a repository, so the ancestor probe that
+    // resolves the repository root adopts this planted gitfile. Its gitdir
+    // points inside itself, which is enough for the linked-worktree check to
+    // match, so only the workspace boundary keeps the anchor from moving to
+    // `parent` and loading a skill nobody in this workspace wrote.
+    fs.writeFileSync(
+      path.join(parent, '.git'),
+      `gitdir: ${path.join(parent, '.git', 'worktrees', 'x')}\n`,
+      'utf8',
+    );
+
+    writeSkill(parent, 'ancestor-skill');
+    writeSkill(wsRoot, 'ws-skill');
+
+    const skillManager = new SkillManager(worktreeConfig(wsRoot, sessionDir));
 
     const baseDirs = skillManager.getSkillsBaseDirs('project');
     expect(baseDirs).toContain(path.join(wsRoot, '.qwen', 'skills'));

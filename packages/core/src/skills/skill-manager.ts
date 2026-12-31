@@ -1178,9 +1178,9 @@ export class SkillManager {
           return configured.worktreePath;
         }
         const parent = path.dirname(cursor);
-        // Stop at the repository boundary: an ancestor `.git` planted above the
-        // bound workspace must never become the project-skills anchor.
-        if (parent === cursor || !isSubpath(repoRoot, parent)) {
+        // Stop at the bound workspace: `repoRoot` comes from the same untrusted
+        // ancestor probe, so it must not define where the walk may reach.
+        if (parent === cursor || !isSubpath(workspaceRoot, parent)) {
           return workspaceRoot;
         }
         cursor = parent;
