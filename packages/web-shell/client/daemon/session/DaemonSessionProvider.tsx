@@ -2859,6 +2859,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const standaloneAdapter = standalone
                 ? sessionAdapterRef.current
                 : undefined;
+              retained.track(effectSessionContext, targetSessionId);
               if (workspaceAdapter && effectWorkspaceCwd) {
                 nextSession = await workspaceAdapter.load(
                   client,
@@ -2893,7 +2894,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   : shouldResumeRequestedSession
                     ? 'resume'
                     : 'load';
-                retained.track(effectSessionContext, targetSessionId);
                 nextSession = await DaemonSessionClient[method](
                   client,
                   targetSessionId,
@@ -2902,8 +2902,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     : { ...restoreRequest, workspaceCwd: effectWorkspaceCwd },
                   requestClientId,
                 );
-                retained.clear();
               }
+              retained.clear();
               if (
                 standaloneAdapter ||
                 (workspaceAdapter && effectWorkspaceCwd)

@@ -5,13 +5,18 @@
  */
 // @vitest-environment jsdom
 
+import { act } from 'react';
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { expect, it, vi } from 'vitest';
+import { markNoticeDispatched } from './daemon/session/actions';
 import * as recent from './hooks/useRecentSession';
 import {
   flush,
   mockConnection,
+  mockSessionActions,
   mockWorkspace,
   renderApp,
+  testState,
 } from './test/app-fixture';
 
 it('replaces the live transcript with a single scoped history read until handoff', async () => {
@@ -92,4 +97,90 @@ it('replaces the live transcript with a single scoped history read until handoff
     1,
   );
   expect(getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the selected workspace across a retained open and manual restore from a different draft', async () => {
+  const target = { sessionId: 'session-2', workspaceCwd: '/tmp/project' };
+  const sessionContext = { kind: 'workspace', cwd: target.workspaceCwd };
+  mockConnection.sessionId = undefined;
+  mockConnection.capabilities.features = ['session_worktree_restore_v1'];
+  const workspaces = [
+    { id: 'primary', cwd: target.workspaceCwd, primary: true, trusted: true },
+    { id: 'other', cwd: '/other', primary: false, trusted: true },
+  ];
+  mockWorkspace.capabilities.workspaces = workspaces;
+  const getSessionTranscriptPage = vi.fn().mockResolvedValue({
+    ...target,
+    events: [],
+    hasMore: false,
+  });
+  const scoped = {
+    ...mockWorkspace.client.workspaceByCwd(),
+    getSessionTranscriptPage,
+  };
+  mockWorkspace.client.workspaceByCwd.mockReturnValue(scoped);
+  const error = markNoticeDispatched(
+    new DaemonHttpError(
+      409,
+      { code: 'worktree_restore_unavailable', sessionId: target.sessionId },
+      'retained',
+    ),
+  );
+  mockSessionActions.loadSession.mockImplementationOnce(async () => {
+    Object.assign(mockConnection, {
+      ...target,
+      sessionContext,
+      status: 'error',
+      retainedWorktree: target,
+    });
+    throw error;
+  });
+  const { container, rerender } = renderApp();
+  const header = () =>
+    container
+      .querySelector('[data-testid="chat-header-workspace"]')
+      ?.getAttribute('aria-label');
+  await act(async () => testState.latestSidebarOnSelectWorkspace!('/other'));
+  expect(testState.latestSidebarSelectedWorkspaceCwd).toBe('/other');
+  await act(async () => {
+    await expect(
+      testState.latestSidebarOnLoadSession!(
+        target.sessionId,
+        target.workspaceCwd,
+      ),
+    ).rejects.toBe(error);
+  });
+  rerender();
+  await flush();
+  expect(header()).toContain('project');
+  expect(getSessionTranscriptPage).toHaveBeenCalledOnce();
+
+  const restoredSession = { ...target, restoreStrategy: { kind: 'workspace' } };
+  mockSessionActions.restoreWorktreeSession.mockResolvedValueOnce(
+    restoredSession,
+  );
+  mockSessionActions.loadSession.mockImplementationOnce(async () => {
+    Object.assign(mockConnection, {
+      status: 'connected',
+      retainedWorktree: undefined,
+    });
+  });
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="retained-worktree"] button',
+      )!
+      .click(),
+  );
+  rerender();
+  await flush();
+  expect(mockSessionActions.loadSession).toHaveBeenLastCalledWith(
+    target.sessionId,
+    {
+      sessionContext,
+      workspaceCwd: target.workspaceCwd,
+      restoredSession,
+    },
+  );
+  expect(header()).toContain('project');
 });

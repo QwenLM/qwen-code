@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { requireWorkspaceSession } from '../daemon/session/session-adapter.js';
 import type {
@@ -28,6 +29,7 @@ export function useRetainedWorktree(
   actions: Pick<DaemonSessionActions, 'restoreWorktreeSession' | 'loadSession'>,
   isCurrent: () => boolean,
   onFailure: (error: unknown) => void,
+  summary?: DaemonSessionSummary,
 ) {
   const retained = connection.retainedWorktree;
   const target =
@@ -51,9 +53,13 @@ export function useRetainedWorktree(
   if (!target) return undefined;
   const { sessionId, workspaceCwd } = target;
   const key = JSON.stringify([workspaceCwd, sessionId]);
-  const canRestore = connection.capabilities?.features.includes(
-    'session_worktree_restore_v1',
-  );
+  const unavailable =
+    summary?.sessionId === sessionId &&
+    summary.workspaceCwd === workspaceCwd &&
+    summary.worktree?.canRestore === false;
+  const canRestore =
+    !unavailable &&
+    connection.capabilities?.features.includes('session_worktree_restore_v1');
   const active = () => current.current === target && isCurrent();
   async function restore() {
     if (!canRestore || !active() || pending.current.has(key)) return;

@@ -926,6 +926,7 @@ import {
   getWorktreeRestoreIntegrityError,
   isAcpChildCapacityError,
   isModelAuthRequired,
+  isRetainedWorktreeLoadError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
 import { formatWorktreeGitLockedMessage } from './daemon/session/worktree-lock-error.js';
@@ -20463,6 +20464,15 @@ export function App({
           pendingSessionContextRef.current === targetContext
         ) {
           setSidebarSwitchingSessionId(null);
+          if (
+            isAlreadyDispatched(error) &&
+            isRetainedWorktreeLoadError(error, sessionId)
+          ) {
+            // The reader owns the selection, but live callers still need the rejection.
+            composerSourceVersionRef.current += 1;
+            setPendingSessionContext(undefined);
+            throw error;
+          }
           navigationRef.current?.cancelSessionNavigation();
           setPendingSessionContext(previousPendingContext);
           if (targetContext?.kind !== 'workspace') {
@@ -20614,6 +20624,7 @@ export function App({
     navigation?.historyRevision,
     navigationRef,
     (error) => reportError(error, t('sessionsOverview.restoreWorktreeFailed')),
+    currentSessionSummary,
   );
 
   const retrySessionPreview = () => {

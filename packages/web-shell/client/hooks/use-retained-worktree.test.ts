@@ -7,12 +7,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { DaemonConnectionState } from '../daemon/session/types.js';
 import { useRetainedWorktree } from './use-retained-worktree.js';
 
 afterEach(cleanup);
 
-function fixture() {
+function fixture(summary?: DaemonSessionSummary) {
   const target = { sessionId: 'a', workspaceCwd: '/secondary' };
   const connection = {
     ...target,
@@ -33,7 +34,7 @@ function fixture() {
   const failed = vi.fn();
   const current = vi.fn(() => true);
   const hook = renderHook(
-    (state) => useRetainedWorktree(state, actions, current, failed),
+    (state) => useRetainedWorktree(state, actions, current, failed, summary),
     { initialProps: connection },
   );
   return { ...hook, actions, connection, restored, failed, current };
@@ -88,6 +89,32 @@ it('does not act on stale state or a missing capability', async () => {
   await result.current!.restore();
   expect(actions.restoreWorktreeSession).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['a', '/secondary', false],
+  ['a', '/primary', true],
+  ['b', '/secondary', true],
+] as const)(
+  'honors canRestore=false only for the matching session and workspace (%s in %s)',
+  async (sessionId, workspaceCwd, enabled) => {
+    const { result, actions } = fixture({
+      sessionId,
+      workspaceCwd,
+      worktree: {
+        path: '/removed',
+        slug: 'removed',
+        branch: 'topic',
+        worktreeRemoved: { archiveKey: 'missing' },
+        canRestore: false,
+      },
+    });
+    expect(result.current?.canRestore).toBe(enabled);
+    await act(async () => result.current!.restore());
+    expect(actions.restoreWorktreeSession).toHaveBeenCalledTimes(
+      enabled ? 1 : 0,
+    );
+  },
+);
 
 it('releases the guard after failure without retrying automatically', async () => {
   const { result, actions, failed } = fixture();

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useRef, type CSSProperties, type MutableRefObject } from 'react';
 import {
   useActions,
@@ -28,6 +29,7 @@ export function useAppRetainedWorktree(
   navigationRevision: number | undefined,
   navigationRef: MutableRefObject<{ historyRevision?: number } | undefined>,
   onFailure: (error: unknown) => void,
+  summary: DaemonSessionSummary | undefined,
 ) {
   const connection = useConnection();
   const sessionActions = useActions();
@@ -43,6 +45,7 @@ export function useAppRetainedWorktree(
       navigationRevision === navigationRef.current?.historyRevision &&
       workspace.client === clientRef.current,
     onFailure,
+    summary,
   );
 }
 
