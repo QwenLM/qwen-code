@@ -72,6 +72,7 @@ export function ManagedWorkspaceNavigation({
   search,
   revision,
   onSelectWorkspace,
+  onClearWorkspace,
   onSelectSession,
   onWorkspacesChange,
   onArtifactLibraryChange,
@@ -97,6 +98,7 @@ export function ManagedWorkspaceNavigation({
   search: string;
   revision: number;
   onSelectWorkspace?: (workspaceId: string) => void;
+  onClearWorkspace?: () => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onWorkspacesChange?: (
     workspaces: ManagedAgentWorkspace[],
@@ -172,10 +174,16 @@ export function ManagedWorkspaceNavigation({
 
   useEffect(
     () =>
-      subscribeManagedWorkspaceRefresh(provider.storageKey, () =>
-        setExternalRevision((current) => current + 1),
-      ),
-    [provider.storageKey],
+      subscribeManagedWorkspaceRefresh(provider.storageKey, (removedId) => {
+        if (removedId) {
+          setWorkspaces((current) =>
+            current.filter((item) => item.workspaceId !== removedId),
+          );
+          if (removedId === workspaceId && !sessionId) onClearWorkspace?.();
+        }
+        setExternalRevision((current) => current + 1);
+      }),
+    [provider.storageKey, workspaceId, sessionId, onClearWorkspace],
   );
 
   useEffect(() => {

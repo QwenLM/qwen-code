@@ -378,6 +378,7 @@ async function inspect(
                 '--no-optional-locks',
                 'config',
                 '--no-includes',
+                '--type=bool-or-str',
                 '--get',
                 key,
               ],
@@ -390,9 +391,14 @@ async function inspect(
               },
             ),
           )
-          .trim();
-        if (/^(true|false|input)$/i.test(value)) {
-          carried.push(`\t${key.slice(5)} = ${value.toLowerCase()}`);
+          .trim()
+          .toLowerCase();
+        if (
+          value === 'true' ||
+          value === 'false' ||
+          (key === 'core.autocrlf' && value === 'input')
+        ) {
+          carried.push(`\t${key.slice(5)} = ${value}`);
         }
       } catch {
         // Unset or non-boolean setting: keep the safe default.

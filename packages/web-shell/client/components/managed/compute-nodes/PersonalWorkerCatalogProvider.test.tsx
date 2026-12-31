@@ -597,14 +597,23 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       });
       await flushMicrotasks();
       expect(refresh).toHaveBeenCalledTimes(2);
+      expect(refresh.mock.calls.flat().filter(Boolean)).toEqual([]);
       expect(latest.workspaces).toEqual([]);
+
+      // A new binding may not be visible in list responses yet.
+      await act(async () => {
+        latest.notifyWorkspaceBound(ws);
+      });
+      await flushMicrotasks();
+      expect(latest.workspaces).toEqual([ws]);
 
       succeed = true;
       await act(async () => {
         await remove();
       });
       await flushMicrotasks();
-      expect(refresh).toHaveBeenCalledTimes(3);
+      expect(refresh).toHaveBeenCalledTimes(4);
+      expect(refresh).toHaveBeenLastCalledWith(ws.workspaceId);
       expect(latest.workspaces).toEqual([]);
     } finally {
       unsubscribe();

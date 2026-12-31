@@ -628,16 +628,33 @@ describe('personal worker workspace Git', () => {
       await symlink('target.txt', join(root, 'link'));
       git('add', '-A');
       git('commit', '-qm', 'seed');
-      git('config', 'core.filemode', 'false');
       git('config', 'core.symlinks', 'false');
       await chmod(join(root, 'run.sh'), 0o644);
       await unlink(join(root, 'link'));
       await writeFile(join(root, 'link'), 'target.txt');
-      const status = await read('status');
-      expect(status.status).toBe(200);
-      expect(JSON.parse(status.body!).changed).toBe(0);
+      for (const value of ['false', 'off', 'no', '0']) {
+        git('config', 'core.filemode', value);
+        const diff = await read('diff');
+        expect(diff.status).toBe(200);
+        expect(JSON.parse(diff.body!)).toMatchObject({
+          changed: 0,
+          diff: '',
+        });
+      }
+      git('config', 'core.filemode', 'yes');
+      expect(JSON.parse((await read()).body!).changed).toBe(1);
     },
   );
+  it('preserves core.autocrlf=input when comparing CRLF worktree content', async () => {
+    git('config', 'core.autocrlf', 'input');
+    await writeFile(join(root, 'a.txt'), 'before\n');
+    git('add', 'a.txt');
+    git('commit', '-qm', 'seed');
+    await writeFile(join(root, 'a.txt'), 'after\r\n');
+    const patch = JSON.parse((await read('diff')).body!).diff;
+    expect(patch).toContain('+after\n');
+    expect(patch).not.toContain('\r');
+  });
   it('honours repository -diff attributes so large marked files stay binary in previews', async () => {
     await writeFile(join(root, 'big.txt'), 'x'.repeat(200_000) + '\n');
     await writeFile(join(root, 'special.txt'), 'keep\n');
