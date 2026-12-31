@@ -47,11 +47,11 @@ because it only means something next to them. Without them the same sessions are
 listed directly under the workspace, and a collapsed state stored for Ungrouped
 is ignored while its header is hidden.
 
-A sub-session created by a scheduled run is listed with that run. Its parent is
-in the task's section, so in any other section it would appear as a top-level
-session, and without the Ungrouped header it would be indistinguishable from a
-session the user started. Colored and manually grouped sessions keep their
-current placement.
+A sub-session created by a scheduled run is listed with that run, nested under
+it. That holds in the task's section and in a color or named group the run was
+placed in. In any other section it would appear as a top-level session, and
+without the Ungrouped header it would be indistinguishable from a session the
+user started. A sub-session with a color or group of its own stays there.
 
 ### Scheduled tasks start collapsed
 
@@ -70,12 +70,14 @@ collapsed groups and workspaces already do.
 
 ### What the header says
 
-The header shows the task title, the runs that need the user, the number of
-runs, and a chevron. The hint reuses the tags of the rows, with a count: for
-example "1 Approval" and "2 Continue". It covers approvals, questions, and
-interrupted runs. Its accessible name and tooltip are the existing "N sessions
-waiting for you". Failed runs are not counted: the state persists until the next
-turn, so one old failure would keep the hint on forever.
+The header shows the task title, the sessions that need the user, the number of
+runs, and a chevron. A run's sub-sessions are hidden along with it, so the hint
+counts them too; the number of runs does not. The hint reuses the tags of the
+rows, with a count: for example "1 Approval" and "2 Continue". It covers
+approvals, questions, and interrupted sessions. Its accessible name and tooltip
+are the existing "N sessions waiting for you". Failed sessions are not counted:
+the state persists until the next turn, so one old failure would keep the hint
+on forever.
 
 ### Run titles
 
@@ -94,6 +96,8 @@ and dots also start at 30px, in a 14px slot, so every group title starts at
 offset is applied to the list, so tree, touch, and selection rows move together,
 and it uses logical properties for right-to-left languages. Group titles use the
 weight and color of session rows.
+
+Rows on other hosts use the same compact tree geometry as the focused host.
 
 The Working fold and the date groups of the activity view use the same header
 and follow the same rule.
@@ -126,7 +130,8 @@ and follow the same rule.
 - With a color or named group, the Ungrouped header is present and comes before
   scheduled tasks.
 - A task opened by the user is still open after a reload.
-- The header of a collapsed task shows how many of its runs need the user.
+- The header of a collapsed task shows how many of its runs and their
+  sub-sessions need the user.
 - Runs inside a task show their time only; a renamed run shows its name.
 - Group titles, the sessions inside them, and their "Show more" button start at
   the same position.

@@ -495,7 +495,7 @@ export function createJavaManagedAgentProvider(
     request: {
       agentId: string;
       modelId?: string;
-      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningEffort;
+      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningSelection;
       memoryStoreId?: string;
       workspaceId: string;
       cwdRelative: string;
@@ -1222,7 +1222,12 @@ export function createJavaManagedAgentProvider(
                     (effort) => !reasoningEffort(effort),
                   ) ||
                   new Set(item.reasoningEfforts).size !==
-                    item.reasoningEfforts.length)),
+                    item.reasoningEfforts.length)) ||
+              (item.reasoning !== undefined &&
+                (typeof item.reasoning?.canDisable !== 'boolean' ||
+                  typeof item.reasoning.toggleOnly !== 'boolean' ||
+                  (item.reasoning.defaultEffort !== undefined &&
+                    !reasoningEffort(item.reasoning.defaultEffort)))),
           ) ||
           new Set(result.models.map((item) => item.modelId)).size !==
             result.models.length
@@ -1235,11 +1240,18 @@ export function createJavaManagedAgentProvider(
             : {}),
           modelSelection: selection,
           models: result.models.map(
-            ({ modelId, label, contextWindowSize, reasoningEfforts }) => ({
+            ({
+              modelId,
+              label,
+              contextWindowSize,
+              reasoningEfforts,
+              reasoning,
+            }) => ({
               modelId,
               label,
               ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
               ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+              ...(reasoning !== undefined ? { reasoning } : {}),
             }),
           ),
         };

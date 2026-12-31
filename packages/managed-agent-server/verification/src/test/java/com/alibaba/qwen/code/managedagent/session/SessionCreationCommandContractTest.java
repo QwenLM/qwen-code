@@ -78,6 +78,7 @@ class SessionCreationCommandContractTest {
         assertThat(command.delegation()).isNull();
         assertThat(command.disabledSkills()).isNull();
         assertThat(command.directModel()).isNull();
+        assertThat(command.modelReasoningSupported()).isFalse();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
         assertThat(SessionCreationCommand.builder().requestedToolProfile("workspace-external-files/1").build().requestedToolProfile())
@@ -99,13 +100,15 @@ class SessionCreationCommandContractTest {
                 .containsExactly("export");
         var directModel = new DirectModelSelection("model", null, null, null);
         assertThat(SessionCreationCommand.builder().directModel(directModel).build().directModel()).isSameAs(directModel);
+        assertThat(SessionCreationCommand.builder().modelReasoningSupported(true).build().modelReasoningSupported())
+                .isTrue();
         var extensionSelection = new ExtensionPackages.Selection() { };
         assertThat(SessionCreationCommand.builder().extensionSelection(extensionSelection).build().extensionSelection())
                 .isSameAs(extensionSelection);
         var delegation = new DelegationOrigin("session", "run", Set.of("person"));
         assertThat(SessionCreationCommand.builder().delegation(delegation).build().delegation())
                 .isEqualTo(delegation);
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(35);
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(36);
     }
 
     @Test

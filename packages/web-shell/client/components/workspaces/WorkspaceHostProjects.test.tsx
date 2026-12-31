@@ -64,6 +64,7 @@ vi.mock('../../config/workspace-hosts', async () => {
 
 import { DaemonClient } from '@qwen-code/sdk/daemon';
 import { DaemonTargetProvider } from '../../config/daemon-target';
+import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { rememberRemoteConnection } from '../../config/remote-connections';
 import {
   readWorkspaceHosts,
@@ -405,6 +406,11 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     expect(openSession).not.toHaveBeenCalled();
     const child = task.querySelector<HTMLElement>('[title="Review one PR"]')!;
     expect(child.getAttribute('data-session-tree-depth')).toBe('1');
+    // Same geometry as the focused host: the toggle sits in the run's gutter
+    // and the child's title lines up with the run's.
+    for (const treeRow of [row, child]) {
+      expect(treeRow.classList).toContain(sidebarStyles.compactTreeRow);
+    }
     act(() => child.click());
     expect(openSession).toHaveBeenCalledWith(
       'https://host-t.example',

@@ -122,8 +122,10 @@ import { ModeIcon } from './ModeIcon';
 import {
   ApprovalModeContent,
   ApprovalModeMeasurements,
+  buildApprovalMenuFooterAction,
   getApprovalModeItems,
   getModeLabel,
+  type ComposerApprovalMenuAction,
 } from './ChatEditor-approval-mode';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
@@ -284,6 +286,8 @@ const ACTIVE_TOOLBAR_ACTION_SET = new Set<ComposerToolbarAction>(
   ACTIVE_TOOLBAR_ACTIONS,
 );
 
+export type { ComposerApprovalMenuAction };
+
 interface ChatEditorProps {
   onSubmit: (
     text: string,
@@ -330,6 +334,7 @@ interface ChatEditorProps {
   onClearQueuedMessages?: () => boolean;
   currentMode?: string;
   availableModes?: readonly string[];
+  approvalMenuAction?: ComposerApprovalMenuAction;
   planMode?: boolean;
   modeControlsDisabled?: boolean;
   planControlsDisabled?: boolean;
@@ -1403,6 +1408,7 @@ export const ChatEditor = memo(
       onPopQueuedMessages,
       currentMode = 'default',
       availableModes = EXECUTION_APPROVAL_MODES,
+      approvalMenuAction,
       planMode = false,
       modeControlsDisabled = false,
       planControlsDisabled = modeControlsDisabled,
@@ -2175,10 +2181,12 @@ export const ChatEditor = memo(
     const planDescriptionId = useId();
     const workflowChipDescriptionId = useId();
     const workflowSwitchDescriptionId = useId();
-    const modeItems = useMemo(
-      () => getApprovalModeItems(availableModes, t),
-      [availableModes, t],
-    );
+    const modeItems = useMemo(() => {
+      const items = getApprovalModeItems(availableModes, t);
+      return modeControlsDisabled
+        ? items.map((item) => ({ ...item, disabled: true }))
+        : items;
+    }, [availableModes, modeControlsDisabled, t]);
     const modeItemIds = modeItems.map((item) => item.id).join(',');
     const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
     // Focus held by the mode control is recorded rather than read back: the
@@ -2187,7 +2195,11 @@ export const ChatEditor = memo(
     // as does a popover row whose row unmounts. Any focus inside the control
     // sets this; a blur that lands on another element ends the ownership, one
     // that lands nowhere (the body) does not.
-    const modeControlGone = modeControlsDisabled || availableModes.length === 0;
+    const approvalMenuActionEnabled =
+      Boolean(approvalMenuAction) && !approvalMenuAction?.disabled;
+    const modeControlGone =
+      (modeControlsDisabled || availableModes.length === 0) &&
+      !approvalMenuActionEnabled;
     const modeControlHadFocusRef = useRef(false);
     // The control's last focused element — the trigger or a popover row. A
     // changed row set is not itself a loss: a widening, or a narrowing that
@@ -3620,6 +3632,7 @@ export const ChatEditor = memo(
               }}
               onSelect={handleModeSelect}
               onSelectCloseAutoFocus={core.focus}
+              footerAction={buildApprovalMenuFooterAction(approvalMenuAction)}
               tooltip={modeLabel}
               trigger={
                 <button

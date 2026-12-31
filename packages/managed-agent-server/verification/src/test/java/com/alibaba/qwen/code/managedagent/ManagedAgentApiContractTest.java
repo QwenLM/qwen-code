@@ -398,6 +398,7 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.WebShellModelContext.class,
                             List.of("WebShellModelContext")),
                     entry(ApiModels.WebShellModelOption.class, List.of("WebShellModelOption")),
+                    entry(ApiModels.WebShellModelReasoning.class, List.of("WebShellModelReasoning")),
                     entry(ApiModels.WebShellModelSelection.class, List.of("WebShellModelSelection")),
                     entry(ApiModels.WebShellSessionApprovalRequest.class, List.of("WebShellSessionApprovalRequest")),
                     entry(ApiModels.WebShellSessionApproval.class, List.of("WebShellSessionApproval")),
