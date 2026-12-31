@@ -97,6 +97,12 @@ export interface ClassifierResult {
    * represents infrastructure failure rather than policy judgement.
    */
   unavailable?: boolean;
+  /**
+   * True only for failures that prove the classifier service is unhealthy
+   * (stage deadlines, transport errors, invalid replies). False for
+   * cancellation, context overflow and prompt construction, and absent when
+   * no stage signal is passed. A subset of `unavailable`.
+   */
   serviceFailure?: boolean;
   /** Which stage produced the final verdict. */
   stage: 'fast' | 'thinking' | 'main';
@@ -445,7 +451,8 @@ function failUnavailable(
   // Log the underlying error so operators can distinguish timeout / API /
   // schema-validation / context-overflow failure modes when AUTO mode
   // starts routing every call to manual approval. The public `ClassifierResult`
-  // only carries the sanitized `reason` and `unavailable` flag.
+  // carries the sanitized `reason`, `unavailable`, and the stricter
+  // `serviceFailure` subset that drives classifier health.
   debugLogger.warn(
     `failUnavailable stage=${stage} model=${model} ` +
       `durationMs=${Date.now() - startedAt} ` +
