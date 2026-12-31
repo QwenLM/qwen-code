@@ -42,6 +42,8 @@ export default {
     'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا.',
   'Media upload failed. No video generation request was sent.':
     'تعذّر رفع الوسائط. لم يُرسل أي طلب لإنشاء فيديو.',
   'Video submission timed out.': 'انتهت مهلة إرسال طلب الفيديو.',

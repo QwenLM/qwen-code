@@ -28,6 +28,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   run_shell_command: 'Shell',
   todo_write: 'TodoList',
   get_goal: 'Goal',
+  get_worker_info: 'WorkerInfo',
   update_goal: 'UpdateGoal',
   propose_goal: 'ProposeGoal',
   save_memory: 'SaveMemory',
@@ -771,6 +772,36 @@ export function getShellToolSemanticDescription(tool: ACPToolCall): string {
   return getStringArg(tool.args, 'description');
 }
 
+// describeCommand has already matched a literal lowercase sleep command.
+export function getWaitReason(tool: ACPToolCall): string | undefined {
+  const description = getShellToolSemanticDescription(tool).replace(
+    /\s+/g,
+    ' ',
+  );
+  const command = getStringArg(tool.args, 'command').replace(/\s+/g, ' ');
+  if (!command || !/[^\s\p{Default_Ignorable_Code_Point}]/u.test(description))
+    return undefined;
+  const core = command.split(' #', 1)[0];
+  const normalizeEcho = (text: string) =>
+    text.replaceAll('`', '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const candidate = normalizeEcho(description).replace(
+    /^(?:shell(?: command| 命令)?|bash|run_shell_command|execute_command|运行命令|執行命令)(?: ?[:：] ?| )/,
+    '',
+  );
+  if (!candidate.startsWith(core)) return description;
+  let suffix = candidate.slice(core.length);
+  const directory = getStringArg(tool.args, 'directory');
+  const marker = ` ${normalizeEcho(`[in ${directory}]`)}`;
+  if (directory && suffix.startsWith(marker)) {
+    suffix = suffix.slice(marker.length);
+  } else {
+    suffix = suffix.replace(/^ \[in (?:[a-z]:|\.{1,2}|~)?[/\\][^\]]*\]/, '');
+  }
+  return /^(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(suffix)
+    ? undefined
+    : description;
+}
+
 /**
  * The exec tool's JavaScript source, kept verbatim: it is the call's whole
  * payload, so newlines and indentation must survive (getStringArg would
@@ -783,10 +814,7 @@ export function getExecSource(tool: ACPToolCall): string | undefined {
 }
 
 export function extractText(tool: ACPToolCall): string | null {
-  if (!tool.content) {
-    return extractRawOutputText(tool.rawOutput);
-  }
-  for (const b of tool.content) {
+  for (const b of tool.content ?? []) {
     if (b.type === 'content' && b.content?.text) return b.content.text;
   }
   return extractRawOutputText(tool.rawOutput);
@@ -882,6 +910,13 @@ export function getToolResultSummary(tool: ACPToolCall): string {
       (extractRawOutputText(tool.rawOutput) ?? '').trim(),
     );
     if (rawSummary) return rawSummary;
+
+    const text = extractText(tool);
+    if (!text) return '';
+    return (
+      parseGrepSummary(text.trim()) ??
+      `${text.split('\n').filter((line) => line.trim()).length} result(s)`
+    );
   }
 
   if (isAdvisorToolName(name)) {
@@ -915,14 +950,6 @@ export function getToolResultSummary(tool: ACPToolCall): string {
     if (lineCount > 3) return `${lineCount} lines of output`;
     const firstLine = lines[0] || '';
     return truncateText(firstLine, 80);
-  }
-
-  if (name === 'grep_search' || name === 'grep' || name === 'search') {
-    const summary = parseGrepSummary(text.trim());
-    if (summary) return summary;
-
-    const matchCount = lines.filter((l) => l.trim()).length;
-    return `${matchCount} result(s)`;
   }
 
   if (
@@ -1056,9 +1083,11 @@ function stripToolTitlePrefix(toolName: string, title: string): string | null {
 }
 
 function parseGrepSummary(text: string): string | null {
-  if (text === 'No matches found') return text;
-  if (/^Found \d+ match(?:es)?(?: \(truncated\))?$/.test(text)) return text;
-  return null;
+  return /^(?:No matches found|(?:Error: )?Search incomplete|Found \d+ match(?:es)?(?: \((?:truncated(?:, incomplete)?|incomplete)\))?)$/.test(
+    text,
+  )
+    ? text
+    : null;
 }
 
 function getDescriptionFromArgs(

@@ -36,6 +36,7 @@ import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { Clock } from 'lucide-react';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
@@ -2829,6 +2830,8 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               <ThinkingDoneIcon />
+            ) : commands?.every(({ seconds }) => seconds !== undefined) ? (
+              <Clock size={14} />
             ) : commands ? (
               <Spinner className="size-[14px] motion-reduce:animate-none" />
             ) : summaryIconTool ? (
@@ -2857,7 +2860,7 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               t('thinking.running')
             ) : commands ? (
-              <LiveCommandSummary tools={commands} />
+              <LiveCommandSummary commands={commands} />
             ) : singleTool ? (
               <SingleToolSummary
                 hideDescription={

@@ -6,6 +6,10 @@
 
 import type { HookRunner } from '@qwen-code/qwen-code-core/hooks/hookRunner.js';
 import { resolveCommandHookTimeoutMs } from '@qwen-code/qwen-code-core/hooks/hook-timeout.js';
+import {
+  resolveSessionExecutionPolicy,
+  wrapCommandWithExecutionPolicy,
+} from '@qwen-code/qwen-code-core/services/shell-execution-policy.js';
 import type {
   CommandHookConfig,
   HookExecutionResult,
@@ -33,18 +37,38 @@ export async function executeManagedExtensionCommandHook(
 ): Promise<HookExecutionResult> {
   const startedAt = Date.now();
   signal.throwIfAborted();
-  const { executable, args, env } = runner.commandInvocation(
-    config,
-    input,
-    environment,
-  );
+  const invocation = runner.commandInvocation(config, input, environment);
+  const cwd = invocation.cwd ?? input.cwd;
+  let wrapped: ReturnType<typeof wrapCommandWithExecutionPolicy>;
+  try {
+    const policy = resolveSessionExecutionPolicy(undefined, input.cwd);
+    wrapped = wrapCommandWithExecutionPolicy(
+      {
+        executable: invocation.executable,
+        args: invocation.args,
+        cwd,
+        env: invocation.env,
+      },
+      policy,
+    );
+  } catch (error) {
+    return {
+      hookConfig: config,
+      eventName: input.hook_event_name as HookEventName,
+      success: false,
+      outcome: 'non_blocking_error',
+      error: error instanceof Error ? error : new Error(String(error)),
+      processTreeDrained: true,
+      duration: Date.now() - startedAt,
+    };
+  }
   const { child, ownerId } = await owners.start({
     sessionId,
     configRevision,
-    executable,
-    args,
-    env,
-    cwd: input.cwd,
+    executable: wrapped.executable,
+    args: wrapped.args,
+    env: wrapped.env,
+    cwd,
     onSpawned: () => onStage?.('spawned'),
   });
   onStage?.('started');
