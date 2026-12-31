@@ -211,6 +211,10 @@ export const RU_PART6: Record<
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) =>
     `Выполнено ${v?.count ?? 0} ${ruPlural(v?.count, 'инструмент', 'инструмента', 'инструментов')}`,
+  'toolGroup.issue.first': 'К первой проблеме',
+  'toolGroup.issue.timeout': (v) => `Тайм-аутов: ${v?.count}`,
+  'toolGroup.summary.nonShellTimeout': (v) =>
+    `Тайм-аутов вне Shell: ${v?.count}`,
   'toolGroup.summary.nonShellFailed': (v) => `Ошибок вне Shell: ${v?.count}`,
   'toolGroup.summary.successfulFiles': (v) =>
     `${v?.text} (Успешно: ${v?.prefix ?? ''}${v?.count} ${ruPlural(v?.count, 'файл', 'файла', 'файлов')})`,

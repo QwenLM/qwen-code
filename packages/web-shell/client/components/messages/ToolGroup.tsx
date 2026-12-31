@@ -38,6 +38,7 @@ import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
+import { collectToolIssues, ToolIssue } from './ToolIssue';
 import { fileAction, summarizeToolOutcomes } from './tool-outcome-summary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
 import {
@@ -57,6 +58,7 @@ import { useMonitorDetails } from '../../monitorDetailsContext';
 import { useWorkflowDetails } from '../../workflowDetailsContext';
 import {
   REVEAL_REMOUNT_GRACE_MS,
+  useToolRevealFollowPause,
   useToolRevealRequest,
   useToolRevealStore,
 } from '../../toolRevealContext';
@@ -1265,6 +1267,7 @@ function formatOutcomeSummary(
   tools: ACPToolCall[],
   t: ReturnType<typeof useI18n>['t'],
   outcomes: NonNullable<ReturnType<typeof summarizeToolOutcomes>>,
+  timedOut = 0,
 ) {
   const entries = collectCompletedToolSummaryEntries(tools, t, false, true);
   const parts = entries.map(({ kind, text }) => {
@@ -1277,13 +1280,22 @@ function formatOutcomeSummary(
       prefix: outcomes.partial[kind] ? '≥' : '',
     });
   });
-  if (outcomes.failed)
+  if (outcomes.failed > timedOut)
     parts.push(
       t(
         outcomes.separateShellFailures
           ? 'toolGroup.summary.nonShellFailed'
           : 'runningCommands.history.failed',
-        { count: outcomes.failed },
+        { count: outcomes.failed - timedOut },
+      ),
+    );
+  if (timedOut)
+    parts.push(
+      t(
+        outcomes.separateShellFailures
+          ? 'toolGroup.summary.nonShellTimeout'
+          : 'toolGroup.issue.timeout',
+        { count: timedOut },
       ),
     );
   if (outcomes.cancelled)
@@ -1670,6 +1682,8 @@ export const ToolLine = memo(function ToolLine({
     useState(false);
   const [expanded, setExpanded] = useState(
     () =>
+      // The first scroll must measure the revealed row with its details mounted.
+      !!revealSeq ||
       isForcedExpanded ||
       (!summaryOnly && shouldAutoExpand(tool) && !locksPendingEditApproval),
   );
@@ -2637,6 +2651,24 @@ export const ToolGroup = memo(function ToolGroup({
     setChatExpanded(true);
     setReveal({ callId, seq: ++revealSequence.current });
   };
+  const pauseFollow = useToolRevealFollowPause();
+  const locateTool = (callId: string) => {
+    const summary = revealTargetRef.current;
+    pauseFollow?.();
+    revealTool(callId);
+    requestAnimationFrame(() => {
+      const target = Array.from(
+        summary?.parentElement?.querySelectorAll<HTMLElement>(
+          '[data-transcript-tool-call-id]',
+        ) ?? [],
+      ).find((row) => row.dataset.transcriptToolCallId === callId);
+      if (!target) return;
+      (
+        target.querySelector<HTMLElement>(':scope > [role="button"]') ?? summary
+      )?.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'center' });
+    });
+  };
   useToolRevealRequest(
     (callId) => tools.some((tool) => toolContainsCallId(tool, callId)),
     revealTool,
@@ -2710,6 +2742,18 @@ export const ToolGroup = memo(function ToolGroup({
     const compactShellHistory =
       import.meta.env.MODE !== 'transcript' &&
       hasCompactShellHistory(history, showGroupContent);
+    const issue =
+      import.meta.env.MODE !== 'transcript' &&
+      transcriptRenderMode === 'interactive' &&
+      !detailLoader &&
+      (!showGroupContent || outcomes?.failed) &&
+      !opensToolDetails &&
+      (!singleMcpSummary || streamingThought)
+        ? collectToolIssues(
+            tools,
+            outcomes?.separateShellFailures ?? compactShellHistory,
+          )
+        : undefined;
     return (
       <div
         className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
@@ -2801,7 +2845,7 @@ export const ToolGroup = memo(function ToolGroup({
                 workspaceCwd={workspaceCwd}
               />
             ) : outcomes ? (
-              formatOutcomeSummary(tools, t, outcomes)
+              formatOutcomeSummary(tools, t, outcomes, issue?.timedOut)
             ) : (
               formatToolGroupSummary(
                 tools,
@@ -2844,8 +2888,11 @@ export const ToolGroup = memo(function ToolGroup({
           <ShellHistory
             history={history}
             expanded={showGroupContent}
-            reveal={revealTool}
+            reveal={locateTool}
           />
+        )}
+        {!showGroupContent && issue && (
+          <ToolIssue issue={issue} counted={!!outcomes} reveal={locateTool} />
         )}
         {(showGroupContent || hasMcpApp || hasWorkflow) && (
           <div

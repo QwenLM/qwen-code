@@ -1,6 +1,6 @@
 .compactContainer {
   display: grid;
-  grid-template-columns: minmax(0, max-content) max-content;
+  grid-template-columns: minmax(0, max-content) fit-content(50%);
   align-items: center;
   column-gap: 8px;
 }
@@ -10,7 +10,7 @@
 }
 
 .compact {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .compact,

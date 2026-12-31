@@ -5625,6 +5625,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tool.status.failed': '執行失敗',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
+  'toolGroup.issue.first': '前往第一個異常',
+  'toolGroup.issue.timeout': (v) => `逾時 ${v?.count}`,
+  'toolGroup.summary.nonShellTimeout': (v) => `非 Shell 工具逾時 ${v?.count}`,
   'toolGroup.summary.nonShellFailed': (v) => `非 Shell 工具失敗 ${v?.count}`,
   'toolGroup.summary.successfulFiles': (v) =>
     `${v?.text}（成功 ${v?.prefix ?? ''}${v?.count} 個檔案）`,
