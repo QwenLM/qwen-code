@@ -332,10 +332,6 @@ export async function sessionReport(
   assertCurrent();
   let lock: Awaited<ReturnType<typeof lockDraft>> | undefined;
   if (method === 'PUT' || method === 'DELETE') {
-    if (!reportDirectory(file)) {
-      assertCurrent();
-      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    }
     lock = await lockDraft(file);
   }
   try {

@@ -8,11 +8,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
 
-export function reportDraftPath(projectDir: string, id: string) {
-  if (!/^[0-9a-f-]{32,36}(-agent-[a-z0-9_.-]+)?$/i.test(id))
-    throw new Error('Invalid report session');
+const REPORT_SESSION_ID_PATTERN = /^[0-9a-f-]{32,36}(-agent-[a-z0-9_.-]+)?$/i;
+
+export function reportDraftPathIfAddressable(
+  projectDir: string,
+  id: string,
+): string | undefined {
+  if (!REPORT_SESSION_ID_PATTERN.test(id)) return undefined;
   const key = id.length === 36 ? id.toLowerCase() : id;
   return path.join(projectDir, 'report-drafts', `${key}.json`);
+}
+
+export function reportDraftPath(projectDir: string, id: string) {
+  const file = reportDraftPathIfAddressable(projectDir, id);
+  if (!file) throw new Error('Invalid report session');
+  return file;
 }
 
 export function reportDirectory(file: string) {
@@ -122,17 +132,68 @@ async function acquireDraftLock(file: string, waitForRelease: boolean) {
   };
 }
 
-export function lockDraft(file: string) {
-  return acquireDraftLock(file, false);
+function removeEmptyDraftDir(file: string) {
+  try {
+    fs.rmdirSync(path.dirname(file));
+  } catch {
+    // The directory is no longer empty or was already removed.
+  }
+}
+
+function withReleaseDirCleanup<
+  T extends Awaited<ReturnType<typeof acquireDraftLock>>,
+>(file: string, lock: T) {
+  return {
+    assertHeld: () => lock.assertHeld(),
+    async release() {
+      try {
+        await lock.release();
+      } finally {
+        removeEmptyDraftDir(file);
+      }
+    },
+  };
+}
+
+export async function lockDraft(file: string) {
+  const dir = path.dirname(file);
+  let createdDir = false;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (!reportDirectory(file)) {
+        await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+        createdDir = true;
+      }
+      const lock = await acquireDraftLock(file, false);
+      return createdDir ? withReleaseDirCleanup(file, lock) : lock;
+    } catch (error) {
+      lastError = error;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        if (createdDir) removeEmptyDraftDir(file);
+        throw error;
+      }
+    }
+  }
+  if (createdDir) removeEmptyDraftDir(file);
+  throw lastError;
 }
 
 export async function lockDraftForCleanup(file: string) {
   // A first save uses this directory to take the same lock.
-  if (!reportDirectory(file)) {
-    await fs.promises.mkdir(path.dirname(file), {
-      recursive: true,
-      mode: 0o700,
-    });
+  let createdDir = false;
+  try {
+    if (!reportDirectory(file)) {
+      createdDir =
+        (await fs.promises.mkdir(path.dirname(file), {
+          recursive: true,
+          mode: 0o700,
+        })) !== undefined;
+    }
+    const lock = await acquireDraftLock(file, true);
+    return createdDir ? withReleaseDirCleanup(file, lock) : lock;
+  } catch (error) {
+    if (createdDir) removeEmptyDraftDir(file);
+    throw error;
   }
-  return acquireDraftLock(file, true);
 }

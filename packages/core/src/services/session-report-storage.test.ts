@@ -10,8 +10,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   lockDraft,
+  lockDraftForCleanup,
   removeReportDraftTemps,
   reportDraftPath,
+  reportDraftPathIfAddressable,
 } from './session-report-storage.js';
 
 const uuid = '550e8400-e29b-41d4-a716-446655440206';
@@ -42,6 +44,7 @@ it('normalizes plain UUID ids without changing agent ids', () => {
   expect(() => reportDraftPath(root, 'z'.repeat(36))).toThrow(
     'Invalid report session',
   );
+  expect(reportDraftPathIfAddressable(root, 'deferred')).toBeUndefined();
 });
 
 it('holds the directory identity until release and removes its lock', async () => {
@@ -71,6 +74,24 @@ it('does not release a lock acquired in a replacement directory', async () => {
     await second.release().catch(() => {});
   }
   expect(fs.existsSync(`${file}.lock`)).toBe(false);
+});
+
+it('removes the draft directory it created when a cleanup lock is released', async () => {
+  const file = reportDraftPath(root, uuid);
+  const dir = path.dirname(file);
+  const lock = await lockDraftForCleanup(file);
+  expect(fs.existsSync(dir)).toBe(true);
+  await lock.release();
+  expect(fs.existsSync(dir)).toBe(false);
+});
+
+it('keeps a preexisting draft directory when a cleanup lock is released', async () => {
+  const file = reportDraftPath(root, uuid);
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir);
+  const lock = await lockDraftForCleanup(file);
+  await lock.release();
+  expect(fs.existsSync(dir)).toBe(true);
 });
 
 it('cleans only atomic temp files belonging to the draft', async () => {

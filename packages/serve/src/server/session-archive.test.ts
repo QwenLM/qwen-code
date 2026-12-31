@@ -1972,6 +1972,69 @@ describe('deleteDaemonSessions', () => {
     ).toBe(false);
   });
 
+  it('deletes attachments after transcript removal when deletion cleanup fails', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440190';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const transcript = sessionPath(workspaceDir, sessionId, 'active');
+    const service = new SessionService(workspaceDir);
+    vi.spyOn(service, 'removeSession').mockImplementation(async () => {
+      fs.rmSync(transcript, { force: true });
+      throw new Error('cleanup failed');
+    });
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service,
+      bridge: {
+        closeSession: vi.fn().mockResolvedValue(undefined),
+        deleteSessionAttachments,
+      },
+      coordinator: new SessionArchiveCoordinator(),
+    });
+
+    expect(result).toEqual({
+      removed: [],
+      notFound: [],
+      errors: [
+        {
+          sessionId,
+          error: expect.stringContaining('cleanup failed'),
+        },
+      ],
+    });
+    expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
+    expect(fs.existsSync(transcript)).toBe(false);
+  });
+
+  it('deletes attachments when orphan cleanup fails after transcript removal', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440191';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const transcript = sessionPath(workspaceDir, sessionId, 'active');
+    const service = new SessionService(workspaceDir);
+    vi.spyOn(service, 'removeSession').mockImplementation(async () => {
+      fs.rmSync(transcript, { force: true });
+      throw new Error('cleanup failed');
+    });
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      deleteDaemonSessionIfOrphan({
+        sessionId,
+        service,
+        bridge: {
+          killSession: vi.fn().mockResolvedValue(true),
+          getSessionSummary: vi.fn(),
+          markSessionCatalogChanged: vi.fn(),
+          deleteSessionAttachments,
+        },
+        coordinator: new SessionArchiveCoordinator(),
+      }),
+    ).rejects.toThrow('cleanup failed');
+    expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
+    expect(fs.existsSync(transcript)).toBe(false);
+  });
+
   it('keeps a busy session intact when delete requires idle', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440171';
     writeSessionFile(workspaceDir, sessionId, 'active');

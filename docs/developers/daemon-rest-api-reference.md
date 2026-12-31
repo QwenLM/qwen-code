@@ -90,6 +90,20 @@ matching `retry_status` SSE frames (`active: true` while retrying, `active: fals
 when cleared). The state is in-memory only and never persisted. Call
 `POST /session/:id/retry-now` to skip the active wait.
 
+## Session reports
+
+| Operation                                                                                  | Capability | Scope                 | TypeScript SDK             |
+| ------------------------------------------------------------------------------------------ | ---------- | --------------------- | -------------------------- |
+| [`GET /session/:id/report`](./qwen-serve-protocol.md#get-sessionidreport)                  | —          | `persisted-workspace` | `DaemonClient.loadSession` |
+| [`PUT /session/:id/report`](./qwen-serve-protocol.md#put-sessionidreport)                  | —          | `persisted-workspace` | `DaemonClient.loadSession` |
+| [`DELETE /session/:id/report`](./qwen-serve-protocol.md#delete-sessionidreport)            | —          | `persisted-workspace` | `DaemonClient.loadSession` |
+| [`POST /session/:id/report/preview`](./qwen-serve-protocol.md#post-sessionidreportpreview) | —          | `persisted-workspace` | `DaemonClient.loadSession` |
+
+The report routes are also exposed on the nested `DaemonClient.sessionReport`
+client (`get`, `put`, `delete`, `discard`, `preview`). They are
+`persisted-workspace` scoped and resolve the owning runtime without falling
+back to the primary workspace.
+
 ## Permissions
 
 | Operation                                                                                               | Capability                | Scope                | TypeScript SDK                            |

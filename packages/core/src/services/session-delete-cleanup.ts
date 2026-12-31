@@ -47,7 +47,7 @@ import { sessionRecencyPath } from './session-recency.js';
 import {
   lockDraftForCleanup,
   removeReportDraftTemps,
-  reportDraftPath,
+  reportDraftPathIfAddressable,
 } from './session-report-storage.js';
 import {
   removeSessionTelemetrySidecar,
@@ -339,6 +339,7 @@ export async function cleanupRemovedSessionFiles(
       : fs.rmSync(p, { recursive: true, force: true });
   let committed = false;
   const deferredPrunes: Array<() => Promise<number>> = [];
+  let deferredDraftError: Error | undefined;
   try {
     if (batch && !deletion) assertOwned?.();
     const snapshotIndex = batch ? await batch.getSnapshotIndex() : undefined;
@@ -351,34 +352,46 @@ export async function cleanupRemovedSessionFiles(
     ]);
     const commit = async (lockedPaths: string[]) => {
       assertOwned?.();
-      const draftFile = reportDraftPath(projectDir, sessionId);
+      const draftFile = reportDraftPathIfAddressable(projectDir, sessionId);
       let draftLock:
         | Awaited<ReturnType<typeof lockDraftForCleanup>>
         | undefined;
       let draftStat: fs.Stats | undefined;
       try {
-        try {
-          draftLock = await lockDraftForCleanup(draftFile);
-          draftLock.assertHeld();
-          draftStat = fs.lstatSync(draftFile, { throwIfNoEntry: false });
-          if (draftStat && !draftStat.isFile() && !draftStat.isSymbolicLink())
-            throw new Error('Invalid report draft');
-        } catch (error) {
-          assertOwned?.();
-          const code = (error as NodeJS.ErrnoException).code;
-          throw new Error(
-            `Could not remove report draft for ${sessionId}${code ? ` (${code})` : ''}`,
-          );
+        if (draftFile) {
+          try {
+            draftLock = await lockDraftForCleanup(draftFile);
+            draftLock.assertHeld();
+            draftStat = fs.lstatSync(draftFile, { throwIfNoEntry: false });
+            if (draftStat && !draftStat.isFile() && !draftStat.isSymbolicLink())
+              throw new Error('Invalid report draft');
+          } catch (error) {
+            assertOwned?.();
+            const code = (error as NodeJS.ErrnoException).code;
+            throw new Error(
+              `Could not remove report draft for ${sessionId}${code ? ` (${code})` : ''}`,
+            );
+          }
         }
         if (deletion && !(await deletion.commitTranscripts())) return;
         committed = true;
         assertOwned?.();
-        draftLock.assertHeld();
-        if (draftStat) unlinkFileIfPresent(draftFile);
-        await removeReportDraftTemps(draftFile, () => {
-          assertOwned?.();
-          draftLock?.assertHeld();
-        });
+        if (draftFile && draftLock) {
+          try {
+            draftLock.assertHeld();
+            if (draftStat) unlinkFileIfPresent(draftFile);
+            await removeReportDraftTemps(draftFile, () => {
+              assertOwned?.();
+              draftLock?.assertHeld();
+            });
+          } catch (error) {
+            deferredDraftError =
+              error instanceof Error
+                ? error
+                : new Error('Could not remove report draft');
+            warn(`Could not remove report draft for ${sessionId}`);
+          }
+        }
         await removeWorktreeSidecarsAndSnapshots(
           states.map((s) =>
             path.join(chatsDirs[s], `${sessionId}.worktree.json`),
@@ -542,4 +555,5 @@ export async function cleanupRemovedSessionFiles(
       await rmDir(harnessSessionDir);
     }
   }
+  if (deferredDraftError) throw deferredDraftError;
 }

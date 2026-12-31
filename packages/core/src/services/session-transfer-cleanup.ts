@@ -22,7 +22,7 @@ import {
 import {
   hasReportDraftState,
   lockDraftForCleanup,
-  reportDraftPath,
+  reportDraftPathIfAddressable,
 } from './session-report-storage.js';
 import { SessionTranscriptChangedError } from './session-writer-lease.js';
 import type {
@@ -92,34 +92,37 @@ export function runTransferredSessionRemoval(params: {
             () => {},
           );
         } else {
-          const draft = reportDraftPath(
+          const draft = reportDraftPathIfAddressable(
             path.dirname(service.getChatsDirForArchiveState('active')),
             sessionId,
           );
-          const lock = await lockDraftForCleanup(draft).catch(() => {
-            throw new SessionMoveError(sessionId, 'artifact_snapshot');
-          });
-          try {
-            lock.assertHeld();
-            if (hasReportDraftState(draft))
-              throw new SessionMoveError(sessionId, 'artifact_snapshot');
-            if (
-              !(await remove(
-                {
-                  ...options,
-                  assertCanMutate: () => {
-                    options.assertCanMutate?.();
-                    lock.assertHeld();
-                  },
-                },
-                'active',
-                parent,
-                transfer,
-              ))
-            )
+          if (!draft) {
+            if (!(await remove(options, 'active', parent, transfer)))
               return false;
-          } finally {
-            await lock.release();
+          } else {
+            const lock = await lockDraftForCleanup(draft);
+            try {
+              lock.assertHeld();
+              if (hasReportDraftState(draft))
+                throw new SessionMoveError(sessionId, 'artifact_snapshot');
+              if (
+                !(await remove(
+                  {
+                    ...options,
+                    assertCanMutate: () => {
+                      options.assertCanMutate?.();
+                      lock.assertHeld();
+                    },
+                  },
+                  'active',
+                  parent,
+                  transfer,
+                ))
+              )
+                return false;
+            } finally {
+              await lock.release();
+            }
           }
         }
         transfer.assertMetadataUnchanged?.();

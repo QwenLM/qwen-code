@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { lockDraft } from '@qwen-code/qwen-code-core/services/session-report-storage.js';
+import { sessionTelemetrySidecarPath } from '@qwen-code/qwen-code-core/services/session-telemetry-sidecar.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { moveDaemonSession } from './session-archive.js';
 import { sessionReport, withReportMove } from './report-draft.js';
@@ -274,6 +275,36 @@ it('preserves the active source when a saved report blocks a workspace move', as
     await expect(target.getSessionLocation(id)).resolves.toBeUndefined();
     expect(fs.readFileSync(file(source), 'utf8')).toBe(draft);
   }
+});
+
+it('does not leave an empty draft directory after deleting a session with no draft', async () => {
+  const dir = path.dirname(file(source));
+  fs.rmSync(dir, { recursive: true, force: true });
+  expect(await source.removeSession(id)).toBe(true);
+  expect(fs.existsSync(dir)).toBe(false);
+});
+
+it('continues cleanup after post-commit draft removal fails', async () => {
+  const chats = source.getChatsDirForArchiveState('active');
+  const transcript = source.getSessionTranscriptPath(id);
+  const goal = path.join(chats, `${id}.goal.json`);
+  const telemetry = sessionTelemetrySidecarPath(chats, id);
+  fs.writeFileSync(goal, '{}');
+  fs.writeFileSync(telemetry, '{}');
+  const draftLock = `${file(source)}.lock`;
+  let removed = false;
+  const assertCleanupOwned = () => {
+    if (!removed && !fs.existsSync(transcript) && fs.existsSync(draftLock)) {
+      removed = true;
+      fs.rmSync(draftLock, { recursive: true, force: true });
+    }
+  };
+  await expect(
+    source.removeSession(id, { assertCleanupOwned }),
+  ).rejects.toThrow('Report lock lost');
+  expect(fs.existsSync(transcript)).toBe(false);
+  expect(fs.existsSync(goal)).toBe(false);
+  expect(fs.existsSync(telemetry)).toBe(false);
 });
 
 it('does not leave empty draft directories after a session with no draft moves', async () => {

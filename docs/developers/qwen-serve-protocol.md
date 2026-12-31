@@ -4104,6 +4104,22 @@ non-primary workspace. Invalid formats return `400 invalid_export_format`;
 missing active sessions return `404`; archived, transitioning, or conflicting
 storage returns `409`. The TypeScript SDK method is `exportSession()`.
 
+### `GET /session/:id/report`
+
+Read the persisted analysis-report draft for a session from its owning runtime storage. Scope: `persisted-workspace`. Responses use `Cache-Control: no-store`. `200` returns `{ revision, document }`, where `document` is a versioned v1 report snapshot or `null` after deletion. A recoverable v1 draft that needs replacement returns `422` with `{ code: "report_replacement_required", revision }`; malformed drafts return `500` without exposing content. Conflicting active/archived transcripts return `409 session_conflict`. The TypeScript SDK exposes this through `DaemonClient.sessionReport.get(id)`; the contract index anchors the operation to `DaemonClient.loadSession`.
+
+### `PUT /session/:id/report`
+
+Save a report draft with compare-and-swap. Scope: `persisted-workspace`. The JSON body is `{ expectedRevision, document }`; `expectedRevision` must match the stored revision, and `document` is a v1 report snapshot. A successful save returns `200 { revision, document }` with the new revision and `Cache-Control: no-store`. Stale revisions return `409 report_revision_conflict` with the current revision; invalid payloads return `400`; drafts exceeding validation limits return `413` or `400`, and future schema versions remain untouched. The TypeScript SDK exposes this through `DaemonClient.sessionReport.put(id, request)`.
+
+### `DELETE /session/:id/report`
+
+Delete a report draft with compare-and-swap. Scope: `persisted-workspace`. Send `{ expectedRevision }` to replace the document with a `null` deletion record while retaining the increasing revision; the response is `200 { revision, document: null }`. A stale revision returns `409`, and a corrupt draft that cannot be read may be explicitly discarded with `{ discard: true }`, which writes a new deletion revision without exposing the corrupt body. Readable drafts and future schema versions are not discarded without their revision. The TypeScript SDK exposes this through `DaemonClient.sessionReport.delete(id, expectedRevision)` and `discard(id)`.
+
+### `POST /session/:id/report/preview`
+
+Render the saved report revision as the final self-contained HTML document. Scope: `persisted-workspace`. Send `{ expectedRevision }`; a matching `200` returns `{ revision, html }` with `Cache-Control: no-store`. A stale revision returns `409`, missing or deleted drafts return `404`, and a recoverable legacy draft returns `422 report_replacement_required`. Preview does not mutate the draft or create a live session. The TypeScript SDK exposes this through `DaemonClient.sessionReport.preview(id, expectedRevision)`.
+
 ### `GET /workspaces/:workspace/session/:id/transcript`
 
 Return the same `DaemonSessionTranscriptPage` projection as the singular route from the selected registered workspace's active persisted JSONL. Pre-flight `workspace_persisted_transcript`; this capability is independent of `multi_workspace_sessions` and works for a trusted single-workspace primary selected by id or cwd.

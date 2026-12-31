@@ -39,6 +39,7 @@ export function registerReportDraftRoutes(
       res: Response,
       route: string,
       id: string,
+      ignoreCase?: boolean,
     ) => Promise<WorkspaceRuntime | undefined>;
     runOwnerRuntimeActivity: <T>(
       runtime: WorkspaceRuntime,
@@ -79,10 +80,9 @@ export function registerReportDraftRoutes(
             res,
             route,
             id,
+            true,
           );
           if (!runtime) return;
-          if (!runtime.trusted)
-            return deps.sendUntrustedSessionOwner(res, route, id, runtime);
           const entry = workspaceRegistry.getManagedEntryByWorkspaceId(
             runtime.workspaceId,
           );
@@ -117,10 +117,10 @@ export function registerReportDraftRoutes(
             return sendWorkspaceRuntimeUnavailable(res);
           }
           const assertCurrent = () => {
-            if (!isCurrent() || !runtime.trusted)
-              throw new WorkspaceGenerationClosedError();
+            if (!isCurrent()) throw new WorkspaceGenerationClosedError();
             runtime.generationGuard?.assertOpen();
             if (method === 'PUT' || method === 'DELETE') {
+              if (!runtime.trusted) throw new WorkspaceGenerationClosedError();
               try {
                 runtime.routeFileSystemFactory.assertCanWrite();
               } catch (err) {

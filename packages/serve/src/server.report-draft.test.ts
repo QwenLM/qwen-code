@@ -9,6 +9,7 @@ import {
   link,
   rm,
   readFile,
+  readdir,
   writeFile,
   mkdir,
   stat,
@@ -115,7 +116,12 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function setup({ trusted = true, live = true, ambiguous = false } = {}) {
+function setup({
+  trusted = true,
+  live = true,
+  ambiguous = false,
+  primaryTrusted = true,
+} = {}) {
   const guard = createWorkspaceGenerationGuard();
   const owner = fakeBridge({
     summaryImpl: (sessionId) => {
@@ -130,12 +136,13 @@ function setup({ trusted = true, live = true, ambiguous = false } = {}) {
     },
   });
   const base = path.join(root, 'secondary');
-  const primary = makeWorkspaceRuntimeForTest({
+  const primaryRuntime = makeWorkspaceRuntimeForTest({
     workspaceId: 'primary',
     workspaceCwd: WS_BOUND,
     primary: true,
     sessionRuntimeBaseDir: path.join(root, 'primary'),
     bridge: ambiguous ? owner : fakeBridge(),
+    trusted: primaryTrusted,
   });
   const secondary = makeWorkspaceRuntimeForTest({
     workspaceId: 'secondary',
@@ -148,7 +155,10 @@ function setup({ trusted = true, live = true, ambiguous = false } = {}) {
   });
   const write = vi.fn();
   secondary.routeFileSystemFactory.assertCanWrite = write;
-  const workspaceRegistry = createWorkspaceRegistry([primary, secondary]);
+  const workspaceRegistry = createWorkspaceRegistry([
+    primaryRuntime,
+    secondary,
+  ]);
   const app = createServeApp(
     { ...baseOpts, workspace: WS_BOUND, token: 'test-report' },
     undefined,
@@ -162,9 +172,11 @@ function setup({ trusted = true, live = true, ambiguous = false } = {}) {
     file,
     guard,
     write,
+    registry: workspaceRegistry,
+    primaryRuntime,
     primary: new Storage(
       WS_BOUND,
-      primary.sessionRuntimeBaseDir,
+      primaryRuntime.sessionRuntimeBaseDir,
     ).getProjectDir(),
   };
 }
@@ -299,6 +311,103 @@ it('denies invalid identities, unavailable generations, unknown and ambiguous ow
   expect(ambiguous.body.code).toBe('ambiguous_session_owner');
   guard.close();
   await api.get(url).set(headers).expect(503);
+});
+
+it('allows reads in an untrusted primary workspace while closing writes', async () => {
+  const { api, primary } = setup({ live: false, primaryTrusted: false });
+  const chats = path.join(primary, 'chats');
+  await mkdir(chats, { recursive: true });
+  await writeFile(
+    path.join(chats, `${id}.jsonl`),
+    JSON.stringify({
+      uuid: 'row',
+      sessionId: id,
+      cwd: WS_BOUND,
+      timestamp: time,
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'hello' }] },
+    }) + '\n',
+  );
+  const get = await api
+    .get(url)
+    .set(headers)
+    .expect(200, { revision: 0, document: null });
+  expect(get.headers['cache-control']).toBe('no-store');
+  const write = await api.put(url).set(headers).send(save);
+  expect(write.status).toBe(503);
+});
+
+it('sets Cache-Control: no-store on report responses', async () => {
+  const { api } = setup();
+  const get = await api.get(url).set(headers).expect(200);
+  expect(get.headers['cache-control']).toBe('no-store');
+  const put = await api.put(url).set(headers).send(save).expect(200);
+  expect(put.headers['cache-control']).toBe('no-store');
+  const preview = await api
+    .post(url + '/preview')
+    .set(headers)
+    .send({ expectedRevision: 1 })
+    .expect(200);
+  expect(preview.headers['cache-control']).toBe('no-store');
+  const remove = await api
+    .delete(url)
+    .set(headers)
+    .send({ expectedRevision: 1 })
+    .expect(200);
+  expect(remove.headers['cache-control']).toBe('no-store');
+});
+
+it('does not leave an empty draft directory after a rejected write', async () => {
+  const { api, file } = setup();
+  await api.put(url).set(headers).send({}).expect(400);
+  await expect(stat(path.dirname(file))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+  await api.delete(url).set(headers).send({}).expect(400);
+  await expect(stat(path.dirname(file))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+it('rejects writes if the owner runtime changes after resolution', async () => {
+  const { api, file, primary, registry, primaryRuntime } = setup();
+  const real = registry.resolveLiveSessionOwner.bind(registry);
+  const spy = vi
+    .spyOn(registry, 'resolveLiveSessionOwner')
+    .mockImplementationOnce((sessionId) => real(sessionId))
+    .mockImplementationOnce(() => ({ kind: 'found', runtime: primaryRuntime }));
+  try {
+    await api.put(url).set(headers).send(save).expect(503);
+  } finally {
+    spy.mockRestore();
+  }
+  await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(path.dirname(file))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+  await expect(stat(path.join(primary, 'report-drafts'))).rejects.toMatchObject(
+    { code: 'ENOENT' },
+  );
+});
+
+it('keeps the saved revision and removes temp files when runtime closes during commit', async () => {
+  const { api, file, guard, write } = setup();
+  await api.put(url).set(headers).send(save).expect(200);
+  const previous = await readFile(file, 'utf8');
+  let calls = 0;
+  write.mockImplementation(() => {
+    calls += 1;
+    if (calls === 4) guard.close();
+  });
+  await api
+    .put(url)
+    .set(headers)
+    .send({ ...save, expectedRevision: 1 })
+    .expect(503);
+  expect(await readFile(file, 'utf8')).toBe(previous);
+  expect(
+    (await readdir(path.dirname(file))).filter((name) => name.endsWith('.tmp')),
+  ).toEqual([]);
 });
 
 it('keeps the saved revision when the runtime closes before commit', async () => {
@@ -647,6 +756,7 @@ it.each([
       .send({ ...save, document: legacy })
       .expect(400);
     const raw = JSON.stringify({ revision: 7, document: legacy });
+    await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, raw);
     const error = {
       code: 'report_replacement_required',
