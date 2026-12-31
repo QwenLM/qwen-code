@@ -3153,6 +3153,7 @@ function ManagedSessionsContent({
   const navigation = (
     <nav
       ref={sessionsNavRef}
+      data-managed-sessions-nav
       tabIndex={-1}
       aria-label={t('managed.sessions')}
       className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home || gateway ? '' : 'max-h-48 md:max-h-none'}`}
