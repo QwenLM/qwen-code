@@ -667,6 +667,11 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities().getFeatures().contains("host-model-catalog/1")) {
             throw new DaemonException("Hosted host model catalog is unavailable");
         }
+        if (request.getModelSelection() != null
+                && request.getModelSelection().containsKey("reasoning")
+                && !capabilities().getFeatures().contains("model-reasoning/1")) {
+            throw new DaemonException("Hosted model reasoning is unavailable");
+        }
         if (request.getApprovalSelection() != null
                 && !capabilities().getFeatures().contains("approval-selection/1")) {
             throw new DaemonException("Hosted approval selection is unavailable");
@@ -1273,6 +1278,10 @@ public final class HostedHarnessClient implements AutoCloseable {
             if (requiresHostModelCatalog(selectionMap)
                     && !capabilities().getFeatures().contains("host-model-catalog/1")) {
                 throw new DaemonProtocolException("Hosted host model catalog capability is required");
+            }
+            if (selectionMap.get("reasoning") != null
+                    && !capabilities().getFeatures().contains("model-reasoning/1")) {
+                throw new DaemonProtocolException("Hosted model reasoning capability is required");
             }
         }
         String operation = "POST /session/:id/context/compress";

@@ -9828,6 +9828,38 @@ describe('getExcludeTools deny rules', () => {
     expect(config.getExcludeTools()).toContain('Agent(Explore)');
   });
 
+  it('keeps implicit exclusions when an overlapping settings entry is removed', () => {
+    const config = new Config({
+      ...baseParams,
+      excludeTools: ['AskUserQuestion'],
+      extraExcludes: ['AskUserQuestion'],
+    });
+    config.setExcludeTools(undefined);
+    expect(config.getExcludeTools()).toContain('AskUserQuestion');
+  });
+
+  it('updates and clears configured excludeTools mid-session via setExcludeTools', () => {
+    const config = new Config({
+      ...baseParams,
+      excludeTools: ['Read'],
+    });
+    expect(config.getConfiguredExcludeTools()).toEqual(['Read']);
+    expect(config.getExcludeTools()).toContain('Read');
+
+    const next = ['Write', 'Edit'];
+    config.setExcludeTools(next);
+    next.push('Bash');
+    expect(config.getConfiguredExcludeTools()).toEqual(['Write', 'Edit']);
+    expect(config.getExcludeTools()).toContain('Write');
+    expect(config.getExcludeTools()).toContain('Edit');
+    expect(config.getExcludeTools()).not.toContain('Read');
+    expect(config.getExcludeTools()).not.toContain('Bash');
+
+    config.setExcludeTools(undefined);
+    expect(config.getConfiguredExcludeTools()).toBeUndefined();
+    expect(config.getExcludeTools()).toEqual(new Set());
+  });
+
   describe('MCP deny rules', () => {
     const registeredToolNames = new Set([
       'mcp__test1__ping',
