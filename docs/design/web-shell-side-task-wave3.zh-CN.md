@@ -2,7 +2,7 @@
 
 [English](web-shell-side-task-wave3.md) | [简体中文](web-shell-side-task-wave3.zh-CN.md)
 
-**S12a 本地实现更新 · 2026-12-30 · 集成基线 `ed5e39a408c88`**。以下 S8/S9/S12b 契约仍为提案；S12a 已实现并完成运行验证，详见分阶段验收。
+**S12a 本地实现更新 · 2026-12-31 · 集成基线 `c01cdc849ff64`**。以下 S8/S9/S12b 契约仍为提案；S12a 已实现并完成运行验证，详见分阶段验收。
 
 ## 问题与范围
 
@@ -10,7 +10,7 @@
 
 ## 现状与复用点
 
-- [App](../../packages/web-shell/client/App.tsx) 打开手动草稿，检查过载状态，按父会话和标签页合并创建请求。[首发逻辑](../../packages/web-shell/client/components/artifacts/side-task-first-submit.ts) 在内存中保存选项和待发内容。创建子会话与发送提示词是两个操作，不是持久队列。
+- [App](../../packages/web-shell/client/App.tsx) 打开手动草稿，检查过载状态，按父会话和标签页合并创建请求。[SideTaskPanel](../../packages/web-shell/client/components/artifacts/SideTaskPanel.tsx) 在内存中保留待创建内容，创建子会话与发送提示词是两个操作，不是持久队列。
 - [DaemonClient](../../packages/sdk-typescript/src/daemon/DaemonClient.ts) 在请求体中只序列化 `name`。[Serve](../../packages/serve/src/routes/session.ts) 通过 `mutate()` 和 `withOwnerMutableSession` 处理 `POST /session/:id/side-task`，将名称和客户端身份传给归属运行时的桥接层。只在界面增加字段会静默丢失用户意图。
 - [控制面](../../packages/acp-bridge/src/session/session-control-plane.ts) 使用 `branchSession`，允许父会话运行中创建，按 `boundWorkspace` 恢复并设置 `replayInheritedHistory: false`。[ACP](../../packages/acp-protocol/src/child/methods.ts) 把 `sessionSideTask` 映射到 `qwen/control/session/side_task`。[CLI](../../packages/cli/src/acp-integration/acpAgent.ts) 在有录制服务时先刷盘再使用写屏障。[Core](../../packages/core/src/services/sessionService.ts) 复制活动链，写入 `sourceType: 'side_task'` 和指向父会话的 `sourceId`。隐藏回放不等于模型上下文为空。侧任务调用未选择历史 `atRecordId`、专属检出目录或写入策略。
 - [SideTaskPanel](../../packages/web-shell/client/components/artifacts/SideTaskPanel.tsx) 检查连接、追赶状态和父编辑器归属，以 `formatReplyQuoteBodyAsBlockquote` 引用单条回答，再用 `insertText` 追加。打开已有任务仍保留子会话身份；归档可恢复，不是提升或释放目录。
@@ -50,9 +50,9 @@
 
 ### S12a：在主草稿中本地批量引用
 
-本切片只实现草稿出口。选择状态限定在当前选中的侧边任务会话内，因为 `ArtifactPanel` 一次只挂载一个侧边任务转录，而切换选中任务必须清理选择。每条已完成助手回答都可通过现有回答操作区选择，预览按用户选择回答的顺序保留。选择不持久化，也不恢复。已有单条回答引用操作继续保留，S4 行为不变。
+本切片只实现草稿出口。选择状态限定在当前选中的侧边任务会话内；切换到右侧其他标签页再返回时，会保留同一侧边任务的内存选择，而切换选中的侧边任务或父会话会清理选择。每条已完成助手回答都可通过现有回答操作区选择，预览按用户选择回答的顺序保留，并使用共享的引用预览格式化函数。选择不会跨刷新持久化。已有单条回答引用操作继续保留，S4 行为不变。
 
-确认时，客户端重新校验已连接的子会话、父会话/工作区范围以及当前非 shell 的父编辑器，再构造全部引用并只调用一次 `insertText`。父草稿若以 shell 或 slash 命令开头，则整批拒绝且不修改草稿。批量操作保留原有草稿正文和附件，绝不发送、排队或取消请求，也不新增后端协议。追加成功后清除本地选择；被拒绝时保留选择，供移除失效项或重试。
+确认时，客户端重新校验已连接的子会话、父会话/工作区范围以及当前非 shell 的父编辑器，再构造全部引用并只调用一次 `insertText`。父草稿若以 shell 或 slash 命令开头，则整批拒绝、不修改草稿，并显示已有的阻止提示；超限批量不截断、不部分写入，并显示独立的长度提示。批量操作保留原有草稿正文和附件，绝不发送、排队或取消请求，也不新增后端协议。追加成功后清除本地选择；被拒绝时保留选择，供移除失效项或重试。移除或清空当前聚焦的选择项时，将焦点恢复到下一个/上一个移除控件、被移除回答的选择控件或面板根节点。
 
 ### S12b：跨侧边任务汇集回答
 
@@ -70,7 +70,7 @@
 
 ## 分阶段验收
 
-1. **S12a 草稿：** 组件测试和桌面、窄屏键盘流程从当前选中的侧边任务选择两条已完成回答，移除一条、保留附件且只追加一次。确认前切换归属或进入 shell 模式：零写入。断言提示请求和取消请求均为零。已于 2026-12-30 通过聚焦 Vitest 和桌面/窄屏 Chromium 流程验证。跨任务汇集留给 S12b。
+1. **S12a 草稿：** 组件测试和桌面、窄屏 Chromium 流程从当前选中的侧边任务选择两条已完成回答，移除一条并只追加一次；桌面流程同时保留父草稿正文和附件。确认前切换归属或进入 shell 模式：零写入且保留选择；被拒绝的命令或超限批量会显示命令/长度反馈。断言提示请求和取消请求均为零。已于 2026-12-31 通过聚焦 Vitest 和桌面/窄屏 Chromium 流程验证。跨任务汇集留给 S12b。
 2. **S8 搭配共享目录：** 协议样例覆盖新旧客户端、不支持的引擎和次工作区。在打开前、截点前及截点后放入不同标识，检查持久历史和首次模型输入。验证仅有合格历史、仅有选定摘录或两者均无，恢复后也成立。并发覆盖运行中的父会话、重复提交、响应丢失和重发；只有一个子会话，不静默降级。
 3. **S9 分项准入：** 用真实临时仓库验证共享可见性、固定版本的干净检出、排除父目录未提交改动及父文件不变。只读模式覆盖直接 API 和重启后的各条写入路径；任一路径未受控即阻止发布。注入分配、恢复、清理失败，模拟活跃借用者和标记变化，证明保留和重试安全。
 4. **最后做 S12 复制：** 让提升与新消息、归档和重复请求并发。验证仅一个顶层副本、正确披露历史、原任务不变、不转移授权且重启后可恢复。拒绝不支持的目录和过期归属，不产生变更。

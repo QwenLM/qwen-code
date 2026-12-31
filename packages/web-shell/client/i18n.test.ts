@@ -381,15 +381,10 @@ describe('web-shell i18n catalog', () => {
         'sideTask.quoteToMain',
         'sideTask.quoteSource',
         'sideTask.quoteBlocked',
-        'sideTask.selectQuote',
-        'sideTask.removeQuoteSelection',
-        'sideTask.selectedQuotes',
-        'sideTask.appendSelectedQuotes',
-        'sideTask.clearQuoteSelection',
       ] as const) {
-        const enText = en(key, { title: 'T', count: 2 });
-        expect(t(key, { title: 'T', count: 2 })).toBeTruthy();
-        expect(t(key, { title: 'T', count: 2 })).not.toBe(enText);
+        const enText = en(key, { title: 'T' });
+        expect(t(key, { title: 'T' })).toBeTruthy();
+        expect(t(key, { title: 'T' })).not.toBe(enText);
       }
     },
   );

@@ -14,8 +14,18 @@ import {
   rerenderReact,
 } from '../../test/reactHarness';
 import { MAX_QUOTED_PROMPT_LENGTH } from '../../utils/reply-quote';
-import { ArtifactPanel } from './ArtifactPanel';
+import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import { AssistantMessage } from '../messages/AssistantMessage';
+import {
+  SideTaskQuoteSelectionContext,
+  type SideTaskQuoteSelectionContextValue,
+} from '../reply-quote-bridge';
+import { ArtifactPanel, type ArtifactPanelTab } from './ArtifactPanel';
 
+const quoteAnswers = vi.hoisted(() => ({
+  first: 'First\r\n/review',
+  second: 'Second',
+}));
 const connection = vi.hoisted(() => ({
   sessionId: 'child',
   workspaceCwd: '/work',
@@ -39,7 +49,9 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => ({}),
 }));
 vi.mock('../ChatPane', async () => {
-  const { AssistantMessage } = await import('../messages/AssistantMessage');
+  const { AssistantMessage: MockAssistantMessage } = await import(
+    '../messages/AssistantMessage'
+  );
   const { SideTaskQuoteContext } = await import('../reply-quote-bridge');
   return {
     ChatPane: () => (
@@ -50,28 +62,28 @@ vi.mock('../ChatPane', async () => {
             return null;
           }}
         </SideTaskQuoteContext.Consumer>
-        <AssistantMessage
+        <MockAssistantMessage
           messageId="first"
-          content={'First\r\n/review'}
+          content={quoteAnswers.first}
           showFooterActions
         />
-        <AssistantMessage
+        <MockAssistantMessage
           messageId="second"
-          content="Second"
+          content={quoteAnswers.second}
           showFooterActions
         />
-        <AssistantMessage
+        <MockAssistantMessage
           messageId="streaming"
           content="Streaming"
           isStreaming
           showFooterActions
         />
-        <AssistantMessage
+        <MockAssistantMessage
           messageId="blank"
           content={' \u200b'}
           showFooterActions
         />
-        <AssistantMessage messageId="intermediate" content="Intermediate" />
+        <MockAssistantMessage messageId="intermediate" content="Intermediate" />
       </>
     ),
   };
@@ -84,12 +96,19 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  quoteAnswers.first = 'First\r\n/review';
+  quoteAnswers.second = 'Second';
   connection.sessionId = 'child';
   connection.workspaceCwd = '/work';
   connection.status = 'connected';
 });
 
-function setup() {
+const BLOCKED_MESSAGE =
+  "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.";
+const TOO_LONG_MESSAGE =
+  'The selected quotes are too long to add to the current draft. Remove some quotes or shorten the draft.';
+
+function createComposerTarget(scope = 'parent') {
   const editor = {
     getText: vi.fn(() => 'draft'),
     insertText: vi.fn(),
@@ -99,52 +118,92 @@ function setup() {
   };
   const isCurrent = vi.fn(() => true);
   const target = {
-    scope: 'parent',
+    scope,
     editor: { current: editor as typeof editor | null },
     isCurrent,
     enabled: true,
     reveal: vi.fn(),
   };
+  return { editor, isCurrent, target };
+}
+
+function setup() {
+  const { editor, isCurrent, target } = createComposerTarget();
   const panel = (
     parent = 'parent',
     cwd = '/work',
     split = false,
-    child = 'child',
-    tabId = 'task',
-  ) => (
-    <I18nProvider language="en">
-      <ArtifactPanel
-        artifacts={[]}
-        tabs={[
-          {
-            kind: 'side_task',
-            id: tabId,
-            sessionId: child,
-            parentSessionId: 'parent',
-            workspaceCwd: '/work',
-            title: 'Old title',
-          },
-        ]}
-        currentSessionId={parent}
-        workspaceCwd={cwd}
-        activeTabId="task"
-        tableComposer={split ? undefined : target}
-        reviewChanges={[]}
-        selectedReviewPath={null}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onOpenFilePreview={vi.fn()}
-        onClose={vi.fn()}
-      />
-    </I18nProvider>
-  );
+    options: {
+      tabId?: string;
+      tabs?: ArtifactPanelTab[];
+      activeTabId?: string;
+      tableComposer?: typeof target | null;
+    } = {},
+  ) => {
+    const tabId = options.tabId ?? 'task';
+    const tabs = options.tabs ?? [
+      {
+        kind: 'side_task',
+        id: tabId,
+        sessionId: 'child',
+        parentSessionId: parent,
+        workspaceCwd: '/work',
+        title: 'Old title',
+      },
+    ];
+    return (
+      <I18nProvider language="en">
+        <ArtifactPanel
+          artifacts={[]}
+          tabs={tabs}
+          currentSessionId={parent}
+          workspaceCwd={cwd}
+          activeTabId={options.activeTabId ?? tabId}
+          tableComposer={
+            split || options.tableComposer === null
+              ? undefined
+              : (options.tableComposer ?? target)
+          }
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onOpenFilePreview={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>
+    );
+  };
   const container = mountReact(panel());
   const buttons = () =>
     container.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-message-footer] button[aria-label="Quote to main chat"]',
     );
+  const selectButtons = () =>
+    container.querySelectorAll<HTMLButtonElement>(
+      'button[data-side-task-quote-select]',
+    );
+  const appendButton = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[data-side-task-quote-append]',
+    );
+  const selectionBar = () =>
+    container.querySelector('[data-side-task-quote-selection]');
+  const notice = () =>
+    container.querySelector<HTMLElement>('[data-batch-quote-notice]');
   expect(buttons()).toHaveLength(2);
-  return { editor, isCurrent, target, panel, container, buttons };
+  return {
+    editor,
+    isCurrent,
+    target,
+    panel,
+    container,
+    buttons,
+    selectButtons,
+    appendButton,
+    selectionBar,
+    notice,
+  };
 }
 
 it.each(['/review', '  /compact', '!ls', '　！pwd'])(
@@ -156,7 +215,7 @@ it.each(['/review', '  /compact', '!ls', '　！pwd'])(
     expect(editor.insertText).not.toHaveBeenCalled();
     expect(target.reveal).not.toHaveBeenCalled();
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
+      BLOCKED_MESSAGE,
     );
     act(() => {
       buttons()[0]!.dispatchEvent(
@@ -236,7 +295,7 @@ it('rejects unavailable, shell and disabled editors', () => {
   editor.isShellMode.mockReturnValueOnce(true);
   act(() => buttons()[0]!.click());
   expect(container.querySelector('[role="status"]')?.textContent).toBe(
-    "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
+    BLOCKED_MESSAGE,
   );
   target.enabled = false;
   act(() => buttons()[0]!.click());
@@ -272,7 +331,7 @@ it('only appends the clicked completed answer to its current parent', () => {
   expect(editor.insertText).toHaveBeenCalledOnce();
   isCurrent.mockReturnValue(true);
   for (const view of [
-    panel('other'),
+    panel('other', '/work', false, { tableComposer: null }),
     panel('parent', '/elsewhere'),
     panel('parent', '/work', true),
   ]) {
@@ -300,57 +359,8 @@ it.each([
 });
 
 it('selects answers in interaction order and appends them once', () => {
-  const editor = {
-    getText: () => 'draft',
-    insertText: vi.fn(),
-    focus: vi.fn(),
-    addTags: vi.fn(),
-    isShellMode: () => false,
-  };
-  const target = {
-    scope: 'parent',
-    editor: { current: editor },
-    isCurrent: vi.fn(() => true),
-    enabled: true,
-    reveal: vi.fn(),
-  };
-  const container = mountReact(
-    <I18nProvider language="en">
-      <ArtifactPanel
-        artifacts={[]}
-        tabs={[
-          {
-            kind: 'side_task',
-            id: 'task',
-            sessionId: 'child',
-            parentSessionId: 'parent',
-            workspaceCwd: '/work',
-            title: 'Old title',
-          },
-        ]}
-        currentSessionId="parent"
-        workspaceCwd="/work"
-        activeTabId="task"
-        tableComposer={target}
-        reviewChanges={[]}
-        selectedReviewPath={null}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onOpenFilePreview={vi.fn()}
-        onClose={vi.fn()}
-      />
-    </I18nProvider>,
-  );
-  const selectButtons = () =>
-    container.querySelectorAll<HTMLButtonElement>(
-      'button[data-side-task-quote-select]',
-    );
-  const append = () =>
-    container.querySelector<HTMLButtonElement>(
-      'button[data-side-task-quote-append]',
-    );
-
-  expect(selectButtons()).toHaveLength(2);
+  const { editor, container, selectButtons, appendButton, selectionBar } =
+    setup();
   act(() => selectButtons()[1]!.click());
   act(() => selectButtons()[0]!.click());
   expect(
@@ -361,111 +371,75 @@ it('selects answers in interaction order and appends them once', () => {
   ).toContain('2. First');
   expect(editor.insertText).not.toHaveBeenCalled();
 
-  act(() => append()?.click());
+  act(() => appendButton()?.click());
   expect(editor.insertText).toHaveBeenCalledOnce();
   expect(editor.insertText).toHaveBeenCalledWith(
     '\n\n> Side task: Build\n> Second\n\n> Side task: Build\n> First\n> /review\n\n',
     { position: 'end', suppressSessionSuggestion: true },
   );
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).toBeNull();
+  expect(selectionBar()).toBeNull();
 });
 
 it('toggles a selected answer off and clears the selection', () => {
-  const { container } = setup();
-  const select = () =>
-    container.querySelectorAll<HTMLButtonElement>(
-      'button[data-side-task-quote-select]',
-    );
-  act(() => select()[0]!.click());
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).not.toBeNull();
-  act(() => select()[0]!.click());
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).toBeNull();
+  const { selectButtons, selectionBar, container } = setup();
+  act(() => selectButtons()[0]!.click());
+  expect(selectionBar()).not.toBeNull();
+  act(() => selectButtons()[0]!.click());
+  expect(selectionBar()).toBeNull();
 
   act(() => {
-    select()[0]!.click();
-    select()[1]!.click();
+    selectButtons()[0]!.click();
+    selectButtons()[1]!.click();
   });
   act(() =>
     container
       .querySelector<HTMLButtonElement>('button[aria-label="Clear selection"]')
       ?.click(),
   );
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).toBeNull();
+  expect(selectionBar()).toBeNull();
+});
+
+it('shows a distinct refusal notice for command and oversized batches', () => {
+  const { editor, selectButtons, appendButton, selectionBar, notice } = setup();
+  editor.getText.mockReturnValue('/review');
+  act(() => selectButtons()[0]!.click());
+  act(() => selectButtons()[1]!.click());
+  act(() => appendButton()?.click());
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(notice()?.textContent).toBe(BLOCKED_MESSAGE);
+  expect(selectionBar()).not.toBeNull();
+
+  editor.getText.mockReturnValue('x'.repeat(MAX_QUOTED_PROMPT_LENGTH));
+  act(() => appendButton()?.click());
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(notice()?.textContent).toBe(TOO_LONG_MESSAGE);
+  expect(selectionBar()).not.toBeNull();
+
+  act(() => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true }));
+  });
+  expect(notice()).toBeNull();
+  expect(selectionBar()).not.toBeNull();
+
+  act(() => appendButton()?.click());
+  expect(notice()?.textContent).toBe(TOO_LONG_MESSAGE);
+  act(() => selectButtons()[1]!.click());
+  expect(notice()).toBeNull();
+  expect(selectionBar()).not.toBeNull();
 });
 
 it('keeps a batch selection when the expanded prompt is oversized', () => {
-  const { editor, container } = setup();
+  const { editor, selectButtons, appendButton, selectionBar } = setup();
   editor.getText.mockReturnValue('x'.repeat(MAX_QUOTED_PROMPT_LENGTH));
-  const selectButtons = container.querySelectorAll<HTMLButtonElement>(
-    'button[data-side-task-quote-select]',
-  );
-  act(() => selectButtons[0]!.click());
-  act(() => selectButtons[1]!.click());
-  act(() =>
-    container
-      .querySelector<HTMLButtonElement>('button[data-side-task-quote-append]')
-      ?.click(),
-  );
+  act(() => selectButtons()[0]!.click());
+  act(() => selectButtons()[1]!.click());
+  act(() => appendButton()?.click());
   expect(editor.insertText).not.toHaveBeenCalled();
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).not.toBeNull();
+  expect(selectionBar()).not.toBeNull();
 });
 
 it('removes a selected answer and clears selections when the task changes', () => {
-  const editor = {
-    getText: () => 'draft',
-    insertText: vi.fn(),
-    focus: vi.fn(),
-    addTags: vi.fn(),
-    isShellMode: () => false,
-  };
-  const target = {
-    scope: 'parent',
-    editor: { current: editor },
-    isCurrent: vi.fn(() => true),
-    enabled: true,
-    reveal: vi.fn(),
-  };
-  const container = mountReact(
-    <I18nProvider language="en">
-      <ArtifactPanel
-        artifacts={[]}
-        tabs={[
-          {
-            kind: 'side_task',
-            id: 'task',
-            sessionId: 'child',
-            parentSessionId: 'parent',
-            workspaceCwd: '/work',
-            title: 'Old title',
-          },
-        ]}
-        currentSessionId="parent"
-        workspaceCwd="/work"
-        activeTabId="task"
-        tableComposer={target}
-        reviewChanges={[]}
-        selectedReviewPath={null}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onOpenFilePreview={vi.fn()}
-        onClose={vi.fn()}
-      />
-    </I18nProvider>,
-  );
-  const selectButtons = () =>
-    container.querySelectorAll<HTMLButtonElement>(
-      'button[data-side-task-quote-select]',
-    );
+  const { container, selectButtons, panel, selectionBar } = setup();
   act(() => selectButtons()[0]!.click());
   act(() => selectButtons()[1]!.click());
   const remove = container.querySelector<HTMLButtonElement>(
@@ -482,219 +456,340 @@ it('removes a selected answer and clears selections when the task changes', () =
 
   rerenderReact(
     container,
-    <I18nProvider language="en">
-      <ArtifactPanel
-        artifacts={[]}
-        tabs={[
-          {
-            kind: 'side_task',
-            id: 'other-task',
-            sessionId: 'child',
-            parentSessionId: 'parent',
-            workspaceCwd: '/work',
-            title: 'Other title',
-          },
-        ]}
-        currentSessionId="parent"
-        workspaceCwd="/work"
-        activeTabId="other-task"
-        tableComposer={target}
-        reviewChanges={[]}
-        selectedReviewPath={null}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onOpenFilePreview={vi.fn()}
-        onClose={vi.fn()}
-      />
-    </I18nProvider>,
+    panel('parent', '/work', false, { tabId: 'other-task' }),
   );
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).toBeNull();
+  expect(selectionBar()).toBeNull();
 });
 
 it('clears a batch selection when the parent session changes', () => {
-  const { container, panel } = setup();
-  const select = container.querySelectorAll<HTMLButtonElement>(
-    'button[data-side-task-quote-select]',
-  );
+  const { container, panel, selectButtons, selectionBar } = setup();
   act(() => {
-    select[0]!.click();
-    select[1]!.click();
+    selectButtons()[0]!.click();
+    selectButtons()[1]!.click();
   });
+  expect(selectionBar()).not.toBeNull();
+  const other = createComposerTarget('other');
+  rerenderReact(
+    container,
+    panel('other', '/work', false, { tableComposer: other.target }),
+  );
+  expect(selectionBar()).toBeNull();
+  expect(selectButtons()).toHaveLength(2);
+});
+
+it('keeps a batch selection when the parent composer is temporarily withheld', () => {
+  const {
+    editor,
+    container,
+    panel,
+    selectButtons,
+    appendButton,
+    selectionBar,
+  } = setup();
+  act(() => {
+    selectButtons()[0]!.click();
+    selectButtons()[1]!.click();
+  });
+  rerenderReact(container, panel('parent', '/work', true));
+  expect(selectionBar()).not.toBeNull();
+  expect(selectButtons()).toHaveLength(2);
+  expect(appendButton()?.disabled).toBe(true);
+  rerenderReact(container, panel());
+  expect(selectionBar()).not.toBeNull();
+  expect(appendButton()?.disabled).toBe(false);
+  act(() => appendButton()?.click());
+  expect(editor.insertText).toHaveBeenCalledOnce();
+});
+
+it('keeps batch selection across a right-panel tab switch', () => {
+  const {
+    editor,
+    container,
+    panel,
+    selectButtons,
+    appendButton,
+    selectionBar,
+  } = setup();
+  act(() => {
+    selectButtons()[1]!.click();
+    selectButtons()[0]!.click();
+  });
+  const sideTab: ArtifactPanelTab = {
+    id: 'task',
+    kind: 'side_task',
+    sessionId: 'child',
+    parentSessionId: 'parent',
+    workspaceCwd: '/work',
+    title: 'Old title',
+  };
+  const pendingTab: ArtifactPanelTab = {
+    id: 'pending-tab',
+    kind: 'pending',
+    title: 'Pending',
+    targetKind: 'review',
+    sourceSessionId: 'parent',
+  };
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs: [sideTab, pendingTab],
+      activeTabId: 'pending-tab',
+    }),
+  );
+  expect(selectionBar()).toBeNull();
+  rerenderReact(
+    container,
+    panel('parent', '/work', false, {
+      tabs: [sideTab, pendingTab],
+      activeTabId: 'task',
+    }),
+  );
+  expect(selectionBar()).not.toBeNull();
   expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).not.toBeNull();
-  rerenderReact(container, panel('other'));
+    container.querySelector('[data-side-task-quote-order]')?.textContent,
+  ).toContain('1. Second');
+  act(() => appendButton()?.click());
+  expect(editor.insertText).toHaveBeenCalledOnce();
+});
+
+it('places the batch bar after transcript controls in DOM keyboard order', () => {
+  const { container, selectButtons } = setup();
+  act(() => selectButtons()[1]!.click());
+  const append = container.querySelector<HTMLButtonElement>(
+    'button[data-side-task-quote-append]',
+  )!;
+  const toggle = selectButtons()[1]!;
   expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).toBeNull();
+    toggle.compareDocumentPosition(append) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    append.closest('[data-side-task-quote-selection]')?.className,
+  ).toContain('order-first');
 });
 
 it('focuses the parent editor after appending a batch', () => {
   vi.useFakeTimers();
-  const { editor, container } = setup();
-  const select = container.querySelectorAll<HTMLButtonElement>(
-    'button[data-side-task-quote-select]',
-  );
+  const { editor, selectButtons, appendButton } = setup();
   act(() => {
-    select[1]!.click();
-    select[0]!.click();
+    selectButtons()[1]!.click();
+    selectButtons()[0]!.click();
   });
-  act(() =>
-    container
-      .querySelector<HTMLButtonElement>('button[data-side-task-quote-append]')
-      ?.click(),
-  );
+  act(() => appendButton()?.click());
   act(() => {
     vi.advanceTimersToNextFrame();
   });
   expect(editor.focus).toHaveBeenCalledTimes(1);
 });
 
+it('restores focus after removing the last item or clearing the selection', () => {
+  const { container, selectButtons, selectionBar } = setup();
+  act(() => {
+    selectButtons()[0]!.click();
+    selectButtons()[1]!.click();
+  });
+  const removeFirst = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Remove from batch quote 1"]',
+  )!;
+  removeFirst.focus();
+  act(() => removeFirst.click());
+  expect(selectionBar()).not.toBeNull();
+  expect(document.activeElement).toBe(
+    container.querySelector('button[aria-label="Remove from batch quote 1"]'),
+  );
+  const removeLast = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Remove from batch quote 1"]',
+  )!;
+  removeLast.focus();
+  act(() => removeLast.click());
+  expect(selectionBar()).toBeNull();
+  expect(document.activeElement).toBe(
+    container.querySelector('button[data-side-task-quote-select="second"]'),
+  );
+
+  act(() => {
+    selectButtons()[0]!.click();
+    selectButtons()[1]!.click();
+  });
+  const clear = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Clear selection"]',
+  )!;
+  clear.focus();
+  act(() => clear.click());
+  expect(selectionBar()).toBeNull();
+  expect(document.activeElement).toBe(selectButtons()[0]);
+  expect(container.contains(document.activeElement)).toBe(true);
+});
+
 it('keeps a batch selection when the parent owner or editor becomes invalid', () => {
-  let shellMode = false;
-  const editor = {
-    getText: () => 'draft',
-    insertText: vi.fn(),
-    focus: vi.fn(),
-    addTags: vi.fn(),
-    isShellMode: () => shellMode,
-  };
-  const isCurrent = vi.fn(() => true);
-  const target = {
-    scope: 'parent',
-    editor: { current: editor },
+  const {
+    editor,
+    target,
     isCurrent,
-    enabled: true,
-    reveal: vi.fn(),
-  };
-  const container = mountReact(
-    <I18nProvider language="en">
-      <ArtifactPanel
-        artifacts={[]}
-        tabs={[
-          {
-            kind: 'side_task',
-            id: 'task',
-            sessionId: 'child',
-            parentSessionId: 'parent',
-            workspaceCwd: '/work',
-            title: 'Old title',
-          },
-        ]}
-        currentSessionId="parent"
-        workspaceCwd="/work"
-        activeTabId="task"
-        tableComposer={target}
-        reviewChanges={[]}
-        selectedReviewPath={null}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onOpenFilePreview={vi.fn()}
-        onClose={vi.fn()}
-      />
-    </I18nProvider>,
-  );
-  const selectButtons = container.querySelectorAll<HTMLButtonElement>(
-    'button[data-side-task-quote-select]',
-  );
-  act(() => selectButtons[0]!.click());
-  act(() => selectButtons[1]!.click());
-  const append = () =>
-    container.querySelector<HTMLButtonElement>(
-      'button[data-side-task-quote-append]',
-    );
+    selectButtons,
+    appendButton,
+    selectionBar,
+  } = setup();
+  act(() => selectButtons()[0]!.click());
+  act(() => selectButtons()[1]!.click());
 
   isCurrent.mockReturnValue(false);
-  act(() => append()?.click());
+  act(() => appendButton()?.click());
   expect(editor.insertText).not.toHaveBeenCalled();
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).not.toBeNull();
+  expect(selectionBar()).not.toBeNull();
 
   isCurrent.mockReturnValue(true);
-  shellMode = true;
-  act(() => append()?.click());
+  editor.isShellMode.mockReturnValue(true);
+  act(() => appendButton()?.click());
   expect(editor.insertText).not.toHaveBeenCalled();
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).not.toBeNull();
+  expect(selectionBar()).not.toBeNull();
 
-  shellMode = false;
+  editor.isShellMode.mockReturnValue(false);
   target.enabled = false;
-  act(() => append()?.click());
+  act(() => appendButton()?.click());
   expect(editor.insertText).not.toHaveBeenCalled();
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).not.toBeNull();
+  expect(selectionBar()).not.toBeNull();
 
   target.enabled = true;
   target.editor.current = null;
-  act(() => append()?.click());
+  act(() => appendButton()?.click());
   expect(editor.insertText).not.toHaveBeenCalled();
-  expect(
-    container.querySelector('[data-side-task-quote-selection]'),
-  ).not.toBeNull();
+  expect(selectionBar()).not.toBeNull();
+});
+
+it('keeps select controls when a batch exists but the parent is unavailable', () => {
+  const {
+    container,
+    panel,
+    isCurrent,
+    selectButtons,
+    appendButton,
+    selectionBar,
+  } = setup();
+  act(() => {
+    selectButtons()[0]!.click();
+    selectButtons()[1]!.click();
+  });
+  isCurrent.mockReturnValue(false);
+  rerenderReact(container, panel());
+  expect(selectionBar()).not.toBeNull();
+  expect(selectButtons()).toHaveLength(2);
+  expect(appendButton()?.disabled).toBe(true);
 });
 
 it.each(['/review', '!ls', '！ls'])(
   'rejects a batch when the parent draft starts with %s',
   (draft) => {
-    const editor = {
-      getText: () => draft,
-      insertText: vi.fn(),
-      focus: vi.fn(),
-      addTags: vi.fn(),
-      isShellMode: () => false,
-    };
-    const target = {
-      scope: 'parent',
-      editor: { current: editor },
-      isCurrent: vi.fn(() => true),
-      enabled: true,
-      reveal: vi.fn(),
-    };
-    const container = mountReact(
-      <I18nProvider language="en">
-        <ArtifactPanel
-          artifacts={[]}
-          tabs={[
-            {
-              kind: 'side_task',
-              id: 'task',
-              sessionId: 'child',
-              parentSessionId: 'parent',
-              workspaceCwd: '/work',
-              title: 'Old title',
-            },
-          ]}
-          currentSessionId="parent"
-          workspaceCwd="/work"
-          activeTabId="task"
-          tableComposer={target}
-          reviewChanges={[]}
-          selectedReviewPath={null}
-          onSelectTab={vi.fn()}
-          onCloseTab={vi.fn()}
-          onOpenFilePreview={vi.fn()}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
-    );
-    const selectButtons = container.querySelectorAll<HTMLButtonElement>(
-      'button[data-side-task-quote-select]',
-    );
-    act(() => selectButtons[0]!.click());
-    act(() => selectButtons[1]!.click());
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('button[data-side-task-quote-append]')
-        ?.click(),
-    );
+    const { editor, selectButtons, appendButton, selectionBar, notice } =
+      setup();
+    editor.getText.mockReturnValue(draft);
+    act(() => selectButtons()[0]!.click());
+    act(() => selectButtons()[1]!.click());
+    act(() => appendButton()?.click());
     expect(editor.insertText).not.toHaveBeenCalled();
-    expect(
-      container.querySelector('[data-side-task-quote-selection]'),
-    ).not.toBeNull();
+    expect(selectionBar()).not.toBeNull();
+    expect(notice()?.textContent).toBe(BLOCKED_MESSAGE);
   },
 );
+
+it('appends a single answer even when the batch length limit would reject', () => {
+  const { editor, buttons, notice } = setup();
+  editor.getText.mockReturnValue('x'.repeat(MAX_QUOTED_PROMPT_LENGTH));
+  act(() => buttons()[0]!.click());
+  expect(editor.insertText).toHaveBeenCalledOnce();
+  expect(notice()).toBeNull();
+});
+
+it('uses the shared preview formatter once and strips control characters', () => {
+  quoteAnswers.second = `${'a'.repeat(130)}\u0007line`;
+  const { container, selectButtons } = setup();
+  act(() => selectButtons()[1]!.click());
+  const previewText =
+    container.querySelector('[data-side-task-quote-order] li span')
+      ?.textContent ?? '';
+  expect(previewText).toContain('…');
+  expect(previewText).not.toContain('\u0007');
+  expect(previewText.length).toBeLessThanOrEqual(123);
+});
+
+it('exposes pressed state, accessible names, and icon changes for selection', () => {
+  const { selectButtons } = setup();
+  const button = selectButtons()[0]!;
+  expect(button.getAttribute('aria-label')).toBe('Select for batch quote');
+  expect(button.getAttribute('aria-pressed')).toBe('false');
+  const initialIcon = button.querySelector('svg')?.innerHTML;
+  act(() => button.click());
+  const selected = selectButtons()[0]!;
+  expect(selected.getAttribute('aria-label')).toBe('Remove from batch quote');
+  expect(selected.getAttribute('aria-pressed')).toBe('true');
+  expect(selected.querySelector('svg')?.innerHTML).not.toBe(initialIcon);
+  act(() => selected.click());
+  expect(selectButtons()[0]!.getAttribute('aria-pressed')).toBe('false');
+});
+
+it('hides batch selection controls for document, agent, blank, and no-id messages', () => {
+  const selection: SideTaskQuoteSelectionContextValue = {
+    toggle: vi.fn(),
+    subscribe: () => () => {},
+    isSelected: () => false,
+  };
+  const render = (
+    content: ReactNode,
+    mode: 'interactive' | 'document' = 'interactive',
+  ) =>
+    mountReact(
+      <I18nProvider language="en">
+        <TranscriptRenderModeProvider value={mode}>
+          <SideTaskQuoteSelectionContext.Provider value={selection}>
+            {content}
+          </SideTaskQuoteSelectionContext.Provider>
+        </TranscriptRenderModeProvider>
+      </I18nProvider>,
+    );
+  const selectable = render(
+    <AssistantMessage messageId="answer" content="Answer" showFooterActions />,
+  );
+  expect(
+    selectable.querySelectorAll('button[data-side-task-quote-select]'),
+  ).toHaveLength(1);
+
+  const guards: Array<[ReactNode, 'interactive' | 'document']> = [
+    [
+      <AssistantMessage
+        key="document"
+        messageId="answer"
+        content="Answer"
+        showFooterActions
+      />,
+      'document',
+    ],
+    [
+      <AssistantMessage
+        key="agent"
+        messageId="agent"
+        content="Answer"
+        showFooterActions
+        agentMessage={{ kind: 'agent_message' }}
+      />,
+      'interactive',
+    ],
+    [
+      <AssistantMessage
+        key="blank"
+        messageId="blank"
+        content={' \u200b'}
+        showFooterActions
+      />,
+      'interactive',
+    ],
+    [
+      <AssistantMessage key="no-id" content="Answer" showFooterActions />,
+      'interactive',
+    ],
+  ];
+  for (const [element, mode] of guards) {
+    const guarded = render(element, mode);
+    expect(
+      guarded.querySelectorAll('button[data-side-task-quote-select]'),
+    ).toHaveLength(0);
+  }
+});

@@ -3005,6 +3005,8 @@ export const ZH: Messages = {
         'sideTask.selectedQuotes': (v) => `已选择 ${v?.count ?? 0} 条回答`,
         'sideTask.appendSelectedQuotes': '添加所选引用',
         'sideTask.clearQuoteSelection': '清除选择',
+        'sideTask.quoteBatchTooLong':
+          '所选引用过长，无法添加到当前草稿。请移除部分引用或缩短草稿。',
       }),
   'sideTask.quoteBlocked':
     '暂时无法引用到主会话，请清空命令或 Shell 草稿后重试。',

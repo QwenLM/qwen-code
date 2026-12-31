@@ -3046,6 +3046,8 @@ ${v.url}`
         'sideTask.selectedQuotes': (v) => `${v?.count ?? 0} 件の回答を選択中`,
         'sideTask.appendSelectedQuotes': '選択した引用を追加',
         'sideTask.clearQuoteSelection': '選択をクリア',
+        'sideTask.quoteBatchTooLong':
+          '選択した引用が長すぎるため、現在の下書きに追加できません。引用を減らすか、下書きを短くしてください。',
       }),
   'sideTask.quoteBlocked':
     '現在メインチャットに引用できません。コマンドまたはシェルの下書きを消去してから再試行してください。',

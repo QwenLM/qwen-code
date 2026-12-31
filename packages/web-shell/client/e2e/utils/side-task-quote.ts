@@ -18,13 +18,21 @@ import {
   type VisualTheme,
 } from '../visuals/harness';
 
+interface OpenSideTaskAnswersOptions {
+  sessionId?: string;
+  displayName?: string;
+  clientId?: string;
+}
+
 export async function openSideTaskAnswers(
   page: Page,
   baseURL: string,
   theme: VisualTheme,
+  options: OpenSideTaskAnswersOptions = {},
 ) {
-  const sessionId = 'previous-session';
-  const displayName = 'Build check';
+  const sessionId = options.sessionId ?? 'previous-session';
+  const displayName = options.displayName ?? 'Build check';
+  const clientId = options.clientId ?? 'side-client';
   const events = [
     userTextEvent('Check build', { sessionId, id: 1 }),
     assistantTextEvent('Build passed\n/review', { sessionId, id: 2 }),
@@ -46,7 +54,7 @@ export async function openSideTaskAnswers(
         displayName,
         parentSessionId: scenario.sessionId,
         attached: false,
-        clientId: 'side-client',
+        clientId,
         state: scenario.state,
       },
     }),
@@ -63,10 +71,12 @@ export async function openSideTaskAnswers(
   const quote = page.getByRole('button', { name: 'Quote to main chat' });
   await expect(quote).toHaveCount(2);
   const writes = () =>
-    daemon.requests.filter(
-      (r) =>
-        r.method !== 'GET' &&
-        /\/(prompt|cancel|mid-turn-message|pending-prompts)\/?$/.test(r.path),
-    );
+    daemon.requests.filter((request) => {
+      if (request.method === 'GET') return false;
+      const path = request.path.split('?')[0] ?? '';
+      return /\/(prompt|cancel|mid-turn-message|mid-turn-messages(?:\/[^/]+)?|pending-prompts(?:\/[^/]+)?|side-task(?:\/[^/]+)?)$/.test(
+        path,
+      );
+    });
   return { parent, child, quote, writes };
 }

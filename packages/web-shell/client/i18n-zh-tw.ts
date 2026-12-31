@@ -2839,6 +2839,8 @@ export const ZH_TW: Record<string, MessageValue> = {
         'sideTask.selectedQuotes': (v) => `已選擇 ${v?.count ?? 0} 則回答`,
         'sideTask.appendSelectedQuotes': '新增所選引用',
         'sideTask.clearQuoteSelection': '清除選取',
+        'sideTask.quoteBatchTooLong':
+          '所選引用過長，無法新增到目前草稿。請移除部分引用或縮短草稿。',
       }),
   'sideTask.quoteBlocked':
     '暫時無法引用到主對話，請清空指令或 Shell 草稿後重試。',

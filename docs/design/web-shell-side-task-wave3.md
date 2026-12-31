@@ -2,7 +2,7 @@
 
 [English](web-shell-side-task-wave3.md) | [简体中文](web-shell-side-task-wave3.zh-CN.md)
 
-**S12a local implementation update · 2026-12-30 · integration baseline `ed5e39a408c88`**. The S8/S9/S12b contracts below remain proposals; S12a is implemented and runtime-verified as recorded in staged acceptance.
+**S12a local implementation update · 2026-12-31 · integration baseline `c01cdc849ff64`**. The S8/S9/S12b contracts below remain proposals; S12a is implemented and runtime-verified as recorded in staged acceptance.
 
 ## Problem and scope
 
@@ -10,7 +10,7 @@ A user comparing two fixes may want the same conversation but separate checkouts
 
 ## Baseline and reuse points
 
-- [App](../../packages/web-shell/client/App.tsx) opens a manual draft, guards overload and coalesces creation by parent and tab. [First submit](../../packages/web-shell/client/components/artifacts/side-task-first-submit.ts) holds choices and pending content in memory. Creating a child and sending its prompt are separate operations; this is not a durable queue.
+- [App](../../packages/web-shell/client/App.tsx) opens a manual draft, guards overload and coalesces creation by parent and tab. [SideTaskPanel](../../packages/web-shell/client/components/artifacts/SideTaskPanel.tsx) holds pending creation content in memory before creating the child session and sending its prompt as separate operations; this is not a durable queue.
 - [DaemonClient](../../packages/sdk-typescript/src/daemon/DaemonClient.ts) serializes only `name` in the body. [Serve](../../packages/serve/src/routes/session.ts) handles `POST /session/:id/side-task` with `mutate()` and `withOwnerMutableSession`, passing the name and client identity to the owner's bridge. Adding fields only in the UI would silently lose intent.
 - [Control plane](../../packages/acp-bridge/src/session/session-control-plane.ts) uses `branchSession`, allows a running parent, restores under `boundWorkspace` and sets `replayInheritedHistory: false`. [ACP](../../packages/acp-protocol/src/child/methods.ts) maps `sessionSideTask` to `qwen/control/session/side_task`. [CLI](../../packages/cli/src/acp-integration/acpAgent.ts) flushes and uses a write barrier when recording is available. [Core](../../packages/core/src/services/sessionService.ts) forks the active chain with `sourceType: 'side_task'` and parent `sourceId`. Hidden replay is not an empty model context. The side-task call selects neither a historical `atRecordId` nor a dedicated checkout or write policy.
 - [SideTaskPanel](../../packages/web-shell/client/components/artifacts/SideTaskPanel.tsx) checks connection, catch-up and parent editor ownership, quotes one answer with `formatReplyQuoteBodyAsBlockquote` and appends via `insertText`. Opening an existing task retains its child identity; archive is reversible, not promotion or directory disposal.
@@ -50,9 +50,9 @@ Closing a tab, detaching or archiving does not release a restorable checkout. Bl
 
 ### S12a: local batch quote into the parent draft
 
-This slice implements the draft exit only. The selection is local to the currently selected side-task session, because `ArtifactPanel` mounts one side-task transcript at a time and changing the selected task must clear the selection. Each completed assistant answer can be selected from its existing footer action, and the selection preview preserves the order in which the user selected answers. The selection is not persisted or restored. The existing single-answer quote action remains available and keeps its S4 behavior.
+This slice implements the draft exit only. The selection is local to the currently selected side-task session; switching to another right-panel tab and back keeps the in-memory selection for that same side task, while changing the selected side task or parent session clears it. Each completed assistant answer can be selected from its existing footer action, and the selection preview preserves the order in which the user selected answers and uses the shared reply-quote preview formatter. The selection is not persisted across reloads. The existing single-answer quote action remains available and keeps its S4 behavior.
 
-At confirmation, the client revalidates the connected child, the parent/workspace scope and the current non-shell parent editor before constructing all blockquotes and calling `insertText` once. A parent draft beginning with a shell or slash command rejects the whole batch without editing. The batch preserves existing draft text and attachments, never sends, queues or cancels a request, and uses no new backend protocol. A successful append clears the local selection; a rejected append keeps it available for removal or retry.
+At confirmation, the client revalidates the connected child, the parent/workspace scope and the current non-shell parent editor before constructing all blockquotes and calling `insertText` once. A parent draft beginning with a shell or slash command rejects the whole batch without editing and shows the existing blocked notice; an oversized batch is rejected without truncation and shows a distinct length notice. The batch preserves existing draft text and attachments, never sends, queues or cancels a request, and uses no new backend protocol. A successful append clears the local selection; a rejected append keeps it available for removal or retry. Removing or clearing focused selection entries restores focus to the next/previous remove control, the removed answer's select control, or the panel root.
 
 ### S12b: collect answers across side tasks
 
@@ -70,7 +70,7 @@ Return the new session ID, refresh both catalogs and open only if the owner is s
 
 ## Staged acceptance
 
-1. **S12a draft:** component tests and desktop/narrow keyboard flows collect two completed answers from the selected side task, remove one, preserve attachments and append once. Switch owner or enter shell mode before confirmation: zero edits. Assert zero prompt and cancel requests. Verified by the focused Vitest suite and the desktop/narrow Chromium flow on 2026-12-30. Cross-task collection remains S12b.
+1. **S12a draft:** component tests and desktop/narrow Chromium flows select two completed answers from the selected side task, remove one, and append once; the desktop flow also preserves parent draft text and attachments. Switch owner or enter shell mode before confirmation: zero edits and the selection remains; a rejected command or oversized batch reports visible command or length feedback. Assert zero prompt and cancel requests. Verified by the focused Vitest suite and the desktop/narrow Chromium flow on 2026-12-31. Cross-task collection remains S12b.
 2. **S8 with shared execution:** protocol fixtures cover old/new clients, unsupported engines and secondary workspaces. Inspect persisted history and first model input using distinct markers before opening, before the cut and after it. Verify only eligible history, exactly the selected excerpt or neither, including after restore. Race a running parent, duplicate submit, lost response and resend; one child, no silent fallback.
 3. **S9 independently gated:** real temporary repositories verify shared visibility, pinned clean checkout, dirty parent exclusion and unchanged parent files. Exercise write paths including direct APIs and restart under read-only; any unguarded path blocks release. Inject allocation, restore and cleanup failures, active borrowers and changed markers; prove retention and safe retry.
 4. **S12 copy last:** race promotion with new messages, archive and duplicate requests. Verify one top-level copy, correct history disclosure, unchanged child, no grant transfer and recovery after restart. Reject unsupported directories and stale owners without mutation.

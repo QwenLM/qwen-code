@@ -27,6 +27,7 @@ export interface SideTaskQuoteSelection {
 
 export interface SideTaskQuoteSelectionContextValue {
   toggle: (quote: SideTaskQuoteSelection) => void;
+  subscribe: (listener: () => void) => () => void;
   isSelected: (messageId: string) => boolean;
 }
 

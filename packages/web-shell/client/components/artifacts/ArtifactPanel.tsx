@@ -63,6 +63,7 @@ import {
   NetworkIcon,
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { useSideTaskQuoteSelectionCache } from './use-side-task-quote-selection-cache';
 import { SessionSourceNavigation } from '../sources/session-source-navigation';
 import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
@@ -981,6 +982,8 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const { initialSelectedQuotes, onSelectedQuotesChange } =
+    useSideTaskQuoteSelectionCache(activeTab, currentSessionId, workspaceCwd);
   const liveSnapshotBelongsToActiveTask =
     activeTab?.kind !== 'scheduled_task' ||
     !activeTab.sourceSessionId ||
@@ -1921,6 +1924,8 @@ export function ArtifactPanel({
                   ? tableComposer
                   : undefined
               }
+              initialSelectedQuotes={initialSelectedQuotes}
+              onSelectedQuotesChange={onSelectedQuotesChange}
               workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
               title={activeTab.title}
               shouldNameFromFirstPrompt={activeTab.nameFromFirstPrompt}

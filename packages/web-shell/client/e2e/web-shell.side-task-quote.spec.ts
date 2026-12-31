@@ -5,18 +5,6 @@
  */
 
 import { expect, test } from './utils/test';
-import {
-  assistantTextEvent,
-  createWebShellDaemonScenario,
-  installMockDaemon,
-  turnCompleteEvent,
-  userTextEvent,
-} from './utils/mockDaemon';
-import {
-  completeReplay,
-  gotoSession,
-  submitLocalCommand,
-} from './visuals/harness';
 import { openSideTaskAnswers } from './utils/side-task-quote';
 
 for (const width of [1440, 390]) {
@@ -94,46 +82,16 @@ for (const width of [1440, 390]) {
     baseURL,
   }) => {
     await page.setViewportSize({ width, height: 850 });
-    const sessionId = 'batch-quote-session';
-    const displayName = 'Batch build check';
-    const events = [
-      userTextEvent('Check build', { sessionId, id: 1 }),
-      assistantTextEvent('Build passed\n/review', { sessionId, id: 2 }),
-      turnCompleteEvent('first', { sessionId, id: 3 }),
-      userTextEvent('Check tests', { sessionId, id: 4 }),
-      assistantTextEvent('Tests passed', { sessionId, id: 5 }),
-      turnCompleteEvent('second', { sessionId, id: 6 }),
-    ];
-    const scenario = createWebShellDaemonScenario({
-      branch: { sessionId, displayName, events },
-    });
-    scenario.capabilities.features.push('session_side_task');
-    const daemon = await installMockDaemon(page, scenario, {
-      baseURL: String(baseURL),
-    });
-    await page.route(`**/session/${scenario.sessionId}/side-task`, (route) =>
-      route.fulfill({
-        json: {
-          ...scenario.sessions[1],
-          sessionId,
-          displayName,
-          parentSessionId: scenario.sessionId,
-          attached: false,
-          clientId: 'batch-side-client',
-          state: scenario.state,
-        },
-      }),
-    );
-    await gotoSession(
+    const { parent, writes } = await openSideTaskAnswers(
       page,
-      scenario,
-      daemon,
+      String(baseURL),
       width === 1440 ? 'light' : 'dark',
+      {
+        sessionId: 'batch-quote-session',
+        displayName: 'Batch build check',
+        clientId: 'batch-side-client',
+      },
     );
-    await submitLocalCommand(page, '/btw side Check build');
-    await completeReplay(page, daemon, sessionId, events.length);
-
-    const parent = page.locator('[data-web-shell-composer]').first();
     const editor = parent.locator('.cm-content');
     if (width === 1440) {
       await editor.fill('Keep batch draft');
@@ -147,6 +105,7 @@ for (const width of [1440, 390]) {
         });
       await expect(parent).toContainText('batch-notes.txt');
     }
+    const before = writes();
     const select = page.locator('button[data-side-task-quote-select]');
     await expect(select).toHaveCount(2);
     await expect(select.first().locator('svg')).toHaveCSS('width', '13px');
@@ -154,26 +113,24 @@ for (const width of [1440, 390]) {
     await select.nth(1).press('Enter');
     await select.nth(0).focus();
     await select.nth(0).press('Enter');
-    await expect(page.locator('[data-side-task-quote-order]')).toContainText(
-      '1. Tests passed',
-    );
-    await expect(page.locator('[data-side-task-quote-order]')).toContainText(
-      '2. Build passed /review',
-    );
+    const order = page.locator('[data-side-task-quote-order]');
+    await expect(order).toContainText('1. Tests passed');
+    await expect(order).toContainText('2. Build passed /review');
+    expect(writes()).toEqual(before);
 
-    const writes = () =>
-      daemon.requests.filter(
-        (r) =>
-          r.method !== 'GET' &&
-          /\/(prompt|cancel|mid-turn-message|pending-prompts)\/?$/.test(r.path),
-      );
-    const before = writes();
+    await page
+      .getByRole('button', { name: 'Remove from batch quote 1' })
+      .click();
+    await expect(order).toContainText('1. Build passed /review');
+    await expect(order).not.toContainText('Tests passed');
+    expect(writes()).toEqual(before);
+
     const append = page.locator('button[data-side-task-quote-append]');
     await append.focus();
     await append.press('Enter');
-    await expect(editor).toContainText('> Tests passed');
     await expect(editor).toContainText('> Build passed');
     await expect(editor).toContainText('> /review');
+    await expect(editor).not.toContainText('Tests passed');
     if (width === 1440) {
       await expect(editor).toContainText('Keep batch draft');
       await expect(parent).toContainText('batch-notes.txt');

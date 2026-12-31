@@ -3107,9 +3107,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     : {
         'sideTask.selectQuote': 'Select for batch quote',
         'sideTask.removeQuoteSelection': 'Remove from batch quote',
-        'sideTask.selectedQuotes': (v) => `${v?.count ?? 0} answers selected`,
+        'sideTask.selectedQuotes': (v) =>
+          `${plural(v?.count, 'answer')} selected`,
         'sideTask.appendSelectedQuotes': 'Add selected quotes',
         'sideTask.clearQuoteSelection': 'Clear selection',
+        'sideTask.quoteBatchTooLong':
+          'The selected quotes are too long to add to the current draft. Remove some quotes or shorten the draft.',
       }),
   'sideTask.quoteBlocked':
     "Quoting isn't available right now. Clear command or shell drafts in the main chat and try again.",
