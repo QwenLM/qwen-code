@@ -137,6 +137,38 @@ describe('--engine flag in scripts/dev.js and scripts/daemon-dev.js', () => {
       );
     });
 
+    it('treats --engine as a selector only outside another option value', async () => {
+      const { parseDevEngineArgs } = await import('../dev.js');
+
+      // The prompt is user text: reading it as a second selector overrode the
+      // explicit engine and dropped the prompt from the forwarded argv.
+      expect(
+        parseDevEngineArgs(['--engine=next', '--prompt', '--engine=legacy']),
+      ).toEqual({
+        engine: 'next',
+        args: ['--prompt', '--engine=legacy'],
+      });
+      expect(parseDevEngineArgs(['--prompt', '--engine=example'])).toEqual({
+        engine: 'legacy',
+        args: ['--prompt', '--engine=example'],
+      });
+      expect(parseDevEngineArgs(['-p', '--engine=bogus'])).toEqual({
+        engine: 'legacy',
+        args: ['-p', '--engine=bogus'],
+      });
+      expect(
+        parseDevEngineArgs(['--system-prompt', '--engine', 'legacy']),
+      ).toEqual({
+        engine: 'legacy',
+        args: ['--system-prompt', '--engine', 'legacy'],
+      });
+      // A flag that takes no value must not swallow the selector after it.
+      expect(parseDevEngineArgs(['--debug', '--engine=next'])).toEqual({
+        engine: 'next',
+        args: ['--debug'],
+      });
+    });
+
     it('launches packages/qwen/src/main.ts with tsx ESM hook and harness exports map when --engine=next', async () => {
       const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
       const [harnessCorePkg, harnessCliPkg, harnessResourcePkg] =

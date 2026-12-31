@@ -33,6 +33,28 @@ import { tmpdir, platform } from 'node:os';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
 
+// Options that consume the token after them as their value, so the engine scan
+// never reads a value such as `--prompt '--engine=legacy'` as a second
+// selector. Mirrors VALUE_OPTIONS in packages/qwen/src/legacy-argv.ts plus the
+// -p/--print prompt aliases; kept in step with the identical table in
+// scripts/cli-entry.js so both entries parse the same argv the same way.
+const VALUE_OPTION_ARGS = new Set(
+  `
+  -m --model --proxy --reasoning-effort --thinking --thinking-budget
+  --context-window --prompt -p --print -i --prompt-interactive -w --cwd
+  --config-dir --workspace --permission-mode --messaging-socket-path
+  --allowed-mcp-server-names --permission-prompt-tool --attachment -e
+  --extensions --plugin-dir --resume-session-at --resume-drops-turn -n --name
+  --session-id --delete-session --add-dir -o --output-format -f --input-format
+  --max-output-tokens --fake-responses --record-responses --agent --agents
+  --append-system-prompt --append-system-prompt-file --system-prompt
+  --system-prompt-file --output-style --max-turns --max-model-request-retries
+  --mcp-config --setting-sources --enable-builtin-skills --settings --remote
+`
+    .split(/\s+/)
+    .filter(Boolean),
+);
+
 export function parseDevEngineArgs(
   rawArgs,
   envEngine = process.env.QWEN_ENGINE,
@@ -40,6 +62,7 @@ export function parseDevEngineArgs(
   let explicitEngine;
   const args = [];
   let afterDoubleDash = false;
+  let isOptionValue = false;
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
     if (afterDoubleDash) {
@@ -48,6 +71,11 @@ export function parseDevEngineArgs(
     }
     if (arg === '--') {
       afterDoubleDash = true;
+      args.push(arg);
+      continue;
+    }
+    if (isOptionValue) {
+      isOptionValue = false;
       args.push(arg);
       continue;
     }
@@ -79,6 +107,7 @@ export function parseDevEngineArgs(
       continue;
     }
     args.push(arg);
+    isOptionValue = VALUE_OPTION_ARGS.has(arg);
   }
   if (explicitEngine === undefined) {
     const trimmedEnv = envEngine?.trim();

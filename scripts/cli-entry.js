@@ -27,11 +27,35 @@ try {
 delete process.env['QWEN_CODE_RELAUNCH_ARGS'];
 delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
 
+// Options that consume the token after them as their value, so the engine scan
+// below never reads a value such as `--prompt '--engine=legacy'` as a second
+// selector and silently drops the user's text. Mirrors VALUE_OPTIONS in
+// packages/qwen/src/legacy-argv.ts plus the -p/--print prompt aliases, kept
+// local because this plain-ESM entry ships as one self-contained file and
+// cannot import the TypeScript sources. scripts/dev.js carries the same table.
+const VALUE_OPTION_ARGS = new Set(
+  `
+  -m --model --proxy --reasoning-effort --thinking --thinking-budget
+  --context-window --prompt -p --print -i --prompt-interactive -w --cwd
+  --config-dir --workspace --permission-mode --messaging-socket-path
+  --allowed-mcp-server-names --permission-prompt-tool --attachment -e
+  --extensions --plugin-dir --resume-session-at --resume-drops-turn -n --name
+  --session-id --delete-session --add-dir -o --output-format -f --input-format
+  --max-output-tokens --fake-responses --record-responses --agent --agents
+  --append-system-prompt --append-system-prompt-file --system-prompt
+  --system-prompt-file --output-style --max-turns --max-model-request-retries
+  --mcp-config --setting-sources --enable-builtin-skills --settings --remote
+`
+    .split(/\s+/)
+    .filter(Boolean),
+);
+
 let engineError = false;
 let explicitEngine;
 {
   const strippedArgs = [];
   let afterDoubleDash = false;
+  let isOptionValue = false;
   for (let i = 0; i < cliArgs.length; i++) {
     const arg = cliArgs[i];
     if (afterDoubleDash) {
@@ -40,6 +64,11 @@ let explicitEngine;
     }
     if (arg === '--') {
       afterDoubleDash = true;
+      strippedArgs.push(arg);
+      continue;
+    }
+    if (isOptionValue) {
+      isOptionValue = false;
       strippedArgs.push(arg);
       continue;
     }
@@ -80,6 +109,7 @@ let explicitEngine;
       continue;
     }
     strippedArgs.push(arg);
+    isOptionValue = VALUE_OPTION_ARGS.has(arg);
   }
   if (!engineError) {
     cliArgs = strippedArgs;

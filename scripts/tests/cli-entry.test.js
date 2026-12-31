@@ -885,6 +885,75 @@ describe('scripts/cli-entry.js production entry', () => {
       ]);
     });
 
+    it('keeps the explicitly selected engine when a prompt value looks like a selector', async () => {
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p).endsWith('/dist/cli.js'),
+      );
+      process.argv = [
+        'node',
+        'scripts/cli-entry.js',
+        '--engine=next',
+        '--prompt',
+        '--engine=legacy',
+      ];
+
+      await import('../cli-entry.js?engine-prompt-value');
+
+      expect(exitSpy).not.toHaveBeenCalledWith(1);
+      expect(process.env.QWEN_ENGINE).toBe('next');
+      const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/qwen-next\.js$/);
+      expect(spawnArgs.slice(2)).toEqual(['--prompt', '--engine=legacy']);
+    });
+
+    it.each([
+      { label: '--prompt', argv: ['--prompt', '--engine=bogus'] },
+      { label: '-p', argv: ['-p', '--engine=legacy'] },
+      {
+        label: '--system-prompt',
+        argv: ['--system-prompt', '--engine', 'legacy'],
+      },
+    ])(
+      'passes a $label value through instead of reading it as an engine selector',
+      async ({ argv }) => {
+        existsSyncMock.mockImplementation((p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js'),
+        );
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+
+        await import('../cli-entry.js');
+
+        expect(exitSpy).not.toHaveBeenCalledWith(1);
+        expect(process.env.QWEN_ENGINE).toBe('next');
+        const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+        expect(spawnArgs.slice(2)).toEqual(argv);
+      },
+    );
+
+    it('still reads --engine as a selector after a flag that takes no value', async () => {
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p).endsWith('/dist/cli.js'),
+      );
+      process.argv = [
+        'node',
+        'scripts/cli-entry.js',
+        '--debug',
+        '--engine=legacy',
+        'review',
+      ];
+
+      await import('../cli-entry.js?engine-after-boolean-flag');
+
+      expect(process.env.QWEN_ENGINE).toBe('legacy');
+      const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/cli\.js$/);
+      expect(spawnArgs.slice(2)).toEqual(['--debug', 'review']);
+    });
+
     it.each([
       {
         label: 'invalid --engine=bogus',
