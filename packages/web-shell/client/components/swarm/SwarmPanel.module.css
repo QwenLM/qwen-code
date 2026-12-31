@@ -1893,7 +1893,10 @@
 .evidencePill[data-evidence='fail'] {
   border-color: color-mix(in srgb, var(--swarm-accent-err) 30%, transparent);
   background: color-mix(in srgb, var(--swarm-accent-err) 11%, transparent);
-  color: var(--swarm-accent-err);
+
+  /* Mixed toward the foreground: the raw accent measures 3.9:1 on this tint,
+     and 10px text on it must clear AA 4.5:1. */
+  color: color-mix(in srgb, var(--swarm-accent-err) 75%, var(--foreground));
 }
 
 .evidencePill[data-evidence='patch_summary'] {
@@ -2002,8 +2005,19 @@
   );
   font-weight: 600;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.attachmentChip > svg {
+  flex: none;
+}
+
+/* The chip is a flex container, so it cannot ellipsize its own text: the
+   filename has to be allowed to shrink and clip itself. */
+.attachmentChipText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -559,7 +559,7 @@ export function SwarmBoardTab({
                               data-testid={`swarm-post-${post.seq}-attachment`}
                             >
                               <PaperclipIcon size={11} aria-hidden="true" />
-                              <span>
+                              <span className={styles.attachmentChipText}>
                                 {t('swarm.board.attachmentLabel')}:{' '}
                                 {getAttachmentLabel(attachmentPath)}
                               </span>
