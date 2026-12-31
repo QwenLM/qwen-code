@@ -77,8 +77,9 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     long issue(Endpoint endpoint, Authority authority) {
         boolean issued = false;
         try {
+            long budget = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
             if (sealed.get() || endpoint != relay && endpoint != server
-                    || endpoint == server && (!relayIssued || !relayReady())) {
+                    || endpoint == server && (!relayIssued || !relayReady(budget))) {
                 return 0;
             }
             long remaining = authority.remainingNanos(endpoint);
@@ -118,8 +119,9 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     public AutoCloseable subscribe(Binding expected, Consumer<Proof> renew, Runnable revoke) {
         boolean admitted = false;
         var delivered = new AtomicBoolean();
+        long readyBudget = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         try {
-            if (!binding.equals(expected) || !attach(revoke) || !relayReady() || sealed.get()
+            if (!binding.equals(expected) || !attach(revoke) || !relayReady(readyBudget) || sealed.get()
                     || serverChannel.subscribe(binding, proof -> {
                         if (!sealed.get()) {
                             renew.accept(proof);
@@ -128,8 +130,9 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
                     }, this::lost) == null || !delivered.get() || sealed.get()) {
                 return null;
             }
-            admitted = observed(Role.SERVER, Fact.ADOPTED) && relayReady() && !sealed.get()
-                    && observed(Role.SERVER, Fact.ADMITTED) && !sealed.get();
+            long budget = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            admitted = observed(Role.SERVER, Fact.ADOPTED, budget) && relayReady(budget) && !sealed.get()
+                    && observed(Role.SERVER, Fact.ADMITTED, budget) && !sealed.get();
             return admitted ? this : null;
         } finally {
             if (!admitted) {
@@ -146,49 +149,47 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
         return !sealed.get();
     }
 
-    private boolean relayReady() {
-        return observed(Role.RELAY, Fact.ADOPTED) && observed(Role.RELAY, Fact.LOOP_READY);
+    private boolean relayReady(long deadline) {
+        return observed(Role.RELAY, Fact.ADOPTED, deadline) && observed(Role.RELAY, Fact.LOOP_READY, deadline);
     }
 
-    private boolean observed(Role role, Fact fact) {
+    private boolean observed(Role role, Fact fact, long deadline) {
         var probe = new Probe(binding, role, fact);
         long start = System.nanoTime();
         try {
-            Evidence evidence = supervisor.observe(probe);
+            Evidence evidence = start - deadline < 0 ? supervisor.observe(probe) : null;
             long now = System.nanoTime();
             return evidence != null && evidence.probe() == probe && binding.equals(evidence.observed())
                     && evidence.role() == role && evidence.fact() == fact
                     && evidence.sampledNanos() - start >= 0 && now - evidence.sampledNanos() >= 0
-                    && now - start >= 0 && now - start < TimeUnit.SECONDS.toNanos(5);
+                    && now - start >= 0 && now <= deadline;
         } catch (RuntimeException | AssertionError | LinkageError unavailable) {
             return false;
         }
     }
 
     boolean hostStopped() {
-        return sealed.get() && observed(Role.RELAY, Fact.CUT_OFF) && observed(Role.SERVER, Fact.CUT_OFF)
-                && observed(Role.RELAY, Fact.EXITED) && observed(Role.SERVER, Fact.EXITED);
+        long budget = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        return sealed.get() && observed(Role.RELAY, Fact.CUT_OFF, budget) && observed(Role.SERVER, Fact.CUT_OFF, budget)
+                && observed(Role.RELAY, Fact.EXITED, budget) && observed(Role.SERVER, Fact.EXITED, budget);
     }
 
     @Override
-    public void lost() {
+    public synchronized void lost() {
         boolean firstSeal = sealed.compareAndSet(false, true);
-        Runnable revoke;
-        synchronized (this) {
-            revoke = firstSeal ? localRevoke : null;
-        }
+        Runnable revoke = firstSeal ? localRevoke : null;
         signal(relayChannel::close);
         signal(serverChannel::close);
         if (!firstSeal) {
             return;
         }
-        if (revoke != null) {
-            signal(revoke);
-        }
         asyncSignal("clone-freeze", () -> supervisor.freeze(binding));
         asyncSignal("clone-revoke-relay", () -> supervisor.revoke(binding, Role.RELAY));
         asyncSignal("clone-revoke-server", () -> supervisor.revoke(binding, Role.SERVER));
         asyncSignal("clone-cutoff", () -> supervisor.cutOff(binding));
+        if (revoke != null) {
+            signal(revoke);
+        }
     }
 
     private static void asyncSignal(String name, Runnable action) {

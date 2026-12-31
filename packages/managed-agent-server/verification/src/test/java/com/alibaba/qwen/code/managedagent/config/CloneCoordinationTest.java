@@ -10,13 +10,18 @@ import com.alibaba.qwen.code.managedagent.config.CloneManagement.Endpoint;
 import com.alibaba.qwen.code.managedagent.config.CloneManagement.Role;
 import jdk.net.UnixDomainPrincipal;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.ServerSocketChannel;
 import java.nio.file.Path;
 import java.nio.file.attribute.GroupPrincipal;
 import java.nio.file.attribute.UserPrincipal;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -24,10 +29,14 @@ import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -245,6 +254,52 @@ class CloneCoordinationTest {
     }
 
     @Test
+    void serveRoutesEachRoleAndSealsWhenServeReturns() throws Exception {
+        var relayListener = mock(ServerSocketChannel.class);
+        var serverListener = mock(ServerSocketChannel.class);
+        try (var channels = mockConstruction(CloneManagement.class)) {
+            var managerSide = new CloneCoordination(relay, server, host);
+            managerSide.serve(Role.RELAY, relayListener, pin -> 10);
+            verify(channels.constructed().get(0)).serve(eq(relayListener), any(), any());
+            verify(channels.constructed().get(1), never()).serve(any(), any(), any());
+            assertThat(managerSide.issue(relay, pin -> 10)).isZero();
+
+            var second = new CloneCoordination(relay, server, host);
+            second.serve(Role.SERVER, serverListener, pin -> 10);
+            verify(channels.constructed().get(3)).serve(eq(serverListener), any(), any());
+            assertThat(second.issue(relay, pin -> 10)).isZero();
+        }
+    }
+
+    @Test
+    void runRelayOnlyRunsListenerAfterFirstLeaseAndRevokesOnExit() throws Exception {
+        var dataListener = mock(ServerSocketChannel.class);
+        var target = mock(CloneRelay.class);
+        when(target.live()).thenReturn(true);
+        try (var channels = mockConstruction(CloneManagement.class, (channel, context) ->
+                when(channel.subscribe(eq(PIN), any(), any())).thenAnswer(call -> {
+                    call.<Consumer<Proof>>getArgument(1).accept(new Proof(PIN, 1, System.nanoTime(), 30_000_000_000L));
+                    return channel;
+                }))) {
+            var relaySide = new CloneCoordination(relay, server, host);
+            relaySide.runRelay(target, dataListener);
+            verify(target).renew(any());
+            verify(target).run(dataListener);
+            verify(target, atLeastOnce()).revoke();
+            verify(dataListener).close();
+            assertThat(relaySide.issue(relay, pin -> 10)).isZero();
+        }
+        var target2 = mock(CloneRelay.class);
+        try (var channels = mockConstruction(CloneManagement.class, (channel, context) ->
+                when(channel.subscribe(eq(PIN), any(), any())).thenReturn(null))) {
+            var refused = new CloneCoordination(relay, server, host);
+            refused.runRelay(target2, dataListener);
+            verify(target2, never()).run(dataListener);
+            verify(target2, atLeastOnce()).revoke();
+        }
+    }
+
+    @Test
     void synchronousDeliveryDoesNotReplaceAdoptionAndClosesUnderlyingChannel() {
         try (var channels = mockConstruction(CloneManagement.class, (channel, context) ->
                 when(channel.subscribe(eq(PIN), any(), any())).thenAnswer(call -> {
@@ -258,20 +313,82 @@ class CloneCoordinationTest {
                 var client = new CloneCoordination(relay, server, host);
                 var result = client.subscribe(PIN, proof -> events.add("deliver"), () -> {});
                 assertThat(events).containsSubsequence("RELAY:ADOPTED", "RELAY:LOOP_READY", "deliver", "SERVER:ADOPTED");
+                int base = channels.constructed().size() - 2;
                 if (adopted) {
                     assertThat(result).isSameAs(client);
                     assertThat(events).containsSubsequence("deliver", "SERVER:ADOPTED",
                             "RELAY:ADOPTED", "RELAY:LOOP_READY", "SERVER:ADMITTED");
+                    verify(channels.constructed().get(base), never()).close();
                 } else {
                     assertThat(result).isNull();
                     assertThat(events).doesNotContain("SERVER:ADMITTED");
+                    verify(channels.constructed().get(base), atLeastOnce()).close();
+                    verify(channels.constructed().get(base + 1), atLeastOnce()).close();
                 }
                 client.close();
-                int base = channels.constructed().size() - 2;
                 verify(channels.constructed().get(base), atLeastOnce()).close();
                 verify(channels.constructed().get(base + 1), atLeastOnce()).close();
             }
             assertThat(channels.constructed()).hasSize(4);
+        }
+    }
+
+    @Test
+    void realUdsChannelsRenewBothRolesAndSealOnManagerLoss(@TempDir Path dir) throws Exception {
+        UnixDomainPrincipal relayClient = principal();
+        UnixDomainPrincipal serverClient = principal();
+        Endpoint relayManager = openEndpoint(Role.RELAY, dir.resolve("m-r.sock"), relayClient, 11);
+        Endpoint serverManager = openEndpoint(Role.SERVER, dir.resolve("m-s.sock"), serverClient, 12);
+        Endpoint relayPeer = openEndpoint(Role.RELAY, dir.resolve("m-r.sock"), relayClient, 11);
+        Endpoint serverPeer = openEndpoint(Role.SERVER, dir.resolve("m-s.sock"), serverClient, 12);
+        var relayProofs = new LinkedBlockingQueue<Proof>();
+        var serverProofs = new LinkedBlockingQueue<Proof>();
+        var lost = new CountDownLatch(1);
+        try (var relayListener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                var serverListener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            relayListener.bind(UnixDomainSocketAddress.of(relayManager.path()), 1);
+            serverListener.bind(UnixDomainSocketAddress.of(serverManager.path()), 1);
+            var managerSide = new CloneCoordination(relayManager, serverManager, host);
+            var relayFeed = Thread.ofVirtual().start(() ->
+                    managerSide.serve(Role.RELAY, relayListener, pin -> TimeUnit.SECONDS.toNanos(30)));
+            var serverFeed = Thread.ofVirtual().start(() ->
+                    managerSide.serve(Role.SERVER, serverListener, pin -> TimeUnit.SECONDS.toNanos(30)));
+            try (var relayMgmt = new CloneManagement(relayPeer)) {
+                assertThat(relayMgmt.subscribe(PIN, relayProofs::add, () -> {})).isNotNull();
+                var serverSide = new CloneCoordination(relayPeer, serverPeer, host);
+                assertThat(serverSide.subscribe(PIN, serverProofs::add, lost::countDown)).isSameAs(serverSide);
+                assertThat(serverProofs.poll(4, TimeUnit.SECONDS).sequence()).isEqualTo(1L);
+                assertThat(serverProofs.poll(4, TimeUnit.SECONDS).sequence()).isEqualTo(2L);
+                assertThat(relayProofs.poll(4, TimeUnit.SECONDS).sequence()).isEqualTo(1L);
+                assertThat(relayProofs.poll(4, TimeUnit.SECONDS).sequence()).isEqualTo(2L);
+                managerSide.close();
+                assertThat(lost.await(3, TimeUnit.SECONDS)).isTrue();
+                serverSide.close();
+                assertThat(serverSide.subscribe(PIN, p -> {}, () -> {})).isNull();
+            } finally {
+                relayFeed.join(3000);
+                serverFeed.join(3000);
+            }
+            assertThat(relayFeed.isAlive()).isFalse();
+            assertThat(serverFeed.isAlive()).isFalse();
+        }
+    }
+
+    private static Endpoint openEndpoint(Role role, Path path, UnixDomainPrincipal client, long inode) throws Exception {
+        var pin = spy(new Endpoint(role, PIN, path, 7, inode, managerPrincipal(), client));
+        doNothing().when(pin).check();
+        doNothing().when(pin).authenticate(any(), anyBoolean());
+        return pin;
+    }
+
+    private static UnixDomainPrincipal managerPrincipal() {
+        return new UnixDomainPrincipal(new NamedPrincipal("root"), new NamedPrincipal("root"));
+    }
+
+    private record NamedPrincipal(String name) implements UserPrincipal, GroupPrincipal {
+        @Override
+        public String getName() {
+            return name;
         }
     }
 }

@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class CloneManagementTest {
@@ -108,7 +109,7 @@ class CloneManagementTest {
         });
         var first = Thread.ofVirtual().start(channel::close);
         assertThat(enteredCallback.await(2, TimeUnit.SECONDS)).isTrue();
-        org.mockito.Mockito.verify(socket).close();
+        verify(socket).close();
         var second = Thread.ofVirtual().start(channel::close);
         second.join(2000);
         assertThat(second.isAlive()).isFalse();

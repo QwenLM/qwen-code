@@ -198,8 +198,9 @@ final class CloneManagement implements AuthenticatedManager, AutoCloseable {
                     byte[] request = read(socket, prefix.length + 16).array();
                     require(Arrays.equals(prefix, 0, prefix.length, request, 0, prefix.length));
                     pin.check();
-                    long tick = System.nanoTime();
+                    require(live());
                     long ttl = Math.min(MAX_TTL, authority.remainingNanos(pin));
+                    long tick = System.nanoTime();
                     require(ttl > 0 && live() && System.nanoTime() - tick < ttl);
                     write(socket, ByteBuffer.allocate(request.length + 8).put(request).putLong(ttl).flip());
                     advance(tick, ttl);
