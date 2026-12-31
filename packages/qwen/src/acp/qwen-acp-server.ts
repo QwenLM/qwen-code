@@ -83,6 +83,7 @@ import {
   setOriginalCwd,
   spawnForkSubtask,
   subscribeCommandQueueChanges,
+  type InterTurnDrainScope,
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
@@ -100,7 +101,10 @@ import {
   type ProtocolHandlerTable,
 } from './child-protocol.js';
 import { TOOL_GUARD_REQUIRED_VALUE } from './daemon-protocol.js';
-import type { DaemonMidTurnPlugin, MidTurnEvent } from './daemon-mid-turn.js';
+import {
+  DaemonMidTurnController,
+  type MidTurnEvent,
+} from './daemon-mid-turn.js';
 import { DaemonPlanApprovalController } from './daemon-plan-approval.js';
 import type { DaemonSessionAccessPlugin } from './daemon-session-access.js';
 import type { DaemonSkillHookTrustPlugin } from './daemon-skill-hook-trust.js';
@@ -237,7 +241,7 @@ export interface QwenAcpServerOptions {
   /** The secret a private parent must repeat in `initialize`. */
   readonly parentCapability: string | undefined;
   readonly toolGuardInstalled: boolean;
-  readonly midTurn?: DaemonMidTurnPlugin;
+  readonly midTurn?: DaemonMidTurnController;
   readonly subSessions?: DaemonSubSessionsPlugin;
   readonly sessionAccess?: DaemonSessionAccessPlugin;
   readonly skillHookTrust?: DaemonSkillHookTrustPlugin;
@@ -296,6 +300,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly retryStatus: RetryStatusTracker;
   private readonly permissionCancellation: PermissionCancellationTracker;
   private readonly planApproval: DaemonPlanApprovalController;
+  private readonly midTurn: DaemonMidTurnController;
   private readonly isWorkspaceTrusted: (workspaceDir: string) => boolean;
   private readonly workspaceReload: ReturnType<typeof createWorkspaceReload>;
   private readonly sessionContinueHost: SessionContinueHost;
@@ -604,7 +609,8 @@ export class QwenAcpServer extends AcpServer {
         this.getLiveSessionConfig(sessionId),
       );
     }
-    options.midTurn?.connect(params.connection, {
+    this.midTurn = options.midTurn ?? new DaemonMidTurnController();
+    this.midTurn.connect(params.connection, {
       isLive: (sessionId) => this.manager.isLive(sessionId),
       submit: async (sessionId, uuid, content) => {
         await this.manager.submitMessage(
@@ -624,7 +630,7 @@ export class QwenAcpServer extends AcpServer {
       // Not the manager's method, which is async: this must take effect before
       // the kernel looks for the next turn.
       recall: (sessionId, uuid) =>
-        void this.manager.requireSession(sessionId).cancelQueuedMessage(uuid),
+        void this.manager.get?.(sessionId)?.cancelQueuedMessage(uuid),
     });
     options.subSessions?.connect(params.connection, {
       isTrustedParent: () =>
@@ -2237,9 +2243,20 @@ export class QwenAcpServer extends AcpServer {
     const normalizedId = normalizeSessionId(sessionId);
     // Not just an interrupt, which would show the aborted turn as an error.
     if (this.manager.isLive(normalizedId)) {
-      await this.cancel({ sessionId: normalizedId });
+      this.midTurn.beginSendNow(normalizedId);
+      try {
+        await this.cancel({ sessionId: normalizedId });
+      } finally {
+        this.midTurn.endSendNow(normalizedId);
+      }
     }
     return {};
+  }
+
+  protected override async beforeInterTurnDrain(
+    scope: InterTurnDrainScope,
+  ): Promise<void> {
+    await this.midTurn.beforeInterTurnDrain(scope);
   }
 
   /** Puts held mid-turn messages ahead of the prompt and appends session references. */
@@ -2273,7 +2290,7 @@ export class QwenAcpServer extends AcpServer {
       first?.type === 'text' && first.text.trimStart().startsWith('/');
     const held = isSlashCommand
       ? []
-      : (this.options.midTurn?.takeHeld(params.sessionId, message.uuid!) ?? []);
+      : this.midTurn.takeHeld(params.sessionId, message.uuid!);
     if (held.length === 0 && refBlock === undefined) return message;
     const { content } = message.message;
     const baseBlocks =
@@ -2311,7 +2328,7 @@ export class QwenAcpServer extends AcpServer {
     },
   ): void {
     const sessionKey = normalizeSessionId(sessionId);
-    this.options.midTurn?.onThreadEvent(sessionId, event);
+    this.midTurn.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
     this.turnLifecycle.onThreadEvent(sessionId, event);
     this.retryStatus.onThreadEvent(sessionId, event);
@@ -2746,6 +2763,7 @@ export class QwenAcpServer extends AcpServer {
     this.options.sessionAccess?.clearSession(key);
     this.options.skillHookTrust?.clearSession(key);
     this.planApproval.clearSession(key);
+    this.midTurn.clearSession(key);
     this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
     this.sessionMcpApp.cancelSession(key);
