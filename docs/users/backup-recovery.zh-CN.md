@@ -125,9 +125,13 @@ qwen backup doctor --from "$target" "${opts[@]}"
 
 计数只是线索，可能来自仍在进行的操作，绝不等于可安全删除；孤立计数是下限，空的、混合的或含硬链接的残留目录不会被报告。请把计数与 0 比较而不是用 `>`，因为快照列举提前停止时 `orphanCandidates` 会变成字符串 `"unknown"`，而 `"unknown" > 0` 为假。
 
-## 定时备份普通数据到目录
+<a id="定时备份普通数据到目录"></a>
 
-默认不调度。在可信的单用户 POSIX 主机上私密保存 `/srv/private/schedule.json`。下例使用已初始化的目录仓库。若目标是已初始化的 OSS 仓库，请使用该仓库的 `repositoryId` 和 `keyFile`，将 `type` 设为 `"oss"`，并将 `directory` 替换为 `bucket`、`region`、`prefix` 和 `credentialsFile`。Managed 数据库需手动备份。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。
+## 定时备份普通数据
+
+定时备份默认关闭。下例每天备份到[指定目录](#指定目录)，每小时备份到 [OSS](#通过-cli-使用阿里云-oss)。如果只需一个目标，请从 `targets` 中删除不用的条目。每个目标都必须指向已初始化的仓库。请填写对应仓库的存储位置、`repositoryId` 和 `keyFile`。
+
+在可信的单用户 POSIX 主机上，将调度配置保存为私有文件 `/srv/private/schedule.json`。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。Managed 数据库需手动备份。
 
 ```json
 {
@@ -141,10 +145,27 @@ qwen backup doctor --from "$target" "${opts[@]}"
       "keyFile": "/srv/private/disk.key",
       "intervalMinutes": 1440,
       "includeSessions": false
+    },
+    {
+      "id": "cloud",
+      "name": "Hourly OSS",
+      "type": "oss",
+      "bucket": "example-backup",
+      "region": "cn-hangzhou",
+      "prefix": "archive",
+      "credentialsFile": "/srv/private/sts.json",
+      "repositoryId": "fedcba9876543210fedcba9876543210",
+      "keyFile": "/srv/private/oss.key",
+      "intervalMinutes": 60,
+      "includeSessions": false
     }
   ]
 }
 ```
+
+- 对于 `oss://example-backup/archive`，`prefix` 只填 `archive`。前缀须为 1–906 个 ASCII 字节，以 `/` 分隔，每段非空且匹配 `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`。守护进程仅在启动时读取调度配置。前缀无效、内联凭据或指定 `endpoint` 字段都会导致整份调度配置无法启用。仅支持默认公网 HTTPS 端点，不跟随重定向。
+- 在 STS 凭据到期前通过外部流程续期，替换 `credentialsFile` 指向的私有 JSON 文件并保持原权限。每次 OSS 任务都会重读该文件，无需重启。保留各仓库原有的恢复密钥，不要随 STS 凭据一起轮换。
+- 启动后，各目标失败时会在各自的下一个周期独立重试。STS 过期导致的 `Backup target cloud: Backup failed` 不会阻止 `disk` 运行。请检查凭据有效期、前缀权限和 `GetBucketVersioning` 权限。桶必须从未启用过版本控制。
 
 从独立工作区以默认 profile 和回环地址绑定启动非沙箱的本地[守护进程](./qwen-serve.zh-CN.md)，在启动时显式传入[配置参数](./qwen-serve-config.zh-CN.md)：
 
@@ -154,7 +175,9 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 调度要求 `--profile default`（默认值），不能与 `--join`、`--local-control`、`--managed-only`、`--managed-web-config`、`--agent-host-server`、`--experimental-managed-runtime-worker`、`--experimental-managed-runtime-url` 或非回环 `--hostname` 同时使用，也不支持任何环境变量回退。该参数在**任何重启后都不会保留**：`qwen daemon restart` 会将其恢复为默认值，更新触发的自重启也会通过 `stripBackupConfigArgs` 有意从新进程参数中剔除 `--backup-config`。每次重启或升级后都要带 `--backup-config` 重新启动 `qwen serve`，并用 `qwen backup list` 确认出现新时间戳；缺少该参数时调度会静默停止。
 
-使用唯一 `id`（1–64 个 ASCII 字母、数字、`_` 或 `-`）、非空白 `name`（1–80 个字母、数字、空格、`_` 或 `-`），`intervalMinutes` 为 1 到 35791 的整数。就绪后等待一个完整周期才首次运行。同一目标繁忙时跳过当次触发。如需立即备份，请先手动创建快照，周期过后再用 `list` 确认出现新时间戳。
+使用唯一 `id`（1–64 个 ASCII 字母、数字、`_` 或 `-`）、非空白 `name`（1–80 个字母、数字、空格、`_` 或 `-`），`intervalMinutes` 为 1 到 35791 的整数。守护进程就绪后，每个目标都要等满一个调度周期才首次备份。若上一次备份仍在运行，守护进程会跳过该目标本次调度。如需立即备份，请先手动创建快照。
+
+各目标首次运行后，参照上文为对应仓库设置 `target` 和 `opts`，其中 `repositoryId` 使用 `init` 返回的值。执行 `qwen backup list --from "$target" "${opts[@]}"`，检查是否出现带有新时间戳的快照。
 
 ### 处理告警
 

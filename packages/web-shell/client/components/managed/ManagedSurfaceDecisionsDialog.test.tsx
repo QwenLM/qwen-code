@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
-import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
+import {
+  ManagedSurfaceDecisionsDialog,
+  managedSurfaceDecisionsTitle,
+} from './ManagedSurfaceDecisionsDialog';
 import {
   MANAGED_SURFACE_CATEGORY_LABELS,
   MANAGED_SURFACE_DECISIONS,
@@ -661,5 +664,53 @@ describe('ManagedSurfaceDecisionsDialog', () => {
     await click(trigger);
     expect(portal.querySelectorAll('[data-managed-surface]')).toHaveLength(35);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('supports controlled open/onOpenChange without rendering a built-in trigger and restores focus on close', async () => {
+    expect(managedSurfaceDecisionsTitle('en')).toBe('Managed capabilities');
+    expect(managedSurfaceDecisionsTitle('zh-CN')).toBe('Managed 功能说明');
+
+    function ControlledHarness() {
+      const [isOpen, setIsOpen] = useState(false);
+      const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+      return (
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <button
+              ref={returnFocusRef}
+              type="button"
+              data-testid="external-opener"
+              onClick={() => setIsOpen(true)}
+            >
+              Open
+            </button>
+            <ManagedSurfaceDecisionsDialog
+              open={isOpen}
+              onOpenChange={setIsOpen}
+              showTrigger={false}
+              returnFocusRef={returnFocusRef}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>
+      );
+    }
+
+    await act(async () => root.render(<ControlledHarness />));
+    expect(
+      container.querySelector('[data-managed-surface-decisions-trigger]'),
+    ).toBeNull();
+    expect(portal.querySelector('[role="dialog"]')).toBeNull();
+
+    const opener = container.querySelector<HTMLButtonElement>(
+      '[data-testid="external-opener"]',
+    )!;
+    await click(opener);
+    expect(portal.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(portal.querySelectorAll('[data-managed-surface]')).toHaveLength(35);
+
+    await click(portal.querySelector('[data-slot="dialog-close"]')!);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(portal.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
   });
 });

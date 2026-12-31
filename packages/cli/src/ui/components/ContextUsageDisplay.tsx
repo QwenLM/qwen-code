@@ -6,6 +6,7 @@
 
 import { Text } from 'ink';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import {
   contextUsageLabel,
   formatPercentageUsed,
@@ -15,10 +16,12 @@ export const ContextUsageDisplay = ({
   promptTokenCount,
   terminalWidth,
   contextWindowSize,
+  hovered = false,
 }: {
   promptTokenCount: number;
   terminalWidth: number;
   contextWindowSize: number;
+  hovered?: boolean;
 }) => {
   if (promptTokenCount === 0) {
     return null;
@@ -27,23 +30,20 @@ export const ContextUsageDisplay = ({
   const percentage = promptTokenCount / contextWindowSize;
   const percentageUsed = formatPercentageUsed(percentage);
   const isOverLimit = percentage > 1;
-
   const label = contextUsageLabel(terminalWidth);
 
-  // Show warning when over limit
-  if (isOverLimit) {
-    return (
-      <>
-        <Text color={theme.status.error}>
-          {percentageUsed}
-          {label}
-        </Text>
-      </>
-    );
-  }
-
   return (
-    <Text color={theme.text.secondary}>
+    <Text
+      color={
+        isOverLimit
+          ? theme.status.error
+          : hovered
+            ? theme.text.primary
+            : theme.text.secondary
+      }
+      underline={hovered}
+      backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
+    >
       {percentageUsed}
       {label}
     </Text>

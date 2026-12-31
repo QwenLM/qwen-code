@@ -70,12 +70,10 @@ test('creates a fixed empty Session against Spring and SQL at desktop and mobile
         .getByRole('button', { name: 'Retry the same request' })
         .click();
     }
-    await expect(
-      page.locator('[data-managed-workspace-binding]'),
-    ).toContainText('services/api');
-    await expect(
-      page.locator('[data-managed-workspace-binding]'),
-    ).toContainText('ws-default');
+    const wsIcon = page.getByTestId('chat-header-workspace');
+    await expect(wsIcon).toHaveAttribute('aria-label', /ws-default/);
+    await wsIcon.hover();
+    await expect(page.getByRole('tooltip')).toContainText('services/api');
     if (size.width === 390) {
       // requestId is trace-only, so a retry carries a fresh one.
       expect(createRequests[2]).toEqual({

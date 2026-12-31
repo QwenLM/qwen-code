@@ -87,16 +87,19 @@ import type { MouseEvent } from '../utils/mouse.js';
 import { hyperlinkAtCell } from '../utils/hyperlink-at.js';
 import { getScreenBuffer } from '../selection/screen-buffer.js';
 import { terminalToGrid, snapWideChar } from '../selection/selection-coords.js';
-import { MULTI_CLICK_MS } from '../selection/use-text-selection.js';
 import {
   measureElementPosition,
   layoutRowForEvent,
 } from '../utils/measure-element-position.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { ICON } from '../constants.js';
+import { getSystemNoticeGroup } from '../utils/system-notice.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 
 interface HistoryItemDisplayProps {
   item: HistoryItem;
+  previousItem?: HistoryItem;
+  followsBanner?: boolean;
   availableTerminalHeight?: number;
   terminalWidth: number;
   mainAreaWidth?: number;
@@ -167,13 +170,27 @@ const ClickableThinkMessage: React.FC<{
   // Quiet while the context menu owns the pointer so a click on the menu
   // overlay can't also toggle the thought underneath it.
   const { menu: contextMenu } = useContextMenu();
+  const [hovered, setHovered] = useState(false);
   const isActive = !isPending && isFocused && contextMenu === null;
+
+  useEffect(() => {
+    if (!isActive || !clickable) setHovered(false);
+  }, [isActive, clickable]);
 
   useMouseEvents(
     useCallback(
       (event: MouseEvent) => {
         if (!ref.current) return;
+        const metrics = measureElementPosition(ref.current);
+        const col = event.col - 1;
+        const row = layoutRowForEvent(ref.current, event.row, terminalHeight);
+        const isInside =
+          col >= metrics.x &&
+          col < metrics.x + metrics.width &&
+          row >= metrics.y &&
+          row < metrics.y + metrics.height;
         if (event.name === 'move') {
+          setHovered((prev) => (prev === isInside ? prev : isInside));
           if (
             pressRef.current &&
             (event.col !== pressRef.current.col ||
@@ -187,14 +204,6 @@ const ClickableThinkMessage: React.FC<{
           pressRef.current = null;
           return;
         }
-        const metrics = measureElementPosition(ref.current);
-        const col = event.col - 1;
-        const row = layoutRowForEvent(ref.current, event.row, terminalHeight);
-        const isInside =
-          col >= metrics.x &&
-          col < metrics.x + metrics.width &&
-          row >= metrics.y &&
-          row < metrics.y + metrics.height;
         if (event.name === 'left-press') {
           pressRef.current = isInside
             ? { col: event.col, row: event.row }
@@ -224,11 +233,16 @@ const ClickableThinkMessage: React.FC<{
       },
       [onToggle, terminalHeight, stdout],
     ),
-    { isActive },
+    { isActive, tracking: 'any' },
   );
 
   return (
-    <Box ref={isActive ? ref : undefined}>
+    <Box
+      ref={isActive ? ref : undefined}
+      backgroundColor={
+        hovered && clickable ? getInteractiveSurfaceBg() : undefined
+      }
+    >
       <ThinkMessage
         text={text}
         isPending={isPending}
@@ -291,16 +305,10 @@ export const CollapsibleToolGroupMessage: React.FC<
 > = ({ expansionKey, ...props }) => {
   const settings = useSettings();
   const [locallyExpanded, setLocallyExpanded] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const { expandedBatchIds, toggleBatch } = useToolDetailsExpanded();
   const ref = useRef<DOMElement>(null);
   const pressRef = useRef<{ col: number; row: number } | null>(null);
-  const lastClickRef = useRef<{
-    col: number;
-    row: number;
-    time: number;
-    count: number;
-  } | null>(null);
-  const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { rows: terminalHeight } = useTerminalSize();
   const { stdout } = useStdout();
   const mouseTrackingEnabled = useMouseTrackingEnabled();
@@ -325,33 +333,6 @@ export const CollapsibleToolGroupMessage: React.FC<
       setLocallyExpanded((value) => !value);
     }
   }, [expansionKey, toggleBatch]);
-  const canCollapse = isActive && clickable && expanded && !props.isPending;
-  const collapseStateRef = useRef({ canCollapse, expansionKey, toggleBatch });
-  collapseStateRef.current = { canCollapse, expansionKey, toggleBatch };
-  const cancelPendingCollapse = useCallback(() => {
-    if (collapseTimerRef.current !== null) {
-      clearTimeout(collapseTimerRef.current);
-      collapseTimerRef.current = null;
-    }
-  }, []);
-  const armPendingCollapse = useCallback(() => {
-    cancelPendingCollapse();
-    collapseTimerRef.current = setTimeout(() => {
-      collapseTimerRef.current = null;
-      const current = collapseStateRef.current;
-      if (!current.canCollapse || current.expansionKey !== expansionKey) return;
-      if (expansionKey) {
-        current.toggleBatch(expansionKey);
-      } else {
-        setLocallyExpanded(false);
-      }
-    }, MULTI_CLICK_MS);
-  }, [cancelPendingCollapse, expansionKey]);
-
-  useEffect(
-    () => cancelPendingCollapse,
-    [cancelPendingCollapse, canCollapse, expansionKey],
-  );
 
   useMouseEvents(
     useCallback(
@@ -360,22 +341,24 @@ export const CollapsibleToolGroupMessage: React.FC<
           event.name.startsWith('scroll-') ||
           (event.name.endsWith('-press') && event.name !== 'left-press')
         ) {
-          cancelPendingCollapse();
           pressRef.current = null;
-          lastClickRef.current = null;
           return;
         }
         if (!canToggle || !ref.current) return;
-        if (event.name === 'move') {
-          if (event.button === 'none') return;
-          cancelPendingCollapse();
-          if (lastClickRef.current?.count === 1) {
-            lastClickRef.current = null;
-          }
-          if (!pressRef.current) return;
-        }
         const col = event.col - 1;
         const row = layoutRowForEvent(ref.current, event.row, terminalHeight);
+        const metrics = measureElementPosition(ref.current);
+        const isInsideBounds =
+          col >= metrics.x &&
+          col < metrics.x + metrics.width &&
+          row >= metrics.y &&
+          row < metrics.y + metrics.height;
+        if (event.name === 'move') {
+          setHovered((prev) =>
+            prev === isInsideBounds ? prev : isInsideBounds,
+          );
+          if (event.button === 'none' || !pressRef.current) return;
+        }
         const buffer = getScreenBuffer(stdout);
         const point = snapWideChar(
           buffer?.frame,
@@ -400,45 +383,18 @@ export const CollapsibleToolGroupMessage: React.FC<
         }
         if (event.name !== 'left-press' && event.name !== 'left-release') {
           pressRef.current = null;
-          lastClickRef.current = null;
           return;
         }
-        const metrics = measureElementPosition(ref.current);
-        const isInsideBounds =
-          col >= metrics.x &&
-          col < metrics.x + metrics.width &&
-          row >= metrics.y &&
-          row < metrics.y + metrics.height;
-        const isInside = isInsideBounds && (collapsed || row === metrics.y);
         if (event.name === 'left-press') {
-          if (isInsideBounds) cancelPendingCollapse();
-          if (!isInside) {
-            pressRef.current = null;
-            lastClickRef.current = null;
-            return;
-          }
-          pressRef.current = { col: point.x, row: point.y };
-          const now = Date.now();
-          const previous = lastClickRef.current;
-          const near =
-            previous !== null &&
-            previous.row === point.y &&
-            Math.abs(previous.col - point.x) <= 1 &&
-            now - previous.time < MULTI_CLICK_MS;
-          lastClickRef.current = {
-            col: point.x,
-            row: point.y,
-            time: now,
-            count: near ? Math.min(previous.count + 1, 3) : 1,
-          };
+          pressRef.current = isInsideBounds
+            ? { col: point.x, row: point.y }
+            : null;
           return;
         }
         const press = pressRef.current;
         pressRef.current = null;
-        if (isInside && press?.col === point.x && press.row === point.y) {
-          if (lastClickRef.current?.count !== 1) return;
+        if (isInsideBounds && press?.col === point.x && press.row === point.y) {
           if (getFrameController(stdout)?.getSelection()) {
-            lastClickRef.current = null;
             return;
           }
           if (props.isPending && expanded) return;
@@ -448,18 +404,11 @@ export const CollapsibleToolGroupMessage: React.FC<
             row,
           );
           if (url) return;
-          if (collapsed) {
-            toggleExpanded();
-          } else {
-            armPendingCollapse();
-          }
+          toggleExpanded();
         }
       },
       [
-        armPendingCollapse,
         canToggle,
-        cancelPendingCollapse,
-        collapsed,
         terminalHeight,
         props.isPending,
         stdout,
@@ -467,8 +416,12 @@ export const CollapsibleToolGroupMessage: React.FC<
         toggleExpanded,
       ],
     ),
-    { isActive: isActive && clickable },
+    { isActive: isActive && clickable, tracking: 'any' },
   );
+
+  useEffect(() => {
+    if (!isActive || !clickable) setHovered(false);
+  }, [isActive, clickable]);
 
   const compact =
     canToggle &&
@@ -484,6 +437,12 @@ export const CollapsibleToolGroupMessage: React.FC<
       <ToolGroupMessage
         {...props}
         hideDetails={collapsed || compact}
+        headerHovered={hovered && clickable}
+        collapseHint={
+          !collapsed && canToggle && clickable && !props.isPending
+            ? 'click to collapse'
+            : undefined
+        }
         expandHint={
           collapsed
             ? clickable
@@ -509,14 +468,36 @@ export const CollapsibleToolGroupMessage: React.FC<
   );
 };
 
-function getHistoryItemMarginTop(item: HistoryItem): number {
+function getHistoryItemMarginTop(
+  item: HistoryItem,
+  previousItem?: HistoryItem,
+  followsBanner = false,
+): number {
+  if (item.type === 'info') {
+    const group = getSystemNoticeGroup(item.text);
+    if (previousItem) {
+      if (previousItem.type === 'info') {
+        return getSystemNoticeGroup(previousItem.text) !== group ? 1 : 0;
+      }
+      if (previousItem.type === 'warning') {
+        return group === 'update' ? 0 : 1;
+      }
+      if (previousItem.type === 'user') {
+        return 0;
+      }
+      return 1;
+    }
+    if (followsBanner && group !== 'update' && group !== 'context') {
+      return 1;
+    }
+    return 0;
+  }
   switch (item.type) {
     case 'gemini':
     case 'gemini_thought':
       return 1;
     case 'gemini_content':
     case 'gemini_thought_content':
-    case 'info':
     case 'success':
     case 'warning':
     case 'error':
@@ -546,6 +527,8 @@ function getHistoryItemMarginTop(item: HistoryItem): number {
 
 const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
   item,
+  previousItem,
+  followsBanner = false,
   availableTerminalHeight,
   terminalWidth,
   mainAreaWidth,
@@ -564,7 +547,7 @@ const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
   isInViewport = false,
 }) => {
   const compactProcessMember = isProcessMember && !fullDetail;
-  const marginTop = getHistoryItemMarginTop(item);
+  const marginTop = getHistoryItemMarginTop(item, previousItem, followsBanner);
   const {
     allExpanded,
     expandedHeadIds,

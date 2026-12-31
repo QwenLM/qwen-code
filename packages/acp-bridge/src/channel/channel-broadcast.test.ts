@@ -12,6 +12,7 @@ import {
   type ShardBroadcastTarget,
 } from './channel-broadcast.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import { requestChild } from './request-child.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
 
 function makeTarget(
@@ -33,7 +34,8 @@ function makeContext(
     boundWorkspace: '/ws',
     liveChannels: () => targets,
     withWorkspaceControl: async (_channel, fn) => fn(),
-    invokeChannel: (target) => target.connection.extMethod('', {}),
+    invokeChannel: (target, method, params) =>
+      requestChild(target.connection, method, params),
     onWarning: () => {},
     ...overrides,
   };
@@ -50,7 +52,7 @@ describe('shard broadcast result merging', () => {
       primary,
       { sessionsRefreshed: ['a1', 'a2'] },
       SERVE_CONTROL_EXT_METHODS.workspaceReload,
-      {},
+      { cwd: '/ws' },
       1000,
     )) as { sessionsRefreshed: string[] };
     // The numeric merge skips arrays, so a hand-listed key set that omits this
@@ -134,7 +136,7 @@ describe('shard broadcast result merging', () => {
         reason: 'all',
       },
       SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-      {},
+      { cwd: '/ws' },
       1000,
     )) as { sessionsFailed: number; configsFailed: number };
     // Without the increment the coordinator sees a fully applied refresh and
@@ -166,7 +168,7 @@ describe('shard broadcast result merging', () => {
         reason: 'unexpected',
       },
       SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-      {},
+      { cwd: '/ws' },
       1000,
     )) as {
       sessionsRefreshed: number;

@@ -1204,12 +1204,12 @@ export default {
     'Keine verwalteten Auto-Speicher-Einträge gefunden: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub-Pull-Request an diese Sitzung binden',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'An diese Sitzung sind keine PRs gebunden.',
   'Bound PRs: {{list}}': 'Gebundene PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'PR #{{number}} konnte über gh nicht aufgelöst werden. Geben Sie stattdessen die vollständige PR-URL an.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2655,6 +2655,8 @@ export default {
     'Mehrere Bindungen entsprechen PR #{{number}}; kein Abhängigkeitsziel auswählbar.',
   'Failed to update PR dependency: {{message}}':
     'PR-Abhängigkeit konnte nicht aktualisiert werden: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Konflikt bei der PR-Abhängigkeit. Aktualisieren Sie die Liste mit /pr und versuchen Sie es erneut.',
   'Failed to update PR dependency.':
     'PR-Abhängigkeit konnte nicht aktualisiert werden.',
 };

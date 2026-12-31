@@ -137,7 +137,7 @@ A command runs without approval when it passes three checks. Otherwise the resul
 
 **2. Its options are known.** This applies to commands that have an option which names a file or makes a directory walk follow links.
 
-- `grep`, `rg`, `git` (per subcommand), `sort`, `sed`, `awk`, `du`, `wc` and `tree` each have a table of accepted options. For each option it records whether the option takes a value and whether that value is text or a file.
+- `grep`, `rg`, `git` (per subcommand), `sort`, `sed`, `awk`, `du`, `wc` and `tree` each have a table of accepted options. For each option it records whether the option takes a value, whether that value can be a word of its own, and whether it is text or a file. After `git diff -U`, for example, the next word is a file, not the value.
 - An option that is not in the table asks. Leaving one out costs a prompt, never a missed read, so the tables need not be complete. A `git` subcommand without a table asks.
 - A value may be attached (`-k2`, `-S'text'`, `--include=*.ts`). A text value is not a path. A file value (`-f`, `--exclude-from`) is checked as a path.
 - Several short options in one word ask if one of them takes a value (`-nf../x`, `-nB3`).
@@ -146,15 +146,21 @@ A command runs without approval when it passes three checks. Otherwise the resul
 **3. Its paths are readable.** Every word that is not an option or an option's value is a path, and each path must be one that `read_file` may read without approval: the workspace and the product's own temporary, memory, skill, plan and similar directories.
 
 - Exempt words: the first operand of `grep`, `rg`, `git grep`, `sed` and `awk`, unless an option supplies the pattern; and the arguments of commands that open no files, such as `echo` and `which`.
-- Links are followed first, in the order in which the operating system does it.
-- For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`, `*/../x`) ask.
+- Most programs on macOS, and `awk` everywhere, accept no options after their first operand and open those words as files. From there on, words that look like options are therefore checked as paths too (`sed p a -e ../x`).
+- Links are followed. A `..` after a name asks (`src/../a.txt`): if the name is a link, `..` leads to the parent of its target.
+- For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`) ask. A pattern that begins with the wildcard can expand to a name that the command takes for an option: next to a folder `-f..`, `grep foo */x` reads `../x`. Such a command asks if a directory it may run in holds a name that starts with `-`. `./*.txt`, or `--` before the operands, avoids that. To allow a leading wildcard, the pattern must stay within one directory and any symbolic links in each candidate directory must resolve to readable paths. Recursive patterns still ask. A configured ask or deny rule for file reads or directory listings keeps this command on the usual approval path, since the rule check sees the unexpanded pattern.
 - Input redirections are paths. The current directory is a path too, as commands such as `ls` read it.
-- After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target.
+- A leading `cd` into the directory the command already runs in changes nothing, so the rest is judged as if it stood alone, also against rules. Models often write `cd <project> && npm test`, and the rule `Shell(npm test)` has to cover that. Only `.` and an absolute path count, because `CDPATH` can lead other names elsewhere. After any other `cd`, a command that needs a rule asks unless rules cover the `cd` as well.
+- After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target. Changing to a parent directory asks when a preceding `cd` may have followed a link because Bash can use the logical working directory.
+- Setting a variable asks unless its name has a lower-case letter, since `HOME` or `PATH` changes what later commands read.
+- On Windows, only relative paths without `..`, a backslash or a drive are resolved. Under cmd and PowerShell, a command also asks if it contains a character that they read differently from bash, such as `%`, `,` or `'`.
 - What cannot be resolved without running the command asks: variables other than `$?` anywhere in the command, including here-strings and here-documents, brace lists, `~user`, `cd -`, and `awk` programs that mention `ARGV` or `ARGC`, which can add input files. If the shell parser is unavailable, every command asks.
 
 No `git` subcommand is exempt from the path check: `git diff ../secret.txt notes.txt` prints the outside file.
 
-A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today.
+A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. A Shell or Monitor tool invocation that contains `cd` is judged as a whole. When these read checks require approval for an unwrapped command, the prompt offers rules if the generated rules match all of its original parts. A read whose rules do not match can be approved once. In a custom command, each unmatched part of `!{...}` is checked with the preceding directory changes. When a part after a directory change needs approval, the prompt shows the original script, including the directory changes.
+
+A script in a shell wrapper is checked like a command if the wrapper is plain: `bash -c '...'` or `sh -c '...'`, also with `-lc`. Any other wrapper asks when rules do not cover it. When a read-only Shell call in a plain wrapper asks, the prompt offers one-time approval. For a Monitor call with another wrapper, rule suggestions cover all script parts. When these read checks apply and the generated rules do not match, the prompt offers one-time approval.
 
 ### Who uses the checks
 
@@ -238,14 +244,16 @@ These rules apply to one-shot runs once the model has been set up. Errors before
 
 These are known and accepted. A review finding against the checks counts when a command outside this list runs without approval and reads an outside file.
 
-- What an approved or allowed command reads, including scripts that open files themselves.
+- What an approved or allowed command reads, including scripts that open files themselves, and what it does to later steps. With a rule for `ln`, `ln -s ../x a && cat a` prints the outside file. Two separate calls would do the same.
+- The user's own environment and shell startup files, such as `CDPATH`, `GREP_OPTIONS` or `RIPGREP_CONFIG_PATH`. A command that sets them asks.
+- A subagent with its own folder: where a rule covers a part of its command, the other parts are checked against the workspace of the session.
 - A wildcard that matches a link inside the workspace which leads outside (`cat *`).
 - Git history and `:(top)` paths of the whole repository when the workspace is one of its subdirectories.
 - Programs started by the repository's own Git settings. Today's check looks for `diff.external` and `core.fsmonitor` only; a `textconv` filter in `.git/config` runs on `git show` and `git log -p`. Cloning does not bring such settings along. This exists today in interactive sessions, and unattended runs will now share it wherever the folder counts as trusted, which is everywhere by default.
 - File names and attributes, as opposed to contents, that a listing shows for `..` or for a link's target.
 - A `Read(...)` allow rule for an outside folder does not release Shell commands there. A Shell rule does.
 
-Known harmless commands that ask: `grep -nB3 foo src` (write `-n -B3`), `cd src && cat ../a.txt` from the workspace root, `cut -d / -f1` (write `-d/`), `echo $HOME`, `ls src/{a,b}`.
+Known harmless commands that ask: `grep -nB3 foo src` (write `-n -B3`), `cat src/../a.txt`, `cd src && cat ../a.txt` from the workspace root, `cut -d / -f1` (write `-d/`), `echo $HOME`, `ls src/{a,b}`.
 
 ## Evidence
 
@@ -306,7 +314,7 @@ The release notes must mention all items except 1: 3, 4, 7, 8 and 11 can break e
 - Outside reads ask through absolute, relative, home, linked, wildcard, redirected and option-carried paths, for Shell and Monitor, also next to an allowed command. Examples: `du ..`, `grep -nf../x a`, `grep --exclude-from=../x -r a .`, `git diff ../x a`, `cat ~root/x`, `ls -RL`.
 - `git remote show origin`, `printenv` and `cat <<< "$TOKEN"` ask.
 - `ls 2>/dev/null` runs; `ls > out.txt`, `git 2>/dev/null push`, `git < /dev/null push` and `cat 2>/dev/null ../secret.txt` ask.
-- These still run: `cat *.txt`, `wc -l src/*.ts`, `cd src && cat a.ts`, `git log -S'text'`, `sort -k2 a`, `grep -rn --include=*.ts foo src`.
+- These still run: `cat *.txt`, `grep foo *.txt`, `wc -l src/*.ts`, `cd src && cat a.ts`, `git log -S'text'`, `sort -k2 a`, `grep -rn --include=*.ts foo src`.
 - With a mode named, a matching Shell allow rule still covers what the command reads.
 - With only `Shell(touch *)` and no hook, Auto runs `touch x.txt` in the workspace if the classifier approves it and declines it if the classifier blocks it. Ask Permissions declines the same command.
 - The random-command comparison is repeated against the real implementation on Linux and macOS and finds no miss outside the list above.
