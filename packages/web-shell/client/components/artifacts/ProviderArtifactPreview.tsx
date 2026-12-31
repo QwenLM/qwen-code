@@ -8,6 +8,7 @@ import { useEffect, useState, type ComponentType } from 'react';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { DownloadIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { savePreview } from './save-preview';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { normalizeTextMediaType } from '../../utils/imageIngestion';
 import { Button } from '../ui/button';
@@ -181,6 +182,7 @@ export function PdfAttachmentPreview({
           <a
             href={src}
             download={fileName(title)}
+            onClick={(event) => void savePreview(event, data)}
             aria-label={t('artifact.downloadFile', {
               name: fileName(title),
             })}

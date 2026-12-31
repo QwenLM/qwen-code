@@ -9,6 +9,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { savePreview } from './save-preview';
 import { Button } from '../ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { extractErrorDetail } from '../../utils/errorDetail';
@@ -64,7 +65,7 @@ export default function SpreadsheetPreview({
     sheet: ExcelPreviewSheet;
   }>();
   const [error, setError] = useState<string>();
-  const [downloadUrl, setDownloadUrl] = useState<string>();
+  const [download, setDownload] = useState<{ url: string; blob: Blob }>();
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -97,7 +98,7 @@ export default function SpreadsheetPreview({
     let url: string | undefined;
     setWorkbook(undefined);
     setError(undefined);
-    setDownloadUrl(undefined);
+    setDownload(undefined);
     setDownloading(false);
     setDownloadError(undefined);
     setSheetIndex(0);
@@ -130,7 +131,7 @@ export default function SpreadsheetPreview({
         ));
       if (cancelled) return;
       url = URL.createObjectURL(blob);
-      setDownloadUrl(url);
+      setDownload({ url, blob });
       if (blob.size > MAX_EXCEL_PREVIEW_BYTES) {
         fail(t('excel.tooLarge'));
         return;
@@ -270,14 +271,15 @@ export default function SpreadsheetPreview({
             <ChevronRightIcon className="rtl:-scale-x-100" />
           </Button>
         )}
-        {downloadUrl ? (
+        {download ? (
           <Button variant="ghost" size="sm" asChild>
             <a
-              href={downloadUrl}
+              href={download.url}
               download={workspacePath.split(/[/\\]/).pop()}
               onClick={(event) => {
                 event.stopPropagation();
                 setDownloadError(undefined);
+                void savePreview(event, download.blob);
               }}
             >
               <DownloadIcon />

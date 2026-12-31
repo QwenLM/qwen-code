@@ -1253,6 +1253,13 @@ button.treeRow:hover {
   pointer-events: auto;
 }
 
+@media (hover: none), (any-pointer: coarse) {
+  .imageDownloadButton {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .imageDownloadButton:hover {
   background: var(--accent);
 }

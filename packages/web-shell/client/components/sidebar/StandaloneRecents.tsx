@@ -34,6 +34,7 @@ import {
   isSessionWriterBlockedCode,
 } from '../../daemon/session/session-context';
 import { useI18n } from '../../i18n';
+import { downloadSessionHtml } from '../artifacts/artifact-download-utils';
 import { DialogShell } from '../dialogs/DialogShell';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
 import { isSessionTitleSuggestionSupported } from './sessionTitleSuggestion';
@@ -133,26 +134,6 @@ function appendUnique(
     ...current,
     ...incoming.filter((session) => !known.has(session.sessionId)),
   ];
-}
-
-function downloadExport(result: {
-  content: string;
-  filename: string;
-  mimeType: string;
-}): void {
-  const url = URL.createObjectURL(
-    new Blob([result.content], { type: result.mimeType || 'text/html' }),
-  );
-  try {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = result.filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }
 
 export function StandaloneRecents({
@@ -728,7 +709,7 @@ export function StandaloneRecents({
     },
     onExport: () => {
       void run(session.sessionId, async () => {
-        downloadExport(
+        await downloadSessionHtml(
           await workspace.client.exportStandaloneSession(session.sessionId, {
             format: 'html',
           }),

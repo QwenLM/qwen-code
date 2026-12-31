@@ -101,6 +101,29 @@ it.each([
       expect(downloads[0]?.compareDocumentPosition(player!)).toBe(
         Node.DOCUMENT_POSITION_FOLLOWING,
       );
+      const bridge = {
+        onmessage: null as ((event: MessageEvent<string>) => void) | null,
+        postMessage: vi.fn((data: string) => {
+          const { id } = JSON.parse(data);
+          bridge.onmessage!(
+            new MessageEvent('message', { data: `${id}:cancelled` }),
+          );
+        }),
+      };
+      vi.stubGlobal('QwenAndroidSave', bridge);
+      await act(async () => {
+        const click = new MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+        });
+        downloads[0]!.dispatchEvent(click);
+        expect(click.defaultPrevented).toBe(true);
+      });
+      expect(JSON.parse(bridge.postMessage.mock.calls[0]![0])).toMatchObject({
+        name: 'clip.' + ext,
+        size: 4,
+        mime: mimeType,
+      });
       act(() => {
         player!.dispatchEvent(new Event('error'));
       });

@@ -31,6 +31,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -67,9 +68,14 @@ class MainActivity : AppCompatActivity() {
     private val microphoneLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         microphone.result(it)
     }
+    private val downloads: NativeDownloads by lazy { NativeDownloads(this) { saveLauncher.launch(it) } }
+    private val saveLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        downloads.result(it.resultCode, it.data)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        downloads.awaitingResult = savedInstanceState?.getBoolean("save-in-flight") ?: false
         filePicker.restoreAwaitingResult(savedInstanceState?.getBoolean("file-picker-in-flight") ?: false)
         microphone.restoreAwaitingResult(savedInstanceState?.getBoolean("microphone-in-flight") ?: false)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -311,6 +317,12 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = true
             displayZoomControls = false
         }
+        downloads.attach(view, profile.origin) {
+            view === webView && view.parent != null && !isFinishing && !isDestroyed
+        }
+        view.setDownloadListener { _, _, _, _, _ ->
+            Toast.makeText(this, R.string.download_in_browser, Toast.LENGTH_LONG).show()
+        }
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean =
                 filePicker.open(params, {
@@ -365,6 +377,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (view === webView) {
+                    downloads.cancel()
                     filePicker.cancel()
                     cancelMicrophone()
                 }
@@ -464,6 +477,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun destroyConnection() {
         connectionAttempt++
+        downloads.cancel()
         filePicker.cancel()
         cancelMicrophone()
         microphoneAuthorized = false
@@ -540,6 +554,7 @@ class MainActivity : AppCompatActivity() {
         recovery?.let { outState.putBundle("connection-recovery", it.toBundle()) }
         outState.putBoolean("microphone-in-flight", microphone.awaitingResult)
         outState.putBoolean("file-picker-in-flight", filePicker.awaitingResult)
+        outState.putBoolean("save-in-flight", downloads.awaitingResult)
         super.onSaveInstanceState(outState)
     }
 }
