@@ -229,7 +229,7 @@ import type {
   AgentMentionRecordPayload,
   AgentMessageRecordPayload,
 } from '../agents/session-agents/contract.js';
-import { GoalStateBranch } from './goal-state-rewind.js';
+import { GoalStateBranch, type GoalStateAnchor } from './goal-state-rewind.js';
 import type {
   GoalRecord,
   GoalStateRecordPayloadV2,
@@ -1099,7 +1099,7 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
   sessionAutomaticMemory?: autoMem.SessionAutomaticMemoryRecordPayload;
   goalState?: GoalStateRecordPayloadV2;
-  goalStateAnchor?: { recordUuid: string; turnCount: number };
+  goalStateAnchor?: GoalStateAnchor;
 }
 
 /**
@@ -2599,7 +2599,6 @@ export class ChatRecordingService {
     this.binding = { sessionId: lease.sessionId, lease };
     if (restoreState) {
       this.restoreProjectedState(restoreState);
-      this.goalBranch.seed(sessionData?.conversation.messages);
     } else {
       this.restoreSessionState(sessionData, persistedTitleInfo);
     }
@@ -4760,7 +4759,7 @@ export class ChatRecordingService {
       )
         this.accumulateGoalTurnToolResult(input.options.goalContext.turnId);
       await strict(resultRecord);
-      this.reappendAbandonedGoalState();
+      this.reappendAbandonedGoalState(this.turnParentUuids.length);
       for (const record of metadata.values()) {
         await strict({
           ...record,
@@ -5190,6 +5189,7 @@ export class ChatRecordingService {
     this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
     this.pendingHookTurnParents.clear();
     this.activeBranchRecords = [...messages];
+    this.goalBranch.adoptChain(messages);
     const checkpoint = messages.findLast(
       (record) => record.subtype === 'chat_compression',
     );

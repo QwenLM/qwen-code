@@ -564,4 +564,171 @@ describe('rewindRecording goal_state cold restore', () => {
       recovery,
     );
   });
+
+  async function projectionRecorder() {
+    const projection = await new SessionService(root, {
+      runtimeBaseDir,
+    }).readRestoreProjection(SESSION_ID, { replay: { kind: 'none' } });
+    return new ChatRecordingService(
+      makeConfig(),
+      undefined,
+      false,
+      projection!.runtime.recording,
+    );
+  }
+
+  it('re-anchors a stale cursor after a projection resume and rewind', async () => {
+    const recorder = new ChatRecordingService(makeConfig(), undefined, false);
+    recorder.recordUserMessage([{ text: 'first prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'first answer' }],
+    });
+    recorder.recordUserMessage([{ text: 'second prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'second answer' }],
+    });
+    await recorder.recordGoalState(
+      'goal-create',
+      goalPayload('projection stale cursor', 'goal-create'),
+    );
+    recorder.recordUserMessage([{ text: 'third prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'third answer' }],
+    });
+    await recorder.flush();
+
+    const resumed = await projectionRecorder();
+    resumed.rewindRecording(1, { truncatedCount: 2 });
+    const finished = goalPayload('projection stale cursor', 'goal-create');
+    finished.cause = 'turn_finished';
+    await resumed.recordGoalState('goal-turn', finished);
+    await resumed.flush();
+
+    const loaded = await loadSession();
+    expectCursorResolves(
+      loaded.conversation.messages as GoalEvidenceRecord[],
+      recoverGoalFromRecords(loaded.conversation.messages),
+    );
+  });
+
+  it('keeps a surviving evidence cursor when a projection rewind re-appends the goal', async () => {
+    const recorder = new ChatRecordingService(makeConfig(), undefined, false);
+    recorder.recordUserMessage([{ text: 'first prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'evidence turn' }],
+    });
+    await recorder.flush();
+    const beforeGoal = await loadSession();
+    const evidenceUuid = beforeGoal.conversation.messages.find(
+      (record) => record.type === 'assistant',
+    )!.uuid;
+    recorder.recordUserMessage([{ text: 'second prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'second answer' }],
+    });
+    const paused = goalPayload('keep surviving cursor', 'goal-create');
+    paused.cause = 'pause';
+    paused.snapshot.goal!.evidenceCursor = { recordId: evidenceUuid };
+    paused.snapshot.goal!.status = 'paused';
+    await recorder.recordGoalState('goal-pause', paused);
+    recorder.recordUserMessage([{ text: 'third prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'third answer' }],
+    });
+    await recorder.flush();
+
+    const resumed = await projectionRecorder();
+    resumed.rewindRecording(1, { truncatedCount: 2 });
+    await resumed.flush();
+
+    const loaded = await loadSession();
+    const recovery = recoverGoalFromRecords(loaded.conversation.messages);
+    expect(recovery.kind).toBe('v2');
+    if (recovery.kind === 'v2') {
+      expect(recovery.payload.snapshot.goal?.evidenceCursor.recordId).toBe(
+        evidenceUuid,
+      );
+    }
+    expect(
+      loaded.conversation.messages.some(
+        (record) => record.uuid === evidenceUuid,
+      ),
+    ).toBe(true);
+  });
+
+  it('preserves a goal after restoreToolBranch on a projection resume', async () => {
+    const recorder = new ChatRecordingService(makeConfig(), undefined, false);
+    const args = { path: 'a.ts' };
+    recorder.recordUserMessage([{ text: 'first prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ functionCall: { id: 'call-1', name: 'read_file', args } }],
+    });
+    recorder.recordToolResult(
+      [
+        {
+          functionResponse: {
+            id: 'call-1',
+            name: 'read_file',
+            response: { output: 'ok' },
+          },
+        },
+      ],
+      { callId: 'call-1', status: 'success' },
+    );
+    await recorder.recordGoalState(
+      'goal-create',
+      goalPayload('projection tool branch', 'goal-create'),
+    );
+    recorder.recordUserMessage([{ text: 'later prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'later answer' }],
+    });
+    await recorder.flush();
+
+    const loadedBefore = await loadSession();
+    const resumed = await projectionRecorder();
+    resumed.rebuildTurnBoundaries(loadedBefore.conversation.messages);
+    await expect(
+      resumed.restoreToolBranch({
+        sessionId: SESSION_ID,
+        originalCallId: 'call-1',
+        name: 'read_file',
+        args,
+        execution: { callId: 'call-1', name: 'read_file', args },
+        responseParts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'read_file',
+              response: { output: 'restored' },
+            },
+          },
+        ],
+        toolCallResult: { callId: 'call-1', status: 'success' },
+        truncatedCount: 1,
+        survivingFileHistorySnapshots: [],
+        isCurrent: () => true,
+      }),
+    ).resolves.toBe(true);
+    await resumed.flush();
+
+    expect(await coldRestoreGoal()).toEqual({
+      kind: 'v2',
+      payload: expect.objectContaining({
+        snapshot: expect.objectContaining({
+          goal: expect.objectContaining({
+            objective: 'projection tool branch',
+          }),
+        }),
+      }),
+    });
+  });
 });

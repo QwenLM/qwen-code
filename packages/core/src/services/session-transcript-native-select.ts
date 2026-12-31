@@ -5,7 +5,8 @@
  */
 
 import { spawn } from 'node:child_process';
-import * as fsp from 'node:fs/promises';
+import type * as fsp from 'node:fs/promises';
+import * as readline from 'node:readline';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { createRootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
@@ -74,11 +75,11 @@ import type {
 import { SessionFileHistoryAccumulator } from './session-file-history-state.js';
 import { ResumeTokenCountsAccumulator } from './session-resume-token-counts.js';
 import { restoreSessionSources } from './session-sources.js';
-import { getLatestSessionPromptTurn } from './session-turn-state.js';
 import {
-  activeTranscriptChain,
-  goalStateTurnCountFromRecords,
-} from './goal-state-rewind.js';
+  getLatestSessionPromptTurn,
+  getSessionTurnRecordHint,
+  SessionTurnStateAccumulator,
+} from './session-turn-state.js';
 import {
   SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
@@ -1830,12 +1831,24 @@ export async function tryReadRestoreProjectionWithRustSelect(
 
   const resolvedStartTime = raw.startTime ?? lastUpdated;
   const restoreStartTime = raw.firstRecordTimestamp ?? resolvedStartTime;
-  const goalStateTurnCount = await goalStateTurnCountFromNativeTranscript(
+  const goalTurnCounts = await goalTurnCountsFromNativeTranscript(
     filePath,
     sessionId,
     raw.leafUuid,
-    selectedGoalRecovery.sourceUuid,
+    readOptions.signal,
   );
+  const goalStateTurnCount = selectedGoalRecovery.sourceUuid
+    ? goalTurnCounts?.get(selectedGoalRecovery.sourceUuid)
+    : undefined;
+  const goalCursorId =
+    selectedGoalRecovery.recovery.kind === 'v2'
+      ? selectedGoalRecovery.recovery.payload.snapshot.goal?.evidenceCursor
+          .recordId
+      : undefined;
+  const goalCursorTurnCount =
+    typeof goalCursorId === 'string'
+      ? goalTurnCounts?.get(goalCursorId)
+      : undefined;
 
   const runtime: SessionRuntimeResumeState = {
     apiHistory: apiHistory.finish(),
@@ -1870,6 +1883,9 @@ export async function tryReadRestoreProjectionWithRustSelect(
                   goalStateAnchor: {
                     recordUuid: selectedGoalRecovery.sourceUuid,
                     turnCount: goalStateTurnCount,
+                    ...(goalCursorTurnCount !== undefined
+                      ? { cursorTurnCount: goalCursorTurnCount }
+                      : {}),
                   },
                 }
               : {}),
@@ -2539,22 +2555,72 @@ export async function tryReadPageWithRustSelect(
   };
 }
 
-async function goalStateTurnCountFromNativeTranscript(
+async function goalTurnCountsFromNativeTranscript(
   filePath: string,
   sessionId: string,
   leafUuid: string,
-  sourceUuid: string | undefined,
-): Promise<number | undefined> {
-  if (!sourceUuid) return undefined;
-  const text = await fsp.readFile(filePath, 'utf8');
-  const records: ChatRecord[] = [];
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    records.push(JSON.parse(line) as ChatRecord);
+  signal?: AbortSignal,
+): Promise<Map<string, number> | undefined> {
+  try {
+    signal?.throwIfAborted();
+    const handle = await openRegularTranscriptFile(filePath, signal);
+    if (!handle) return undefined;
+    const byUuid = new Map<
+      string,
+      {
+        parentUuid: string | null;
+        hint: ReturnType<typeof getSessionTurnRecordHint>;
+      }
+    >();
+    const stream = handle.createReadStream({ encoding: 'utf8' });
+    const lines = readline.createInterface({
+      input: stream,
+      crlfDelay: Infinity,
+    });
+    try {
+      for await (const line of lines) {
+        signal?.throwIfAborted();
+        if (!line.trim()) continue;
+        for (const value of jsonl.parseLineTolerant<unknown>(line, filePath)) {
+          const record = validateTranscriptRecord(value).record;
+          if (!record || record.sessionId !== sessionId) continue;
+          byUuid.set(record.uuid, {
+            parentUuid: record.parentUuid,
+            hint: getSessionTurnRecordHint(
+              record as unknown as Parameters<
+                typeof getSessionTurnRecordHint
+              >[0],
+              sessionId,
+            ),
+          });
+        }
+      }
+    } finally {
+      lines.close();
+      stream.destroy();
+      await handle.close();
+    }
+    const chain: Array<{
+      uuid: string;
+      hint: ReturnType<typeof getSessionTurnRecordHint>;
+    }> = [];
+    const seen = new Set<string>();
+    let uuid: string | null = leafUuid;
+    while (uuid && !seen.has(uuid)) {
+      seen.add(uuid);
+      const entry = byUuid.get(uuid);
+      if (!entry) break;
+      chain.push({ uuid, hint: entry.hint });
+      uuid = entry.parentUuid;
+    }
+    const counts = new Map<string, number>();
+    const turns = new SessionTurnStateAccumulator(sessionId);
+    for (const item of chain.reverse()) {
+      turns.addHint(item.hint);
+      counts.set(item.uuid, turns.finish().turnParentUuids.length);
+    }
+    return counts;
+  } catch {
+    return undefined;
   }
-  return goalStateTurnCountFromRecords(
-    activeTranscriptChain(records, leafUuid),
-    sessionId,
-    sourceUuid,
-  );
 }

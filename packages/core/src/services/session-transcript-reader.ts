@@ -164,7 +164,6 @@ import {
 import {
   goalStateRecordingFields,
   goalStateTurnCountFromHints,
-  goalStateTurnCountFromRecords,
 } from './goal-state-rewind.js';
 import {
   isGoalRecoveryCandidate,
@@ -483,7 +482,11 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
     sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
     sessionAutomaticMemory?: SessionAutomaticMemoryRecordPayload;
     goalState?: GoalStateRecordPayloadV2;
-    goalStateAnchor?: { recordUuid: string; turnCount: number };
+    goalStateAnchor?: {
+      recordUuid: string;
+      turnCount: number;
+      cursorTurnCount?: number;
+    };
     lastAssistantModel?: string;
     executionEngine?: SessionExecutionEngine;
   };
@@ -548,6 +551,7 @@ function buildManagedSessionRestoreProjection(
   let lastAssistantModel: string | undefined;
   let lastTokenCountsRecord: ChatRecord | undefined;
   let sessionSource: SessionSourceRecordPayload | undefined;
+  const turnCountByUuid = new Map<string, number>();
   for (const record of records) {
     if (record.sessionId !== input.sessionId) {
       throw new ManagedSessionRecordError(
@@ -555,6 +559,7 @@ function buildManagedSessionRestoreProjection(
       );
     }
     turnState.addHint(getSessionTurnRecordHint(record, input.sessionId));
+    turnCountByUuid.set(record.uuid, turnState.finish().turnParentUuids.length);
     apiHistory.add(record);
     try {
       fileHistory.add(record);
@@ -639,8 +644,8 @@ function buildManagedSessionRestoreProjection(
         ? { sourceId: sessionSource.sourceId }
         : {}),
       ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
-      ...goalStateRecordingFields(goalRecovery, (sourceUuid) =>
-        goalStateTurnCountFromRecords(records, input.sessionId, sourceUuid),
+      ...goalStateRecordingFields(goalRecovery, (uuid) =>
+        turnCountByUuid.get(uuid),
       ),
       ...(input.executionEngine.status === 'verified' &&
       input.executionEngine.recorded

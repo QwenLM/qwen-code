@@ -18,10 +18,19 @@ type GoalStateReappendBase = Omit<
   'message' | 'tokens' | 'model' | 'toolCallsMetadata'
 >;
 
+export interface GoalStateAnchor {
+  recordUuid: string;
+  turnCount: number;
+  cursorTurnCount?: number;
+}
+
 export interface GoalStateBranchState {
   payload: GoalStateRecordPayloadV2 | undefined;
   recordUuid: string | undefined;
   turnCount: number | undefined;
+  cursorTurnCount: number | undefined;
+  priorCursorRecordId: string | undefined;
+  priorCursorTurnCount: number | undefined;
   chainComplete: boolean;
 }
 
@@ -33,23 +42,72 @@ export function goalStateRecordingFields(
   countTurns: (sourceUuid: string) => number | undefined,
 ): {
   goalState?: GoalStateRecordPayloadV2;
-  goalStateAnchor?: { recordUuid: string; turnCount: number };
+  goalStateAnchor?: {
+    recordUuid: string;
+    turnCount: number;
+    cursorTurnCount?: number;
+  };
 } {
   if (selection.recovery.kind !== 'v2' || !selection.sourceUuid) return {};
   const payload = selection.recovery.payload;
   const turnCount = countTurns(selection.sourceUuid);
   if (!payload || turnCount === undefined) return { goalState: payload };
+  const cursorId = payload.snapshot.goal?.evidenceCursor.recordId;
+  const cursorTurnCount =
+    typeof cursorId === 'string' ? countTurns(cursorId) : undefined;
   return {
     goalState: payload,
-    goalStateAnchor: { recordUuid: selection.sourceUuid, turnCount },
+    goalStateAnchor: {
+      recordUuid: selection.sourceUuid,
+      turnCount,
+      ...(cursorTurnCount !== undefined ? { cursorTurnCount } : {}),
+    },
   };
+}
+
+function cursorTurnCountOf(
+  records: readonly ChatRecord[],
+  sessionId: string,
+  payload: GoalStateRecordPayloadV2,
+): number | undefined {
+  const cursorId = payload.snapshot.goal?.evidenceCursor.recordId;
+  return typeof cursorId === 'string'
+    ? goalStateTurnCountFromRecords(records, sessionId, cursorId)
+    : undefined;
+}
+
+function cursorIsAbsent(
+  state: GoalStateBranchState,
+  cursorId: string,
+  recordUuid: string,
+  records: readonly ChatRecord[],
+  retainedTurnCount: number,
+): boolean {
+  if (cursorId === recordUuid) return false;
+  if (state.chainComplete) {
+    return !records.some((record) => record.uuid === cursorId);
+  }
+  if (
+    state.payload?.snapshot.goal?.evidenceCursor.recordId === cursorId &&
+    state.cursorTurnCount !== undefined
+  ) {
+    return state.cursorTurnCount > retainedTurnCount;
+  }
+  if (
+    state.priorCursorRecordId === cursorId &&
+    state.priorCursorTurnCount !== undefined
+  ) {
+    return state.priorCursorTurnCount > retainedTurnCount;
+  }
+  return false;
 }
 
 export function persistedGoalStatePayload(
   payload: GoalStateRecordPayloadV2,
   recordUuid: string,
-  chainComplete: boolean,
+  state: GoalStateBranchState,
   records: readonly ChatRecord[],
+  retainedTurnCount: number,
 ): GoalStateRecordPayloadV2 {
   const snapshot = { ...payload.snapshot, activity: 'idle' as const };
   const goal = snapshot.goal;
@@ -57,9 +115,7 @@ export function persistedGoalStatePayload(
   if (
     goal &&
     typeof cursorId === 'string' &&
-    cursorId !== recordUuid &&
-    chainComplete &&
-    !records.some((record) => record.uuid === cursorId)
+    cursorIsAbsent(state, cursorId, recordUuid, records, retainedTurnCount)
   ) {
     snapshot.goal = { ...goal, evidenceCursor: { recordId: recordUuid } };
   }
@@ -75,12 +131,22 @@ export class GoalStateBranch {
 
   restoreProjected(state: {
     goalState?: GoalStateRecordPayloadV2;
-    goalStateAnchor?: { recordUuid: string; turnCount: number };
+    goalStateAnchor?: {
+      recordUuid: string;
+      turnCount: number;
+      cursorTurnCount?: number;
+    };
   }): void {
     this.reset(false);
     this.state.payload = parseGoalStateRecordPayloadV2(state.goalState);
     this.state.recordUuid = state.goalStateAnchor?.recordUuid;
     this.state.turnCount = state.goalStateAnchor?.turnCount;
+    this.state.cursorTurnCount = state.goalStateAnchor?.cursorTurnCount;
+  }
+
+  adoptChain(records: readonly ChatRecord[]): void {
+    this.seed(records);
+    this.state.chainComplete = true;
   }
 
   seed(records: readonly ChatRecord[] | undefined): void {
@@ -100,16 +166,32 @@ export class GoalStateBranch {
     const persisted = persistedGoalStatePayload(
       payload,
       recordUuid,
-      this.state.chainComplete,
+      this.state,
       records,
-    );
-    const previous = this.state;
-    this.state = goalBranchAfterWrite(
-      previous,
-      persisted,
-      recordUuid,
       turnCount,
     );
+    const previous = this.state;
+    const cursorId = persisted.snapshot.goal?.evidenceCursor.recordId;
+    this.state = {
+      ...goalBranchAfterWrite(previous, persisted, recordUuid, turnCount),
+      cursorTurnCount:
+        cursorId === recordUuid
+          ? turnCount
+          : cursorId ===
+              previous.payload?.snapshot.goal?.evidenceCursor.recordId
+            ? previous.cursorTurnCount
+            : cursorId === previous.priorCursorRecordId
+              ? previous.priorCursorTurnCount
+              : previous.chainComplete && typeof cursorId === 'string'
+                ? cursorTurnCountOf(
+                    records,
+                    records[0]?.sessionId ?? '',
+                    persisted,
+                  )
+                : undefined,
+      priorCursorRecordId: previous.priorCursorRecordId,
+      priorCursorTurnCount: previous.priorCursorTurnCount,
+    };
     return { payload: persisted, previous };
   }
 
@@ -153,6 +235,9 @@ export function emptyGoalStateBranch(
     payload: undefined,
     recordUuid: undefined,
     turnCount: undefined,
+    cursorTurnCount: undefined,
+    priorCursorRecordId: undefined,
+    priorCursorTurnCount: undefined,
     chainComplete,
   };
 }
@@ -175,6 +260,11 @@ export function seedGoalStateBranch(
     payload: selection.recovery.payload,
     recordUuid: selection.sourceUuid,
     turnCount,
+    cursorTurnCount: cursorTurnCountOf(
+      records,
+      sessionId,
+      selection.recovery.payload,
+    ),
   };
 }
 
@@ -249,10 +339,10 @@ export function planGoalStateReappend(
   }
   const goal = state.payload.snapshot.goal;
   const cursorId = goal?.evidenceCursor.recordId;
+  const retainedTurnCount = targetTurnIndex ?? turnCount;
   const cursorSurvives =
-    state.chainComplete &&
     typeof cursorId === 'string' &&
-    records.some((record) => record.uuid === cursorId);
+    !cursorIsAbsent(state, cursorId, base.uuid, records, retainedTurnCount);
   const payload =
     !goal || cursorSurvives
       ? state.payload
@@ -272,6 +362,15 @@ export function planGoalStateReappend(
       payload,
       recordUuid: base.uuid,
       turnCount,
+      cursorTurnCount: cursorSurvives ? state.cursorTurnCount : turnCount,
+      priorCursorRecordId:
+        !cursorSurvives && typeof cursorId === 'string'
+          ? cursorId
+          : state.priorCursorRecordId,
+      priorCursorTurnCount:
+        !cursorSurvives && typeof cursorId === 'string'
+          ? state.cursorTurnCount
+          : state.priorCursorTurnCount,
     },
     record: {
       ...base,
