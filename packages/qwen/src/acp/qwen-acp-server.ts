@@ -213,6 +213,7 @@ import {
 } from './ext/workspace-mcp-control.js';
 import { createVscodeDirectHandlers } from './ext/vscode-direct.js';
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
+import { createWorkspaceReload } from './ext/workspace-reload.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import { PermissionCancellationTracker } from './permission-cancellation.js';
@@ -309,6 +310,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly retryStatus: RetryStatusTracker;
   private readonly permissionCancellation: PermissionCancellationTracker;
   private readonly isWorkspaceTrusted: (workspaceDir: string) => boolean;
+  private readonly workspaceReload: ReturnType<typeof createWorkspaceReload>;
   private readonly sessionContinueHost: SessionContinueHost;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
@@ -749,7 +751,13 @@ export class QwenAcpServer extends AcpServer {
         this.manager.setLanguageForAllSessions(language),
       flagSettings: this.options.flagSettings,
     });
+    this.workspaceReload = createWorkspaceReload(
+      this.manager,
+      getPrimaryDirectory(),
+      isWorkspaceTrusted,
+    );
     const workspaceDirectoryHandlers = createWorkspaceDirectoryHandlers({
+      applySettingsChange: this.workspaceReload.applySettingsChange,
       getPrimaryDirectory,
       isTrusted: isWorkspaceTrusted,
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
@@ -1076,6 +1084,12 @@ export class QwenAcpServer extends AcpServer {
       [
         SERVE_CONTROL_EXT_METHODS.userLanguage,
         (request) => languageHandlers.userLanguage(request),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        async (request) => ({
+          ...(await this.workspaceReload.reload(request)),
+        }),
       ],
       [
         SERVE_CONTROL_EXT_METHODS.workspaceChange,
@@ -1599,6 +1613,11 @@ export class QwenAcpServer extends AcpServer {
   ): Promise<InitializeResponse> {
     this.verifyParent(args._meta?.[PRIVATE_PARENT_CAPABILITY_META_KEY]);
     const response = await super.initialize(args);
+    try {
+      this.workspaceReload.initialize();
+    } catch {
+      // A broken settings file must remain repairable after ACP startup.
+    }
     const trustedParent = this.isTrustedParent();
     const clientCapabilitiesMeta = args.clientCapabilities?._meta as
       | Record<string, unknown>
@@ -1846,6 +1865,15 @@ export class QwenAcpServer extends AcpServer {
   }
 
   override async prompt(params: PromptRequest): Promise<PromptResponse> {
+    if (this.workspaceReload.applyingChange) {
+      throw new RequestError(
+        -32000,
+        'A workspace change is being applied. Retry the prompt.',
+        {
+          errorKind: 'workspace_change_in_progress',
+        },
+      );
+    }
     const sessionId = normalizeSessionId(params.sessionId);
     const isContinue = params._meta?.[META_KEYS.continueLastTurn] === true;
     const liveContinueSessionId = isContinue

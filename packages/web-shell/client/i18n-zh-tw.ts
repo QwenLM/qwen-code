@@ -348,6 +348,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.approval.retry': '重新讀取請求',
   'managed.approval.forbidden':
     '只有此會話的擁有者或所屬 Workspace 的操作者可以回答這項審批。',
+  'managed.tasks.delegationApproval':
+    '所有能檢視此會話的人都能看到傳回的結果。對目標工作區的存取權限在您核准之後才檢查。',
   'managed.approval.argumentsUnavailable': '此項審批的工具參數暫不可見。',
   'managed.approval.previewComplete': (v) =>
     `輸入預覽：${v?.bytes ?? 0} 位元組。`,
@@ -793,6 +795,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.run_shell_command': '執行命令',
   'toolName.todo_write': '任務清單',
   'toolName.get_goal': '目標',
+  'toolName.get_worker_info': 'Worker 資訊',
   'toolName.update_goal': '更新目標',
   'toolName.propose_goal': '提議目標',
   'toolName.save_memory': '儲存記憶',
@@ -2214,7 +2217,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workflowRuns.run': '執行',
   'workflowRuns.starting': '正在啟動…',
   'workflowRuns.runNamed': (v) => `執行 ${v?.name ?? ''}`,
-  'workflowRuns.startFailed': '工作流未能啟動，請重新整理後重試。',
+  'workflowRuns.startFailed':
+    '未確認啟動。請重新整理已儲存清單，檢查工作區信任狀態，並確認是否已有執行記錄。',
+  'workflowRuns.startInvalid': '工作流驗證失敗。請檢查工作流定義和輸入參數。',
+  'workflowRuns.startBusy':
+    '工作階段或服務忙碌中。請等待目前工作結束後重新整理。',
+  'workflowRuns.startAccess': '存取遭拒。請檢查登入狀態和工作區權限。',
+  'workflowRuns.startSession':
+    '工作階段無法使用。請重新連線或在此專案中開啟工作階段。',
+  'workflowRuns.startTimeout':
+    '啟動要求逾時，工作流可能已啟動。請先重新整理並查看「執行中」和「歷史」，避免重複啟動。',
+  'workflowRuns.startUnknown':
+    '無法確認是否已啟動。請檢查連線，重新整理並查看「執行中」和「歷史」，避免重複啟動。',
+  'workflowRuns.startUnsupported':
+    '目前工作階段不支援工作流參數。請重新連線後再試。',
   'scheduledTasks.reference.extension': '擴充',
   'scheduledTasks.reference.skill': '技能',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -5479,7 +5495,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一個 Agent 排程…',
-  'workflow.graph.notRecorded': '這次執行沒有儲存執行圖。',
+  'workflow.graph.notRecorded': '暫無 Agent 排程明細。',
   'workflow.inline.loading': '正在載入 Workflow 實時執行狀態…',
   'workflow.inline.unavailable': '當前會話中已無法讀取這次 Workflow 執行。',
   'workflow.graph.omitted': (v) =>
@@ -7713,6 +7729,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.approvalMode': '審批模式',
   'managed.tasks.childApproval': '子 Agent 審批',
   'managed.tasks.viewChild': '檢視子會話',
+  'managed.tasks.viewTarget': '檢視受委派會話',
+  'managed.tasks.targetWorkspace': '目標工作區',
   'managed.tasks.childSession': '子會話',
   'managed.tasks.backToParent': '返回父會話',
   'managed.tasks.recovery': '恢復任務取消確認',
