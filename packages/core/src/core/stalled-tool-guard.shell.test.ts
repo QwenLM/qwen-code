@@ -4,18 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   attachToolOutputProvenance,
+  getShellReadKey,
   recordShellFailure,
 } from '../tools/tool-output-size.js';
 import type { ShellResultDisplay } from '../utils/shell-result.js';
 import { StalledToolGuard } from './stalled-tool-guard.js';
 
-function shellSequence() {
+function shellSequence(narrate = true) {
   const guard = new StalledToolGuard();
   let serial = 0;
-  return (command: string, overrides: Partial<ShellResultDisplay> = {}) => {
+  return async (
+    command: string,
+    overrides: Partial<ShellResultDisplay> = {},
+    executed: { command: string; is_background?: boolean } = { command },
+  ) => {
     const id = String(++serial);
     const name = 'run_shell_command';
     const args = { command, description: `Attempt ${id}` };
@@ -37,18 +42,27 @@ function shellSequence() {
     };
     const response =
       display.outcome === 'completed'
-        ? { output: display.output }
+        ? { output: `${display.output}\nProcess Group PGID: ${serial}` }
         : { error: display.text };
     const parts = attachToolOutputProvenance(
       [{ functionResponse: { name, id, response } }],
-      { callId: id, toolName: name, promptId: 'test', toolType: 'native' },
+      {
+        callId: id,
+        toolName: name,
+        promptId: 'test',
+        toolType: 'native',
+        truncated: false,
+        shellReadKey: await getShellReadKey(executed, {
+          returnDisplay: display,
+        }),
+      },
     );
     recordShellFailure(parts, args, display);
     return guard.observe(
       {
         role: 'model',
         parts: [
-          { text: args.description },
+          ...(narrate ? [{ text: args.description }] : []),
           { functionCall: { name, id, args } },
         ],
       },
@@ -57,19 +71,89 @@ function shellSequence() {
   };
 }
 
-it('bounds alternating shell failures with changing diagnostics and narration', () => {
+const success = {
+  outcome: 'completed',
+  exitCode: 0,
+  output: 'ready',
+} as const;
+
+it.each([true, false])(
+  'bounds identical reads with changing process IDs (narration: %s)',
+  async (narrate) => {
+    const run = shellSequence(narrate);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+    const actions = [];
+    try {
+      for (let round = 1; round <= 20; round++) {
+        const action = await run('cat fixture.txt', success);
+        if (action) actions.push([round, action]);
+        if (action === 'compact') clock.mockReturnValue(60_000);
+        if (action === 'stop') break;
+      }
+      expect(actions).toEqual([
+        [7, 'warn'],
+        [9, 'compact'],
+        [11, 'stop'],
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+it('breaks a read streak on new evidence, partial results or paced polling', async () => {
   const run = shellSequence();
-  const actions = Array.from({ length: 12 }, (_, i) =>
-    i % 2 ? run('check b', { exitCode: 2 }) : run('check a'),
-  );
+  const command = 'cat fixture.txt | head -1';
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  try {
+    for (const change of [
+      { output: 'updated' },
+      { directory: '/other' },
+      { truncated: true },
+    ]) {
+      for (let i = 0; i < 6; i++) {
+        expect(await run(command, success)).toBeUndefined();
+      }
+      expect(await run(command, { ...success, ...change })).toBeUndefined();
+    }
+    for (let i = 0; i < 12; i++) {
+      clock.mockReturnValue(i * 10_000);
+      expect(await run(command, success)).toBeUndefined();
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('uses the executed command and excludes writes, unknowns and background jobs', async () => {
+  const run = shellSequence();
+  for (const executed of [
+    { command: 'cat fixture.txt >> log' },
+    { command: 'node next.js' },
+    { command: 'cat fixture.txt', is_background: true },
+  ]) {
+    for (let i = 0; i < 8; i++) {
+      expect(await run('cat fixture.txt', success, executed)).toBeUndefined();
+    }
+  }
+});
+
+it('bounds alternating shell failures with changing diagnostics and narration', async () => {
+  const run = shellSequence();
+  const actions = [];
+  for (let i = 0; i < 6; i++) {
+    actions.push(await run('check a'), await run('check b', { exitCode: 2 }));
+  }
   expect(actions.indexOf('warn')).toBe(7);
   expect(actions.indexOf('compact')).toBe(9);
   expect(actions.indexOf('stop')).toBe(11);
 });
 
-it('restarts a single-command streak when execution or its outcome changes', () => {
+it('restarts a single-command streak when execution or its outcome changes', async () => {
   const run = shellSequence();
-  const repeat = () => Array.from({ length: 5 }, () => run('check a'));
+  const repeat = async () => {
+    for (let i = 0; i < 5; i++) expect(await run('check a')).toBeUndefined();
+  };
   for (const change of [
     { exitCode: 0, outcome: 'completed' },
     { exitCode: 2 },
@@ -77,10 +161,10 @@ it('restarts a single-command streak when execution or its outcome changes', () 
     { outcome: 'timed_out' },
     { signal: 9 },
   ] as const) {
-    expect(repeat().filter(Boolean)).toEqual([]);
-    expect(run('check a', change)).toBeUndefined();
+    await repeat();
+    expect(await run('check a', change)).toBeUndefined();
   }
-  expect(repeat().filter(Boolean)).toEqual([]);
-  expect(run('check a')).toBeUndefined();
-  expect(run('check a')).toBe('warn');
+  await repeat();
+  expect(await run('check a')).toBeUndefined();
+  expect(await run('check a')).toBe('warn');
 });

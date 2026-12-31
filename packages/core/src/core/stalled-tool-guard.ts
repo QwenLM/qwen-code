@@ -17,6 +17,8 @@ import {
 export class StalledToolError extends Error {}
 
 const reasons = {
+  shellRead:
+    'The same read-only shell command keeps returning identical output. Use the earlier result or explain what information is missing.',
   shell:
     'The same shell commands keep failing with the same exit codes. Check for partial effects and address the cause or explain the blocker before retrying.',
   transcript:
@@ -179,6 +181,7 @@ export class StalledToolGuard {
   private transcript?: string;
   private lastShellFailure?: ShellFailure;
   private previousShellFailure?: ShellFailure;
+  private lastShellRead?: { key: string; at?: number };
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -204,6 +207,7 @@ export class StalledToolGuard {
     this.transcript = undefined;
     this.lastShellFailure = undefined;
     this.previousShellFailure = undefined;
+    this.lastShellRead = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
@@ -282,27 +286,37 @@ export class StalledToolGuard {
       }
       byId.delete(result.id);
       const name = canonicalToolName(call.name);
+      const source = getToolOutputProvenance(part);
+      const shell =
+        parts.length === 1 &&
+        name === ToolNames.SHELL &&
+        source?.toolType === 'native' &&
+        source.callId === result.id
+          ? source
+          : undefined;
       if (result.response?.['error'] !== undefined) {
-        const source = getToolOutputProvenance(part);
-        if (
-          parts.length === 1 &&
-          name === ToolNames.SHELL &&
-          source?.toolType === 'native' &&
-          source.callId === result.id &&
-          source.shellFailure
-        ) {
-          return this.observeShellFailure(source.shellFailure, pending);
+        if (shell?.shellFailure) {
+          return this.observeShellFailure(shell.shellFailure, pending);
         }
         this.reset();
         return;
       }
-      if (this.lastShellFailure) this.reset();
       const args = call.args ?? {};
       const output = result.response?.['output'];
       if (typeof output !== 'string' || !output || output.length > 256_000) {
         this.reset();
         return;
       }
+      if (shell?.shellReadKey && shell.truncated === false) {
+        const last = this.lastShellRead;
+        const repeated =
+          last?.key === shell.shellReadKey &&
+          (last.at === undefined || now - last.at < POLL_INTERVAL_MS);
+        if (!repeated) this.reset();
+        this.lastShellRead = { key: shell.shellReadKey, at: now };
+        return repeated ? this.escalate('shellRead', pending) : undefined;
+      }
+      if (this.lastShellFailure || this.lastShellRead) this.reset();
       const started = this.waitStarted;
       this.waitStarted = undefined;
       const file =
@@ -356,8 +370,7 @@ export class StalledToolGuard {
         this.resetProgress();
         return;
       }
-      // A shell command prints the same thing while its side effects advance,
-      // so only a tool that reports status gives evidence here.
+      // Only a status result can establish progress for a background wait.
       const quick = started !== undefined && now - started < POLL_INTERVAL_MS;
       if (
         sleep ||
@@ -369,7 +382,6 @@ export class StalledToolGuard {
         if (!sleep) {
           next = { pattern: 'wait', name, args, output };
         } else if (parts.length === 1) {
-          const source = getToolOutputProvenance(part);
           // A requested line range is marked truncated by read_file. Only
           // the registry can confirm completion from a partial snapshot.
           if (
@@ -405,7 +417,6 @@ export class StalledToolGuard {
         this.lastStatusAt = next ? now : undefined;
         this.status = next;
       } else if (ordinaryRead) {
-        const source = getToolOutputProvenance(part);
         results.push(
           (!source?.truncated && isUnchangedReadPlaceholder(output)) ||
             this.read(file, Number(args['offset'] ?? 0), output)
@@ -413,7 +424,7 @@ export class StalledToolGuard {
             : undefined,
         );
       } else if (name === ToolNames.GREP) {
-        const entry = getToolOutputProvenance(part)?.truncated
+        const entry = source?.truncated
           ? undefined
           : searchEvidence(args, output);
         if (entry) searched.push({ at: results.length, entry });
@@ -498,6 +509,7 @@ export class StalledToolGuard {
       // last check keeps recovery latency from clearing the escalation.
       this.lastStatusAt = undefined;
       this.lastSearchAt = undefined;
+      if (this.lastShellRead) this.lastShellRead.at = undefined;
       return {
         action: 'compact',
         reason,
