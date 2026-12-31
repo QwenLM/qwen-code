@@ -270,14 +270,40 @@ it('confirms the exact idle snapshot and reports partial failures after reload',
   expect(host.textContent).toContain('No runtime resources yet');
 });
 
+const remote = {
+  ...item,
+  id: 'bound:4',
+  state: 'unknown',
+  external: true,
+  canReleaseExternal: true,
+};
+
+it.each([
+  ['Release all matching idle (3)', [item.id, 'second', 'third']],
+  ['Release idle in workspace (2)', [item.id, 'second']],
+] as const)('excludes remote runtimes from %s', async (action, ids) => {
+  const items = [
+    item,
+    remote,
+    { ...item, id: 'second' },
+    { ...item, id: 'third', workspaceId: 'other', workspaceName: 'Other' },
+  ];
+  request
+    .mockResolvedValueOnce(Response.json({ items }))
+    .mockResolvedValueOnce(Response.json({ results: [] }))
+    .mockResolvedValueOnce(Response.json({ items }));
+  await click('Runtime resources');
+  await click(action);
+  expect(host.textContent).not.toContain(remote.id);
+  await click('Confirm release');
+  expect(request).toHaveBeenNthCalledWith(
+    2,
+    '/managed/local/resources/release',
+    expect.objectContaining({ body: JSON.stringify({ ids }) }),
+  );
+});
+
 it('previews one remote release without including it in bulk selection', async () => {
-  const remote = {
-    ...item,
-    id: 'bound:4',
-    state: 'unknown',
-    external: true,
-    canReleaseExternal: true,
-  };
   request
     .mockResolvedValueOnce(Response.json({ items: [item, remote] }))
     .mockResolvedValueOnce(
@@ -294,6 +320,8 @@ it('previews one remote release without including it in bulk selection', async (
   expect(request).toHaveBeenCalledTimes(1);
   await click('Release remote runtime');
   await click('Confirm release');
+  expect(host.textContent).toContain('external/bound:4 · Released');
+  expect(request).toHaveBeenCalledTimes(3);
   expect(request).toHaveBeenNthCalledWith(
     2,
     '/managed/local/resources/release',
