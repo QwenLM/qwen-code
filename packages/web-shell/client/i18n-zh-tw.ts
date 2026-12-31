@@ -2627,7 +2627,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'webPreview.copyFailed': '無法複製網址',
   'webPreview.previousRoute': '重新載入上一個預覽網址',
   'webPreview.nextRoute': '重新載入下一個預覽網址',
-  'webPreview.entryAddress': '初始網址 · 無法追蹤頁面內跳轉。',
+  'webPreview.entryAddress':
+    '初始網址 · 無法追蹤頁面內跳轉。若預覽持續空白，頁面可能禁止嵌入，請從外部開啟。',
   'webPreview.currentAddress': '目前網址 · 上一頁或下一頁會重新載入預覽。',
   'webPreview.services.heading': '開啟目前工作階段中的預覽',
   'webPreview.services.monitor': '任務輸出',

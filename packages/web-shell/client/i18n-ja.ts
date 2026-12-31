@@ -2863,7 +2863,8 @@ ${v.url}`
   'webPreview.copyFailed': 'URL をコピーできません',
   'webPreview.previousRoute': '前のプレビュー URL を再読み込み',
   'webPreview.nextRoute': '次のプレビュー URL を再読み込み',
-  'webPreview.entryAddress': '初期 URL · ページ内の移動は追跡されません。',
+  'webPreview.entryAddress':
+    '初期 URL · ページ内の移動は追跡されません。プレビューが空白のままなら、埋め込みが拒否されている可能性があります。外部で開いてください。',
   'webPreview.currentAddress': '現在の URL · 戻る・進むと再読み込みします。',
   'webPreview.services.heading': 'このセッションのプレビューを開く',
   'webPreview.services.monitor': 'タスク出力',

@@ -184,8 +184,6 @@ export function WebPreviewPanel({
     setInspecting(false);
     setDiagnosticsOpen(false);
     setDiagnostics({ current: [] });
-    setDiagnosticRound('current');
-    setDiagnosticFilter('all');
     if (!failed) {
       setHistory(emptyHistory);
       setReplayHref(undefined);

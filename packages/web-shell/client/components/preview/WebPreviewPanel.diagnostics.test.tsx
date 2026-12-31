@@ -316,6 +316,8 @@ describe('WebPreviewPanel diagnostics state', () => {
       1,
     );
     expect(findButton('Console')!.textContent).toContain('1');
+    act(() => findButton('Errors')!.click());
+    expect(findButton('Errors')!.getAttribute('aria-pressed')).toBe('true');
     await act(async () => {
       findButton('Stop capture')!.click();
     });
@@ -336,10 +338,18 @@ describe('WebPreviewPanel diagnostics state', () => {
     expect(
       container!.querySelector('[data-web-shell-preview-diagnostics]'),
     ).not.toBeNull();
+    expect(findButton('All')!.getAttribute('aria-pressed')).toBe('true');
     expect(container!.textContent).not.toContain('boom');
     expect(
       container!.querySelectorAll('[data-web-shell-preview-diagnostics] li'),
     ).toHaveLength(0);
+    await dispatchBridgeMessage(
+      secondWindow,
+      'diagnostic-event',
+      { id: '2', kind: 'console-warn', message: 'after-stop-warn' },
+      2,
+    );
+    expect(container!.textContent).toContain('after-stop-warn');
   });
 
   it('sums error occurrences in the Console badge without counting warnings', async () => {

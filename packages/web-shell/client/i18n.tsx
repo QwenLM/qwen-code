@@ -2929,7 +2929,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'webPreview.previousRoute': 'Reload previous preview address',
         'webPreview.nextRoute': 'Reload next preview address',
         'webPreview.entryAddress':
-          'Initial address · In-page navigation is not tracked.',
+          'Initial address · In-page navigation is not tracked. If the preview stays blank, the app may block framing — open it externally.',
         'webPreview.currentAddress':
           'Current address · Navigation reloads the preview.',
         'webPreview.services.heading': 'Open a preview from this session',

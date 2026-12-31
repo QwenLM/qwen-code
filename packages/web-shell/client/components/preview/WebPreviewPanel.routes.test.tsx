@@ -410,6 +410,33 @@ describe('WebPreviewPanel route recovery', () => {
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/d');
   });
 
+  it('ignores route reports that arrive before bridge-ready', async () => {
+    mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    const contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+      href: 'http://localhost:55101/premature',
+    });
+    expect(container!.querySelector('input')!.value).toBe(
+      'http://localhost:4000/',
+    );
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/ready',
+    });
+    expect(container!.querySelector('input')!.value).toBe(
+      'http://localhost:4000/ready',
+    );
+    expect(
+      container!.querySelector(
+        '[aria-label="Reload previous preview address"]',
+      ),
+    ).toBeNull();
+    expect(
+      container!.querySelector('[aria-label="Reload next preview address"]'),
+    ).toBeNull();
+  });
+
   it('caps tracked routes at 50 entries', async () => {
     const fetchMock = mockBridgeFetch();
     await mountPanel();
