@@ -493,6 +493,24 @@ class SessionImportCoordinatorAndGcTest {
                 .hasMessageContaining("qwen.managed-agent.session-resources.enabled");
     }
 
+    @Test
+    void claimForPollBoundsMaxLengthInstanceAndBootIdToColumnWidth() throws Exception {
+        String importId = "imp_longowner_1";
+        String sessionId = "sess-longowner-1";
+        String stagingKey = "session-imports/tenant/imp_longowner_1/source.jsonl";
+        objects.putIfAbsent(stagingKey, "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8));
+        seedQueuedImport(importId, sessionId, "ws-1", stagingKey, 16L, null);
+
+        String maxInstanceId = "i".repeat(128);
+        String uuidBootId = "b".repeat(36);
+        List<HarnessWorkPoll.RequestItem> claimed = coordinator.claimForPoll(maxInstanceId, uuidBootId, 1);
+        assertThat(claimed).hasSize(1);
+        var record = store.findById(TENANT, importId).orElseThrow();
+        assertThat(record.state()).isEqualTo("RUNNING");
+        assertThat(record.claimOwner()).isNotBlank();
+        assertThat(record.claimOwner().length()).isLessThanOrEqualTo(128);
+    }
+
     private void seedQueuedImport(String importId, String sessionId, String workspaceId,
             String stagingKey, long bytes, String uploadId) throws Exception {
         Map<String, Object> req = new LinkedHashMap<>();

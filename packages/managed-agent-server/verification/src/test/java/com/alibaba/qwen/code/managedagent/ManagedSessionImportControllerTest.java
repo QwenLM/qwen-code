@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
 import com.alibaba.qwen.code.managedagent.api.TenantContextArgumentResolver;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionPolicyStore;
@@ -35,6 +36,9 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -44,6 +48,10 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -110,6 +118,7 @@ class ManagedSessionImportControllerTest {
         var stagingGc = new SessionImportStagingGc(importStore, providerOf(objects), properties, JSON);
 
         when(harness.supportsApprovalSelection()).thenReturn(true);
+        when(harness.supportsModelSelection()).thenReturn(true);
         when(harness.supportsHostModelCatalog()).thenReturn(true);
         when(policyStore.modelOptions(anyString(), anyString(), anyBoolean(), anyBoolean())).thenReturn(List.of(
                 new WebShellModelOption("qwen3-coder", "Qwen3 Coder")));
@@ -163,6 +172,18 @@ class ManagedSessionImportControllerTest {
         JsonNode replayed = performAndValidate("createSessionImport", 200,
                 withActor(post(PUBLIC_BASE), ACTOR).header("Idempotency-Key", "pub-single-1"), createBody);
         assertThat(replayed.path("import_id").asText()).isEqualTo(importId);
+
+        // Foreign actor gets 404 session_import_not_found on upload-urls, start, get, and cancel.
+        JsonNode foreignUrls = performAndValidate("refreshSessionImportUploadUrls", 404,
+                withActor(post(PUBLIC_BASE + "/{id}/upload-urls", importId), OTHER_ACTOR),
+                "{\"part_numbers\":[1]}");
+        assertThat(foreignUrls.path("error").path("code").asText()).isEqualTo("session_import_not_found");
+        JsonNode foreignStart = performAndValidate("startSessionImport", 404,
+                withActor(post(PUBLIC_BASE + "/{id}/start", importId), OTHER_ACTOR), null);
+        assertThat(foreignStart.path("error").path("code").asText()).isEqualTo("session_import_not_found");
+        JsonNode foreignCancel = performAndValidate("cancelSessionImport", 404,
+                withActor(post(PUBLIC_BASE + "/{id}/cancel", importId), OTHER_ACTOR), null);
+        assertThat(foreignCancel.path("error").path("code").asText()).isEqualTo("session_import_not_found");
 
         // Stage object bytes and start import with empty body.
         objects.putIfAbsent(stagingKeyOf(importId), sourceBytes);
@@ -254,6 +275,24 @@ class ManagedSessionImportControllerTest {
         assertThat(created.path("upload").path("mode").asText()).isEqualTo("multipart");
         assertThat(created.path("upload").path("partSizeBytes").asInt()).isEqualTo(1024);
         assertThat(created.path("upload").path("partCount").asInt()).isEqualTo(3);
+
+        // Foreign actor gets 404 session_import_not_found across WebShell upload-urls, start, get, and cancel.
+        JsonNode webForeignUrls = performAndValidate("refreshWebShellSessionImportUploadUrls", 404,
+                withActor(post(WEBSHELL_BASE + "/upload-urls"), OTHER_ACTOR),
+                JSON.writeValueAsString(Map.of("importId", importId, "partNumbers", List.of(1))));
+        assertThat(webForeignUrls.path("error").path("code").asText()).isEqualTo("session_import_not_found");
+        JsonNode webForeignStart = performAndValidate("startWebShellSessionImport", 404,
+                withActor(post(WEBSHELL_BASE + "/start"), OTHER_ACTOR),
+                JSON.writeValueAsString(Map.of("importId", importId)));
+        assertThat(webForeignStart.path("error").path("code").asText()).isEqualTo("session_import_not_found");
+        JsonNode webForeignGet = performAndValidate("getWebShellSessionImport", 404,
+                withActor(post(WEBSHELL_BASE + "/get"), OTHER_ACTOR),
+                JSON.writeValueAsString(Map.of("importId", importId)));
+        assertThat(webForeignGet.path("error").path("code").asText()).isEqualTo("session_import_not_found");
+        JsonNode webForeignCancel = performAndValidate("cancelWebShellSessionImport", 404,
+                withActor(post(WEBSHELL_BASE + "/cancel"), OTHER_ACTOR),
+                JSON.writeValueAsString(Map.of("importId", importId)));
+        assertThat(webForeignCancel.path("error").path("code").asText()).isEqualTo("session_import_not_found");
 
         // Refresh part URLs for parts 2 and 3.
         String refreshBody = JSON.writeValueAsString(Map.of(
@@ -373,6 +412,27 @@ class ManagedSessionImportControllerTest {
                         + "\"sourceFormat\":\"qwen-chat-record-jsonl/1\",\"expectedBytes\":32}");
         assertThat(webNullWs.path("error").path("code").asText()).isEqualTo("invalid_request");
 
+        // Oversize (>256) and control-character titles are rejected before upload (aligned with 256-char title policy).
+        assertThat(CONTRACT.node("/components/schemas/SessionImportCreateRequest/properties/title/maxLength").asInt())
+                .isEqualTo(256);
+        assertThat(CONTRACT.node("/components/schemas/WebShellSessionImportCreateRequest/properties/title/maxLength")
+                .asInt()).isEqualTo(256);
+        performAndValidate("createSessionImport", 400,
+                withActor(post(PUBLIC_BASE), ACTOR).header("Idempotency-Key", "title-too-long"),
+                JSON.writeValueAsString(Map.of(
+                        "agent_id", "qwen-code",
+                        "title", "x".repeat(257),
+                        "source_format", SessionImportService.SOURCE_FORMAT_V1,
+                        "expected_bytes", 32)));
+        JsonNode controlTitle = performAndValidate("createSessionImport", 400,
+                withActor(post(PUBLIC_BASE), ACTOR).header("Idempotency-Key", "title-control"),
+                JSON.writeValueAsString(Map.of(
+                        "agent_id", "qwen-code",
+                        "title", "line1\nline2",
+                        "source_format", SessionImportService.SOURCE_FORMAT_V1,
+                        "expected_bytes", 32)));
+        assertThat(controlTitle.path("error").path("code").asText()).isEqualTo("invalid_title");
+
         // Oversize -> 413 import_file_too_large.
         JsonNode oversize = performAndValidate("createSessionImport", 413,
                 withActor(post(PUBLIC_BASE), ACTOR).header("Idempotency-Key", "oversize-1"),
@@ -443,6 +503,45 @@ class ManagedSessionImportControllerTest {
         assertThat(disabledOptions.sessionImportSupported()).isFalse();
         assertThat(CONTRACT.validate("/components/schemas/WebShellSessionOptions",
                 JSON.valueToTree(disabledOptions))).isEmpty();
+    }
+
+    @Test
+    void enabledSpringContextAdvertisesSessionImportSupportedOverHttp() throws Exception {
+        var backingObjects = new SessionImportServiceTest.InMemoryMultipartObjectStore();
+        List<String> args = List.of(
+                "--server.address=127.0.0.1",
+                "--server.port=0",
+                "--spring.datasource.url=jdbc:h2:mem:session-import-opts-" + UUID.randomUUID()
+                        + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+                "--spring.datasource.driver-class-name=org.h2.Driver",
+                "--spring.datasource.username=sa",
+                "--spring.datasource.password=",
+                "--qwen.managed-agent.trusted-actor-header=X-Test-Actor",
+                "--qwen.managed-agent.session-store.enabled=true",
+                "--qwen.managed-agent.session-store.workspace-id=" + WORKSPACE_ID,
+                "--qwen.managed-agent.session-resources.enabled=true",
+                "--qwen.managed-agent.session-import.enabled=true");
+        var app = new SpringApplicationBuilder(ManagedAgentServerApplication.class)
+                .initializers(ctx -> ((GenericApplicationContext) ctx)
+                        .registerBean(ToolPublicationObjectStore.class, () -> backingObjects));
+        try (ServletWebServerApplicationContext spring =
+                     (ServletWebServerApplicationContext) app.run(args.toArray(String[]::new))) {
+            int port = spring.getWebServer().getPort();
+            HttpClient client = HttpClient.newHttpClient();
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + port + "/api/agent/web-shell/v1/session-options/query"))
+                    .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                    .header(TenantContextFilter.HEADER, TENANT)
+                    .header("X-Test-Actor", ACTOR)
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"agentId\":\"qwen-code\"}"))
+                    .build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(200);
+            JsonNode body = JSON.readTree(response.body());
+            assertThat(body.path("sessionImportSupported").isBoolean()).isTrue();
+            assertThat(body.path("sessionImportSupported").asBoolean()).isTrue();
+            assertThat(CONTRACT.validate("/components/schemas/WebShellSessionOptions", body)).isEmpty();
+        }
     }
 
     private JsonNode performAndValidate(String operationId, int expectedStatus,

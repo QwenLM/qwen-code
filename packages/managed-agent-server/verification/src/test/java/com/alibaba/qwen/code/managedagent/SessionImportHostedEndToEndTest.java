@@ -240,7 +240,7 @@ class SessionImportHostedEndToEndTest {
                 if ("failed".equals(view.state())) {
                     String logTail = Files.exists(harnessLog)
                             ? Files.readString(harnessLog, StandardCharsets.UTF_8) : "";
-                    throw new AssertionError("Session import failed: code=" + view.failureCode()
+                    throw new IllegalStateException("Session import failed: code=" + view.failureCode()
                             + " message=" + view.failureMessage() + "\nHarness log:\n" + logTail);
                 }
                 assertThat(view.state()).isEqualTo("succeeded");

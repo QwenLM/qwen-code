@@ -20,6 +20,7 @@ import com.alibaba.qwen.code.managedagent.session.SessionImportCoordinator.Sourc
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -37,6 +38,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.WebAsyncUtils;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 import java.io.InputStream;
@@ -181,11 +183,19 @@ public class ManagedSessionImportStoreController {
             @PathVariable String importId,
             @RequestHeader(value = CLAIM_GENERATION_HEADER, required = false) String claimGenerationHeader,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader) {
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader,
+            HttpServletRequest request) {
         long claimGeneration = parseClaimGeneration(claimGenerationHeader);
         ByteRange range = parseRangeHeader(rangeHeader);
         SourceStream opened = coordinator.openSource(
                 tenant.tenantId(), importId, claimGeneration, authorization, range);
+        // Existing worker/client deadlines govern streaming completion; disable
+        // the servlet container's shorter default asynchronous timeout for up to 1 GiB streams
+        // (Servlet AsyncContext.setTimeout <= 0 disables timeout; -1 also preserves MockMvc async waits).
+        var asyncRequest = WebAsyncUtils.getAsyncManager(request).getAsyncWebRequest();
+        if (asyncRequest != null) {
+            asyncRequest.setTimeout(-1L);
+        }
         long contentLength = opened.end() - opened.start() + 1L;
         StreamingResponseBody body = output -> {
             try (InputStream input = opened.stream()) {

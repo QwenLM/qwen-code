@@ -523,6 +523,7 @@ class ManagedAgentApiContractTest {
                 request);
         assertThat(json(response).path("approvalMode").asText()).isEqualTo("yolo");
         assertThat(json(response).path("availableApprovalModes").size()).isEqualTo(3);
+        assertThat(json(response).path("sessionImportSupported").isBoolean()).isTrue();
         assertThat(json(response).path("sessionImportSupported").asBoolean()).isFalse();
         exchange(drift, "queryWebShellSessionOptions", 400,
                 post(WEB_SHELL + "/session-options/query").header(TENANT, tenant).principal(actor(tenant)), "{}");

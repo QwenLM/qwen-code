@@ -114,6 +114,7 @@ public class SessionImportServiceTest {
         clock = Clock.fixed(Instant.ofEpochMilli(System.currentTimeMillis()), ZoneOffset.UTC);
 
         when(harness.supportsApprovalSelection()).thenReturn(true);
+        when(harness.supportsModelSelection()).thenReturn(true);
         when(harness.supportsHostModelCatalog()).thenReturn(true);
         when(policyStore.modelOptions(anyString(), anyString(), anyBoolean(), anyBoolean())).thenReturn(List.of(
                 new WebShellModelOption("qwen3-coder", "Qwen3 Coder")));
@@ -511,6 +512,69 @@ public class SessionImportServiceTest {
                 new StartRequest(List.of(new StartPart(1, "e1"), new StartPart(2, "e2")), null)))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getStatus()).isEqualTo(410));
+    }
+
+    @Test
+    void unboundImportSetsOwnerOnlyAndEnforcesTitleModelSelectionAndReplayNormalization() throws Exception {
+        // Unbound import sets owner_only = 1 on ma_session (matching AgentSessionAdmissions).
+        byte[] payload = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        String sha = DigestUtils.sha256Hex(payload);
+        InitiateRequest unboundBlankApproval = new InitiateRequest(
+                "qwen-code", " 1 ", "Unbound Chat", null, null, "  ",
+                SessionImportService.SOURCE_FORMAT_V1, payload.length, sha, SessionImportService.HOT_CONTEXT_MODE_AUTO);
+        InitiateView created = service.initiate(TENANT, ACTOR, "idem-unbound-1", unboundBlankApproval);
+        String importId = created.view().importId();
+
+        // Idempotent replay with omitted/null approvalMode and trimmed agentRevision matches digest.
+        InitiateRequest unboundOmitted = new InitiateRequest(
+                "qwen-code", "1", "Unbound Chat", null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, payload.length, sha, SessionImportService.HOT_CONTEXT_MODE_AUTO);
+        InitiateView replayed = service.initiate(TENANT, ACTOR, "idem-unbound-1", unboundOmitted);
+        assertThat(replayed.replayed()).isTrue();
+        assertThat(replayed.view().importId()).isEqualTo(importId);
+
+        objects.putIfAbsent(stagingKeyOf(importId), payload);
+        service.start(TENANT, ACTOR, importId, new StartRequest(null, sha));
+        String sessionId = importStore.findById(TENANT, importId).orElseThrow().sessionId();
+        Map<String, Object> row = jdbc.queryForMap(
+                "SELECT workspace_id, owner_only, creator_actor_key, owner_actor_key FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sessionId);
+        assertThat(row.get("workspace_id")).isNull();
+        assertThat(((Number) row.get("owner_only")).intValue()).isEqualTo(1);
+        assertThat(row.get("creator_actor_key")).isEqualTo(ACTOR);
+        assertThat(row.get("owner_actor_key")).isEqualTo(ACTOR);
+
+        // Title > 256 characters or containing control characters is rejected at initiate time.
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-title-len", new InitiateRequest(
+                "qwen-code", "1", "a".repeat(257), null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_title");
+                });
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-title-ctrl", new InitiateRequest(
+                "qwen-code", "1", "bad\u0001title", null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_title");
+                });
+
+        // Requesting a modelId when the Harness does not support model selection fails with 409 unsupported_feature.
+        when(harness.supportsModelSelection()).thenReturn(false);
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-model-unsupported",
+                singlePutRequest(32L, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("unsupported_feature");
+                });
     }
 
     private InitiateRequest singlePutRequest(long bytes, String sha256) {

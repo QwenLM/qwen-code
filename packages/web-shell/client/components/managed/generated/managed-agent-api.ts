@@ -2354,7 +2354,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Refresh short-lived presigned PUT URLs for specified multipart upload parts. */
+        /** @description Refresh presigned PUT URLs for awaiting single_put or multipart uploads. */
         post: operations["refreshWebShellSessionImportUploadUrls"];
         delete?: never;
         options?: never;

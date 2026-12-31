@@ -26,7 +26,7 @@ public final class SessionImportApiModels {
     public record PublicCreateRequest(
             @NotBlank @Size(max = 128) String agentId,
             @Size(max = 64) String agentRevision,
-            @Size(max = 512) String title,
+            @Size(max = 256) String title,
             JsonNode workspace,
             @Size(max = 256) String modelId,
             @Size(max = 64) String approvalMode,
@@ -114,7 +114,7 @@ public final class SessionImportApiModels {
             @NotBlank @Size(max = 128) String idempotencyKey,
             @NotBlank @Size(max = 128) String agentId,
             @Size(max = 64) String agentRevision,
-            @Size(max = 512) String title,
+            @Size(max = 256) String title,
             JsonNode workspace,
             @Size(max = 256) String modelId,
             @Size(max = 64) String approvalMode,

@@ -21,6 +21,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,6 +58,7 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
     private static final String BEARER_PREFIX = "Bearer ";
     private static final long MIN_STORE_LEASE_MS = 1_000L;
     private static final long MAX_STORE_LEASE_MS = 300_000L;
+    private static final int MAX_CLAIM_OWNER_LENGTH = 128;
     static final int MAX_SESSION_CONFIG_DEFINITION_BYTES = 64 * 1024;
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() {
     };
@@ -148,7 +150,7 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
         ManagedAgentSettings.SessionImport importSettings = settings.getSessionImport();
         ToolPublicationObjectStore objects = objectsProvider.getIfAvailable();
         long leaseMs = leaseDurationMs(importSettings);
-        String claimOwner = instanceId + ":" + bootId;
+        String claimOwner = boundedClaimOwner(instanceId, bootId);
         List<ClaimedImport> claimed = store.claimDueImports(claimOwner, leaseMs, maxSlots);
         if (claimed.isEmpty()) {
             return List.of();
@@ -592,6 +594,14 @@ public class SessionImportCoordinator implements SessionImportWorkSource {
                     "Compiled Session import definition exceeds maximum allowed size of "
                             + MAX_SESSION_CONFIG_DEFINITION_BYTES + " bytes.");
         }
+    }
+
+    private static String boundedClaimOwner(String instanceId, String bootId) {
+        String combined = instanceId + ":" + bootId;
+        if (combined.length() <= MAX_CLAIM_OWNER_LENGTH) {
+            return combined;
+        }
+        return "imp:" + DigestUtils.sha256Hex(instanceId + "\0" + bootId);
     }
 
     private void authenticateCallback(String tenantId, String importId, long claimGeneration,
