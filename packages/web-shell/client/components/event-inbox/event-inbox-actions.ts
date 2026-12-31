@@ -130,14 +130,16 @@ export async function mutateInboxSessions(
   invalidate?.([...done]);
   if (done.size > 0) {
     if (action === 'archive') {
-      markSessionCatalogArchived(
-        client,
-        [...done],
-        standalone ? undefined : ownerCwd,
-      );
+      if (standalone || ownerCwd) {
+        markSessionCatalogArchived(
+          client,
+          [...done],
+          standalone ? undefined : ownerCwd,
+        );
+      }
     } else if (standalone) {
       markStandaloneSessionCatalogDeleted(client, [...done]);
-    } else {
+    } else if (ownerCwd) {
       markSessionCatalogDeleted(client, [...done], ownerCwd);
     }
     onDone?.([...done]);

@@ -144,6 +144,11 @@ describe('Event Inbox controls', () => {
     const client = {
       archiveSessionsData,
       archiveStandaloneSessions,
+      deleteStandaloneSessions: vi.fn().mockResolvedValue({
+        removed: ['one'],
+        notFound: [],
+        errors: [],
+      }),
       workspaceByCwd,
     } as unknown as DaemonClient;
     const results = await Promise.all(
@@ -162,6 +167,13 @@ describe('Event Inbox controls', () => {
     });
     expect(other).toHaveBeenCalledWith(['one'], { requireIdle: true });
     expect(archiveStandaloneSessions).toHaveBeenCalledWith(['one']);
+    expect(isSessionCatalogArchived(client, 'one')).toBe(true);
+    expect(isSessionCatalogArchived(client, 'one', '/a')).toBe(true);
+    expect(isSessionCatalogArchived(client, 'one', '/b')).toBe(false);
+
+    await mutateInboxSessions(client, '/a', [standalone], 'delete', 'missing');
+    expect(isSessionCatalogDeleted(client, 'one')).toBe(true);
+    expect(isSessionCatalogDeleted(client, 'one', '/a')).toBe(false);
   });
 
   it('routes cwd-less legacy cards and deletion invalidation to the primary workspace', async () => {
@@ -199,6 +211,42 @@ describe('Event Inbox controls', () => {
     });
     expect(captureDeletion).toHaveBeenCalledWith('/a');
     expect(invalidate).toHaveBeenCalledWith(['one']);
+    expect(isSessionCatalogDeleted(client, 'one', '/a')).toBe(true);
+    expect(isSessionCatalogDeleted(client, 'one')).toBe(false);
+  });
+
+  it('does not mark any scope for a legacy card with no known owner', async () => {
+    const [card] = deriveSessionCards([session], undefined, []);
+    const legacy = { ...card!, workspaceCwd: '' };
+    const client = {
+      archiveSessionsData: async () => ({
+        archived: ['one'],
+        alreadyArchived: [],
+        notFound: [],
+        errors: [],
+      }),
+      deleteSessionsData: async () => ({
+        removed: ['one'],
+        notFound: [],
+        errors: [],
+      }),
+    } as unknown as DaemonClient;
+    const done = vi.fn();
+    for (const action of ['archive', 'delete'] as const) {
+      await mutateInboxSessions(
+        client,
+        undefined,
+        [legacy],
+        action,
+        'missing',
+        undefined,
+        done,
+      );
+    }
+    expect(done.mock.calls).toEqual([[['one']], [['one']]]);
+    expect(isSessionCatalogArchived(client, 'one')).toBe(false);
+    expect(isSessionCatalogDeleted(client, 'one', '/unrelated')).toBe(false);
+    expect(isSessionCatalogDeleted(client, 'one')).toBe(false);
   });
 
   it('marks completed archive and delete mutations in their owning scope', async () => {
@@ -222,19 +270,20 @@ describe('Event Inbox controls', () => {
       errors: [],
     });
     const client = {
-      archiveSessionsData,
-      deleteSessionsData,
+      workspaceByCwd: () => ({ archiveSessionsData, deleteSessionsData }),
     } as unknown as DaemonClient;
 
-    await mutateInboxSessions(client, '/a', [cardA], 'archive', 'missing');
-    await mutateInboxSessions(client, '/a', [cardDelete], 'delete', 'missing');
+    await mutateInboxSessions(client, '/b', [cardA], 'archive', 'missing');
+    await mutateInboxSessions(client, '/b', [cardDelete], 'delete', 'missing');
 
     expect(archiveSessionsData).toHaveBeenCalledWith(['arch-a'], {
       requireIdle: true,
     });
     expect(isSessionCatalogArchived(client, 'arch-a', '/a')).toBe(true);
     expect(isSessionCatalogArchived(client, 'arch-a', '/b')).toBe(false);
+    expect(isSessionCatalogArchived(client, 'arch-a')).toBe(false);
     expect(isSessionCatalogDeleted(client, 'del-a', '/a')).toBe(true);
     expect(isSessionCatalogDeleted(client, 'del-a', '/b')).toBe(false);
+    expect(isSessionCatalogDeleted(client, 'del-a')).toBe(false);
   });
 });

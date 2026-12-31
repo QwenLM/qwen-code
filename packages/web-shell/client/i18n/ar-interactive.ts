@@ -2417,8 +2417,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.filterAll': 'الكل',
   'sidebar.restoreDefaults': 'استعادة الافتراضيات',
   'sidebar.recentSessions': 'الأخيرة',
-  'sidebar.continueWork': 'متابعة العمل',
-  'sidebar.recentActivity': 'النشاط الأخير',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.continueWork': 'متابعة العمل',
+        'sidebar.recentActivity': 'النشاط الأخير',
+      }),
   'sidebar.standalonePinUnavailable':
     'تثبيت الجلسات التي بلا مساحة عمل غير مدعوم بعد.',
   'sidebar.workspaceSelectLabel': 'مساحة العمل',

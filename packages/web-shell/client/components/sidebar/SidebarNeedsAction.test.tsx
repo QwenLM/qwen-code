@@ -26,13 +26,12 @@ function mount(
   sessions: DaemonSessionSummary[],
   cached: DaemonSessionSummary[] = [],
   liveStateCwds?: string[],
-  prepare?: (store: SessionCatalogStore) => void,
 ) {
   const store = new SessionCatalogStore({} as DaemonClient);
   vi.spyOn(store, 'peekWorkspaceSessions').mockImplementation((cwd) =>
     cached.filter((s) => s.workspaceCwd === cwd),
   );
-  prepare?.(store);
+  const refresh = vi.spyOn(store, 'requestWorkspaceLiveStateRefresh');
   const onOpen = vi.fn();
   root = createRoot(host);
   const rerender = (nextSessions: DaemonSessionSummary[]) => {
@@ -52,7 +51,7 @@ function mount(
     );
   };
   rerender(sessions);
-  return { store, onOpen, rerender };
+  return { store, onOpen, rerender, refresh };
 }
 
 it('keeps equal ids in different workspaces and navigates only to the chosen session', () => {
@@ -65,8 +64,8 @@ it('keeps equal ids in different workspaces and navigates only to the chosen ses
     isWaitingForPermission: true,
   });
   const { onOpen } = mount(
-    [makeSidebarSession('resume', { needsContinuation: true }), a],
-    [a, b],
+    [a],
+    [makeSidebarSession('resume', { needsContinuation: true }), a, b],
   );
   const [toggle, first, second, last] = host.querySelectorAll('button');
   expect(toggle.textContent).toContain('Needs your attention3');
@@ -187,15 +186,13 @@ it('prefers fresh session props over stale cached waits', () => {
   expect(host.textContent).not.toContain('Approval');
 });
 
-it('keeps a fresh session visible when its snapshot postdates the archive mark', () => {
-  mount(
-    [makeSidebarSession('fresh-archived', { needsContinuation: true })],
-    [],
-    undefined,
-    (store) => {
-      store.markSessionsArchived(['fresh-archived'], '/tmp/project');
-    },
-  );
+it('does not infer freshness from the first render of a delayed snapshot', () => {
+  const delayed = makeSidebarSession('in-flight', { needsContinuation: true });
+  const { store, rerender } = mount([]);
+  act(() => store.markSessionsArchived(['in-flight'], '/tmp/project'));
+  rerender([delayed]);
+  expect(host.childElementCount).toBe(0);
+  act(() => store.unmarkSessionsArchived(['in-flight'], '/tmp/project'));
   expect(host.textContent).toContain('Continue');
 });
 
@@ -327,7 +324,7 @@ it('uses coarse-pointer target sizes and focus rings on attention controls', () 
 
 it('removes resolved, unavailable and deleted waits without refetching', () => {
   const cwd = '/tmp/project';
-  const { store } = mount([
+  const { store, refresh } = mount([
     makeSidebarSession('a', { isWaitingForPermission: true }),
   ]);
   expect(host.textContent).toContain('Approval');
@@ -371,5 +368,6 @@ it('removes resolved, unavailable and deleted waits without refetching', () => {
   expect(host.textContent).toContain('Input');
   act(() => store.markSessionsDeleted(['a'], cwd));
   expect(host.childElementCount).toBe(0);
+  expect(refresh).not.toHaveBeenCalled();
   act(() => release());
 });

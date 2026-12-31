@@ -2833,7 +2833,7 @@ button.livePendingSession:hover {
     .sessionRow[data-managed-session-id]:has([data-desktop-title]):has(
       > .sessionMetaSlot:not(.sessionMetaSlotReserved)
         > .sessionActions:only-child
-        > .sessionActionButton:only-child
+        > button:only-child
     ) {
     padding-inline-end: 8px;
   }
@@ -2843,11 +2843,11 @@ button.livePendingSession:hover {
   :is(.sidebar, .collapsedSessionPopover)
     .sessionRow:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
-      > .sessionActions:only-child > .sessionActionButton:only-child
+      > .sessionActions:only-child > button:only-child
     ),
   .sessionRow[data-managed-session-id]:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
-      > .sessionActions:only-child > .sessionActionButton:only-child
+      > .sessionActions:only-child > button:only-child
     ) {
     min-width: 24px;
     margin-inline: -6px -8px;
@@ -2856,7 +2856,7 @@ button.livePendingSession:hover {
   :is(.sidebar, .collapsedSessionPopover)
     .compactTreeRow
     .sessionMetaSlotReserved:has(
-      > .sessionActions:only-child > .sessionActionButton:only-child
+      > .sessionActions:only-child > button:only-child
     ) {
     margin-inline: 8px -8px;
   }

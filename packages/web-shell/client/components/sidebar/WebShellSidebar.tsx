@@ -418,7 +418,6 @@ import {
 } from '../../session-catalog/session-catalog-store';
 import {
   markArchived,
-  recentRowFocusKey,
   unmarkArchived,
   useTrustedWorkspaceCwds,
 } from './sidebar-workspace-helpers';
@@ -2222,6 +2221,7 @@ export function WebShellSidebar({
     | undefined
   >(undefined);
   const sidebarBodyRef = useRef<HTMLDivElement | null>(null);
+  const workspaceListRef = useRef<HTMLDivElement>(null);
   const workspaceDragScrollTopRef = useRef<number | undefined>(undefined);
   useEffect(() => {
     window.clearTimeout(workspaceDragStartRef.current?.timer);
@@ -7386,17 +7386,15 @@ export function WebShellSidebar({
       const rowIdentity = standalone
         ? JSON.stringify(['standalone', session.sessionId])
         : sessionIdentity;
+      const recentKey = JSON.stringify([
+        standalone ? undefined : resolvedCwd,
+        session.sessionId,
+      ]);
       const isSelected =
         currentSessionActive &&
         isCurrent &&
         (selectedSessionRow?.identity === rowIdentity &&
-        (!selectedSessionRow.recent ||
-          visibleRecentRowKeys.has(
-            JSON.stringify([
-              standalone ? undefined : getSessionWorkspaceCwd(session),
-              session.sessionId,
-            ]),
-          ))
+        (!selectedSessionRow.recent || visibleRecentRowKeys.has(recentKey))
           ? selectedSessionRow.recent === Boolean(recent)
           : !recent);
       const openRow = () => {
@@ -7574,7 +7572,8 @@ export function WebShellSidebar({
             session.isPinned && styles.pinnedSession,
             busy && styles.busySession,
           )}
-          data-focus-key={recent ? recentRowFocusKey(session) : undefined}
+          data-focus-key={recent ? recentKey : undefined}
+          data-workspace-row={tree ? recentKey : undefined}
           data-session-tree-depth={tree ? tree.depth : undefined}
           data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
           data-has-tree-toggle={
@@ -8246,7 +8245,6 @@ export function WebShellSidebar({
     primaryWorkspaceCwd,
     includeStandalone: standaloneSessionsSupported && !sectionView,
   });
-  const [visitSlot, setVisitSlot] = useState<HTMLDivElement | null>(null);
   const renderRecent = (
     adapter?: (session: DaemonSessionSummary) => StandaloneSessionRowAdapter,
   ) =>
@@ -8255,7 +8253,7 @@ export function WebShellSidebar({
     workspaceQualifiedRestCoreEnabled && (
       <RecentSessions
         visits={visits}
-        visitSlot={visitSlot}
+        workspaceListRef={projectsExpanded ? workspaceListRef : undefined}
         sortBy={requestSort}
         groupByParent={groupByParent}
         client={workspace.client}
@@ -10616,7 +10614,6 @@ export function WebShellSidebar({
                     }}
                   />
                 )}
-              <div ref={setVisitSlot} className="contents" />
               {!channelNavigationEnabled &&
                 !liveView &&
                 showSessionSourceSwitch &&
@@ -10950,7 +10947,10 @@ export function WebShellSidebar({
                 >
                   {!hideProjectHeader && <WorkspaceHostHeading />}
                   <div className={styles.workspacePicker}>
-                    <div className={styles.workspaceList}>
+                    <div
+                      className={styles.workspaceList}
+                      ref={workspaceListRef}
+                    >
                       {activityDateMode && (
                         <ActivityDateSessions
                           key={activityOperationScope}

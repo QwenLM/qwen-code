@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, useState } from 'react';
+import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
@@ -34,6 +34,9 @@ let list: ReturnType<typeof vi.fn>;
 let refreshKey: number;
 
 interface SidebarOptions {
+  context?: 'live' | 'legacy';
+  batchCatalogEnabled?: boolean;
+  hideSessionId?: string;
   sortBy?: SessionSort;
   groupByParent?: boolean;
   editingRecent?: boolean;
@@ -41,7 +44,6 @@ interface SidebarOptions {
   liveStateEnabled?: boolean;
   liveStateChangeToken?: number;
   consumeLiveStateDirtyWorkspaces?: () => ReadonlySet<string> | undefined;
-  withVisitSlot?: boolean;
 }
 let currentOptions: SidebarOptions = {};
 
@@ -49,6 +51,9 @@ function Sidebar({
   visit,
   selection,
   trusted = true,
+  context,
+  batchCatalogEnabled,
+  hideSessionId,
   sortBy,
   groupByParent,
   editingRecent,
@@ -56,13 +61,11 @@ function Sidebar({
   liveStateEnabled,
   liveStateChangeToken,
   consumeLiveStateDirtyWorkspaces,
-  withVisitSlot,
 }: {
   visit?: SessionVisit;
   selection?: boolean;
   trusted?: boolean;
 } & SidebarOptions) {
-  const [visitSlot, setVisitSlot] = useState<HTMLDivElement | null>(null);
   const workspaces = ['/one', '/two'].map((cwd, i) => ({
     cwd,
     id: cwd,
@@ -74,48 +77,53 @@ function Sidebar({
     {
       status: 'connected',
       sessionId: visit?.sessionId,
-      sessionContext: visit?.workspaceCwd
-        ? { kind: 'workspace', cwd: visit.workspaceCwd }
-        : { kind: 'standalone' },
+      sessionContext:
+        context === 'live'
+          ? { kind: 'live' }
+          : context === 'legacy'
+            ? undefined
+            : visit?.workspaceCwd
+              ? { kind: 'workspace', cwd: visit.workspaceCwd }
+              : { kind: 'standalone' },
     },
     {
       active: true,
+      primaryWorkspaceCwd: '/one',
       workspaces,
       includeStandalone,
     },
   );
   return (
-    <>
-      {withVisitSlot && <div data-visit-slot ref={setVisitSlot} />}
-      <RecentSessions
-        client={client}
-        visits={visits}
-        visitSlot={withVisitSlot ? visitSlot : undefined}
-        sortBy={sortBy}
-        groupByParent={groupByParent}
-        editingRecent={editingRecent}
-        selectionMode={selection}
-        workspaces={workspaces}
-        includeStandalone={includeStandalone}
-        liveStateEnabled={liveStateEnabled}
-        liveStateWorkspaceCwds={workspaces
-          .filter((workspace) => workspace.trusted)
-          .map((workspace) => workspace.cwd)}
-        liveStateChangeToken={liveStateChangeToken}
-        consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
-        organizationEnabled
-        sourceMetadataEnabled
-        foldWorking
-        refreshKey={refreshKey}
-        onNewSession={() => {}}
-        newSessionDisabled={false}
-        renderSession={({ session, workspaceCwd }, ambiguous) => (
+    <RecentSessions
+      client={client}
+      visits={visits}
+      batchCatalogEnabled={batchCatalogEnabled}
+      sortBy={sortBy}
+      groupByParent={groupByParent}
+      editingRecent={editingRecent}
+      selectionMode={selection}
+      workspaces={workspaces}
+      includeStandalone={includeStandalone}
+      liveStateEnabled={liveStateEnabled}
+      liveStateWorkspaceCwds={workspaces
+        .filter((workspace) => workspace.trusted)
+        .map((workspace) => workspace.cwd)}
+      liveStateChangeToken={liveStateChangeToken}
+      consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
+      organizationEnabled
+      sourceMetadataEnabled
+      foldWorking
+      refreshKey={refreshKey}
+      onNewSession={() => {}}
+      newSessionDisabled={false}
+      renderSession={({ session, workspaceCwd }, ambiguous) =>
+        session.sessionId === hideSessionId ? null : (
           <div data-row data-ambiguous={ambiguous} tabIndex={0}>
             {workspaceCwd ?? 'solo'}:{session.displayName}
           </div>
-        )}
-      />
-    </>
+        )
+      }
+    />
   );
 }
 
@@ -192,15 +200,63 @@ it('isolates standalone, trusted workspaces and daemon clients sharing an id', a
   expect(container.textContent).not.toContain('sidebar.continueWork');
 });
 
-it('does not expose deleted or unavailable visits via either view', async () => {
-  await render(one);
-  await render(two);
-  act(() => markSessionCatalogDeleted(client, ['0'], '/one'));
-  expect(await render()).toEqual(['/two:0']);
-  list.mockRejectedValue(new Error('unavailable'));
-  refreshKey++;
-  expect(await render()).toEqual(['solo:0']);
-  expect(container.textContent).toContain('sidebar.loadFailed');
+it.each([false, true])(
+  'retains only eligible visits on failed full reload, batch=%s',
+  async (batchCatalogEnabled) => {
+    const batch = vi.fn().mockResolvedValue({
+      workspaces: ['/one', '/two'].map((cwd) => ({
+        cwd,
+        workspace: cwd,
+        sessions: [session('0')],
+      })),
+    });
+    const standalone = vi.fn().mockResolvedValue({ sessions: [session('0')] });
+    Object.assign(client, {
+      listSessionsCatalog: batch,
+      listStandaloneSessionsPage: standalone,
+    });
+    await render(one, false, true, { batchCatalogEnabled });
+    await render(two);
+    const expected = ['solo:0', '/two:0'];
+    await render({ sessionId: '0' });
+    act(() => markSessionCatalogDeleted(client, ['0'], '/one'));
+    expect(await render()).toEqual(expected);
+    const fail = new Error('transient 500');
+    (batchCatalogEnabled ? batch : list).mockRejectedValue(fail);
+    standalone.mockRejectedValue(fail);
+    refreshKey++;
+    expect(await render()).toEqual(expected);
+    const retry = container.querySelector<HTMLButtonElement>(
+      '[data-focus-key="retry"]',
+    )!;
+    expect(retry.textContent).toBe('sidebar.loadFailed');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-focus-key="switch"]')!
+        .click(),
+    );
+    expect(container.querySelectorAll('[data-row]')).toHaveLength(0);
+    batch.mockResolvedValue({
+      workspaces: ['/one', '/two'].map((cwd) => ({
+        cwd,
+        workspace: cwd,
+        sessions: [],
+      })),
+    });
+    list.mockResolvedValue({ sessions: [] });
+    standalone.mockResolvedValue({ sessions: [] });
+    await act(async () => retry.click());
+    expect(container.querySelector('[data-focus-key="retry"]')).toBeNull();
+    expect(container.querySelector('[data-focus-key="switch"]')).toBeNull();
+  },
+);
+
+it('ignores live sessions but resolves a legacy session to the primary workspace', async () => {
+  await render({ sessionId: '0' }, false, true, { context: 'live' });
+  expect(container.querySelector('[data-focus-key="switch"]')).toBeNull();
+  expect(
+    await render({ sessionId: '1' }, false, true, { context: 'legacy' }),
+  ).toEqual(['/one:1']);
 });
 
 it('keeps visited rows when sort or grouping changes after a partial page', async () => {
@@ -224,60 +280,43 @@ it('keeps visited rows when sort or grouping changes after a partial page', asyn
   expect(container.textContent).toContain('sidebar.continueWork');
 });
 
-it('restores focus when a newly renderable visit relocates the section', async () => {
+it('keeps the same focused header as the first visit appears and disappears', async () => {
   document.body.appendChild(container);
-  await render(undefined, false, true, { withVisitSlot: true });
-  const toggle = container.querySelector<HTMLButtonElement>(
+  await render();
+  const section = container.querySelector('[data-testid="recent-sessions"]')!;
+  const toggle = section.querySelector<HTMLButtonElement>(
     '[data-focus-key="toggle"]',
   )!;
   toggle.focus();
+  expect(toggle.textContent).toBe('sidebar.recentSessions');
+  expect(await render(one)).toEqual(['/one:0']);
+  expect(toggle.textContent).toBe('sidebar.continueWork');
   expect(document.activeElement).toBe(toggle);
-  await render(one);
-  expect(container.querySelector('[data-visit-slot]')?.textContent).toContain(
-    '/one:0',
-  );
-  expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
-    'toggle',
-  );
   act(() => markSessionCatalogArchived(client, ['0'], '/one'));
-  list.mockResolvedValue({
-    sessions: Array.from({ length: 3 }, (_, i) => session(`bg-${i}`)),
-    nextCursor: 'more',
-  });
-  refreshKey++;
-  await render(one);
-  expect(
-    container.querySelector('[data-visit-slot]')?.textContent,
-  ).not.toContain('/one:0');
-  expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
-    'toggle',
-  );
+  expect(section.textContent).not.toContain('/one:0');
+  expect(toggle.textContent).toBe('sidebar.recentSessions');
+  expect(document.activeElement).toBe(toggle);
 });
 
-it('restores focus after relocation inside a ShadowRoot', async () => {
+it('returns focus to the header when the switch disappears inside a ShadowRoot', async () => {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const shadow = host.attachShadow({ mode: 'open' });
   const mount = document.createElement('div');
   shadow.appendChild(mount);
   const shadowRoot = createRoot(mount);
-  await act(async () =>
-    shadowRoot.render(<Sidebar visit={undefined} withVisitSlot />),
-  );
+  await act(async () => shadowRoot.render(<Sidebar visit={one} />));
   const toggle = shadow.querySelector<HTMLButtonElement>(
     '[data-focus-key="toggle"]',
   )!;
-  toggle.focus();
+  const switcher = shadow.querySelector<HTMLButtonElement>(
+    '[data-focus-key="switch"]',
+  )!;
+  switcher.focus();
+  expect(shadow.activeElement).toBe(switcher);
+  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
+  expect(switcher.isConnected).toBe(false);
   expect(shadow.activeElement).toBe(toggle);
-  await act(async () =>
-    shadowRoot.render(<Sidebar visit={one} withVisitSlot />),
-  );
-  expect(shadow.querySelector('[data-visit-slot]')?.textContent).toContain(
-    '/one:0',
-  );
-  expect((shadow.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
-    'toggle',
-  );
   await act(async () => shadowRoot.unmount());
   host.remove();
 });
@@ -302,34 +341,27 @@ it('falls back to the header toggle when a focused switch disappears', async () 
   );
 });
 
-it('does not steal focus that moved outside the section during relocation', async () => {
+it('does not steal focus from outside the section when the switch disappears', async () => {
   document.body.appendChild(container);
   const outside = document.createElement('button');
   document.body.appendChild(outside);
-  await render(undefined, false, true, { withVisitSlot: true });
-  const toggle = container.querySelector<HTMLButtonElement>(
-    '[data-focus-key="toggle"]',
-  )!;
-  toggle.focus();
-  expect(document.activeElement).toBe(toggle);
-  outside.focus();
-  expect(document.activeElement).toBe(outside);
   await render(one);
-  expect(container.querySelector('[data-visit-slot]')?.textContent).toContain(
-    '/one:0',
-  );
+  const switcher = container.querySelector<HTMLButtonElement>(
+    '[data-focus-key="switch"]',
+  )!;
+  switcher.focus();
+  expect(document.activeElement).toBe(switcher);
+  outside.focus();
+  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
+  expect(switcher.isConnected).toBe(false);
   expect(document.activeElement).toBe(outside);
   outside.remove();
 });
 
-it('does not relocate the section when a visit has no renderable row', async () => {
-  list.mockResolvedValue({
-    sessions: [{ ...session('0'), isPinned: true }],
-  });
-  await render(one, false, true, { withVisitSlot: true });
+it('keeps the Recent view when the row renderer suppresses a visit', async () => {
+  const rows = await render(one, false, true, { hideSessionId: '0' });
+  expect(rows).toContain('/one:1');
   const section = container.querySelector('[data-testid="recent-sessions"]')!;
-  const slot = container.querySelector('[data-visit-slot]')!;
-  expect(slot.contains(section)).toBe(false);
   expect(section.getAttribute('aria-label')).toBe('sidebar.recentSessions');
   expect(
     [...section.querySelectorAll('button')].some(
@@ -423,6 +455,7 @@ it('keeps last-known rows and visits when a targeted reload fails', async () => 
     dirty = undefined;
     return result;
   };
+  list.mockClear();
   list.mockImplementation(async (cwd: string) => {
     if (cwd === '/one') throw new Error('transient 500');
     return { sessions: [twoSession] };
@@ -434,6 +467,7 @@ it('keeps last-known rows and visits when a targeted reload fails', async () => 
   await act(async () => {
     await Promise.resolve();
   });
+  expect(list.mock.calls.map(([cwd]) => cwd)).toEqual(['/one']);
   expect(container.textContent).toContain('/one:one');
   expect(container.textContent).toContain('/two:two');
   const switcher = [...container.querySelectorAll('button')].find(
@@ -520,6 +554,21 @@ it('normalizes workspace visit paths to the configured workspace cwd', async () 
   expect(await render({ sessionId: '0', workspaceCwd: '/one/' })).toEqual([
     '/one:0',
   ]);
+});
+
+it('keeps the focus anchor on window blur when the document still owns the row', async () => {
+  document.body.appendChild(container);
+  await render(one);
+  const row = container.querySelector<HTMLElement>('[data-row]')!;
+  row.focus();
+  row.dispatchEvent(
+    new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+  );
+  expect(document.activeElement).toBe(row);
+  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
+  expect(document.activeElement).toBe(
+    container.querySelector('[data-focus-key="toggle"]'),
+  );
 });
 
 it('moves focus to the header toggle when a focused visit row is removed', async () => {

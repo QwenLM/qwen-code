@@ -10,8 +10,8 @@ import {
   useState,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -26,7 +26,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { useDaemonAvailability } from '../../daemon/availability-context';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
-import { isFocusUnclaimed } from '../../utils/dom';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import {
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
@@ -176,8 +176,7 @@ export function sortRecentSessions(
         a.entry.session.sessionId.localeCompare(b.entry.session.sessionId) ||
         keyA.localeCompare(keyB),
     )
-    .map(([, item]) => item.entry)
-    .slice(0, LIMIT);
+    .map(([, item]) => item.entry);
 }
 
 async function readRecentPage(
@@ -338,10 +337,7 @@ async function readBatchedWorkspacePages(
   readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
   partialScopes: Set<string | undefined>,
   signal: AbortSignal,
-): Promise<{
-  entriesByWorkspace: Map<string, RecentSessionEntry[]>;
-  failedWorkspaces: Set<string>;
-}> {
+): Promise<Map<string, RecentSessionEntry[]>> {
   const states: BatchWorkspaceState[] = cwds.map((cwd) => ({
     cwd,
     seenCursors: new Set<string>(),
@@ -561,20 +557,49 @@ async function readBatchedWorkspacePages(
   }
 
   const entriesByWorkspace = new Map<string, RecentSessionEntry[]>();
-  const failedWorkspaces = new Set<string>();
   for (const state of states) {
-    if (state.failed) {
-      failedWorkspaces.add(state.cwd);
-    } else {
-      entriesByWorkspace.set(state.cwd, state.entries);
-    }
+    if (!state.failed) entriesByWorkspace.set(state.cwd, state.entries);
   }
-  return { entriesByWorkspace, failedWorkspaces };
+  return entriesByWorkspace;
+}
+
+// A secondary workspace, group or Working fold can expand without a sidebar render.
+function useVisibleWorkspaceRows(listRef?: RefObject<HTMLDivElement | null>) {
+  const [keys, setKeys] = useState<ReadonlySet<string>>(() => new Set());
+  useLayoutEffect(() => {
+    const list = listRef?.current;
+    if (!list) return;
+    const update = () => {
+      const next = new Set(
+        Array.from(
+          list.querySelectorAll<HTMLElement>(
+            '[data-sidebar-workspace] [data-workspace-row]',
+          ),
+          (row) => row.dataset.workspaceRow!,
+        ),
+      );
+      setKeys((previous) =>
+        previous.size === next.size &&
+        [...next].every((key) => previous.has(key))
+          ? previous
+          : next,
+      );
+    };
+    update();
+    const observer = new MutationObserver(update);
+    observer.observe(list, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ['data-workspace-row'],
+    });
+    return () => observer.disconnect();
+  }, [listRef]);
+  return listRef ? keys : undefined;
 }
 
 interface RecentSessionsProps {
   visits?: readonly SessionVisit[];
-  visitSlot?: HTMLDivElement | null;
+  workspaceListRef?: RefObject<HTMLDivElement | null>;
   sortBy?: SessionSort;
   groupByParent?: boolean;
   client: DaemonClient;
@@ -635,7 +660,7 @@ interface RecentSessionsProps {
 
 export function RecentSessions({
   visits = [],
-  visitSlot,
+  workspaceListRef,
   sortBy,
   groupByParent = false,
   client,
@@ -704,8 +729,10 @@ export function RecentSessions({
       return EMPTY_FAMILY_CHILDREN;
     }
     void catalogVersion;
-    const familyEntries = rawEntries.filter((entry) =>
-      isRecentEntryInScope(entry, client, includeStandalone, workspaceCwds),
+    const familyEntries = rawEntries.filter(
+      (entry) =>
+        !entry.stale &&
+        isRecentEntryInScope(entry, client, includeStandalone, workspaceCwds),
     );
     const entriesByKey = new Map<string, RecentSessionEntry>();
     const parentIdByKey = new Map<string, string | undefined>();
@@ -984,7 +1011,10 @@ export function RecentSessions({
         if (isCancelled(signal)) return;
 
         const cwdsToFetch: string[] = [];
-        const freshEntries: RecentSessionEntry[] = [];
+        const freshEntries = new Map<
+          string | undefined,
+          RecentSessionEntry[]
+        >();
         if (!targeted) partialScopes.clear();
         for (const { cwd, page } of storeChecks) {
           partialScopes.delete(cwd);
@@ -999,7 +1029,6 @@ export function RecentSessions({
               workspaceCwd: cwd,
             }));
             workspaceEntriesCache.set(cwd, entries);
-            freshEntries.push(...entries);
             continue;
           }
           cwdsToFetch.push(cwd);
@@ -1016,104 +1045,56 @@ export function RecentSessions({
             : RECENT_CATALOG_BATCH_MAX_WORKSPACES;
         const shouldFetchStandalone = includeStandalone && !targeted;
 
-        let anyFailed = false;
-        if (useBatch) {
-          const [batchResult, standaloneResult] = await Promise.all([
-            cwdsToFetch.length > 0
-              ? readBatchedWorkspacePages(
-                  client,
-                  cwdsToFetch,
-                  workspaceOptions,
-                  batchPageCacheRef.current,
-                  initialBatchLimit,
-                  () => {
-                    batchLimitDowngradedClientRef.current = client;
-                  },
-                  () => {
-                    batchUnsupportedClientRef.current = client;
-                  },
-                  readSingleWorkspace,
-                  partialScopes,
-                  signal,
-                )
-              : Promise.resolve({
-                  entriesByWorkspace: new Map<string, RecentSessionEntry[]>(),
-                  failedWorkspaces: new Set<string>(),
-                }),
-            shouldFetchStandalone
-              ? readStandalone().then(
-                  (value) => ({ status: 'fulfilled' as const, value }),
-                  (reason) => ({ status: 'rejected' as const, reason }),
-                )
-              : Promise.resolve(undefined),
-          ]);
-          if (isCancelled(signal)) return;
-          for (const cwd of cwdsToFetch) {
-            if (batchResult.failedWorkspaces.has(cwd)) {
-              anyFailed = true;
-              failedScopes.add(cwd);
-              if (targeted) {
-                partialScopes.add(cwd);
-              } else {
-                workspaceEntriesCache.set(cwd, []);
-              }
-            } else {
-              failedScopes.delete(cwd);
-              const entries = batchResult.entriesByWorkspace.get(cwd) ?? [];
-              workspaceEntriesCache.set(cwd, entries);
-              freshEntries.push(...entries);
-            }
+        const workspaceReads = useBatch
+          ? readBatchedWorkspacePages(
+              client,
+              cwdsToFetch,
+              workspaceOptions,
+              batchPageCacheRef.current,
+              initialBatchLimit,
+              () => {
+                batchLimitDowngradedClientRef.current = client;
+              },
+              () => {
+                batchUnsupportedClientRef.current = client;
+              },
+              readSingleWorkspace,
+              partialScopes,
+              signal,
+            )
+          : Promise.allSettled(cwdsToFetch.map(readSingleWorkspace)).then(
+              (results) => {
+                const pages = new Map<string, RecentSessionEntry[]>();
+                results.forEach((result, index) => {
+                  if (result.status === 'fulfilled')
+                    pages.set(cwdsToFetch[index]!, result.value);
+                });
+                return pages;
+              },
+            );
+        const [pages, standalone] = await Promise.all([
+          workspaceReads,
+          shouldFetchStandalone
+            ? readStandalone().catch(() => undefined)
+            : undefined,
+        ]);
+        if (isCancelled(signal)) return;
+        for (const cwd of cwdsToFetch) {
+          const rows = pages.get(cwd);
+          if (rows) {
+            workspaceEntriesCache.set(cwd, rows);
+            freshEntries.set(cwd, rows);
+          } else {
+            failedScopes.add(cwd);
+            partialScopes.add(cwd);
+            if (!targeted) workspaceEntriesCache.delete(cwd);
           }
-          if (standaloneResult?.status === 'fulfilled') {
-            standaloneCacheInvalid = false;
-            standaloneEntriesCache = standaloneResult.value;
-            freshEntries.push(...standaloneResult.value);
-          } else if (standaloneResult?.status === 'rejected') {
-            anyFailed = true;
-            standaloneCacheInvalid = true;
-            standaloneEntriesCache = [];
-          }
-        } else {
-          const workspacePromises = cwdsToFetch.map((cwd) =>
-            readSingleWorkspace(cwd).then(
-              (value) => ({ cwd, ok: true as const, value }),
-              () => ({ cwd, ok: false as const }),
-            ),
-          );
-          const [workspaceResults, standaloneResult] = await Promise.all([
-            Promise.all(workspacePromises),
-            shouldFetchStandalone
-              ? readStandalone().then(
-                  (value) => ({ status: 'fulfilled' as const, value }),
-                  (reason) => ({ status: 'rejected' as const, reason }),
-                )
-              : Promise.resolve(undefined),
-          ]);
-          if (isCancelled(signal)) return;
-          for (const res of workspaceResults) {
-            if (res.ok) {
-              failedScopes.delete(res.cwd);
-              workspaceEntriesCache.set(res.cwd, res.value);
-              freshEntries.push(...res.value);
-            } else {
-              anyFailed = true;
-              failedScopes.add(res.cwd);
-              if (targeted) {
-                partialScopes.add(res.cwd);
-              } else {
-                workspaceEntriesCache.set(res.cwd, []);
-              }
-            }
-          }
-          if (standaloneResult?.status === 'fulfilled') {
-            standaloneCacheInvalid = false;
-            standaloneEntriesCache = standaloneResult.value;
-            freshEntries.push(...standaloneResult.value);
-          } else if (standaloneResult?.status === 'rejected') {
-            anyFailed = true;
-            standaloneCacheInvalid = true;
-            standaloneEntriesCache = [];
-          }
+        }
+        if (shouldFetchStandalone) {
+          standaloneCacheInvalid = !standalone;
+          standaloneEntriesCache = standalone ?? [];
+          if (standalone) freshEntries.set(undefined, standalone);
+          else partialScopes.add(undefined);
         }
         hasCompletedInitialLoad = true;
         const allEntries: RecentSessionEntry[] = [
@@ -1127,21 +1108,14 @@ export function RecentSessions({
             workspaceCwd: entry.workspaceCwd ?? entry.session.workspaceCwd,
           })),
         );
-        for (const entry of freshEntries) {
-          if (
-            entry.session.isArchived !== true &&
-            catalogStore.getSessionArchivedRevision(
-              entry.session.sessionId,
-              entry.workspaceCwd,
-            ) <= archiveRevisionAtStart
-          ) {
-            catalogStore.unmarkSessionsArchived(
-              [entry.session.sessionId],
-              entry.workspaceCwd,
-            );
-          }
+        for (const [cwd, rows] of freshEntries) {
+          catalogStore.reconcileActiveSessions(
+            rows.map(({ session }) => session),
+            archiveRevisionAtStart,
+            cwd,
+          );
         }
-        // A partial page cannot disprove a visit. Keep only previously seen
+        // A failed or partial page cannot disprove a visit. Keep only previously seen
         // visits from those scopes, never feeding them back into activity.
         const currentVisits = visitsRef.current;
         const partial = new Set(partialScopes);
@@ -1172,7 +1146,7 @@ export function RecentSessions({
           };
         });
         setEntries(sortRecentSessions(allEntries, sortBy));
-        setFailed(anyFailed);
+        setFailed(failedScopes.size > 0 || standaloneCacheInvalid);
         setLoading(false);
         onStandaloneSessionsChangeRef.current?.(
           includeStandalone && !standaloneCacheInvalid
@@ -1269,7 +1243,27 @@ export function RecentSessions({
   const inScope = (entry: RecentSessionEntry) =>
     catalog.client === client &&
     isRecentEntryInScope(entry, client, includeStandalone, workspaceCwds);
-  const scopedEntries = entries.filter(inScope);
+  const visibleWorkspaceRows = useVisibleWorkspaceRows(
+    expanded &&
+      !selectionMode &&
+      !editingRecent &&
+      !currentSessionId &&
+      !visits.length
+      ? workspaceListRef
+      : undefined,
+  );
+  const scopedEntries: RecentSessionEntry[] = [];
+  for (const entry of entries) {
+    if (!inScope(entry)) continue;
+    if (
+      visibleWorkspaceRows?.has(
+        JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
+      )
+    )
+      continue;
+    scopedEntries.push(entry);
+    if (scopedEntries.length === LIMIT) break;
+  }
   const isAmbiguousEntry = (entry: RecentSessionEntry): boolean => {
     const scopes = ambiguousScopes.get(entry.session.sessionId);
     if (!scopes) return false;
@@ -1393,50 +1387,19 @@ export function RecentSessions({
     key: string;
     element: HTMLElement;
   } | null>(null);
-  const focusMovedRef = useRef(false);
-  const previousHasVisitsRef = useRef(hasRenderableVisits);
   useLayoutEffect(() => {
-    const previous = previousHasVisitsRef.current;
-    previousHasVisitsRef.current = hasRenderableVisits;
-    const flipped = previous !== hasRenderableVisits;
     const focused = focusedControlRef.current;
-    if (!flipped && (!focused || focused.element.isConnected)) return;
-    if (!focused) return;
-    const section = sectionRef.current;
-    const focusOutside = section
-      ? !isFocusUnclaimed(section.getRootNode())
-      : Boolean(
-          document.activeElement && document.activeElement !== document.body,
-        );
-    if (flipped) {
-      focusedControlRef.current = null;
-      if (focusMovedRef.current) {
-        focusMovedRef.current = false;
-        return;
-      }
-      if (focused.element.isConnected || focusOutside) return;
-    } else {
-      if (focusMovedRef.current) {
-        focusMovedRef.current = false;
-        focusedControlRef.current = null;
-        return;
-      }
-      if (focusOutside) {
-        focusedControlRef.current = null;
-        return;
-      }
-    }
-    let target: HTMLElement | null = null;
-    if (section) {
-      target =
-        [...section.querySelectorAll<HTMLElement>('[data-focus-key]')].find(
-          (candidate) => candidate.dataset.focusKey === focused.key,
-        ) ?? section.querySelector<HTMLElement>('[data-focus-key="toggle"]');
-    }
+    if (!focused || focused.element.isConnected) return;
     focusedControlRef.current = null;
+    const section = sectionRef.current;
+    if (!section || !isFocusUnclaimed(section.getRootNode())) return;
+    const target =
+      [...section.querySelectorAll<HTMLElement>('[data-focus-key]')].find(
+        (candidate) => candidate.dataset.focusKey === focused.key,
+      ) ?? section.querySelector<HTMLElement>('[data-focus-key="toggle"]');
     target?.focus();
   });
-  const section = (
+  return (
     <section
       ref={sectionRef}
       aria-label={sectionLabel}
@@ -1444,15 +1407,13 @@ export function RecentSessions({
       onFocus={(event) => {
         const target = event.target;
         if (!(target instanceof HTMLElement)) return;
-        focusMovedRef.current = false;
         const key =
           target.closest<HTMLElement>('[data-focus-key]')?.dataset.focusKey;
         focusedControlRef.current = key ? { key, element: target } : null;
       }}
       onBlur={(event) => {
-        const next = event.relatedTarget;
-        if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
-          focusMovedRef.current = true;
+        if (getShadowAwareActiveElement(event.currentTarget) !== event.target) {
+          focusedControlRef.current = null;
         }
       }}
     >
@@ -1581,7 +1542,4 @@ export function RecentSessions({
       )}
     </section>
   );
-  return visitSlot && hasRenderableVisits
-    ? createPortal(section, visitSlot)
-    : section;
 }

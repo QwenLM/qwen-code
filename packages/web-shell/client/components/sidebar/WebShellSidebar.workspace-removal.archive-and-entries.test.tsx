@@ -204,10 +204,12 @@ describe('WebShellSidebar non-primary archive', () => {
     );
   });
 
-  it('surfaces a secondary restore notFound result', async () => {
+  it('reports a secondary restore notFound and drops the missing row on refresh', async () => {
     const onError = vi.fn();
+    let missing = false;
     useWorkspaceSessionCatalog(async (cwd, options) => {
       if (cwd === '/tmp/other' && options?.archiveState === 'archived') {
+        if (missing) return [];
         return [
           {
             sessionId: 'secondary-archived-missing',
@@ -234,6 +236,8 @@ describe('WebShellSidebar non-primary archive', () => {
       'Restore',
     );
     expect(restoreItem).toBeDefined();
+    missing = true;
+    listWorkspaceSessions.mockClear();
 
     await act(async () => {
       click(restoreItem!);
@@ -248,6 +252,11 @@ describe('WebShellSidebar non-primary archive', () => {
       expect.objectContaining({ message: 'Failed to restore session' }),
       'Failed to restore session',
     );
+    expect(listWorkspaceSessions).toHaveBeenCalledWith(
+      '/tmp/other',
+      expect.objectContaining({ archiveState: 'archived' }),
+    );
+    expect(container.textContent).not.toContain('Secondary archived missing');
   });
 
   it('surfaces secondary batch errors and still reconciles catalogs', async () => {

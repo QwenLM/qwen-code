@@ -189,6 +189,7 @@ interface CatalogEntry {
   lastCommittedSeq?: number;
   loadedRequest?: number;
   stagedRequest?: number;
+  stagedArchiveRevision?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -861,6 +862,35 @@ export class SessionCatalogStore {
       changed = true;
     }
     if (changed) this.notifySessionVisibilityChanged(scopedWorkspaceCwd);
+  }
+
+  reconcileActiveSessions(
+    sessions: readonly DaemonSessionSummary[],
+    revisionAtStart: number,
+    workspaceCwd?: string,
+  ): void {
+    const marks = workspaceCwd
+      ? this.archivedSessionIdsByWorkspace
+      : this.archivedSessionIds;
+    if (!marks.size) return;
+    const restored: string[] = [];
+    for (const session of sessions) {
+      if (session.isArchived) continue;
+      if (
+        workspaceCwd &&
+        session.workspaceCwd &&
+        normalizeWorkspaceRouteCwd(session.workspaceCwd) !==
+          normalizeWorkspaceRouteCwd(workspaceCwd)
+      )
+        continue;
+      const revision = this.getSessionArchivedRevision(
+        session.sessionId,
+        workspaceCwd,
+      );
+      if (revision && revision <= revisionAtStart)
+        restored.push(session.sessionId);
+    }
+    if (restored.length) this.unmarkSessionsArchived(restored, workspaceCwd);
   }
 
   getArchiveMarkRevision(): number {
@@ -2280,7 +2310,11 @@ export class SessionCatalogStore {
       entry.snapshot = {
         page: this.applyPendingSessionTitlesToPage(
           staged.workspaceCwd,
-          stagedPage.page,
+          this.reconcileArchivePage(
+            entry.query,
+            stagedPage.page,
+            entry.stagedArchiveRevision ?? 0,
+          ),
         ),
         loading: false,
         stale: false,
@@ -2606,6 +2640,7 @@ export class SessionCatalogStore {
 
     const sequence = job.sequence + 1;
     entry.runningRequest = sequence;
+    const archiveRevision = this.archiveMarkRevision;
     const request = this.fetchPage(entry.query);
     let completion: Promise<void>;
     if (job.staged) {
@@ -2616,6 +2651,7 @@ export class SessionCatalogStore {
         .then(
           (page) => {
             entry.stagedRequest = sequence;
+            entry.stagedArchiveRevision = archiveRevision;
             result = page;
           },
           (error: unknown) => {
@@ -2645,6 +2681,11 @@ export class SessionCatalogStore {
               entry.invalidated = false;
               entry.contentInvalidated = false;
               entry.retryAt = undefined;
+              page = this.reconcileArchivePage(
+                entry.query,
+                page,
+                archiveRevision,
+              );
               this.setSnapshot(
                 entry,
                 {
@@ -2751,6 +2792,35 @@ export class SessionCatalogStore {
       this.sortQueue();
       this.drainQueue();
     });
+  }
+
+  private reconcileArchivePage(
+    query: SessionCatalogQuery,
+    page: DaemonSessionListPage,
+    archiveRevision: number,
+  ): DaemonSessionListPage {
+    if (
+      !this.archivedSessionIdsByWorkspace.size ||
+      (query.options.archiveState ?? 'active') !== 'active'
+    )
+      return page;
+    this.reconcileActiveSessions(
+      page.sessions,
+      archiveRevision,
+      query.workspaceCwd,
+    );
+    if (this.archiveMarkRevision === archiveRevision) return page;
+    return {
+      ...page,
+      sessions: page.sessions.map((row) =>
+        this.isSessionArchived(
+          row.sessionId,
+          row.workspaceCwd || query.workspaceCwd,
+        )
+          ? { ...row, isArchived: true }
+          : row,
+      ),
+    };
   }
 
   private async fetchPage(

@@ -1714,11 +1714,16 @@ describe('StandaloneRecents', () => {
     ).toBe(false);
   });
 
-  it('restores a row after it is unarchived from another view', async () => {
+  it('reports changes to standalone visibility but ignores unrelated workspace ticks', async () => {
     const onSessionsChange = vi.fn();
     const onSessionIdsChange = vi.fn();
     await render({ onSessionsChange, onSessionIdsChange });
     expect(container.textContent).toContain('Active chat');
+    onSessionsChange.mockClear();
+    act(() =>
+      markSessionCatalogArchived(workspace.client, ['active'], '/other'),
+    );
+    expect(onSessionsChange).not.toHaveBeenCalled();
     act(() => markSessionCatalogArchived(workspace.client, ['active']));
     await act(async () => {
       await Promise.resolve();

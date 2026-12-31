@@ -6,6 +6,7 @@ import type { WebShellLanguage } from '../../i18n';
 import type { WebShellSidebarSessionActionsOptions } from './WebShellSidebar';
 import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
 import sidebarStyles from './WebShellSidebar.module.css';
+import { writeWorkspaceExpanded } from './workspaceExpansion';
 import { setLivePresence } from '../../live/live-presence';
 import {
   clickSidebarElement as click,
@@ -1457,6 +1458,7 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       removeEventListener: vi.fn(),
     })) as unknown as typeof window.matchMedia;
     try {
+      writeWorkspaceExpanded('projects', false);
       active.sessions = [
         makeSession('session-a', {
           displayName: 'Recent coarse row',
@@ -3215,14 +3217,19 @@ describe('Recent sessions shared rows', () => {
     workspace.capabilities = capabilities;
   }
 
-  it('renders after Project using the same row structure, with pin and archive shortcuts before More actions', async () => {
+  it('renders activity after Project with pin and archive shortcuts before More actions', async () => {
     enableRecentSessions();
+    connection.sessionId = 'session-b';
     workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
-      sessions: [active.sessions[0]],
+      sessions: active.sessions,
     });
     renderSidebar();
     await flushSidebar();
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    click(
+      recent.querySelector<HTMLButtonElement>('[data-focus-key="switch"]')!,
+    );
+    await flushSidebar();
     const originalRow = [
       ...container.querySelectorAll<HTMLElement>(
         `div.${sidebarStyles.sessionRow}`,
@@ -3272,6 +3279,7 @@ describe('Recent sessions shared rows', () => {
 
   it('forwards the artifact count when opening a counted recent session', async () => {
     enableRecentSessions();
+    writeWorkspaceExpanded('projects', false);
     active.sessions = [
       makeSession('session-a', {
         displayName: 'API review',

@@ -122,6 +122,39 @@ it('patches cached rows whose workspace path differs only by separator normaliza
   store.dispose();
 });
 
+it('only reconciles marks from active pages requested after the archive', async () => {
+  const sessions = ['one', 'two'].map((sessionId) => ({
+    sessionId,
+    workspaceCwd: '/ws',
+    isArchived: false,
+  }));
+  const list = vi.fn().mockResolvedValue({ sessions });
+  const store = new SessionCatalogStore({
+    listWorkspaceSessionsPage: list,
+  } as unknown as DaemonClient);
+  const query: SessionCatalogQuery = {
+    routeKind: 'legacy',
+    workspaceCwd: '/ws',
+    options: { archiveState: 'active' },
+  };
+  const onPage = vi.fn();
+  const unsubscribe = store.subscribe(query, onPage, { autoLoad: false });
+  const pending = store.refresh(query);
+  expect(list).toHaveBeenCalledTimes(1);
+  store.markSessionsArchived(['one', 'two'], '/ws');
+  await pending;
+  expect(store.isSessionArchived('one', '/ws')).toBe(true);
+  expect(store.peekSessionSummary('two', '/ws')?.isArchived).toBe(true);
+  await store.refresh(query);
+  expect(store.isSessionArchived('one', '/ws')).toBe(false);
+  expect(store.peekSessionSummary('two', '/ws')?.isArchived).toBe(false);
+  onPage.mockClear();
+  store.markSessionsArchived(['one', 'two'], '/ws');
+  expect(onPage).toHaveBeenCalledTimes(1);
+  unsubscribe();
+  store.dispose();
+});
+
 it('keeps the original archive revision when the same mark is repeated', () => {
   const store = new SessionCatalogStore({} as DaemonClient);
   store.markSessionsArchived(['same'], '/ws-a');

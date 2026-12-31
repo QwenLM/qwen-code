@@ -1338,7 +1338,7 @@ function SessionOverviewPanelInner({
                 ...result.alreadyArchived,
                 ...result.notFound,
               ];
-              if (archivedIds.length > 0) {
+              if (ownerCwd && archivedIds.length > 0) {
                 markSessionCatalogArchived(
                   workspace.client,
                   archivedIds,
@@ -1366,7 +1366,7 @@ function SessionOverviewPanelInner({
               );
               const removedIds = [...result.removed, ...result.notFound];
               invalidateDeleted?.(removedIds);
-              if (removedIds.length > 0) {
+              if (ownerCwd && removedIds.length > 0) {
                 markSessionCatalogDeleted(
                   workspace.client,
                   removedIds,

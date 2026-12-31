@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronDownIcon } from 'lucide-react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { isWebShellSessionSource } from '../../constants/sessions';
@@ -33,10 +33,6 @@ export function SidebarNeedsAction({
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
   const [version, setVersion] = useState(0);
-  const sessionFreshnessRef = useRef<{
-    store: SessionCatalogStore;
-    revisions: WeakMap<DaemonSessionSummary, number>;
-  } | null>(null);
   useEffect(() => {
     const refresh = () => setVersion((n) => n + 1);
     const stops = [
@@ -57,29 +53,13 @@ export function SidebarNeedsAction({
         known.set(getSessionIdentity(session), session);
       }
     }
-    const archiveRevision = store.getArchiveMarkRevision();
-    if (
-      !sessionFreshnessRef.current ||
-      sessionFreshnessRef.current.store !== store
-    ) {
-      sessionFreshnessRef.current = {
-        store,
-        revisions: new WeakMap(),
-      };
-    }
-    const freshness = sessionFreshnessRef.current.revisions;
+    const freshIdentities = new Set<string>();
     for (const session of sessions) {
+      if (!allowed.has(session.workspaceCwd)) continue;
       const identity = getSessionIdentity(session);
-      if (!freshness.has(session)) {
-        freshness.set(session, archiveRevision);
-      }
-      if (allowed.has(session.workspaceCwd)) known.set(identity, session);
+      freshIdentities.add(identity);
+      known.set(identity, session);
     }
-    const freshIdentities = new Set(
-      sessions
-        .filter((session) => allowed.has(session.workspaceCwd))
-        .map((session) => getSessionIdentity(session)),
-    );
     const result = [];
     for (const [id, session] of known) {
       const { workspaceCwd: cwd, sessionId } = session;
@@ -119,16 +99,12 @@ export function SidebarNeedsAction({
         )
           continue;
       }
-      const archivedRevision = store.getSessionArchivedRevision(sessionId, cwd);
-      const freshAfterArchive =
-        freshIdentities.has(id) &&
-        archivedRevision <= (freshness.get(session) ?? 0);
       if (
         !sessionId ||
         session.isArchived ||
         !isWebShellSessionSource(session.sourceType) ||
         store.isSessionDeleted(sessionId, cwd) ||
-        (store.isSessionArchived(sessionId, cwd) && !freshAfterArchive) ||
+        store.isSessionArchived(sessionId, cwd) ||
         !canOpen(session)
       )
         continue;

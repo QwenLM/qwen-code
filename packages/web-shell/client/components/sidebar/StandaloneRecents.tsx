@@ -249,6 +249,22 @@ export function StandaloneRecents({
   );
   const onSessionsChangeRef = useRef(onSessionsChange);
   onSessionsChangeRef.current = onSessionsChange;
+  const lastListedRef = useRef<DaemonStandaloneSessionSummary[] | null>(null);
+  const reportListed = useCallback(() => {
+    const store = getSessionCatalogStore(workspace.client);
+    const listed = rawSessionsRef.current.filter((session) =>
+      isStandaloneSessionListed(session, store, archiveState),
+    );
+    const previous = lastListedRef.current;
+    if (
+      previous?.length === listed.length &&
+      listed.every((row, i) => row === previous[i])
+    )
+      return;
+    lastListedRef.current = listed;
+    syncRawFamilyChildren(listed);
+    onSessionsChangeRef.current?.(listed);
+  }, [archiveState, syncRawFamilyChildren, workspace.client]);
   const [cursor, setCursor] = useState<string>();
   const expansionId = `standalone:${archiveState}`;
   const [expanded, setExpanded] = useState(() =>
@@ -287,19 +303,15 @@ export function StandaloneRecents({
       archiveRevisionAtStart: number,
     ) => {
       const catalogStore = getSessionCatalogStore(workspace.client);
-      return pageSessions.filter((session) => {
-        if (catalogStore.isSessionDeleted(session.sessionId)) return false;
-        if (archiveState !== 'active') return true;
-        const markRevision = catalogStore.getSessionArchivedRevision(
-          session.sessionId,
+      if (archiveState === 'active') {
+        catalogStore.reconcileActiveSessions(
+          pageSessions,
+          archiveRevisionAtStart,
         );
-        if (markRevision === 0) return true;
-        if (markRevision <= archiveRevisionAtStart) {
-          catalogStore.unmarkSessionsArchived([session.sessionId]);
-          return true;
-        }
-        return false;
-      });
+      }
+      return pageSessions.filter((session) =>
+        isStandaloneSessionListed(session, catalogStore, archiveState),
+      );
     },
     [archiveState, workspace.client],
   );
@@ -349,13 +361,8 @@ export function StandaloneRecents({
         setLoadedSort(sortBy);
         rememberSessionDisplayNames(workspace.client, loaded);
         rawSessionsRef.current = rawLoaded;
-        syncRawFamilyChildren(rawLoaded);
+        reportListed();
         setSessions(loaded);
-        onSessionsChangeRef.current?.(
-          rawLoaded.filter((session) =>
-            isStandaloneSessionListed(session, catalogStore, archiveState),
-          ),
-        );
         setCursor(page.nextCursor);
         setLoadError(undefined);
       } catch (error) {
@@ -371,7 +378,7 @@ export function StandaloneRecents({
       reconcilePageSessions,
       sortBy,
       supported,
-      syncRawFamilyChildren,
+      reportListed,
       workspace.client,
     ],
   );
@@ -393,24 +400,9 @@ export function StandaloneRecents({
     if (filtered.length !== current.length) {
       setSessions(filtered);
     }
-    const raw = rawSessionsRef.current;
-    const filteredRaw = raw.filter(isNotDeleted);
-    if (filteredRaw.length !== raw.length) {
-      rawSessionsRef.current = filteredRaw;
-      syncRawFamilyChildren(filteredRaw);
-    }
-    onSessionsChangeRef.current?.(
-      filteredRaw.filter((session) =>
-        isStandaloneSessionListed(session, catalogStore, archiveState),
-      ),
-    );
-  }, [
-    archiveState,
-    catalogVersion,
-    supported,
-    syncRawFamilyChildren,
-    workspace.client,
-  ]);
+    rawSessionsRef.current = rawSessionsRef.current.filter(isNotDeleted);
+    reportListed();
+  }, [catalogVersion, reportListed, supported, workspace.client]);
 
   useEffect(() => {
     setSessionError((current) =>
@@ -529,13 +521,8 @@ export function StandaloneRecents({
         rawSessionsRef.current,
         pageSessions,
       );
-      syncRawFamilyChildren(rawSessionsRef.current);
+      reportListed();
       setSessions((current) => appendUnique(current, appended));
-      onSessionsChangeRef.current?.(
-        rawSessionsRef.current.filter((session) =>
-          isStandaloneSessionListed(session, catalogStore, archiveState),
-        ),
-      );
       // A fetched page must stay visible in full: reveal the already-loaded
       // catalog plus the appended page, rather than adding the page length to
       // a count that may still trail the catalog (e.g. the five-row preview).
@@ -567,7 +554,7 @@ export function StandaloneRecents({
     cursor,
     loading,
     loadingMore,
-    syncRawFamilyChildren,
+    reportListed,
     workspace.client,
   ]);
 
@@ -623,22 +610,16 @@ export function StandaloneRecents({
 
   const removeMutated = useCallback(
     (sessionId: string) => {
-      const catalogStore = getSessionCatalogStore(workspace.client);
       rawSessionsRef.current = rawSessionsRef.current.filter(
         (entry) => entry.sessionId !== sessionId,
       );
-      syncRawFamilyChildren(rawSessionsRef.current);
       setSessions((current) =>
         current.filter((entry) => entry.sessionId !== sessionId),
       );
-      onSessionsChangeRef.current?.(
-        rawSessionsRef.current.filter((session) =>
-          isStandaloneSessionListed(session, catalogStore, archiveState),
-        ),
-      );
+      reportListed();
       onMutated?.();
     },
-    [archiveState, onMutated, syncRawFamilyChildren, workspace.client],
+    [onMutated, reportListed],
   );
 
   const archiveSession = useCallback(
@@ -781,6 +762,7 @@ export function StandaloneRecents({
   useEffect(() => {
     if (!supported) {
       rawSessionsRef.current = [];
+      lastListedRef.current = null;
       onSessionsChangeRef.current?.(null);
     }
   }, [supported]);
@@ -788,6 +770,7 @@ export function StandaloneRecents({
   useEffect(
     () => () => {
       rawSessionsRef.current = [];
+      lastListedRef.current = null;
       onSessionsChangeRef.current?.(null);
     },
     [],

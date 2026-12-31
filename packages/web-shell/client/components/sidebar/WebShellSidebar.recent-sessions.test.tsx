@@ -253,6 +253,58 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     container.remove();
   });
 
+  it('before the first visit skips only the rows actually shown in each workspace', async () => {
+    connection.sessionId = null;
+    enableRecentSessions([
+      { id: 'p', cwd: '/tmp/project', primary: true, trusted: true },
+      { id: 's', cwd: '/tmp/second', primary: false, trusted: true },
+    ]);
+    active.sessions = Array.from({ length: 6 }, (_, index) =>
+      makeSession(`row-${index}`, { displayName: `Primary ${index}` }),
+    );
+    active.data = active.sessions;
+    const other = makeSession('row-0', {
+      displayName: 'Other workspace',
+      workspaceCwd: '/tmp/second',
+    });
+    const byCwd = workspace.client.workspaceByCwd.getMockImplementation()!;
+    workspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...byCwd(cwd),
+      listWorkspaceSessions: vi.fn().mockResolvedValue([other]),
+    }));
+    const list = workspace.client.listWorkspaceSessionsPage;
+    list.mockImplementation(async (cwd: string) => ({
+      sessions: cwd === '/tmp/second' ? [other] : active.sessions,
+    }));
+    renderSidebar();
+    await flushSidebar();
+    const primary = container.querySelector(
+      '[data-sidebar-workspace="/tmp/project"]',
+    )!;
+    const second = container.querySelector(
+      '[data-sidebar-workspace="/tmp/second"]',
+    )!;
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    expect(primary.textContent).toContain('Primary 0');
+    expect(primary.textContent).not.toContain('Primary 5');
+    expect(second.textContent).toContain('Other workspace');
+    expect(recent.textContent).toContain('Primary 5');
+    expect(recent.textContent).not.toContain('Primary 0');
+    expect(recent.textContent).not.toContain('Other workspace');
+    list.mockClear();
+    await act(async () =>
+      click(second.querySelector('button[aria-expanded]')!),
+    );
+    expect(recent.textContent).toContain('Other workspace');
+    expect(recent.textContent).not.toContain('Primary 0');
+    await act(async () =>
+      click(primary.querySelector(`.${sidebarStyles.showAllSessions}`)!),
+    );
+    expect(primary.textContent).toContain('Primary 5');
+    expect(recent.textContent).not.toContain('Primary 5');
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it('routes open, archive, and pin for a Recent row from a second trusted workspace through its workspace scope', async () => {
     const workspaces: DaemonWorkspaceCapability[] = [
       { id: 'ws-primary', cwd: '/tmp/project', primary: true, trusted: true },
@@ -303,17 +355,27 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     await flushSidebar();
 
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    expect(recent.textContent).toContain('Resume');
-    const project = container.querySelector('[data-sidebar-workspace]')!;
-    expect(
-      recent.compareDocumentPosition(project) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    const sidebarOrder = () =>
+      Array.from(
+        container.querySelectorAll(
+          '[data-sidebar-workspace], [data-testid="recent-sessions"]',
+        ),
+        (node) =>
+          node.hasAttribute('data-sidebar-workspace')
+            ? 'workspace'
+            : node.getAttribute('aria-label'),
+      );
+    expect(sidebarOrder()).toEqual(['workspace', 'workspace', 'Resume']);
     expect(recent.textContent).not.toContain('Second workspace chat');
     const activity = [...recent.querySelectorAll('button')].find(
       (button) => button.textContent === 'Recent activity',
     );
     await act(async () => click(activity!));
+    expect(sidebarOrder()).toEqual([
+      'workspace',
+      'workspace',
+      'Recent activity',
+    ]);
     const secondaryRow = [
       ...recent.querySelectorAll<HTMLElement>(
         `div.${sidebarStyles.sessionRow}`,
