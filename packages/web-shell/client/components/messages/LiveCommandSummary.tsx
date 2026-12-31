@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import type { ACPToolCall } from '../../adapters/types';
+import { useShellDetails } from '../../shellDetailsContext';
 import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { useI18n } from '../../i18n';
@@ -30,13 +32,12 @@ export function liveCommands(tools: ACPToolCall[]) {
         !tool.args?.is_background &&
         !tool.args?.run_in_background,
     )
-    ? active.map((tool) => ({ tool, ...describeCommand(tool) }))
+    ? active.map((tool) => ({ tool, ...describeCommand(tool.args?.command) }))
     : undefined;
 }
 
-function describeCommand(tool: ACPToolCall) {
-  const command =
-    typeof tool.args?.command === 'string' ? tool.args.command : '';
+function describeCommand(command: unknown) {
+  if (typeof command !== 'string') return { core: 'Shell' };
   const sleep =
     /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/.exec(
       command,
@@ -104,6 +105,84 @@ function describeCommand(tool: ACPToolCall) {
 
 function clock(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function WaitActivity({ reason, now }: { reason?: string; now: number }) {
+  const { t } = useI18n();
+  const details = useShellDetails();
+  const { sessionId, getTaskRuntime, runningShells = [] } = details ?? {};
+  const ids = reason?.match(/\bbg_[\w-]+/g);
+  const task = ids
+    ? ids.length === 1
+      ? details?.getTask(ids[0])
+      : undefined
+    : runningShells.length === 1
+      ? runningShells[0]
+      : undefined;
+  const running =
+    task?.isBackgrounded && task.status === 'running' ? task : undefined;
+  const [sample, setSample] = useState<{
+    sessionId: string;
+    id: string;
+    at: number;
+  }>();
+
+  useEffect(() => {
+    if (!running || !sessionId || !getTaskRuntime || document.hidden) return;
+    let disposed = false;
+    void getTaskRuntime(running.id, { tailBytes: 1 })
+      .then((result) => {
+        if (disposed) return;
+        const { runtime } = result;
+        setSample(
+          result.sessionId === sessionId &&
+            result.taskId === running.id &&
+            runtime?.outputBytes &&
+            runtime.outputAgeMs !== undefined
+            ? {
+                sessionId,
+                id: running.id,
+                at: Date.now() - runtime.outputAgeMs,
+              }
+            : undefined,
+        );
+      })
+      .catch(() => {
+        if (!disposed) setSample(undefined);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [getTaskRuntime, running, sessionId]);
+
+  // Session polling pauses while the tasks panel owns refreshes.
+  if (
+    (!task || running) &&
+    details?.snapshotAt !== undefined &&
+    now - details.snapshotAt > 10000
+  )
+    return null;
+  const background = t('runningCommands.live.background');
+  if (!task?.isBackgrounded) {
+    return !ids && runningShells.length > 1 ? (
+      <span className={styles.activity}>
+        {background} · {t('tasks.running')} × {runningShells.length}
+      </span>
+    ) : null;
+  }
+  return (
+    <span className={styles.activity}>
+      {!ids && `${background} · `}
+      <MachineText>{describeCommand(task.command).core}</MachineText>
+      {' · '}
+      {t(`tasks.${task.status}`)}
+      {running &&
+        sample &&
+        sample.id === task.id &&
+        sample.sessionId === sessionId &&
+        ` · ${t('runningCommands.live.outputAge', { time: formatLiveElapsed(now - sample.at) })}`}
+    </span>
+  );
 }
 
 export function LiveCommandSummary({
@@ -189,6 +268,10 @@ export function LiveCommandSummary({
                     time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
                   })}
                 </span>
+                {commands.length === 1 &&
+                  formattedDescription === description && (
+                    <WaitActivity reason={formattedDescription} now={now} />
+                  )}
               </>
             )}
           </span>

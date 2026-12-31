@@ -31,6 +31,10 @@ export interface ShellDetailsContextValue {
   onOpen: OpenShellDetails;
   getTask: (taskId: string) => DaemonSessionShellTaskStatus | undefined;
   canOpen?: boolean;
+  sessionId?: string;
+  snapshotAt?: number;
+  runningShells?: readonly DaemonSessionShellTaskStatus[];
+  getTaskRuntime?: DaemonSessionActions['getTaskRuntime'];
 }
 
 export type ShellDetailsOpener = (
@@ -198,6 +202,16 @@ export function useShellDetailsValue({
 
   return useMemo(() => {
     if (!onOpenShell && taskMap.size === 0) return undefined;
-    return { onOpen, getTask, canOpen: Boolean(onOpenShell) };
-  }, [getTask, onOpen, onOpenShell, taskMap.size]);
+    return {
+      onOpen,
+      getTask,
+      canOpen: Boolean(onOpenShell),
+      sessionId,
+      snapshotAt: Date.now(),
+      getTaskRuntime: sessionActions.getTaskRuntime,
+      runningShells: Array.from(taskMap.values()).filter(
+        (task) => task.isBackgrounded && task.status === 'running',
+      ),
+    };
+  }, [getTask, onOpen, onOpenShell, sessionActions, sessionId, taskMap]);
 }

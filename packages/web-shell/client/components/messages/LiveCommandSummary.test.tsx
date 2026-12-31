@@ -7,6 +7,9 @@ import { WebShellCustomizationProvider } from '../../customization';
 import { getTranslator, I18nProvider, loadLanguage } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import { ToolGroup } from './ToolGroup';
+import { SessionShellDetailsProvider } from '../../shellDetailsContext';
+import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonSessionShellTaskStatus } from '@qwen-code/sdk/daemon';
 
 const shell: ACPToolCall = {
   callId: 'build',
@@ -50,6 +53,119 @@ function render(...tools: ACPToolCall[]) {
   );
   return container.querySelector('button')!;
 }
+
+const build: DaemonSessionShellTaskStatus = {
+  kind: 'shell',
+  id: 'bg_build',
+  command: 'npm run build --token=secret',
+  isBackgrounded: true,
+  status: 'running',
+  startTime: 1000,
+  runtimeMs: 9000,
+  cwd: '/private',
+  label: 'private',
+  description: 'private',
+};
+const runtime = {
+  v: 1 as const,
+  sessionId: 'session',
+  taskId: build.id,
+  runtime: { outputBytes: 30, outputAgeMs: 3000, outputTail: 'secret' },
+};
+const getTaskRuntime = vi.fn<DaemonSessionActions['getTaskRuntime']>();
+async function renderWait(
+  tasks: DaemonSessionShellTaskStatus[],
+  description = 'Wait for build',
+) {
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <SessionShellDetailsProvider
+          sessionId="session"
+          sessionActions={{ getTaskRuntime } as unknown as DaemonSessionActions}
+          tasks={tasks}
+          onOpenShell={undefined}
+        >
+          <ToolGroup
+            tools={[{ ...wait, args: { ...wait.args, description } }]}
+          />
+        </SessionShellDetailsProvider>
+      </I18nProvider>,
+    ),
+  );
+  return container.querySelector('button')!;
+}
+
+it('labels concurrent activity separately without leaking arguments or polling on ticks', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const button = await renderWait([
+    build,
+    { ...build, id: 'fg', isBackgrounded: false },
+  ]);
+  expect(button.textContent).toContain('0:02 left in wait');
+  expect(button.textContent).toContain(
+    'Session background · npm run build · Running · Last output 3s ago',
+  );
+  expect(button.outerHTML).not.toMatch(/private|secret/);
+  act(() => vi.advanceTimersByTime(1000));
+  expect(button.textContent).toContain('Last output 4s ago');
+  expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+  act(() => button.click());
+  expect(button.textContent).not.toContain('Session background');
+});
+
+it('uses only the explicit target and keeps terminal results distinct from waiting', async () => {
+  getTaskRuntime.mockReset();
+  const tasks = [build, { ...build, id: 'bg_other', command: 'npm test' }];
+  const button = await renderWait(tasks);
+  expect(button.textContent).toContain('Running × 2');
+  await renderWait(tasks, 'Wait for bg_missing');
+  expect(button.textContent).not.toMatch(/Session background|npm|×/);
+  await renderWait(tasks, 'Wait for bg_build and bg_other');
+  expect(button.textContent).not.toContain('npm');
+  await renderWait(
+    [{ ...build, status: 'failed' }, tasks[1]],
+    'Wait for bg_build',
+  );
+  expect(button.textContent).toContain('npm run build · Failed');
+  expect(button.textContent).toContain('0:02 left');
+  expect(getTaskRuntime).not.toHaveBeenCalled();
+});
+
+it('drops stale running snapshots and does not bind hidden task ids', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const button = await renderWait([build], `${'x'.repeat(120)} bg_build`);
+  expect(button.textContent).not.toContain('npm');
+  await renderWait([build]);
+  expect(button.textContent).toContain('npm run build');
+  act(() => vi.advanceTimersByTime(11000));
+  expect(button.textContent).not.toContain('npm');
+  expect(button.textContent).toContain('0:00 left');
+  await renderWait([{ ...build }]);
+  expect(button.textContent).toContain('npm run build');
+});
+
+it('ignores stale replies, mismatched sessions and empty output', async () => {
+  const pending = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime
+    .mockReset()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ ...runtime, sessionId: 'other' })
+    .mockResolvedValueOnce({
+      ...runtime,
+      runtime: { outputBytes: 0, outputAgeMs: 9000 },
+    })
+    .mockRejectedValueOnce(new Error('offline'));
+  const button = await renderWait([build]);
+  await renderWait([{ ...build }]);
+  await act(async () => pending.resolve(runtime));
+  expect(button.textContent).not.toContain('Last output');
+  await renderWait([{ ...build }]);
+  expect(button.textContent).not.toContain('Last output');
+  await renderWait([{ ...build }]);
+  expect(button.textContent).not.toContain('Last output');
+  expect(getTaskRuntime).toHaveBeenCalledTimes(4);
+});
 
 it('shows the command and description without assignment values or argument tails', () => {
   const button = render(shell);
@@ -500,9 +616,10 @@ it('does not add live rows when built for transcripts', () => {
 });
 
 it.each([
-  ['en', 'Running', 'Waiting', '0:02 left'],
-  ['zh-CN', '正在执行', '定时等待', '剩余 0:02'],
-  ['zh-TW', '正在執行', '定時等待', '剩餘 0:02'],
+  ['en', 'Running', 'Waiting', '0:02 left in wait'],
+  ['zh-CN', '正在执行', '定时等待', '本轮等待剩余 0:02'],
+  ['zh-TW', '正在執行', '定時等待', '本輪等待剩餘 0:02'],
+  ['ja', '実行中', '待機中', '待機残り 0:02'],
   ['ru', 'Выполняется', 'Ожидание', 'Осталось 0:02'],
   ['ar', 'قيد التنفيذ', 'قيد الانتظار', 'المتبقي 0:02'],
 ] as const)(
