@@ -527,13 +527,6 @@ export default function SessionReport({
                   }));
                   onPublished?.(next);
                 }}
-                onDismissUnknown={() => {
-                  if (saved.document)
-                    dropPublications({
-                      documentId: saved.document.id,
-                      unknownOnly: true,
-                    });
-                }}
               />
             )}
             <fieldset

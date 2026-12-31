@@ -28330,7 +28330,6 @@ export function App({
     },
     isCurrent: sessionOwnerGuard.capture().isCurrent,
     workspace,
-    analysis: analysis.chat,
   });
   const sessionReportOnOpen = chatHeaderItems.includes('sessionReport')
     ? sessionReport.openFromHeader

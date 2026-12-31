@@ -142,7 +142,6 @@ export function ReportPublication({
   showPreview,
   onFailure,
   onPublished,
-  onDismissUnknown,
 }: {
   target: ReportTarget;
   documentId: string;
@@ -158,7 +157,6 @@ export function ReportPublication({
   showPreview: (html: string) => void;
   onFailure: (err: unknown) => void;
   onPublished: (publication: PublishedReport) => void;
-  onDismissUnknown?: () => void;
 }) {
   const { language, t } = useI18n();
   const m = publicationMessages[language];
@@ -245,7 +243,6 @@ export function ReportPublication({
           previous ?? review?.destination ?? unknownPublication?.destination,
       );
       setReview(undefined);
-      onDismissUnknown?.();
     }
     try {
       if (!publishReview) {
@@ -289,16 +286,31 @@ export function ReportPublication({
       if (signal.aborted || !isCurrent() || !pending.current) return;
       const status =
         err instanceof Object && 'status' in err ? err.status : undefined;
+      const code =
+        err instanceof Object &&
+        'body' in err &&
+        err.body &&
+        typeof err.body === 'object' &&
+        'code' in err.body
+          ? err.body.code
+          : undefined;
       if (status === 403) {
         setReview(undefined);
         setNotice('forbidden');
       } else if (status === 422) {
         setReview(undefined);
-        setNotice('credential');
+        setNotice(
+          code === 'report_destination_unavailable' ? 'rejected' : 'credential',
+        );
       } else if (publishReview) {
-        if (status === 409) {
+        if (status !== undefined) {
           setReview(undefined);
-          setNotice('expired');
+          setRetainedDestination(undefined);
+          setNotice(
+            status === 400 || status === 404 || status === 409
+              ? 'expired'
+              : 'rejected',
+          );
         } else {
           recordUnknown(
             publishReview.publicationId,
@@ -309,7 +321,13 @@ export function ReportPublication({
       } else {
         setReview(undefined);
         if (status === 409) onFailure(err);
-        else if (status === 400 || status === 413) setNotice('rejected');
+        else if (
+          status === 400 ||
+          status === 413 ||
+          status === 422 ||
+          status === 500
+        )
+          setNotice('rejected');
         else setNotice('prepareFailed');
       }
     } finally {
@@ -342,6 +360,11 @@ export function ReportPublication({
               <strong className={isPublic ? 'text-destructive' : undefined}>
                 {m[destination.visibility]}
               </strong>
+              {notice === 'unknown' && unknownPublication && (
+                <p>
+                  <bdi>{unknownPublication.outcome.publicationId}</bdi>
+                </p>
+              )}
               {review && !busy && notice !== 'unknown' && (
                 <>
                   <p>{m.review}</p>

@@ -21,7 +21,7 @@ export function useAppSessionReport(input: {
   };
   workspaceCwd?: string;
   activeWorkspaceCwd?: string;
-  activeWorkspaceTrusted: boolean;
+  activeWorkspaceTrusted?: boolean;
   flags: {
     connected: boolean;
     managedMode: boolean;
@@ -33,7 +33,8 @@ export function useAppSessionReport(input: {
     sidebarSwitchingSessionId: unknown;
   };
   isCurrent: () => boolean;
-  analysis: Analysis | undefined;
+  workspace?: { capabilities?: { features?: readonly string[] } };
+  analysis?: Analysis;
 }) {
   const {
     api,
@@ -43,7 +44,7 @@ export function useAppSessionReport(input: {
     activeWorkspaceTrusted,
     flags,
     isCurrent,
-    analysis,
+    workspace,
   } = input;
   const identity =
     api && connection.sessionId && workspaceCwd
@@ -52,6 +53,10 @@ export function useAppSessionReport(input: {
           sessionId: connection.sessionId,
           cwd: workspaceCwd,
           isCurrent,
+          publishEnabled:
+            workspace?.capabilities?.features?.includes(
+              'report_publication',
+            ) === true,
         }
       : undefined;
   return useSessionReport(
@@ -72,7 +77,5 @@ export function useAppSessionReport(input: {
       workspaceCwd !== activeWorkspaceCwd ||
       !activeWorkspaceTrusted ||
       !api,
-    () => analysis?.dismiss?.current?.(),
-    analysis?.destination,
   );
 }

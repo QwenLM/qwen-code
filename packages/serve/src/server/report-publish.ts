@@ -68,7 +68,8 @@ function localDestinationStatus(root: string) {
   try {
     const stat = lstatSync(root, { throwIfNoEntry: false });
     if (!stat) return 'missing';
-    return stat.isDirectory() && (stat.mode & 0o077) === 0
+    return stat.isDirectory() &&
+      (process.platform === 'win32' || (stat.mode & 0o077) === 0)
       ? 'ready'
       : 'unusable';
   } catch {
@@ -119,6 +120,7 @@ export async function handlePublication(options: {
   const removeGuard = options.guard.onClose?.(cancel);
   try {
     assertCurrent();
+    const workspaceEnv = runtime.env.effectiveEnv ?? process.env;
     const owner = runtime.bridge.reportArtifactOwner?.(id);
     if (!owner) return forbidden;
     const permission = () => {
@@ -186,7 +188,7 @@ export async function handlePublication(options: {
               return failure(422, 'report_destination_unavailable');
             return { status: 200, body: preflight.prepare(context, report) };
           }
-          if (grant.target === 'oss' && !ossCredentialsFromEnv())
+          if (grant.target === 'oss' && !ossCredentialsFromEnv(workspaceEnv))
             return destinationUnavailable;
           const { publicationId, html } = preflight.confirm(
             context,
@@ -201,7 +203,10 @@ export async function handlePublication(options: {
               if (existing && !existing.isDirectory()) return forbidden;
               mkdirSync(root, { recursive: true, mode: 0o700 });
               const stat = lstatSync(root);
-              if (!stat.isDirectory() || (stat.mode & 0o077) !== 0)
+              if (
+                !stat.isDirectory() ||
+                (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
+              )
                 return forbidden;
               mkdirSync(path.join(root, publicationId), { mode: 0o700 });
             } catch {
@@ -217,6 +222,7 @@ export async function handlePublication(options: {
                 keyPrefix: 'reports',
               },
               {
+                credentials: () => ossCredentialsFromEnv(workspaceEnv),
                 async httpPut(url, headers, body) {
                   const response = await fetch(url, {
                     method: 'PUT',
