@@ -129,29 +129,37 @@ export class ChannelLoopScheduler {
     if (this.generation !== generation) {
       return;
     }
-    const dueJobs = jobs.filter(
-      (job) =>
-        job.enabled &&
-        this.channels.has(job.channelName) &&
-        !this.inFlightJobs.has(job.id) &&
-        this.isDue(job, now),
-    );
     const availableSlots = MAX_CONCURRENT_LOOP_FIRES - this.inFlightJobs.size;
     if (availableSlots <= 0) return;
-    for (const job of dueJobs.slice(0, availableSlots)) {
-      void this.fireOnce(job, now, generation);
-    }
-  }
 
-  private isDue(job: ChannelLoop, now: Date): boolean {
-    try {
-      const after = new Date(lastAnchor(job));
-      return this.nextFireTime(job.cron, after).getTime() <= now.getTime();
-    } catch (err) {
-      process.stderr.write(
-        `[scheduler] invalid cron for loop ${job.id}: ${err}\n`,
-      );
-      return false;
+    const dueJobs: Array<{ job: ChannelLoop; dueAt: number }> = [];
+    for (const job of jobs) {
+      if (
+        !job.enabled ||
+        !this.channels.has(job.channelName) ||
+        this.inFlightJobs.has(job.id)
+      ) {
+        continue;
+      }
+
+      try {
+        const after = new Date(lastAnchor(job));
+        const dueAt = this.nextFireTime(job.cron, after).getTime();
+        if (dueAt <= now.getTime()) {
+          dueJobs.push({ job, dueAt });
+        }
+      } catch (err) {
+        process.stderr.write(
+          `[scheduler] invalid cron for loop ${job.id}: ${err}\n`,
+        );
+      }
+    }
+
+    if (dueJobs.length > availableSlots) {
+      dueJobs.sort((a, b) => a.dueAt - b.dueAt);
+    }
+    for (const { job } of dueJobs.slice(0, availableSlots)) {
+      void this.fireOnce(job, now, generation);
     }
   }
 

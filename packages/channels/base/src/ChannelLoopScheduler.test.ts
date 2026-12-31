@@ -571,6 +571,32 @@ describe('ChannelLoopScheduler', () => {
     });
   });
 
+  it('prioritizes an overdue report over newly due recurring jobs', async () => {
+    const reportAt = new Date('2026-06-30T09:00:00.000Z');
+    nowMs = reportAt.getTime();
+    jobs = Array.from({ length: 5 }, (_, index) => ({
+      ...baseJob,
+      id: `check-${index}`,
+      createdAt: new Date(nowMs - 60_000).toISOString(),
+    }));
+    jobs.push({ ...baseJob, id: 'report', cron: '0 9 * * *' });
+    const scheduler = new ChannelLoopScheduler({
+      store,
+      channels: new Map([['feishu-main', { runLoopPrompt }]]),
+      now: () => new Date(nowMs),
+      nextFireTime: (cron, after) =>
+        cron === baseJob.cron ? new Date(after.getTime() + 60_000) : reportAt,
+    });
+    const counts = () => jobs.map((job) => job.runCount);
+
+    await scheduler.tick();
+    await vi.waitFor(() => expect(counts()).toEqual([1, 1, 1, 1, 1, 0]));
+
+    nowMs += 60_000;
+    await scheduler.tick();
+    await vi.waitFor(() => expect(counts()).toEqual([2, 2, 2, 2, 1, 1]));
+  });
+
   it('does not block later ticks behind a hung job', async () => {
     const laterJob = {
       ...baseJob,
