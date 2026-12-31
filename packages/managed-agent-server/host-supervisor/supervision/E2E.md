@@ -12,12 +12,26 @@ At `66498ca2372` there is no supervision crate or CLI route. From `host-supervis
     --security-opt no-new-privileges --read-only --pids-limit 64 --cpus 1 \
     --memory 512m --memory-swap 512m --tmpfs /tmp:rw,exec,nosuid,nodev,size=256m,mode=1777 \
     -e HOME=/tmp -e CARGO_HOME=/tmp/cargo -e CARGO_NET_OFFLINE=true -w /tmp \
-    --entrypoint /usr/bin/timeout "$image" -k 2s 45s sh -ec '
+    --entrypoint /usr/bin/timeout "$image" -k 2s 45s bash -eo pipefail -c '
       uname -sm; id; rustc -V; cargo -V; tar xf -
       for crate in process cutoff supervision; do
-        (cd "$crate" && cargo test --frozen && cargo run --frozen) || exit 1
+        (
+          cd "$crate"
+          cargo test --frozen | tee tests.log
+          cargo run --frozen | tee run.log
+        )
       done
-      rc=0; process/target/debug/d62-process --fixture </dev/null 3>&- 2>/dev/null || rc=$?
+      grep -Fq "test result: ok. 4 passed; 0 failed; 1 ignored;" process/tests.log
+      grep -Fq "test result: ok. 3 passed; 0 failed; 0 ignored;" cutoff/tests.log
+      grep -Fq "test result: ok. 1 passed; 0 failed; 0 ignored;" supervision/tests.log
+
+      evidence="stopped=retained admission=denied EOFx2 EPIPEx2 pidfd=exited domain=unconfirmed"
+      printf "%s\n" "ControlHalf: Eof $evidence" "DataHalf: Eof $evidence" \
+        "Disconnect: Eof $evidence" "Silent: Expired $evidence" >expected
+      LC_ALL=C sort supervision/run.log | diff -u expected -
+
+      printf Q | process/target/debug/d62-process --fixture 3>/dev/null
+      rc=0; printf Q | process/target/debug/d62-process --fixture 3>&- 2>/dev/null || rc=$?
       test "$rc" = 1
       for arg in 123 command /tmp/target; do
         rc=0; msg=$(supervision/target/debug/d66a-supervision "$arg" 2>&1) || rc=$?
@@ -36,7 +50,9 @@ At `66498ca2372` there is no supervision crate or CLI route. From `host-supervis
 )
 ```
 
-Require D62 and D63 regressions and rejection of external arguments. For Disconnect, ControlHalf and DataHalf expect `Eof`; for Silent expect `Expired` after the 2 s deadline. DataHalf must pass reverse traffic after one EOF. With the direct child still stopped and holding the same socket, require a frozen gate, denied grant and admission, EOF and EPIPE on both drained endpoints. Resume only to recheck the child endpoint and wait for successful exit. Report `domain=unconfirmed` even then. This tests a one-slot factory, not a network listener or a production execution domain.
+Require the recorded test counts for all three crates and rejection of external arguments. Send `Q` to the D62 fixture with fd 3 open and closed. Expect exit 0 and 1 respectively.
+
+Require exactly one result per D66a case in any order. Disconnect, ControlHalf and DataHalf must report `Eof`. Silent must report `Expired` after the 2 s deadline. DataHalf must pass reverse traffic after one EOF. With the direct child still stopped and holding the same socket, require a frozen gate, denied grant and admission, EOF and EPIPE on both drained endpoints. Resume only to recheck the child endpoint and wait for successful exit. Report `domain=unconfirmed` even then. This tests a one-slot factory, not a network listener or a production execution domain.
 
 ## Local observation on the main adaptation
 
