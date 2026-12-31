@@ -1643,16 +1643,6 @@ button.livePendingSession:hover {
   order: -1;
 }
 
-/* Keep the full-width label for the existing hover and focus scroll. */
-.compactTreeRow:not(:hover, :focus-within) .sessionText {
-  text-overflow: ellipsis;
-  mask-image: none;
-}
-
-.compactTreeRow:not(:hover, :focus-within) .sessionTextInner {
-  display: inline;
-}
-
 .compactTreeRow .sessionStatusSlot {
   position: static;
   transform: none;
@@ -1918,6 +1908,16 @@ button.livePendingSession:hover {
   padding: 12px 14px;
   font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.66667;
+  /* Tailwind's duration utility also gives the popover an implicit 100ms
+     transition on every property, delaying Radix's available-width clamp. */
+  transition-property: none;
+}
+
+/* When the trigger reaches the row edge, skip lateral entry slide so the
+   arrow does not cross the trigger hit area while it fades and scales in. */
+.sessionDetailsTooltip[data-trigger-overhang][data-side='left'],
+.sessionDetailsTooltip[data-trigger-overhang][data-side='right'] {
+  --tw-enter-translate-x: 0px;
 }
 
 .sessionDetailsHeader,
@@ -2329,6 +2329,49 @@ button.livePendingSession:hover {
   min-width: max-content;
 }
 
+.sessionTextInner[data-desktop-title] {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* dir=auto follows the title's own reading direction; keep the text block
+   aligned to the row's start so RTL rows still right-align LTR titles. */
+.sessionText:dir(rtl) .sessionTextInner[data-desktop-title] {
+  text-align: right;
+}
+
+.sessionText:dir(ltr) .sessionTextInner[data-desktop-title] {
+  text-align: left;
+}
+
+.sessionTextInner[data-desktop-title][data-title-suffix] {
+  display: flex;
+}
+
+/* Flex order follows the title direction, so align a mismatched title to
+   the row's start instead of the opposite edge. */
+.sessionText:dir(ltr)
+  .sessionTextInner[data-desktop-title][data-title-suffix]:dir(rtl),
+.sessionText:dir(rtl)
+  .sessionTextInner[data-desktop-title][data-title-suffix]:dir(ltr) {
+  justify-content: flex-end;
+}
+
+.sessionTextInner[data-desktop-title][data-title-suffix] > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sessionTextInner[data-desktop-title][data-title-suffix] > span:last-child {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
 .sessionSearchSnippet {
   display: block;
   overflow: hidden;
@@ -2724,7 +2767,8 @@ button.livePendingSession:hover {
     animation: none;
   }
 
-  .sessionRow .sessionStatusShape svg {
+  .sessionRow .sessionStatusShape svg,
+  .sessionStatusDotRunning svg {
     animation: none;
   }
 }
@@ -2782,6 +2826,67 @@ button.livePendingSession:hover {
 @media (hover: hover) and (pointer: fine) {
   .sessionRow:hover .sessionMetaSlot {
     min-width: var(--session-actions-width, 78px);
+  }
+
+  /* Managed's scrolling nav has no gutter, even inside a sidebar. Groups
+     portaled out of the nav share the local rows' existing 8px gutter. */
+  [data-managed-sessions-nav]
+    .sessionRow[data-managed-session-id]:has([data-desktop-title]):has(
+      > .sessionMetaSlot:not(.sessionMetaSlotReserved)
+        > .sessionActions:only-child
+        > button:only-child
+    ) {
+    padding-inline-end: 8px;
+  }
+
+  /* Running rows reveal actions on slot hover. Give the slot the full
+     trigger area, using the 6px title gap, 10px slot and 8px gutter. */
+  :is(.sidebar, .collapsedSessionPopover)
+    .sessionRow:has([data-desktop-title])
+    .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
+      > .sessionActions:only-child > button:only-child
+    ),
+  .sessionRow[data-managed-session-id]:has([data-desktop-title])
+    .sessionMetaSlot:not(.sessionMetaSlotReserved):has(
+      > .sessionActions:only-child > button:only-child
+    ) {
+    min-width: 24px;
+    margin-inline: -6px -8px;
+  }
+
+  :is(.sidebar, .collapsedSessionPopover)
+    .compactTreeRow
+    .sessionMetaSlotReserved:has(
+      > .sessionActions:only-child > button:only-child
+    ) {
+    margin-inline: 8px -8px;
+  }
+
+  :is(.sidebar, .collapsedSessionPopover)
+    .sessionRow:has([data-desktop-title])
+    .sessionMetaSlot:not(.sessionMetaSlotReserved)
+    > .sessionActions:only-child
+    > .sessionActionButton:only-child,
+  :is(.sidebar, .collapsedSessionPopover)
+    .compactTreeRow
+    .sessionMetaSlotReserved
+    > .sessionActions:only-child
+    > .sessionActionButton:only-child,
+  .sessionRow[data-managed-session-id]:has([data-desktop-title])
+    .sessionMetaSlot:not(.sessionMetaSlotReserved)
+    > .sessionActions:only-child
+    > .sessionActionButton:only-child {
+    flex-basis: 24px;
+  }
+
+  /* Compact rows order a nonempty status slot after the title. Move the
+     title's trailing clearance with it, without consuming another 4px. */
+  .compactTreeRow:has(> .sessionStatusSlot:not(:empty)) > .sessionText {
+    margin-inline-end: 0;
+  }
+
+  .compactTreeRow > .sessionStatusSlot:not(:empty) {
+    margin-inline-end: 4px;
   }
 
   /* Rows with a PR badge hold the overlay's width at rest, so revealing the
@@ -3273,6 +3378,10 @@ button.livePendingSession:hover {
   .sessionRow:focus-within .sessionTextInner {
     animation: none;
   }
+}
+
+.sessionRow:is(:hover, :focus-within) .sessionTextInner[data-desktop-title] {
+  animation: none;
 }
 
 @keyframes sidebarPulse {

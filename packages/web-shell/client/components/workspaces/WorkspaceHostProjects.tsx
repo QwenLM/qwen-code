@@ -453,6 +453,7 @@ function FanoutSessionRow({
   onOpen: () => void;
 }) {
   const { t } = useI18n();
+  const desktopTitle = !isTouchActions;
   const displayName = session.displayName?.trim();
   const label = displayName || t('sidebar.untitledSession');
   // No visible id and no details tooltip on this row: two nameless sessions
@@ -481,7 +482,9 @@ function FanoutSessionRow({
       onKeyDown={(event) => {
         if (event.key === 'Enter') onOpen();
       }}
-      onMouseEnter={(event) => measureSessionTitleScroll(event.currentTarget)}
+      onMouseEnter={(event) => {
+        if (!desktopTitle) measureSessionTitleScroll(event.currentTarget);
+      }}
       {...treeRowFocusHandlers<HTMLDivElement>(tree)}
     >
       {session.isPinned && (
@@ -493,7 +496,10 @@ function FanoutSessionRow({
           data-testid="fanout-pinned-session"
         />
       )}
-      <SessionTitle {...getScheduledTaskRunTitle(label, taskLabel)} />
+      <SessionTitle
+        {...getScheduledTaskRunTitle(label, taskLabel)}
+        desktop={desktopTitle}
+      />
       {tree?.childCount ? (
         <SessionTreeToggleButton
           tree={tree}

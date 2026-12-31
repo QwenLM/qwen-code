@@ -872,8 +872,6 @@ interface SessionEntry extends AdvertisedSessionState {
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   sessionId: string;
   workspaceCwd: string;
-  /** Immutable session root anchored at session creation/restore (distinct from workspaceCwd and mutable effectiveCwd). */
-  readonly sessionRoot: string;
   effectiveCwd: string;
   createdAt: string;
   displayName?: string;
@@ -1750,6 +1748,7 @@ function broadcastTurnComplete(
         ...(meta?.[META_KEYS.promptBlocked] === true
           ? { promptBlocked: true }
           : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2046,6 +2045,7 @@ function broadcastTurnError(
         ...(toolCallCount !== undefined ? { toolCallCount } : {}),
         ...(toolCallLimit !== undefined ? { toolCallLimit } : {}),
         ...(promptId ? { promptId } : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2283,7 +2283,8 @@ function publishPromptTerminal(
     return;
   }
   pendingEntry.terminalPublished = true;
-  clearSessionRetryStatus(entry);
+  const mutateTurnState = pendingEntry.state === 'running';
+  if (mutateTurnState) clearSessionRetryStatus(entry);
   appendPromptLedgerBestEffort(
     entry,
     promptLedgerTerminalRecord(pendingEntry, terminal, awaitingUserInput),
@@ -2297,7 +2298,6 @@ function publishPromptTerminal(
   // `activePromptId` is already cleared when a genuine active terminal
   // lands here. Queued terminals publish their event alone and must
   // neither set nor clear session-scoped turn state.
-  const mutateTurnState = pendingEntry.state === 'running';
   if (mutateTurnState) {
     // Written before the terminal is published so a client that observed the
     // terminal and then starts a live-state request cannot read a stale
@@ -7887,12 +7887,10 @@ export function createSessionControlPlane(
         lifecycleReason: options.lifecycleReason,
       },
     );
-    const initialSessionRoot = options.effectiveCwd ?? workspaceCwd;
     const rawEntry: SessionEntry = {
       sessionId,
       workspaceCwd,
-      sessionRoot: initialSessionRoot,
-      effectiveCwd: initialSessionRoot,
+      effectiveCwd: options.effectiveCwd ?? workspaceCwd,
       createdAt,
       ...(options.lastUserPromptAt !== undefined
         ? { lastUserPromptAt: options.lastUserPromptAt }
@@ -17743,7 +17741,6 @@ export function createSessionControlPlane(
               }
             },
             abort.signal,
-            { sessionRoot: entry.sessionRoot },
           );
 
           const timeoutId = setTimeout(() => {

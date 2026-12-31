@@ -102,7 +102,7 @@ public interface ManagedAgentSettings {
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
         public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
-        /** Lets a Session hand a task to a new Session of another Workspace. */
+        /** Lets a Session hand a task to a Session of another Workspace. */
         public default boolean isCrossWorkspaceDelegationEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
@@ -356,6 +356,8 @@ public interface ManagedAgentSettings {
         public int getMaxSlotsPerTick();
         public int getConcurrency();
         public int getScannerThreads();
+        public int getScannerQueueCapacity();
+        public int getScannerPagesPerScan();
     }
     public interface Channels {
         public boolean isEnabled();

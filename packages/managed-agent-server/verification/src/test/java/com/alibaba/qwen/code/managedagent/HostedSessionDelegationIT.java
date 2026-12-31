@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -59,7 +60,9 @@ class HostedSessionDelegationIT {
     private static final String NOTIFICATION = "<task-notification>";
     private static final String TASK_PROMPT = "TARGET_TASK: write the proof";
     private static final String TASK_RESULT = "Proof written in the destination.";
-    private static final Pattern PROMPT = Pattern.compile("SOURCE_(FIRST_TURN|SENT)|TARGET_(TASK|LATER)|" + NOTIFICATION);
+    private static final Pattern PROMPT = Pattern.compile(
+            "SOURCE_(FIRST_TURN|SENT|FOLLOW_UP)|TARGET_(TASK|LATER|OWN|AGAIN)|" + NOTIFICATION);
+    private static final Pattern NAMED_SESSION = Pattern.compile("Session ([0-9a-f-]{36}) in Workspace workspace-1");
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
@@ -83,6 +86,11 @@ class HostedSessionDelegationIT {
     private HttpServer model;
     private ExecutorService modelExecutor;
     private Process harness;
+    private int turnSlots = 1;
+    /** What the next follow-up call names besides the destination and the prompt. */
+    private volatile Map<String, Object> followUp = Map.of();
+    /** Holds back the reply of the {@code TARGET_OWN} Turn. */
+    private final CountDownLatch ownReply = new CountDownLatch(1);
 
     @Test
     @Timeout(300)
@@ -155,6 +163,53 @@ class HostedSessionDelegationIT {
         }
         assertThat(targetTasks.get()).isEqualTo(3);
         assertThat(notifications).hasSize(1);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(300)
+    void continuesExistingSessionsAndWaitsForABusyOne() throws Exception {
+        turnSlots = 2;
+        boot();
+        String source = createSession("workspace-0");
+        String turn = submit(source, "SOURCE_FIRST_TURN");
+        answer(awaitAction(source, TOOL));
+        JsonNode first = awaitTarget(source, 1);
+        answer(awaitAction(first.path("targetSessionId").asText(), "write_file"));
+        awaitTurn(source, turn, "COMPLETED");
+
+        // The model can only continue a Session that an answer names.
+        Matcher named = NAMED_SESSION.matcher(delegationAnswers.getFirst());
+        assertThat(named.find()).isTrue();
+        String target = named.group(1);
+        assertThat(target).isEqualTo(first.path("targetSessionId").asText());
+        followUp = Map.of("sessionId", target);
+        turn = submit(source, "SOURCE_FOLLOW_UP");
+        JsonNode approval = awaitAction(source, TOOL);
+        assertThat(approval.at("/inputPreview/text").asText()).contains("workspace-1", target);
+        answer(approval);
+        awaitTurn(source, turn, "COMPLETED");
+        assertThat(delegationAnswers).hasSize(2).last().asString().contains("Earlier: " + TASK_RESULT);
+
+        String own = createSession("workspace-1");
+        String running = submit(own, "TARGET_OWN");
+        followUp = Map.of("sessionId", own, "completion", "sent");
+        turn = submit(source, "SOURCE_FOLLOW_UP");
+        answer(awaitAction(source, TOOL));
+        awaitTurn(source, turn, "COMPLETED");
+        assertThat(delegationAnswers).hasSize(3).last().asString().contains("its start is not confirmed yet");
+        assertThat(turnsOf(own)).containsExactly(running);
+        ownReply.countDown();
+        awaitTurn(own, running, "COMPLETED");
+        await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(notifications).hasSize(1);
+        });
+        assertThat(notifications.getFirst()).contains("Earlier: My own work.", own);
+        assertThat(turnsOf(own)).hasSize(2);
+        assertThat(turnsOf(target)).hasSize(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id = ?", Integer.class, tenant))
+                .isEqualTo(3);
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -326,7 +381,7 @@ class HostedSessionDelegationIT {
                 "QWEN_HOSTED_HARNESS_HEALTH_FILE", health.toString(), "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST, "QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1",
-                "QWEN_MANAGED_HARNESS_WORK_URL", relay.uri().toString(), "QWEN_HOSTED_HARNESS_MAX_TURNS", "1"));
+                "QWEN_MANAGED_HARNESS_WORK_URL", relay.uri().toString(), "QWEN_HOSTED_HARNESS_MAX_TURNS", String.valueOf(turnSlots)));
         harness = builder.start();
         HostedGateTestSupport.awaitHarnessHealth(harness, health, log);
         HostedGateTestSupport.awaitHarnessContract(spring);
@@ -342,6 +397,7 @@ class HostedSessionDelegationIT {
             JsonNode body = json.readTree(exchange.getRequestBody());
             String prompt = "";
             String content = "";
+            String said = "";
             List<String> results = new ArrayList<>();
             for (JsonNode message : body.path("messages")) {
                 String text = message.path("content").toString();
@@ -352,20 +408,29 @@ class HostedSessionDelegationIT {
                     results.clear();
                 } else if ("tool".equals(message.path("role").asText())) {
                     results.add(text);
+                } else if ("assistant".equals(message.path("role").asText())
+                        && message.path("content").asText().endsWith(".")) {
+                    said = message.path("content").asText();
                 }
             }
             boolean source = prompt.startsWith("SOURCE_") || prompt.equals(NOTIFICATION);
             List<String> tools = new ArrayList<>();
             body.path("tools").forEach(tool -> tools.add(tool.at("/function/name").asText()));
-            assertThat(tools.contains(TOOL)).as("%s offered to %s", TOOL, prompt).isEqualTo(source);
+            boolean personal = body.path("messages").toString().contains("TARGET_OWN");
+            assertThat(tools.contains(TOOL)).as("%s offered to %s", TOOL, prompt).isEqualTo(source || personal);
             if (!source) {
                 assertThat(body.path("messages").toString()).doesNotContain("SOURCE_");
             }
             switch (prompt) {
-                case "SOURCE_FIRST_TURN", "SOURCE_SENT" -> {
+                case "SOURCE_FIRST_TURN", "SOURCE_SENT", "SOURCE_FOLLOW_UP" -> {
                     if (results.isEmpty()) {
-                        Map<String, Object> arguments = new HashMap<>(Map.of("workspace", "workspace-1",
-                                "prompt", TASK_PROMPT, "name", "Proof"));
+                        Map<String, Object> arguments = new HashMap<>(Map.of("workspace", "workspace-1"));
+                        if ("SOURCE_FOLLOW_UP".equals(prompt)) {
+                            arguments.put("prompt", "TARGET_AGAIN: what did you say?");
+                            arguments.putAll(followUp);
+                        } else {
+                            arguments.putAll(Map.of("prompt", TASK_PROMPT, "name", "Proof"));
+                        }
                         if ("SOURCE_SENT".equals(prompt)) {
                             arguments.put("completion", "sent");
                         }
@@ -392,6 +457,11 @@ class HostedSessionDelegationIT {
                     say(exchange, "Result received.");
                 }
                 case "TARGET_LATER" -> say(exchange, "Still open.");
+                case "TARGET_OWN" -> {
+                    assertThat(ownReply.await(90, TimeUnit.SECONDS)).isTrue();
+                    say(exchange, "My own work.");
+                }
+                case "TARGET_AGAIN" -> say(exchange, "Earlier: " + said);
                 default -> throw new AssertionError("Unexpected model request: " + body.path("messages"));
             }
         } catch (Exception | AssertionError failure) {
@@ -503,6 +573,11 @@ class HostedSessionDelegationIT {
     private String turnStatus(String session, String turn) {
         return jdbc.queryForObject("SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
                 String.class, tenant, session, turn);
+    }
+
+    private List<String> turnsOf(String session) {
+        return jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ? ORDER BY id",
+                String.class, tenant, session);
     }
 
     private String sessionStatus(String session) {

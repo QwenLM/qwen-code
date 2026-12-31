@@ -21,7 +21,7 @@
  * Pre-integration divergences exercised here (see
  * docs/design/sidebar-core-parity-gates.md):
  * - D3: the Daemon mobile action-sheet form skips title measurement; the
- *   Managed row measures on every form factor.
+ *   inline Managed mobile row still measures on focus.
  * - D4: the Daemon mobile row lives in a drawer opened via Toggle menu; the
  *   Managed host-slot nav is inline. Selection on Daemon mobile navigates,
  *   on Managed it flips aria-current in place.
@@ -118,7 +118,17 @@ async function installManagedParityBackend(
   page: import('@playwright/test').Page,
 ) {
   const running = managedSession('parity-running', PARITY_TITLE, 'running');
-  const idle = managedSession('parity-idle', IDLE_TITLE, 'completed');
+  const idle = {
+    ...managedSession('parity-idle', IDLE_TITLE, 'completed'),
+    prs: [
+      {
+        number: 42,
+        url: 'https://github.com/org/repo/pull/42',
+        createdAt: SESSION_DATE,
+        state: 'open',
+      },
+    ],
+  };
   await page.route('**/api/agent/web-shell/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const body = route.request().postDataJSON();
@@ -198,6 +208,16 @@ async function rowMetrics(row: Locator) {
       dotColor: dcs?.color ?? null,
     };
   });
+}
+
+async function expectStaticDesktopTitle(title: Locator) {
+  const label = title.locator('[data-desktop-title]');
+  await expect(label).toHaveCSS('text-overflow', 'ellipsis');
+  await expect(label).toHaveCSS('animation-name', 'none');
+  expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  await expect(title).not.toHaveAttribute('data-web-shell-title-overflow');
 }
 
 function expectGeometryParity(
@@ -356,10 +376,7 @@ for (const theme of THEMES) {
         );
         if (!mobile) {
           await runningRow.hover();
-          await expect(runningTitle).toHaveAttribute(
-            'data-web-shell-title-overflow',
-            '',
-          );
+          await expectStaticDesktopTitle(runningTitle);
           const tooltip = page
             .getByRole('dialog')
             .filter({ hasText: PARITY_TITLE });
@@ -496,17 +513,60 @@ for (const theme of THEMES) {
           '[data-web-shell-session-title]',
         );
         if (!mobile) {
-          await runningRow.hover();
-          await expect(runningTitle).toHaveAttribute(
-            'data-web-shell-title-overflow',
-            '',
+          const scrollport = nav.locator('nav');
+          const runningMenu = runningRow.locator(
+            'button[aria-haspopup="menu"]',
           );
+          const restingTitleWidth = await runningTitle.evaluate(
+            (el) => el.clientWidth,
+          );
+          const expectTriggerInBounds = async () => {
+            expect(await runningTitle.evaluate((el) => el.clientWidth)).toBe(
+              restingTitleWidth,
+            );
+            const bounds = await scrollport.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              return {
+                clientWidth: el.clientWidth,
+                scrollWidth: el.scrollWidth,
+                left: rect.left,
+                right: rect.right,
+              };
+            });
+            expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth);
+            const box = (await runningMenu.boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(bounds.left);
+            expect(box.x + box.width).toBeLessThanOrEqual(bounds.right + 0.01);
+            expect(
+              await runningMenu.evaluate(
+                (el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
+                [box.x + box.width - 2, box.y + box.height / 2] as [
+                  number,
+                  number,
+                ],
+              ),
+            ).toBe(true);
+          };
+          await runningRow.hover();
+          await expectStaticDesktopTitle(runningTitle);
           const tooltip = page
             .getByRole('dialog')
             .filter({ hasText: PARITY_TITLE });
           await expect(tooltip.first()).toBeVisible();
+          // Reach the edge directly, without revealing the running row's
+          // actions by crossing the middle of the slot first.
+          const trigger = (await runningMenu.boundingBox())!;
+          await page.mouse.move(
+            trigger.x + trigger.width - 2,
+            trigger.y + trigger.height / 2,
+          );
+          await expectTriggerInBounds();
+          await page.mouse.move(0, 0);
+          await runningMenu.focus();
+          await expect(runningMenu).toBeFocused();
+          await expectTriggerInBounds();
         } else {
-          // The Managed row measures on every form factor (D3 counterpart).
+          // The inline Managed mobile row measures on focus (D3 counterpart).
           await runningRow.focus();
           await expect(runningTitle).toHaveAttribute(
             'data-web-shell-title-overflow',
@@ -516,6 +576,14 @@ for (const theme of THEMES) {
         if (mobile) {
           await idleRow.tap();
         } else {
+          const badge = idleRow.locator('[data-web-shell-pr-badge]');
+          const menu = idleRow.locator('button[aria-haspopup="menu"]');
+          const before = await badge.boundingBox();
+          await idleRow.hover();
+          const pr = (await badge.boundingBox())!;
+          expect(pr).toEqual(before);
+          const trigger = (await menu.boundingBox())!;
+          expect(pr.x + pr.width).toBeLessThanOrEqual(trigger.x);
           await idleRow.click();
         }
         await expect(idleRow).toHaveAttribute('aria-current', 'page');
