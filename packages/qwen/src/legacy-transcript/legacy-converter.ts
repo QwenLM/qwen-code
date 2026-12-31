@@ -986,6 +986,7 @@ export function materializeLegacySession(options: {
   readonly fallbackCwd: string;
   readonly resolveModelId?: ResolveLegacyModelId;
   readonly importRecordPath?: string;
+  readonly assertTrustedWorkspace?: (cwd: string) => void;
 }): MaterializeResult {
   if (fs.existsSync(options.dstPath)) {
     if (options.legacySubagentsDir) {
@@ -1013,6 +1014,7 @@ export function materializeLegacySession(options: {
     return { status: 'skipped-managed', entryCount: 0 };
   }
 
+  options.assertTrustedWorkspace?.(options.fallbackCwd);
   const entries = convertLegacySession(parsed, {
     fallbackCwd: options.fallbackCwd,
     fallbackTimestampIso: srcStat.mtime.toISOString(),
@@ -1020,6 +1022,20 @@ export function materializeLegacySession(options: {
   });
   if (entries.length === 0) {
     return { status: 'skipped-empty', entryCount: 0 };
+  }
+
+  // ACP can load provider settings from the recorded worktree's original root.
+  if (options.assertTrustedWorkspace && parsed.worktree) {
+    const worktree = entries.findLast(
+      (entry) => entry.type === 'worktree-state',
+    );
+    const originalCwd = worktree?.worktreeSession?.['originalCwd'];
+    if (
+      typeof originalCwd === 'string' &&
+      originalCwd !== options.fallbackCwd
+    ) {
+      options.assertTrustedWorkspace(originalCwd);
+    }
   }
 
   writeEntriesAtomically(entries, options.dstPath, srcStat);

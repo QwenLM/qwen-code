@@ -10,12 +10,18 @@ import {
   type LoadSessionRequest,
   type ResumeSessionRequest,
 } from '@agentclientprotocol/sdk';
+import {
+  LOAD_REPLAY_META_KEY,
+  LOAD_REPLAY_MODE_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { AcpServer } from '@qwen-code/cli/acp';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as folderTrust from '../legacy-folder-trust.js';
 import { resolveProjectTranscriptDirs } from '../legacy-transcript/legacy-paths.js';
+import * as sessionData from './ext/session-data.js';
 import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
@@ -363,6 +369,57 @@ describe('restoring a session that 0.x recorded', () => {
       data: { code: 'MANAGED_SESSION_NOT_SUPPORTED', sessionId: SESSION_ID },
     });
     expect(t.kernelRestore).not.toHaveBeenCalled();
+  });
+
+  it('requires workspace trust before first importing a daemon session for bulk replay', async () => {
+    vi.spyOn(folderTrust, 'isLegacyFolderTrusted').mockReturnValue(false);
+    record({ mode: 'default' });
+    const t = setup();
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockImplementation(
+      t.kernelRestore,
+    );
+
+    await expect(
+      t.server.loadSession({
+        ...t.params,
+        _meta: {
+          [LOAD_REPLAY_MODE_META_KEY]: sessionData.LOAD_REPLAY_BULK_MODE,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: -32001,
+      data: { errorKind: 'directory_not_trusted', path: cwd },
+    });
+    expect(t.kernelRestore).not.toHaveBeenCalled();
+    expect(fs.existsSync(t.convertedPath)).toBe(false);
+  });
+
+  it('keeps the imported approval mode when bulk replay exceeds its size limit', async () => {
+    record({ mode: 'plan' });
+    const t = setup();
+    vi.spyOn(AcpServer.prototype, 'resumeSession').mockImplementation(
+      t.kernelRestore,
+    );
+    vi.spyOn(
+      sessionData,
+      'buildSessionLoadReplayPayload',
+    ).mockRejectedValueOnce(
+      new RequestError(-32012, 'Load replay exceeds maximum size', {
+        errorKind: 'transcript_page_too_large',
+      }),
+    );
+
+    const response = await t.server.loadSession({
+      ...t.params,
+      _meta: { [LOAD_REPLAY_MODE_META_KEY]: sessionData.LOAD_REPLAY_BULK_MODE },
+    });
+
+    expect(response.modes?.currentModeId).toBe('plan');
+    expect(response._meta?.[LOAD_REPLAY_META_KEY]).toMatchObject({
+      updates: [],
+      partial: true,
+      replayError: 'Load replay exceeds maximum size',
+    });
   });
 
   it('refuses to convert a daemon session when cleanup cannot reach the copy', async () => {

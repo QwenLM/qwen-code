@@ -405,6 +405,7 @@ export function materializeLegacySessionById(
   options: LegacySessionLookupOptions & {
     readonly requireSharedTranscriptRoot?: boolean;
     readonly resolveModelId?: ResolveLegacyModelId;
+    readonly assertTrustedWorkspace?: (cwd: string) => void;
   },
 ): {
   readonly status: 'migrated' | 'none' | 'managed' | 'separate-storage';
@@ -441,6 +442,7 @@ export function materializeLegacySessionById(
     fallbackCwd: options.cwd,
     resolveModelId: options.resolveModelId,
     importRecordPath,
+    assertTrustedWorkspace: options.assertTrustedWorkspace,
   });
   if (result.status === 'migrated' || result.status === 'skipped-exists') {
     writeLegacyImportRecord(importRecordPath);

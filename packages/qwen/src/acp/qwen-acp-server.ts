@@ -178,6 +178,7 @@ import {
   isCommandXmlEnvelope,
   LOAD_REPLAY_BULK_MODE,
   LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES,
+  LOAD_REPLAY_VERSION,
   SessionRuntimeStatsTracker,
   UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
   type SessionDataHost,
@@ -1802,7 +1803,23 @@ export class QwenAcpServer extends AcpServer {
               maxBytes,
             },
             this.sessionDataHost,
-          );
+          ).catch((error: unknown) => {
+            if (
+              !approvalMode ||
+              !(error instanceof RequestError) ||
+              (error.code !== -32011 && error.code !== -32012)
+            ) {
+              throw error;
+            }
+            // The imported mode only lives in this session. Keep it when the
+            // history exceeds the bulk replay limit.
+            return {
+              v: LOAD_REPLAY_VERSION,
+              updates: [],
+              partial: true as const,
+              replayError: error.message,
+            };
+          });
           const normalizedId = normalizeSessionId(params.sessionId);
           if (hideInheritedHistory) {
             this.hiddenInheritedSessions.add(normalizedId);
@@ -1956,6 +1973,15 @@ export class QwenAcpServer extends AcpServer {
       resolveModelId: (model) => {
         const lookup = this.options.readModelLookup?.(cwd);
         return lookup && findRecordedModel(lookup, model);
+      },
+      assertTrustedWorkspace: (workspaceCwd) => {
+        if (!this.isWorkspaceTrusted(workspaceCwd)) {
+          throw new RequestError(
+            -32001,
+            'Trust the workspace before continuing this 0.x session in qwen serve.',
+            { errorKind: 'directory_not_trusted', path: workspaceCwd },
+          );
+        }
       },
     });
     if (status === 'managed') {

@@ -478,12 +478,19 @@ export function findRecordedModel(
     const match =
       atAddress ?? (candidates.length === 1 ? candidates[0] : undefined);
     if (!match && protocol && candidates.length > 1) {
-      const keys = candidates.map(([id]) => `${id}/${modelId}`);
-      // Let the kernel keep its startup choice when the configured model matches.
-      if (configuredModel && keys.includes(configuredModel)) return '';
-      const available = keys.filter(
-        (key) => availableModelKeys?.has(key) ?? true,
-      );
+      // The kernel reads QWEN_MODEL before the model name in settings.
+      const startupModel = process.env['QWEN_MODEL'] || configuredModel;
+      if (
+        candidates.some(
+          ([id]) =>
+            `${id}/${modelId}` === startupModel && isProviderAvailable(id),
+        )
+      ) {
+        return '';
+      }
+      const available = candidates
+        .map(([id]) => `${id}/${modelId}`)
+        .filter((key) => availableModelKeys?.has(key) ?? true);
       return (
         routes.find(
           ({ key, matchesLegacyApiKey }) =>

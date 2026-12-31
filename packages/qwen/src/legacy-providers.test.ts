@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   findRecordedModel,
   resolveProviderEnvApiKeysInMemory,
@@ -31,6 +31,8 @@ describe('findRecordedModel', () => {
     ...settings,
     providers: viewProviders(settings),
   });
+
+  afterEach(() => vi.unstubAllEnvs());
 
   it.each([
     [
@@ -124,6 +126,23 @@ describe('findRecordedModel', () => {
         baseUrl,
       }),
     ).toBe('openai-2/shared');
+  });
+
+  it('keeps the startup model when it is a loadable match', () => {
+    const withDefault = { ...lookup, configuredModel: 'openai/shared' };
+    const recorded = { modelId: 'shared', inferredProtocol: 'openai' };
+
+    vi.stubEnv('QWEN_MODEL', 'openai-2/shared');
+    expect(findRecordedModel(withDefault, recorded)).toBe('');
+    expect(
+      findRecordedModel(
+        { ...withDefault, availableModelKeys: new Set(['openai/shared']) },
+        recorded,
+      ),
+    ).toBe('openai/shared');
+
+    vi.stubEnv('QWEN_MODEL', 'anthropic/claude');
+    expect(findRecordedModel(withDefault, recorded)).toBe('openai/shared');
   });
 
   it.each(['http://shared/v1/', 'http://gateway/v1'])(
