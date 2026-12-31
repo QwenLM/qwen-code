@@ -27,6 +27,7 @@ public final class SubmitHarnessTurn {
     private final Map<String, Object> approvalSelection;
     private final Map<String, String> shellEnvironment;
     private final Map<String, Object> hostInstructionsRef;
+    private final List<String> disabledSkills;
     private final String ingestTurnId;
 
     private SubmitHarnessTurn(Builder builder) {
@@ -57,6 +58,7 @@ public final class SubmitHarnessTurn {
         this.approvalSelection = builder.approvalSelection;
         this.shellEnvironment = builder.shellEnvironment;
         this.hostInstructionsRef = builder.hostInstructionsRef;
+        this.disabledSkills = builder.disabledSkills;
         this.ingestTurnId = builder.ingestTurnId;
     }
 
@@ -136,6 +138,8 @@ public final class SubmitHarnessTurn {
 
     Map<String, Object> getHostInstructionsRef() { return hostInstructionsRef; }
 
+    List<String> getDisabledSkills() { return disabledSkills; }
+
     List<Map<String, Object>> getPromptContent() { return promptContent; }
 
     Map<String, Object> toJson() {
@@ -158,6 +162,9 @@ public final class SubmitHarnessTurn {
         if (hostInstructionsRef != null) {
             result.put("hostInstructionsRef", hostInstructionsRef);
         }
+        if (disabledSkills != null) {
+            result.put("disabledSkills", disabledSkills);
+        }
         if (ingestTurnId != null) {
             result.put("eventDelivery", Map.of("mode", "ingest", "turnId", ingestTurnId));
         }
@@ -175,6 +182,7 @@ public final class SubmitHarnessTurn {
         private Map<String, Object> approvalSelection;
         private Map<String, String> shellEnvironment;
         private Map<String, Object> hostInstructionsRef;
+        private List<String> disabledSkills;
         private String ingestTurnId;
 
         private Builder() {
@@ -329,6 +337,12 @@ public final class SubmitHarnessTurn {
         /** The Session resource with the host's instructions for this Turn; null sends none. */
         public Builder hostInstructionsRef(Map<String, Object> value) {
             hostInstructionsRef = value == null ? null : Map.copyOf(value);
+            return this;
+        }
+
+        /** The names of the Skills that this Turn may not use; null sends none. */
+        public Builder disabledSkills(List<String> value) {
+            disabledSkills = value == null ? null : List.copyOf(value);
             return this;
         }
 

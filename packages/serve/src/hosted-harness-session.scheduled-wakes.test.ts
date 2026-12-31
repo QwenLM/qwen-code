@@ -812,6 +812,7 @@ describe('Hosted Harness no-tool session', () => {
     state.turnSettings.set(loopTurnId, {
       shellEnvironment: { PROJECT_ID: 'alpha' },
       hostInstructionsRef,
+      disabledSkills: ['export'],
     });
     mockBrokerBroker();
     state.model.mockReset();
@@ -854,7 +855,7 @@ describe('Hosted Harness no-tool session', () => {
       hostInstructions: 'ALPHA_RULES',
       toolTurn: {
         shellEnvironment: { PROJECT_ID: 'alpha' },
-        turnSettings: { hostInstructionsRef },
+        turnSettings: { hostInstructionsRef, disabledSkills: ['export'] },
       },
     });
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));

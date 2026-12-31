@@ -702,6 +702,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 || !session.askUserQuestionEnabled() && !supportsAskUserQuestionControl()
                 || session.shellEnvironment() && !supportsShellEnvironment()
                 || session.hostInstructions() && !supportsHostInstructions()
+                || session.disabledSkills() && !supportsDisabledSkills()
                 || session.memoryStoreId() != null && !supportsPersonalMemory()
                 || sessionSkills != null
                         && (!supportsSessionSkills() && sessionSkills.snapshot(tenantId, sessionId) != null
@@ -1314,6 +1315,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsDisabledSkills() {
+        return feature(HarnessFeature.DISABLED_SKILLS);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return feature(HarnessFeature.REASONING_EFFORT);
     }
@@ -1374,6 +1380,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (frozen.hostInstructions() != null && !supportsHostInstructions()) {
             throw new IllegalStateException("Hosted host instructions are unavailable");
         }
+        if (frozen.disabledSkills() != null && !supportsDisabledSkills()) {
+            throw new IllegalStateException("Hosted Skill disabling is unavailable");
+        }
         HarnessSessionRef ref = checkedAttachment(tenantId, sessionId, true);
         SubmitHarnessTurn.Builder builder = SubmitHarnessTurn.builder()
                 .session(ref)
@@ -1387,7 +1396,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     selection.hostCatalog());
         }
         builder.shellEnvironment(frozen.shellEnvironment())
-                .hostInstructionsRef(resourceRef(frozen.hostInstructions()));
+                .hostInstructionsRef(resourceRef(frozen.hostInstructions()))
+                .disabledSkills(frozen.disabledSkills());
         var policy = sessions.findTurnApprovalSelection(tenantId, sessionId, promptId);
         // Revision zero uses the immutable definition on every Harness generation.
         if (policy != null && policy.revision() > 0) {
@@ -2581,9 +2591,13 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (session.hostInstructions() && !supportsHostInstructions()) {
             throw new IllegalStateException("Hosted host instructions are unavailable");
         }
+        if (session.disabledSkills() && !supportsDisabledSkills()) {
+            throw new IllegalStateException("Hosted Skill disabling is unavailable");
+        }
         boolean checkEnvironment = !supportsShellEnvironment() && session.workspace() != null;
         boolean checkInstructions = settings.isHostInstructionsEnabled() && !supportsHostInstructions();
-        if (checkEnvironment || checkInstructions) {
+        boolean checkDisabledSkills = settings.isSkillDisablingEnabled() && !supportsDisabledSkills();
+        if (checkEnvironment || checkInstructions || checkDisabledSkills) {
             if (activeTurn == null && !attachmentsRefusable) {
                 activeTurn = activeTurn(session);
             }
@@ -2594,6 +2608,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             }
             if (frozen != null && checkInstructions && frozen.hostInstructions() != null) {
                 throw new IllegalStateException("Hosted host instructions are unavailable");
+            }
+            if (frozen != null && checkDisabledSkills && frozen.disabledSkills() != null) {
+                throw new IllegalStateException("Hosted Skill disabling is unavailable");
             }
         }
         if (!WorkspaceToolProfiles.supportsApprovalSelection(session)) {
