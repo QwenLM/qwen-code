@@ -377,14 +377,14 @@ class ManagedDirectModelSelectionTest {
     private CommandAdmission create(String actor, String key, DirectModelSelection direct, String input) {
         return tx(() -> service.createWorkspaceSession(tenant, actor, key, "qwen-code", null, null, null,
                 input == null ? List.of() : text(input), new WorkspaceSelection("ws", "."), null, null, null, null,
-                null, null, null, null, null, null, null, null, null, null, direct));
+                null, null, null, null, null, null, null, null, null, null, null, direct));
     }
 
     private void create(String actor, String key, String modelId, String effort, SessionModelConfig config,
             DirectModelSelection direct) {
         tx(() -> service.createWorkspaceSession(tenant, actor, key, "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."), null, null, null, modelId, null, null, config, null, null, null,
-                effort, null, null, null, direct));
+                effort, null, null, null, null, direct));
     }
 
     private WebShellModelChangeResult change(String actor,

@@ -183,12 +183,12 @@ class ManagedSessionStoreControllerTest {
         String body = "{\"workspaceId\":\"ws\",\"writerId\":\"writer\",\"writerGeneration\":3,\"inputId\":\"loop:1\"}";
         when(turnSettings.bindWake(eq("tenant"), eq("session"), eq("loop:1"), any())).thenAnswer(call -> {
             call.<Runnable>getArgument(3).run();
-            return new TurnSettings(Collections.singletonMap("REGION", null), null);
+            return new TurnSettings(Collections.singletonMap("REGION", null), null, List.of("export"));
         }).thenReturn(new TurnSettings(null, new ToolResultResourceRef("host-instructions-a",
-                "managed-host-instructions", 1, 5, "a".repeat(64))));
+                "managed-host-instructions", 1, 5, "a".repeat(64)), null));
         // A null value removes the variable from the child, so it must reach the Harness.
         mvc.perform(query.apply(body)).andExpect(status().isOk())
-                .andExpect(content().json("{\"shellEnvironment\":{\"REGION\":null}}", true));
+                .andExpect(content().json("{\"shellEnvironment\":{\"REGION\":null},\"disabledSkills\":[\"export\"]}", true));
         var owner = ArgumentCaptor.forClass(AuthorizeLifecycleRequest.class);
         verify(store).authorizeOrdinary(eq("tenant"), eq("session"), eq("token"), owner.capture());
         assertThat(owner.getValue().writerId()).isEqualTo("writer");

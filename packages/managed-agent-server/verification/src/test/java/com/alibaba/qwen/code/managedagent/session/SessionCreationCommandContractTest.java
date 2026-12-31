@@ -76,6 +76,7 @@ class SessionCreationCommandContractTest {
         assertThat(command.shellEnvironment()).isNull();
         assertThat(command.hostInstructions()).isNull();
         assertThat(command.delegation()).isNull();
+        assertThat(command.disabledSkills()).isNull();
         assertThat(command.directModel()).isNull();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
@@ -94,6 +95,8 @@ class SessionCreationCommandContractTest {
                 .containsExactly(Map.entry("A", "1"));
         assertThat(SessionCreationCommand.builder().hostInstructions("Page: Alpha.").build().hostInstructions())
                 .isEqualTo("Page: Alpha.");
+        assertThat(SessionCreationCommand.builder().disabledSkills(List.of("export")).build().disabledSkills())
+                .containsExactly("export");
         var directModel = new DirectModelSelection("model", null, null, null);
         assertThat(SessionCreationCommand.builder().directModel(directModel).build().directModel()).isSameAs(directModel);
         var extensionSelection = new ExtensionPackages.Selection() { };
@@ -102,7 +105,7 @@ class SessionCreationCommandContractTest {
         var delegation = new DelegationOrigin("session", "run", Set.of("person"));
         assertThat(SessionCreationCommand.builder().delegation(delegation).build().delegation())
                 .isEqualTo(delegation);
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(34);
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(35);
     }
 
     @Test

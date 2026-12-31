@@ -39,7 +39,8 @@ public record SessionCreationCommand(
         String requestedToolProfile, String sessionId,
         String reasoningEffort, boolean reasoningEffortSupported,
         boolean askUserQuestionEnabled, boolean hostModelCatalogSupported, Map<String, String> shellEnvironment,
-        String hostInstructions, DelegationOrigin delegation, DirectModelSelection directModel) {
+        String hostInstructions, DelegationOrigin delegation, List<String> disabledSkills,
+        DirectModelSelection directModel) {
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
             String requestDigest, String agentId, String requestedRevision,
@@ -59,7 +60,7 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null,
+                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false, null, null, null,
                 null, null);
     }
     public SessionCreationCommand(
@@ -80,7 +81,8 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, null, false, true, false, null, null, null, null);
+                requestedToolProfile, sessionId, null, false, true, false, null, null, null,
+                null, null);
     }
     public static Builder builder() {
         return new Builder();
@@ -121,6 +123,7 @@ public record SessionCreationCommand(
         private Map<String, String> shellEnvironment;
         private String hostInstructions;
         private DelegationOrigin delegation;
+        private List<String> disabledSkills;
         private DirectModelSelection directModel;
 
         public Builder tenantId(String value) {
@@ -297,6 +300,11 @@ public record SessionCreationCommand(
             return this;
         }
 
+        public Builder disabledSkills(List<String> value) {
+            this.disabledSkills = value;
+            return this;
+        }
+
         /** The host's own model selection; it excludes modelId, reasoningEffort and modelConfig. */
         public Builder directModel(DirectModelSelection value) {
             this.directModel = value;
@@ -312,7 +320,7 @@ public record SessionCreationCommand(
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                     requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,
                     askUserQuestionEnabled, hostModelCatalogSupported, shellEnvironment, hostInstructions, delegation,
-                    directModel);
+                    disabledSkills, directModel);
         }
     }
 }

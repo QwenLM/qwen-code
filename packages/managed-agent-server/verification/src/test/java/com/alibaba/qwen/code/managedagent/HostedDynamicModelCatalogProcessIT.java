@@ -296,7 +296,7 @@ class HostedDynamicModelCatalogProcessIT {
         assertThat(requestForMarker("MARKER_DIRECT_HIGH").path("reasoning_effort").asText()).isEqualTo("high");
         String directSession = agents.createWorkspaceSession(tenant, ACTOR, "direct-create", "qwen-code", null,
                 null, null, List.of(), new WorkspaceSelection(WORKSPACE_ID, "child"), null, null, null, null, null,
-                null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null,
                 new DirectModelSelection("model-c-unlisted", 65_536L, null, null)).sessionId();
         String createdTurn = submitTurn(directSession, "direct-run", "MARKER_DIRECT_CREATE");
         awaitTurnCompleted(directSession, createdTurn);

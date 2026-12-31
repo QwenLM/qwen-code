@@ -759,6 +759,7 @@ export class HostedChildAgentSession {
     /** What a continuation takes over, as from a first launch. */
     readonly shellEnvironment?: ManagedTurnSettings['shellEnvironment'];
     readonly hostInstructionsRef?: ManagedTurnSettings['hostInstructionsRef'];
+    readonly disabledSkills?: ManagedTurnSettings['disabledSkills'];
   }): Promise<ChildMessageRoute> {
     return this.inWrites(async () => {
       const content = Buffer.from(params.text, 'utf8');
@@ -921,6 +922,7 @@ export class HostedChildAgentSession {
           definition: launch.definition,
           shellEnvironment: params.shellEnvironment,
           hostInstructionsRef: params.hostInstructionsRef,
+          disabledSkills: params.disabledSkills,
         });
       } catch (cause) {
         if (!(cause instanceof ManagedSessionRecordError)) throw cause;
@@ -1294,6 +1296,9 @@ export class HostedChildAgentSession {
       ...(params.hostInstructionsRef
         ? { hostInstructionsRef: params.hostInstructionsRef }
         : {}),
+      ...(params.disabledSkills
+        ? { disabledSkills: params.disabledSkills }
+        : {}),
     };
     const replay = await this.admitLaunch(params, {
       bytes: () => encodeChildLaunchEnvelope(envelope),
@@ -1347,6 +1352,9 @@ export class HostedChildAgentSession {
         : {}),
       ...(params.hostInstructionsRef
         ? { hostInstructionsRef: params.hostInstructionsRef }
+        : {}),
+      ...(params.disabledSkills
+        ? { disabledSkills: params.disabledSkills }
         : {}),
     };
     const { inputRef } = await this.admitLaunch(

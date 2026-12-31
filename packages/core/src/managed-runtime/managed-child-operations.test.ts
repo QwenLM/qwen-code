@@ -113,6 +113,7 @@ describe('managed child operations (H4b)', () => {
         definition: DEFINITION,
         shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
         hostInstructionsRef: HOST_INSTRUCTIONS_REF,
+        disabledSkills: ['data-tools:export'],
       };
       const bytes = encodeChildLaunchEnvelope(envelope);
       expect(decodeChildLaunchEnvelope(bytes)).toEqual(envelope);
@@ -126,6 +127,11 @@ describe('managed child operations (H4b)', () => {
           Buffer.from(bytes.toString().replace('managed-host', 'managed-user')),
         ),
       ).toThrow('Invalid host instructions reference');
+      expect(() =>
+        decodeChildLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('data-tools:', 'data ')),
+        ),
+      ).toThrow('Invalid disabled Skills');
     });
 
     it('round-trips a closed public snapshot without changing legacy envelopes', () => {
@@ -735,6 +741,7 @@ describe('managed workflow child operations (#13803)', () => {
         ...envelope,
         shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
         hostInstructionsRef: HOST_INSTRUCTIONS_REF,
+        disabledSkills: ['data-tools:export'],
       };
       const bytes = encodeWorkflowLaunchEnvelope(environment);
       expect(decodeWorkflowLaunchEnvelope(bytes)).toEqual(environment);
@@ -748,6 +755,11 @@ describe('managed workflow child operations (#13803)', () => {
           Buffer.from(bytes.toString().replace('managed-host', 'managed-user')),
         ),
       ).toThrow('Invalid host instructions reference');
+      expect(() =>
+        decodeWorkflowLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('data-tools:', 'data ')),
+        ),
+      ).toThrow('Invalid disabled Skills');
     });
 
     it('refuses an oversized envelope and non-serializable args', () => {

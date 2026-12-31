@@ -83,7 +83,7 @@ Managed Agent 会话可以选择目录模型及其思考强度档位（`low` 到
 
 ### 3. 持久化
 
-迁移 V24，由直接指定模型加入：
+迁移 V26，由直接指定模型加入：
 
 - 在 `ma_session` 和 `ma_turn` 中增加可空列 `model_reasoning VARCHAR(512)`，保存声明的规范化 JSON，冻结方式与 `model_reasoning_efforts` 相同；
 - 替换 `ck_ma_session_reasoning_effort` 和 `ck_ma_turn_reasoning_effort`，使其在该行有声明时接受 `none`。

@@ -83,7 +83,7 @@ In a test of "off" with 14 model names per profile, core sent the field in the t
 
 ### 3. Persistence
 
-Migration V24, which direct model selection added:
+Migration V26, which direct model selection added:
 
 - add a nullable `model_reasoning VARCHAR(512)` to `ma_session` and `ma_turn`. It holds the canonical JSON of the declaration, frozen like `model_reasoning_efforts`;
 - replace `ck_ma_session_reasoning_effort` and `ck_ma_turn_reasoning_effort` so that they accept `none` when the row has a declaration.

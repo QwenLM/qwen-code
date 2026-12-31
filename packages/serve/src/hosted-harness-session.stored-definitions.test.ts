@@ -640,138 +640,147 @@ describe('Hosted Harness stored definitions', () => {
     });
   });
 
-  it('recovers a large manual Skill call whose assistant committed before its response', async () => {
-    const server = await app(true);
-    const resources = LocalManagedSessionResourceStore.create({
-      runtimeBaseDir: state.root,
-      sessionKey: {
-        tenantId: 'tenant',
-        workspaceId: 'workspace',
-        sessionId: SESSION_ID,
-      },
-    });
-    const skillsRef = await resources.publish(
-      'managed-agent-skills',
-      Buffer.from(
-        JSON.stringify([
-          {
-            name: 'published',
-            description: 'Instructions',
-            body: 'RECOVERED_ORIGINAL_SKILL' + 'x'.repeat(400 * 1024),
-            model_invocable: false,
-          },
-        ]),
-      ),
-    );
-    const identity = {
-      agentId: `agent_${'a'.repeat(32)}`,
-      revision: '1',
-      digest: 'b'.repeat(64),
-    };
-    const created = await headers(supertest(server).post('/session'))
-      .send({
-        sessionId: SESSION_ID,
-        sessionScope: 'thread',
-        managedSessionStore: store(),
-        agentDefinition: { ...identity, skillsRef },
-        toolProfile: 'hosted-workspace-files/1',
-      })
-      .expect(200);
-    const originalWrite = ManagedSessionRecordSink.prototype.write;
-    const write = vi
-      .spyOn(ManagedSessionRecordSink.prototype, 'write')
-      .mockImplementation(async function (
-        this: ManagedSessionRecordSink,
-        record,
-      ) {
-        if (
-          record.type === 'tool_result' &&
-          record.message?.parts?.some(
-            (part) => part.functionResponse?.name === 'skill',
-          )
-        )
-          throw new Error('Simulated Skill response commit failure');
-        return originalWrite.call(this, record);
+  it.each([undefined, ['published']])(
+    'recovers a large manual Skill call whose assistant committed before its response, disabled Skills: %j',
+    async (disabledSkills) => {
+      const server = await app(true);
+      const resources = LocalManagedSessionResourceStore.create({
+        runtimeBaseDir: state.root,
+        sessionKey: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          sessionId: SESSION_ID,
+        },
       });
-    state.model.mockImplementationOnce(async (input) => {
-      const call = {
-        name: 'skill',
-        callId: 'call-recover-skill',
-        args: { skill: 'published' },
-        isClientInitiated: true,
-        prompt_id: PROMPT_ID,
-      };
-      await input.toolTurn!.execute(
-        [call],
-        [
-          {
-            functionCall: { name: call.name, id: call.callId, args: call.args },
-          },
-        ],
-        'test-model',
-        input.signal,
+      const skillsRef = await resources.publish(
+        'managed-agent-skills',
+        Buffer.from(
+          JSON.stringify([
+            {
+              name: 'published',
+              description: 'Instructions',
+              body: 'RECOVERED_ORIGINAL_SKILL' + 'x'.repeat(400 * 1024),
+              model_invocable: false,
+            },
+          ]),
+        ),
       );
-      return { text: 'unreached', model: 'test-model' };
-    });
-    const prompt = [{ type: 'text', text: 'Load instructions' }];
-    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
-      .set('X-Qwen-Client-Id', created.body.clientId)
-      .send({
-        prompt,
-        promptId: PROMPT_ID,
-        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
-      })
-      .expect(202);
-    // The slow-host settle budget, not vitest's 1 s default: this poll flipped
-    // in CI on a loaded ecs host (#15579, run 40182849995) before the
-    // recovery-blocked state landed.
-    await vi.waitFor(
-      async () => {
-        const status = await headers(
-          supertest(server).get(`/session/${SESSION_ID}/status`),
-        ).set('X-Qwen-Client-Id', created.body.clientId);
-        expect(status.body.hasActivePrompt).toBe(false);
-        expect(status.body.recoveryBlocked).toBe(true);
-      },
-      { timeout: settleTimeoutMs() },
-    );
-    write.mockRestore();
-    await headers(supertest(server).post(`/session/${SESSION_ID}/detach`)).set(
-      'X-Qwen-Client-Id',
-      created.body.clientId,
-    );
-    let recovered: readonly unknown[] | undefined;
-    state.model.mockImplementationOnce(async (input) => {
-      recovered = input.resumeFromToolResults;
-      return { text: 'continued', model: 'test-model' };
-    });
-    const replacement = await app(true);
-    const loaded = await headers(
-      supertest(replacement).post(`/session/${SESSION_ID}/load`),
-    )
-      .send({
-        managedSessionStore: store(),
-        agentDefinition: identity,
-        driveRuntimeRecovery: true,
-      })
-      .expect(200);
-    await vi.waitFor(
-      () =>
-        expect(JSON.stringify(recovered)).toContain('RECOVERED_ORIGINAL_SKILL'),
-      { timeout: settleTimeoutMs() },
-    );
-    expect(JSON.stringify(recovered)).not.toContain('never ran');
-    expect(JSON.stringify(recovered)).toContain('Tool output truncated.');
-    expect(JSON.stringify(recovered).length).toBeLessThan(201000);
-    await vi.waitFor(
-      async () => {
-        const status = await headers(
-          supertest(replacement).get(`/session/${SESSION_ID}/status`),
-        ).set('X-Qwen-Client-Id', loaded.body.clientId);
-        expect(status.body.hasActivePrompt).toBe(false);
-        expect(status.body.recoveryBlocked).toBe(false);
-      },
-      { timeout: settleTimeoutMs() },
-    );
-  });
+      const identity = {
+        agentId: `agent_${'a'.repeat(32)}`,
+        revision: '1',
+        digest: 'b'.repeat(64),
+      };
+      const created = await headers(supertest(server).post('/session'))
+        .send({
+          sessionId: SESSION_ID,
+          sessionScope: 'thread',
+          managedSessionStore: store(),
+          agentDefinition: { ...identity, skillsRef },
+          toolProfile: 'hosted-workspace-files/1',
+        })
+        .expect(200);
+      const originalWrite = ManagedSessionRecordSink.prototype.write;
+      const write = vi
+        .spyOn(ManagedSessionRecordSink.prototype, 'write')
+        .mockImplementation(async function (
+          this: ManagedSessionRecordSink,
+          record,
+        ) {
+          if (
+            record.type === 'tool_result' &&
+            record.message?.parts?.some(
+              (part) => part.functionResponse?.name === 'skill',
+            )
+          )
+            throw new Error('Simulated Skill response commit failure');
+          return originalWrite.call(this, record);
+        });
+      state.model.mockImplementationOnce(async (input) => {
+        const call = {
+          name: 'skill',
+          callId: 'call-recover-skill',
+          args: { skill: 'published' },
+          isClientInitiated: true,
+          prompt_id: PROMPT_ID,
+        };
+        await input.toolTurn!.execute(
+          [call],
+          [
+            {
+              functionCall: {
+                name: call.name,
+                id: call.callId,
+                args: call.args,
+              },
+            },
+          ],
+          'test-model',
+          input.signal,
+        );
+        return { text: 'unreached', model: 'test-model' };
+      });
+      const prompt = [{ type: 'text', text: 'Load instructions' }];
+      await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+        .set('X-Qwen-Client-Id', created.body.clientId)
+        .send({
+          prompt,
+          promptId: PROMPT_ID,
+          disabledSkills,
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+        })
+        .expect(202);
+      // The slow-host settle budget, not vitest's 1 s default: this poll flipped
+      // in CI on a loaded ecs host (#15579, run 40182849995) before the
+      // recovery-blocked state landed.
+      await vi.waitFor(
+        async () => {
+          const status = await headers(
+            supertest(server).get(`/session/${SESSION_ID}/status`),
+          ).set('X-Qwen-Client-Id', created.body.clientId);
+          expect(status.body.hasActivePrompt).toBe(false);
+          expect(status.body.recoveryBlocked).toBe(true);
+        },
+        { timeout: settleTimeoutMs() },
+      );
+      write.mockRestore();
+      await headers(
+        supertest(server).post(`/session/${SESSION_ID}/detach`),
+      ).set('X-Qwen-Client-Id', created.body.clientId);
+      let recovered: readonly unknown[] | undefined;
+      state.model.mockImplementationOnce(async (input) => {
+        recovered = input.resumeFromToolResults;
+        return { text: 'continued', model: 'test-model' };
+      });
+      const replacement = await app(true);
+      const loaded = await headers(
+        supertest(replacement).post(`/session/${SESSION_ID}/load`),
+      )
+        .send({
+          managedSessionStore: store(),
+          agentDefinition: identity,
+          driveRuntimeRecovery: true,
+        })
+        .expect(200);
+      await vi.waitFor(() => expect(recovered).toBeDefined(), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(JSON.stringify(recovered)).not.toContain('never ran');
+      for (const text of ['RECOVERED_ORIGINAL_SKILL', 'Tool output truncated.'])
+        expect(JSON.stringify(recovered).includes(text)).toBe(!disabledSkills);
+      expect(
+        JSON.stringify(recovered).includes('is disabled for this Turn'),
+      ).toBe(disabledSkills !== undefined);
+      expect(JSON.stringify(recovered).length).toBeLessThan(201000);
+      await vi.waitFor(
+        async () => {
+          const status = await headers(
+            supertest(replacement).get(`/session/${SESSION_ID}/status`),
+          ).set('X-Qwen-Client-Id', loaded.body.clientId);
+          expect(status.body.hasActivePrompt).toBe(false);
+          expect(status.body.recoveryBlocked).toBe(false);
+        },
+        { timeout: settleTimeoutMs() },
+      );
+    },
+  );
 });

@@ -67,6 +67,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsHostInstructions() { return false; }
 
+    public default boolean supportsDisabledSkills() { return false; }
+
     public default boolean supportsPersonalMemory() { return false; }
 
     public default boolean supportsModelConfiguration() { return false; }

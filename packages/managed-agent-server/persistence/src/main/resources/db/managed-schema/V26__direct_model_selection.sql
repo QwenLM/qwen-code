@@ -1,4 +1,4 @@
--- Managed Agent schema V24: a model selected directly by the embedding host, the reasoning declaration
+-- Managed Agent schema V26: a model selected directly by the embedding host, the reasoning declaration
 -- of a selected model, and "none" as the reasoning effort that turns thinking off. "none" needs a
 -- declaration, because the Harness refuses it without one.
 -- Not marked compatible: an older server would change the model without clearing the grant, and would
