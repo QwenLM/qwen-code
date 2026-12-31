@@ -4403,6 +4403,7 @@ export const ChatEditor = memo(
         data-composer
         data-web-shell-composer
         data-web-shell-composer-variant={isSimple ? 'simple' : 'default'}
+        data-web-shell-cancel-armed={cancelArmed ? '' : undefined}
         data-web-shell-simple-voice-active={
           isSimple && voiceActive ? '' : undefined
         }

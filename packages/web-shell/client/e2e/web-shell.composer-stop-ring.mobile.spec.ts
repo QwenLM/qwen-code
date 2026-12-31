@@ -28,7 +28,7 @@ async function openSession(page: Page, testInfo: TestInfo) {
     }),
   );
   await expect(page.getByText('Loading...')).toHaveCount(0);
-  return { daemon, page };
+  return { daemon };
 }
 
 test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
@@ -45,6 +45,11 @@ test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
       .locator('span')
       .evaluate((icon) => getComputedStyle(icon, '::after').content);
   expect(await ringContent()).not.toBe('none');
+  expect(
+    await submit
+      .locator('span')
+      .evaluate((icon) => getComputedStyle(icon, '::after').width),
+  ).toBe('32px');
   await page.keyboard.press('Escape');
   await expect(submit).toHaveClass(/sendBtnArmed/);
   await expect.poll(ringContent).toBe('none');
@@ -54,6 +59,33 @@ test('mobile Esc confirmation pauses the stop activity ring @smoke', async ({
       daemon.requests.some((request) => request.path.endsWith('/cancel')),
     )
     .toBe(true);
+});
+
+test('mobile queued draft pauses its stop ring during Esc confirmation @smoke', async ({
+  page,
+}, testInfo) => {
+  const { daemon } = await openSession(page, testInfo);
+  const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+  await textarea.fill('start a turn');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await textarea.fill('keep this follow-up');
+  const stop = page.locator('[data-web-shell-composer-stop]');
+  const ringContent = () =>
+    stop
+      .locator('span')
+      .evaluate((icon) => getComputedStyle(icon, '::after').content);
+  await expect(stop).toBeVisible();
+  expect(await ringContent()).not.toBe('none');
+  await page.keyboard.press('Escape');
+  await expect.poll(ringContent).toBe('none');
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() =>
+      daemon.requests.some((request) => request.path.endsWith('/cancel')),
+    )
+    .toBe(true);
+  await expect(textarea).toHaveValue('keep this follow-up');
 });
 
 test('emitted stop ring CSS keeps the -webkit-mask fallback @smoke', async ({

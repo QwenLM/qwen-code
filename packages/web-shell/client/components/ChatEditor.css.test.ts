@@ -846,3 +846,75 @@ describe('Model picker selected row highlight', () => {
     expect(activeCheckIndex).toBeGreaterThan(genericHoverIndex);
   });
 });
+
+describe('Composer stop ring', () => {
+  const ringSelector = '.sendBtnRunning .stopIcon::after';
+  const ringEntries = entries((selector) => selector === ringSelector);
+
+  it('pins the ring to the running button with a paired mask', () => {
+    expect(
+      entries((selector) => selector === '.sendBtnRunning')[0]?.decls,
+    ).toContain('position: relative');
+    const ring = ringEntries.find((entry) => entry.at === '');
+    expect(ring?.selectors).toEqual([ringSelector]);
+    const decls = (ring?.decls ?? []).map(tidy);
+    expect(decls).toEqual(
+      expect.arrayContaining([
+        "content: ''",
+        'position: absolute',
+        'inset: 2px',
+        'border-radius: 50%',
+        'pointer-events: none',
+        'background: conic-gradient(transparent 45%, currentColor)',
+        'animation: sendBtnLoadingSpin 2.2s linear infinite',
+      ]),
+    );
+    const webkitMask = decls.find((decl) => decl.startsWith('-webkit-mask:'));
+    const standardMask = decls.find((decl) => decl.startsWith('mask:'));
+    expect(webkitMask).toBeDefined();
+    expect(standardMask).toBeDefined();
+    const webkitValue = webkitMask!.slice('-webkit-mask:'.length).trim();
+    expect(webkitValue).not.toBe('');
+    expect(webkitValue).toBe(standardMask!.slice('mask:'.length).trim());
+  });
+
+  it('hides the ring while Esc confirmation is armed', () => {
+    const hidden = entries(
+      (selector) =>
+        selector.endsWith('.stopIcon::after') &&
+        (selector.includes('.sendBtnArmed') ||
+          selector.includes('data-web-shell-cancel-armed')),
+    );
+    expect(sorted(hidden)).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.sendBtnArmed .stopIcon::after',
+          '.editorShell[data-web-shell-cancel-armed] .stopIcon::after',
+        ],
+        decls: ['content: none'],
+      },
+    ]);
+  });
+
+  it('keeps the ring visible for reduced motion and forced colors', () => {
+    expect(
+      ringEntries.find(
+        (entry) => entry.at === '@media (prefers-reduced-motion: reduce)',
+      ),
+    ).toEqual({
+      at: '@media (prefers-reduced-motion: reduce)',
+      selectors: [ringSelector],
+      decls: ['animation: none', 'background: currentColor'],
+    });
+    expect(
+      ringEntries.find(
+        (entry) => entry.at === '@media (forced-colors: active)',
+      ),
+    ).toEqual({
+      at: '@media (forced-colors: active)',
+      selectors: [ringSelector],
+      decls: ['forced-color-adjust: none', 'background: ButtonText'],
+    });
+  });
+});

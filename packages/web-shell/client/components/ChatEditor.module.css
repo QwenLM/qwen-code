@@ -3322,7 +3322,7 @@
   background: currentColor;
 }
 
-.stopIcon::after {
+.sendBtnRunning .stopIcon::after {
   content: '';
   position: absolute;
   inset: 2px;
@@ -3342,14 +3342,22 @@
   animation: sendBtnLoadingSpin 2.2s linear infinite;
 }
 
-.sendBtnArmed .stopIcon::after {
+.sendBtnArmed .stopIcon::after,
+.editorShell[data-web-shell-cancel-armed] .stopIcon::after {
   content: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stopIcon::after {
+  .sendBtnRunning .stopIcon::after {
     animation: none;
     background: currentColor;
+  }
+}
+
+@media (forced-colors: active) {
+  .sendBtnRunning .stopIcon::after {
+    forced-color-adjust: none;
+    background: ButtonText;
   }
 }
 
