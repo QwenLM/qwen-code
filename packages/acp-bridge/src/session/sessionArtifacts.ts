@@ -1678,6 +1678,12 @@ export class SessionArtifactStore {
     });
   }
 
+  private canPersistSnapshots(): boolean {
+    // A private store only sees part of the child's artifacts; writing its
+    // filtered view back would replace the child's record and drop the rest.
+    return this.allowWorkspaceArtifacts;
+  }
+
   async recordSnapshot(): Promise<string[]> {
     const persistence = this.persistence;
     if (!persistence) {
@@ -1685,9 +1691,7 @@ export class SessionArtifactStore {
         'artifact persistence unavailable; restored artifacts not snapshotted',
       ];
     }
-    // A private store only sees part of the child's artifacts; writing its
-    // filtered view back would replace the child's record and drop the rest.
-    if (!this.allowWorkspaceArtifacts) {
+    if (!this.canPersistSnapshots()) {
       return [];
     }
     return this.enqueue(async () => {
@@ -1984,7 +1988,8 @@ export class SessionArtifactStore {
   }
 
   private async maybeRecordSnapshot(recordedAt: string): Promise<void> {
-    if (!this.persistence || !this.allowWorkspaceArtifacts) return;
+    const persistence = this.persistence;
+    if (!persistence || !this.canPersistSnapshots()) return;
     this.durableEventsSinceSnapshot++;
     const snapshotThreshold =
       SNAPSHOT_AFTER_DURABLE_EVENTS *
@@ -1997,7 +2002,7 @@ export class SessionArtifactStore {
     }
     const sequence = this.persistenceSeq + 1;
     try {
-      await this.persistence.recordSnapshot(
+      await persistence.recordSnapshot(
         this.buildSnapshotPayload(recordedAt, sequence),
       );
       this.persistenceSeq = sequence;
