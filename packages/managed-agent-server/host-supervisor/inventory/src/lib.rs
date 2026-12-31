@@ -34,6 +34,7 @@ pub struct Stamp {
 #[derive(PartialEq, Eq)]
 pub struct Root {
     pub before: Stamp,
+    /// Equal to `before` by construction; kept for the D65 adapter projection.
     pub after: Stamp,
     pub marker: Stamp,
     pub bytes: Vec<u8>,
@@ -42,6 +43,7 @@ pub struct Root {
 #[derive(PartialEq, Eq)]
 pub struct Scan {
     pub before: Stamp,
+    /// Equal to `before` by construction; kept for the D65 adapter projection.
     pub after: Stamp,
     pub roots: BTreeMap<String, Root>,
 }
