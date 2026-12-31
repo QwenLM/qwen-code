@@ -117,6 +117,14 @@ export interface PendingTranscriptToolCall {
   readonly toolLifecycleExecutionId?: string;
 }
 
+function pendingBuiltinName(pending: PendingTranscriptToolCall) {
+  const target = pending.resolvedToolName;
+  return target
+    ? (resolveBuiltinToolName(target) ??
+        resolveBuiltinToolName(target.toLowerCase()))
+    : resolveBuiltinToolName(pending.toolName);
+}
+
 const MAX_AMBIGUOUS_IDS = 32;
 const MAX_AMBIGUOUS_ID_LENGTH = 128;
 
@@ -2186,14 +2194,11 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         );
         return;
       }
-      const agents = [...this.pendingToolCalls.values()].filter((pending) => {
-        const name =
-          pending.resolvedToolName?.toLowerCase() ?? pending.toolName;
-        return (
+      const agents = [...this.pendingToolCalls.values()].filter(
+        (pending) =>
           (pending.rawCallId ?? pending.callId) === payload['callId'] &&
-          resolveBuiltinToolName(name) === ToolNames.AGENT
-        );
-      });
+          pendingBuiltinName(pending) === ToolNames.AGENT,
+      );
       if (agents.length > 1) {
         this.report(
           'ambiguous_tool_call_correlation',
@@ -2535,11 +2540,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       )
         return pending;
       const builtin = resolveBuiltinToolName(toolName);
-      if (
-        builtin &&
-        resolveBuiltinToolName(pending.resolvedToolName ?? pending.toolName) ===
-          builtin
-      ) {
+      if (builtin && pendingBuiltinName(pending) === builtin) {
         alias ??= pending;
       }
     }

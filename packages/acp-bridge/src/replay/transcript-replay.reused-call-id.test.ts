@@ -33,12 +33,12 @@ function replay(includeTiming = false) {
   }
   return {
     project,
-    start(id = 'X', name = 'skill') {
+    start(id = 'X', name = 'skill', target = 'target') {
       return project({
         type: 'assistant',
         message: {
           role: 'model',
-          parts: [{ functionCall: { id, name, args: { name: 'target' } } }],
+          parts: [{ functionCall: { id, name, args: { name: target } } }],
         },
       });
     },
@@ -173,24 +173,23 @@ describe('recorded call id reuse', () => {
   );
 
   it('recognizes a deferred Agent with a mixed-case target after a page split', () => {
-    const page = replay();
+    const page = replay(true);
     page.start();
-    page.project({
-      type: 'assistant',
-      message: {
-        role: 'model',
-        parts: [
-          {
-            functionCall: {
-              name: 'tool_call',
-              id: 'X',
-              args: { name: 'Agent' },
-            },
-          },
-        ],
-      },
-    });
+    page.start('X', 'tool_call', 'aGeNt');
     page.nextPage();
+    expect(
+      page.project({
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': EVENT_TOOL_CALL,
+            call_id: 'X',
+            function_name: 'agent',
+            duration_ms: 23,
+          },
+        },
+      }),
+    ).toMatchObject({ _meta: { timing: { callId: 'X:2' } } });
     expect(
       page.project({
         subtype: 'agent_session_ready',
@@ -199,6 +198,23 @@ describe('recorded call id reuse', () => {
     ).toMatchObject({ toolCallId: 'X:2' });
     expect(page.result('X', 'tool_call')).toMatchObject({ toolCallId: 'X:2' });
     page.result();
+    expect(page.finish()).toEqual([]);
+    expect(page.diagnostics).toEqual([]);
+  });
+
+  it('prefers an exact name before matching a case-folded deferred builtin', () => {
+    const page = replay(true);
+    page.start('X', 'tool_call', 'AGENT');
+    page.start('X', 'agent');
+    expect(page.result('X', 'agent')).toMatchObject({ toolCallId: 'X:2' });
+    page.nextPage();
+    expect(
+      page.project({
+        subtype: 'agent_session_ready',
+        systemPayload: { callId: 'X', subagentSessionReady: true },
+      }),
+    ).toMatchObject({ toolCallId: 'X' });
+    expect(page.result('X', 'agent')).toMatchObject({ toolCallId: 'X' });
     expect(page.finish()).toEqual([]);
     expect(page.diagnostics).toEqual([]);
   });
