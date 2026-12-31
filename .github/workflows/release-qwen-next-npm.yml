@@ -1,6 +1,17 @@
 name: 'Release Qwen Code Next (npm)'
 
+run-name: "Release Qwen Code Next (npm) ${{ inputs.version || format('PR #{0} dry run', github.event.pull_request.number) }}"
+
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/release-qwen-next-npm.yml'
+      - 'esbuild.config.js'
+      - 'scripts/build-qwen-next-bundle.mjs'
+      - 'scripts/cli-entry.js'
+      - 'scripts/copy_bundle_assets.js'
+      - 'scripts/prepare-package.js'
+      - 'packages/qwen/src/serve/serve-host.ts'
   workflow_dispatch:
     inputs:
       version:
@@ -27,8 +38,8 @@ permissions:
   contents: 'read'
 
 concurrency:
-  group: 'release-qwen-next-npm'
-  cancel-in-progress: false
+  group: "${{ github.event_name == 'workflow_dispatch' && 'release-qwen-next-npm' || format('release-qwen-next-npm-pr-{0}', github.event.pull_request.number) }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 jobs:
   build:
@@ -48,11 +59,21 @@ jobs:
       - name: 'Validate release inputs'
         id: 'validate'
         env:
-          VERSION: '${{ inputs.version }}'
-          NPM_TAG: '${{ inputs.npm_tag }}'
-          DRY_RUN: '${{ inputs.dry_run }}'
+          INPUT_VERSION: '${{ inputs.version }}'
+          INPUT_NPM_TAG: '${{ inputs.npm_tag }}'
+          INPUT_DRY_RUN: '${{ inputs.dry_run }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: |-
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
+            VERSION="1.0.0-beta.${PR_NUMBER}"
+            NPM_TAG='next'
+            DRY_RUN='true'
+          else
+            VERSION="${INPUT_VERSION}"
+            NPM_TAG="${INPUT_NPM_TAG}"
+            DRY_RUN="${INPUT_DRY_RUN}"
+          fi
           [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(beta|next|rc)\.(0|[1-9][0-9]*)$ ]] || {
             echo "::error::Invalid prerelease version: ${VERSION} (expected X.Y.Z-(beta|next|rc).N)"
             exit 1
@@ -234,6 +255,7 @@ jobs:
           path: '${{ runner.temp }}/qwen-next-npm-release'
           if-no-files-found: 'error'
           retention-days: 7
+          overwrite: true
 
       - name: 'Dry-run npm publish check'
         if: "${{ steps.validate.outputs.is_dry_run == 'true' }}"
@@ -249,7 +271,7 @@ jobs:
     timeout-minutes: 20
     environment:
       name: 'production-release'
-    if: "github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && needs.build.outputs.is_dry_run == 'false'"
+    if: "github.event_name == 'workflow_dispatch' && github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && needs.build.outputs.is_dry_run == 'false'"
     permissions:
       contents: 'read'
       id-token: 'write'

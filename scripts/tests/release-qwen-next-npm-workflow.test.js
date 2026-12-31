@@ -24,10 +24,20 @@ const workflow = parse(rawWorkflow);
 const PINNED_ACTION_RE = /^[\w.-]+(?:\/[\w.-]+)+@[0-9a-f]{40}$/;
 
 describe('release-qwen-next-npm workflow', () => {
-  it('triggers only on workflow_dispatch with dry_run defaulting to true', () => {
-    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
-    expect(rawWorkflow).not.toContain('pull_request');
+  it('triggers on path-filtered pull_request dry runs and workflow_dispatch with dry_run defaulting to true', () => {
+    expect(Object.keys(workflow.on).sort()).toEqual([
+      'pull_request',
+      'workflow_dispatch',
+    ]);
     expect(rawWorkflow).not.toContain('\n  push:');
+    expect(workflow.on.pull_request.paths).toEqual(
+      expect.arrayContaining([
+        '.github/workflows/release-qwen-next-npm.yml',
+        'scripts/build-qwen-next-bundle.mjs',
+        'scripts/cli-entry.js',
+        'scripts/prepare-package.js',
+      ]),
+    );
 
     const { inputs } = workflow.on.workflow_dispatch;
     expect(inputs.version).toMatchObject({
@@ -50,8 +60,9 @@ describe('release-qwen-next-npm workflow', () => {
     });
     expect(workflow.permissions).toEqual({ contents: 'read' });
     expect(workflow.concurrency).toEqual({
-      group: 'release-qwen-next-npm',
-      'cancel-in-progress': false,
+      group:
+        "${{ github.event_name == 'workflow_dispatch' && 'release-qwen-next-npm' || format('release-qwen-next-npm-pr-{0}', github.event.pull_request.number) }}",
+      'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
     });
   });
 
@@ -179,6 +190,9 @@ describe('release-qwen-next-npm workflow', () => {
       contents: 'read',
       'id-token': 'write',
     });
+    expect(workflow.jobs.publish.if).toContain(
+      "github.event_name == 'workflow_dispatch'",
+    );
     expect(workflow.jobs.publish.if).toContain(
       "github.repository == 'QwenLM/qwen-code'",
     );
