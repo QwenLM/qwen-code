@@ -21,20 +21,27 @@ const item = (text: string) =>
 const first = { sessionId: 'a', displayName: 'Alpha' };
 const second = { sessionId: 'b', displayName: 'Beta' };
 
-async function setup() {
+async function setup({
+  session1Tabs = [],
+}: { session1Tabs?: readonly Record<string, unknown>[] } = {}) {
   mockConnection.capabilities.features = [
     'session_side_task',
     'session_archive',
     'session_archive_idle_guard',
   ];
   const more = vi.fn(async () => ({
-    sessions: [first, second],
+    sessions: [second],
     nextCursor: 'opaque',
   }));
   mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
     async (
       _cwd: string,
-      options?: { sourceId?: string; cursor?: string; archiveState?: string },
+      options?: {
+        pageSize?: number;
+        sourceId?: string;
+        cursor?: string;
+        archiveState?: string;
+      },
     ) => {
       if (options?.archiveState !== 'active' || !options.sourceId)
         return { sessions: [] };
@@ -48,24 +55,51 @@ async function setup() {
   window.localStorage.setItem(
     'qwen-code-web-shell-right-panel-state',
     JSON.stringify({
-      '/tmp/project\0session-1': open,
+      '/tmp/project\0session-1':
+        session1Tabs.length > 0
+          ? {
+              open: true,
+              tabs: session1Tabs,
+              activeTabId: session1Tabs[0]!.id,
+            }
+          : open,
       '/tmp/project\0session-2': open,
     }),
   );
   const { rerender } = renderApp();
   await flush();
-  const trigger = Array.from(
-    document.querySelectorAll(
-      '[data-testid="right-panel-empty-actions"] button',
-    ),
-  ).find((row) => row.textContent?.includes('Side task'))!;
-  act(() => {
-    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-  });
-  await flush();
-  expect(item('Alpha')).toBeDefined();
+  if (session1Tabs.length === 0) {
+    const trigger = Array.from(
+      document.querySelectorAll(
+        '[data-testid="right-panel-empty-actions"] button',
+      ),
+    ).find((row) => row.textContent?.includes('Side task'))!;
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    await flush();
+    expect(item('Alpha')).toBeDefined();
+  }
   return { more, rerender };
 }
+
+it('deduplicates a session returned again on a continuation page', async () => {
+  const { more } = await setup();
+  more.mockResolvedValueOnce({ sessions: [first, second] });
+  await act(async () => item('Load more')!.click());
+  await flush();
+  expect(
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+  ).toEqual(['Alpha', 'Beta']);
+});
+
+it('requests 50-row pages so continuation remains reachable', async () => {
+  await setup();
+  const call = vi
+    .mocked(mockWorkspace.client.listWorkspaceSessionsPage)
+    .mock.calls.find(([, options]) => options?.sourceId === 'session-1');
+  expect(call?.[1]?.pageSize).toBe(50);
+});
 
 it('retains results on failure, retries the same page once and stops a repeated cursor', async () => {
   const { more } = await setup();
@@ -137,6 +171,104 @@ it.each(['archive', 'restore'])(
     expect(titles()).toEqual(['Alpha', 'Beta']);
   },
 );
+
+it('cleans an archived side-task tab after switching parents mid-request', async () => {
+  const childId = first.sessionId;
+  const tab = {
+    id: 'side-task:alpha',
+    kind: 'side_task',
+    title: 'Alpha',
+    sessionId: childId,
+    parentSessionId: 'session-1',
+    workspaceCwd: '/tmp/project',
+  };
+  const detailsKey = 'qwen-code-web-shell-details-children';
+  window.localStorage.setItem(
+    detailsKey,
+    JSON.stringify({ 'session-1': { 'question-1': childId } }),
+  );
+  const { rerender } = await setup({ session1Tabs: [tab] });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const archiveSessionsData = vi.fn(async () => {
+    await pending;
+    return {
+      archived: [childId],
+      alreadyArchived: [],
+      resolvedConflicts: [],
+      notFound: [],
+      errors: [],
+    };
+  });
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    archiveSessionsData,
+  });
+  const props = testState.latestArtifactPanelProps!;
+  const done = props.onArchiveSideTasks!(props.sideTasks!);
+  expect(archiveSessionsData).toHaveBeenCalledOnce();
+  mockConnection.sessionId = 'session-2';
+  rerender();
+  await flush();
+  await act(async () => {
+    release();
+    await done;
+  });
+  await flush();
+  mockConnection.sessionId = 'session-1';
+  rerender();
+  await flush();
+  expect(testState.latestArtifactPanelProps?.tabs).toEqual([]);
+  const saved = JSON.parse(
+    window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+      '{}',
+  );
+  expect(saved['/tmp/project\0session-1']?.tabs).toEqual([]);
+  const details = JSON.parse(window.localStorage.getItem(detailsKey) ?? '{}');
+  expect(details['session-1']).toBeUndefined();
+});
+
+it('drops a stale continuation cursor when the refreshed first page fails', async () => {
+  await setup();
+  let failFirstPage = false;
+  const list = vi.mocked(mockWorkspace.client.listWorkspaceSessionsPage);
+  const original = list.getMockImplementation()!;
+  list.mockImplementation(async (cwd, options) => {
+    if (
+      failFirstPage &&
+      options?.archiveState === 'active' &&
+      options?.sourceId === 'session-1' &&
+      !options.cursor
+    ) {
+      throw new Error('offline');
+    }
+    return original(cwd, options);
+  });
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    archiveSessionsData: vi.fn(async () => ({
+      archived: [first.sessionId],
+      alreadyArchived: [],
+      resolvedConflicts: [],
+      notFound: [],
+      errors: [],
+    })),
+  });
+  failFirstPage = true;
+  const props = testState.latestArtifactPanelProps!;
+  await act(async () => {
+    await props.onArchiveSideTasks!(props.sideTasks!);
+    await flush();
+  });
+  expect(testState.latestArtifactPanelProps?.sideTaskMore).toBeUndefined();
+  expect(
+    list.mock.calls.filter(
+      ([, options]) => options?.sourceId === 'session-1' && options.cursor,
+    ),
+  ).toEqual([]);
+});
 
 it('discards a late page after switching parents', async () => {
   const { more, rerender } = await setup();

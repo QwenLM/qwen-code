@@ -12,6 +12,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonPromptSettledListener } from '../../daemon/session/types';
 import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import {
   cleanupReact,
@@ -83,38 +84,86 @@ function publish(...rows: DaemonSessionLiveState[]) {
   });
 }
 const archiveTasks = vi.fn();
-function panel(open = true, parent = 'parent', archive = false) {
+function panel(
+  open = true,
+  parent = 'parent',
+  archive = false,
+  more?: { loading: boolean; failed: boolean; load: () => void },
+  portalRoot?: HTMLElement,
+) {
+  const content = (
+    <ArtifactPanel
+      artifacts={[]}
+      tabs={open ? [tab] : []}
+      activeTabId={open ? 'tab' : null}
+      reviewChanges={[]}
+      selectedReviewPath={null}
+      currentSessionId={parent}
+      workspaceCwd="/w"
+      sideTaskAvailable
+      sideTaskLiveStateEnabled
+      sideTaskMore={more}
+      sideTasks={[
+        { ...child, archivable: true },
+        { ...child, sessionId: 'other', title: 'Other', archivable: true },
+        {
+          ...child,
+          sessionId: 'foreign',
+          workspaceCwd: '/other',
+          title: 'Foreign',
+        },
+      ]}
+      onCreateSideTask={vi.fn()}
+      onArchiveSideTasks={archive ? archiveTasks : undefined}
+      onSelectTab={vi.fn()}
+      onCloseTab={vi.fn()}
+      onOpenFilePreview={vi.fn()}
+      onClose={vi.fn()}
+    />
+  );
   return (
     <I18nProvider language="en">
-      <ArtifactPanel
-        artifacts={[]}
-        tabs={open ? [tab] : []}
-        activeTabId={open ? 'tab' : null}
-        reviewChanges={[]}
-        selectedReviewPath={null}
-        currentSessionId={parent}
-        workspaceCwd="/w"
-        sideTaskAvailable
-        sideTaskLiveStateEnabled
-        sideTasks={[
-          { ...child, archivable: true },
-          { ...child, sessionId: 'other', title: 'Other', archivable: true },
-          {
-            ...child,
-            sessionId: 'foreign',
-            workspaceCwd: '/other',
-            title: 'Foreign',
-          },
-        ]}
-        onCreateSideTask={vi.fn()}
-        onArchiveSideTasks={archive ? archiveTasks : undefined}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onOpenFilePreview={vi.fn()}
-        onClose={vi.fn()}
-      />
+      {portalRoot ? (
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          {content}
+        </WebShellPortalRootContext.Provider>
+      ) : (
+        content
+      )}
     </I18nProvider>
   );
+}
+function openSideTaskMenu(root: HTMLElement) {
+  const trigger = Array.from(root.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Side task'),
+  )!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  });
+}
+function pressKey(target: HTMLElement, key: string, shiftKey = false) {
+  act(() => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key,
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+}
+function pointerEvent(type: string, props: MouseEventInit = {}) {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    clientX: 1,
+    clientY: 1,
+    ...props,
+  });
+  Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+  return event;
 }
 const icon = '[data-web-shell-session-status-icon]';
 function status() {
@@ -122,6 +171,399 @@ function status() {
     .querySelector(`[role="tab"] ${icon}`)
     ?.getAttribute('data-web-shell-session-status-icon');
 }
+it('bridges Tab focus between rows, search, status and back', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const select = document.querySelector<HTMLSelectElement>('select')!;
+  act(() => row.focus());
+  expect(document.activeElement).toBe(row);
+  pressKey(row, 'Tab');
+  expect(document.activeElement).toBe(search);
+  pressKey(search, 'Tab');
+  expect(document.activeElement).toBe(select);
+  pressKey(select, 'Tab');
+  expect(document.activeElement).toBe(row);
+  pressKey(row, 'Tab', true);
+  expect(document.activeElement).toBe(select);
+  pressKey(select, 'Tab', true);
+  expect(document.activeElement).toBe(search);
+  pressKey(search, 'Tab', true);
+  expect(document.activeElement).toBe(row);
+});
+
+it('keeps filter focus while hover opens a task submenu and leaves the row', async () => {
+  const root = mountReact(panel(false, 'parent', true));
+  openSideTaskMenu(root);
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => search.focus());
+  act(() => row.dispatchEvent(pointerEvent('pointermove')));
+  expect(document.activeElement).toBe(search);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  expect(
+    Array.from(document.querySelectorAll('[role="menuitem"]')).some((item) =>
+      item.textContent?.includes('Open'),
+    ),
+  ).toBe(true);
+  expect(document.activeElement).toBe(search);
+  const submenu = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menu"]'),
+  ).find((menu) => menu.textContent?.includes('Open'))!;
+  act(() =>
+    submenu.dispatchEvent(
+      new MouseEvent('mouseout', {
+        bubbles: true,
+        relatedTarget: document.body,
+      }),
+    ),
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  expect(document.body.contains(submenu)).toBe(true);
+  expect(document.activeElement).toBe(search);
+  act(() =>
+    row.dispatchEvent(
+      pointerEvent('pointerout', { relatedTarget: document.body }),
+    ),
+  );
+  expect(document.activeElement).toBe(search);
+});
+
+it('moves focus into an open submenu without dismissing it', async () => {
+  const root = mountReact(panel(false, 'parent', true));
+  openSideTaskMenu(root);
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => search.focus());
+  act(() => row.dispatchEvent(pointerEvent('pointermove')));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  const openItem = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Open'))!;
+  act(() => openItem.dispatchEvent(pointerEvent('pointermove')));
+  expect(document.activeElement).toBe(openItem);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  expect(document.body.contains(openItem)).toBe(true);
+});
+
+it('keeps keyboard Tab inside an open submenu', async () => {
+  const root = mountReact(panel(false, 'parent', true));
+  openSideTaskMenu(root);
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  await act(async () => {
+    row.click();
+    await Promise.resolve();
+  });
+  const openItem = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Open'))!;
+  act(() => openItem.focus());
+  expect(document.activeElement).toBe(openItem);
+  pressKey(openItem, 'Tab');
+  expect(document.activeElement).toBe(openItem);
+  pressKey(openItem, 'Tab', true);
+  expect(document.activeElement).toBe(openItem);
+});
+
+it('ignores Escape while the filter input is composing with a submenu open', async () => {
+  const root = mountReact(panel(false, 'parent', true));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => input.focus());
+  act(() => row.dispatchEvent(pointerEvent('pointermove')));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
+  const composing = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(composing, 'isComposing', { value: true });
+  act(() => input.dispatchEvent(composing));
+  expect(composing.defaultPrevented).toBe(false);
+  expect(composing.key).toBe('Escape');
+  expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
+  const escape = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => input.dispatchEvent(escape));
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+});
+
+it('does not blur a composing filter input when hovering a row', () => {
+  const root = mountReact(panel(false, 'parent', true));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  let blurred = false;
+  input.addEventListener('blur', () => {
+    blurred = true;
+  });
+  act(() => {
+    input.focus();
+    input.dispatchEvent(
+      new Event('compositionstart', { bubbles: true, composed: true }),
+    );
+    row.dispatchEvent(pointerEvent('pointermove'));
+  });
+  expect(blurred).toBe(false);
+  expect(document.activeElement).toBe(input);
+  act(() =>
+    input.dispatchEvent(
+      new Event('compositionend', { bubbles: true, composed: true }),
+    ),
+  );
+});
+
+it('allows hover after a WebKit keyCode 229 submit keydown', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => {
+    input.focus();
+    input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    input.dispatchEvent(new Event('compositionend', { bubbles: true }));
+  });
+  const submit = new KeyboardEvent('keydown', {
+    key: 'Enter',
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(submit, 'keyCode', { value: 229 });
+  act(() => input.dispatchEvent(submit));
+  const move = pointerEvent('pointermove');
+  act(() => row.dispatchEvent(move));
+  expect(move.defaultPrevented).toBe(false);
+});
+
+it('cancels a pending submenu hover open when composition starts', async () => {
+  const root = mountReact(panel(false, 'parent', true));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => input.focus());
+  act(() => row.dispatchEvent(pointerEvent('pointermove')));
+  act(() =>
+    input.dispatchEvent(
+      new Event('compositionstart', { bubbles: true, composed: true }),
+    ),
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
+  expect(document.activeElement).toBe(input);
+  act(() =>
+    input.dispatchEvent(
+      new Event('compositionend', { bubbles: true, composed: true }),
+    ),
+  );
+  act(() => row.dispatchEvent(pointerEvent('pointermove')));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
+  expect(document.activeElement).toBe(input);
+});
+
+it('lets hover focus rows after the filter blurred to nothing', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => input.focus());
+  act(() => input.blur());
+  act(() => row.dispatchEvent(pointerEvent('pointermove')));
+  expect(document.activeElement).toBe(row);
+});
+
+it('resets filters after closing and reopening the menu', async () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const select = document.querySelector<HTMLSelectElement>('select')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, 'bu');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    select.value = 'error';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  });
+  openSideTaskMenu(root);
+  const nextInput = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const nextSelect = document.querySelector<HTMLSelectElement>('select')!;
+  expect(nextInput).not.toBe(input);
+  expect(nextInput.value).toBe('');
+  expect(nextSelect.value).toBe('');
+});
+
+it('does not close the menu if focus enters the filter before the close timer', async () => {
+  const root = mountReact(panel(false, 'parent', true));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => input.focus());
+  act(() => row.dispatchEvent(pointerEvent('pointermove')));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  const openItem = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Open'))!;
+  const submenu = openItem.closest<HTMLElement>('[role="menu"]')!;
+  act(() => openItem.dispatchEvent(pointerEvent('pointermove')));
+  expect(document.activeElement).toBe(openItem);
+  act(() =>
+    submenu.dispatchEvent(
+      new MouseEvent('mouseout', {
+        bubbles: true,
+        relatedTarget: document.body,
+      }),
+    ),
+  );
+  act(() => input.focus());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  expect(document.querySelector('[role="menu"]')).not.toBeNull();
+});
+
+it('keeps filter focus inside a shadow-DOM portal', () => {
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const portal = document.createElement('div');
+  shadow.appendChild(portal);
+  document.body.appendChild(host);
+  try {
+    const root = mountReact(panel(false, 'parent', false, undefined, portal));
+    openSideTaskMenu(root);
+    const input = portal.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    const row = portal.querySelector<HTMLElement>('[role="menuitem"]')!;
+    act(() => input.focus());
+    act(() => row.dispatchEvent(pointerEvent('pointermove')));
+    expect(shadow.activeElement).toBe(input);
+  } finally {
+    host.remove();
+  }
+});
+
+it('allows programmatic focus of a menu item while filtering', () => {
+  const load = vi.fn();
+  const root = mountReact(
+    panel(false, 'parent', false, { loading: false, failed: true, load }),
+  );
+  openSideTaskMenu(root);
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const retry = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((row) => row.textContent?.includes('Load more'))!;
+  act(() => search.focus());
+  act(() => retry.focus());
+  expect(document.activeElement).toBe(retry);
+  pressKey(retry, 'Enter');
+  expect(load).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(search);
+});
+
+it('returns focus to search after keyboard activating Load more', () => {
+  const load = vi.fn();
+  const root = mountReact(
+    panel(false, 'parent', false, { loading: false, failed: false, load }),
+  );
+  openSideTaskMenu(root);
+  const search = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const more = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((row) => row.textContent?.trim() === 'Load more')!;
+  act(() => more.focus());
+  pressKey(more, 'Enter');
+  expect(load).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(search);
+});
+
+it('resets filters when the parent changes while the menu is open', () => {
+  const root = mountReact(panel(false));
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const select = document.querySelector<HTMLSelectElement>('select')!;
+  act(() => {
+    select.value = 'error';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, 'bu');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(input.value).toBe('bu');
+  expect(select.value).toBe('error');
+  rerenderReact(root, panel(false, 'other-parent'));
+  const resetInput = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const resetSelect = document.querySelector<HTMLSelectElement>('select')!;
+  expect(resetInput).not.toBe(input);
+  expect(resetInput.value).toBe('');
+  expect(resetSelect.value).toBe('');
+});
+
 it('combines title and live status without archiving hidden rows', () => {
   publish(
     live({ hasTurnError: true }),

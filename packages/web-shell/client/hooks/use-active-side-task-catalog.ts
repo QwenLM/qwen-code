@@ -13,7 +13,7 @@ import {
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { SideTaskListItem } from '../components/artifacts/ArtifactPanel';
 import {
-  SESSION_LIST_PAGE_SIZE,
+  SIDE_TASK_PAGE_SIZE,
   WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
 } from '../constants/sessions';
 import { useI18n } from '../i18n';
@@ -118,14 +118,14 @@ export function useActiveSideTaskCatalog({
           routeKind,
           workspaceCwd,
           options: {
-            pageSize: SESSION_LIST_PAGE_SIZE,
+            pageSize: SIDE_TASK_PAGE_SIZE,
             archiveState: 'active',
             sourceType: WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
             sourceId: parentSessionId,
             ...(cursor ? { cursor } : {}),
           },
         },
-        { fresh: true },
+        { fresh: true, bypassRetry: true },
       )
         .then((page) => {
           if (request !== generation.current) return;
@@ -160,12 +160,22 @@ export function useActiveSideTaskCatalog({
         })
         .catch(() => {
           if (request !== generation.current) return;
-          setCatalog((previous) => ({
-            ...previous,
-            loaded: true,
-            generation: request,
-            pageFailed: Boolean(cursor),
-          }));
+          setCatalog((previous) =>
+            cursor
+              ? {
+                  ...previous,
+                  loaded: true,
+                  generation: request,
+                  pageFailed: true,
+                }
+              : {
+                  ...previous,
+                  loaded: true,
+                  generation: request,
+                  nextCursor: undefined,
+                  pageFailed: false,
+                },
+          );
         });
     },
     [client, enabled, panelOpen, parentSessionId, routeKind, t, workspaceCwd],
@@ -174,10 +184,13 @@ export function useActiveSideTaskCatalog({
   const owner = useRef({ client, scopeKey });
   useLayoutEffect(() => {
     owner.current = { client, scopeKey };
+  }, [client, scopeKey]);
+  useLayoutEffect(() => {
     setCatalog(empty);
+    if (!enabled) return;
     optimisticIds.current.clear();
     seen.current.clear();
-  }, [client, enabled, parentSessionId, routeKind, scopeKey, workspaceCwd]);
+  }, [enabled, parentSessionId, scopeKey, workspaceCwd]);
   useLayoutEffect(
     () => () => {
       generation.current += 1;

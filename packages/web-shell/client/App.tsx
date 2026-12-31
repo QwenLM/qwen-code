@@ -14432,7 +14432,10 @@ export function App({
           ...results.flatMap((result) => result.archived),
           ...results.flatMap((result) => result.alreadyArchived),
         ]);
-        if (archived.size > 0 && refreshSideTaskCatalog()) {
+        if (archived.size > 0) {
+          // The hook refuses stale-scope reloads; tab and binding cleanup
+          // belongs to the archived ids regardless of the current session.
+          refreshSideTaskCatalog();
           for (const sessionId of archived) {
             optimisticSideTaskIdsRef.current.delete(sessionId);
           }
@@ -14517,7 +14520,8 @@ export function App({
           ...results.flatMap((result) => result.unarchived),
           ...results.flatMap((result) => result.alreadyActive),
         ]);
-        if (restored.size > 0 && refreshSideTaskCatalog()) {
+        if (restored.size > 0) {
+          refreshSideTaskCatalog();
           refreshSideTaskArchive(restored);
         }
         const errorMessages = [

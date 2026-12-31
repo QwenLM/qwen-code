@@ -104,9 +104,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import {
@@ -159,7 +156,13 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
-import { navigateSideTaskHistory, SideTaskHistory } from './SideTaskHistory';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
+import {
+  navigateSideTaskHistory,
+  shouldKeepSideTaskMenuOpen,
+  SideTaskHistory,
+} from './SideTaskHistory';
+import { SideTaskSubMenu } from './SideTaskSubMenu';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -956,11 +959,14 @@ export function ArtifactPanel({
     workspaceCwd,
   );
   const [sideTaskMenuOpen, setSideTaskMenuOpen] = useState(false);
+  usePreserveImeEscape(sideTaskMenuOpen);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string>();
   const sideTaskMenuCloseTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
-  const openSideTaskMenu = useCallback(() => {
+  const menuClosedAtRef = useRef(0);
+  const openSideTaskMenu = useCallback((event?: { isTrusted: boolean }) => {
+    if (event?.isTrusted && Date.now() - menuClosedAtRef.current < 60) return;
     if (sideTaskMenuCloseTimerRef.current) {
       clearTimeout(sideTaskMenuCloseTimerRef.current);
       sideTaskMenuCloseTimerRef.current = null;
@@ -968,11 +974,12 @@ export function ArtifactPanel({
     setSideTaskMenuOpen(true);
   }, []);
   const scheduleSideTaskMenuClose = useCallback(() => {
+    if (shouldKeepSideTaskMenuOpen()) return;
     if (sideTaskMenuCloseTimerRef.current) {
       clearTimeout(sideTaskMenuCloseTimerRef.current);
     }
     sideTaskMenuCloseTimerRef.current = setTimeout(() => {
-      setSideTaskMenuOpen(false);
+      if (!shouldKeepSideTaskMenuOpen()) setSideTaskMenuOpen(false);
       sideTaskMenuCloseTimerRef.current = null;
     }, 120);
   }, []);
@@ -1333,7 +1340,14 @@ export function ArtifactPanel({
                 node: (
                   <DropdownMenu
                     open={sideTaskMenuOpen}
-                    onOpenChange={setSideTaskMenuOpen}
+                    onOpenChange={(open) => {
+                      if (sideTaskMenuCloseTimerRef.current) {
+                        clearTimeout(sideTaskMenuCloseTimerRef.current);
+                        sideTaskMenuCloseTimerRef.current = null;
+                      }
+                      if (!open) menuClosedAtRef.current = Date.now();
+                      setSideTaskMenuOpen(open);
+                    }}
                     modal={false}
                   >
                     <DropdownMenuTrigger asChild>
@@ -1368,17 +1382,10 @@ export function ArtifactPanel({
                       className="w-80 max-w-[calc(100vw-1rem)]"
                       onKeyDown={navigateSideTaskHistory}
                       onMouseEnter={openSideTaskMenu}
-                      onMouseLeave={(event) => {
-                        if (
-                          !event.currentTarget.querySelector(
-                            'input:focus, select:focus',
-                          )
-                        )
-                          scheduleSideTaskMenuClose();
-                      }}
+                      onMouseLeave={scheduleSideTaskMenuClose}
                     >
                       <SideTaskHistory
-                        key={`${workspaceCwd}:${currentSessionId}`}
+                        key={`${workspaceCwd}:${currentSessionId}:${sideTaskMenuOpen}`}
                         tasks={sideTasks}
                         status={sideTaskStatus}
                         more={sideTaskMore}
@@ -1411,36 +1418,33 @@ export function ArtifactPanel({
                             );
                           }
                           return (
-                            <DropdownMenuSub key={sideTask.sessionId}>
-                              <DropdownMenuSubTrigger>
-                                {content}
-                              </DropdownMenuSubTrigger>
-                              <DropdownMenuSubContent
-                                onMouseEnter={openSideTaskMenu}
-                                onMouseLeave={scheduleSideTaskMenuClose}
+                            <SideTaskSubMenu
+                              key={sideTask.sessionId}
+                              trigger={content}
+                              onMouseEnter={openSideTaskMenu}
+                              onMouseLeave={scheduleSideTaskMenuClose}
+                            >
+                              <DropdownMenuItem
+                                onSelect={() => onOpenSideTask?.(sideTask)}
                               >
-                                <DropdownMenuItem
-                                  onSelect={() => onOpenSideTask?.(sideTask)}
-                                >
-                                  <EyeIcon />
-                                  {t('common.open')}
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  disabled={sideTask.archivable !== true}
-                                  title={
-                                    sideTask.archivable === true
-                                      ? undefined
-                                      : t('sideTask.archiveUnavailable')
-                                  }
-                                  onSelect={() => {
-                                    void onArchiveSideTasks([sideTask]);
-                                  }}
-                                >
-                                  <ArchiveIcon />
-                                  {t('sidebar.archive')}
-                                </DropdownMenuItem>
-                              </DropdownMenuSubContent>
-                            </DropdownMenuSub>
+                                <EyeIcon />
+                                {t('common.open')}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                disabled={sideTask.archivable !== true}
+                                title={
+                                  sideTask.archivable === true
+                                    ? undefined
+                                    : t('sideTask.archiveUnavailable')
+                                }
+                                onSelect={() => {
+                                  void onArchiveSideTasks([sideTask]);
+                                }}
+                              >
+                                <ArchiveIcon />
+                                {t('sidebar.archive')}
+                              </DropdownMenuItem>
+                            </SideTaskSubMenu>
                           );
                         }}
                       </SideTaskHistory>
