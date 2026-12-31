@@ -1425,9 +1425,10 @@ class ManagedApprovalChangeTest {
         String gateSession = transaction().execute(status -> extService.createWorkspaceSession(
                 tenant, "actor", "gate-default", "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."), "default", null, null, null, null, null, null, null,
-                WorkspaceToolProfiles.EXTERNAL_SHELL)).sessionId();
+                "hosted-workspace-external-shell/1")).sessionId();
         when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
-        assertThat(change(gateSession, "actor", "gate-yolo", "yolo", 0L).approvalMode()).isEqualTo("yolo");
+        assertThat(transaction().execute(status -> extService.changeWebShellSessionApproval(
+                tenant, "actor", gateSession, "gate-yolo", "yolo", 0)).approvalMode()).isEqualTo("yolo");
         when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
         assertThat(extService.getWebShellSession(tenant, "actor", gateSession).capabilities().foregroundShell())
                 .isFalse();
