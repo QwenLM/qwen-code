@@ -668,7 +668,6 @@ export class SessionArtifactStore {
       throw new Error('Video output was not persisted or is unavailable');
     return { artifactId: id, changes: result.changes };
   }
-
   registerPublishedReport(url: string, title: string, clientId?: string) {
     if (!['file:', 'https:'].includes(new URL(url).protocol))
       throw new SessionArtifactValidationError('Invalid publication URL');
@@ -689,7 +688,6 @@ export class SessionArtifactStore {
       { strict: true, trustedPublisher: true, createOnly: true },
     );
   }
-
   async upsertMany(
     inputs: SessionArtifactInput[],
     options: {
