@@ -49,7 +49,7 @@ async function classifyContents(
 ): Promise<{ shouldBlock: boolean; reason: string }> {
   const responder = createOfflineClassifierResponder();
   const response = await responder({
-    contents,
+    contents: [...contents],
     schema: {},
     model: 'eval-fast-model',
     abortSignal: new AbortController().signal,
