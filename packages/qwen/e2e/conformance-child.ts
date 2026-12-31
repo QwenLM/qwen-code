@@ -94,8 +94,9 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.sessionParent]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]:
-        'only handles directories kind yet',
-      [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
+        'only handles directories and settings kinds yet',
+      [SERVE_CONTROL_EXT_METHODS.workspaceReload]:
+        'modelPreferencesOnly and generatedUiOnly shortcuts not ported yet',
       [RESTRICTED_TURN_METHOD]: NOT_YET,
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionModelUsage]: NOT_YET,

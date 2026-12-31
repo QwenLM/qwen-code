@@ -55,6 +55,7 @@ export interface WorkspaceDirectoriesHost {
     options?: { persist?: boolean },
   ): Promise<SessionDirectoryMutationResult>;
   isTrusted?(workspaceDir: string): boolean;
+  applySettingsChange?(cwd: string, tightening: boolean): Promise<void>;
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
@@ -463,7 +464,6 @@ export async function handleWorkspaceDirectories(
 
 const UNPORTED_WORKSPACE_CHANGE_KINDS = new Set([
   'permissions',
-  'settings',
   'sessionWorkflow',
   'modelProviders',
   'skills',
@@ -485,26 +485,36 @@ export async function handleWorkspaceDirectoryChange(
       SERVE_CONTROL_EXT_METHODS.workspaceChange,
     );
   }
-  if (kind !== 'directories') {
+  if (kind !== 'directories' && kind !== 'settings') {
     throw RequestError.invalidParams(
       undefined,
       'Unsupported workspace change kind',
     );
   }
   const revision = raw['revision'];
+  const tightening = raw['tightening'];
+  const cwd = raw['cwd'];
   if (
     raw['v'] !== 1 ||
     typeof revision !== 'number' ||
-    !Number.isInteger(revision) ||
+    !Number.isSafeInteger(revision) ||
     revision < 0 ||
-    typeof raw['tightening'] !== 'boolean' ||
-    typeof raw['cwd'] !== 'string' ||
-    raw['cwd'].length === 0
+    typeof tightening !== 'boolean' ||
+    typeof cwd !== 'string' ||
+    cwd.length === 0
   ) {
     throw RequestError.invalidParams(
       undefined,
       'Invalid workspace change envelope',
     );
+  }
+  if (kind === 'settings') {
+    if (!host.applySettingsChange)
+      throw RequestError.methodNotFound(
+        SERVE_CONTROL_EXT_METHODS.workspaceChange,
+      );
+    await host.applySettingsChange(cwd, tightening);
+    return { v: 1, revision, acknowledged: true };
   }
   const action = raw['action'];
   const rawPath = raw['path'];

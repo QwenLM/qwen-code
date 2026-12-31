@@ -294,7 +294,7 @@ function canonicalDirSync(dir: string): string {
   }
 }
 
-function isWorkspaceSettingsActive(
+export function isWorkspaceSettingsActive(
   workspaceDir: string,
   env: Readonly<NodeJS.ProcessEnv>,
 ): boolean {
@@ -348,18 +348,22 @@ function extractOutputLanguage(
   return undefined;
 }
 
-function readOutputLanguageFromFile(
-  filePath: string,
-  customEnv: Record<string, string>,
-): string | undefined {
-  if (!existsSync(filePath)) return undefined;
+export function readSettingsObject(filePath: string): SettingsRoot {
+  if (!existsSync(filePath)) return {};
   const text = stripJsonc(readFileSync(filePath, 'utf8'));
-  if (!text.trim()) return undefined;
+  if (!text.trim()) return {};
   const parsed: unknown = JSON.parse(text);
   if (!isRecord(parsed)) {
     throw new Error(`Settings file ${filePath} is not a JSON object`);
   }
-  const raw = extractOutputLanguage(parsed);
+  return parsed;
+}
+
+function readOutputLanguageFromFile(
+  filePath: string,
+  customEnv: Record<string, string>,
+): string | undefined {
+  const raw = extractOutputLanguage(readSettingsObject(filePath));
   return raw !== undefined
     ? resolveEnvVarsInObject(raw, { customEnv })
     : undefined;
