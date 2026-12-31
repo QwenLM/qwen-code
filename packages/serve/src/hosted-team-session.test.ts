@@ -551,6 +551,7 @@ describe('team plans', () => {
         byteLength: 5,
         digest: 'a'.repeat(64),
       },
+      disabledSkills: ['export'],
     };
     await teams.run('team_plan_approval', args, 'decision-run', undefined, {
       closing: false,

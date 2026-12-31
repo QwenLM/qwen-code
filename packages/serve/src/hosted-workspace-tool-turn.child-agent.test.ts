@@ -427,6 +427,7 @@ it('gives a child the settings of its Turn', async () => {
       byteLength: 5,
       digest: 'a'.repeat(64),
     },
+    disabledSkills: ['export'],
   };
   const turn = createTurn();
   Object.assign(turn, { turnSettings });
