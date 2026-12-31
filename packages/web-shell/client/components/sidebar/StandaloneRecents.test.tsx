@@ -10,7 +10,10 @@ import {
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { createSidebarMocks } from '../../test/sidebarHarness';
-import { markSessionCatalogArchived } from '../../session-catalog/session-catalog-store';
+import {
+  markSessionCatalogArchived,
+  markStandaloneSessionCatalogDeleted,
+} from '../../session-catalog/session-catalog-store';
 
 const mocks = createSidebarMocks({
   workspaceCapabilities: {
@@ -76,6 +79,7 @@ describe('StandaloneRecents', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    workspace.client = { ...workspace.client };
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     t.mockImplementation((key: string) => key);
     list.mockReset();
@@ -1684,6 +1688,27 @@ describe('StandaloneRecents', () => {
         ?.some(
           (session: DaemonStandaloneSessionSummary) =>
             session.sessionId === 'page2',
+        ),
+    ).toBe(false);
+  });
+
+  it('removes a standalone row deleted from another view', async () => {
+    const onSessionsChange = vi.fn();
+    await render({ onSessionsChange });
+    expect(container.textContent).toContain('Active chat');
+    act(() =>
+      markStandaloneSessionCatalogDeleted(workspace.client, ['active']),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('Active chat');
+    expect(
+      onSessionsChange.mock.calls
+        .at(-1)?.[0]
+        ?.some(
+          (session: DaemonStandaloneSessionSummary) =>
+            session.sessionId === 'active',
         ),
     ).toBe(false);
   });

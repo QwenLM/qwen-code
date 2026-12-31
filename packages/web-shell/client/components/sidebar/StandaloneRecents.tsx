@@ -269,6 +269,29 @@ export function StandaloneRecents({
       STANDALONE_SESSIONS_CAPABILITY,
     ) === true;
 
+  const reconcilePageSessions = useCallback(
+    (
+      pageSessions: readonly DaemonStandaloneSessionSummary[],
+      archiveRevisionAtStart: number,
+    ) => {
+      const catalogStore = getSessionCatalogStore(workspace.client);
+      return pageSessions.filter((session) => {
+        if (catalogStore.isSessionDeleted(session.sessionId)) return false;
+        if (archiveState !== 'active') return true;
+        const markRevision = catalogStore.getSessionArchivedRevision(
+          session.sessionId,
+        );
+        if (markRevision === 0) return true;
+        if (markRevision <= archiveRevisionAtStart) {
+          catalogStore.unmarkSessionsArchived([session.sessionId]);
+          return true;
+        }
+        return false;
+      });
+    },
+    [archiveState, workspace.client],
+  );
+
   const load = useCallback(
     async (preservePages = false) => {
       if (!supported) return;
@@ -290,19 +313,7 @@ export function StandaloneRecents({
         });
         if (loadGenerationRef.current !== generation) return;
         const acceptPage = (sessions: DaemonStandaloneSessionSummary[]) =>
-          archiveState === 'active'
-            ? sessions.filter((session) => {
-                const markRevision = catalogStore.getSessionArchivedRevision(
-                  session.sessionId,
-                );
-                if (markRevision === 0) return true;
-                if (markRevision <= archiveRevisionAtStart) {
-                  catalogStore.unmarkSessionsArchived([session.sessionId]);
-                  return true;
-                }
-                return false;
-              })
-            : sessions;
+          reconcilePageSessions(sessions, archiveRevisionAtStart);
         const firstPage = acceptPage(page.sessions);
         let loaded = withoutChildren(firstPage);
         let rawLoaded = appendUnique([], firstPage);
@@ -335,7 +346,14 @@ export function StandaloneRecents({
         if (loadGenerationRef.current === generation) setLoading(false);
       }
     },
-    [archiveState, sortBy, supported, syncRawFamilyChildren, workspace.client],
+    [
+      archiveState,
+      reconcilePageSessions,
+      sortBy,
+      supported,
+      syncRawFamilyChildren,
+      workspace.client,
+    ],
   );
 
   useEffect(() => {
@@ -346,18 +364,26 @@ export function StandaloneRecents({
   }, [workspace.client]);
 
   useEffect(() => {
-    if (archiveState !== 'active') return;
     const catalogStore = getSessionCatalogStore(workspace.client);
-    const isActive = (session: DaemonStandaloneSessionSummary) =>
-      !catalogStore.isSessionArchived(session.sessionId);
+    const isVisible = (session: DaemonStandaloneSessionSummary) => {
+      if (catalogStore.isSessionDeleted(session.sessionId)) return false;
+      return (
+        archiveState !== 'active' ||
+        !catalogStore.isSessionArchived(session.sessionId)
+      );
+    };
     const current = sessionsRef.current;
-    const filtered = current.filter(isActive);
-    if (filtered.length === current.length) return;
-    setSessions(filtered);
-    const raw = rawSessionsRef.current.filter(isActive);
-    rawSessionsRef.current = raw;
-    syncRawFamilyChildren(raw);
-    onSessionsChangeRef.current?.(raw);
+    const filtered = current.filter(isVisible);
+    if (filtered.length !== current.length) {
+      setSessions(filtered);
+    }
+    const raw = rawSessionsRef.current;
+    const filteredRaw = raw.filter(isVisible);
+    if (filteredRaw.length !== raw.length) {
+      rawSessionsRef.current = filteredRaw;
+      syncRawFamilyChildren(filteredRaw);
+      onSessionsChangeRef.current?.(filteredRaw);
+    }
   }, [archiveState, catalogVersion, syncRawFamilyChildren, workspace.client]);
 
   useEffect(() => {
@@ -406,12 +432,12 @@ export function StandaloneRecents({
   const visibleSessions = useMemo(() => {
     void catalogVersion;
     const catalogStore = getSessionCatalogStore(workspace.client);
-    const available =
-      archiveState === 'active'
-        ? sessions.filter(
-            (session) => !catalogStore.isSessionArchived(session.sessionId),
-          )
-        : sessions;
+    const available = sessions.filter(
+      (session) =>
+        !catalogStore.isSessionDeleted(session.sessionId) &&
+        (archiveState !== 'active' ||
+          !catalogStore.isSessionArchived(session.sessionId)),
+    );
     const filtered = query
       ? available.filter((session) =>
           archiveState === 'archived'
@@ -476,20 +502,10 @@ export function StandaloneRecents({
         pageSize: PAGE_SIZE,
       });
       if (loadGenerationRef.current !== generation) return;
-      const pageSessions =
-        archiveState === 'active'
-          ? page.sessions.filter((session) => {
-              const markRevision = catalogStore.getSessionArchivedRevision(
-                session.sessionId,
-              );
-              if (markRevision === 0) return true;
-              if (markRevision <= archiveRevisionAtStart) {
-                catalogStore.unmarkSessionsArchived([session.sessionId]);
-                return true;
-              }
-              return false;
-            })
-          : page.sessions;
+      const pageSessions = reconcilePageSessions(
+        page.sessions,
+        archiveRevisionAtStart,
+      );
       const appended = withoutChildren(pageSessions);
       rememberSessionDisplayNames(workspace.client, appended);
       rawSessionsRef.current = appendUnique(
@@ -523,6 +539,7 @@ export function StandaloneRecents({
     }
   }, [
     archiveState,
+    reconcilePageSessions,
     sortBy,
     cursor,
     loading,
