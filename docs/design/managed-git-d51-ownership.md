@@ -8,7 +8,7 @@
 
 ## Storage and decision
 
-V22 retains Batch 4 text narrowing (#23351), V23 retains session import (#22497) and V25 retains disabled Skills (#23401, shipped directly without a V24 on main). Non-compatible V26 and ManagedSchemaContract add one fixed gate (domain 1) per dedicated authoritative catalog and append-only claims; V26 (renumbered from our unreleased V24) stays above shipped V25 so Flyway never sees an out-of-order migration. Older writers must not ignore the gate. Migration seeds generation 0 with no approval. Never recreate a missing gate. Changing tenant, actor, boot, host, policy or disk does not change the lock.
+V22 retains Batch 4 text narrowing (#23351), V23 session import (#22497), V25 disabled Skills (#23401) and V26 direct model selection (#23385) (main skipped V24 entirely). Non-compatible V27 and ManagedSchemaContract add one fixed gate (domain 1) per dedicated authoritative catalog and append-only claims; V27 (renumbered from our unreleased V24/V26 drafts) stays above every shipped migration so Flyway never sees an out-of-order migration. Older writers must not ignore the gate. Migration seeds generation 0 with no approval. Never recreate a missing gate. Changing tenant, actor, boot, host, policy or disk does not change the lock.
 
 CloneOwnership locks the gate in a standalone managed transaction (explicit READ COMMITTED, 30-second timeout, rejecting ambient transactions), checks the history maximum and exact one-shot approval, inserts a strictly higher positive generation and unique instance (1–256 UTF-8 bytes, nonblank), advances the gate and clears approval together. A CHECK constraint pins `domain_id` to 1; `CloneInventoryDigest` rejects null or invalid tuples with `IllegalArgumentException`. Success is visible only after commit. Any uncertainty including a lost reply denies ownership; never resume or release a consumed claim.
 
@@ -18,4 +18,4 @@ Only after independent offline provisioning or complete reconciliation may D52, 
 
 ## Acceptance and open work
 
-Check fresh catalogs, V23 → V26 and V25 → V26 upgrades retaining session import and disabled Skills, V21 refusal of V22, V22 refusal of V23 and older catalogs (V23/V24/V25) refusal of V26, concurrent connections, restart after commit, stale generations, A→B→A, inventory substitution and absent approval on H2 and MySQL 8.4. Only one consumer may win. Real process loss, database drain and independent evidence remain unverified integration requirements.
+Check fresh catalogs, V23 → V27 and V26 → V27 upgrades retaining session import, disabled Skills and direct model selection, V21 refusal of V22, V22 refusal of V23 and older catalogs (V23/V25/V26) refusal of V27, concurrent connections, restart after commit, stale generations, A→B→A, inventory substitution and absent approval on H2 and MySQL 8.4. Only one consumer may win. Real process loss, database drain and independent evidence remain unverified integration requirements.
