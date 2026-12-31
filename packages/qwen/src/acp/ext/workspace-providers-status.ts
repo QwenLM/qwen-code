@@ -4,48 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  sanitizeUrlCredentials,
-  STATUS_SCHEMA_VERSION,
-  type ServeStatusCell,
-} from './workspace-mcp-status.js';
+import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type {
+  ServeWorkspaceProviderCurrent,
+  ServeWorkspaceProviderModel,
+  ServeWorkspaceProviderStatus,
+  WorkspaceProvidersResult,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import { asWireRecord } from '../child-protocol.js';
+import { sanitizeUrlCredentials } from './workspace-mcp-status.js';
 
-export interface ServeWorkspaceProviderCurrent {
-  authType?: string;
-  modelId?: string;
-  baseUrl?: string;
-}
-
-export interface ServeWorkspaceProviderModel {
-  modelId: string;
-  baseModelId: string;
-  name: string;
-  description?: string | null;
-  contextLimit?: number;
-  modalities?: {
-    image?: boolean;
-  };
-  baseUrl?: string;
-  isCurrent: boolean;
-  isRuntime: boolean;
-  configOptions?: unknown[];
-}
-
-export interface ServeWorkspaceProviderStatus extends ServeStatusCell {
-  kind: 'model_provider';
-  authType: string;
-  current: boolean;
-  models: ServeWorkspaceProviderModel[];
-}
-
-export interface ServeWorkspaceProvidersStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
-  current?: ServeWorkspaceProviderCurrent;
-  providers: ServeWorkspaceProviderStatus[];
-  errors?: ServeStatusCell[];
-}
+export type {
+  ServeWorkspaceProviderCurrent,
+  ServeWorkspaceProviderModel,
+  ServeWorkspaceProviderStatus,
+};
+export type ServeWorkspaceProvidersStatus = WorkspaceProvidersResult;
 
 export interface KernelModelLike {
   readonly source: string;
@@ -226,10 +200,10 @@ export function projectWorkspaceProvidersStatus(
 }
 
 export async function handleWorkspaceProvidersStatus(
-  params: Record<string, unknown>,
+  rawParams: { cwd?: string; workspaceModelPreferences?: boolean },
   host: WorkspaceProvidersHost,
 ): Promise<ServeWorkspaceProvidersStatus> {
-  const resolved = host.resolve(params);
+  const resolved = host.resolve(asWireRecord(rawParams));
   if (!resolved.hasSession || !resolved.listModels) {
     return {
       v: STATUS_SCHEMA_VERSION,

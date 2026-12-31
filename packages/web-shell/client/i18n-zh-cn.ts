@@ -127,6 +127,8 @@ function githubBoundActionOptionDescriptionsZh(): Record<string, string> {
   });
 }
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 export const ZH: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
@@ -3287,6 +3289,17 @@ export const ZH: Messages = {
   'update.restarting': '重启中…',
   'update.readyTitle': (v) => `更新至 v${v?.version} 并重启`,
   'update.manualTitle': (v) => `更新至 v${v?.version}（手动）`,
+  ...(typeof __QWEN_HTML_EXPORT__ === 'undefined'
+    ? {
+        'update.adoptTitle': (v: { version?: string } | undefined) =>
+          `更新至 v${v?.version}（需授权）`,
+        'update.retryTitle': (v: { version?: string } | undefined) =>
+          v?.version ? `重试更新至 v${v.version}` : '重试更新',
+        'update.adoptButton': '授权并准备更新',
+        'update.adoptHint':
+          '更新后，Local Managed 将使用 Qwen 按版本缓存的运行时，不会修改原运行时。',
+      }
+    : {}),
   'update.manualHint': '当前安装方式无法在 Web Shell 中更新。更新指引：',
   'update.failed': '未能完成更新，请检查服务连接后重试。',
 
@@ -3761,11 +3774,11 @@ export const ZH: Messages = {
   'localCommand.prsNoWorkspace': '当前还没有可用于查看拉取请求的工作区。',
   'localCommand.prsUnsupported': '当前 daemon 不支持查看拉取请求。',
   'prCommand.usage':
-    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
+    '用法：/pr [编号|url|~编号|unbind <编号|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': '本会话尚未绑定 PR。',
   'prCommand.boundList': (v) => `已绑定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
+    '无效的 PR 引用。用法：/pr [编号|url|~编号|unbind <编号|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `无法通过 gh 解析 PR #${v?.number ?? ''}。请改用完整 PR URL。`,
   'prCommand.ghUnavailable':

@@ -802,6 +802,28 @@ describe('extractShellOperations', () => {
 
 // Shared compound shell analysis for permission rules and AUTO review.
 describe('extractShellOperationsAcrossCommand', () => {
+  it.each(['cd -P', 'cd -Pe', 'pushd -P'])(
+    'marks %s for review without changing file operations',
+    (cd) => {
+      const dirs = new Set<string | undefined>();
+      const command = `${cd} sub && cat file.txt`;
+      expect(
+        extractShellOperationsAcrossCommand(command, '/repo', dirs),
+      ).toEqual([read('/repo/sub/file.txt')]);
+      expect(dirs.has(undefined)).toBe(true);
+    },
+  );
+
+  it('collects effective working directories without inventing file operations', () => {
+    const dirs = new Set<string | undefined>();
+    const command =
+      "cd sub && bash -c 'pushd nested && rg marker' && env -C other grep -r marker";
+    expect(extractShellOperationsAcrossCommand(command, '/repo', dirs)).toEqual(
+      [],
+    );
+    expect(dirs).toEqual(new Set(['/repo/sub/nested', '/repo/sub/other']));
+  });
+
   it.each<Row>([
     [
       'tracks literal `cd` across compound segments before resolving writes',

@@ -13,7 +13,7 @@ import {
   isWatchActivePhase,
   type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
-import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import { canonicalSessionPrBindingUrl } from '../../utils/pr-command';
 import { matchesHexShaPrefix } from '../../utils/prAttention';
 
 export type GitHubPrStateFilter = 'open' | 'merged' | 'closed';
@@ -103,7 +103,7 @@ export function enrichGitHubPullRequestsWithActivity(
   }
   return prs.map((pr) => {
     const { verification: prVerification, ...prWithoutVerification } = pr;
-    const key = canonicalSessionPrUrl(pr.url);
+    const key = canonicalSessionPrBindingUrl(pr.url);
     const activity = key ? activityByPrUrl.get(key) : undefined;
     if (!activity) {
       if (

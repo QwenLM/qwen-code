@@ -1947,7 +1947,11 @@ export interface RunQwenServeDeps {
   /** Only CLI entrypoints opt into replacing their own daemon process. */
   updateRestartArgv?: readonly string[];
   /** Custom update restarter (used by multi-process launchers like `runManagedLocalServe`). */
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   /** Optional manual-only update instructions override (e.g. colocated bundles). */
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
@@ -9184,6 +9188,7 @@ async function runQwenServeImpl(
         ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }
         : {}),
       restartForUpdate,
+      managedUpdate: deps.managedUpdate,
       daemonUpdateManualOnlyInstructions:
         deps.daemonUpdateManualOnlyInstructions,
       maxChannelControlWorkspaces: MAX_CHANNEL_CONTROL_WORKSPACES,

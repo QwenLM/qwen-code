@@ -29,7 +29,10 @@ import {
   sanitizeProviderBaseUrl,
   type SessionContextConfig,
 } from './session-context.js';
-import type { SessionRewindExtHandler } from './session-rewind.js';
+import type {
+  SessionRewindExtHandler,
+  SessionRewindRequest,
+} from './session-rewind.js';
 import { SESSION_TITLE_MAX_LENGTH } from './session-title.js';
 import {
   stripProviderPrefix,
@@ -365,8 +368,12 @@ export function createVscodeDirectHandlers(
   // Gemini Content[] history, and leaving the optional field absent keeps
   // existing VS Code clients from attempting a rollback via
   // restoreSessionHistory (which intentionally returns -32601).
-  const handleRewindSession: VscodeDirectExtHandler = (params) =>
-    host.rewindSession(params);
+  const handleRewindSession: VscodeDirectExtHandler = async (params) => {
+    const result = await host.rewindSession(
+      params as unknown as SessionRewindRequest,
+    );
+    return { ...result, success: true };
+  };
 
   const handleGetAccountInfo: VscodeDirectExtHandler = async (params) => {
     const rawSessionId = params['sessionId'];
