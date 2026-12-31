@@ -584,7 +584,6 @@ export function ParallelAgentsGroup({
                         </button>
                       )}
                       {import.meta.env.MODE !== 'transcript' &&
-                        !documentMode &&
                         !approvalPending &&
                         agent.autoApproval && (
                           <AutoApprovalDisclosure

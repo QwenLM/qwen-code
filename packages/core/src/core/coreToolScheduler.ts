@@ -33,12 +33,14 @@ import {
 } from '../tools/tool-output-recovery.js';
 
 import { logToolResultSize } from '../telemetry/loggers.js';
+import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
   getToolOutputProvenance,
   isToolOutputTruncated,
   measureToolOutput,
+  recordShellFailure,
   type ToolOutputBudgetSource,
 } from '../tools/tool-output-size.js';
 import {
@@ -239,8 +241,10 @@ import {
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
 import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
-import { createAutoApprovalReviews } from './auto-approval-scheduler.js';
-import type { AutoApprovalReview } from '../permissions/auto-approval.js';
+import {
+  AutoApprovalReviews,
+  type AutoApprovalReview,
+} from '../permissions/auto-approval.js';
 import type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 export type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 import {
@@ -1528,12 +1532,9 @@ function withPostToolBatchStop(
       ? { ...baseResponse, executionStatus }
       : baseResponse;
   calls[calls.length - 1] = {
+    ...lastCall,
     status: 'error',
-    request: lastCall.request,
-    tool: lastCall.tool,
     response,
-    startTime: lastCall.startTime,
-    durationMs: lastCall.durationMs,
     outcome: undefined,
   } as ErroredToolCall;
   return calls;
@@ -3354,6 +3355,10 @@ export class CoreToolScheduler {
     )
       .then(next.resolve)
       .catch(next.reject);
+  }
+
+  resetValidationRetryCounts(): void {
+    this.validationRetryCounts.clear();
   }
 
   /**
@@ -6567,8 +6572,17 @@ export class CoreToolScheduler {
     );
   }
 
-  private readonly autoReviews = createAutoApprovalReviews(
+  private readonly autoReviews = new AutoApprovalReviews(
     () => this.notifyToolCallsUpdate(),
+    (request, snapshot, sessionId) => {
+      if (sessionId) {
+        uiTelemetryService.recordAutoApproval(
+          sessionId,
+          request.callId,
+          snapshot,
+        );
+      }
+    },
     () => this.activeSessionId ?? this.config.getSessionId?.(),
   );
 
@@ -8530,6 +8544,13 @@ export class CoreToolScheduler {
           errorResponse.projectCodeModeResult = toolResult.projectCodeModeShell;
         }
         observeProducerOutput(errorResponse);
+        if (executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR) {
+          recordShellFailure(
+            errorResponse.responseParts,
+            invocation.params,
+            toolResult.returnDisplay,
+          );
+        }
         this.setStatusInternal(callId, 'error', errorResponse);
         setToolSpanFailure(
           span,

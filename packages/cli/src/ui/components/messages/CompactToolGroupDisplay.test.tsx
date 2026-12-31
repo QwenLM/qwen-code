@@ -7,6 +7,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'ink-testing-library';
 import { Text } from 'ink';
+import type chalk from 'chalk';
+import { createRequire } from 'node:module';
+import { theme } from '../../semantic-colors.js';
 import {
   CompactToolGroupDisplay,
   buildToolSummary,
@@ -79,6 +82,7 @@ describe('<CompactToolGroupDisplay /> — Auto', () => {
           },
         }),
       ];
+      const height = estimateCompactToolGroupHeight(calls, 60);
       const { lastFrame, unmount } = render(
         <CompactToolGroupDisplay toolCalls={calls} contentWidth={60} />,
       );
@@ -87,9 +91,41 @@ describe('<CompactToolGroupDisplay /> — Auto', () => {
       await vi.waitFor(() =>
         expect(lastFrame()).toContain('Auto · reviewing · fast'),
       );
+      expect(lastFrame()?.split('\n')).toHaveLength(height);
       unmount();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('paints a blocked approval in the error color', async () => {
+    const inkRequire = createRequire(
+      createRequire(import.meta.url).resolve('ink'),
+    );
+    const inkChalk: typeof chalk = (await import(inkRequire.resolve('chalk')))
+      .default;
+    const previous = inkChalk.level;
+    inkChalk.level = 3;
+    try {
+      const calls = [
+        toolCall({
+          autoApproval: {
+            id: 'a',
+            source: 'policy',
+            result: 'blocked',
+            stages: [],
+          },
+        }),
+      ];
+      const { lastFrame, unmount } = render(
+        <CompactToolGroupDisplay toolCalls={calls} contentWidth={60} />,
+      );
+      expect(lastFrame()).toContain(
+        inkChalk.hex(theme.status.error)('Auto · blocked · policy'),
+      );
+      unmount();
+    } finally {
+      inkChalk.level = previous;
     }
   });
 

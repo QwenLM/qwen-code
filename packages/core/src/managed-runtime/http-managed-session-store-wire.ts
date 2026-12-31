@@ -28,6 +28,8 @@ export interface WriterGrant {
   readonly suspensionPlacementRelease: boolean;
   readonly stepHandOver: boolean;
   readonly shellEnvironment: boolean;
+  /** The Store answers `turn-settings:query`. */
+  readonly turnSettings: boolean;
   readonly ephemeralTextDeltas: boolean;
   /** The Store binds recovery images published at seal. */
   readonly recoveryImages: boolean;
@@ -75,6 +77,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
     stepHandOver: record['stepHandOver'] === true,
     shellEnvironment: record['shellEnvironment'] === true,
+    turnSettings: record['turnSettings'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,

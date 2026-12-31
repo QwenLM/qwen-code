@@ -5,12 +5,12 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { createAutoApprovalReviews } from './auto-approval-scheduler.js';
+import { AutoApprovalReviews } from './auto-approval.js';
 
-describe('AutoApprovalReviews scheduler integration', () => {
+describe('AutoApprovalReviews', () => {
   it('notifies and projects the latest snapshot onto the matching call', () => {
     const notify = vi.fn();
-    const reviews = createAutoApprovalReviews(notify);
+    const reviews = new AutoApprovalReviews(notify);
     const request = {
       callId: 'call-1',
       name: 'write_file',
@@ -49,7 +49,7 @@ describe('AutoApprovalReviews scheduler integration', () => {
 
   it('records explicit allow rules separately from implicit policy approval', () => {
     const notify = vi.fn();
-    const reviews = createAutoApprovalReviews(notify);
+    const reviews = new AutoApprovalReviews(notify);
     const request = {
       callId: 'call-2',
       name: 'read_file',
@@ -71,7 +71,7 @@ describe('AutoApprovalReviews scheduler integration', () => {
 
   it('closes a review cancelled before classification without emitting', () => {
     const notify = vi.fn();
-    const reviews = createAutoApprovalReviews(notify);
+    const reviews = new AutoApprovalReviews(notify);
     const request = {
       callId: 'call-3',
       name: 'write_file',

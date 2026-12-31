@@ -42,6 +42,7 @@ import {
   parseManagedContextBoot,
   type ManagedContextBoot,
   type ManagedContextOutcome,
+  type WorkerEnvironment,
 } from './managed-context-envelope.js';
 import { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -579,6 +580,7 @@ export function registerManagedContextRoutes(
   runtimeOptions?: {
     readonly passthroughEnv?: readonly string[];
     readonly disableShell?: boolean;
+    readonly executionEnvironment?: 'container' | 'local';
   },
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
@@ -720,15 +722,34 @@ export function registerManagedContextRoutes(
   remotePublisher?.registerInstallRoute(app, boot, admissionOpen);
   const [attestRoute, contextRoute] = MANAGED_CONTEXT_ROUTES;
 
+  const observeEnvironment = () =>
+    readWorkerEnvironment(
+      transport ?? runtimeOptions?.executionEnvironment ?? 'local',
+      boot.privateRoot
+        ? 'sh'
+        : shellDisabled || resident
+          ? 'none'
+          : 'configured',
+    );
+
   app.post(
     attestRoute.path,
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
     managedRuntimeJsonBody(attestRoute.requestBodyLimitBytes),
-    (req: express.Request, res: express.Response) => {
+    async (req: express.Request, res: express.Response) => {
       const outcome = checkManagedContextAttestation(req.body, boot);
       if (outcome.status === 200 && boot.privateRoot && !confinementQualified) {
         res.status(409).json({ code: CONFINEMENT_UNAVAILABLE });
+        return;
+      }
+      if (
+        outcome.status === 200 &&
+        req.get('X-Qwen-Managed-Worker-Environment') === '1' &&
+        admissionOpen()
+      ) {
+        const workerEnvironment = await observeEnvironment();
+        res.json({ ...outcome.body, workerEnvironment });
         return;
       }
       send(res, outcome);
@@ -765,12 +786,18 @@ export function registerManagedContextRoutes(
               : await mount.resolve(binding.cwdRelative)) !== undefined,
           admissionOpen,
         );
-      send(
-        res,
-        await (allowMissingInstallDirectory
-          ? executor.serializeContextInstall(install)
-          : install()),
-      );
+      const outcome = await (allowMissingInstallDirectory
+        ? executor.serializeContextInstall(install)
+        : install());
+      if (
+        outcome.status !== 200 ||
+        req.get('X-Qwen-Managed-Worker-Environment') !== '1'
+      ) {
+        send(res, outcome);
+        return;
+      }
+      const workerEnvironment = await observeEnvironment();
+      res.json({ ...outcome.body, workerEnvironment });
     },
     handleManagedRuntimeJsonError,
   );
@@ -1290,6 +1317,43 @@ async function settlePredecessors(
 function runtimeSessionKey(runtimeInstanceId: string, sessionId: string) {
   const digest = createHash('sha256').update(sessionId).digest('hex');
   return `${runtimeInstanceId}.${digest.slice(0, 32)}`;
+}
+
+async function readWorkerEnvironment(
+  executionEnvironment: string,
+  shellMode: 'configured' | 'sh' | 'none',
+): Promise<WorkerEnvironment> {
+  let osVersion: string | undefined;
+  try {
+    const version = `${os.type()} ${os.release()}`;
+    if (/^[A-Za-z_]{1,32} [0-9][A-Za-z0-9._+-]{0,95}$/.test(version))
+      osVersion = version;
+  } catch {
+    // A failed OS lookup must not fail an already recorded installation.
+  }
+  let shell = shellMode === 'sh' ? 'sh' : undefined;
+  if (shellMode === 'configured') {
+    try {
+      const { getShellConfiguration } = await import(
+        '@qwen-code/qwen-code-core/utils/shell-utils.js'
+      );
+      const name = path
+        .basename(getShellConfiguration().executable)
+        .toLowerCase()
+        .replace(/\.exe$/, '');
+      if (['bash', 'sh', 'cmd', 'powershell', 'pwsh'].includes(name))
+        shell = name;
+    } catch {
+      // Shell configuration is optional and loaded lazily by the executor.
+    }
+  }
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    osVersion,
+    shell,
+    executionEnvironment,
+  };
 }
 
 function send<Body>(res: Response, outcome: ManagedContextOutcome<Body>): void {

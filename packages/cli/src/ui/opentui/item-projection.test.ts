@@ -1448,12 +1448,6 @@ describe('canonical resumed tool projection', () => {
             args: { absolute_path: '/owned.txt' },
             images: [{ mimeType: 'image/png', data: 'exact-base64' }],
             omittedImageCount: 2,
-            autoApproval: {
-              id: 'review-1',
-              source: 'classifier',
-              result: 'approved',
-              stages: [],
-            },
           },
         ],
       },
@@ -1473,12 +1467,6 @@ describe('canonical resumed tool projection', () => {
       id: 'read-1',
       output: 'Read 2 lines',
       detailedDisplay: 'line one\nline two',
-      autoApproval: {
-        id: 'review-1',
-        source: 'classifier',
-        result: 'approved',
-        stages: [],
-      },
       historyId: 41,
       done: true,
     });
