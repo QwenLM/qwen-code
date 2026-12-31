@@ -31,7 +31,10 @@
  */
 
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
-import type { Content, Part } from '@google/genai';
+import type { Content, FunctionCall, Part } from '@google/genai';
+import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
+import type { Config } from '../config/config.js';
+import { getToolCallFingerprint } from '../core/toolCallIdUtils.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import {
   canonicalToolName,
@@ -94,6 +97,52 @@ export const MAX_HISTORICAL_ACTION_CHARS = 4_000;
 export const MAX_HISTORICAL_ACTIONS_TOTAL_CHARS = 40_000;
 
 /**
+ * Fixed host text for a call AUTO mode denied. It sits before the tool name,
+ * so nothing in a call's arguments can add it to or remove it from a line.
+ */
+const AUTO_DENIED_MARK = '[denied by AUTO mode, did not run] ';
+const MAX_AUTO_DENIED_CALLS = 200;
+const autoDeniedCalls = new WeakMap<Config, Map<string, string>>();
+
+/**
+ * Remember that AUTO mode denied this call. The fingerprint comes from the
+ * history entry, so a later, different call that reuses the id (possible once
+ * compaction drops the original) is not marked. Subagent calls are skipped:
+ * the classifier reads the main session's history, where they do not appear.
+ */
+export function recordAutoDeniedCall(
+  config: Config,
+  callId: string | undefined,
+): void {
+  if (!callId || getCurrentAgentId() !== null) return;
+  const call = config
+    .getLlmClient?.()
+    ?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false)
+    .flatMap((message) => message.parts ?? [])
+    .find((part) => part.functionCall?.id === callId)?.functionCall;
+  if (!call) return;
+  const denied = autoDeniedCalls.get(config) ?? new Map<string, string>();
+  denied.set(
+    `${config.getSessionId?.()}:${callId}`,
+    getToolCallFingerprint(call.name, call.args),
+  );
+  if (denied.size > MAX_AUTO_DENIED_CALLS) {
+    denied.delete(denied.keys().next().value!);
+  }
+  autoDeniedCalls.set(config, denied);
+}
+
+export function isAutoDeniedCall(config: Config, call: FunctionCall): boolean {
+  const recorded = autoDeniedCalls
+    .get(config)
+    ?.get(`${config.getSessionId?.()}:${call.id}`);
+  return (
+    recorded !== undefined &&
+    recorded === getToolCallFingerprint(call.name, call.args)
+  );
+}
+
+/**
  * Build the `contents` array for the classifier sideQuery call.
  *
  * - Keeps user text (user intent is essential context).
@@ -101,6 +150,7 @@ export const MAX_HISTORICAL_ACTIONS_TOTAL_CHARS = 40_000;
  *   (projected through `toAutoClassifierInput`).
  * - Strips model text parts (anti-self-injection).
  * - Strips tool result parts (anti-untrusted-content-injection).
+ * - Marks calls AUTO mode denied, from the host's record, not result text.
  * - Truncates to the most recent {@link MAX_TRANSCRIPT_MESSAGES} messages
  *   so very long sessions don't overflow the classifier context.
  * - Appends `pendingAction` as the final user-role text turn.
@@ -114,11 +164,13 @@ export function buildClassifierContents(
   toolRegistry: ToolRegistry,
   pendingAction: PendingAction,
   trustedUserAnswers: TrustedUserAnswerSnapshot = [],
+  isAutoDenied: (call: FunctionCall) => boolean = () => false,
 ): Content[] {
   const transcript: Content[] = [];
   // Indices into `transcript` of rendered historical actions, with the
-  // tool name kept for the omission form.
-  const historical: Array<{ index: number; toolName: string }> = [];
+  // mark and tool name kept for the omission form.
+  const historical: Array<{ index: number; mark: string; toolName: string }> =
+    [];
 
   // Slice to the recent window before processing. Truncating after the
   // assistant/user/function filtering would produce uneven windows when a
@@ -173,13 +225,23 @@ export function buildClassifierContents(
           ) {
             pendingAskUserQuestionCallIds.add(fc.id);
           }
-          historical.push({ index: transcript.length, toolName: fc.name });
+          const mark = isAutoDenied(fc) ? AUTO_DENIED_MARK : '';
+          historical.push({
+            index: transcript.length,
+            mark,
+            toolName: fc.name,
+          });
           transcript.push({
             role: 'user',
             parts: [
               {
                 text: boundHistoricalAction(
-                  formatHistoricalActionPrompt(fc.name, fc.args, toolRegistry),
+                  formatHistoricalActionPrompt(
+                    mark,
+                    fc.name,
+                    fc.args,
+                    toolRegistry,
+                  ),
                 ),
               },
             ],
@@ -274,11 +336,15 @@ function boundHistoricalAction(text: string): string {
  */
 function applyHistoricalActionsBudget(
   transcript: Content[],
-  historical: ReadonlyArray<{ index: number; toolName: string }>,
+  historical: ReadonlyArray<{
+    index: number;
+    mark: string;
+    toolName: string;
+  }>,
 ): void {
   let remaining = MAX_HISTORICAL_ACTIONS_TOTAL_CHARS;
   for (let i = historical.length - 1; i >= 0; i--) {
-    const { index, toolName } = historical[i];
+    const { index, mark, toolName } = historical[i];
     const part = transcript[index].parts?.[0];
     const text = part && typeof part.text === 'string' ? part.text : '';
     if (remaining > 0 && text.length <= remaining) {
@@ -290,7 +356,7 @@ function applyHistoricalActionsBudget(
       role: 'user',
       parts: [
         {
-          text: `Prior action: ${toolName}([omitted: transcript budget exhausted])`,
+          text: `Prior action: ${mark}${toolName}([omitted: transcript budget exhausted])`,
         },
       ],
     };
@@ -302,12 +368,13 @@ function applyHistoricalActionsBudget(
  * histories don't balloon the prompt: `Prior action: shell({"command":"ls"})`.
  */
 function formatHistoricalActionPrompt(
+  mark: string,
   toolName: string,
   toolArgs: unknown,
   toolRegistry: ToolRegistry,
 ): string {
   const projected = projectFunctionArgs(toolName, toolArgs, toolRegistry);
-  return `Prior action: ${toolName}(${JSON.stringify(projected)})`;
+  return `Prior action: ${mark}${toolName}(${JSON.stringify(projected)})`;
 }
 
 /**

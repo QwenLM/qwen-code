@@ -29,7 +29,10 @@ import {
   STAGE2_SUFFIX,
   MAIN_MODEL_SUFFIX,
 } from './classifier-prompts/system-prompt.js';
-import { buildClassifierContents } from './classifier-transcript.js';
+import {
+  buildClassifierContents,
+  isAutoDeniedCall,
+} from './classifier-transcript.js';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 
 // Tag-scoped logger so an operator debugging "every AUTO call gets
@@ -158,6 +161,7 @@ export async function classifyAction(
       input.config.getToolRegistry(),
       { toolName: input.toolName, toolParams: input.toolParams },
       input.trustedUserAnswers,
+      (call) => isAutoDeniedCall(input.config, call),
     );
     baseSystemPrompt = buildClassifierSystemPrompt(input.config);
   } catch (err) {

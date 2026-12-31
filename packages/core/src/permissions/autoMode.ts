@@ -51,7 +51,10 @@ import {
   sanitizeClassifierReason,
   type ClassifierResult,
 } from './classifier.js';
-import { MAX_TRANSCRIPT_MESSAGES } from './classifier-transcript.js';
+import {
+  MAX_TRANSCRIPT_MESSAGES,
+  recordAutoDeniedCall,
+} from './classifier-transcript.js';
 import {
   consumePendingManualRetry,
   isDenialFallbackReason,
@@ -709,6 +712,7 @@ export function applyAutoModeDecision(
   config: Config,
   denialState: AutoModeDenialState,
   actionFingerprint?: string,
+  callId?: string,
 ): AutoModeOutcome {
   switch (decision.via) {
     case 'fast-path:non-shell':
@@ -735,6 +739,7 @@ export function applyAutoModeDecision(
         };
       }
       config.setAutoModeDenialState(blockedState);
+      recordAutoDeniedCall(config, callId);
       return {
         kind: 'blocked',
         errorMessage: `${sanitizedReason}\n${AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE}`,
@@ -766,6 +771,7 @@ export function applyAutoModeDecision(
           };
         }
         config.setAutoModeDenialState(blockedState);
+        recordAutoDeniedCall(config, callId);
         return {
           kind: 'blocked',
           errorMessage: formatClassifierBlockMessage(decision),

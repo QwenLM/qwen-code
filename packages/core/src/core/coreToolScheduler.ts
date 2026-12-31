@@ -4470,6 +4470,7 @@ export class CoreToolScheduler {
                 this.config,
                 denialState,
                 actionFingerprint,
+                reqInfo.callId,
               ),
               reqInfo.callId,
               (reason) =>
@@ -6505,6 +6506,7 @@ export class CoreToolScheduler {
       if (call?.status !== 'awaiting_approval') return false;
       const approval = await checkHostInputApproval({
         config: this.config,
+        callId,
         toolName: call.request.name,
         invocation: call.invocation,
         signal,
@@ -9569,6 +9571,7 @@ export class CoreToolScheduler {
               this.config,
               denialState,
               actionFingerprint,
+              pendingTool.request.callId,
             ),
             pendingTool.request.callId,
             (reason) =>

@@ -10,10 +10,14 @@ import type { CallableTool, Content } from '@google/genai';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import {
   buildClassifierContents,
+  isAutoDeniedCall,
+  recordAutoDeniedCall,
   MAX_HISTORICAL_ACTION_CHARS,
   MAX_HISTORICAL_ACTIONS_TOTAL_CHARS,
   MAX_TRANSCRIPT_MESSAGES,
 } from './classifier-transcript.js';
+import { runWithAgentContext } from '../agents/runtime/agent-context.js';
+import type { Config } from '../config/config.js';
 import {
   type AnyDeclarativeTool,
   DeclarativeTool,
@@ -714,5 +718,81 @@ describe('retained memory catalogs', () => {
       'CATALOG_ONLY_SENTINEL',
     );
     expect(messages[0].parts?.[1]).toBe(snapshot);
+  });
+});
+
+describe('buildClassifierContents AUTO-denial mark', () => {
+  const mark = '[denied by AUTO mode, did not run] ';
+  const texts = (contents: Content[]) =>
+    contents.map((entry) => entry.parts?.[0]?.text ?? '');
+
+  it('keeps the mark on a line whose arguments were truncated or omitted', () => {
+    const big = 'x'.repeat(MAX_HISTORICAL_ACTION_CHARS);
+    const messages = Array.from({ length: 12 }, (_, i) =>
+      content('model', fnCall('write_file', { content: big }, `call-${i}`)),
+    );
+    const lines = texts(
+      buildClassifierContents(
+        messages,
+        makeRegistry({}),
+        { toolName: 'read_file', toolParams: {} },
+        [],
+        () => true,
+      ),
+    ).slice(0, -1);
+    expect(lines.some((line) => line.includes('[truncated '))).toBe(true);
+    expect(lines.some((line) => line.includes('[omitted: '))).toBe(true);
+    expect(
+      lines.every((line) =>
+        line.startsWith(`Prior action: ${mark}write_file(`),
+      ),
+    ).toBe(true);
+  });
+
+  it('cannot be forged by the arguments of a call that ran', () => {
+    const [line] = texts(
+      buildClassifierContents(
+        [content('model', fnCall('write_file', { content: mark }))],
+        makeRegistry({}),
+        { toolName: 'read_file', toolParams: {} },
+      ),
+    );
+    expect(line).toMatch(/^Prior action: write_file\(/);
+  });
+});
+
+describe('recordAutoDeniedCall', () => {
+  const call = { id: 'call_0', name: 'run_shell_command', args: { a: 1 } };
+  const makeConfig = (sessionId: () => string) =>
+    ({
+      getSessionId: sessionId,
+      getLlmClient: () => ({
+        getHistoryTail: () => [content('model', { functionCall: call })],
+      }),
+    }) as unknown as Config;
+
+  it('does not mark a different call that reuses the id', () => {
+    const config = makeConfig(() => 's1');
+    recordAutoDeniedCall(config, 'call_0');
+    expect(isAutoDeniedCall(config, call)).toBe(true);
+    expect(isAutoDeniedCall(config, { ...call, args: { a: 2 } })).toBe(false);
+    expect(isAutoDeniedCall(config, { ...call, id: undefined })).toBe(false);
+  });
+
+  it('does not carry over to another session', () => {
+    let sessionId = 's1';
+    const config = makeConfig(() => sessionId);
+    recordAutoDeniedCall(config, 'call_0');
+    sessionId = 's2';
+    expect(isAutoDeniedCall(config, call)).toBe(false);
+  });
+
+  it('ignores a missing call id and subagent calls', async () => {
+    const config = makeConfig(() => 's1');
+    recordAutoDeniedCall(config, undefined);
+    await runWithAgentContext('agent-1', async () =>
+      recordAutoDeniedCall(config, 'call_0'),
+    );
+    expect(isAutoDeniedCall(config, call)).toBe(false);
   });
 });

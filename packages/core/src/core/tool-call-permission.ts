@@ -129,6 +129,7 @@ type HostInputApproval =
 
 export async function checkHostInputApproval(options: {
   config: Config;
+  callId: string;
   toolName: string;
   invocation: AnyToolInvocation;
   signal: AbortSignal;
@@ -187,6 +188,7 @@ export async function checkHostInputApproval(options: {
       config,
       config.getAutoModeDenialState(),
       actionFingerprint,
+      options.callId,
     );
     if (review.kind === 'blocked') {
       return { kind: 'denied', message: review.errorMessage };

@@ -15703,6 +15703,7 @@ export class Session implements SessionContext {
                 this.config,
                 denialState,
                 actionFingerprint,
+                callId,
               ),
               policyToolName,
               params,
