@@ -3488,7 +3488,7 @@ export const useLlmStream = (
             // create a fresh one, and reset the buffer to just the new chunk,
             // losing the partial text we meant to preserve.
             if (!event.isContinuation) {
-              discardBufferedStreamEvents();
+              streamBuffer.flushThoughtsAndDiscard();
               commitPendingThought(userMessageTimestamp, true);
               setPendingAssistantItems([]);
               if (pendingHistoryItemRef.current) {
@@ -3515,7 +3515,7 @@ export const useLlmStream = (
             // budget on a capacity/availability error and the system is
             // switching to the next fallback model. Discard partial content
             // from the failed attempt and show a notification.
-            discardBufferedStreamEvents();
+            streamBuffer.flushThoughtsAndDiscard();
             commitPendingThought(userMessageTimestamp, true);
             setPendingAssistantItems([]);
             if (pendingHistoryItemRef.current) {

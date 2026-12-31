@@ -57,22 +57,147 @@ export function shouldUseSmoothStreamPacing(
   return true;
 }
 
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
+const graphemeSegmenter = new Intl.Segmenter(undefined, {
+  granularity: 'grapheme',
+});
 
-function isCombiningOrJoiner(code: number): boolean {
-  return (
-    code === 0x200d || // ZWJ
-    code === 0xfe0e || // Variation Selector-15
-    code === 0xfe0f || // Variation Selector-16
-    (code >= 0x0300 && code <= 0x036f) // Combining Diacritical Marks
-  );
+/**
+ * If an ANSI escape sequence starts at `escIdx` (where `text[escIdx] === '\x1b'`),
+ * returns its exclusive end index; otherwise returns `-1`.
+ * Handles ECMA-48 CSI (both semicolon and colon parameter forms), OSC (BEL/ST),
+ * DCS/SOS/PM/APC (ST), charset designators (`ESC ( B`), and 2-byte ESC sequences.
+ */
+function findAnsiSequenceEnd(text: string, escIdx: number): number {
+  const len = text.length;
+  if (escIdx < 0 || escIdx + 1 >= len) return -1;
+  const next = text.charCodeAt(escIdx + 1);
+
+  // CSI: ESC [ <param 0x30-0x3F>* <intermediate 0x20-0x2F>* <final 0x40-0x7E>
+  if (next === 0x5b) {
+    let i = escIdx + 2;
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x30 && c <= 0x3f) {
+        i++;
+      } else {
+        break;
+      }
+    }
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x20 && c <= 0x2f) {
+        i++;
+      } else {
+        break;
+      }
+    }
+    if (i < len) {
+      const finalByte = text.charCodeAt(i);
+      if (finalByte >= 0x40 && finalByte <= 0x7e) {
+        return i + 1;
+      }
+    }
+    return -1;
+  }
+
+  // OSC: ESC ] ... (BEL | ESC \)
+  if (next === 0x5d) {
+    for (let i = escIdx + 2; i < len; i++) {
+      const c = text.charCodeAt(i);
+      if (c === 0x07) return i + 1;
+      if (c === 0x1b && i + 1 < len && text.charCodeAt(i + 1) === 0x5c) {
+        return i + 2;
+      }
+    }
+    return -1;
+  }
+
+  // DCS (P), SOS (X), PM (^), APC (_): terminated by ST (ESC \)
+  if (next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) {
+    for (let i = escIdx + 2; i + 1 < len; i++) {
+      if (text.charCodeAt(i) === 0x1b && text.charCodeAt(i + 1) === 0x5c) {
+        return i + 2;
+      }
+    }
+    return -1;
+  }
+
+  // nF / charset designators: ESC <0x20-0x2F>+ <0x30-0x7E> (e.g. ESC ( B)
+  if (next >= 0x20 && next <= 0x2f) {
+    let i = escIdx + 2;
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x20 && c <= 0x2f) {
+        i++;
+      } else {
+        break;
+      }
+    }
+    if (i < len) {
+      const finalByte = text.charCodeAt(i);
+      if (finalByte >= 0x30 && finalByte <= 0x7e) {
+        return i + 1;
+      }
+    }
+    return -1;
+  }
+
+  // 2-byte ESC sequence (Fp / Fe / Fs): ESC <0x30-0x7E>
+  if (next >= 0x30 && next <= 0x7e) {
+    return escIdx + 2;
+  }
+
+  return -1;
 }
 
 /**
- * Snaps a proposed slice length forward so we never tear surrogate pairs,
- * `\r\n`, combining marks, ZWJ emoji sequences, or an ANSI CSI sequence.
+ * Snaps `end` forward to the nearest UAX #29 extended grapheme cluster boundary
+ * so surrogate pairs, CRLF, ZWJ emoji sequences, skin-tone modifiers, flags,
+ * keycaps, combining marks, and Indic/Arabic clusters are never split.
+ */
+function snapToGraphemeBoundary(text: string, end: number): number {
+  const len = text.length;
+  if (end <= 0 || end >= len) return Math.min(len, Math.max(0, end));
+
+  // For long strings, find a safe ASCII boundary at least 64 code units before
+  // `end` (excluding '\r' and '\x1b') so segmentation stays O(1).
+  let winStart = 0;
+  if (end > 256) {
+    const searchFrom = Math.max(0, end - 64);
+    for (let i = searchFrom; i > 0; i--) {
+      const code = text.charCodeAt(i - 1);
+      if (code === 0x0a || code === 0x20) {
+        winStart = i;
+        break;
+      }
+    }
+  }
+  const winEnd = Math.min(len, end + 64);
+  const localEnd = end - winStart;
+  const slice =
+    winStart === 0 && winEnd === len ? text : text.slice(winStart, winEnd);
+
+  for (const seg of graphemeSegmenter.segment(slice)) {
+    const segStart = seg.index;
+    const segEnd = segStart + seg.segment.length;
+    if (segEnd === localEnd) {
+      return end;
+    }
+    if (segStart < localEnd && segEnd > localEnd) {
+      return Math.min(len, winStart + segEnd);
+    }
+    if (segStart >= localEnd) {
+      break;
+    }
+  }
+
+  return end;
+}
+
+/**
+ * Snaps a proposed slice length forward so we never tear extended grapheme
+ * clusters (surrogate pairs, `\r\n`, ZWJ emoji, skin-tone/flag/keycap/Indic/
+ * Arabic clusters, combining marks) or ANSI escape sequences (CSI/OSC/DCS/ESC).
  */
 export function snapPacedIndex(text: string, proposedEnd: number): number {
   const len = text.length;
@@ -80,41 +205,24 @@ export function snapPacedIndex(text: string, proposedEnd: number): number {
   if (proposedEnd >= len) return len;
 
   let end = proposedEnd;
+  for (let pass = 0; pass < 4 && end < len; pass++) {
+    const prev = end;
 
-  // Never split CRLF.
-  if (text.charCodeAt(end - 1) === 0x0d && text.charCodeAt(end) === 0x0a) {
-    end += 1;
-  }
-
-  // Never split a UTF-16 surrogate pair.
-  if (end < len && isHighSurrogate(text.charCodeAt(end - 1))) {
-    end += 1;
-  }
-
-  // Keep variation selectors, combining marks, and ZWJ emoji clusters intact.
-  while (end < len) {
-    const nextCode = text.charCodeAt(end);
-    if (isCombiningOrJoiner(nextCode)) {
-      end += 1;
-      if (nextCode === 0x200d && end < len) {
-        // Consume the joined codepoint after ZWJ as well.
-        end += 1;
-        if (end < len && isHighSurrogate(text.charCodeAt(end - 1))) {
-          end += 1;
-        }
+    // 1. Never cut inside an ANSI escape sequence.
+    const escIdx = text.lastIndexOf('\x1b', end - 1);
+    if (escIdx !== -1 && escIdx < end) {
+      const ansiEnd = findAnsiSequenceEnd(text, escIdx);
+      if (ansiEnd > end) {
+        end = Math.min(len, ansiEnd);
       }
-      continue;
     }
-    break;
-  }
 
-  // Never cut inside an ESC [ ... <final> ANSI CSI sequence if present.
-  const escIdx = text.lastIndexOf('\x1b', end - 1);
-  if (escIdx !== -1 && escIdx < end && text.charCodeAt(escIdx + 1) === 0x5b) {
-    const match = /^[0-9;?]*[ -/]*[@-~]/.exec(text.slice(escIdx + 2));
-    if (match && escIdx + 2 + match[0].length > end) {
-      end = Math.min(len, escIdx + 2 + match[0].length);
+    // 2. Never cut inside a Unicode extended grapheme cluster.
+    if (end < len) {
+      end = snapToGraphemeBoundary(text, end);
     }
+
+    if (end === prev) break;
   }
 
   return Math.min(len, end);

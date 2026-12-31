@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen
+ * Copyright 2026 Qwen
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -31,6 +31,8 @@ export interface StreamEventBuffer {
   hasBufferedThought(): boolean;
   schedule(): void;
   flush(): void;
+  /** Flush buffered thoughts synchronously while discarding buffered content/images. */
+  flushThoughtsAndDiscard(): void;
   discard(): void;
 }
 
@@ -168,6 +170,36 @@ export function createStreamEventBuffer(
     thoughtPacer?.reset();
   };
 
+  const flushThoughtsAndDiscard = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+
+    let subject = '';
+    const descriptions: string[] = [];
+    for (const event of bufferedEvents) {
+      if (event.kind === 'thought') {
+        subject = event.value.subject || subject;
+        if (event.value.description) {
+          descriptions.push(event.value.description);
+        }
+      }
+    }
+
+    bufferedEvents.length = 0;
+    lastStreamFlushAt = undefined;
+    contentPacer?.reset();
+    thoughtPacer?.reset();
+
+    if (subject || descriptions.length > 0) {
+      onThought({
+        subject,
+        description: descriptions.join(''),
+      });
+    }
+  };
+
   const schedule = () => {
     if (flushTimer) {
       return;
@@ -228,6 +260,7 @@ export function createStreamEventBuffer(
     },
     schedule,
     flush,
+    flushThoughtsAndDiscard,
     discard,
   };
 }
