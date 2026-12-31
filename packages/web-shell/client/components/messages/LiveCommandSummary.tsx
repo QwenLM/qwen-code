@@ -111,7 +111,8 @@ function WaitActivity({ reason, now }: { reason?: string; now: number }) {
   const { t } = useI18n();
   const details = useShellDetails();
   const { sessionId, getTaskRuntime, runningShells = [] } = details ?? {};
-  const ids = reason?.match(/\bbg_[\w-]+/g);
+  const matched = reason?.match(/\bbg_[0-9a-f]{8}\b/g);
+  const ids = matched ? [...new Set(matched)] : undefined;
   const task = ids
     ? ids.length === 1
       ? details?.getTask(ids[0])

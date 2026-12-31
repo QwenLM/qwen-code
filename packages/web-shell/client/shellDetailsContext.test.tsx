@@ -14,6 +14,7 @@ import {
   OptionalShellDetailsProvider,
   SessionShellDetailsProvider,
   ShellDetailsOpenerProvider,
+  ShellDetailsProvider,
   openShellDetailsOnce,
   useShellDetails,
   useShellDetailsOpener,
@@ -207,6 +208,32 @@ describe('shellDetailsContext', () => {
 
     expect(readOpener).toBe(opener);
     expect(readDetails).toBeUndefined();
+  });
+
+  it('ShellDetailsProvider exposes only the shell-opener fields', () => {
+    const onOpen = vi.fn().mockResolvedValue(true);
+    const getTask = vi.fn().mockReturnValue(undefined);
+    let latest: ShellDetailsContextValue | undefined;
+
+    function Probe() {
+      latest = useShellDetails();
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <ShellDetailsProvider onOpen={onOpen} getTask={getTask} canOpen>
+          <Probe />
+        </ShellDetailsProvider>,
+      );
+    });
+
+    expect(latest).toEqual({ onOpen, getTask, canOpen: true });
+    expect(latest?.sessionId).toBeUndefined();
+    expect(latest?.runningShells).toBeUndefined();
   });
 
   it('sets canOpen=false when live tasks exist without an opener callback', () => {
