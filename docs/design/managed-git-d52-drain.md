@@ -4,7 +4,7 @@
 
 ## Boundary
 
-[D51](managed-git-d51-ownership.md) consumes a permit but cannot establish quiescence. Existing publishers do not lock that gate. Only a dedicated Clone catalog, one tenant and actor, offline handover and unchanged published registrations are supported. No online cutoff, production bean, cleanup, retry or new public protocol.
+[D51](managed-git-d51-ownership.md) (V26) consumes a permit but cannot establish quiescence. Existing publishers do not lock that gate. Only a dedicated Clone catalog, one tenant and actor, offline handover and unchanged published registrations are supported. Generation-zero provisioning requires an empty catalog and no Clone jobs; D54 must complete first provisioning before clone admission opens. No online cutoff, production bean, cleanup, retry or new public protocol.
 
 ## Evidence before SQL
 
@@ -16,4 +16,4 @@ CloneColdDrain locks domain 1, checks the predecessor and history, locks all Clo
 
 ## Acceptance and pending work
 
-Exercise competing successors, stale evidence, queued rollback, orphan storage, lost publication replies and watch loss on H2 and MySQL 8.4. Real Linux stop, disk and transaction-drain evidence and bounded witness lifecycle remain D54 integration prerequisites; no runtime acceptance yet.
+H2 and MySQL 8.4 cover competing successors, stale evidence, queued rollback, orphan storage, lost publication replies and watch loss; local multi-process SIGKILL and real MySQL 8.4 drain checks have run. Real Linux writer freeze, independent external witness verification and bounded witness lifecycle remain D54 integration prerequisites; production stays disabled.

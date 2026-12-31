@@ -307,6 +307,87 @@ class WorkspaceGitCloneLedgerTest {
         assertThat(jdbc.queryForList("SELECT workspace_id FROM ma_workspace")).hasSize(1);
     }
 
+    @Test
+    void drainAcceptsNotDispatchedFailureAndRefusesRebootProof() {
+        var drain = provision();
+        String nd = startRequest("nd-proof");
+        var ndEntry = failWithProof(nd, "notDispatched");
+        ledger.settle(ndEntry, true);
+        assertThat(job(nd).state()).isEqualTo("failed");
+        assertThat(drain.acquire(new Clearance(FIRST, NEXT, "t", "a", Map.of(nd, observed(nd, null))))).isTrue();
+        assertThat(job(nd).state()).isEqualTo("failed");
+
+        String rb = startRequest("rb-proof");
+        var rbEntry = failWithProof(rb, "reboot");
+        ledger.settle(rbEntry, true);
+        assertThat(job(rb).state()).isEqualTo("failed");
+        assertThatThrownBy(() -> drain.acquire(new Clearance(NEXT,
+                new Claim(3, "third", "c".repeat(64)), "t", "a", Map.of(nd, observed(nd, null), rb, observed(rb, null)))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("proof-kind:");
+        assertThat(job(rb).state()).isEqualTo("failed");
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(2L);
+    }
+
+    @Test
+    void drainRefusesTamperedGen0EvidenceAndReceiptCountMismatch() {
+        var drain = provision();
+        String id = start();
+        String original = jdbc.queryForObject("SELECT data_json FROM ma_workspace_git_journal WHERE operation_id=?",
+                String.class, id);
+        jdbc.update("UPDATE ma_workspace_git_journal SET data_json=? WHERE operation_id=?",
+                original.replace("\"evidence\":{}", "\"evidence\":{\"tamper\":1}"), id);
+        var jobs = Map.of(id, observed(id, null));
+        assertThatThrownBy(() -> drain.acquire(new Clearance(FIRST, NEXT, "t", "a", jobs)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("gen0-shape:");
+        jdbc.update("UPDATE ma_workspace_git_journal SET data_json=? WHERE operation_id=?", original, id);
+        jdbc.update("DELETE FROM ma_request_receipt WHERE receipt_key=?", jobs.get(id).receiptKey());
+        assertThatThrownBy(() -> drain.acquire(new Clearance(FIRST, NEXT, "t", "a", jobs)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("job-count");
+        assertThat(job(id).state()).isEqualTo("queued");
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(1L);
+    }
+
+    @Test
+    void drainRejectsMalformedPredecessorsAndOver1024ManifestWithoutTouchingGate() {
+        var freshDrain = new CloneColdDrain(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()));
+        assertThatThrownBy(() -> freshDrain.acquire(new Clearance(new Claim(0, "non-null", "a".repeat(64)),
+                NEXT, "t", "a", Map.of()))).isInstanceOf(IllegalStateException.class).hasMessageContaining("predecessor-zero");
+        var jobs = new HashMap<String, Observation>();
+        var sample = new Observation("queued", 0, "r", "p", null);
+        for (int index = 0; index < 1025; index++) {
+            jobs.put("job-" + index, sample);
+        }
+        assertThatThrownBy(() -> new Clearance(FIRST, NEXT, "t", "a", jobs))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("clearance-limit");
+        jobs.remove("job-0");
+        assertThat(new Clearance(FIRST, NEXT, "t", "a", jobs).jobs()).hasSize(1024);
+        var drain = provision();
+        String id = start();
+        assertThatThrownBy(() -> drain.acquire(new Clearance(new Claim(1, null, FIRST.digest()), NEXT, "t", "a",
+                Map.of(id, observed(id, null))))).isInstanceOf(IllegalStateException.class).hasMessageContaining("predecessor-shape");
+        assertThat(jdbc.queryForObject("SELECT generation FROM ma_clone_gate", Long.class)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_clone_claim", Long.class)).isEqualTo(1L);
+        assertThat(job(id).state()).isEqualTo("queued");
+    }
+
+    private String startRequest(String requestId) {
+        return (String) service.handle("t", "a", Map.of("operation", "cloneStart", "requestId", requestId,
+                "name", "Project", "url", "https://github.com/example/project.git"), ledger).get("jobId");
+    }
+
+    private Entry failWithProof(String id, String kind) {
+        ledger.claim(job(id), "exec-" + kind, () -> {});
+        var facts = (Map<?, ?>) job(id).data().get("evidence");
+        var proof = new HashMap<String, Object>(Map.of("operationId", id, "generation", 1, "kind", kind,
+                "hostId", facts.get("hostId"), "bootId", facts.get("bootId"), "executionId", facts.get("executionId")));
+        if ("reboot".equals(kind)) {
+            proof.put("observedBootId", "other-boot");
+        }
+        exit = proof;
+        trusted = true;
+        return job(id);
+    }
+
     private void publish(String id, boolean lost) {
         service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
             bind(id);

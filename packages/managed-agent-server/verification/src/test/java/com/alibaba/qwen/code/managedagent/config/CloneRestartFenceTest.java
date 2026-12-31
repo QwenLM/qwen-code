@@ -217,6 +217,22 @@ class CloneRestartFenceTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_clone_claim", Long.class)).isZero();
     }
 
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void refusesForeignTenantClearance() {
+        var source = source();
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        var drain = new CloneColdDrain(jdbc, new DataSourceTransactionManager(source));
+        var inventory = inventory(3, "next-instance");
+        var foreign = new Clearance(new Claim(0, null, null),
+                new Claim(3, "next-instance", CloneInventoryDigest.of(inventory)), "other", "actor", Map.of());
+        var closed = new AtomicInteger();
+        var fence = new CloneRestartFence((i, nonce, lost) -> new Watch(nonce, foreign, closed::incrementAndGet), drain);
+        assertThat(fence.acquireAfterReconciliation(inventory, () -> {})).isNull();
+        assertThat(closed.get()).isEqualTo(1);
+        assertThat(jdbc.queryForList("SELECT generation FROM ma_clone_claim")).isEmpty();
+    }
+
     private static DriverManagerDataSource source() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:fence-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
