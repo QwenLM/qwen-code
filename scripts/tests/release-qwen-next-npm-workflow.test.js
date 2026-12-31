@@ -157,6 +157,11 @@ describe('release-qwen-next-npm workflow', () => {
     expect(smokeTestStep).toContain("'--channel'");
     expect(smokeTestStep).toContain('"$QWEN_BIN" --engine=invalid');
     expect(smokeTestStep).toContain('Expected "next" or "legacy"');
+    expect(smokeTestStep).toContain('SMOKE_MOCK_OK');
+    expect(smokeTestStep).toContain("['-p', 'say hello']");
+    expect(smokeTestStep).toContain("['--engine=legacy', '-p', 'say hello']");
+    expect(smokeTestStep).toContain("checkServe('next'");
+    expect(smokeTestStep).toContain("checkServe('legacy'");
 
     expect(dryRunStep).toContain("steps.validate.outputs.is_dry_run == 'true'");
     expect(dryRunStep).toContain('--dry-run');

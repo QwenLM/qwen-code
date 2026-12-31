@@ -255,6 +255,13 @@ const cliPlugins = [
   wasmLoader({ mode: 'embedded' }),
 ];
 
+const withNextBundle =
+  process.argv.includes('--with-next') || process.env.QWEN_BUNDLE_NEXT === '1';
+const bundleVersion =
+  withNextBundle && process.env.QWEN_NEXT_VERSION
+    ? process.env.QWEN_NEXT_VERSION
+    : pkg.version;
+
 const mainBuild = esbuild.build({
   entryPoints: {
     cli: 'packages/cli/src/cli.ts',
@@ -286,7 +293,7 @@ const mainBuild = esbuild.build({
     punycode: require.resolve('punycode/'),
   },
   define: {
-    'process.env.CLI_VERSION': JSON.stringify(pkg.version),
+    'process.env.CLI_VERSION': JSON.stringify(bundleVersion),
     __QWEN_GITHUB_IDENTITY_WORKER__: 'true',
     'process.env.CLI_SANDBOX_IMAGE_URI': JSON.stringify(
       pkg.config.sandboxImageUri,
@@ -438,9 +445,6 @@ const cloneBuild = esbuild.build({
   define: { QWEN_CLONE_VERSION: JSON.stringify(pkg.version) },
 });
 
-const withNextBundle =
-  process.argv.includes('--with-next') || process.env.QWEN_BUNDLE_NEXT === '1';
-
 Promise.all([
   mainBuild,
   cloneBuild,
@@ -458,7 +462,7 @@ Promise.all([
           external,
           plugins: cliPlugins,
           wasmBinaryPlugin,
-          version: process.env.QWEN_NEXT_VERSION || pkg.version,
+          version: bundleVersion,
         }),
       ]
     : []),

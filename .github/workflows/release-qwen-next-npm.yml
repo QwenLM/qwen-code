@@ -248,6 +248,139 @@ jobs:
             exit 1
           }
 
+          # Verify real headless `-p` turns and `qwen serve` + WebShell on both engines
+          QWEN_BIN="$QWEN_BIN" node --input-type=module <<'NODE'
+          import { spawn } from 'node:child_process';
+          import fs from 'node:fs';
+          import http from 'node:http';
+          import path from 'node:path';
+
+          const qwenBin = process.env.QWEN_BIN;
+          const homeDir = process.env.HOME;
+          const wsDir = path.join(homeDir, 'ws');
+          fs.mkdirSync(path.join(homeDir, '.qwen'), { recursive: true });
+          fs.mkdirSync(wsDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(homeDir, '.qwen', 'settings.json'),
+            JSON.stringify({
+              security: { auth: { selectedType: 'openai' } },
+              model: { name: 'mock-model' },
+            }),
+          );
+
+          const captured = [];
+          const server = http.createServer((req, res) => {
+            let body = '';
+            req.on('data', (chunk) => { body += chunk; });
+            req.on('end', () => {
+              let parsed = {};
+              try { parsed = JSON.parse(body || '{}'); } catch {}
+              captured.push({
+                url: req.url,
+                tools: (parsed.tools ?? []).map((t) => t.function?.name ?? t.name).filter(Boolean),
+              });
+              const replyText = 'SMOKE_MOCK_OK';
+              if (parsed.stream) {
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                res.write(`data: ${JSON.stringify({ id: 'mock-1', object: 'chat.completion.chunk', created: 1, model: 'mock-model', choices: [{ index: 0, delta: { role: 'assistant', content: replyText }, finish_reason: null }] })}\n\n`);
+                res.write(`data: ${JSON.stringify({ id: 'mock-1', object: 'chat.completion.chunk', created: 1, model: 'mock-model', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+                res.write('data: [DONE]\n\n');
+                res.end();
+              } else {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ id: 'mock-1', object: 'chat.completion', created: 1, model: 'mock-model', choices: [{ index: 0, message: { role: 'assistant', content: replyText }, finish_reason: 'stop' }] }));
+              }
+            });
+          });
+          await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+          const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+          const baseEnv = {
+            ...process.env,
+            HOME: homeDir,
+            QWEN_TELEMETRY_DISABLED: '1',
+            OPENAI_API_KEY: 'sk-smoke',
+            OPENAI_BASE_URL: baseUrl,
+            OPENAI_MODEL: 'mock-model',
+          };
+          delete baseEnv.QWEN_ENGINE;
+
+          const runAsync = (args) =>
+            new Promise((resolve, reject) => {
+              const child = spawn(qwenBin, args, { cwd: wsDir, env: baseEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+              let stdout = '';
+              let stderr = '';
+              child.stdout.on('data', (d) => { stdout += d.toString(); });
+              child.stderr.on('data', (d) => { stderr += d.toString(); });
+              child.stdin.end();
+              const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`Timed out: qwen ${args.join(' ')}`)); }, 45_000);
+              child.on('error', reject);
+              child.on('close', (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+            });
+
+          const checkServe = async (label, args, port, token) => {
+            const child = spawn(qwenBin, [...args, 'serve', '--port', String(port), '--hostname', '127.0.0.1', '--token', token, '--workspace', wsDir], { cwd: wsDir, env: baseEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+            let out = '';
+            let err = '';
+            child.stdout.on('data', (d) => { out += d.toString(); });
+            child.stderr.on('data', (d) => { err += d.toString(); });
+            try {
+              const deadline = Date.now() + 20_000;
+              let healthy = false;
+              while (Date.now() < deadline) {
+                if (child.exitCode !== null) throw new Error(`${label} serve exited (${child.exitCode}): ${err} ${out}`);
+                try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) { healthy = true; break; } } catch {}
+                await new Promise((r) => setTimeout(r, 250));
+              }
+              if (!healthy) throw new Error(`${label} serve failed /health check: ${err}`);
+              const rootRes = await fetch(`http://127.0.0.1:${port}/`);
+              const html = await rootRes.text();
+              if (rootRes.status !== 200 || !html.includes('assets/')) {
+                throw new Error(`${label} serve / did not serve bundled WebShell (status=${rootRes.status})`);
+              }
+              const statusRes = await fetch(`http://127.0.0.1:${port}/daemon/status`, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              const statusJson = await statusRes.json();
+              const reportedVersion = statusJson.daemon?.qwenCodeVersion;
+              if (statusRes.status !== 200 || reportedVersion !== process.env.VERSION) {
+                throw new Error(`${label} serve /daemon/status version mismatch: expected ${process.env.VERSION}, got ${reportedVersion}`);
+              }
+            } finally {
+              if (child.exitCode === null) {
+                child.kill('SIGTERM');
+                await new Promise((r) => { const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} r(); }, 5000); child.once('exit', () => { clearTimeout(t); r(); }); });
+              }
+            }
+          };
+
+          try {
+            captured.length = 0;
+            const nextRes = await runAsync(['-p', 'say hello']);
+            if (nextRes.status !== 0 || !nextRes.stdout.includes('SMOKE_MOCK_OK')) {
+              throw new Error(`next -p failed (status=${nextRes.status}): stdout=${nextRes.stdout} stderr=${nextRes.stderr}`);
+            }
+            const nextReq = captured.find((r) => r.tools.length > 0);
+            if (!nextReq || (!nextReq.tools.includes('Bash') && !nextReq.tools.includes('Read'))) {
+              throw new Error(`next -p did not send 1.x tool names: ${JSON.stringify(captured)}`);
+            }
+
+            captured.length = 0;
+            const legacyRes = await runAsync(['--engine=legacy', '-p', 'say hello']);
+            if (legacyRes.status !== 0 || !legacyRes.stdout.includes('SMOKE_MOCK_OK')) {
+              throw new Error(`legacy -p failed (status=${legacyRes.status}): stdout=${legacyRes.stdout} stderr=${legacyRes.stderr}`);
+            }
+            const legacyReq = captured.find((r) => r.tools.length > 0);
+            if (!legacyReq || (!legacyReq.tools.includes('run_shell_command') && !legacyReq.tools.includes('read_file'))) {
+              throw new Error(`legacy -p did not send 0.x tool names: ${JSON.stringify(captured)}`);
+            }
+
+            await checkServe('next', [], 14180, 'ci-next-token');
+            await checkServe('legacy', ['--engine=legacy'], 14181, 'ci-legacy-token');
+          } finally {
+            server.close();
+          }
+          NODE
+
       - name: 'Upload release artifact'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:

@@ -95,13 +95,54 @@ export function createHarnessReplacements({ rootDir, version }) {
   ]);
 }
 
-function createHarnessPlugin({ rootDir, replacements, unused }) {
+const YOGA_VIRTUAL_MODULES = {
+  '#yoga-wasm-loader': path.join('dist', 'binaries', 'yoga-wasm-base64-esm.js'),
+  '#yoga-wrap-assembly': path.join('dist', 'src', 'wrapAssembly.js'),
+  '#yoga-enums': path.join('dist', 'src', 'generated', 'YGEnums.js'),
+};
+
+export function createHarnessPlugin({ rootDir, replacements, unused }) {
   const harnessDir = path.join(rootDir, 'packages', 'harness');
   const coreDir = path.join(harnessDir, 'core');
+  const yogaLazyShimPath = path.normalize(
+    path.join(harnessDir, 'cli', 'src', 'patches', 'yoga-layout-lazy.ts'),
+  );
+  let cachedYogaLayoutDir;
+  const resolveYogaLayoutDir = () => {
+    if (!cachedYogaLayoutDir) {
+      const cliRequire = createRequire(
+        path.join(harnessDir, 'cli', 'package.json'),
+      );
+      cachedYogaLayoutDir = path.resolve(
+        path.dirname(cliRequire.resolve('yoga-layout')),
+        '../..',
+      );
+    }
+    return cachedYogaLayoutDir;
+  };
 
   return {
     name: 'qwen-next-harness',
     setup(build) {
+      // Replace yoga-layout's TLA entry with harness's lazy shim so esbuild
+      // emits no async __esm wrappers (which deadlock on circular UI imports).
+      build.onResolve({ filter: /^yoga-layout$/ }, (args) => {
+        if (!isUnderDir(args.resolveDir, harnessDir)) {
+          return null;
+        }
+        return { path: yogaLazyShimPath };
+      });
+
+      build.onResolve(
+        { filter: /^#yoga-(wasm-loader|wrap-assembly|enums)$/ },
+        (args) => ({
+          path: path.join(
+            resolveYogaLayoutDir(),
+            YOGA_VIRTUAL_MODULES[args.path],
+          ),
+        }),
+      );
+
       build.onResolve(
         { filter: /^@qwen-code\/(core|cli|resource)(\/|$)/ },
         (args) => {
@@ -150,12 +191,15 @@ function createHarnessPlugin({ rootDir, replacements, unused }) {
       );
 
       build.onLoad({ filter: /[\\/]packages[\\/]harness[\\/]/ }, (args) => {
-        if (isHarnessSource(harnessDir, args.path)) {
+        const normalized = path.normalize(args.path);
+        if (
+          normalized !== yogaLazyShimPath &&
+          isHarnessSource(harnessDir, args.path)
+        ) {
           throw new Error(
             `${args.path} is a source file of harness; only its dist may be bundled.`,
           );
         }
-        const normalized = path.normalize(args.path);
         const contents = replacements.get(normalized);
         if (contents === undefined) return;
         unused.delete(normalized);
@@ -226,6 +270,7 @@ export async function buildQwenNextBundle({
       ],
       loader: { '.node': 'file' },
       alias: {
+        'is-in-ci': path.join(rootDir, 'packages/cli/src/patches/is-in-ci.ts'),
         'jsonc-parser': rootRequire.resolve('jsonc-parser/lib/esm/main.js'),
         punycode: rootRequire.resolve('punycode/'),
         '@qwen-code/web-templates': path.join(

@@ -15,9 +15,11 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildQwenNextBundle,
+  createHarnessPlugin,
   createHarnessReplacements,
 } from '../build-qwen-next-bundle.mjs';
 import { copyBundleAssets } from '../copy_bundle_assets.js';
@@ -524,5 +526,79 @@ describe('preparePackage for dual-engine @qwen-code/qwen-code next prereleases',
     expect(replacements.get(path.join(rootDir, pty))).toBe(
       "requireFromHere.resolve('@lydell/node-pty')",
     );
+  });
+
+  it('redirects harness yoga-layout imports to the TLA-free lazy shim while rejecting other harness src files', () => {
+    const repoRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../..',
+    );
+    const resolvers = [];
+    const loaders = [];
+    const plugin = createHarnessPlugin({
+      rootDir: repoRoot,
+      replacements: new Map(),
+      unused: new Set(),
+    });
+    plugin.setup({
+      onResolve: (opts, cb) => resolvers.push({ opts, cb }),
+      onLoad: (opts, cb) => loaders.push({ opts, cb }),
+    });
+
+    const resolve = (specifier, resolveDir) => {
+      for (const { opts, cb } of resolvers) {
+        if (opts.filter.test(specifier)) {
+          const result = cb({ path: specifier, resolveDir });
+          if (result) return result;
+        }
+      }
+      return null;
+    };
+
+    const harnessInkDir = path.join(
+      repoRoot,
+      'packages/harness/cli/dist/src/ink/layout',
+    );
+    const yogaShim = resolve('yoga-layout', harnessInkDir);
+    expect(yogaShim?.path).toBe(
+      path.normalize(
+        path.join(
+          repoRoot,
+          'packages/harness/cli/src/patches/yoga-layout-lazy.ts',
+        ),
+      ),
+    );
+    expect(resolve('yoga-layout', path.join(repoRoot, 'packages/cli'))).toBe(
+      null,
+    );
+
+    const wasmLoader = resolve(
+      '#yoga-wasm-loader',
+      path.dirname(yogaShim.path),
+    );
+    const wrapAssembly = resolve(
+      '#yoga-wrap-assembly',
+      path.dirname(yogaShim.path),
+    );
+    const enums = resolve('#yoga-enums', path.dirname(yogaShim.path));
+    expect(wasmLoader?.path).toMatch(
+      /yoga-layout[/\\]dist[/\\]binaries[/\\]yoga-wasm-base64-esm\.js$/,
+    );
+    expect(wrapAssembly?.path).toMatch(
+      /yoga-layout[/\\]dist[/\\]src[/\\]wrapAssembly\.js$/,
+    );
+    expect(enums?.path).toMatch(
+      /yoga-layout[/\\]dist[/\\]src[/\\]generated[/\\]YGEnums\.js$/,
+    );
+
+    const harnessLoader = loaders.find(({ opts }) =>
+      opts.filter.test(yogaShim.path),
+    );
+    expect(harnessLoader.cb({ path: yogaShim.path })).toBeUndefined();
+    expect(() =>
+      harnessLoader.cb({
+        path: path.join(repoRoot, 'packages/harness/cli/src/index.ts'),
+      }),
+    ).toThrow(/is a source file of harness/);
   });
 });
