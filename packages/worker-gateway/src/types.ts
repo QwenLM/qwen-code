@@ -23,6 +23,7 @@ export type RelayKind =
   | 'REGISTER_STORAGE'
   | 'PROVISION'
   | 'OBSERVE'
+  | 'STOP'
   | 'RUNTIME_HTTP';
 
 export type RuntimeLeaseState = 'RUNNING' | 'STOPPED';

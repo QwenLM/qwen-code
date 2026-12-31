@@ -11,6 +11,7 @@ import {
   FileDiffIcon,
   GitBranchIcon,
   PencilIcon,
+  RefreshCwIcon,
   Trash2Icon,
 } from 'lucide-react';
 import { useI18n } from '../../../i18n';
@@ -98,7 +99,9 @@ export function PersonalWorkerWorkspaceMenu({
   const [visible, setVisible] = useState(
     typeof IntersectionObserver === 'undefined',
   );
-  const [status, setStatus] = useState<GitResult | 'upgrade' | 'failed'>();
+  const [status, setStatus] = useState<GitResult | 'upgrade'>();
+  const [failed, setFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [diff, setDiff] = useState<GitResult | 'upgrade' | 'failed'>();
   useEffect(() => {
     if (!summary.current || typeof IntersectionObserver === 'undefined') return;
@@ -118,10 +121,12 @@ export function PersonalWorkerWorkspaceMenu({
     if (!git) {
       setStatus(undefined);
       setDiff(undefined);
+      setFailed(false);
       return;
     }
     if (!operation) return;
     const controller = new AbortController();
+    if (operation === 'status') setFailed(false);
     const load = async () => {
       try {
         const result = await withWorkerTimeout(controller.signal, (signal) =>
@@ -137,7 +142,12 @@ export function PersonalWorkerWorkspaceMenu({
             ? 'upgrade'
             : 'failed';
         if (operation === 'diff') setDiff(reason);
-        if (operation === 'status' || reason === 'upgrade') setStatus(reason);
+        if (operation === 'status') {
+          setStatus(reason === 'upgrade' ? 'upgrade' : undefined);
+          setFailed(reason === 'failed');
+        } else if (reason === 'upgrade') {
+          setStatus('upgrade');
+        }
       }
     };
     const cancel = operation === 'status' ? scheduleStatus(load) : undefined;
@@ -146,9 +156,10 @@ export function PersonalWorkerWorkspaceMenu({
       cancel?.();
       controller.abort();
     };
-  }, [git, operation, workspaceId]);
+  }, [git, operation, workspaceId, retryNonce]);
   const upgrade = legacyBinding || status === 'upgrade';
-  const manage = supported && canonicalRoot ? manageWorkspace : undefined;
+  const manage =
+    supported && canonicalRoot && !upgrade ? manageWorkspace : undefined;
   const unavailable =
     nodeState && nodeState !== 'ONLINE'
       ? `${formatPersonalWorkerNodeStateLabel(nodeState, copy)} · ${t('gitDiff.unavailable')}`
@@ -210,11 +221,13 @@ export function PersonalWorkerWorkspaceMenu({
     typeof status === 'object' ? (status.branch ?? t('git.detached')) : '';
   const statusText = upgrade
     ? copy.upgradeWorker
-    : !git || status === 'failed'
+    : !git
       ? unavailable
-      : typeof status === 'object'
-        ? `${branch} · ${copy.changedFiles(status.changed)}`
-        : t('gitDiff.loading');
+      : failed
+        ? t('gitDiff.error')
+        : typeof status === 'object'
+          ? `${branch} · ${copy.changedFiles(status.changed)}`
+          : t('gitDiff.loading');
   return (
     <>
       <div
@@ -248,7 +261,10 @@ export function PersonalWorkerWorkspaceMenu({
       <DropdownMenu
         open={open}
         onOpenChange={(next) => {
-          if (next) setStatus(undefined);
+          if (next) {
+            setStatus(undefined);
+            if (failed) setRetryNonce((value) => value + 1);
+          }
           setOpen(next);
           setNotice('');
         }}
@@ -311,6 +327,18 @@ export function PersonalWorkerWorkspaceMenu({
             <FileDiffIcon />
             {diffTitle}
           </DropdownMenuItem>
+          {failed && git && !upgrade && (
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault();
+                setFailed(false);
+                setRetryNonce((value) => value + 1);
+              }}
+            >
+              <RefreshCwIcon />
+              {t('common.retry')}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           {manage ? (
             <>

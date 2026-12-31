@@ -244,20 +244,33 @@ public final class ExternalWorkspaceMaterializationStore {
                 + " LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
         require(jdbc.queryForList("SELECT 1 FROM ma_schedule WHERE tenant_id = ? AND workspace_id = ?"
                 + " AND is_enabled = TRUE LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
-        var sessions = jdbc.queryForList("SELECT status FROM ma_session WHERE tenant_id = ?"
+        var sessionRows = jdbc.queryForList("SELECT session_id, status FROM ma_session WHERE tenant_id = ?"
                 + " AND (workspace_id = ? OR workspace_storage_id = ?) ORDER BY session_id FOR UPDATE",
-                String.class, tenant, workspace, workspace);
-        require(List.of("CLOSED", "ARCHIVED", "DELETED").containsAll(sessions));
+                tenant, workspace, workspace);
+        require(sessionRows.stream().allMatch(row -> List.of("CLOSED", "ARCHIVED", "DELETED").contains(row.get("status"))));
         require(jdbc.queryForList("SELECT 1 FROM ma_session_head h LEFT JOIN ma_session s ON s.tenant_id = h.tenant_id"
                 + " AND s.session_id = h.session_id AND s.workspace_id = h.workspace_id WHERE h.tenant_id = ?"
                 + " AND h.workspace_id = ? AND (s.session_id IS NULL OR h.recovery_status <> 'READY') LIMIT 1 FOR UPDATE",
                 tenant, workspace).isEmpty());
+        for (var row : sessionRows) {
+            String session = (String) row.get("session_id");
+            try {
+                JdbcWorkspaceLifecycleStore.requireIdleJournalForRetirement(jdbc, json, tenant, session);
+            } catch (RuntimeException busy) {
+                throw conflict("external_workspace_conflict");
+            }
+            require(jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE tenant_id = ? AND session_id = ?"
+                    + " AND record_kind = 'ACTION' AND (state IS NULL OR state NOT IN ('decided','expired','cancelled'))"
+                    + " LIMIT 1 FOR UPDATE", tenant, session).isEmpty());
+        }
         require(jdbc.queryForList("SELECT 1 FROM ma_turn t JOIN ma_session s ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id"
                 + " WHERE s.tenant_id = ? AND s.workspace_id = ? AND t.status NOT IN ('COMPLETED','FAILED','CANCELLED')"
                 + " LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
         require(jdbc.queryForList("SELECT 1 FROM ma_operation o LEFT JOIN ma_session s ON s.tenant_id = o.tenant_id"
                 + " AND s.session_id = o.session_id WHERE o.tenant_id = ? AND (o.workspace_id = ? OR o.storage_id = ? OR s.workspace_id = ?)"
                 + " AND o.state NOT IN ('COMPLETED','FAILED','CANCELLED','SUPERSEDED','READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED')"
+                + " AND NOT (o.operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE') AND o.state IN ('done','orphaned','unknown'))"
+                + " AND NOT (o.operation_kind = 'CHANNEL_INGRESS' AND o.state = 'admitted')"
                 + " LIMIT 1 FOR UPDATE", tenant, workspace, workspace, workspace).isEmpty());
         require(jdbc.update("DELETE FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ? AND storage_id = ?"
                 + " AND storage_kind = 'EXTERNAL' AND mount_root = ? AND mount_revision = ? AND mount_state = 'UNVERIFIED'"

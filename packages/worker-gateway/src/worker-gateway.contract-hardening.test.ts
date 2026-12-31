@@ -67,6 +67,9 @@ async function setupProvisionedGateway(options?: {
     send: (reply: Record<string, unknown>) => void,
   ) => void;
   beforeRuntimeReply?: () => void;
+  onStop?: (
+    req: Record<string, unknown>,
+  ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   readyOverride?: (bootObj: Record<string, unknown>) => Record<string, unknown>;
 }): Promise<{
   gateway: WorkerGatewayInstance;
@@ -127,6 +130,18 @@ async function setupProvisionedGateway(options?: {
           status: 200,
           body: JSON.stringify({ ...bodyObj, state: 'alive' }),
         };
+      }
+      if (req['kind'] === 'STOP') {
+        return (
+          options?.onStop?.(req) ?? {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              stopped: true,
+              runtimeInstanceId: bodyObj['runtimeInstanceId'],
+            }),
+          }
+        );
       }
       if (req['kind'] === 'PROVISION') {
         options?.beforeRuntimeReply?.();
@@ -216,7 +231,22 @@ describe('Worker Gateway #21807 contract & security hardening', () => {
   it.each(['provision', 'observe', 'reattach'])(
     'does not confirm %s after removal during relay',
     async (route) => {
-      const hooks: { beforeRuntimeReply?: () => void } = {};
+      const stopRequests: Array<Record<string, unknown>> = [];
+      const hooks: {
+        beforeRuntimeReply?: () => void;
+        onStop?: (
+          req: Record<string, unknown>,
+        ) => Record<string, unknown> | Promise<Record<string, unknown>>;
+      } = {
+        onStop: (req) => {
+          stopRequests.push(req);
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ stopped: true }),
+          };
+        },
+      };
       const { gateway, workspaceId, virtualMountRoot, physicalKey } =
         await setupProvisionedGateway(hooks);
       hooks.beforeRuntimeReply = () =>
@@ -252,13 +282,70 @@ describe('Worker Gateway #21807 contract & security hardening', () => {
       expect(result.json['storage']).toBeUndefined();
       if (route === 'provision') {
         expect(result.status).toBe(409);
+        expect((result.json['error'] as Record<string, unknown>)['code']).toBe(
+          'workspace_changed',
+        );
         expect(gateway.store.findLeaseById('lease-late')).toBeNull();
+        expect(stopRequests).toHaveLength(1);
+        expect(stopRequests[0]).toMatchObject({
+          kind: 'STOP',
+          method: 'POST',
+          path: '/stop',
+        });
+        expect(JSON.parse(String(stopRequests[0]!['body']))).toEqual({
+          runtimeInstanceId: 'rt-late',
+        });
       } else {
         expect(result.json['state']).toBe('GONE');
         expect(gateway.store.findLeaseById('lease-h-1')?.state).toBe('STOPPED');
+        expect(stopRequests).toHaveLength(0);
       }
     },
   );
+
+  it('still returns 409 workspace_changed when the stop compensation relay fails', async () => {
+    const hooks: {
+      beforeRuntimeReply?: () => void;
+      onStop?: (
+        req: Record<string, unknown>,
+      ) => Record<string, unknown> | Promise<Record<string, unknown>>;
+    } = {};
+    const ctx = await setupProvisionedGateway(hooks);
+    hooks.onStop = () => {
+      ctx.worker.ws.terminate();
+      return new Promise<Record<string, unknown>>(() => {});
+    };
+    hooks.beforeRuntimeReply = () =>
+      ctx.gateway.workerService.manageWorkspace(
+        'tenant-h',
+        'alice',
+        ctx.workspaceId,
+        '1',
+        null,
+      );
+    const result = await postJson(
+      `${ctx.gateway.providerUrl}/provision`,
+      buildJavaProvisionBody({
+        tenantId: 'tenant-h',
+        workspaceId: ctx.workspaceId,
+        virtualMountRoot: ctx.virtualMountRoot,
+        physicalKey: ctx.physicalKey,
+        handle: 'handle-late',
+        leaseId: 'lease-late',
+        leaseToken: 'lease-tok-late',
+        leaseEpoch: 1,
+        runtimeInstanceId: 'rt-late',
+        runtimeIncarnation: 'inc-late',
+        provisionRequestId: 'prov-late',
+      }),
+      { Authorization: 'Bearer java-provider-secret' },
+    );
+    expect(result.status).toBe(409);
+    expect((result.json['error'] as Record<string, unknown>)['code']).toBe(
+      'workspace_changed',
+    );
+    expect(ctx.gateway.store.findLeaseById('lease-late')).toBeNull();
+  });
   it('refuses HTTP redirects and invalid baseUrls in HttpJavaWorkspaceClient, propagates 409 external_workspace_conflict, and recovers cleanly from partial materialization failure', async () => {
     expect(
       () =>

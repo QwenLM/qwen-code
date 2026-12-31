@@ -155,6 +155,64 @@ describe('Worker Gateway workspace actions', () => {
     expect((await read('status')).status).toBe(503);
   });
 
+  it('returns 409 workspace_changed when the binding changes during the git relay', async () => {
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'provider',
+      managementToken: 'management',
+    });
+    cleanups.push(() => gateway.close());
+    const { nodeId, deviceToken } = await enrollWorker(gateway, 'management');
+    let changeBindingDuringRelay = false;
+    const worker = await connectSimulatedWorker({
+      publicUrl: gateway.publicUrl,
+      deviceToken,
+      connectionId: 'workspace',
+      capabilities: ['workspace/git/1'],
+      onRequest: (req) => {
+        if (req['kind'] === 'REGISTER_STORAGE') {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              allowed: true,
+              canonicalRoot: '/repo',
+              markerId: 'marker',
+            }),
+          };
+        }
+        if (req['kind'] === 'WORKSPACE_GIT' && changeBindingDuringRelay) {
+          const current = gateway.store.listWorkspacesByOwner(
+            'tenant-dir',
+            'actor-dir',
+          )[0]!;
+          gateway.store.upsertWorkspace({
+            ...current,
+            markerId: 'replaced-marker',
+          });
+        }
+        return {
+          status: 200,
+          body: JSON.stringify({ branch: 'main', changed: 0 }),
+        };
+      },
+    });
+    cleanups.push(() => worker.close());
+    const base = `${gateway.publicUrl}/v1/personal-workers/workspaces`;
+    const registered = await postJson(base, { nodeId, path: '/alias' }, owner);
+    expect(registered.status).toBe(200);
+    const gitUrl = `${base}/${String(registered.json['workspaceId'])}/git`;
+
+    changeBindingDuringRelay = true;
+    const response = await postJson(gitUrl, { operation: 'status' }, owner);
+    expect(response.status).toBe(409);
+    expect((response.json['error'] as Record<string, unknown>)['code']).toBe(
+      'workspace_changed',
+    );
+    expect(
+      worker.receivedRequests.filter((req) => req['kind'] === 'WORKSPACE_GIT'),
+    ).toHaveLength(1);
+  });
+
   it('requires explicit registration to pin a legacy directory and refuses a changed marker', async () => {
     const { register, url, setMarker } = await setup(undefined, null);
     const read = () => postJson(`${url}/git`, { operation: 'status' }, owner);

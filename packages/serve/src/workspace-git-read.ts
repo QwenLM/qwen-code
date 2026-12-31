@@ -124,13 +124,15 @@ function isJavaBlankBranch(name: string): boolean {
 }
 // Diff needs both rename endpoints and counts non-queryable rows as hidden.
 const scope = ['--', ':(top,exclude,icase).qwen-managed-worktrees'];
-const statusScope = [
-  '--',
-  ...['.git', '.qwen-child-workspaces', '.qwen-managed-*'].flatMap((name) => [
-    `:(top,exclude,icase,glob)**/${name}`,
-    `:(top,exclude,icase,glob)**/${name}/**`,
-  ]),
-];
+export const EXCLUDE_PATHSPECS = [
+  '.git',
+  '.qwen-child-workspaces',
+  '.qwen-managed-*',
+].flatMap((name) => [
+  `:(top,exclude,icase,glob)**/${name}`,
+  `:(top,exclude,icase,glob)**/${name}/**`,
+]);
+const statusScope = ['--', ...EXCLUDE_PATHSPECS];
 const diff = [
   'diff',
   '--no-color',
@@ -218,6 +220,27 @@ export function execGit(
   });
 }
 
+export function gitReaderEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env['PATH'],
+    ...(process.env['SYSTEMROOT']
+      ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
+      : {}),
+    LC_ALL: 'C',
+    HOME: devNull,
+    XDG_CONFIG_HOME: devNull,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ALLOW_PROTOCOL: '',
+    ...extra,
+  };
+}
+
 function reader(
   root: string,
   deadline: number,
@@ -225,24 +248,7 @@ function reader(
 ): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env['PATH'],
-      ...(process.env['SYSTEMROOT']
-        ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
-        : {}),
-      LC_ALL: 'C',
-      HOME: devNull,
-      XDG_CONFIG_HOME: devNull,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: devNull,
-      GIT_ATTR_NOSYSTEM: '1',
-      GIT_OPTIONAL_LOCKS: '0',
-      GIT_NO_REPLACE_OBJECTS: '1',
-      GIT_NO_LAZY_FETCH: '1',
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_ALLOW_PROTOCOL: '',
-      ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
-    };
+    const env = gitReaderEnv(indexFile ? { GIT_INDEX_FILE: indexFile } : {});
     const output = await execGit(
       [
         '--git-dir=.git',

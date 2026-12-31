@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import {
+  copyFile,
   cp,
   link,
   lstat,
@@ -329,6 +331,178 @@ describe('personal worker workspace Git', () => {
       await writeFile(join(root, 'a-large.txt'), 'x'.repeat(300_000));
       expect((await read('diff')).status).toBe(409);
       expect((await read()).status).toBe(200);
+    },
+  );
+  it('refuses to lazily fetch a missing promisor blob from a real partial clone while a positive control fetches', async () => {
+    const source = join(temp, 'source');
+    await mkdir(source, { recursive: true });
+    await writeFile(join(source, 'a.txt'), 'before\n');
+    git('init', '-q', '-b', 'main', source);
+    execFileSync(
+      'git',
+      ['-C', source, 'config', 'uploadpack.allowFilter', 'true'],
+      { stdio: 'ignore' },
+    );
+    execFileSync(
+      'git',
+      [
+        '-C',
+        source,
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@t',
+        'add',
+        'a.txt',
+      ],
+      { stdio: 'ignore' },
+    );
+    execFileSync(
+      'git',
+      [
+        '-C',
+        source,
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@t',
+        'commit',
+        '-qm',
+        'one',
+      ],
+      { stdio: 'ignore' },
+    );
+    await rm(root, { recursive: true, force: true });
+    execFileSync(
+      'git',
+      [
+        'clone',
+        '-q',
+        '--filter=blob:none',
+        '--no-local',
+        '--no-checkout',
+        `file://${source}`,
+        root,
+      ],
+      { stdio: 'ignore' },
+    );
+    git('read-tree', 'HEAD');
+    await writeFile(join(root, 'a.txt'), 'worktree-changed\n');
+    const promisor = execFileSync(
+      'git',
+      ['config', '--get', 'remote.origin.promisor'],
+      { cwd: root, encoding: 'utf8' },
+    ).trim();
+    const filter = execFileSync(
+      'git',
+      ['config', '--get', 'remote.origin.partialclonefilter'],
+      { cwd: root, encoding: 'utf8' },
+    ).trim();
+    expect(promisor).toBe('true');
+    expect(filter).toBe('blob:none');
+    const blobMissing = (env: NodeJS.ProcessEnv) => {
+      try {
+        execFileSync('git', ['cat-file', '-e', 'HEAD:a.txt'], {
+          cwd: root,
+          env,
+          stdio: 'ignore',
+        });
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    const offlineEnv = {
+      PATH: process.env['PATH'],
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_ALLOW_PROTOCOL: '',
+    };
+    expect(blobMissing(offlineEnv)).toBe(true);
+
+    let hits = 0;
+    const server = createServer((_req, res) => {
+      hits++;
+      res.statusCode = 502;
+      res.end();
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      git('config', 'remote.origin.url', `http://127.0.0.1:${port}/repo.git`);
+      const positiveEnv: NodeJS.ProcessEnv = {
+        ...offlineEnv,
+        GIT_ALLOW_PROTOCOL: 'http',
+        NO_PROXY: '127.0.0.1,localhost',
+        GIT_INDEX_FILE: join(temp, 'probe-index'),
+      };
+      delete positiveEnv['GIT_NO_LAZY_FETCH'];
+      await copyFile(join(root, '.git', 'index'), join(temp, 'probe-index'));
+      const stderrOut = await new Promise<string>((resolve) => {
+        execFile(
+          'git',
+          ['diff'],
+          { cwd: root, env: positiveEnv, timeout: 10_000 },
+          (_err, _out, se) => resolve(String(se)),
+        );
+      });
+      if (hits === 0) throw new Error(`no fetch attempted: ${stderrOut}`);
+      hits = 0;
+
+      const freshMarker = await register(root);
+      const status = await read('status', { markerId: freshMarker });
+      expect(status.status).toBe(200);
+      const diff = await read('diff', { markerId: freshMarker });
+      expect(diff.status).toBe(409);
+      expect(hits).toBe(0);
+      expect(blobMissing(offlineEnv)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+  it('handles latin-1 tracked content with non-fatal decoding', async () => {
+    await writeFile(
+      join(root, 'latin1.txt'),
+      Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]),
+    );
+    git('add', 'latin1.txt');
+    git('commit', '-qm', 'latin1');
+    await writeFile(
+      join(root, 'latin1.txt'),
+      Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x32, 0x0a]),
+    );
+    const status = await read('status');
+    expect(status.status).toBe(200);
+    expect(JSON.parse(status.body!).changed).toBe(1);
+    const diff = await read('diff');
+    expect(diff.status).toBe(200);
+    expect(JSON.parse(diff.body!).diff).toContain('caf\ufffd');
+    expect(diff.body!.length).toBeLessThan(256 * 1024);
+  });
+  it.skipIf(process.platform !== 'linux')(
+    'handles a non-UTF-8 tracked filename on Linux',
+    async () => {
+      const raw = Buffer.concat([
+        Buffer.from(root + '/tracked-'),
+        Buffer.from([0xe9]),
+        Buffer.from('.txt'),
+      ]);
+      await writeFile(raw, 'x\n');
+      execFileSync('git', ['add', '-A'], { cwd: root, stdio: 'ignore' });
+      execFileSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'c'],
+        { cwd: root, stdio: 'ignore' },
+      );
+      await writeFile(raw, 'changed\n');
+      const status = await read('status');
+      expect(status.status).toBe(200);
+      expect(JSON.parse(status.body!).changed).toBe(1);
+      expect((await read('diff')).status).toBe(200);
     },
   );
 });

@@ -431,16 +431,34 @@ export class ExternalProviderService {
       createdAt: now,
       updatedAt: now,
     };
+    let bindingCurrent = false;
     this.#store.runInTransaction(() => {
-      if (!this.#bindingIsCurrent(leaseRecord)) {
-        throw new GatewayError(
-          409,
-          'workspace_changed',
-          'Workspace binding changed during provision.',
-        );
+      bindingCurrent = this.#bindingIsCurrent(leaseRecord);
+      if (bindingCurrent) {
+        this.#store.upsertLease(leaseRecord);
       }
-      this.#store.upsertLease(leaseRecord);
     });
+    if (!bindingCurrent) {
+      try {
+        await this.#relay.send(node.tenantId, node.nodeId, {
+          kind: 'STOP',
+          method: 'POST',
+          path: '/stop',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            runtimeInstanceId: translated.runtimeInstanceId,
+          }),
+          timeoutMs: this.#controlTimeoutMs,
+        });
+      } catch {
+        // Best-effort stop compensation; the lease was never persisted.
+      }
+      throw new GatewayError(
+        409,
+        'workspace_changed',
+        'Workspace binding changed during provision.',
+      );
+    }
 
     return {
       protocolVersion: 1,

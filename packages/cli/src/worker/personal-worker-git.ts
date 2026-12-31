@@ -13,21 +13,18 @@ import { openNoFollowWithParentIdentity } from '@qwen-code/qwen-code-core/noFoll
 import { parseStatusBranchLine } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { isWorkspaceFilePath } from '@qwen-code/serve/managed-workspace-files.js';
-import { copyIndex, execGit } from '@qwen-code/serve/workspace-git-read.js';
+import {
+  copyIndex,
+  execGit,
+  EXCLUDE_PATHSPECS,
+  gitReaderEnv,
+} from '@qwen-code/serve/workspace-git-read.js';
 import type { RelayedWorkerRequest } from './personal-worker-agent.js';
 import { evaluateDirectoryAccess } from './personal-worker-policy.js';
 
 const MAX_BYTES = 256 * 1024;
 const MAX_UNTRACKED_STREAM_BYTES = 32 * 1024 * 1024;
 const MAX_UNTRACKED_DIFF_FILES = 128;
-const EXCLUDE_PATHSPECS = [
-  '.git',
-  '.qwen-managed-*',
-  '.qwen-child-workspaces',
-].flatMap((name) => [
-  `:(top,exclude,icase,glob)**/${name}`,
-  `:(top,exclude,icase,glob)**/${name}/**`,
-]);
 let active = 0;
 
 function listUntrackedPaths(
@@ -59,7 +56,7 @@ function listUntrackedPaths(
       ],
       {
         cwd: root,
-        env: gitEnv({ GIT_INDEX_FILE: index }),
+        env: gitReaderEnv({ GIT_INDEX_FILE: index }),
         windowsHide: true,
         detached,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -126,27 +123,6 @@ function listUntrackedPaths(
   });
 }
 
-function gitEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return {
-    PATH: process.env['PATH'],
-    ...(process.env['SYSTEMROOT']
-      ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
-      : {}),
-    LC_ALL: 'C',
-    HOME: devNull,
-    XDG_CONFIG_HOME: devNull,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
-    GIT_ATTR_NOSYSTEM: '1',
-    GIT_OPTIONAL_LOCKS: '0',
-    GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_NO_LAZY_FETCH: '1',
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_ALLOW_PROTOCOL: '',
-    ...extra,
-  };
-}
-
 async function lstatOptional(target: string) {
   try {
     return await lstat(target, { bigint: true });
@@ -209,7 +185,7 @@ async function checkedPersonalGitDir(
         maxBytes: MAX_BYTES,
         timeout: deadline - Date.now(),
         signal,
-        env: gitEnv(),
+        env: gitReaderEnv(),
       },
     ),
   );
@@ -246,7 +222,7 @@ async function checkedPersonalGitDir(
           maxBytes: 8192,
           timeout: deadline - Date.now(),
           signal,
-          env: gitEnv(),
+          env: gitReaderEnv(),
         },
       ),
     )
@@ -329,7 +305,7 @@ async function inspect(
     const index = join(temp, 'index');
     await copyIndex(dir, index, signal);
     const git = async (...args: string[]) =>
-      new TextDecoder('utf8', { fatal: true }).decode(
+      new TextDecoder('utf8').decode(
         await execGit(
           [
             '--git-dir=.git',
@@ -354,7 +330,7 @@ async function inspect(
             maxBytes: MAX_BYTES,
             timeout: deadline - Date.now(),
             signal,
-            env: gitEnv({ GIT_INDEX_FILE: index }),
+            env: gitReaderEnv({ GIT_INDEX_FILE: index }),
           },
         ),
       );

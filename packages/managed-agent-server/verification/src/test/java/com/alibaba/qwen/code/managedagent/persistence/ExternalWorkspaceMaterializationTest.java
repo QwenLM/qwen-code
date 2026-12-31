@@ -1574,6 +1574,47 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void removalExemptsSettledChildRelayAndChannelIngressButRefusesLiveOrUndecidedWork() {
+        registerPrivate("personal", 1);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, status)"
+                + " VALUES ('tenant', 'history', 'agent', 1, 1, 'personal', 1, 'personal', '.', 'ctx', 1, 'cfg', 'policy', 'ARCHIVED')");
+        for (String[] op : List.of(
+                new String[]{"child-done", "CHILD_SESSION_START", "done"},
+                new String[]{"channel-admitted", "CHANNEL_INGRESS", "admitted"})) {
+            jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                            + " tenant_id, session_id, workspace_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                            + " delivery_state, gmt_create, gmt_modified)"
+                            + " VALUES (?, 'SESSION', 'history', ?, ?, 'tenant', 'history', 'personal', 'SESSION', ?,"
+                            + " 'digest', '{}', ?, 'PENDING', 'PENDING', 1, 1)",
+                    op[0] + "-ref", op[0], op[1], "c".repeat(64), op[2]);
+        }
+        store.manage("tenant", "personal", "owner", "remove", null, "remove-settled");
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
+                .isEqualTo("REMOVED");
+
+        registerPrivate("busy", 1);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, status)"
+                + " VALUES ('tenant', 'busy-history', 'agent', 1, 1, 'busy', 1, 'busy', '.', 'ctx', 1, 'cfg', 'policy', 'ARCHIVED')");
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                        + " tenant_id, session_id, workspace_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                        + " delivery_state, gmt_create, gmt_modified)"
+                        + " VALUES ('other-op-ref', 'SESSION', 'busy-history', 'other-op', 'CLOSE', 'tenant', 'busy-history', 'busy',"
+                        + " 'SESSION', ?, 'digest', '{}', 'done', 'PENDING', 'PENDING', 1, 1)", "d".repeat(64));
+        conflict(() -> store.manage("tenant", "busy", "owner", "remove", null, "busy-remove-1"), "external_workspace_conflict");
+        jdbc.update("DELETE FROM ma_operation WHERE operation_id = 'other-op'");
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id, revision, gmt_create,"
+                + " record_kind, state, action_id, action_version, options_json)"
+                + " VALUES ('tenant', 'busy-history', 'action', 'act-1', 1, 1, 'ACTION', 'requested', 'act-1', 1, '{}')");
+        conflict(() -> store.manage("tenant", "busy", "owner", "remove", null, "busy-remove-2"), "external_workspace_conflict");
+        jdbc.update("UPDATE ma_session_record SET state = 'decided' WHERE record_id = 'act-1'");
+        store.manage("tenant", "busy", "owner", "remove", null, "busy-remove-3");
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'busy'", String.class))
+                .isEqualTo("REMOVED");
+    }
+
+    @Test
     void refusesSharedForeignRevokedAndFencedExternalWorkspaces() {
         store.materialize("tenant", "workspace", "Shared", "owner", "shared", null);
         conflict(() -> store.manage("tenant", "workspace", "owner", "remove", null, "k"), "external_workspace_conflict");
