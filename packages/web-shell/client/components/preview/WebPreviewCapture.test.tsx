@@ -171,9 +171,10 @@ it('measures the shared viewport after permission UI resizes it', async () => {
     const bounds = vi
       .spyOn(iframe, 'getBoundingClientRect')
       .mockReturnValue(new DOMRect(0, 0, 100, 110));
+    let sharedHeight = 80;
     d.grabFrame.mockImplementation(async () => {
-      bounds.mockReturnValue(new DOMRect(0, 0, 100, 80));
-      return d.bitmap;
+      bounds.mockReturnValue(new DOMRect(0, 0, 100, sharedHeight));
+      return { ...d.bitmap, close: vi.fn() };
     });
     d.track.stop.mockImplementation(() => {
       bounds.mockReturnValue(new DOMRect(0, 0, 100, 110));
@@ -185,6 +186,12 @@ it('measures the shared viewport after permission UI resizes it', async () => {
     await d.click('Set as before');
     await d.click('Compare current result');
     expect(screen.getByRole('slider')).toBeTruthy();
+    sharedHeight = 90;
+    await d.click('Compare current result');
+    expect(screen.getByRole('status').textContent).toContain(
+      'Select the region again',
+    );
+    expect(screen.queryByRole('slider')).toBeNull();
   } finally {
     d.dispose();
   }
