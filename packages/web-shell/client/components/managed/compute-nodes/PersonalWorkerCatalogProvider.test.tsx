@@ -101,10 +101,16 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
+    // Without capacity limits, fast 10s capacity polling stops; reachability
+    // checks slow down to 30s instead of stopping permanently.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(20_000);
     });
     expect(request).toHaveBeenCalledTimes(5);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(request).toHaveBeenCalledTimes(6);
     expect(
       request.mock.calls.filter(([path]) => path.endsWith('/workspaces')),
     ).toHaveLength(1);

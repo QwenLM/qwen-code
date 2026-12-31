@@ -55,6 +55,8 @@ function stateBadgeVariant(
       return 'default';
     case 'DRAINING':
       return 'secondary';
+    case 'UNKNOWN':
+      return 'outline';
     case 'OFFLINE':
       return 'destructive';
     default:

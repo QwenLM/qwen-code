@@ -36,6 +36,8 @@ export interface WorkerWorkspaceMessages {
   readonly remoteWorkerBadge: string;
   readonly statusOnline: string;
   readonly statusDraining: string;
+  readonly statusUnknown: string;
+  readonly statusUnknownLastKnown: (lastKnownLabel: string) => string;
   readonly statusOffline: string;
   readonly statusRevoked: string;
   readonly statusBusy: string;
@@ -107,6 +109,9 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: 'Remote worker',
   statusOnline: 'Online',
   statusDraining: 'Draining',
+  statusUnknown: 'Unknown',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `Status unavailable · last known: ${lastKnownLabel}`,
   statusOffline: 'Offline',
   statusRevoked: 'Revoked',
   statusBusy: 'Busy',
@@ -175,6 +180,9 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: '远程节点',
   statusOnline: '在线',
   statusDraining: '排空中',
+  statusUnknown: '未知',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `状态暂不可用 · 上次已知：${lastKnownLabel}`,
   statusOffline: '离线',
   statusRevoked: '已吊销',
   statusBusy: '忙碌',
@@ -242,6 +250,9 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: '遠端節點',
   statusOnline: '線上',
   statusDraining: '排空中',
+  statusUnknown: '未知',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `狀態暫不可用 · 上次已知：${lastKnownLabel}`,
   statusOffline: '離線',
   statusRevoked: '已撤銷',
   statusBusy: '忙碌',
@@ -310,6 +321,9 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: 'リモート Worker',
   statusOnline: 'オンライン',
   statusDraining: 'ドレイン中',
+  statusUnknown: '不明',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `状態を取得できません · 前回確認: ${lastKnownLabel}`,
   statusOffline: 'オフライン',
   statusRevoked: '失効済み',
   statusBusy: 'ビジー',
@@ -380,6 +394,9 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: 'Удалённый узел',
   statusOnline: 'В сети',
   statusDraining: 'Освобождается',
+  statusUnknown: 'Неизвестно',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `Статус недоступен · последнее известное состояние: ${lastKnownLabel}`,
   statusOffline: 'Не в сети',
   statusRevoked: 'Отозван',
   statusBusy: 'Занят',
@@ -450,6 +467,9 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: 'عقدة بعيدة',
   statusOnline: 'متصل',
   statusDraining: 'جارٍ التفريغ',
+  statusUnknown: 'غير معروف',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `الحالة غير متاحة · آخر حالة معروفة: ${lastKnownLabel}`,
   statusOffline: 'غير متصل',
   statusRevoked: 'ملغى',
   statusBusy: 'مشغول',
