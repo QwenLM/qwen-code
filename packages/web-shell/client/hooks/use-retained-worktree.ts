@@ -120,8 +120,8 @@ export function useRetainedWorktree(
     pending.current.add(key);
     setBusy(new Set(pending.current));
     const { sessionId, workspaceCwd } = target;
+    let snapshot: DaemonSessionSummary | undefined;
     try {
-      let snapshot: DaemonSessionSummary | undefined;
       if (args) {
         let cursor: string | undefined;
         const seen = new Set<string>();
@@ -138,10 +138,10 @@ export function useRetainedWorktree(
           if (!cursor || seen.has(cursor)) break;
           seen.add(cursor);
         } while (cursor);
-        attempted.current = target;
         if (!snapshot || snapshot.isArchived || !canSendAfterRestore(snapshot))
           throw new Error('Worktree snapshot unavailable');
       }
+      attempted.current = target;
       const restoredSession = await actions.restoreWorktreeSession(sessionId, {
         workspaceCwd,
       });
@@ -167,7 +167,12 @@ export function useRetainedWorktree(
         };
       }
     } catch (error) {
-      if (sameVisit()) onFailure(error);
+      if (!sameVisit()) return;
+      // A rejected lookup for an edited draft is still a cancellation.
+      if (args && !snapshot && (!active() || !args[4]?.isCurrentDraft?.()))
+        return;
+      attempted.current = target;
+      onFailure(error);
     } finally {
       pending.current.delete(key);
       setBusy(new Set(pending.current));
@@ -177,5 +182,11 @@ export function useRetainedWorktree(
     if (args[3] && args[4]?.isCurrentDraft?.()) void restore(args);
     return false;
   };
-  return { restore: () => restore(), send, canRestore, busy: busy.has(key) };
+  return {
+    restore: () => restore(),
+    send,
+    canRestore,
+    busy: busy.has(key),
+    manualOnly: attempted.current === target,
+  };
 }

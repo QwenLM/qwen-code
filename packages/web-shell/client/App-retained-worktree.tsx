@@ -60,6 +60,7 @@ export function useAppRetainedWorktree(
     ...control,
     submitBlocked:
       !control.canRestore ||
+      control.manualOnly ||
       control.busy ||
       Boolean(connection.loadingTranscript),
   };
