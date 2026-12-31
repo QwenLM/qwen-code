@@ -209,7 +209,8 @@ fn exercise_sockets(child: &mut Fixture) -> io::Result<()> {
     assert_eq!(reply, *b"C");
     match child.socket(listener) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        _ => return Err(io::Error::other("listener slot still open")),
+        Err(e) => return Err(e),
+        Ok(_) => return Err(io::Error::other("listener slot still open")),
     }
     assert_eq!(child.socket(accepted)?, connected);
     client.write_all(b"P")?;
@@ -272,17 +273,27 @@ fn fixture_child_entry() -> io::Result<()> {
     fixture(&std::env::var("D62_FIXTURE_MODE").map_err(io::Error::other)?)
 }
 
+#[cfg(test)]
+#[track_caller]
+fn assert_rejected<T: std::fmt::Debug>(result: io::Result<T>, reason: &str) {
+    assert_eq!(result.unwrap_err().to_string(), reason);
+}
+
 #[test]
 fn rejects_external_targets() {
-    assert!(run(&["123".into()]).is_err());
-    assert!(run(&["--fixture".into(), "command".into()]).is_err());
+    assert_rejected(run(&["123".into()]), "no external targets");
+    assert_rejected(
+        run(&["--fixture".into(), "command".into()]),
+        "no external targets",
+    );
 }
 
 #[test]
 fn requires_distinct_socket_evidence() {
     let listener = (1, 2);
-    assert!(accepted_object(listener, Err(io::ErrorKind::NotFound.into())).is_err());
-    assert!(accepted_object(listener, Ok(listener)).is_err());
+    let missing = accepted_object(listener, Err(io::ErrorKind::NotFound.into()));
+    assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_rejected(accepted_object(listener, Ok(listener)), "listener alias");
     assert_eq!(accepted_object(listener, Ok((1, 3))).unwrap(), (1, 3));
 }
 
@@ -293,39 +304,40 @@ fn supervise_completes_lifecycle() -> io::Result<()> {
 
 #[test]
 fn rejects_wrong_pidfd_and_false_socket_reports() -> io::Result<()> {
+    let stale = "stale or mismatched pidfd";
     let (a, ha) = Fixture::launch("--fixture-alias")?;
     let (b, hb) = Fixture::launch("--fixture")?;
     assert!(!exited(&ha, 50)? && !exited(&hb, 0)?);
     assert_eq!(handle_pid(&ha)?, a.child.id() as i32);
-    assert!(verify_live_handle(&a.child, &hb).is_err());
-    assert!(a.finish(&hb, 2000).is_err());
+    assert_rejected(verify_live_handle(&a.child, &hb), stale);
+    assert_rejected(a.finish(&hb, 2000), stale);
     assert!(exited(&ha, 1000)?);
     assert!(!exited(&hb, 0)?);
     b.finish(&hb, 2000)?;
 
     let (bad_exit, h_bad) = Fixture::launch("--fixture-bad-exit")?;
-    assert!(bad_exit.finish(&h_bad, 2000).is_err());
+    assert_rejected(bad_exit.finish(&h_bad, 2000), "child exited nonzero");
 
     let (slow, h_slow) = Fixture::launch("--fixture-slow-exit")?;
-    assert!(slow.finish(&h_slow, 40).is_err());
+    assert_rejected(slow.finish(&h_slow, 40), "pidfd exit not observed");
 
     let (mut dead, h_dead) = Fixture::launch("--fixture")?;
     dead.child.stdin.take().unwrap().write_all(b"Q")?;
     assert!(exited(&h_dead, 1000)?);
-    assert!(verify_live_handle(&dead.child, &h_dead).is_err());
-    assert!(dead.finish(&h_dead, 2000).is_err());
+    assert_rejected(verify_live_handle(&dead.child, &h_dead), stale);
+    assert_rejected(dead.finish(&h_dead, 2000), stale);
 
     let (mut good, hg) = Fixture::launch("--fixture")?;
     exercise_sockets(&mut good)?;
     good.finish(&hg, 2000)?;
 
     let (mut alias, h_alias) = Fixture::launch("--fixture-alias")?;
-    assert!(exercise_sockets(&mut alias).is_err());
+    assert_rejected(exercise_sockets(&mut alias), "listener alias");
     drop(alias);
     assert!(exited(&h_alias, 1000)?);
 
     let (mut open, h_open) = Fixture::launch("--fixture-open")?;
-    assert!(exercise_sockets(&mut open).is_err());
+    assert_rejected(exercise_sockets(&mut open), "listener slot still open");
     drop(open);
     assert!(exited(&h_open, 1000)?);
 
