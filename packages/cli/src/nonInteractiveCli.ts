@@ -1179,9 +1179,8 @@ export async function runNonInteractive(
       }
       if (recoverable) throw reason;
       await emitExitResult(CANCELLED_MESSAGE, 'cancelled');
-      const cancellationExitCode: 129 | 130 | 143 = !isOneShot
-        ? 130
-        : receivedSignal === 'SIGHUP'
+      const cancellationExitCode: 129 | 130 | 143 =
+        receivedSignal === 'SIGHUP'
           ? 129
           : receivedSignal === 'SIGTERM'
             ? 143
@@ -1345,7 +1344,7 @@ export async function runNonInteractive(
     const shutdownHandler = (signal: NodeJS.Signals) => {
       debugLogger.debug('[runNonInteractive] Shutdown signal received');
       limitStdoutFlush();
-      if (!abortController.signal.aborted) {
+      if (receivedSignal === null) {
         receivedSignal = signal;
       }
       abortController.abort();

@@ -118,4 +118,78 @@ describe('runNonInteractive SIGHUP shutdown', () => {
       expect(process.listenerCount(signal)).toBe(baseline);
     },
   );
+
+  it.each([
+    ['SIGHUP', 129],
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+  ] as const)(
+    'preserves exit code %i when %s aborts an active sessionTurn after Session aborts the turn controller first',
+    async (signal, expectedExitCode) => {
+      const { mockConfig, mockSettings, mockLlmClient } = fixture;
+      setupMetricsMock();
+      const baseline = process.listenerCount(signal);
+      const turnController = new AbortController();
+      let turnSignal: AbortSignal | undefined;
+
+      // Mirror Session.setupSignalHandlers(), which registers before the turn
+      // starts and aborts the turn controller before runNonInteractive's own
+      // signal listener runs.
+      const sessionListener = () => {
+        turnController.abort();
+      };
+      process.on(signal, sessionListener);
+
+      mockLlmClient.sendMessageStream.mockImplementation(
+        (_parts: unknown, abortSignal: AbortSignal) => {
+          turnSignal = abortSignal;
+          return (async function* () {
+            await new Promise<void>((resolve) => {
+              abortSignal.addEventListener('abort', () => resolve(), {
+                once: true,
+              });
+            });
+            yield {
+              type: LlmEventType.Finished,
+              value: {
+                reason: undefined,
+                usageMetadata: { totalTokenCount: 0 },
+              },
+            };
+          })();
+        },
+      );
+
+      try {
+        const settled = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'hello',
+          `session-turn-signal-${signal}`,
+          {
+            sessionTurn: true,
+            abortSignal: turnController.signal,
+          },
+        ).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        await vi.waitFor(() => {
+          expect(turnSignal).toBeDefined();
+        });
+        process.emit(signal, signal);
+        const error = await settled;
+
+        expect(turnSignal?.aborted).toBe(true);
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toBe(
+          `process.exit(${expectedExitCode}) called`,
+        );
+        expect(process.exit).toHaveBeenCalledWith(expectedExitCode);
+      } finally {
+        process.removeListener(signal, sessionListener);
+      }
+      expect(process.listenerCount(signal)).toBe(baseline);
+    },
+  );
 });
