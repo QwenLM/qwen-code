@@ -170,8 +170,15 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     'HOME',
     'XDG_CONFIG_HOME',
     'XDG_CONFIG_DIRS',
+    'XDG_DATA_HOME',
+    'XDG_DATA_DIRS',
+    'XDG_STATE_HOME',
+    'XDG_CACHE_HOME',
+    'XDG_RUNTIME_DIR',
     'DOCKER_CONFIG',
+    'GIT_CONFIG',
     'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_SYSTEM',
   ])('keeps installed %s outside worker roots', async (name) => {
     const workspace = path.join(root, 'workspace');
     await install(`Environment=PATH=/usr/bin "${name}=${workspace}/settings"`);
@@ -327,17 +334,21 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
   });
 
   it.each([
+    'Environment=',
     'Environment=LD_PRELOAD=/opt/tool.so',
     'Environment=LD_LIBRARY_PATH=/opt/lib',
     'Environment=NODE_OPTIONS=--require=/opt/module',
     'Environment=NODE_PATH=/opt/modules',
     'Environment=BASH_ENV=/opt/startup',
     'Environment=ENV=/opt/startup',
+    'Environment=GIT_CONFIG_COUNT=1',
     'EnvironmentFile=-/etc/runner',
     'ExecSearchPath=/opt/bin',
     'PassEnvironment=LANG PATH',
+    'PassEnvironment=HOME',
     'UnsetEnvironment=PATH',
     'UnsetEnvironment=PATH=/opt/tools',
+    'UnsetEnvironment=DOCKER_CONFIG=/opt/docker',
   ])('refuses %s even alongside a valid PATH', async (setting) => {
     await install(`Environment=PATH=/usr/bin:/bin\n${setting}`);
     await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
