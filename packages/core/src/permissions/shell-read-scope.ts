@@ -328,13 +328,29 @@ function readWord(node: Parameters<typeof getWordValue>[0]): Word | null {
   };
 }
 
-/** Whether `*` can expand to a word that a program takes for an option. */
-function hasNameLikeOption(directory: string): boolean {
-  try {
-    return fs.readdirSync(directory).some((name) => name.startsWith('-'));
-  } catch {
-    return true;
-  }
+function canReadLeadingGlob(
+  pattern: string,
+  directories: string[],
+  canRead: CanRead,
+): boolean {
+  // This check can only account for entries in the working directory.
+  if (/[\\/]/.test(pattern) || pattern.includes('**')) return false;
+
+  return directories.every((directory) => {
+    try {
+      if (!canRead(directory)) return false;
+      const entries = fs.readdirSync(directory, { withFileTypes: true });
+      return entries.every((entry) => {
+        if (entry.name.startsWith('-')) return false;
+        if (!entry.isSymbolicLink()) return true;
+        return canRead(
+          fs.realpathSync.native(path.join(directory, entry.name)),
+        );
+      });
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -345,7 +361,7 @@ function readOperands(
   program: string,
   words: Word[],
   isReadable: (word: Word) => boolean,
-  directories: string[],
+  canReadGlob: (pattern: string) => boolean,
 ): Word[] | null {
   const table = OPTION_TABLES.get(program);
   const refused = COMMANDS_WITHOUT_TABLE.get(program);
@@ -373,7 +389,7 @@ function readOperands(
         (table || refused) &&
         word.wildcard &&
         /^[*?[]/.test(word.value) &&
-        directories.some(hasNameLikeOption)
+        !canReadGlob(word.value)
       ) {
         return null;
       }
@@ -544,7 +560,7 @@ async function namesOnlyReadablePaths(
         isGit ? `git ${words[0]?.value}` : name,
         isGit ? words.slice(1) : words,
         isReadable,
-        directories,
+        (pattern) => canReadLeadingGlob(pattern, directories, canRead),
       );
       const currentDirectory = { value: '.', wildcard: false };
       if (!operands || ![currentDirectory, ...operands].every(isReadable)) {

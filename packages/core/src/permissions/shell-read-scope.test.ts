@@ -170,6 +170,8 @@ describe('isUnpromptedShellRead', () => {
     'grep ../* notes.txt',
     'echo ../*',
     'ls -*',
+    'ls */*.md',
+    'ls **',
     // What only a run can resolve
     'cat $FILE',
     'cat "${FILE}"',
@@ -354,6 +356,17 @@ describe('isUnpromptedShellRead', () => {
       link('src/deep', 'inside');
       link('../missing.txt', 'dangling');
       link('.', 'src/self');
+    });
+
+    it('checks the real path of a potential leading wildcard match', async () => {
+      const cwd = path.join(workspace, 'top');
+      const target = path.join(workspace, 'notes.txt');
+      fs.symlinkSync(target, path.join(cwd, 'linked.txt'));
+      const canRead = (file: string) => file !== target;
+      expect(await runs('grep foo *.txt', cwd)).toBe(true);
+      expect(await isUnpromptedShellRead('grep foo *.txt', cwd, canRead)).toBe(
+        false,
+      );
     });
 
     it.each(['cat inside/a.ts', 'cd inside && ls', 'ls src/self'])(
