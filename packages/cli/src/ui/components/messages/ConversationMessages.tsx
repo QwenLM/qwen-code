@@ -13,6 +13,7 @@ import {
 } from '../../utils/MarkdownDisplay.js';
 import { theme } from '../../semantic-colors.js';
 import { themeManager } from '../../themes/theme-manager.js';
+import { getUserMessageSurfaceBg } from '../../utils/surface-color.js';
 import {
   SCREEN_READER_MODEL_PREFIX,
   SCREEN_READER_USER_PREFIX,
@@ -291,7 +292,7 @@ const ContinuationMarkdownMessage: React.FC<
 
 export const UserMessage: React.FC<UserMessageProps> = ({ text }) => {
   const screenReader = useIsScreenReaderEnabled();
-  const userBarBg = screenReader ? undefined : theme.background.surface;
+  const userBarBg = screenReader ? undefined : getUserMessageSurfaceBg();
   return (
     <Box
       marginTop={1}
@@ -305,7 +306,7 @@ export const UserMessage: React.FC<UserMessageProps> = ({ text }) => {
         prefix=">"
         prefixColor={theme.text.accent}
         textColor={
-          userBarBg
+          theme.background.surface
             ? themeManager.getActiveTheme().defaultColor
             : theme.text.primary
         }

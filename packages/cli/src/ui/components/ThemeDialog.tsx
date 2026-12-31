@@ -41,8 +41,11 @@ export function ThemeDialog({
   terminalWidth,
 }: ThemeDialogProps): React.JSX.Element {
   const screenReader = useIsScreenReaderEnabled();
-  const [selectedScope, setSelectedScope] = useState<SettingScope>(
-    SettingScope.User,
+  const [selectedScope, setSelectedScope] = useState<SettingScope>(() =>
+    settings.workspaceSettingsActive !== false &&
+    settings.workspace?.settings?.ui?.theme !== undefined
+      ? SettingScope.Workspace
+      : SettingScope.User,
   );
 
   // Track the currently highlighted theme name. An unset theme means

@@ -201,8 +201,11 @@ export interface OpenTuiThemeDialogProps {
 export function OpenTuiThemeDialog(props: OpenTuiThemeDialogProps) {
   const { onSelect, onHighlight, settings, availableTerminalHeight } = props;
 
-  const [selectedScope, setSelectedScope] = useState<SettingScope>(
-    SettingScope.User,
+  const [selectedScope, setSelectedScope] = useState<SettingScope>(() =>
+    settings.workspaceSettingsActive !== false &&
+    settings.workspace?.settings?.ui?.theme !== undefined
+      ? SettingScope.Workspace
+      : SettingScope.User,
   );
   // An unset theme means auto-detection is in effect — highlight Auto.
   const [highlightedThemeName, setHighlightedThemeName] = useState<
