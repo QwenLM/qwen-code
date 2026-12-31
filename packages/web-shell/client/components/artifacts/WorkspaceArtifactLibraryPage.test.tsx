@@ -981,6 +981,99 @@ describe('WorkspaceArtifactLibraryPage & dispatch contracts', () => {
     expect(onJump).toHaveBeenCalledWith('live', 'snap', 'active');
   });
 
+  it('clears selection when a filter excludes it during a scan so restoring it cannot replay', async () => {
+    const onJump = vi.fn();
+    const snapshot = makeArtifact('snap', {
+      title: 'Saved page',
+      kind: 'html',
+      storage: 'published',
+      workspacePath: undefined,
+      metadata: { artifactType: 'web_preview_snapshot' },
+    });
+    const envelope = makeEnvelope('live', [snapshot, makeArtifact('doc')]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reader: WorkspaceArtifactLibraryReader = {
+      artifactLibrary: vi.fn(),
+      async *artifactLibraryStream(): AsyncGenerator<DaemonWorkspaceArtifactLibraryStreamEvent> {
+        yield { type: 'start', v: 1, total: 1 };
+        yield { type: 'session', ...envelope };
+        await gate;
+        yield {
+          type: 'complete',
+          v: 1,
+          total: 1,
+          succeeded: 1,
+          failed: 0,
+          skipped: 0,
+        };
+      },
+    };
+    mocks.readSessionArtifactContent
+      .mockResolvedValueOnce('<p>preview</p>')
+      .mockRejectedValue(
+        new DaemonHttpError(404, { code: 'session_not_found' }, 'HTTP 404'),
+      );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceArtifactLibraryPage
+            workspaceCwd="/work/proj"
+            reader={reader}
+            features={[
+              WORKSPACE_ARTIFACT_LIBRARY_FEATURE,
+              WORKSPACE_ARTIFACT_LIBRARY_STREAM_FEATURE,
+            ]}
+            isSessionLive={() => true}
+            onOpenSession={vi.fn()}
+            onJumpToSessionArtifact={onJump}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(container.querySelector('[data-artifact-id="snap"]')).not.toBeNull();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-artifact-id="snap"] button')!
+        .click();
+    });
+    await flush();
+    expect(mocks.readSessionArtifactContent).toHaveBeenCalledTimes(1);
+
+    const filter = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Artifact type"]',
+    )!;
+    const selectType = (value: string) =>
+      act(async () => {
+        filter.value = value;
+        filter.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    await selectType('document');
+    expect(container.querySelector('[data-artifact-id="snap"]')).toBeNull();
+    await selectType('');
+    await flush();
+    expect(container.querySelector('[data-artifact-id="snap"]')).not.toBeNull();
+    expect(mocks.readSessionArtifactContent).toHaveBeenCalledTimes(1);
+    expect(onJump).not.toHaveBeenCalled();
+    expect(
+      container.querySelector(
+        '[data-testid="workspace-artifact-library-detail"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="workspace-artifact-library-select-prompt"]',
+      ),
+    ).not.toBeNull();
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  });
+
   it('clears selection after a settled refresh drops the selected row so replay cannot re-fetch or jump', async () => {
     const onJump = vi.fn();
     const snapshot = makeArtifact('snap', {

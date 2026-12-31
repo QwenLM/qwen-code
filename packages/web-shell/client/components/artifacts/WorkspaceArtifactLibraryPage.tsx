@@ -403,15 +403,19 @@ function WorkspaceLibrary({
     if (!selectedKey) return undefined;
     return filteredRows.find((row) => row.key === selectedKey);
   }, [filteredRows, selectedKey]);
+  const selectedInLibrary = useMemo(
+    () => library.rows.some((row) => row.key === selectedKey),
+    [library.rows, selectedKey],
+  );
 
   useEffect(() => {
     if (!selectedKey || selectedRow) return;
-    // A refresh publishes EMPTY_ROWS while scanning; wait until it settles so
-    // filtered-out or dropped rows clear activation and cannot replay it.
-    if (library.scanning) return;
+    // Only a scanning pass that no longer carries the row at all (a refresh
+    // publishes EMPTY_ROWS) may defer; a row the filter excludes clears now.
+    if (library.scanning && !selectedInLibrary) return;
     setSelectedKey(undefined);
     setActivatedKey(undefined);
-  }, [library.scanning, selectedKey, selectedRow]);
+  }, [library.scanning, selectedInLibrary, selectedKey, selectedRow]);
 
   const handleRowActivate = (row: WorkspaceArtifactLibraryRow) => {
     const dispatch = classifyWorkspaceArtifactDispatch(
