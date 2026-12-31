@@ -33,7 +33,10 @@ import {
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
-import { handleWorkspaceGit as handleLegacyWorkspaceGit } from './personal-worker-git-legacy.js';
+import {
+  handleWorkspaceGit as handleLegacyWorkspaceGit,
+  workspaceIdentity,
+} from './personal-worker-git-legacy.js';
 import {
   diskFreeBytes,
   WorkerResourceSampler,
@@ -835,6 +838,7 @@ export class PersonalWorkerAgent {
       allowed: true,
       canonicalRoot: access.canonicalPath,
       displayName: displayName || path.basename(access.canonicalPath),
+      markerId: (await workspaceIdentity(access.canonicalPath)).markerId,
     });
   }
 
