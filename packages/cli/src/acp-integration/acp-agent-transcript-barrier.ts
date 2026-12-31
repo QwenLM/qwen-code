@@ -7,9 +7,6 @@
 export interface TranscriptWriteBarrierRecorder {
   runWithWriteBarrier<T>(operation: () => Promise<T>): Promise<T>;
   flush(): Promise<void>;
-  writeFailure?: unknown;
-  acceptingWrites?: boolean;
-  state?: string;
 }
 
 /**
@@ -35,9 +32,11 @@ export function isWriterLifecycleUnavailable(recording: object): boolean {
 
 /**
  * Sequences a backward/latest transcript disk read behind queued appends.
- * When the recorder is lifecycle-inactive with no latched writeFailure,
- * drains the queued tail via `flush()` before reading; any writeFailure
- * latched before or during `flush()` fails the read.
+ * The barrier only waits for writes queued before the read; the disk read
+ * itself runs after the barrier releases, so a long page read does not
+ * hold the recorder's append queue. When the recorder is lifecycle-inactive
+ * with no latched writeFailure, drains the queued tail via `flush()` before
+ * reading; any writeFailure latched before or during `flush()` fails the read.
  */
 export async function readBackwardTranscriptWithBarrier<T>(options: {
   recording: TranscriptWriteBarrierRecorder;
@@ -45,22 +44,17 @@ export async function readBackwardTranscriptWithBarrier<T>(options: {
   readPersistedPage: () => Promise<T>;
   logger: { debug: (message: string) => void };
 }): Promise<T> {
-  let readAttempted = false;
-  const runRead = async (): Promise<T> => {
-    readAttempted = true;
-    return await options.readPersistedPage();
-  };
-  return await options.recording
-    .runWithWriteBarrier(runRead)
-    .catch(async (error: unknown) => {
-      if (readAttempted || !isWriterLifecycleUnavailable(options.recording)) {
-        throw error;
-      }
-      const reason = error instanceof Error ? error.message : String(error);
-      options.logger.debug(
-        `[ACP] sessionTranscript lifecycle fallback session=${options.sessionId} error=${reason}`,
-      );
-      await options.recording.flush();
-      return await runRead();
-    });
+  try {
+    await options.recording.runWithWriteBarrier(async () => undefined);
+  } catch (error: unknown) {
+    if (!isWriterLifecycleUnavailable(options.recording)) {
+      throw error;
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    options.logger.debug(
+      `[ACP] sessionTranscript lifecycle fallback session=${options.sessionId} error=${reason}`,
+    );
+    await options.recording.flush();
+  }
+  return await options.readPersistedPage();
 }

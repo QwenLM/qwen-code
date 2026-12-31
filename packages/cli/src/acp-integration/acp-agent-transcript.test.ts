@@ -496,7 +496,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('runs the live transcript read as the write-barrier operation', async () => {
+  it('waits for the write barrier before the live transcript read, then reads outside it', async () => {
     const innerConfig = await setupSessionMocks(VALID_SESSION_ID);
     const recording = innerConfig.getChatRecordingService();
     let releaseBarrier!: () => void;
@@ -552,9 +552,73 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     expect(readPage).toHaveBeenCalledOnce();
     const barrierResult =
       await recording.runWithWriteBarrier.mock.results[0]!.value;
-    expect(barrierResult).toEqual(
-      expect.objectContaining({ sessionId: VALID_SESSION_ID }),
+    // The barrier only drains queued writes. The page itself is read after
+    // that operation settles, so the barrier result is not the page.
+    expect(barrierResult).toBeUndefined();
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('lets a concurrent flush settle while a backward transcript page is still reading', async () => {
+    const innerConfig = await setupSessionMocks(VALID_SESSION_ID);
+    const recording = innerConfig.getChatRecordingService();
+    let tail = Promise.resolve();
+    recording.runWithWriteBarrier.mockImplementation(
+      async <T>(operation: () => Promise<T>): Promise<T> => {
+        const run = tail.then(() => operation());
+        tail = run.then(
+          () => undefined,
+          () => undefined,
+        );
+        return run;
+      },
     );
+    recording.flush.mockImplementation(async () => {
+      await tail;
+    });
+    let releaseRead!: () => void;
+    let markReadEntered!: () => void;
+    const readEntered = new Promise<void>((resolve) => {
+      markReadEntered = resolve;
+    });
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const readPage = vi.fn().mockImplementation(async () => {
+      markReadEntered();
+      await readGate;
+      return {
+        sessionId: VALID_SESSION_ID,
+        records: [],
+        hasMore: false,
+        startTime: 'start',
+        lastUpdated: 'end',
+      };
+    });
+    vi.mocked(SessionTranscriptReader).mockImplementation(
+      () =>
+        ({
+          readPage,
+        }) as unknown as InstanceType<typeof SessionTranscriptReader>,
+    );
+    mockHistoryReplayPage.mockResolvedValue({ pendingToolCalls: [] });
+    const { agent, agentPromise } = await bootAcpAgent();
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+    const transcriptPromise = agent.extMethod(
+      SERVE_STATUS_EXT_METHODS.sessionTranscript,
+      {
+        sessionId: VALID_SESSION_ID,
+        direction: 'backward',
+        limit: 1,
+      },
+    );
+    await readEntered;
+    await expect(recording.flush()).resolves.toBeUndefined();
+
+    releaseRead();
+    await transcriptPromise;
 
     mockConnectionState.resolve();
     await agentPromise;
@@ -755,7 +819,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('does not retry a latest transcript page when the barriered read itself fails', async () => {
+  it('does not retry a latest transcript page when the disk read itself fails', async () => {
     const innerConfig = await setupSessionMocks(VALID_SESSION_ID);
     const recording = innerConfig.getChatRecordingService();
     Object.assign(recording, {
@@ -1441,6 +1505,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const { agent, agentPromise } = await bootAcpAgent();
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
     lastSessionMock!.isTurnIdle.mockReturnValue(false);
+    lastSessionMock!.hasActiveTurn.mockReturnValue(true);
     let finishPrompt: ((value: unknown) => void) | undefined;
     lastSessionMock!.prompt.mockImplementation(
       () =>
@@ -1473,6 +1538,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     finishPrompt?.({ stopReason: 'end_turn' });
     await prompt;
     lastSessionMock!.isTurnIdle.mockReturnValue(true);
+    lastSessionMock!.hasActiveTurn.mockReturnValue(false);
 
     await agent.extMethod('qwen/session/loadUpdates', {
       sessionId: VALID_SESSION_ID,
@@ -1508,14 +1574,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           lastUpdated: 'end',
         },
       },
-      () => lastSessionMock!.isTurnIdle.mockReturnValue(true),
+      () => lastSessionMock!.hasActiveTurn.mockReturnValue(false),
     );
     mockHistoryReplay.mockResolvedValue(undefined);
     const { agent, agentPromise } = await bootAcpAgent();
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
     // Active before the read, idle by replay time: the before-read sample
     // alone must keep the trailing call pending.
-    lastSessionMock!.isTurnIdle.mockReturnValue(false);
+    lastSessionMock!.hasActiveTurn.mockReturnValue(true);
 
     await agent.extMethod('qwen/session/loadUpdates', {
       sessionId: VALID_SESSION_ID,
@@ -1550,14 +1616,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           lastUpdated: 'end',
         },
       },
-      () => lastSessionMock!.isTurnIdle.mockReturnValue(false),
+      () => lastSessionMock!.hasActiveTurn.mockReturnValue(true),
     );
     mockHistoryReplay.mockResolvedValue(undefined);
     const { agent, agentPromise } = await bootAcpAgent();
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
     // Idle before the read, active by replay time: the replay-time sample
     // alone must keep the trailing call pending.
-    lastSessionMock!.isTurnIdle.mockReturnValue(true);
+    lastSessionMock!.hasActiveTurn.mockReturnValue(false);
 
     await agent.extMethod('qwen/session/loadUpdates', {
       sessionId: VALID_SESSION_ID,
@@ -1568,6 +1634,40 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect.anything(),
       undefined,
       expect.objectContaining({ finalizeDangling: false }),
+    );
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('qwen/session/loadUpdates finalizes a dangling call while the session is closing with no active turn', async () => {
+    const innerConfig = await setupSessionMocks(VALID_SESSION_ID);
+    innerConfig.getSessionRuntimeBaseDir = vi
+      .fn()
+      .mockReturnValue('/tmp/qwen-runtime-test');
+    mockSessionServiceLoad({
+      conversation: {
+        messages: [{ role: 'user' }],
+        startTime: 'start',
+        lastUpdated: 'end',
+      },
+    });
+    mockHistoryReplay.mockResolvedValue(undefined);
+    const { agent, agentPromise } = await bootAcpAgent();
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    // isTurnIdle() is false for the whole close gate, even with no active turn.
+    lastSessionMock!.isTurnIdle.mockReturnValue(false);
+    lastSessionMock!.hasActiveTurn.mockReturnValue(false);
+
+    await agent.extMethod('qwen/session/loadUpdates', {
+      sessionId: VALID_SESSION_ID,
+      cwd: '/tmp',
+    });
+    expect(mockHistoryReplay).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      undefined,
+      expect.objectContaining({ finalizeDangling: true }),
     );
 
     mockConnectionState.resolve();

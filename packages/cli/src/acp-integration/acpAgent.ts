@@ -16036,7 +16036,11 @@ class QwenAgent implements Agent {
         }
 
         const liveSession = this.sessions.get(sessionId);
-        const turnIdleBeforeRead = liveSession?.isTurnIdle() ?? true;
+        // Ungated read: isTurnIdle() is structurally false while the close
+        // gate is held, so sample hasActiveTurn() instead.
+        const turnIdleBeforeRead = liveSession
+          ? !liveSession.hasActiveTurn()
+          : true;
         let replayConfig = this.config;
         let sessionData: ResumedSessionData | undefined;
         if (liveSession) {
@@ -16086,6 +16090,7 @@ class QwenAgent implements Agent {
           finalizeDangling: this.finalizeDanglingForRestore(
             liveSession,
             turnIdleBeforeRead,
+            { ignoreClosing: true },
           ),
         });
 
