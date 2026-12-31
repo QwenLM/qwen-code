@@ -922,11 +922,18 @@ function sanitizeModelDisplayPart(model: string): string {
   return safe.slice(0, 80);
 }
 
+const SAFE_MODEL_PART_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/;
+const SAFE_BASE_URL_PATH_PATTERN =
+  /^\/(?:v\d+(?:alpha|beta)?\d*|api\/v\d+(?:alpha|beta)?\d*)$/i;
+
 function sanitizeModelPart(model: string): string {
   const trimmed = model.trim();
+  if (!trimmed) return sanitizeModelDisplayPart(model);
   if (trimmed.includes('://') || trimmed.startsWith('//')) {
-    return sanitizeModelDisplayPart(sanitizeBaseUrl(trimmed) ?? '');
+    const redacted = sanitizeBaseUrl(trimmed);
+    return sanitizeModelDisplayPart(redacted ?? '');
   }
+  if (!SAFE_MODEL_PART_PATTERN.test(trimmed)) return '';
   return sanitizeModelDisplayPart(model);
 }
 
@@ -938,6 +945,13 @@ function sanitizeConfiguredModel(raw: string): string {
     return sanitizedBaseUrl ? `${safeModel}\0${sanitizedBaseUrl}` : safeModel;
   }
   return raw.includes('\0') ? safeModel : sanitizeModelPart(raw);
+}
+
+function sanitizeSafeBaseUrlPath(pathname: string): string | undefined {
+  const trimmed = pathname.replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (pathname.includes('@')) return undefined;
+  return SAFE_BASE_URL_PATH_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
 function sanitizeBaseUrl(raw: string | undefined): string | undefined {
@@ -952,15 +966,26 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
     parsed.hash = '';
     const pathname = parsed.pathname.replace(/\/+$/, '');
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return `${parsed.origin}${pathname}`;
+      const safePath = sanitizeSafeBaseUrlPath(pathname);
+      return safePath === undefined ? undefined : `${parsed.origin}${safePath}`;
     }
     if (parsed.host) {
-      return `${parsed.protocol}//${parsed.host}${pathname}`;
+      const safePath = sanitizeSafeBaseUrlPath(pathname);
+      return safePath === undefined
+        ? undefined
+        : `${parsed.protocol}//${parsed.host}${safePath}`;
     }
-    // No trustworthy authority for opaque URLs; fail closed when the raw
-    // input carries query/hash or an @ that cannot be attributed to userinfo.
+    // No trustworthy authority for opaque URLs; fail closed on query/hash,
+    // userinfo lookalikes, non-port hosts, or unsupported path segments.
     if (hasQueryOrHash || pathname.includes('@')) return undefined;
-    return `${parsed.protocol}${pathname}`;
+    const firstSlash = pathname.indexOf('/');
+    const firstSegment =
+      firstSlash === -1 ? pathname : pathname.slice(0, firstSlash);
+    if (!/^\d+$/.test(firstSegment)) return undefined;
+    const remainder = firstSlash === -1 ? '' : pathname.slice(firstSlash);
+    const safeRemainder = sanitizeSafeBaseUrlPath(remainder);
+    if (safeRemainder === undefined) return undefined;
+    return `${parsed.protocol}${firstSegment}${safeRemainder}`;
   } catch {
     return undefined;
   }

@@ -120,7 +120,7 @@ Stage 1 超时触发主会话模型复核的条件为同时满足：
 
 ### 隐私与脱敏约束
 
-- 诊断摘要中的 `baseUrl` 经 URL 解析脱敏，移除 userinfo（`user:pass@`）、查询参数（`?key=...`）和 fragment；URL 解析器拒绝的输入直接省略（`undefined`）而不会回显；opaque URL 若带 query/fragment 或 `@` 则省略，无 query 的 `host:port` 仍保持区分。选择器中形似 URL 的 model 半段也会走同一脱敏流程。
+- `baseUrl` 脱敏采用 fail-closed：可解析的 HTTP(S)/带 host URL 仅保留 origin 加白名单版本路径（`/v1`、`/api/v1`，可带 alpha/beta 后缀）；其他情况（含 pathname 中出现 `@` 或不支持的路径段）直接省略为 `undefined`，绝不回显。解析器拒绝的 URL 直接省略；opaque URL 仅保留数字 `host:port` 加白名单安全路径（保持 `localhost:8000/v1` 与 `localhost:9000/v1` 区分），遇 query/hash 或 `@` 则省略。model 半段仅在匹配严格选择器字符语法时保留；形似 URL 的 model 文本走同一 baseUrl 脱敏，否则 fail-closed 为空。
 - 诊断绝不读取或输出 API Key、环境变量值、会话对话内容或原始用户 hint 正文（仅报告配置路径、计数与受控类别）。
 
 ## 设计决策与理由

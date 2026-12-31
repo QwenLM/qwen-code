@@ -120,7 +120,7 @@ Stage 1 timeout fallback to the main session model runs only when:
 
 ### Privacy and redaction constraints
 
-- `baseUrl` values in diagnostics are sanitized via URL parsing to strip userinfo (`user:pass@`), query strings (`?key=...`), and fragments before returning; URLs rejected by the parser are omitted (`undefined`) rather than echoed, and opaque URLs are omitted when they carry a query/fragment or `@` (query-less opaque `host:port` values stay distinct). URL-like model-half text in selectors is routed through the same redaction.
+- `baseUrl` redaction is fail-closed: parseable HTTP(S)/host URLs return only origin plus an allowlisted version-like path (`/v1`, `/api/v1`, optional alpha/beta suffix); anything else (including `@` in pathname or other path segments) is omitted as `undefined` rather than echoed. Parser-rejected URLs are omitted; opaque URLs keep only a numeric `host:port` plus an allowlisted safe path (so `localhost:8000/v1` and `localhost:9000/v1` stay distinct) and are omitted on query/hash or `@`. Model-half text is kept only when it matches the strict selector character grammar; URL-like model text routes through the same baseUrl redaction and otherwise fails closed to empty.
 - Diagnostics never read or emit API keys, environment variable values, conversation transcripts, or raw user hint text (findings report paths, counts, and bounded rule categories only).
 
 ## Design decisions and rationale

@@ -301,6 +301,42 @@ describe('diagnoseAutoModeConfig', () => {
     );
     expect(JSON.stringify(modelHalfUrl)).not.toContain('s3cr3t');
     expect(JSON.stringify(modelHalfUrl)).not.toContain('bob');
+
+    for (const [shape, secret] of [
+      ['user:sekret@api.example.com/v1', 'sekret'],
+      ['api.example.com/v1?api_key=sk-live-123', 'sk-live-123'],
+      ['sk-live-123@openai', 'sk-live-123'],
+      ['bob:sekret@classifier.internal/v1', 'sekret'],
+      ['https://api.example.com/v1/sk-live-123', 'sk-live-123'],
+    ] as const) {
+      const modelReport = diagnoseAutoModeConfig(
+        makeMockConfig({
+          fastModel: 'qwen-turbo',
+          autoMode: {
+            classifier: { stage1Model: shape },
+          },
+        }),
+      );
+      expect(JSON.stringify(modelReport)).not.toContain(secret);
+
+      const baseUrlReport = diagnoseAutoModeConfig(
+        makeMockConfig({
+          fastModel: 'qwen-turbo',
+          baseUrl: shape,
+        }),
+      );
+      expect(JSON.stringify(baseUrlReport)).not.toContain(secret);
+    }
+
+    const atPathBaseUrl = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'qwen-turbo',
+        baseUrl: 'https://host/sekret@evil.example/v1',
+      }),
+    );
+    expect(atPathBaseUrl.stages.stage1.baseUrl).toBeUndefined();
+    expect(JSON.stringify(atPathBaseUrl)).not.toContain('sekret');
+    expect(JSON.stringify(atPathBaseUrl)).not.toContain('evil.example');
   });
 
   it('matches providers before removing endpoint query parameters', () => {
