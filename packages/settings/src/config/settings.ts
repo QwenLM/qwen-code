@@ -51,12 +51,14 @@ import {
   getSettingsSchema,
 } from './settingsSchema.js';
 import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
+import { SERVE_GITHUB_PR_TASKS_SETTINGS } from './serve-settings.js';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import { setMcpEnvSourceFilter } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import {
   deleteNestedPropertySafe,
   getNestedProperty,
   setNestedPropertySafe,
+  validateSettingValue,
   WORKSPACE_NON_OVERRIDING_SETTINGS,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTINGS,
@@ -503,8 +505,7 @@ function getHookTimeoutWarnings(
 }
 
 /**
- * Collects warnings for ignored legacy and unknown settings keys,
- * as well as migration warnings.
+ * Collects migration and configuration warnings.
  *
  * For `$version: 2` settings files, we do not apply implicit migrations.
  * Instead, we surface actionable, de-duplicated warnings in the terminal UI.
@@ -525,6 +526,11 @@ export function getSettingsDiagnostics(
     (scope: SettingScope): AddSettingsWarning =>
     (key, message) =>
       add(key === undefined ? undefined : `${scope}:${key}`, message);
+
+  // These rendered warnings contain local paths and have no stable scope key.
+  for (const warning of loadedSettings.githubPrTaskSettingsWarnings ?? []) {
+    add(undefined, warning);
+  }
 
   // Migration messages can include private paths. Use their origin, so a
   // host-only notice cannot mask a migration in a mounted file.
@@ -1015,6 +1021,25 @@ export class LoadedSettings {
 
   get merged(): Settings {
     return this._merged;
+  }
+
+  get githubPrTaskSettingsWarnings(): string[] {
+    const warnings: string[] = [];
+    for (const file of [this.system, this.systemDefaults, this.user]) {
+      const repositories =
+        file.settings.serve?.eventInbox?.githubPrTasks?.repositories;
+      if (repositories === undefined) continue;
+      const error = validateSettingValue(
+        SERVE_GITHUB_PR_TASKS_SETTINGS.properties.repositories,
+        repositories,
+      );
+      if (error) {
+        warnings.push(
+          `Warning: Invalid 'serve.eventInbox.githubPrTasks.repositories' in ${file.path}. ${error}.`,
+        );
+      }
+    }
+    return warnings;
   }
 
   private computeMergedSettings(): Settings {

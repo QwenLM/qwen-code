@@ -111,6 +111,25 @@ it('prints arbitrary unknown keys locally without including them in the marker',
   expect(second).toBe(first);
 });
 
+it('keeps GitHub PR task warnings local while forwarding hook diagnostics', () => {
+  const marker = report(SettingScope.User, hook(1500));
+  vi.mocked(writeStderrLine).mockClear();
+
+  const repositories = { 'owner/repo': 'ws' };
+  const settings = {
+    ...hook(1500),
+    serve: { eventInbox: { githubPrTasks: { repositories } } },
+  };
+  const path = '/child/settings.json';
+  expect(report(SettingScope.User, settings, path, marker)).toBe(marker);
+  expect(writeStderrLine).toHaveBeenCalledTimes(1);
+  expect(writeStderrLine).toHaveBeenCalledWith(
+    expect.stringContaining(
+      `Invalid 'serve.eventInbox.githubPrTasks.repositories' in ${path}`,
+    ),
+  );
+});
+
 it('keeps the resolved advisor limit out of the marker', () => {
   const file = { advisorMaxUses: '${ADVISOR_LIMIT}' };
   vi.stubEnv('ADVISOR_LIMIT', '-3');
