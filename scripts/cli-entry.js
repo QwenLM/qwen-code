@@ -325,7 +325,14 @@ const nextCliPathCandidates = [
 const nextCliPath = nextCliPathCandidates.find((candidate) =>
   existsSync(candidate),
 );
-const resolvedEngine = explicitEngine ?? (nextCliPath ? 'next' : 'legacy');
+// A personal-worker service installed by a published 0.x saves `worker start`
+// with no engine selection, and an npm upgrade does not rewrite its plist or
+// unit. `next` has no such command, so it would run that argv as a prompt.
+const [workerCommand, workerSubcommand] = cliCommandArgs();
+const isLegacyWorkerService =
+  workerCommand === 'worker' && workerSubcommand === 'start';
+const resolvedEngine =
+  explicitEngine ?? (nextCliPath && !isLegacyWorkerService ? 'next' : 'legacy');
 if (!engineError && resolvedEngine === 'next' && !nextCliPath) {
   engineError =
     '--engine=next is not available in this installation (qwen-next.js not found).';

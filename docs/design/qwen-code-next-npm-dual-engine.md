@@ -42,10 +42,10 @@ In practice, major dogfooding and production environments depend on standard Nod
 Before evaluating fast-path commands or importing either bundle, `scripts/cli-entry.js`:
 
 1. Scans `cliArgs` before `--`, extracts `--engine=<next|legacy>` or `--engine <next|legacy>` (last flag wins; missing or invalid values fail closed with exit code `1`), and strips those tokens from `cliArgs`. `-p` and `--print` allow a selector immediately after them. Use `--prompt=--engine=legacy` to pass the selector as text.
-2. Falls back to `process.env.QWEN_ENGINE` (also validated against `'next' | 'legacy'`), then defaults to `'next'` when `qwen-next.js` exists beside `cli-entry.js`, or `'legacy'` otherwise.
+2. Falls back to `process.env.QWEN_ENGINE` (also validated against `'next' | 'legacy'`), then defaults to `'next'` when `qwen-next.js` exists beside `cli-entry.js`, or `'legacy'` otherwise. With no explicit selection, a `worker start` invocation stays on `'legacy'`: `next` has no personal-worker command, and a service definition saved by a published `0.x` survives an npm upgrade unchanged.
 3. Points `cliPath` to `dist/qwen-next.js` (`next`) or `dist/cli.js` (`legacy`), skips the `0.x` managed update cache for both engines in the preview package, stamps `process.env.QWEN_ENGINE`, and splices `[cliPath, ...cliArgs]` into `process.argv` on both the POSIX/Windows execution paths and the `isInProcessFastPath()` (`serve`, `mcp`, `memory`) branch.
 
-The dual-engine launcher sets `QWEN_CLI_ENTRY` to the selected script, which ACP, daemon and Managed workers check before `process.argv[1]`. A personal worker installed from legacy records `--engine=legacy` in its service arguments so it can restart under launchd or systemd with a fresh environment.
+The dual-engine launcher sets `QWEN_CLI_ENTRY` to the selected script, which ACP, daemon and Managed workers check before `process.argv[1]`. A personal worker installed from legacy records `QWEN_ENGINE=legacy` in its launchd `EnvironmentVariables` / systemd `Environment` so it restarts under a fresh environment, while its saved argv stays `worker start`: a published `0.x` launcher rejects unknown arguments, so the selection must not travel in the argv that survives a downgrade.
 
 ### 2. `1.x` Node ESM Bundle and Shared `dist/` Layout (`scripts/build-qwen-next-bundle.mjs`)
 

@@ -830,6 +830,51 @@ describe('scripts/cli-entry.js production entry', () => {
       },
     );
 
+    it.each([
+      {
+        label: 'worker start',
+        argv: ['worker', 'start'],
+        engine: 'legacy',
+        entry: /\/dist\/cli\.js$/,
+        forwarded: ['worker', 'start'],
+      },
+      {
+        label: 'worker start --config',
+        argv: ['worker', 'start', '--config', '/srv/qwen/worker.json'],
+        engine: 'legacy',
+        entry: /\/dist\/cli\.js$/,
+        forwarded: ['worker', 'start', '--config', '/srv/qwen/worker.json'],
+      },
+      {
+        label: 'an explicit --engine=next worker start',
+        argv: ['--engine=next', 'worker', 'start'],
+        engine: 'next',
+        entry: /\/dist\/qwen-next\.js$/,
+        forwarded: ['worker', 'start'],
+      },
+    ])(
+      'routes a saved personal-worker service definition ($label) to $engine',
+      async ({ argv, engine, entry, forwarded }) => {
+        // A service saved by a published 0.x carries no engine selection, and an
+        // npm upgrade does not rewrite it. `next` has no personal-worker command,
+        // so launching it there would send `worker start` to the model as a prompt.
+        existsSyncMock.mockImplementation(
+          (p) =>
+            normalizePath(p).endsWith('/dist/qwen-next.js') ||
+            normalizePath(p).endsWith('/dist/cli.js'),
+        );
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+
+        await import('../cli-entry.js');
+
+        expect(process.env.QWEN_ENGINE).toBe(engine);
+        const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+        expect(normalizePath(spawnArgs[1])).toMatch(entry);
+        expect(spawnArgs.slice(2)).toEqual(forwarded);
+        expect(spawnOpts.env.QWEN_ENGINE).toBe(engine);
+      },
+    );
+
     it('splices stripped cliArgs into process.argv on the in-process serve fast path', async () => {
       const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
       existsSyncMock.mockImplementation(

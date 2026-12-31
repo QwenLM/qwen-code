@@ -146,6 +146,38 @@ describe('personal-worker-service templates, escaping, and entry resolution', ()
     expect(unit).toContain('StandardOutput=journal');
   });
 
+  it('persists the engine selection as service environment, not service arguments', () => {
+    const programArguments = [
+      '/opt/node/bin/node',
+      '/opt/qwen/cli-entry.js',
+      'worker',
+      'start',
+    ];
+    const plist = buildLaunchAgentPlist({
+      label: LAUNCHD_LABEL,
+      programArguments,
+      pathEnv: '/usr/bin:/bin',
+      extraEnv: { QWEN_ENGINE: 'legacy' },
+      stdoutLogPath: '/Users/alice/.qwen/logs/personal-worker.out.log',
+      stderrLogPath: '/Users/alice/.qwen/logs/personal-worker.err.log',
+    });
+    expect(plist).toContain(
+      '<key>EnvironmentVariables</key>\n  <dict>\n' +
+        '    <key>PATH</key>\n    <string>/usr/bin:/bin</string>\n' +
+        '    <key>QWEN_ENGINE</key>\n    <string>legacy</string>\n  </dict>',
+    );
+    expect(plist).not.toContain('--engine');
+
+    const unit = buildSystemdUserUnit({
+      programArguments,
+      pathEnv: '/usr/bin:/bin',
+      extraEnv: { QWEN_ENGINE: 'legacy' },
+    });
+    expect(unit).toContain('Environment="PATH=/usr/bin:/bin"');
+    expect(unit).toContain('Environment="QWEN_ENGINE=legacy"');
+    expect(unit).not.toContain('--engine');
+  });
+
   it('resolves program arguments for Node, Bun AOT, stable QWEN_CODE_CLI, and rejects tsx/missing entries', async () => {
     const baseEnv: PersonalWorkerServiceEnv = {
       homedir: '/Users/alice',
@@ -217,6 +249,8 @@ describe('personal-worker-service templates, escaping, and entry resolution', ()
       }),
     ).toEqual([launcher, 'worker', 'start']);
 
+    // The engine selection travels as service environment, never as an argument
+    // that a published 0.x cli-entry.js would reject.
     const dualLauncher = path.join(binDir, 'cli-entry.js');
     await fs.copyFile(launcher, dualLauncher);
     expect(
@@ -226,7 +260,7 @@ describe('personal-worker-service templates, escaping, and entry resolution', ()
           env: { QWEN_CODE_CLI: dualLauncher, QWEN_ENGINE: 'legacy' },
         },
       }),
-    ).toEqual([dualLauncher, '--engine=legacy', 'worker', 'start']);
+    ).toEqual([dualLauncher, 'worker', 'start']);
 
     // Shebang-less .js QWEN_CODE_CLI (e.g. vendored desktop bundle) is skipped
     // instead of generating an ENOEXEC service unit.
@@ -522,7 +556,7 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
       execPath: '/Users/alice/opt/node22/bin/node',
       cliEntry: '/Users/alice/opt/qwen-code/dist/cli.js',
       isCompiledBun: false,
-      env: { PATH: '/opt/homebrew/bin:/usr/bin' },
+      env: { PATH: '/opt/homebrew/bin:/usr/bin', QWEN_ENGINE: 'legacy' },
       runCommand,
       sleep,
     };
@@ -540,6 +574,10 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
     expect(plistContent).toContain('<key>KeepAlive</key>');
     expect(plistContent).not.toContain('qpw_super_secret_token_never_in_unit');
     expect(plistContent).not.toContain('--config');
+    expect(plistContent).toContain(
+      '<key>QWEN_ENGINE</key>\n    <string>legacy</string>',
+    );
+    expect(plistContent).not.toContain('--engine');
     if (process.platform !== 'win32') {
       expect((await fs.stat(result.servicePath)).mode & 0o777).toBe(0o600);
     }
