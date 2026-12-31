@@ -5,7 +5,11 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Content } from '@google/genai';
+import type {
+  Content,
+  GenerateContentResponseUsageMetadata,
+} from '@google/genai';
+import { ModelsConfig } from '../models/modelsConfig.js';
 import type { ChatRecordingService } from '../services/chatRecordingService.js';
 import {
   collect,
@@ -22,28 +26,43 @@ import {
 import { StreamEventType } from './llm-chat.js';
 
 const local = 'http://127.0.0.1:8000/v1';
-const cut = (text: string) =>
-  streamOf(modelChunk([{ text }], 'MAX_TOKENS', { candidatesTokenCount: 4 }));
+const cut = (text: string, usage?: GenerateContentResponseUsageMetadata) =>
+  streamOf(
+    modelChunk([{ text }], 'MAX_TOKENS', { candidatesTokenCount: 4, ...usage }),
+  );
 const rejection = (status: number, message = 'unsupported template flag') =>
   Object.assign(new Error(message), { status });
 
 function setup(baseUrl = local, enabled = true, authType = 'openai') {
   const recordAssistantTurn = vi.fn();
+  const getSessionId = vi.fn(() => 'session-a');
+  const route = {
+    baseUrl,
+    authType,
+    samplingParams: {} as { max_tokens?: number },
+  };
   const getResolvedModel = vi.fn(() => ({
     capabilities: { openTurnContinuation: enabled },
   }));
   const { chat, generateContentStream: generate } = createHarness(
-    { baseUrl, authType },
-    { getModelsConfig: () => ({ getResolvedModel }) },
+    route,
+    { getSessionId, getModelsConfig: () => ({ getResolvedModel }) },
     { recordAssistantTurn } as unknown as ChatRecordingService,
   );
   const run = async () => collect(await send(chat, 'length'));
   const requests = () =>
     generate.mock.calls.map(
-      ([r]) => r as { contents: Content[]; continueFinalMessage?: boolean },
+      ([r]) =>
+        r as {
+          contents: Content[];
+          continueFinalMessage?: boolean;
+          config: { maxOutputTokens: number };
+        },
     );
   return {
     chat,
+    route,
+    getSessionId,
     generate,
     run,
     requests,
@@ -102,6 +121,92 @@ describe('open-turn length recovery', () => {
     );
   });
 
+  it('records the latest prompt size and sums output and billed usage across cuts', async () => {
+    const { generate, run, recordAssistantTurn } = setup();
+    generate
+      .mockResolvedValueOnce(
+        cut('one ', {
+          promptTokenCount: 100,
+          cachedContentTokenCount: 80,
+          totalTokenCount: 104,
+        }),
+      )
+      .mockResolvedValueOnce(
+        cut('two ', {
+          promptTokenCount: 104,
+          cachedContentTokenCount: 100,
+          totalTokenCount: 108,
+        }),
+      )
+      .mockResolvedValueOnce(
+        streamOf(
+          modelChunk([{ text: 'done' }], 'STOP', {
+            promptTokenCount: 108,
+            cachedContentTokenCount: 104,
+            candidatesTokenCount: 1,
+            totalTokenCount: 109,
+          }),
+        ),
+      );
+    await run();
+    expect(recordAssistantTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        tokens: {
+          promptTokenCount: 108,
+          cachedContentTokenCount: 104,
+          candidatesTokenCount: 9,
+          totalTokenCount: 321,
+        },
+      }),
+    );
+  });
+
+  it('drops an unsigned trailing thought before appending a tool call', async () => {
+    const { chat, generate, run, requests } = setup();
+    const visible = { text: 'Visible answer so far' };
+    const tool = fnCall('write_file', { file_path: '/x' }, 'call_1');
+    generate
+      .mockResolvedValueOnce(
+        streamOf(
+          modelChunk(
+            [visible, { text: 'partial reasoning', thought: true }],
+            'MAX_TOKENS',
+          ),
+        ),
+      )
+      .mockResolvedValueOnce(streamOf(modelChunk([tool], 'STOP')));
+    await run();
+    expect(requests()[1]?.continueFinalMessage).toBe(true);
+    expect(chat.getHistory().at(-1)?.parts).toEqual([visible, tool]);
+  });
+
+  it('looks up the selected entry even when extra_body overrides the wire model', async () => {
+    const generationConfig = { extra_body: { model: 'wire-model' } };
+    const models = new ModelsConfig({
+      modelProvidersConfig: {
+        openai: [
+          {
+            id: 'test-model',
+            baseUrl: local,
+            generationConfig,
+            capabilities: { openTurnContinuation: true },
+          },
+        ],
+      },
+    });
+    const { chat, generateContentStream } = createHarness(
+      { baseUrl: local, ...generationConfig },
+      { getModelsConfig: () => models },
+    );
+    generateContentStream
+      .mockResolvedValueOnce(cut('start'))
+      .mockResolvedValueOnce(textStream(' end'));
+    await collect(await send(chat, 'length'));
+    expect(generateContentStream.mock.calls[1]?.[0].continueFinalMessage).toBe(
+      true,
+    );
+  });
+
   it.each([400, 422])(
     'falls back once on %i and disables prefill for the session',
     async (status) => {
@@ -118,6 +223,12 @@ describe('open-turn length recovery', () => {
       ]);
       expect(requests()[2]!.contents.at(-1)?.parts?.[0]?.text).toContain(
         'Output token limit hit',
+      );
+      expect(requests()[2]!.config.maxOutputTokens).toBeGreaterThan(
+        requests()[0]!.config.maxOutputTokens,
+      );
+      expect(requests()[1]!.config.maxOutputTokens).toBe(
+        requests()[0]!.config.maxOutputTokens,
       );
       expect(chat.getHistory().slice(1)).toEqual([modelText('one two')]);
       expect(recordAssistantTurn).toHaveBeenCalledExactlyOnceWith(
@@ -138,6 +249,58 @@ describe('open-turn length recovery', () => {
       );
     },
   );
+
+  it('scopes a rejection to one endpoint and resets it for a new session', async () => {
+    const { generate, run, requests, route, getSessionId } = setup();
+    generate
+      .mockResolvedValueOnce(cut('a'))
+      .mockRejectedValueOnce(rejection(400))
+      .mockResolvedValueOnce(textStream(' end'));
+    await run();
+    expect(requests()[1]?.continueFinalMessage).toBe(true);
+    route.baseUrl = 'http://localhost:8001/v1';
+    generate
+      .mockResolvedValueOnce(cut('b'))
+      .mockResolvedValueOnce(textStream(' end'));
+    await run();
+    expect(requests().at(-1)?.continueFinalMessage).toBe(true);
+    route.baseUrl = local;
+    getSessionId.mockReturnValue('session-b');
+    generate
+      .mockResolvedValueOnce(cut('a again'))
+      .mockResolvedValueOnce(textStream(' end'));
+    await run();
+    expect(requests().at(-1)?.continueFinalMessage).toBe(true);
+  });
+
+  it('keeps prefill enabled after a 400 mid-stream', async () => {
+    const { generate, run, requests } = setup();
+    generate.mockResolvedValueOnce(cut('start')).mockResolvedValueOnce(
+      (async function* () {
+        yield modelChunk([{ text: 'partial' }]);
+        throw rejection(400);
+      })(),
+    );
+    await run();
+    expect(requests().map((r) => r.continueFinalMessage)).toEqual([
+      undefined,
+      true,
+    ]);
+    generate
+      .mockResolvedValueOnce(cut('next'))
+      .mockResolvedValueOnce(textStream(' end'));
+    await run();
+    expect(requests().at(-1)?.continueFinalMessage).toBe(true);
+  });
+
+  it('skips open-turn recovery with a user max_tokens override', async () => {
+    const { generate, run, requests, route, getResolvedModel } = setup();
+    route.samplingParams.max_tokens = 1024;
+    generate.mockResolvedValueOnce(cut('limited'));
+    await run();
+    expect(requests().map((r) => r.continueFinalMessage)).toEqual([undefined]);
+    expect(getResolvedModel).not.toHaveBeenCalled();
+  });
 
   it('keeps the partial on context overflow and permits the next prefill', async () => {
     const { chat, generate, run, requests } = setup();
@@ -202,7 +365,10 @@ describe('open-turn length recovery', () => {
       undefined,
       undefined,
     ]);
-    expect(requests()[1]?.contents.at(-1)?.role).toBe('user');
+    expect(requests()[1]!.config.maxOutputTokens).toBeGreaterThan(
+      requests()[0]!.config.maxOutputTokens,
+    );
+    expect(requests()[1]!.contents).toEqual(requests()[0]!.contents);
   });
 
   it('flushes the accumulated answer when the recovery budget runs out', async () => {
@@ -246,7 +412,7 @@ describe('open-turn length recovery', () => {
 
   it('keeps the transport nudge on a dropped stream', async () => {
     vi.useFakeTimers();
-    const { generate, run, requests } = setup();
+    const { generate, run, requests, getResolvedModel } = setup();
     generate
       .mockResolvedValueOnce(
         (async function* () {
@@ -262,6 +428,7 @@ describe('open-turn length recovery', () => {
     const result = run();
     await vi.advanceTimersByTimeAsync(5000);
     await result;
+    expect(getResolvedModel).toHaveBeenCalledTimes(1);
     expect(requests().map((r) => r.continueFinalMessage)).toEqual([
       undefined,
       undefined,

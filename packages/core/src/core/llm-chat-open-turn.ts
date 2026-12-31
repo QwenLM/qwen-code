@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Google LLC
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -9,10 +9,12 @@ import type { Config } from '../config/config.js';
 import type { ChatRecordingService } from '../services/chatRecordingService.js';
 import { AuthType } from '../utils/auth-type.js';
 import { getContextLengthExceededInfo } from '../utils/contextLengthError.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorStatus } from '../utils/errors.js';
 import { isPrivateHost } from '../utils/fetch.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
-import { getRequestModel } from './request-model.js';
+
+const debugLogger = createDebugLogger('QWEN_CODE_CHAT');
 
 export type AssistantRecord = Parameters<
   ChatRecordingService['recordAssistantTurn']
@@ -24,6 +26,7 @@ export type AttemptParameters = SendMessageParameters & {
 };
 
 export interface OpenTurnHost {
+  dropDanglingThought: (parts: Part[], hasToolCall: boolean) => void;
   appendParts: (
     previousParts: Part[] | undefined,
     continuationParts: Part[] | undefined,
@@ -68,21 +71,22 @@ export function resolvePrefillEndpoint(
   if (
     route?.authType !== AuthType.USE_OPENAI ||
     !route.baseUrl ||
-    !isPrivateHost(route.baseUrl) ||
     rejectedPrefillEndpoints(config).has(route.baseUrl)
   ) {
     return undefined;
   }
   const resolved = config
     .getModelsConfig?.()
-    ?.getResolvedModel?.(
-      route.authType,
-      getRequestModel(route, model),
-      route.baseUrl,
+    ?.getResolvedModel?.(route.authType, model, route.baseUrl);
+  if (resolved?.capabilities?.openTurnContinuation !== true) return undefined;
+  if (!isPrivateHost(route.baseUrl)) {
+    debugLogger.warn(
+      'Ignoring openTurnContinuation because the endpoint is not recognized as a private host',
+      { model },
     );
-  return resolved?.capabilities?.openTurnContinuation === true
-    ? route.baseUrl
-    : undefined;
+    return undefined;
+  }
+  return route.baseUrl;
 }
 
 export function isPrefillRejection(
@@ -100,11 +104,16 @@ function accumulateUsage(
   next: AssistantRecord['tokens'],
 ) {
   if (!previous || !next) return previous ?? next;
-  const total = { ...previous, ...next };
+  // Prompt and cache counts describe the latest context, not cumulative work.
+  const total = {
+    ...previous,
+    ...next,
+    promptTokenCount: next.promptTokenCount ?? previous.promptTokenCount,
+    cachedContentTokenCount:
+      next.cachedContentTokenCount ?? previous.cachedContentTokenCount,
+  };
   for (const field of [
-    'promptTokenCount',
     'candidatesTokenCount',
-    'cachedContentTokenCount',
     'thoughtsTokenCount',
     'totalTokenCount',
   ] as const) {
@@ -139,6 +148,10 @@ export class OpenTurn {
       return false;
     }
     rejectedPrefillEndpoints(this.config).add(this.endpoint);
+    debugLogger.warn(
+      'Disabling openTurnContinuation for this endpoint for the rest of the session',
+      { host: new URL(this.endpoint).host, status: getErrorStatus(error) },
+    );
     return true;
   }
 
@@ -148,6 +161,12 @@ export class OpenTurn {
     const next = history.at(-1);
     if (!active || history.at(-2) !== active || next?.role !== 'model') {
       return false;
+    }
+    if (active.parts) {
+      this.host.dropDanglingThought(
+        active.parts,
+        (next.parts ?? []).some((part) => part.functionCall),
+      );
     }
     active.parts = this.host.appendParts(active.parts, next.parts, true);
     history.pop();
@@ -241,8 +260,30 @@ export function startOpenTurn(
   return endpoint ? new OpenTurn(config, model, endpoint, host) : undefined;
 }
 
+/**
+ * Maximum length of the previous-response tail embedded inside the
+ * `<previous_response_suffix>` block of the recovery user-turn. Chosen as a
+ * pragmatic balance: large enough to give the model enough trailing context to
+ * resume coherently (covers ~200–400 tokens of prose, or a multi-row Markdown
+ * table), and small enough to keep the recovery prompt well under any
+ * provider's input budget even when combined with the rest of history.
+ */
 const OUTPUT_RECOVERY_TAIL_CHARS = 1200;
 
+/**
+ * Sanitize the previous-response tail before embedding it inside the
+ * `<previous_response_suffix>...</previous_response_suffix>` block.
+ *
+ * If the model's own truncated output happened to contain the literal
+ * closing delimiter (e.g. while generating XML/HTML examples), the
+ * recovery prompt's structure would break — the model would see a
+ * prematurely closed tag and misinterpret the suffix boundary. We
+ * neutralize any literal opening/closing delimiter occurrences by
+ * inserting a zero-width space between the angle bracket and the rest
+ * of the tag. The text remains visually identical to the model and
+ * preserves the recovery instruction's intent, but no longer collides
+ * with our delimiter scan.
+ */
 function sanitizeRecoverySuffixTail(tail: string): string {
   if (
     !tail.includes('</previous_response_suffix>') &&

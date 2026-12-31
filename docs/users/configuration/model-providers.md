@@ -30,6 +30,12 @@ after verifying that the server and chat template honor both
 `continue_final_message: true` and `add_generation_prompt: false`. A server
 that silently ignores them can repeat or corrupt text. Leave these flags out
 of `extra_body`, which applies to every request. The option defaults to off.
+
+Qwen Code recognizes `localhost` and its subdomains, `host.docker.internal`,
+single-label hostnames, names ending in `.local`, `.internal`, `.lan`, or
+`.home.arpa`, and literal private IP addresses. Other DNS names are ignored
+even if they resolve to a private address.
+
 If the server rejects continuation with HTTP 400 or 422, Qwen Code uses the
 usual recovery prompt for that endpoint for the session, except on context
 overflow.

@@ -4862,6 +4862,7 @@ export class LlmChat {
               hasUserMaxTokensOverride ||
                 transportContinuationPrefix.length > 0,
               {
+                dropDanglingThought: dropDanglingUnsignedTrailingThought,
                 appendParts: appendRecoveryContinuationParts,
                 redactPart: redactStructuredOutputArgsForRecording,
                 withReplNotice,
@@ -6113,23 +6114,22 @@ export class LlmChat {
             // defensive fallback that never fires in practice.
             const recoveryCeiling =
               recoveryParams.config?.maxOutputTokens ?? outputCeiling;
-            const iterationClampedMaxOutputTokens = clampOutputTokensToWindow(
-              recoveryCeiling,
-              contextWindowForClamp,
-              recoveryPromptEstimate,
-            );
-            // Refresh the per-response limit the Turn reads (#16417): a
-            // recovery iteration can end at MAX_TOKENS, and the rejection
-            // must name the limit *this* iteration used, not the one from
-            // before the recovery loop started.
-            self.lastRequestMaxOutputTokens = iterationClampedMaxOutputTokens;
-            const iterationParams: ot.AttemptParameters = {
-              ...recoveryParams,
-              ...(openTurn?.record && { openTurn }),
-              config: {
-                ...recoveryParams.config,
-                maxOutputTokens: iterationClampedMaxOutputTokens,
-              },
+            const iterationParams = (ceiling: number): ot.AttemptParameters => {
+              const maxOutputTokens = clampOutputTokensToWindow(
+                ceiling,
+                contextWindowForClamp,
+                recoveryPromptEstimate,
+              );
+              // Refresh the per-response limit the Turn reads (#16417): a
+              // recovery iteration can end at MAX_TOKENS, and the rejection
+              // must name the limit *this* iteration used, not the one from
+              // before the recovery loop started.
+              self.lastRequestMaxOutputTokens = maxOutputTokens;
+              return {
+                ...recoveryParams,
+                ...(openTurn?.record && { openTurn }),
+                config: { ...recoveryParams.config, maxOutputTokens },
+              };
             };
 
             try {
@@ -6140,7 +6140,7 @@ export class LlmChat {
                     retryRoute.cgConfig,
                     successfulRecoveries,
                     lastEntry,
-                    iterationParams,
+                    iterationParams(recoveryCeiling),
                     recoveryHistory,
                   );
                   if (prefillAttempt) return prefillAttempt;
@@ -6148,7 +6148,11 @@ export class LlmChat {
                   activeRecoveryUser = recoveryUserContent;
                   return {
                     requestContents: recoveryHistory(),
-                    params: iterationParams,
+                    params: iterationParams(
+                      shouldEscalateMaxOutputTokens
+                        ? escalatedLimit
+                        : recoveryCeiling,
+                    ),
                     rollback: rollbackRecoveryAttempt,
                   };
                 },
