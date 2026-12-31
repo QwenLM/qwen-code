@@ -553,7 +553,7 @@ class ManagedAgentSessionCapabilitiesTest {
         // The Session was created with yolo; the owner has since selected default.
         var session = new SessionRecord("tenant", "session", "qwen-code", "1", "title",
                 "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1, workspace, "yolo",
-                WorkspaceToolProfiles.EXTERNAL_SHELL, null, 1);
+                WorkspaceToolProfiles.EXTERNAL_SHELL, null, 0);
         when(store.workspaceFilesEnabled()).thenReturn(true);
         when(store.workspaceShellEnabled()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
