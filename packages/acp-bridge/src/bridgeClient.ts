@@ -2755,11 +2755,12 @@ export class BridgeClient implements Client {
       (!isValidCronTaskRoutingId(sessionId) ||
         isScheduledTaskRunSource(source) ||
         params['model'] !== undefined ||
-        params['name'] !== undefined)
+        params['name'] !== undefined ||
+        params['approvalMode'] !== undefined)
     ) {
       throw RequestError.invalidParams(
         undefined,
-        `\`sessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters, and cannot be combined with \`model\`, \`name\` or a scheduled-task run`,
+        `\`sessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters, and cannot be combined with \`model\`, \`name\`, \`approvalMode\` or a scheduled-task run`,
       );
     }
     const model = params['model'];

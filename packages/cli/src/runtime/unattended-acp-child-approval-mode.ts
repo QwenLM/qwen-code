@@ -46,10 +46,10 @@ export function resolveUnattendedAcpChildApprovalMode(
 ): ApprovalMode {
   if (restricted) return ApprovalMode.DEFAULT;
 
-  if (typeof settingsApprovalMode === 'string' && settingsApprovalMode.trim()) {
+  if (typeof settingsApprovalMode === 'string') {
     // Honor the pin's value, not the live session mode (R2-2).
+    // A present blank or unparseable pin fails closed (R2-26).
     const pinned = tryParseApprovalModePin(settingsApprovalMode);
-    // Present but unparseable: fail closed to DEFAULT (do not elevate).
     return pinned ?? ApprovalMode.DEFAULT;
   }
 

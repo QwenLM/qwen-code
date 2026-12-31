@@ -86,6 +86,19 @@ describe('session-approval-mode-persistence', () => {
     );
 
     expect(config.getApprovalMode()).toBe(ApprovalMode.YOLO);
+    expect(config.isApprovalModeExplicitlyChosen()).toBe(true);
+  });
+
+  it('marks a restored default mode as an explicit choice', () => {
+    const config = createConfig();
+
+    applyRestoredSessionApprovalMode(
+      config,
+      recordingProjection(ApprovalMode.DEFAULT),
+    );
+
+    expect(config.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
+    expect(config.isApprovalModeExplicitlyChosen()).toBe(true);
   });
 
   it('restores Plan with the saved predecessor', () => {

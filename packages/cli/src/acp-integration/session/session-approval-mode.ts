@@ -35,9 +35,13 @@ export function readWorkspaceApprovalModePin(targetDir: string): {
       preserveInvalidWorkspaceSettings: true,
     });
     const value = loaded.merged.tools?.approvalMode;
-    return typeof value === 'string' && value.trim().length > 0
-      ? { pin: value, unreadable: false }
-      : { unreadable: false };
+    if (value === undefined || value === null) return { unreadable: false };
+    // Any present value is a pin. A non-string or blank value is passed
+    // through so the shared resolver fails closed instead of elevating.
+    return {
+      pin: typeof value === 'string' ? value : String(value),
+      unreadable: false,
+    };
   } catch {
     return { unreadable: true };
   }

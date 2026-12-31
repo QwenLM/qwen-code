@@ -20,7 +20,7 @@ Qwen Code offers five distinct permission modes that allow you to flexibly contr
 
 - **Start in Plan Mode**: Great for understanding before making changes
 - **Auto Mode (default for the TUI / headless CLI)**: The default out-of-the-box experience — an LLM classifier auto-approves safe actions and blocks risky ones, minimizing interruptions while keeping a safety net
-- **Ask Permissions (default for `qwen --acp`)**: ACP sessions boot here so hosts receive `session/request_permission` for writes and non-read-only shell; use `session/set_mode` or `--approval-mode` to opt into Auto / Auto-Edit / YOLO
+- **Ask Permissions (default for `qwen --acp` when `tools.approvalMode` is unset)**: ACP sessions boot here so hosts receive `session/request_permission` for writes and non-read-only shell; a `tools.approvalMode` pin, `session/set_mode`, or `--approval-mode` can select another mode
 - **Switch to Ask Permissions**: When you want manual approval for every file edit and non-read-only shell command
 - **Switch to Auto-Edit**: When you're making lots of safe code changes
 - **Use YOLO sparingly**: Only for trusted automation in controlled environments
@@ -111,7 +111,7 @@ How should we handle database migration?
 
 ## 2. Use Ask Permissions Mode for Controlled Interaction
 
-Ask Permissions Mode is the standard way to work with Qwen Code. In this mode, you maintain full control over all potentially risky operations - Qwen Code will ask for your approval before making any file changes or executing shell commands.
+Ask Permissions Mode is the standard way to work with Qwen Code. In this mode, you maintain full control over potentially risky operations - Qwen Code asks for approval before making file changes or running shell commands that are not read-only.
 
 ### When to use Ask Permissions Mode
 
@@ -149,7 +149,7 @@ Headless runs use the same startup defaults. Auto is the default for standard te
 
 An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
 
-With both `--input-format stream-json` and `--output-format stream-json`, approval requests arrive as `control_request` messages answered with `can_use_tool` — not ACP's `session/request_permission` — so a handler written for ACP will not fire on this transport.
+With both `--input-format stream-json` and `--output-format stream-json`, approval requests arrive as `control_request` messages with the `can_use_tool` subtype and must be answered with a `control_response` — not ACP's `session/request_permission` — so a handler written for ACP will not fire on this transport.
 
 To run in Ask Permissions Mode explicitly:
 
@@ -191,7 +191,7 @@ Add this to `~/.qwen/settings.json` for your user default or to `.qwen/settings.
 
 ## 3. Auto Edits Mode
 
-Auto-Edit Mode instructs Qwen Code to automatically approve file edits while requiring manual approval for shell commands, ideal for accelerating development workflows while maintaining system safety.
+Auto-Edit Mode instructs Qwen Code to automatically approve file edits while requiring manual approval for shell commands that are not read-only, ideal for accelerating development workflows while maintaining system safety.
 
 Auto-approved edit tools include `edit`, `write_file`, and `notebook_edit`.
 

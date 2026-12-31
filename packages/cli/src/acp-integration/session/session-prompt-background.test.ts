@@ -2784,9 +2784,9 @@ describe('Session', () => {
           workspace: '/x',
           workspaceGeneration: 'generation-x',
           requiresYolo: true,
-          // The spawner always forwards the unattended child's resolved mode;
-          // an implicit ACP DEFAULT with no pin resolves to auto.
-          approvalMode: 'auto',
+          // Same-workspace children keep the caller's live mode. The fixture
+          // boots DEFAULT, so the child is not elevated to auto (R2-1).
+          approvalMode: 'default',
           callerSessionId: 'test-session-id',
         },
       );

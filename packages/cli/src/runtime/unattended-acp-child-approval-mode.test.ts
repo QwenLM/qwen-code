@@ -57,6 +57,12 @@ describe('resolveUnattendedAcpChildApprovalMode', () => {
     ).toBe(ApprovalMode.AUTO);
   });
 
+  it('fails closed to default for a present blank pin', () => {
+    expect(
+      resolveUnattendedAcpChildApprovalMode(ApprovalMode.DEFAULT, ' ', false),
+    ).toBe(ApprovalMode.DEFAULT);
+  });
+
   it('fails closed to default for a present but unparseable pin', () => {
     expect(
       resolveUnattendedAcpChildApprovalMode(

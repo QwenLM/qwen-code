@@ -2237,9 +2237,13 @@ function readCoreSettingValues(
 function foldReloadApprovalMode(
   raw: unknown,
   explicitProcessChoice = false,
+  processMode?: ApprovalMode,
 ): ApprovalMode | undefined {
   if (!raw) {
-    return explicitProcessChoice ? undefined : ApprovalMode.DEFAULT;
+    // A deleted key means the file has no opinion. When argv chose the
+    // process mode, restore that mode so a temporary file pin cannot
+    // outlive the key (R1-3).
+    return explicitProcessChoice ? processMode : ApprovalMode.DEFAULT;
   }
   if (typeof raw === 'string') {
     try {
@@ -2259,6 +2263,19 @@ function foldReloadApprovalMode(
  */
 function hasExplicitProcessApprovalMode(argv: CliArgs): boolean {
   return Boolean(argv.approvalMode) || argv.yolo === true;
+}
+
+/** The mode argv selected, matching loadCliConfig's boot precedence. */
+function explicitProcessApprovalMode(argv: CliArgs): ApprovalMode | undefined {
+  if (typeof argv.approvalMode === 'string' && argv.approvalMode.length > 0) {
+    try {
+      return parseApprovalModeValue(argv.approvalMode);
+    } catch {
+      return undefined;
+    }
+  }
+  if (argv.yolo === true) return ApprovalMode.YOLO;
+  return undefined;
 }
 
 /**
@@ -16887,6 +16904,7 @@ class QwenAgent implements Agent {
         const reloadedApprovalMode = foldReloadApprovalMode(
           rawReloadApprovalMode,
           hasExplicitProcessApprovalMode(this.argv),
+          explicitProcessApprovalMode(this.argv),
         );
         if (reloadedApprovalMode === undefined && rawReloadApprovalMode) {
           debugLogger.warn(

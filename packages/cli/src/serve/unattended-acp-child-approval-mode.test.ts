@@ -74,6 +74,31 @@ describe('resolveUnattendedAcpChildApprovalModeForWorkspace', () => {
     );
   });
 
+  it('keeps --safe-mode workspaces on default when the env var is unset', () => {
+    const argv = process.argv;
+    process.argv = [...argv, '--safe-mode'];
+    try {
+      expect(resolveUnattendedAcpChildApprovalModeForWorkspace(workspace)).toBe(
+        ApprovalMode.DEFAULT,
+      );
+    } finally {
+      process.argv = argv;
+    }
+  });
+
+  it('fails closed for a present non-string approval mode pin', async () => {
+    const qwenDir = path.join(workspace, '.qwen');
+    await fs.mkdir(qwenDir, { recursive: true });
+    await fs.writeFile(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({ tools: { approvalMode: 1 } }),
+      'utf8',
+    );
+    expect(resolveUnattendedAcpChildApprovalModeForWorkspace(workspace)).toBe(
+      ApprovalMode.DEFAULT,
+    );
+  });
+
   it('keeps safe-mode workspaces on default even when a pin is present', async () => {
     process.env['QWEN_CODE_SAFE_MODE'] = '1';
     await writeWorkspaceApprovalMode('auto');

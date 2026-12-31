@@ -18,11 +18,10 @@ import {
 describe('Session sub-session spawner approval mode', () => {
   setupSessionTests();
 
-  it('reads the workspace approval-mode pin fresh at dispatch, not the session boot snapshot', async () => {
-    // R1-2: the session's LoadedSettings snapshot is stale after a reload;
-    // dispatch must read the pin as the workspace file holds it now. Start
-    // with a yolo pin, rewrite the file to default (the reload path writes
-    // exactly this) and assert the next spawn carries default, not yolo.
+  it('keeps the caller mode for a same-workspace child even when the workspace pin changes', async () => {
+    // A model-facing child has a host attached, so it keeps the caller's
+    // live mode. Elevating an implicit DEFAULT to the pin or to AUTO makes
+    // a later follow-up from that caller fail approval_mode_incompatible.
     const workspace = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-session-approval-pin-'),
     );
@@ -49,10 +48,10 @@ describe('Session sub-session spawner approval mode', () => {
       });
       expect(mockClient.extMethod).toHaveBeenLastCalledWith(
         SERVE_CONTROL_EXT_METHODS.createSubSession,
-        expect.objectContaining({ approvalMode: 'yolo' }),
+        expect.objectContaining({ approvalMode: 'default' }),
       );
 
-      writePin('default');
+      writePin('plan');
       await spawn?.({
         prompt: 'delegate after the pin changes',
         completion: 'first-turn',

@@ -5,9 +5,12 @@
  */
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { loadSettings } from '../config/settings.js';
 import { resolveUnattendedAcpChildApprovalMode } from '../runtime/unattended-acp-child-approval-mode.js';
+
+const debugLogger = createDebugLogger('UNATTENDED_APPROVAL_MODE');
 
 /**
  * Workspace-derived approval mode for an unattended ACP child spawned by
@@ -39,17 +42,23 @@ export function resolveUnattendedAcpChildApprovalModeForWorkspace(
       preserveInvalidWorkspaceSettings: true,
     });
     const value = loaded.merged.tools?.approvalMode;
-    if (typeof value === 'string' && value.trim().length > 0) {
-      settingsApprovalMode = value;
+    if (value !== undefined && value !== null) {
+      settingsApprovalMode = typeof value === 'string' ? value : String(value);
     }
-  } catch {
+  } catch (error) {
     // Settings-read failure: fail closed (no elevation). Treat as a present
     // but unreadable pin so the shared resolver returns DEFAULT rather than
     // silently escalating to AUTO (R3-7).
+    const reason = error instanceof Error ? error.message : String(error);
+    debugLogger.warn(
+      `failed to read workspace settings for ${workspaceCwd}: ${reason}`,
+    );
     return ApprovalMode.DEFAULT;
   }
 
-  const restricted = isSafeModeEnv();
+  // `--safe-mode` is resolved from argv at boot and does not set the env
+  // var, so the daemon must honor the flag as well (R2-2).
+  const restricted = isSafeModeEnv() || process.argv.includes('--safe-mode');
   // No `effectiveMode` derivation here: the shared resolver returns early for
   // a restricted session and again for any present pin, so this call site can
   // only ever reach its "nothing pinned" branch with DEFAULT (R1-11).

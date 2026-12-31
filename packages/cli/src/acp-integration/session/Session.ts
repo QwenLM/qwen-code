@@ -4005,8 +4005,12 @@ export class Session implements SessionContext {
       async (req) => {
         const resp = await request(SERVE_CONTROL_EXT_METHODS.createSubSession, {
           ...subSessionCreateParams(req),
-          // Honor pin / elevate implicit DEFAULT for unattended sub-session.
-          approvalMode: resolveSessionUnattendedChildApprovalMode(this.config),
+          // Same-workspace children keep the caller's live mode. Elevating
+          // an implicit DEFAULT to AUTO makes a later follow-up from that
+          // caller fail `approval_mode_incompatible`, and the attached host
+          // never sees the child's writes (R2-1). Cron fires stay on the
+          // unattended resolver below.
+          approvalMode: this.config.getApprovalMode(),
         });
         if (typeof resp['sessionId'] !== 'string' || !resp['sessionId']) {
           throw new Error(
@@ -13166,9 +13170,10 @@ export class Session implements SessionContext {
         `Unknown approval mode: ${params.modeId}`,
       );
     }
-    // Explicit client choice, even on a same-mode no-op (R1-5).
-    this.config.markApprovalModeExplicitlyChosen?.();
+    // Record the choice only after the apply succeeds. A trust-gate
+    // rejection must not leave the flag set (R2-5).
     this.#applyApprovalMode(approvalMode);
+    this.config.markApprovalModeExplicitlyChosen?.();
   }
 
   #applyApprovalMode(approvalMode: ApprovalMode): void {

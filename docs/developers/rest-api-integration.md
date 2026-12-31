@@ -361,15 +361,17 @@ The mode is the child's own Qwen setting `tools.approvalMode`, resolved from the
 daemon host's and the `--workspace` directory's settings. Attended ACP / `--acp`
 children boot **Ask Permissions** (`default`) when that key is unset, so writes
 and non-read-only shell emit `permission_request`. The TUI and headless CLI
-still default to `auto` unless the key is pinned. Unattended scheduled-task
-children honor an operator pin (`plan` / `default` / `auto` / …) and only
-elevate the implicit ACP ask-default to `auto`. A `default` pin — or safe/bare
-mode — leaves a fire on ask: with no permission timeout it blocks until
-cancelled, so set `--permission-response-timeout-ms` if nobody will answer.
-Model-facing `create_sub_session` children of an attended session are treated
-the same way: an implicit ACP default is derived to `auto`, so their writes
-emit no `permission_request` even though a host is attached; an explicit pin or
-process-level `--approval-mode` choice is not elevated. For an untrusted
+still default to `auto` in a trusted folder unless the key is pinned; an
+untrusted or undecided folder is forced down to Ask Permissions. Unattended
+scheduled-task children honor an operator pin (`plan` / `default` / `auto` / …)
+and only elevate the implicit ACP ask-default to `auto`. A `default` pin — or
+safe mode, including `--safe-mode` — leaves a fire on ask: with no permission
+timeout it blocks until cancelled, so set `--permission-response-timeout-ms` if
+nobody will answer. Bare mode is not part of that promise: `QWEN_CODE_SIMPLE`
+is scrubbed from ACP children. Model-facing `create_sub_session` children of an
+attended session keep the caller's live mode, so a default caller still emits
+`permission_request` for writes. Even an AUTO child still asks for writes
+outside the workspace and for `permissions.ask` matches. For an untrusted
 workspace folder the unattended resolver derives `auto` as usual, the child's
 trust gate rejects it, and the spawn fails rather than running on ask. That is
 why one deployment sees these events and another sees none, and
