@@ -42,7 +42,7 @@ class ManagedSchemaConfigurationTest {
         ManagedSchema.initialize(source);
 
         assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(26);
-        assertThat(sessionListColumns(source)).containsExactly("tenant_id", "gmt_create", "session_id");
+        assertScanIndexes(source);
         assertThat(jdbc.queryForMap("SELECT " + ManagedSchemaProjection.SESSION.columns() + " FROM ma_session"))
                 .isEqualTo(session)
                 .containsEntry("model_id", null)
@@ -77,7 +77,7 @@ class ManagedSchemaConfigurationTest {
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
                 + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("26");
         assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(26);
-        assertThat(sessionListColumns(source)).containsExactly("tenant_id", "gmt_create", "session_id");
+        assertScanIndexes(source);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session", Integer.class)).isEqualTo(1);
     }
 
@@ -110,15 +110,22 @@ class ManagedSchemaConfigurationTest {
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
-    private static List<String> sessionListColumns(DataSource source) throws SQLException {
+    private static void assertScanIndexes(DataSource source) throws SQLException {
+        assertThat(indexColumns(source, "ma_session", "idx_ma_session_list"))
+                .containsExactly("tenant_id", "gmt_create", "session_id");
+        assertThat(indexColumns(source, "ma_schedule", "idx_ma_schedule_scan_due"))
+                .containsExactly("state", "is_enabled", "next_fire_at", "schedule_id", "tenant_id", "lease_until");
+    }
+
+    private static List<String> indexColumns(DataSource source, String table, String index) throws SQLException {
         try (var connection = source.getConnection();
                 var rows =
                         connection
                                 .getMetaData()
-                                .getIndexInfo(null, null, "ma_session", false, false)) {
+                                .getIndexInfo(null, null, table, false, false)) {
             var columns = new ArrayList<String>();
             while (rows.next()) {
-                if ("idx_ma_session_list".equalsIgnoreCase(rows.getString("INDEX_NAME"))) {
+                if (index.equalsIgnoreCase(rows.getString("INDEX_NAME"))) {
                     columns.add(rows.getString("COLUMN_NAME").toLowerCase(java.util.Locale.ROOT));
                 }
             }

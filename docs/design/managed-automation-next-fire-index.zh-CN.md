@@ -21,6 +21,8 @@ T0.1 在 MySQL 8.4.6 上构造了 100 条到期定义排在未到期定义之后
 
 索引先按 `state` 和 `is_enabled` 做等值匹配，随后依照到期页的 `(next_fire_at, schedule_id, tenant_id)` 顺序排列，最后放置 `lease_until`。续页查询逐列比较游标，即使大量规则在同一时间槽到期，MySQL 也能从游标位置开始读取。不同租户的规则 ID 相同时，由租户 ID 确定先后顺序。
 
+两类规则都有候选时，每页有 2 到 9 个位置就为初始化留出 1 个。每页只有 1 个位置时，连续两轮扫描依次优先处理一类规则。任何一类都可以使用另一类空出的位置。
+
 `findArmed(now, limit)` 在保留 live/enabled/unblocked/lease 条件的同时，只有在 hint 为 null 或不晚于 `now` 时才返回。`findFiringSchedules` 保持独立，确保带有未解决 firing Occurrence 的 disabled/retired 定义仍能恢复。
 
 Scanner 使用现有 Java cron evaluator 及其 DST 语义计算 hint。不在 SQL 中计算，也不通过固定周期相加。当前窗口完成决策后，根据 watermark 的 coverage boundary，寻找严格晚于该边界的第一个 slot。尽可能通过 fenced 写入同时更新 watermark 和 hint；旧属主失去 Fence 后不能更新任一字段。

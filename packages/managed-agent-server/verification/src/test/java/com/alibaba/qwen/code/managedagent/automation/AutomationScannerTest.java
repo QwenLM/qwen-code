@@ -22,6 +22,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
+import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.DueCursor;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceView;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.ScheduleRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
@@ -51,6 +52,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -961,6 +963,45 @@ class AutomationScannerTest {
         clock.set(T0 + 2 * MINUTE + 1_000);
         assertThat(ledger.findArmed(clock.get(), 10)).extracting(
                 ScheduleRow::scheduleId).contains(automation.id());
+    }
+
+    @Test
+    void dueCursorBreaksTiesByTenantAndWrapsAfterTheLastRow() {
+        var first = define("* * * * *", "allow", "none", null, true);
+        var second = define("* * * * *", "allow", "none", null, true);
+        assertThat(scanner.tick(T0)).isZero();
+        String otherTenant = "second-" + UUID.randomUUID().toString().substring(0, 25);
+        long due = T0 + MINUTE;
+        jdbc.update("UPDATE ma_schedule SET tenant_id = ?, schedule_id = ?"
+                + " WHERE tenant_id = ? AND schedule_id = ?", otherTenant, first.id(), tenant, second.id());
+        try {
+            var afterFirst = new DueCursor(due, first.id(), tenant);
+            assertThat(ledger.findArmed(due, 2, Set.of(), Set.of(), false, afterFirst))
+                    .extracting(ScheduleRow::tenantId).containsExactly(otherTenant);
+            var afterLast = new DueCursor(due, first.id(), otherTenant);
+            assertThat(ledger.findArmed(due, 2, Set.of(), Set.of(), false, afterLast))
+                    .extracting(ScheduleRow::tenantId).containsExactly(tenant, otherTenant);
+        } finally {
+            jdbc.update("DELETE FROM ma_schedule WHERE tenant_id = ?", otherTenant);
+        }
+    }
+
+    @Test
+    void smallPagesShareCapacityBetweenDueAndUninitializedSchedules() {
+        define("* * * * *", "allow", "none", null, true);
+        define("* * * * *", "allow", "none", null, true);
+        assertThat(scanner.tick(T0)).isZero();
+        long now = T0 + MINUTE;
+        String due = ledger.findArmed(now, 1).getFirst().scheduleId();
+        String cold = define("0 12 * * *", "allow", "none", null, true).id();
+        for (boolean initializeFirst : List.of(false, true)) {
+            String first = initializeFirst ? cold : due;
+            String second = initializeFirst ? due : cold;
+            assertThat(ledger.findArmed(now, 1, Set.of(), Set.of(), initializeFirst, null))
+                    .extracting(ScheduleRow::scheduleId).containsExactly(first);
+            assertThat(ledger.findArmed(now, 2, Set.of(), Set.of(), initializeFirst, null))
+                    .extracting(ScheduleRow::scheduleId).containsExactly(first, second);
+        }
     }
 
     @Test

@@ -21,6 +21,8 @@ Add nullable `next_fire_at BIGINT UNSIGNED` to the V26 schedule projection and i
 
 After the equality keys `state` and `is_enabled`, the index follows the due page order `(next_fire_at, schedule_id, tenant_id)`, with `lease_until` last. The continuation query compares each key explicitly so MySQL can start at the cursor even when many schedules share a slot. The tenant key breaks ties between schedules with the same ID.
 
+When both groups have work, a page of two to nine candidates reserves one place for initialization. A one-place page alternates priority between due work and initialization on successive scans. Either group can fill unused places.
+
 `findArmed(now, limit)` admits a row when its hint is null or no later than `now`, while retaining the existing live/enabled/unblocked/lease predicates. `findFiringSchedules` remains independent so disabled or retired definitions with an unresolved firing occurrence continue recovery.
 
 The scanner computes the hint with the existing Java cron evaluator and its DST semantics. It does not compute the value in SQL or by adding a fixed period. After the current window is decided and the watermark coverage boundary is derived, it finds the first slot strictly after that boundary. The fenced write updates watermark and hint together when possible; stale owners cannot update either field.
