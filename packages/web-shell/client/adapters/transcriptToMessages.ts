@@ -1712,7 +1712,10 @@ export function transcriptBlocksToDaemonMessages(
   for (const tool of toolsByCallId.values()) {
     // Skill previews can carry model instructions. Clear them after merging
     // late tool names and output chunks so earlier text cannot reappear.
-    if (safeToolProjection && isSkillToolName(tool.toolName)) {
+    if (
+      safeToolProjection &&
+      (isSkillToolName(tool.toolName) || tool.toolName === 'tool_call')
+    ) {
       tool.rawOutput = undefined;
     }
     const permissionInfo = permissionToolInfoByCallId.get(tool.callId);
@@ -2135,50 +2138,61 @@ export function daemonToolBlockToToolCall(
   };
 }
 
+function isSkillLabel(value: unknown): boolean {
+  return typeof value === 'string' && /\bskills?\b/i.test(value);
+}
+
 function isDeferredSkillBlock(block: DaemonToolTranscriptBlock): boolean {
   if (block.toolName !== 'tool_call') return false;
   const rawInput = getRecord(block.rawInput);
   if (
     typeof rawInput?.['name'] === 'string' &&
-    isSkillToolName(rawInput['name'])
+    (isSkillToolName(rawInput['name']) || isSkillLabel(rawInput['name']))
   ) {
     return true;
   }
   if (block.preview?.kind === 'generic') {
-    const summary = block.preview.summary?.trim();
-    return typeof summary === 'string' && /^skill\b/i.test(summary);
+    return isSkillLabel(block.preview.summary);
   }
   if (block.preview?.kind !== 'key_value') return false;
   return block.preview.rows.some(
     (row) =>
-      row.label === 'name' &&
-      typeof row.value === 'string' &&
-      isSkillToolName(row.value),
+      row.label === 'skill' ||
+      (row.label === 'name' && isSkillLabel(row.value)),
   );
 }
 
 function skillPreviewArgs(block: DaemonToolTranscriptBlock) {
   const { preview, rawInput } = block;
-  if (preview?.kind !== 'key_value') return undefined;
   const input = getRecord(rawInput);
-  if (
-    preview.rows.length === 1 &&
-    preview.rows[0].label === 'Query' &&
-    preview.rows[0].value === input?.['query'] &&
-    isSkillQuery(input)
-  )
-    return PROJECTED_SKILL_QUERY;
-  const skill = preview.rows.find((row) => row.label === 'skill')?.value;
-  if (skill) return { skill };
-  const deferredName = preview.rows.find((row) => row.label === 'name')?.value;
-  if (typeof deferredName !== 'string' || !isSkillToolName(deferredName)) {
-    return undefined;
+  if (preview?.kind === 'key_value') {
+    if (
+      preview.rows.length === 1 &&
+      preview.rows[0].label === 'Query' &&
+      preview.rows[0].value === input?.['query'] &&
+      isSkillQuery(input)
+    )
+      return PROJECTED_SKILL_QUERY;
+    const skill = preview.rows.find((row) => row.label === 'skill')?.value;
+    if (skill) return { skill };
+    const deferredName = preview.rows.find(
+      (row) => row.label === 'name',
+    )?.value;
+    if (!isSkillLabel(deferredName)) return undefined;
+    const inner = getRecord(input?.['arguments']);
+    const deferredSkill = inner?.['skill'];
+    return typeof deferredSkill === 'string'
+      ? { skill: deferredSkill }
+      : undefined;
   }
-  const inner = getRecord(input?.['arguments']);
-  const deferredSkill = inner?.['skill'];
-  return typeof deferredSkill === 'string'
-    ? { skill: deferredSkill }
-    : undefined;
+  if (preview?.kind === 'generic' && isSkillLabel(preview.summary)) {
+    const inner = getRecord(input?.['arguments']);
+    const deferredSkill = inner?.['skill'] ?? input?.['skill'];
+    return typeof deferredSkill === 'string'
+      ? { skill: deferredSkill }
+      : undefined;
+  }
+  return undefined;
 }
 
 function getToolArgs(
