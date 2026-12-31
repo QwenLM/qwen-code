@@ -507,6 +507,24 @@ it('clears a rejected create after unmount and reports it on remount', async () 
   expect(onError).toHaveBeenCalledWith(error, 'sideTask.createFailed');
 });
 
+it('settles a create rejection that occurs before passive effects run', async () => {
+  const draft: SideTaskDraftState = {};
+  const create = vi.fn().mockRejectedValueOnce(new Error('overload paused'));
+  const onError = vi.fn();
+  const { getByRole } = mount(draft, create, { onError });
+  await act(async () => {
+    editor.onSubmit('question', undefined, undefined, vi.fn());
+    await Promise.resolve();
+  });
+  expect(draft.creating).toBeUndefined();
+  expect(editor.disabled).toBe(false);
+  expect(getByRole('alert').textContent).toBe('sideTask.createFailed');
+  expect(onError).toHaveBeenCalledWith(
+    expect.any(Error),
+    'sideTask.createFailed',
+  );
+});
+
 it('shows creating state and reports failure when remounted with a pending create', async () => {
   const deferred = Promise.withResolvers<{ error: unknown }>();
   const onError = vi.fn();
@@ -862,6 +880,33 @@ it('clears child text and attachments once after an accepted submission', async 
   expect(options.submit).toHaveBeenCalledOnce();
   expect(editor.clearText).toHaveBeenCalledOnce();
   expect(editor.clearAttachments).toHaveBeenCalledOnce();
+});
+
+it('keeps attachments pasted while admission is pending', async () => {
+  const { options, run, editor } = handoff();
+  const added = { media_type: 'image/png', data: 'new' };
+  let currentImages = images;
+  Object.assign(options.editorRef.current, {
+    getImages: () => currentImages,
+  });
+  options.submit.mockImplementation(
+    (
+      _text: string,
+      _images: unknown,
+      _files: unknown,
+      commit: (() => void) | undefined,
+    ) => {
+      currentImages = [...images, added];
+      commit?.();
+      return false;
+    },
+  );
+  await act(async () => {
+    run();
+  });
+  expect(options.submit).toHaveBeenCalledOnce();
+  expect(editor.clearText).not.toHaveBeenCalled();
+  expect(editor.clearAttachments).not.toHaveBeenCalled();
 });
 
 it('does not submit into a different mounted session during preparation or commit', async () => {

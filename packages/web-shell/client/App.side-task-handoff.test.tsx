@@ -136,6 +136,9 @@ it('allows closing a pending draft whose child connection became unavailable', a
   const { draft, id } = await openDraft();
   act(() => panel().onSideTaskCreated!(id, 'gone'));
   await flush();
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    true,
+  );
   draft.pending = {
     sessionId: 'gone',
     text: 'unsent',
@@ -152,12 +155,21 @@ it('allows closing a pending draft whose child connection became unavailable', a
     ['gone'],
     { requireIdle: true },
   );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    false,
+  );
 });
 
 it('recovers an unavailable child handoff as an editable draft with attachments', async () => {
   const { id } = await openDraft();
   act(() => panel().onSideTaskCreated!(id, 'gone'));
   await flush();
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    true,
+  );
   const pending = {
     sessionId: 'gone',
     text: '',
@@ -175,6 +187,12 @@ it('recovers an unavailable child handoff as an editable draft with attachments'
   expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
     ['gone'],
     { requireIdle: true },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    false,
   );
   const restored = panel().tabs.find((tab) => tab.id === id);
   if (restored?.kind !== 'side_task') throw Error('missing recovered draft');

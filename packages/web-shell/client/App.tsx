@@ -6453,12 +6453,20 @@ export function App({
       t,
     ],
   );
+  const forgetArchivedSideTaskChild = useCallback((sessionId: string) => {
+    optimisticSideTaskIdsRef.current.delete(sessionId);
+    setSideTaskCatalog((catalog) => ({
+      ...catalog,
+      items: catalog.items.filter((item) => item.sessionId !== sessionId),
+    }));
+  }, []);
   const recoverSideTaskDraft = useSideTaskDraftRecovery(
     artifactPanelTabsRef,
     artifactPanelStateBySessionRef,
     setArtifactPanelTabs,
     workspace,
     connection.workspaceCwd,
+    forgetArchivedSideTaskChild,
   );
   const createEmptySideTask = useCallback(() => {
     const created = createSideTask({ draft: true });
@@ -9631,7 +9639,12 @@ export function App({
         removedSideTaskSessionIdsRef.current,
         (message) => pushToast('info', t(message)),
         (sessionId, cwd) =>
-          archiveAbandonedSideTaskChild(workspace, cwd, sessionId),
+          archiveAbandonedSideTaskChild(
+            workspace,
+            cwd,
+            sessionId,
+            forgetArchivedSideTaskChild,
+          ),
       );
       for (const tab of artifactPanelTabsRef.current) {
         if (closingIds.has(tab.id) && tab.kind === 'terminal') {
@@ -9677,6 +9690,7 @@ export function App({
       hydratePendingArtifactPanelTab,
       hydrateRestoredAttachmentTab,
       hydrateReviewTurnHistoryTab,
+      forgetArchivedSideTaskChild,
       pushToast,
       resetEmptyArtifactPanel,
       t,

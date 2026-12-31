@@ -6698,7 +6698,7 @@ export function useComposerCore(
         shellModeRef.current = false;
         setShellMode(false);
       }
-      clear({ text: true, tags: false });
+      clear({ text: true, tags: true });
     },
     [clear, setShellMode],
   );

@@ -106,12 +106,26 @@ export function useSideTaskFirstSubmit(options: {
       editor.restoreInputAnnotations?.(metadata.inputAnnotations);
     if (pending.editOnly) return;
     draft.preparing = true;
+    const snapshot = <T>(items: readonly T[] | undefined) => [...(items ?? [])];
+    const initialImages = snapshot(editor.getImages?.() ?? images);
+    const initialFiles = snapshot(editor.getFiles?.() ?? files);
+    const initialQuotes = snapshot(editor.getReplyQuotes?.());
+    const unchanged = <T>(current: readonly T[] | undefined, initial: T[]) => {
+      const items = current ?? [];
+      return (
+        items.length === initial.length &&
+        items.every((item, index) => item === initial[index])
+      );
+    };
     const expectedText = editor.getText();
     const commit = () => {
       if (
         !mounted.current ||
         latest.current.sessionId !== sessionId ||
-        editor.getText() !== expectedText
+        editor.getText() !== expectedText ||
+        !unchanged(editor.getImages?.() ?? images, initialImages) ||
+        !unchanged(editor.getFiles?.() ?? files, initialFiles) ||
+        !unchanged(editor.getReplyQuotes?.(), initialQuotes)
       )
         return;
       editor.clearText(

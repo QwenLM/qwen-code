@@ -112,6 +112,7 @@ export function archiveAbandonedSideTaskChild(
   workspace: { client?: SideTaskWorkspaceClient } | undefined,
   workspaceCwd: string | undefined,
   sessionId: string | undefined,
+  onArchived?: (sessionId: string) => void,
 ): void {
   if (!sessionId) return;
   const client = workspace?.client;
@@ -124,7 +125,10 @@ export function archiveAbandonedSideTaskChild(
     if (!archive) return;
     void Promise.resolve(
       archive.call(runtime, [sessionId], { requireIdle: true }),
-    ).catch(() => undefined);
+    ).then(
+      () => onArchived?.(sessionId),
+      () => undefined,
+    );
   } catch {
     // Best-effort cleanup of an inaccessible child; recovery/close still proceeds.
   }

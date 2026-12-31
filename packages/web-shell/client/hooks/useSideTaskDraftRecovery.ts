@@ -26,6 +26,7 @@ export function useSideTaskDraftRecovery(
   setTabs: Dispatch<SetStateAction<ArtifactPanelTab[]>>,
   workspace: Parameters<typeof archiveAbandonedSideTaskChild>[0],
   workspaceCwd: string | undefined,
+  onArchived?: (sessionId: string) => void,
 ) {
   return useCallback(
     (tabId: string, pending: SideTaskPendingPayload) => {
@@ -43,10 +44,18 @@ export function useSideTaskDraftRecovery(
           ? (target.workspaceCwd ?? workspaceCwd)
           : workspaceCwd,
         pending.sessionId,
+        onArchived,
       );
       setTabs((tabs) => recoverSideTaskDraftTabs(tabs, tabId, pending));
       return true;
     },
-    [activeTabsRef, savedStateRef, setTabs, workspace, workspaceCwd],
+    [
+      activeTabsRef,
+      savedStateRef,
+      setTabs,
+      workspace,
+      workspaceCwd,
+      onArchived,
+    ],
   );
 }

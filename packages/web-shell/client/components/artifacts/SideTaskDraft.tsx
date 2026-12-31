@@ -84,6 +84,13 @@ export function SideTaskDraft({
   const [busy, setBusy] = useState(Boolean(draft.creating));
   const [failed, setFailed] = useState(draft.createError !== undefined);
   const reportedErrorRef = useRef<unknown>(undefined);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [choices, setChoices] = useState(draft.choices ?? {});
   const choose = (patch: typeof choices) => {
     if (draft.creating) return;
@@ -320,6 +327,10 @@ export function SideTaskDraft({
             (error: unknown) => {
               draft.creating = undefined;
               draft.createError = error;
+              if (mountedRef.current) {
+                setBusy(false);
+                setFailed(true);
+              }
               return { error };
             },
           );

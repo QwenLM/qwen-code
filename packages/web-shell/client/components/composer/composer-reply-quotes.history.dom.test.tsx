@@ -101,6 +101,26 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       clearStorage(promptKey, draftKey, `${draftKey}:reply-quotes`);
     }
   });
+  it('clears restored reply quotes when clearText commits a handoff', async () => {
+    const quote = replyQuote('q-clear', 'Clear this quote');
+    const sessionId = 'sess-clear-text';
+    const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
+    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
+    try {
+      act(() => {
+        h.getLatest().handle.setText(
+          expandPromptWithReplyQuotes([quote], 'Body'),
+        );
+      });
+      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+      act(() => h.getLatest().handle.clearText({ exitShellMode: true }));
+      expect(h.getLatest().handle.getText()).toBe('');
+      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
+      expect(storedQuotes(draftKey) ?? []).toEqual([]);
+    } finally {
+      clearStorage(draftKey, `${draftKey}:reply-quotes`);
+    }
+  });
   it('expands quote prompts without hijacking handled slash commands or absolute paths', async () => {
     const quote = replyQuote('q-cmd', 'Unrelated excerpt');
     const h = await mountReplyQuoteHarness({
