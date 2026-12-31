@@ -232,6 +232,19 @@ it('replaces cached progress with terminal status', async () => {
   expect(button.textContent).not.toMatch(/Packages built|Last output/);
 });
 
+it.each(['', 'sleep 6 # intentional-sleep: secret'])(
+  'shows session activity without a visible wait reason (%s)',
+  async (description) => {
+    getTaskRuntime.mockReset().mockResolvedValue(runtime);
+    const button = await renderWait([build], description);
+    expect(button.textContent).toContain('0:02 left in wait');
+    expect(button.textContent).toContain(
+      'Session background · npm run build · Running · Last output 3s ago',
+    );
+    expect(button.outerHTML).not.toMatch(/sleep 6|secret/);
+  },
+);
+
 it('deduplicates repeated task ids and requires the production id alphabet', async () => {
   getTaskRuntime.mockReset().mockResolvedValue(runtime);
   const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];

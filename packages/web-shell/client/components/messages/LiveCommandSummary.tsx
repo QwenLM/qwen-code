@@ -389,7 +389,6 @@ export function LiveCommandSummary({
                   reason={description}
                   enabled={
                     commands.length === 1 &&
-                    description !== undefined &&
                     truncatedDescription === description
                   }
                   now={now}

@@ -127,15 +127,28 @@ describe('hasActiveTimedWait', () => {
     callId: 'wait-1',
     toolName: 'run_shell_command',
     status: 'in_progress',
+    startTime: 1000,
     args: { command: 'sleep 6', description: 'Wait' },
     ...overrides,
+  });
+
+  it('requests a snapshot without keeping polling alive for a restored wait', () => {
+    const messages = [
+      group(
+        sleepTool({
+          args: { command: 'sleep 6', description: 'Wait for bg_1a2b3c4d' },
+        }),
+      ),
+    ];
+    expect(getTaskActivityKey(messages)).not.toBe('');
+    expect(hasActiveTaskActivity(messages)).toBe(false);
   });
 
   it('matches only waits that can render wait context', () => {
     expect(hasActiveTimedWait([group(sleepTool())])).toBe(true);
     expect(
       hasActiveTimedWait([group(sleepTool({ args: { command: 'sleep 6' } }))]),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       hasActiveTimedWait([
         group(
