@@ -84,7 +84,7 @@ S1 定义了 `AutoApprovalSnapshot`，其中包含稳定的审查 `id`、已应�
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — 聚焦聚合测试。
 - `packages/core/src/core/coreToolScheduler.ts` — 提供活跃会话 ID，缺失时从配置读取。
 - `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` 在创建审查时确定归属，传给 `onSnapshot(request, snapshot, sessionId)`。
-- `packages/core/src/core/auto-approval-scheduler.ts` — scheduler 记录回调。
+- `packages/core/src/core/coreToolScheduler.test.ts` — 验证调度器在会话切换时的记录归属。
 - `packages/cli/src/acp-integration/session/Session.ts` — ACP 在创建审查时独立捕获会话 ID。
 - `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` 和 `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock 与记录测试。
 

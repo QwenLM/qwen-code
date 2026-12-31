@@ -14,8 +14,7 @@ import {
   AutoApprovalStatsStore,
 } from './auto-approval-stats.js';
 import { EVENT_API_RESPONSE } from './constants.js';
-import { UiTelemetryService, uiTelemetryService } from './uiTelemetry.js';
-import { createAutoApprovalReviews } from '../core/auto-approval-scheduler.js';
+import { UiTelemetryService } from './uiTelemetry.js';
 
 const snapshot = (
   overrides: Partial<AutoApprovalSnapshot> = {},
@@ -291,8 +290,11 @@ describe('AutoApprovalStatsStore', () => {
 describe('UiTelemetryService AUTO approval stats', () => {
   it('attributes shell fast paths to the session that started the review', () => {
     let session = 'scheduler-a';
-    const reviews = createAutoApprovalReviews(
+    const uiTelemetryService = new UiTelemetryService();
+    const reviews = new AutoApprovalReviews(
       () => {},
+      (req, frame, owner) =>
+        uiTelemetryService.recordAutoApproval(owner!, req.callId, frame),
       () => session,
     );
     const review = reviews.start({

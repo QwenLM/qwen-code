@@ -84,7 +84,7 @@ The aggregate includes no per-review raw snapshot list and no error or prompt co
 - `packages/core/src/telemetry/auto-approval-stats.test.ts` — focused aggregation tests.
 - `packages/core/src/core/coreToolScheduler.ts` — supplies the active session ID, falling back to config.
 - `packages/core/src/permissions/auto-approval.ts` — `AutoApprovalReviews` captures ownership at review creation and passes it to `onSnapshot(request, snapshot, sessionId)`.
-- `packages/core/src/core/auto-approval-scheduler.ts` — scheduler recording callback.
+- `packages/core/src/core/coreToolScheduler.test.ts` — scheduler recording across a session switch.
 - `packages/cli/src/acp-integration/session/Session.ts` — ACP captures its own session ID when creating a review.
 - `packages/cli/src/acp-integration/__tests__/acp-agent-mocks.ts` and `packages/cli/src/acp-integration/session/session-todo.test.ts` — ACP telemetry mock and recording test.
 

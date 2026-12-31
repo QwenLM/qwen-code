@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -9,6 +10,7 @@ import javax.sql.DataSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -107,6 +109,66 @@ class ManagedSchemaRelayLoadMySqlIT {
                 previousScan = scanned;
                 first = history;
             }
+        }
+    }
+
+    @Test
+    void tenfoldEndedHistoryDoesNotIncreaseDelegationScans() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(database.source());
+            var jdbc = new QueryRecorder(database.source());
+            var delegations = new JdbcSessionDelegationStore(jdbc);
+            for (String id : List.of("running", "refused", "undispatched")) {
+                record(jdbc, "child_run", id, "planned", 20_000);
+            }
+            jdbc.update("UPDATE ma_session_record SET task_kind = 'session_delegation'");
+            JdbcSessionDelegationStore.recordTarget(jdbc, "tenant", new DelegationOrigin("sender", "running",
+                    Set.of()), "actor", "target", "turn");
+            jdbc.update("UPDATE ma_operation SET available_at = 0");
+            delegations.recordWithoutTarget("tenant", "sender", "refused", "refused", null);
+            long previousScan = -1;
+            int first = 0;
+            for (int history : List.of(1000, 10_000)) {
+                history(jdbc, "child_run", "accepted", first, history);
+                jdbc.update("UPDATE ma_session_record SET task_kind = 'session_delegation' WHERE task_kind IS NULL");
+                int ended = jdbc.update("""
+                        INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,
+                            tenant_id, session_id, target_kind, target_id, actor_id, request_digest, request_json,
+                            result_json, state, phase, available_at, gmt_create, gmt_modified, completed_at)
+                        SELECT CONCAT('ref-', record_id), 'SESSION', session_id, 'CHILD_SESSION_START', record_id,
+                            tenant_id, session_id, 'DELEGATED_SESSION', CONCAT('target-', record_id), 'actor', 'd',
+                            '{}', '{}', 'done', 'STARTING', 0, gmt_create, gmt_create, gmt_create
+                        FROM ma_session_record WHERE gmt_create >= ? AND gmt_create < ?
+                        """, first, history);
+                assertThat(ended).isEqualTo(history - first);
+                jdbc.queryForList("ANALYZE TABLE ma_operation, ma_session_record");
+                jdbc.recorded.clear();
+                assertThat(delegations.findPending("worker", 50)).extracting(each -> each.childRunId()
+                        + each.recorded()).containsExactlyInAnyOrder("runningtrue", "refusedtrue",
+                                "undispatchedfalse");
+                assertThat(jdbc.recorded).hasSize(2);
+                long scanned = 0;
+                for (Statement statement : jdbc.recorded) {
+                    var plan = explain(database.source(), statement);
+                    assertThat(plan.tableScan()).as(plan.text()).isFalse();
+                    assertThat(plan.scannedRows()).as(plan.text()).isPositive().isLessThanOrEqualTo(30);
+                    scanned += plan.scannedRows();
+                }
+                if (previousScan >= 0) {
+                    assertThat(scanned).isEqualTo(previousScan);
+                }
+                previousScan = scanned;
+                first = history;
+            }
+
+            jdbc.recorded.clear();
+            delegations.source("tenant", "target-history-7");
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES ('tenant', 'target-history-7', 'qwen-code', 'ACTIVE', 1, 1)");
+            assertThat(delegations.source("tenant", "target-history-7").delegated()).isTrue();
+            var target = explain(database.source(), jdbc.recorded.getFirst());
+            assertThat(target.usesIndex("idx_ma_operation_target")).as(target.text()).isTrue();
+            assertThat(target.scannedRows()).as(target.text()).isLessThanOrEqualTo(10);
         }
     }
 
