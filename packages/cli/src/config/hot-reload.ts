@@ -341,7 +341,11 @@ export async function applyHooksReload(
     const subject = getProjectHooksForApproval(settings);
     config.setProjectHooksApproval?.(
       subject,
-      getProjectHooksApprovalState(subject, isUnattendedSession(config)),
+      getProjectHooksApprovalState(
+        subject,
+        isUnattendedSession(config),
+        config.getTargetDir?.(),
+      ),
     );
   }
   // Partial Config doubles in older test harnesses implement only a subset

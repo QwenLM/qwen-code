@@ -2207,6 +2207,7 @@ export async function loadCliConfig(
         ? getProjectHooksApprovalState(
             hooksConfig.projectHooksApproval,
             unattended,
+            workingDir,
           )
         : summarizeProjectHooks(settings.hooks ?? {}).length > 0
           ? 'pending'

@@ -615,16 +615,22 @@ export function loadHookApprovals(): LoadedHookApprovals {
  * commands in its `.qwen/settings.json` hooks, so — like a project MCP
  * server — they run only after the user has approved this exact
  * configuration. In an unattended session nobody can, so there they count as
- * approved unless they were rejected.
+ * approved unless they were rejected in the settings source or target folder.
  */
 export function getProjectHooksApprovalState(
   approval: ProjectHooksApproval | undefined,
   unattended = false,
+  targetRoot?: string,
 ): HookApprovalState | undefined {
   if (!approval) return undefined;
   const approvals = loadHookApprovals();
   if (!unattended) return approvals.getState(approval);
-  return approvals.isRejected(approval.root) ? 'rejected' : 'approved';
+  const rejected =
+    approvals.isRejected(approval.root) ||
+    (targetRoot !== undefined &&
+      targetRoot !== approval.root &&
+      approvals.isRejected(targetRoot));
+  return rejected ? 'rejected' : 'approved';
 }
 
 /** Sets the session's gate from the stored decision and returns it. */
@@ -638,12 +644,14 @@ export function applyProjectHooksApproval(
     isExplicitlyTrustedFolder?(): boolean;
     isInteractive?(): boolean;
     getExperimentalZedIntegration?(): boolean;
+    getTargetDir?(): string;
   },
   approval: ProjectHooksApproval | undefined,
 ): HookApprovalState | undefined {
   const state = getProjectHooksApprovalState(
     approval,
     isUnattendedSession(config),
+    config.getTargetDir?.(),
   );
   config.setProjectHooksApproval?.(approval, state);
   // Explicit folder trust is the co-equal authority (same rule as the

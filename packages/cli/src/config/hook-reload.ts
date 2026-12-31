@@ -123,7 +123,11 @@ export async function reloadHooksFromSettings(
     ? getProjectHooksForApproval(settings)
     : undefined;
   const approvalStoreState = !bareOrSafe
-    ? getProjectHooksApprovalState(approval, isUnattendedSession(config))
+    ? getProjectHooksApprovalState(
+        approval,
+        isUnattendedSession(config),
+        config.getTargetDir?.(),
+      )
     : undefined;
   // A lazy `setDisableAllHooks(false)` builds the HookSystem from the current
   // blocks and gate. Withhold the project block and defer the hash-bound

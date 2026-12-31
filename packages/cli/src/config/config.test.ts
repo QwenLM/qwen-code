@@ -6722,7 +6722,7 @@ describe('loadCliConfig with includeDirectories', () => {
       });
 
       expect(vi.mocked(getProjectHooksApprovalState).mock.calls).toEqual([
-        [approval, false],
+        [approval, false, cwd],
       ]);
     });
 

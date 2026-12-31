@@ -135,6 +135,22 @@ describe('MCP servers and hooks of the repository', () => {
     return { root: main, hooks, resolved: hooks, env };
   };
 
+  it('withholds hooks rejected in the target worktree', async () => {
+    const approval = block('fixture');
+    await loadHookApprovals().setState({ ...approval, root: cwd }, 'rejected');
+    const config = await load(
+      ['-p', 'hello'],
+      {},
+      {
+        projectHooks: approval.hooks,
+        projectHooksApproval: approval,
+      },
+    );
+
+    expect(config.isProjectHooksRejected()).toBe(true);
+    expect(config.getProjectHooks()).toBeUndefined();
+  });
+
   it('withholds source checkout hooks when the target worktree is untrusted', async () => {
     fs.writeFileSync(
       path.join(dir, 'trustedFolders.json'),

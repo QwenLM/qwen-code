@@ -126,20 +126,35 @@ describe('registerDisableAllHooksHotReload', () => {
     );
   });
 
-  it('clears undecided project hooks in an unattended session', async () => {
+  it('checks the target worktree decision before enabling hooks unattended', async () => {
     const hooks = {
       PreToolUse: [{ hooks: [{ type: 'command' as const, command: 'x' }] }],
     };
     vi.mocked(settings.getProjectHooks).mockReturnValue(hooks);
     settings.workspace.originalSettings = { hooks } as unknown as Settings;
-    Object.assign(config, { isInteractive: () => false });
+    const subject = getProjectHooksForApproval(settings)!;
+    Object.assign(config, {
+      isInteractive: () => false,
+      getTargetDir: () => tempDir,
+    });
     registerDisableAllHooksHotReload(watcher, settings, config);
 
     await listener([]);
 
-    expect(setProjectHooksApproval).toHaveBeenCalledWith(
-      expect.objectContaining({ hooks }),
+    expect(setProjectHooksApproval).toHaveBeenLastCalledWith(
+      subject,
       'approved',
+    );
+
+    await loadHookApprovals().setState(
+      { ...subject, root: tempDir },
+      'rejected',
+    );
+    await listener([]);
+
+    expect(setProjectHooksApproval).toHaveBeenLastCalledWith(
+      subject,
+      'rejected',
     );
   });
 
