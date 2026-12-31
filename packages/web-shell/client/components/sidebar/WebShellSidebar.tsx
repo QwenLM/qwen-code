@@ -2647,7 +2647,8 @@ export function WebShellSidebar({
     const toggle = () => {
       if (!activityOpen) setSearchOpen(false);
       setActivityOpen((value) => !value);
-      if (!homePreviewOpen && collapsed) onCollapsedChange(false);
+      if (!activityOpen && !homePreviewOpen && collapsed)
+        onCollapsedChange(false);
     };
     if (!activityOpen && !homePreviewOpen && homeHidden) {
       runNavigationWithGuard(() => {
@@ -7466,20 +7467,19 @@ export function WebShellSidebar({
         ),
         liveStarting,
       });
+      const actions = buildSessionActions(session, standalone, options);
+      const showRename = actions.some((item) => item.id === 'rename');
       const backgroundIconOnly =
         mobileOpen && bgTagVariant === 'background-only';
-      const trailingTag = backgroundIconOnly ? null : bgTagVariant;
-      // Branch 1 drops the trailing tag entirely, so the leading icon must
-      // carry the full background name or the state would go unnamed.
-      // Branch 2 keeps a trailing icon that already names background work;
-      // repeating it in the leading spinner's name would announce it twice.
-      // Retry and unread labels still win over the plain running name.
+      const trailingTag =
+        backgroundIconOnly || (isEditing && showRename) ? null : bgTagVariant;
+      const leadingIcon =
+        trailingTag === 'background-only' && statusIconKind === 'background'
+          ? null
+          : statusIconKind;
       const dotLabel = backgroundIconOnly
         ? t('bgStatus.sidebar.bgOnlyAria')
-        : mobileOpen &&
-            trailingTag === 'concurrent' &&
-            !retryingBadge &&
-            !showUnread
+        : trailingTag === 'concurrent' && leadingIcon === 'running'
           ? t('sidebar.running')
           : statusLabel;
       // Either the leading icon or the trailing tag already names background work.
@@ -7487,8 +7487,6 @@ export function WebShellSidebar({
         bgTagVariant && secondaryStatusBadge?.kind === 'background'
           ? undefined
           : secondaryStatusBadge;
-      const actions = buildSessionActions(session, standalone, options);
-      const showRename = actions.some((item) => item.id === 'rename');
       const inlineActions = recent
         ? []
         : (['pin', 'rename', 'export', 'delete'] as const).flatMap((id) =>
@@ -7646,9 +7644,9 @@ export function WebShellSidebar({
                 }
                 data-live-starting-session
               />
-            ) : statusIconKind ? (
+            ) : leadingIcon ? (
               <SessionStatusIcon
-                kind={statusIconKind}
+                kind={leadingIcon}
                 label={dotLabel}
                 title={attention?.full ?? dotLabel}
                 decorative={!dotLabel}

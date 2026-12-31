@@ -1590,6 +1590,11 @@ export async function loadCliConfig(
       : (outputFormat as OutputFormat);
   const includePartialMessages = Boolean(argv.includePartialMessages);
 
+  const interactive = isInteractiveInvocation(argv);
+  // Nobody watches this run, and no host can answer its approval requests.
+  const isOneShot =
+    !interactive && !isAcpMode && inputFormat !== InputFormat.STREAM_JSON;
+
   // Determine approval mode with backward compatibility
   let approvalMode: ApprovalMode;
   // Whether a privileged mode was actually asked for (flag or setting). The
@@ -1609,6 +1614,9 @@ export async function loadCliConfig(
     // Restricted modes strip permissions/allowlists and are meant to be
     // maximally restrictive, so they keep manual approval rather than the
     // AUTO default that normal sessions now get.
+    approvalMode = ApprovalMode.DEFAULT;
+  } else if (isOneShot) {
+    // A script has to choose AUTO: nobody is there to correct the classifier.
     approvalMode = ApprovalMode.DEFAULT;
   } else {
     approvalMode = ApprovalMode.AUTO;
@@ -1644,7 +1652,6 @@ export async function loadCliConfig(
     throw err;
   }
 
-  const interactive = isInteractiveInvocation(argv);
   const ideMode =
     (!sandboxEnabled || (interactive && !isAcpMode)) &&
     (settings.ide?.enabled ?? false);
@@ -1794,15 +1801,11 @@ export async function loadCliConfig(
   };
 
   const allowOnlyTools: string[] = [];
-  // In non-interactive mode, tools that require a user prompt are denied unless
-  // the caller has explicitly allowed them. Stream-JSON input is excluded from
-  // this logic because approval can be sent programmatically via JSON messages.
-  if (
-    !bareMode &&
-    !interactive &&
-    !isAcpMode &&
-    inputFormat !== InputFormat.STREAM_JSON
-  ) {
+  // In non-interactive mode, calls that require a user prompt are declined
+  // unless the caller has explicitly allowed them. Stream-JSON input is excluded
+  // from this logic because approval can be sent programmatically via JSON
+  // messages.
+  if (!bareMode && isOneShot) {
     const denyUnlessAllowed = (toolName: ToolName): void => {
       if (!isExplicitlyAllowed(toolName)) {
         const name = toolName as string;
@@ -1826,28 +1829,26 @@ export async function loadCliConfig(
       }
     };
 
+    const limitCommands = (): void => {
+      // The Git settings of a prepared repository can start programs from a
+      // command that only reads. In the execution sandbox every command asks.
+      if (!trustedFolder || safeMode || shellExecutionSandbox) {
+        denyUnlessAllowed(ToolNames.SHELL as ToolName);
+      }
+      denyUnlessAllowed(ToolNames.MONITOR as ToolName);
+    };
+
     switch (approvalMode) {
       case ApprovalMode.PLAN:
       case ApprovalMode.DEFAULT:
-        // Deny execute tools, and refuse writes, unless explicitly allowed.
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        requireAllowForWrites();
-        break;
       case ApprovalMode.AUTO:
-        // AUTO uses an LLM classifier to gate Shell/Monitor/Edit/WriteFile at
-        // call time; but non-interactive mode has no UI for the classifier's
-        // fallback path, so apply the same limits as DEFAULT to keep parity
-        // with the interactive AUTO safety guarantees (no zero-denial drift
-        // toward YOLO behavior).
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
+        limitCommands();
+        // The classifier has no UI here for its fallback path, so writes in
+        // AUTO keep the limits of DEFAULT.
         requireAllowForWrites();
         break;
       case ApprovalMode.AUTO_EDIT:
-        // Shell-like execute tools still require a prompt in auto-edit mode.
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
+        limitCommands();
         break;
       case ApprovalMode.YOLO:
         // One-shot runs do not wait for monitors or send late events to the

@@ -574,10 +574,12 @@ public class ManagedSessionStoreController {
     public ResponseEntity<Object> allocateResource(TenantContext tenant,
             @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
-            @Valid @RequestBody JdbcSessionResourceObjects.AllocateRequest request) {
-        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+            @Valid @RequestBody JdbcSessionResourceObjects.AllocateRequest request,
+            @RequestHeader HttpHeaders headers) {
+        store.authorizeResourceWrite(tenant.tenantId(), sessionId, writerToken,
                 new ManagedSessionStoreModels.AuthorizeLifecycleRequest(request.workspaceId(),
-                        request.writerId(), request.writerGeneration()));
+                        request.writerId(), request.writerGeneration()),
+                lifecycleAuthority(headers));
         return ResponseEntity.ok(resourceObjects.allocate(tenant.tenantId(), sessionId, request));
     }
 
@@ -587,10 +589,12 @@ public class ManagedSessionStoreController {
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestParam String workspaceId, @RequestParam String writerId,
-            @RequestParam long writerGeneration, @RequestBody byte[] bytes) {
-        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+            @RequestParam long writerGeneration, @RequestBody byte[] bytes,
+            @RequestHeader HttpHeaders headers) {
+        store.authorizeResourceWrite(tenant.tenantId(), sessionId, writerToken,
                 new ManagedSessionStoreModels.AuthorizeLifecycleRequest(workspaceId, writerId,
-                        writerGeneration));
+                        writerGeneration),
+                lifecycleAuthority(headers));
         resourceObjects.upload(tenant.tenantId(), sessionId, resourceId, bytes);
         return ResponseEntity.ok(Map.of("resourceId", resourceId));
     }
@@ -602,10 +606,12 @@ public class ManagedSessionStoreController {
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestParam String workspaceId, @RequestParam String writerId,
             @RequestParam long writerGeneration,
-            @RequestBody Map<String, String> body) {
-        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+            @RequestBody Map<String, String> body,
+            @RequestHeader HttpHeaders headers) {
+        store.authorizeResourceWrite(tenant.tenantId(), sessionId, writerToken,
                 new ManagedSessionStoreModels.AuthorizeLifecycleRequest(workspaceId, writerId,
-                        writerGeneration));
+                        writerGeneration),
+                lifecycleAuthority(headers));
         String encoded = body == null ? null : body.get("bytesBase64");
         if (encoded == null || encoded.isBlank()) {
             throw new ManagedAgentException(400,
@@ -627,10 +633,12 @@ public class ManagedSessionStoreController {
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestParam String workspaceId, @RequestParam String writerId,
-            @RequestParam long writerGeneration) {
-        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+            @RequestParam long writerGeneration,
+            @RequestHeader HttpHeaders headers) {
+        store.authorizeResourceWrite(tenant.tenantId(), sessionId, writerToken,
                 new ManagedSessionStoreModels.AuthorizeLifecycleRequest(workspaceId, writerId,
-                        writerGeneration));
+                        writerGeneration),
+                lifecycleAuthority(headers));
         resourceObjects.finalize(tenant.tenantId(), sessionId, resourceId);
         return ResponseEntity.ok(Map.of("resourceId", resourceId, "state", "PUBLISHED"));
     }

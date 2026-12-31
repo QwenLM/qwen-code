@@ -87,6 +87,34 @@ function sample(count: number, bytes: number, source = 'global') {
   }));
 }
 
+describe('logical space', () => {
+  it('reads only manifests across pages and fails on a missing one', async () => {
+    const { service, store, values } = await setup();
+    expect(await service.listStats()).toEqual({
+      snapshotCount: 0,
+      totalLogicalBytes: 0,
+      dataBlocksVerified: false,
+      snapshots: [],
+    });
+    const a = await service.create(files);
+    const b = await service.createStream(stream(files));
+    const keys = [a, b].map((s) => `snapshots/${s.snapshotId}.enc`);
+    const get = vi.spyOn(store, 'get');
+    const put = vi.spyOn(store, 'putIfAbsent');
+    const report = await service.listStats();
+    expect(report.totalLogicalBytes).toBe(36);
+    expect(report.snapshots.map((s) => s.logicalBytes)).toEqual([18, 18]);
+    expect(get.mock.calls.map(([key]) => key)).toEqual(keys);
+    expect(put).not.toHaveBeenCalled();
+    values.set(keys[1], Buffer.alloc(0));
+    await expect(service.listStats()).rejects.toThrow('Truncated backup');
+    get.mockImplementation(async (key) =>
+      key === keys[1] ? undefined : values.get(key),
+    );
+    await expect(service.listStats()).rejects.toThrow('Missing backup data');
+  });
+});
+
 describe('scheduled backup loss protection', () => {
   it.each(['global', 'user-memory', 'project-memory'])(
     'rejects disappearance of %s even below the size threshold',

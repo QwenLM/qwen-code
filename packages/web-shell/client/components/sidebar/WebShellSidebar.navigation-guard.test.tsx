@@ -4,23 +4,38 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, type ComponentProps, type Root } from 'react';
-import { createRoot } from 'react-dom/client';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import {
-  DAEMON_APPROVAL_MODES,
+  clickSidebarElement as click,
   createSidebarMocks,
+  DAEMON_APPROVAL_MODES,
+  flushSidebar,
   installSidebarDomShims,
+  makeSidebarSession as makeSession,
   sidebarSessionPage,
-  staticSidebarSessionCatalogQuery,
+  useResolvedWebShellSessions,
+  useSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
 import {
   continueGuardedNavigation,
   registerUnsavedNavigationGuard,
 } from '../../unsaved-navigation-guard';
+
 const mocks = createSidebarMocks({
-  connectionCapabilities: { qwenCodeVersion: '1.2.3', features: [] },
+  connection: { capabilities: undefined },
 });
+const { connection, workspace, workspaceActions, active, loadSession } = mocks;
+const sessionCatalogController = {
+  refreshQueries: mocks.refreshSessionCatalogQueries,
+  invalidateWorkspace: vi.fn(),
+  refreshWorkspace: vi.fn(),
+  renamed: vi.fn(),
+  toggleSessionPinned: vi.fn(),
+};
+
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DAEMON_APPROVAL_MODES,
   useConnection: () => mocks.connection,
@@ -30,60 +45,194 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useChannels: () => mocks.channels,
   useSessions: (options?: { archiveState?: string; group?: string }) =>
     sidebarSessionPage(mocks, options),
+  useStreamingState: () => 'idle',
 }));
+
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
-  useWebShellSessions: (options?: { archiveState?: string; group?: string }) =>
-    sidebarSessionPage(mocks, options),
-  useSessionCatalogController: () => ({
-    refreshQueries: mocks.refreshSessionCatalogQueries,
-    invalidateWorkspace: vi.fn(),
-    refreshWorkspace: vi.fn(),
-    renamed: vi.fn(),
-  }),
+  useWebShellSessions: (options?: {
+    enabled?: boolean;
+    archiveState?: string;
+    group?: string;
+  }) => useResolvedWebShellSessions(mocks, options),
+  useSessionCatalogController: () => sessionCatalogController,
   useSessionCatalogPolling: () => undefined,
-  useSessionCatalogQuery: () => staticSidebarSessionCatalogQuery(),
+  useSessionCatalogQuery: (
+    client: typeof mocks.workspace.client,
+    query: { workspaceCwd: string; options?: Record<string, unknown> },
+    options: { autoLoad?: boolean; enabled?: boolean },
+  ) => useSidebarSessionCatalogQuery(client, query, options),
   useSessionCatalogQueries: mocks.useSessionCatalogQueries,
 }));
+
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
+
 installSidebarDomShims();
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-const defaultProps: ComponentProps<typeof WebShellSidebar> = {
-  collapsed: false,
-  onCollapsedChange: () => {},
-  onOpenSettings: () => {},
-  onOpenDaemonStatus: () => {},
-  onOpenScheduledTasks: () => {},
-  onOpenWorkflows: () => {},
-  onOpenGoals: () => {},
-  onOpenSessions: () => {},
-  onOpenSplitView: () => {},
-  onNewSession: () => false,
-  onLoadSession: vi.fn(),
-  onError: () => {},
+
+const organizationCapabilities = {
+  qwenCodeVersion: '1.2.3',
+  features: ['session_organization'],
 };
+
+let container: HTMLDivElement;
+let root: Root;
+
 function renderSidebar(
-  props: Partial<ComponentProps<typeof WebShellSidebar>> = {},
+  props: Partial<React.ComponentProps<typeof WebShellSidebar>> = {},
 ) {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
   act(() => {
     root.render(
       <I18nProvider language="en">
-        <WebShellSidebar {...defaultProps} {...props} />
+        <WebShellSidebar
+          collapsed={props.collapsed ?? true}
+          layout={props.layout ?? 'rail'}
+          activePage={props.activePage ?? 'event-inbox'}
+          onCollapsedChange={props.onCollapsedChange ?? (() => {})}
+          onOpenHome={props.onOpenHome}
+          onOpenSettings={props.onOpenSettings ?? (() => {})}
+          onOpenDaemonStatus={props.onOpenDaemonStatus ?? (() => {})}
+          onOpenScheduledTasks={props.onOpenScheduledTasks ?? (() => {})}
+          onOpenWorkflows={props.onOpenWorkflows ?? (() => {})}
+          onOpenGoals={props.onOpenGoals ?? (() => {})}
+          onOpenSessions={props.onOpenSessions ?? (() => {})}
+          onOpenSplitView={props.onOpenSplitView ?? (() => {})}
+          onNewSession={props.onNewSession ?? (() => false)}
+          onLoadSession={loadSession}
+          onError={props.onError ?? (() => {})}
+          {...props}
+        />
       </I18nProvider>,
     );
   });
-  mounted.push({ root, container });
-  return container;
 }
-afterEach(() => {
-  for (const entry of mounted.splice(0)) {
-    act(() => entry.root.unmount());
-    entry.container.remove();
-  }
+
+beforeEach(() => {
+  window.localStorage.clear();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container.appendChild(document.createElement('div')));
+  connection.status = 'connected';
+  connection.loadingTranscript = false;
+  connection.error = undefined;
+  connection.sessionId = null;
+  connection.sessionContext = undefined;
+  connection.workspaceCwd = '/tmp/project';
+  connection.capabilities = organizationCapabilities;
+  workspace.capabilities = organizationCapabilities;
+  workspace.client.listWorkspaceSessionsPage
+    .mockReset()
+    .mockResolvedValue({ sessions: [] });
+  workspace.client.listStandaloneSessionsPage
+    .mockReset()
+    .mockResolvedValue({ sessions: [] });
+  workspaceActions.listSessionGroups
+    .mockReset()
+    .mockResolvedValue({ groups: [], colorOptions: [] });
+  active.sessions = [makeSession('session-a', { displayName: 'API review' })];
 });
+
+afterEach(() => {
+  act(() => {
+    root.unmount();
+  });
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+describe('WebShellSidebar denied navigation guards', () => {
+  it('keeps the collapsed Home preview open and skips expansion when onOpenHome returns false', async () => {
+    const onCollapsedChange = vi.fn();
+    const onOpenHome = vi.fn(() => false);
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      activePage: 'event-inbox',
+      onCollapsedChange,
+      onOpenHome,
+    });
+    await flushSidebar();
+
+    const home = container.querySelector<HTMLElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    const hover = new PointerEvent('pointerover', { bubbles: true });
+    Object.defineProperty(hover, 'pointerType', { value: 'mouse' });
+    act(() => home.dispatchEvent(hover));
+    await flushSidebar();
+    expect(
+      document.querySelector('[data-web-shell-home-popover]'),
+    ).not.toBeNull();
+
+    act(() => click(home));
+    expect(onOpenHome).toHaveBeenCalledOnce();
+    expect(onCollapsedChange).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('[data-web-shell-home-popover]'),
+    ).not.toBeNull();
+
+    onOpenHome.mockReturnValueOnce(true);
+    act(() => click(home));
+    expect(onOpenHome).toHaveBeenCalledTimes(2);
+    expect(onCollapsedChange).toHaveBeenCalledWith(false);
+    expect(document.querySelector('[data-web-shell-home-popover]')).toBeNull();
+  });
+
+  it('guards opening Activity behind onOpenHome when Home is hidden and skips the guard when closing', async () => {
+    const onCollapsedChange = vi.fn();
+    const onOpenHome = vi.fn(() => false);
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      activePage: 'event-inbox',
+      onCollapsedChange,
+      onOpenHome,
+    });
+    await flushSidebar();
+
+    const activityButton = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[title*="Ctrl+Alt+U"]',
+      )!;
+    expect(activityButton().getAttribute('aria-pressed')).toBe('false');
+
+    const pressActivityShortcut = () => {
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            ctrlKey: true,
+            altKey: true,
+            code: 'KeyU',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    };
+
+    // Denied open must leave Activity closed and must not expand the sidebar.
+    pressActivityShortcut();
+    expect(onOpenHome).toHaveBeenCalledTimes(1);
+    expect(onCollapsedChange).not.toHaveBeenCalled();
+    expect(activityButton().getAttribute('aria-pressed')).toBe('false');
+
+    // Accepted open expands and opens Activity.
+    onOpenHome.mockReturnValueOnce(true);
+    pressActivityShortcut();
+    expect(onOpenHome).toHaveBeenCalledTimes(2);
+    expect(onCollapsedChange).toHaveBeenCalledWith(false);
+    expect(activityButton().getAttribute('aria-pressed')).toBe('true');
+
+    // Closing Activity while Home is still hidden must not trigger onOpenHome
+    // or expand a collapsed sidebar.
+    onOpenHome.mockClear();
+    onCollapsedChange.mockClear();
+    pressActivityShortcut();
+    expect(onOpenHome).not.toHaveBeenCalled();
+    expect(onCollapsedChange).not.toHaveBeenCalled();
+    expect(activityButton().getAttribute('aria-pressed')).toBe('false');
+  });
+});
+
 describe('WebShellSidebar unsaved navigation guard', () => {
   it.each(['Scheduled Tasks', 'Plugins'])(
     'intercepts %s navigation while a guard is active and resumes after cleanup',
@@ -94,11 +243,14 @@ describe('WebShellSidebar unsaved navigation guard', () => {
         guarded.push(proceed);
       });
       try {
-        const container = renderSidebar(
-          label === 'Plugins'
+        renderSidebar({
+          layout: undefined,
+          activePage: undefined,
+          collapsed: false,
+          ...(label === 'Plugins'
             ? { onOpenPlugins: handler }
-            : { onOpenScheduledTasks: handler },
-        );
+            : { onOpenScheduledTasks: handler }),
+        });
         const button = container.querySelector<HTMLButtonElement>(
           `button[aria-label="${label}"]`,
         );
@@ -123,7 +275,12 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       guarded.push(proceed);
     });
     try {
-      const container = renderSidebar({ onNewSession });
+      renderSidebar({
+        layout: undefined,
+        activePage: undefined,
+        collapsed: false,
+        onNewSession,
+      });
       const newSession = container.querySelector<HTMLButtonElement>(
         'button[aria-label="New session"]',
       );
