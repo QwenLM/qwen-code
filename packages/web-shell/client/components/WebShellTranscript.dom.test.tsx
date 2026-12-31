@@ -851,7 +851,7 @@ describe('WebShellTranscript DOM integration', () => {
     },
   );
 
-  it('restores a deferred Skill identifier from top-level rawInput skill', () => {
+  it('does not read top-level rawInput skill from a deferred envelope', () => {
     const { container } = render(
       <WebShellTranscript
         renderMode="document"
@@ -875,6 +875,63 @@ describe('WebShellTranscript DOM integration', () => {
       />,
     );
     expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_BODY/);
+    expect(container.textContent).not.toContain('review');
+    expect(container.querySelector('pre')?.textContent).toBe('—');
+  });
+
+  it('clears a nameless Skill resultPreview and restores its identifier from the skill row', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'nameless-skill',
+            kind: 'tool',
+            toolCallId: 'call',
+            title: 'Tool',
+            status: 'completed',
+            preview: {
+              kind: 'key_value',
+              rows: [{ label: 'skill', value: 'review' }],
+            },
+            resultPreview: {
+              kind: 'text',
+              text: 'PRIVATE_SKILL_INSTRUCTIONS',
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(/PRIVATE_SKILL_INSTRUCTIONS/);
+    expect(container.querySelector('pre')?.textContent).toBe('review');
+  });
+
+  it('recognizes a deferred Skill envelope from structured arguments.skill without a name', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-inner-only',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            rawInput: {
+              arguments: { skill: 'review', args: 'PRIVATE_ARGUMENT' },
+            },
+            preview: { kind: 'generic', summary: 'Deferred tool call' },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(
+      /PRIVATE_ARGUMENT|PRIVATE_SKILL_BODY/,
+    );
     expect(container.querySelector('pre')?.textContent).toBe('review');
   });
 
