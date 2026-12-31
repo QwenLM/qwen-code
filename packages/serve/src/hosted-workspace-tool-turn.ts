@@ -2114,6 +2114,7 @@ export class HostedWorkspaceToolTurn {
       publicPlanMode?: boolean;
       shellEnvironment?: ManagedShellEnvironment;
       hostInstructionsRef?: ManagedTurnSettings['hostInstructionsRef'];
+      disabledSkills?: ManagedTurnSettings['disabledSkills'];
       recoveryBroker?: HostedWorkspaceBroker;
       /** Loads the Session's packages again on a restarted External worker. */
       restorePackages?: () => Promise<void>;
@@ -2259,6 +2260,7 @@ export class HostedWorkspaceToolTurn {
     this.turnSettings = {
       shellEnvironment: extras?.shellEnvironment,
       hostInstructionsRef: extras?.hostInstructionsRef,
+      disabledSkills: extras?.disabledSkills,
     };
     this.planning = this.publicPlanMode;
     if (
@@ -4780,7 +4782,10 @@ export class HostedWorkspaceToolTurn {
               )
             )) ||
           (!declarations.some((tool) => tool.name === call.name) &&
-            !(skill && call.isClientInitiated) &&
+            !(
+              skill &&
+              (call.isClientInitiated || this.skills!.hasDisabled())
+            ) &&
             !(
               call.name === 'ask_user_question' && !this.askUserQuestionEnabled
             )) ||
