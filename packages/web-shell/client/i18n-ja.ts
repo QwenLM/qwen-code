@@ -3028,6 +3028,8 @@ ${v.url}`
   'pdf.workerFailed': 'PDF プレビューを開始できませんでした。',
   'pdf.externalFontMap':
     'このPDFにはフォントマップが必要です。表示するには完全なPDFを開いてください。',
+  'sideTask.recoverDraftBlocked':
+    'このメッセージを復元する前に、既存のサイドタスクの下書きを完了または閉じてください。',
   'sideTask.draftHint':
     '初回送信時に、その時点の親セッションのコンテキストを引き継いでサイドタスクを作成します。作業ディレクトリは共通です。',
   'sideTask.creating': 'サイドタスクを作成中…',

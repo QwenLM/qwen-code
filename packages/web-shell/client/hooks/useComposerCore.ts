@@ -829,7 +829,7 @@ export interface EditorHandle extends WebShellComposerApi {
    * await it before switching scope.
    */
   carryDraftToWorkspace?(nextScopeKey: string | undefined): Promise<void>;
-  clearText(): void;
+  clearText(options?: { exitShellMode?: boolean }): void;
   clearAttachments?(): void;
   focus(): void;
   getText(): string;
@@ -838,7 +838,10 @@ export interface EditorHandle extends WebShellComposerApi {
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
-  editShellCommand(command: string): void;
+  editShellCommand(
+    command: string,
+    options?: ComposerTextReplacementOptions,
+  ): void;
   retryLast(): void;
   /**
    * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
@@ -6674,9 +6677,16 @@ export function useComposerCore(
       setSlashMenu,
     ],
   );
-  const clearText = useCallback(() => {
-    clear({ text: true, tags: false });
-  }, [clear]);
+  const clearText = useCallback(
+    (options?: { exitShellMode?: boolean }) => {
+      if (options?.exitShellMode) {
+        shellModeRef.current = false;
+        setShellMode(false);
+      }
+      clear({ text: true, tags: false });
+    },
+    [clear, setShellMode],
+  );
   const clearAttachments = useCallback(() => {
     for (const image of pastedImagesRef.current) discardPastedImage(image);
     pastedImagesRef.current = [];
@@ -7532,7 +7542,7 @@ export function useComposerCore(
   );
   const quoteStateRef = quoteState.replyQuotesRef;
   const editShellCommand = useCallback(
-    (command: string) => {
+    (command: string, options?: ComposerTextReplacementOptions) => {
       onDraftReplacedRef.current?.();
       const savePromptHistory =
         !shellModeRef.current || quoteStateRef.current.length > 0;
@@ -7540,7 +7550,7 @@ export function useComposerCore(
       clear();
       const shellMode = shellModeEnabledRef.current;
       if (shellMode) setShellMode(true);
-      setText(shellMode ? command : `!${command}`);
+      setText(shellMode ? command : `!${command}`, options);
     },
     [clear, quoteStateRef, saveDraftToHistory, setShellMode, setText],
   );

@@ -203,6 +203,52 @@ it('creates immediately for an initial prompt even with a draft', async () => {
   expect(onCreated).toHaveBeenCalledWith('side-task:draft:1', 'side-session-1');
 });
 
+it('shows pending text when the child connection is unavailable', async () => {
+  const previousSessionId = connection.sessionId;
+  const previousStatus = connection.status;
+  connection.sessionId = undefined;
+  connection.status = 'error';
+  const onRecoverDraft = vi.fn();
+  const draft = {
+    pending: {
+      sessionId: 'side-session-1',
+      text: 'recover this message',
+      choices: {},
+      images: undefined,
+      files: [{ name: 'notes.txt', media_type: 'text/plain', text: 'notes' }],
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft, onRecoverDraft });
+  });
+  expect(container.textContent).toContain(
+    'Failed to send the side-task question',
+  );
+  expect(container.textContent).toContain('recover this message');
+  expect(container.textContent).toContain('notes.txt');
+  expect(draft.childUnavailable).toBe(true);
+  const edit = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Edit message',
+  );
+  expect(edit).toBeTruthy();
+  act(() => edit!.click());
+  expect(onRecoverDraft).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    draft.pending,
+  );
+  onRecoverDraft.mockReturnValueOnce(false);
+  act(() => edit!.click());
+  expect(container.textContent).toContain(
+    'Finish or close the existing side task draft before recovering this message.',
+  );
+  connection.sessionId = previousSessionId;
+  connection.status = previousStatus;
+});
+
 it.each([false, true])(
   'hands off the draft only to a settled empty child (has user message: %s)',
   async (hasUserMessage) => {

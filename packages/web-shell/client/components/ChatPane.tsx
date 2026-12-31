@@ -3369,13 +3369,15 @@ export function ChatPane({
                         currentMode: executionMode,
                         availableModes: availableApprovalModes,
                         onCycleMode: handleCycleMode,
-                        modeControlsDisabled: modeControlsBusy,
+                        modeControlsDisabled:
+                          modeControlsBusy || preparingFirstSubmit,
                         planMode,
                         onTogglePlan: supportsPlan
                           ? handleTogglePlan
                           : undefined,
                         sessionWorkflowEnabled,
                         currentModel: connection.currentModel ?? '',
+                        modelControlsDisabled: preparingFirstSubmit,
                         modelRefresh,
                         modelHealthById,
                         onRefreshModelHealth: refreshModelHealth,
@@ -3394,7 +3396,9 @@ export function ChatPane({
                           connection.status !== 'connected'
                             ? 'syncing'
                             : (connection.workflowModeStatus ?? 'unknown'),
-                        workflowModePending: connection.workflowModePending,
+                        workflowModePending:
+                          connection.workflowModePending ||
+                          preparingFirstSubmit,
                         onWorkflowModeChange: handleWorkflowModeChange,
                         reasoning: connection.reasoning,
                         onSelectReasoningEffort: handleSelectReasoningEffort,

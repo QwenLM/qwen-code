@@ -6,7 +6,9 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
+import { getComposerDraftStorageKey } from './hooks/composer-draft-storage';
 import {
+  clickSubmit,
   deferred,
   flush,
   mockConnection,
@@ -48,7 +50,7 @@ async function openDraft() {
       },
     }),
   );
-  const { rerender } = renderApp({
+  const { rerender, unmount } = renderApp({
     rightPanel: { items: ['sideTask', 'terminal'] },
   });
   await flush();
@@ -59,8 +61,138 @@ async function openDraft() {
   const tab = panel().tabs.find((t) => t.kind === 'side_task');
   if (tab?.kind !== 'side_task' || !tab.draft)
     throw Error('missing manual draft');
-  return { draft: tab.draft, id: tab.id, title: tab.title, rerender };
+  return { draft: tab.draft, id: tab.id, title: tab.title, rerender, unmount };
 }
+
+it('restores an unsubmitted draft tab and its scoped composer draft after reload', async () => {
+  const { id, unmount } = await openDraft();
+  const storageKey = 'qwen-code-web-shell-right-panel-state';
+  const stored = JSON.parse(localStorage.getItem(storageKey)!) as Record<
+    string,
+    unknown
+  >;
+  expect(
+    Object.values(stored).some((state) => {
+      if (!state || typeof state !== 'object') return false;
+      const tabs = (state as { tabs?: unknown }).tabs;
+      return (
+        Array.isArray(tabs) &&
+        tabs.some((tab) => {
+          if (!tab || typeof tab !== 'object') return false;
+          const item = tab as {
+            kind?: unknown;
+            id?: unknown;
+            sessionId?: unknown;
+          };
+          return item.kind === 'side_task' && item.id === id && !item.sessionId;
+        })
+      );
+    }),
+  ).toBe(true);
+  const draftKey = getComposerDraftStorageKey(undefined, id)!;
+  localStorage.setItem(draftKey, 'unsent after reload');
+  unmount();
+  renderApp({ rightPanel: { items: ['sideTask', 'terminal'] } });
+  await flush();
+  const restored = panel().tabs.find((tab) => tab.id === id);
+  expect(restored).toMatchObject({
+    id,
+    kind: 'side_task',
+    parentSessionId: 'session-1',
+  });
+  expect(restored?.kind === 'side_task' ? restored.draft : undefined).toEqual(
+    {},
+  );
+  expect(localStorage.getItem(draftKey)).toBe('unsent after reload');
+  expect(mockWorkspace.client.createSideTaskSession).not.toHaveBeenCalled();
+  act(() => panel().onCloseTab(id));
+  await flush();
+  expect(localStorage.getItem(draftKey)).toBeNull();
+  expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
+});
+
+it('allows closing a pending draft whose child connection became unavailable', async () => {
+  const { draft, id } = await openDraft();
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'unsent',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  draft.childUnavailable = true;
+  act(() => panel().onCloseTab(id));
+  await flush();
+  expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
+});
+
+it('recovers an unavailable child handoff as an editable draft with attachments', async () => {
+  const { id } = await openDraft();
+  const pending = {
+    sessionId: 'gone',
+    text: '',
+    choices: { model: 'model' },
+    images: undefined,
+    files: [{ name: 'notes.txt', media_type: 'text/plain', text: 'notes' }],
+    metadata: { inputAnnotations: [] },
+  };
+  let recovered = false;
+  act(() => {
+    recovered = panel().onRecoverSideTaskDraft!(id, pending);
+  });
+  await flush();
+  expect(recovered).toBe(true);
+  const restored = panel().tabs.find((tab) => tab.id === id);
+  if (restored?.kind !== 'side_task') throw Error('missing recovered draft');
+  expect(restored.sessionId).toBeUndefined();
+  expect(restored.draft?.choices).toEqual(pending.choices);
+  expect(restored.draft?.recovered).toEqual(pending);
+  expect(restored.draft?.pending).toBeUndefined();
+  expect(panel().tabs.some((tab) => tab.id === id)).toBe(true);
+});
+
+it('refuses recovery when the same parent already has a sessionless draft', async () => {
+  const { draft, id } = await openDraft();
+  act(() => panel().onSideTaskCreated!(id, 'child-a'));
+  await flush();
+  draft.pending = {
+    sessionId: 'child-a',
+    text: 'failed handoff',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  act(() => panel().onCreateSideTask!());
+  await flush();
+  expect(panel().tabs.filter((tab) => tab.kind === 'side_task')).toHaveLength(
+    2,
+  );
+  let recovered = true;
+  act(() => {
+    recovered = panel().onRecoverSideTaskDraft!(id, draft.pending!);
+  });
+  expect(recovered).toBe(false);
+  expect(panel().tabs.find((tab) => tab.id === id)?.sessionId).toBe('child-a');
+});
+
+it('does not persist sessionless prompted side-task tabs', async () => {
+  mockConnection.capabilities.features = ['session_side_task'];
+  testState.captureArtifactPanelOnly = true;
+  const { container } = renderApp({
+    rightPanel: { items: ['sideTask', 'terminal'] },
+  });
+  await flush();
+  testState.prompt = '/btw side explain this';
+  await clickSubmit(container);
+  await flush();
+  const stored = JSON.parse(
+    localStorage.getItem('qwen-code-web-shell-right-panel-state') ?? '{}',
+  );
+  expect(JSON.stringify(stored)).not.toContain('"kind":"side_task"');
+  expect(mockWorkspace.client.createSideTaskSession).not.toHaveBeenCalled();
+});
 
 it('discards only an unsubmitted draft on close', async () => {
   const { draft, id } = await openDraft();

@@ -30,8 +30,10 @@ import { Spinner } from '../ui/spinner';
 import { useSessionCatalogController } from '../../session-catalog/session-catalog-hooks';
 
 import { SideTaskDraft, type SideTaskDraftState } from './SideTaskDraft';
+import type { SideTaskPendingPayload } from './side-task-first-submit';
 
 export interface SideTaskPanelProps {
+  onRecoverDraft?: (tabId: string, pending: SideTaskPendingPayload) => boolean;
   draft?: SideTaskDraftState;
   tabId: string;
   sessionId?: string;
@@ -221,6 +223,7 @@ function SideTaskSession({
   mountUnavailableModelTooltip,
   onImageIngestionNotice,
   onInitialPromptRefused,
+  onRecoverDraft,
 }: Omit<
   SideTaskPanelProps,
   'sessionId' | 'parentSessionId' | 'createSession' | 'onCreated'
@@ -397,7 +400,50 @@ function SideTaskSession({
 
   const pending = draft?.pending;
   const [editing, setEditing] = useState(Boolean(pending?.editOnly));
+  const [recoverBlocked, setRecoverBlocked] = useState(false);
+  const childUnavailable = Boolean(
+    pending &&
+      !connection.sessionId &&
+      (connection.status === 'error' ||
+        connection.status === 'disconnected' ||
+        draft?.childUnavailable),
+  );
+  useEffect(() => {
+    if (draft) draft.childUnavailable = childUnavailable;
+  }, [draft, childUnavailable]);
   if (!connection.sessionId) {
+    if (childUnavailable && pending) {
+      return (
+        <div
+          className="flex h-full flex-col items-center justify-center gap-3 p-4 text-sm text-muted-foreground"
+          role="alert"
+        >
+          <span>{t('sideTask.promptFailed')}</span>
+          <pre className="max-h-64 max-w-full select-text overflow-auto whitespace-pre-wrap text-foreground">
+            {pending.text}
+          </pre>
+          {pending.files?.length ? (
+            <span className="max-w-full truncate text-xs text-foreground">
+              {pending.files.map((file) => file.name).join(', ')}
+            </span>
+          ) : null}
+          {recoverBlocked ? (
+            <span role="alert">{t('sideTask.recoverDraftBlocked')}</span>
+          ) : null}
+          {onRecoverDraft ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() =>
+                setRecoverBlocked(onRecoverDraft(tabId, pending) === false)
+              }
+            >
+              {t('userMessage.edit')}
+            </Button>
+          ) : null}
+        </div>
+      );
+    }
     return (
       <div className="flex h-full items-center justify-center">
         <Spinner />

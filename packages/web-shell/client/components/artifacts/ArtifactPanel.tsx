@@ -183,6 +183,7 @@ import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
 import type { SideTaskDraftState } from './SideTaskDraft';
+import type { SideTaskPendingPayload } from './side-task-first-submit';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
 import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
@@ -645,6 +646,10 @@ interface ArtifactPanelProps {
     fromFirstPrompt?: boolean,
   ) => void;
   onSideTaskInitialPromptRefused?: (tabId: string) => void;
+  onRecoverSideTaskDraft?: (
+    tabId: string,
+    pending: SideTaskPendingPayload,
+  ) => boolean;
   onNestedRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
   onNestedArtifactsChange?: (
     sessionId: string,
@@ -907,6 +912,7 @@ export function ArtifactPanel({
   onSideTaskCreated,
   onSideTaskTitleChange,
   onSideTaskInitialPromptRefused,
+  onRecoverSideTaskDraft,
   onNestedRightPanelOpen,
   onNestedArtifactsChange,
   onOpenNestedSubagent,
@@ -1925,6 +1931,7 @@ export function ArtifactPanel({
               onCreated={onSideTaskCreated ?? ignoreSideTaskCreated}
               onTitleChange={onSideTaskTitleChange ?? ignoreSideTaskTitleChange}
               onInitialPromptRefused={onSideTaskInitialPromptRefused}
+              onRecoverDraft={onRecoverSideTaskDraft}
               onRightPanelOpen={onNestedRightPanelOpen}
               onArtifactsChange={onNestedArtifactsChange}
               onError={onError}

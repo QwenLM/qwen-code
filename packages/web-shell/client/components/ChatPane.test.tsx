@@ -504,6 +504,9 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      setText: vi.fn(),
+      clearText: vi.fn(),
+      clearAttachments: vi.fn(),
       getText: () => '',
       isShellMode: () => false,
       selectFollowupChip: (text: string, commitAccepted: () => void) =>
@@ -3345,6 +3348,35 @@ describe('ChatPane', () => {
       expect.objectContaining({ message: 'turn failed' }),
       'Failed to send prompt',
     );
+  });
+
+  it('disables the pane until first-send preparation settles', async () => {
+    const gate = deferred<unknown>();
+    setModel.mockReturnValueOnce(gate.promise);
+    const draft = {
+      pending: {
+        sessionId: 'sess-1',
+        text: 'question',
+        choices: { model: 'model-x' },
+        images: undefined,
+        files: undefined,
+        metadata: undefined,
+      },
+    };
+    render({ sideTaskDraft: draft });
+    expect(setModel).toHaveBeenCalledWith('model-x');
+    expect(latestChatEditorProps.disabled).toBe(true);
+    expect(latestChatEditorProps.modeControlsDisabled).toBe(true);
+    expect(latestChatEditorProps.modelControlsDisabled).toBe(true);
+    expect(latestChatEditorProps.workflowModePending).toBe(true);
+    await act(async () => {
+      gate.resolve({});
+      await gate.promise;
+    });
+    expect(latestChatEditorProps.disabled).toBe(false);
+    expect(latestChatEditorProps.modeControlsDisabled).toBe(false);
+    expect(latestChatEditorProps.modelControlsDisabled).toBe(false);
+    expect(latestChatEditorProps.workflowModePending).toBe(false);
   });
 
   it('keeps the pane editable after a 413 and names only on admitted retry', async () => {

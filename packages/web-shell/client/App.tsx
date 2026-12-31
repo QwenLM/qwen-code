@@ -384,6 +384,12 @@ import {
 } from './hooks/pasted-image-uploads';
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
+  canRecoverSideTaskDraft,
+  discardSideTaskDraftTab,
+  recoverSideTaskDraftTabs,
+  type SideTaskPendingPayload,
+} from './components/artifacts/side-task-draft-recovery';
+import {
   ComposerTaskChips,
   useCancelComposerTask,
   type ComposerTaskChipsHandle,
@@ -2614,16 +2620,11 @@ function parsePersistedArtifactPanelTab(
         sessionId: tab['sessionId'],
       } as PersistedArtifactPanelTab;
     case 'side_task':
-      if (
-        typeof tab['sessionId'] !== 'string' ||
-        typeof tab['parentSessionId'] !== 'string'
-      ) {
-        return;
-      }
+      if (typeof tab['parentSessionId'] !== 'string') return;
       return {
         ...common,
         kind: 'side_task',
-        sessionId: tab['sessionId'],
+        sessionId: tab['sessionId'] as string | undefined,
         parentSessionId: tab['parentSessionId'],
         workspaceCwd: tab['workspaceCwd'],
       } as PersistedArtifactPanelTab;
@@ -2816,18 +2817,17 @@ function serializeArtifactPanelTabs(
         // A live view of another session; nothing to restore.
         return [];
       case 'side_task':
-        return tab.sessionId
-          ? [
-              {
-                id,
-                kind: tab.kind,
-                title,
-                sessionId: tab.sessionId,
-                parentSessionId: tab.parentSessionId,
-                workspaceCwd: tab.workspaceCwd,
-              },
-            ]
-          : [];
+        if (!tab.sessionId && !tab.draft) return [];
+        return [
+          {
+            id,
+            kind: tab.kind,
+            title,
+            ...(tab.sessionId ? { sessionId: tab.sessionId } : {}),
+            parentSessionId: tab.parentSessionId,
+            workspaceCwd: tab.workspaceCwd,
+          },
+        ];
       case 'terminal':
         return [
           {
@@ -6434,6 +6434,24 @@ export function App({
       t,
     ],
   );
+  const recoverSideTaskDraft = useCallback(
+    (tabId: string, pending: SideTaskPendingPayload) => {
+      const savedTabs = Array.from(
+        artifactPanelStateBySessionRef.current.values(),
+        (state) => state.tabs,
+      );
+      if (
+        !canRecoverSideTaskDraft(artifactPanelTabsRef.current, savedTabs, tabId)
+      ) {
+        return false;
+      }
+      setArtifactPanelTabs((tabs) =>
+        recoverSideTaskDraftTabs(tabs, tabId, pending),
+      );
+      return true;
+    },
+    [],
+  );
   const createEmptySideTask = useCallback(() => {
     const created = createSideTask({ draft: true });
     if (created || (overloadPausedRef.current && !managedModeRef.current)) {
@@ -8785,7 +8803,7 @@ export function App({
                   } as ArtifactPanelTab;
                 }
                 case 'side_task':
-                  return tab.sessionId ? tab : undefined;
+                  return tab.sessionId ? tab : { ...tab, draft: {} };
                 case 'terminal':
                   return webTerminalAvailable
                     ? { ...tab, initialized: false }
@@ -9606,13 +9624,19 @@ export function App({
           const removed =
             tab.sessionId &&
             removedSideTaskSessionIdsRef.current.has(tab.sessionId);
-          if (!removed && (creating || pending || preparing)) {
+          if (
+            !removed &&
+            !tab.draft.childUnavailable &&
+            (creating || pending || preparing)
+          ) {
             tabIds.delete(tab.id);
             const message = creating ? 'sideTask.creating' : 'queue.sendingNow';
             pushToast('info', t(message));
             continue;
           }
-          if (!tab.sessionId) tab.draft.discard?.();
+          if (!tab.sessionId) {
+            discardSideTaskDraftTab(tab.id, tab.draft.discard);
+          }
         }
         if (tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
@@ -28487,6 +28511,7 @@ export function App({
     onSideTaskCreated: handleSideTaskCreated,
     onSideTaskTitleChange: handleSideTaskTitleChange,
     onSideTaskInitialPromptRefused: handleSideTaskInitialPromptRefused,
+    onRecoverSideTaskDraft: recoverSideTaskDraft,
     liveSessionScheduledTasks: sessionScheduledTasks.liveSessionTaskById,
     liveSessionScheduledTasksOwnerSessionId: connection.sessionId,
     liveDurableScheduledTasks: sessionScheduledTasks.tasks.filter(

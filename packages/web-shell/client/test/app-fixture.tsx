@@ -526,12 +526,18 @@ type MockComposerHandle = {
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
+  clearText: (options?: { exitShellMode?: boolean }) => void;
+  clearAttachments: () => void;
   setText: (
     text: string,
-    options?: { isolateHistory?: boolean; fillToken?: string },
+    options?: {
+      focus?: boolean;
+      isolateHistory?: boolean;
+      fillToken?: string;
+    },
   ) => void;
   isShellMode: () => boolean;
-  editShellCommand: (command: string) => void;
+  editShellCommand: (command: string, options?: { focus?: boolean }) => void;
   saveCurrentDraftToHistory: () => void;
   restoreImages: (
     images: readonly { data: string; media_type: string }[],
@@ -2135,6 +2141,16 @@ vi.mock('../components/ChatEditor', async () => {
               return true;
             },
             getText: () => testState.prompt,
+            clearText: () => {
+              testState.prompt = '';
+              latestPropsRef.current.onInputTextChange?.('');
+              editorClear();
+            },
+            clearAttachments: () => {
+              testState.promptImages = undefined;
+              testState.inputAnnotations = undefined;
+              latestPropsRef.current.onAttachmentsChange?.(false);
+            },
             setText: (text, options) => {
               testState.prompt = text;
               testState.lastChatEditorSetTextOptions = options;
@@ -2145,7 +2161,8 @@ vi.mock('../components/ChatEditor', async () => {
               }
             },
             isShellMode: () => testState.chatEditorShellMode,
-            editShellCommand: (command) => {
+            editShellCommand: (command, options) => {
+              testState.lastChatEditorSetTextOptions = options;
               latestPropsRef.current.onDraftReplaced?.();
               editorSaveDraftHistory();
               const draft = testState.prompt.trim();

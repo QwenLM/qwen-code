@@ -120,6 +120,25 @@ it('setText preserves external focus only when requested on desktop', async () =
     input.remove();
   }
 });
+it('restores shell mode without focus and exits it when cleared', async () => {
+  const { harness, core } = await mount({ oneShotShellMode: true });
+  const input = document.body.appendChild(document.createElement('input'));
+  try {
+    act(() => input.focus());
+    act(() =>
+      core().handle.editShellCommand('echo one\necho two', { focus: false }),
+    );
+    expect(core().getText()).toBe('echo one\necho two');
+    expect(core().shellMode).toBe(true);
+    expect(document.activeElement).toBe(input);
+    act(() => core().handle.clearText({ exitShellMode: true }));
+    expect(core().getText()).toBe('');
+    expect(core().shellMode).toBe(false);
+  } finally {
+    input.remove();
+  }
+  expect(harness.container.isConnected).toBe(true);
+});
 describe('useComposerCore shell mode input transitions', () => {
   it('enters shell mode for half-width and full-width bangs on an empty editor', async () => {
     const { harness, core } = await mount();

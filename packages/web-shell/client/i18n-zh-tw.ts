@@ -2817,6 +2817,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'attachment.readFailed': '讀取附件失敗。',
   'attachment.loadingFile': '正在載入檔案...',
   'attachment.loadingPreview': '正在載入預覽...',
+  'sideTask.recoverDraftBlocked':
+    '請先完成或關閉現有的側邊任務草稿，再恢復此訊息。',
   'sideTask.draftHint':
     '首次傳送時才會建立側邊任務，繼承父工作階段當時的內容。兩個工作階段共用工作目錄。',
   'sideTask.creating': '正在建立側邊任務…',

@@ -29,6 +29,7 @@ import { isVisibleComposerModel } from '../../utils/composerModels';
 import { nextApprovalMode } from '../../utils/planMode';
 import { ChatEditor } from '../ChatEditor';
 import { DAEMON_COMPOSER_INTEGRATIONS } from '../composer/daemon-composer-integrations';
+import { startsWithShellBang } from '../composer/shell-mode-input';
 import type { SideTaskPanelProps } from './SideTaskPanel';
 import type { SideTaskDraftState } from './side-task-first-submit';
 
@@ -51,9 +52,22 @@ export function SideTaskDraft({
 }: SideTaskPanelProps & { draft: SideTaskDraftState }) {
   const { t } = useI18n();
   const parent = useConnection();
-  const { allowedApprovalModes, backendCapabilities } =
-    useWebShellCustomization();
+  const customization = useWebShellCustomization();
+  const { allowedApprovalModes, backendCapabilities } = customization;
+  const hiddenCommands = (
+    customization as { hiddenCommands?: ReadonlySet<string> }
+  ).hiddenCommands;
+  const hiddenSlashCommandScope = (
+    customization as { hiddenSlashCommandScope?: 'all' | 'builtins' }
+  ).hiddenSlashCommandScope;
+  const isHidden = (name: string, source?: string) =>
+    hiddenCommands?.has(name.trim().replace(/^\/+/, '').toLowerCase()) ===
+      true &&
+    (hiddenSlashCommandScope !== 'builtins' || source === 'builtin-command');
   const caps = resolveWebShellBackendCapabilities(backendCapabilities);
+  const shellEnabled =
+    parent.capabilities?.features.includes(SESSION_SHELL_COMMAND_FEATURE) ===
+    true;
   const modes = useApprovalModes(workspaceCwd, allowedApprovalModes);
   const editor = useRef<EditorHandle>(null);
   const [busy, setBusy] = useState(Boolean(draft.creating));
@@ -76,6 +90,40 @@ export function SideTaskDraft({
     ? models.find((model) => model.id === choices.model)?.reasoningPreview
     : parent.reasoning;
   const allowAdd = resolveModelManagement(modelManagement).allowAdd;
+  const visibleCommands = (parent.commands ?? [])
+    .filter((command) => !isHidden(command.name, command.source))
+    .filter(
+      (command) =>
+        allowAdd || !isModelSetupCommand(`/${command.name}`, parent.commands),
+    );
+  const visibleSkills = parent.skills
+    ?.filter((name) => !isHidden(name))
+    .map((name) => ({
+      name,
+      description:
+        parent.commands?.find((command) => command.name === name)
+          ?.description ?? '',
+    }));
+  useEffect(() => {
+    const recovered = draft.recovered;
+    const instance = editor.current;
+    if (!recovered || !instance) return;
+    draft.recovered = undefined;
+    const shellCommand = recovered.metadata?.shellMode
+      ? recovered.text.startsWith('!')
+        ? recovered.text.slice(1)
+        : recovered.text
+      : undefined;
+    if (shellCommand !== undefined) {
+      instance.editShellCommand(shellCommand, { focus: false });
+    } else {
+      instance.setText(recovered.text, { focus: false });
+    }
+    if (recovered.images) instance.restoreImages(recovered.images);
+    if (recovered.files) instance.restoreFiles(recovered.files);
+    if (recovered.metadata?.inputAnnotations)
+      instance.restoreInputAnnotations?.(recovered.metadata.inputAnnotations);
+  }, [draft]);
   useEffect(() => {
     const key = getComposerDraftStorageKey(undefined, tabId);
     draft.discard = () => {
@@ -129,21 +177,10 @@ export function SideTaskDraft({
         workflowModePending={busy}
         atWorkspaceCwd={workspaceCwd}
         workspaceFeaturesEnabled
-        shellModeEnabled={parent.capabilities?.features.includes(
-          SESSION_SHELL_COMMAND_FEATURE,
-        )}
+        shellModeEnabled={shellEnabled}
         oneShotShellMode
-        commands={(parent.commands ?? []).filter(
-          (command) =>
-            allowAdd ||
-            !isModelSetupCommand(`/${command.name}`, parent.commands),
-        )}
-        skills={parent.skills?.map((name) => ({
-          name,
-          description:
-            parent.commands?.find((command) => command.name === name)
-              ?.description ?? '',
-        }))}
+        commands={visibleCommands}
+        skills={visibleSkills}
         composerIntegrations={DAEMON_COMPOSER_INTEGRATIONS}
         draftImagePreviewInComposer
         onImageIngestionNotice={onImageIngestionNotice}
@@ -201,6 +238,22 @@ export function SideTaskDraft({
             onImageIngestionNotice?.(
               'warning',
               t('settings.models.addDisabled'),
+            );
+            return false;
+          }
+          const shellSubmission =
+            shellEnabled &&
+            (metadata?.shellMode === true ||
+              (startsWithShellBang(text) && !/[\r\n]/.test(text)));
+          if (
+            shellSubmission &&
+            (images?.length ||
+              files?.length ||
+              metadata?.inputAnnotations?.length)
+          ) {
+            onImageIngestionNotice?.(
+              'warning',
+              t('composerShell.attachmentsUnsupported'),
             );
             return false;
           }

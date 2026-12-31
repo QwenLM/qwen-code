@@ -18,12 +18,21 @@ import { useI18n } from '../../i18n';
 import type { ChatEditor } from '../ChatEditor';
 
 type Submit = ComponentProps<typeof ChatEditor>['onSubmit'];
-interface Choices {
+export interface Choices {
   model?: string;
   effort?: ReasoningSelection;
   mode?: string;
   plan?: boolean;
   workflow?: boolean;
+}
+export interface SideTaskPendingPayload {
+  editOnly?: boolean;
+  sessionId: string;
+  choices: Choices;
+  text: string;
+  images: Parameters<Submit>[1];
+  files: Parameters<Submit>[2];
+  metadata: Parameters<Submit>[4];
 }
 export interface SideTaskDraftState {
   focus?: () => void;
@@ -31,15 +40,9 @@ export interface SideTaskDraftState {
   choices?: Choices;
   creating?: Promise<void | { error: unknown }>;
   preparing?: boolean;
-  pending?: {
-    editOnly?: boolean;
-    sessionId: string;
-    choices: Choices;
-    text: string;
-    images: Parameters<Submit>[1];
-    files: Parameters<Submit>[2];
-    metadata: Parameters<Submit>[4];
-  };
+  childUnavailable?: boolean;
+  recovered?: SideTaskPendingPayload;
+  pending?: SideTaskPendingPayload;
 }
 
 export function useSideTaskFirstSubmit(options: {
@@ -86,25 +89,34 @@ export function useSideTaskFirstSubmit(options: {
       latest.current.sessionId === sessionId &&
       !latest.current.blocked;
     const editor = editorRef.current;
-    if (pending.editOnly && metadata?.shellMode) {
-      editor.editShellCommand(text.slice(1));
-      return;
+    const shellCommand = metadata?.shellMode
+      ? text.startsWith('!')
+        ? text.slice(1)
+        : text
+      : undefined;
+    if (shellCommand !== undefined) {
+      editor.editShellCommand(shellCommand, { focus: false });
+    } else {
+      editor.setText(text, { focus: false });
     }
-    editor.setText(text, { focus: false });
     if (images) editor.restoreImages(images);
     if (files) editor.restoreFiles(files);
     if (metadata?.inputAnnotations)
       editor.restoreInputAnnotations?.(metadata.inputAnnotations);
     if (pending.editOnly) return;
     draft.preparing = true;
+    const expectedTexts =
+      shellCommand !== undefined ? [shellCommand, text] : [text];
     const commit = () => {
       if (
         !mounted.current ||
         latest.current.sessionId !== sessionId ||
-        editor.getText() !== text
+        !expectedTexts.includes(editor.getText())
       )
         return;
-      editor.clearText();
+      editor.clearText(
+        metadata?.shellMode ? { exitShellMode: true } : undefined,
+      );
       editor.clearAttachments?.();
     };
     const prepare = async () => {
