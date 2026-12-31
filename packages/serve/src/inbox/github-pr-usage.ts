@@ -52,11 +52,19 @@ function parseUsage(text: string): ParsedUsage | undefined {
   }
 }
 
+const MAX_TAIL_USAGE_CANDIDATES = 64;
+
 function extractTailUsage(text: string): ParsedUsage | undefined {
+  let best: ParsedUsage | undefined;
+  let bestSpan = 0;
   let searchEnd = text.length;
-  while (searchEnd > 0) {
+  for (
+    let candidate = 0;
+    candidate < MAX_TAIL_USAGE_CANDIDATES && searchEnd > 0;
+    candidate++
+  ) {
     const index = text.lastIndexOf('"usage"', searchEnd - 1);
-    if (index < 0) return undefined;
+    if (index < 0) break;
     searchEnd = index;
     let backslashes = 0;
     for (let i = index - 1; i >= 0 && text.charAt(i) === '\\'; i--)
@@ -85,13 +93,17 @@ function extractTailUsage(text: string): ParsedUsage | undefined {
         depth--;
         if (depth === 0) {
           const parsed = parseUsage(`{"usage":${text.slice(pos, end + 1)}}`);
-          if (parsed) return parsed;
+          const span = end - pos;
+          if (parsed && span > bestSpan) {
+            best = parsed;
+            bestSpan = span;
+          }
           break;
         }
       }
     }
   }
-  return undefined;
+  return best;
 }
 
 function mergeUsage(
@@ -137,7 +149,6 @@ export function createPrBudget(options: {
     seen[field] = true;
     return add(current ?? 0, value);
   };
-  const started = performance.now();
   let state: 'idle' | 'busy' | 'failed' = 'idle';
   return (streamInitial: boolean) => {
     if (state !== 'idle') return;
@@ -157,6 +168,7 @@ export function createPrBudget(options: {
     }
     state = 'busy';
     usage.requests++;
+    const started = performance.now();
     let last: ParsedUsage | undefined;
     let stream = streamInitial;
     let decoder = new TextDecoder();

@@ -307,6 +307,74 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
+  'bounds tail usage scanning on malformed oversized JSON',
+  async ({ onTestFinished }) => {
+    const f = await fixture(3, 50);
+    onTestFinished(f.close);
+    const body = '"usage":{'.repeat(150_000);
+    const startedAt = Date.now();
+    f.upstream
+      .mockResolvedValueOnce(
+        new Response(body, {
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('{"usage":{"total_tokens":1}}'));
+    expect(await f.send()).toEqual({ status: 200, body });
+    expect(Date.now() - startedAt).toBeLessThan(3000);
+    expect(f.snapshots[0]).toMatchObject({
+      requests: 1,
+      unknownRequests: 0,
+      totalTokens: 0,
+    });
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'prefers the outer usage object when a large JSON tail contains nested usage keys',
+  async ({ onTestFinished }) => {
+    const f = await fixture(3, 1000);
+    onTestFinished(f.close);
+    const body = JSON.stringify({
+      choices: [
+        { message: { role: 'assistant', content: 'x'.repeat(1_200_000) } },
+      ],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 200,
+        total_tokens: 300,
+        meta: {
+          usage: { prompt_tokens: 0, completion_tokens: 1, total_tokens: 1 },
+        },
+      },
+    });
+    f.upstream
+      .mockResolvedValueOnce(
+        new Response(body, {
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('{"usage":{"total_tokens":1}}'));
+    expect(await f.send()).toEqual({ status: 200, body });
+    expect(f.snapshots[0]).toMatchObject({
+      requests: 1,
+      unknownRequests: 0,
+      totalTokens: 300,
+    });
+    expect(f.records[0].request).toEqual({
+      inputTokens: 100,
+      outputTokens: 200,
+      cachedTokens: null,
+      totalTokens: 300,
+    });
+    expect(await f.send()).toMatchObject({ status: 200 });
+    expect(f.onBudgetDenied).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
   'records top-level cached_tokens and keeps later nested cache totals non-null',
   async ({ onTestFinished }) => {
     const f = await fixture();

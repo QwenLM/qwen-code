@@ -178,6 +178,7 @@ it.skipIf(process.platform === 'win32')(
       temperature: 0.2,
       max_tokens: 64,
       top_p: 0.9,
+      user: 'reviewer-42',
     };
     expect(await f.send(false, allowed)).toEqual({
       status: 200,

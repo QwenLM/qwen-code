@@ -52,6 +52,7 @@ const ALLOWED_REQUEST_KEYS = new Set([
   'functions',
   'function_call',
   'web_search_options',
+  'user',
 ]);
 
 function socketInUse() {
@@ -224,7 +225,7 @@ export async function listenPrFlash(
           for await (const chunk of req) {
             size += chunk.length;
             if (size > 8388608) {
-              res.writeHead(413, { connection: 'close' }).end();
+              res.writeHead(413).end();
               return;
             }
             chunks.push(chunk);
