@@ -44,8 +44,11 @@ import {
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 import { normalizeContent } from '../utils/textUtils.js';
-import { expandHomeDir } from '../utils/paths.js';
+import { expandHomeDir, isSubpath } from '../utils/paths.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
+import { findGitRoot } from '../utils/gitUtils.js';
+import { isLinkedWorktreeOfBase } from '../utils/workspace-artifact-path.js';
+import { extractWorktreeFromPath } from '../utils/worktree-root.js';
 import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
   BUNDLED_SKILLS_MANIFEST_FILENAME,
@@ -101,6 +104,88 @@ export function watcherIgnored(
  * Manages skill configurations stored as directories containing SKILL.md files.
  * Provides discovery, parsing, validation, and caching for skills.
  */
+export interface ProjectSkillsAnchorConfig {
+  getProjectRoot(): string;
+  storage?: {
+    getProjectRoot?: () => string;
+  };
+  getWorktreeRoot?: () => string | undefined;
+}
+
+function isStrictAncestorOfWorkspace(
+  candidate: string,
+  workspaceRoot: string,
+): boolean {
+  const resolvedCandidate = path.resolve(candidate);
+  const resolvedWorkspace = path.resolve(workspaceRoot);
+  return (
+    resolvedCandidate !== resolvedWorkspace &&
+    isSubpath(resolvedCandidate, resolvedWorkspace)
+  );
+}
+
+/**
+ * Resolve the canonical root for project-level skills (both discovery/activation
+ * readers and auto-skill writers/curators): the bound workspace storage root,
+ * except inside a worktree-isolated session where skills stay working-tree state
+ * without ever climbing to a strict ancestor above the bound workspace.
+ */
+export function resolveProjectSkillsAnchorRoot(
+  config: ProjectSkillsAnchorConfig,
+): string {
+  const sessionRoot = config.getProjectRoot();
+  const workspaceRoot = config.storage?.getProjectRoot?.() ?? sessionRoot;
+  // Worktrees are created under the repository top level, which is an
+  // ancestor of the bound workspace when a session binds a subdirectory.
+  const repoRoot = findGitRoot(workspaceRoot) ?? workspaceRoot;
+  try {
+    // A session can be rooted in a subdirectory of the checkout, so the
+    // enclosing worktree has to be located by walking up from `sessionRoot`
+    // instead of testing `sessionRoot` alone.
+    let cursor = sessionRoot;
+    for (;;) {
+      // A registered worktree may be checked out anywhere inside the
+      // repository, so the configured `worktree.root` shape alone cannot
+      // identify one; the `.git` file git marks a linked checkout with can.
+      // Never climb to a strict ancestor above `workspaceRoot` (e.g. a planted
+      // `.git` above a bound workspace that happens to sit inside a
+      // `.qwen/worktrees/<slug>` path), while preserving sibling worktrees
+      // created under `repoRoot` for a subdirectory workspace.
+      if (
+        isLinkedWorktreeOfBase(cursor, repoRoot) &&
+        !isStrictAncestorOfWorkspace(cursor, workspaceRoot)
+      ) {
+        return cursor;
+      }
+      const configured = extractWorktreeFromPath(
+        cursor,
+        config.getWorktreeRoot?.(),
+        repoRoot,
+      );
+      if (
+        configured &&
+        !isStrictAncestorOfWorkspace(configured.worktreePath, workspaceRoot)
+      ) {
+        return configured.worktreePath;
+      }
+      const parent = path.dirname(cursor);
+      // Stop at the bound workspace: `repoRoot` comes from the same untrusted
+      // ancestor probe, so it must not define where the walk may reach.
+      if (parent === cursor || !isSubpath(workspaceRoot, parent)) {
+        return workspaceRoot;
+      }
+      cursor = parent;
+    }
+  } catch (error) {
+    // `worktree.root` reaches Config unvalidated, so a malformed value must
+    // not turn skill discovery into a startup failure.
+    debugLogger.debug(
+      `Invalid worktree.root, anchoring project skills at ${workspaceRoot}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return workspaceRoot;
+  }
+}
+
 export class SkillManager {
   private skillsCache: Map<SkillLevel, SkillConfig[]> | null = null;
   // Listeners may be sync or async; the type matches `addChangeListener`
@@ -595,7 +680,7 @@ export class SkillManager {
       : undefined;
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
-      this.config.getProjectRoot(),
+      this.getProjectSkillsAnchorRoot(),
       (skill, pattern, error) => {
         this.parseErrors.set(
           `${skill.filePath}#paths[${pattern}]`,
@@ -705,9 +790,17 @@ export class SkillManager {
   ): Promise<string[]> {
     const registry = this.activationRegistry;
     if (!registry || filePaths.length === 0) return [];
+    // Tools resolve a relative argument against the session directory, while
+    // the registry anchors `paths:` globs at the project-skills root — which a
+    // subdirectory session binds somewhere else. Resolve here so the relative
+    // and absolute spellings of one file activate the same skills.
+    const sessionRoot = this.config.getProjectRoot();
     const newlyAcrossPaths = new Set<string>();
     for (const filePath of filePaths) {
-      for (const name of await registry.matchAndConsume(filePath)) {
+      const touchedPath = path.isAbsolute(filePath)
+        ? filePath
+        : path.resolve(sessionRoot, filePath);
+      for (const name of await registry.matchAndConsume(touchedPath)) {
         newlyAcrossPaths.add(name);
       }
     }
@@ -1134,6 +1227,16 @@ export class SkillManager {
   }
 
   /**
+   * Root that project-level skills are anchored to: the bound workspace
+   * storage root, except inside a worktree-isolated session, where skills stay
+   * working-tree state so the checkout's own `.qwen/skills` is discovered and
+   * `paths:` globs keep resolving against the files that session edits.
+   */
+  getProjectSkillsAnchorRoot(): string {
+    return resolveProjectSkillsAnchorRoot(this.config);
+  }
+
+  /**
    * Gets the base directory for skills at a specific level.
    *
    * @param level - Storage level
@@ -1143,7 +1246,7 @@ export class SkillManager {
     switch (level) {
       case 'project':
         return SKILL_PROVIDER_CONFIG_DIRS.map((v) =>
-          path.join(this.config.getProjectRoot(), v, SKILLS_CONFIG_DIR),
+          path.join(this.getProjectSkillsAnchorRoot(), v, SKILLS_CONFIG_DIR),
         );
       case 'user': {
         // Resolve the defaults so they compare byte-equal to the path.resolve'd
@@ -1203,7 +1306,7 @@ export class SkillManager {
       return [];
     }
 
-    const projectRoot = this.config.getProjectRoot();
+    const projectRoot = this.getProjectSkillsAnchorRoot();
     const homeDir = os.homedir();
     const isHomeDirectory = path.resolve(projectRoot) === path.resolve(homeDir);
 

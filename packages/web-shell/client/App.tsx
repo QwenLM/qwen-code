@@ -803,10 +803,7 @@ import {
   navigateToDaemon,
 } from './config/daemon';
 import { Button } from './components/ui/button';
-import {
-  ParentSubSessionOverview,
-  useParentSubSessionOverview,
-} from './App-parent-sub-session-overview';
+import * as subSessionsTabs from './App-parent-sub-session-overview';
 import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
 import {
   installWebShellShadowStyles,
@@ -2335,6 +2332,7 @@ type PersistedArtifactPanelTab =
     >
   | teamTabs.TeamPanelTabData
   | swarmTabs.SwarmPanelTabData
+  | subSessionsTabs.TabData
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'artifacts' }>,
       'id' | 'kind' | 'title' | 'sessionId'
@@ -2696,6 +2694,8 @@ function parsePersistedArtifactPanelTab(
       return teamTabs.parsePersistedTeamTab(tab, common);
     case 'swarm':
       return swarmTabs.parsePersistedSwarmTab(tab, common);
+    case 'sub_sessions':
+      return subSessionsTabs.parseTab(tab, common);
     case 'artifacts':
       return {
         ...common,
@@ -2878,6 +2878,8 @@ function serializeArtifactPanelTabs(
         return [teamTabs.serializePersistedTeamTab(tab)];
       case 'swarm':
         return [swarmTabs.serializePersistedSwarmTab(tab)];
+      case 'sub_sessions':
+        return [subSessionsTabs.serializeTab(tab)];
       case 'artifacts':
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'pr':
@@ -8865,6 +8867,13 @@ export function App({
                   return teamTabs.restoreTeamTab(tab, connection.sessionId);
                 case 'swarm':
                   return swarmTabs.restoreSwarmTab(tab, connection.sessionId);
+                case 'sub_sessions':
+                  return subSessionsTabs.restoreTab(tab, {
+                    managedMode: managedModeRef.current,
+                    sessionId: connection.sessionId,
+                    workspaceCwd: connection.workspaceCwd,
+                    lockedWorkspaceCwd: lockedWorkspaceCwdRef.current,
+                  });
                 case 'artifacts':
                   // A stored tab outlives the host's opt-in, like the sibling
                   // restore arms: a host that hides the artifacts header entry
@@ -13254,13 +13263,18 @@ export function App({
       openPanel('sessions');
     }
   }, [notifyControlledSplitClose, openPanel, returnToChat]);
-  const { canOpenLocalControlSettings, canOpenDaemonStatus } =
-    resolveSettingsCrossLinkGates({
-      settingsAvailable,
-      managedMode,
-      hostFooter: hostSidebar?.footer,
-      settingsPresentation,
-    });
+  const {
+    canOpenLocalControlSettings,
+    canOpenDaemonStatus,
+    canAddModelInSettings,
+    canOpenModelManagement,
+  } = resolveSettingsCrossLinkGates({
+    settingsAvailable,
+    managedMode,
+    hostFooter: hostSidebar?.footer,
+    settingsPresentation,
+    allowAddModel: modelManagementPolicy.allowAdd,
+  });
   // Built-in per-pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
@@ -26859,8 +26873,7 @@ export function App({
       canAdd:
         modelDialogMode !== null &&
         settingsDialogKeyRef.current === `${modelDialogMode}Model` &&
-        modelManagementPolicy.allowAdd &&
-        isItemVisible('builtin:model-management', settingsPresentation) &&
+        canAddModelInSettings &&
         isSettingVisible(settingsDialogKeyRef.current, settingsPresentation),
     });
 
@@ -27305,9 +27318,31 @@ export function App({
       ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
   }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
-  const parentOverview = useParentSubSessionOverview(
+  const openSubSessionsOverviewTab = useCallback(
+    (tab: subSessionsTabs.TabData) => {
+      setArtifactPanelTabs((tabs) => subSessionsTabs.upsertTab(tabs, tab));
+      setActiveArtifactPanelTabId(tab.id);
+      if (!artifactPanelOpenRef.current)
+        setArtifactPanelWidth(getDefaultReviewPanelWidth());
+      setArtifactPanelOpen(true);
+    },
+    [getDefaultReviewPanelWidth],
+  );
+  const parentOverview = subSessionsTabs.useParentSubSessionOverview(
     managedMode,
     lockedWorkspaceCwd,
+    {
+      tabs: artifactPanelTabs,
+      open: artifactPanelOpen,
+      dockedOpen: artifactPanelOpen && !useFloatingArtifactPanel,
+      openTab: openSubSessionsOverviewTab,
+      closeTab: closeArtifactPanelTab,
+      triggerRef: artifactPanelTriggerRef,
+      onReturnFocus: handleReturnToEditor,
+      panelKeyMatchesSession:
+        artifactPanelSessionIdRef.current === panelStateKey,
+    },
+    t('environment.subSessions'),
   );
   const composerSubSessionFleet = useMemo(
     () => ({
@@ -28671,6 +28706,15 @@ export function App({
     workflow: goalStagesWorkflow.panelWorkflow,
     teamPanelMessages: toolActivityMessages,
     onOpenTeamMemberSession: openSessionPanel,
+    subSessionsOverview: {
+      tasks: subSessions.tasks,
+      refresh: () => setSubSessionTasksRefresh((n) => n + 1),
+      workspaceCwd: lockedWorkspaceCwd,
+      managedMode,
+      onOpenSession: handleOpenSessionFromOverview,
+      onOpenSessionInPanel: openSubSessionInPanel,
+      focusRequestRef: parentOverview.focusRequestRef,
+    },
     onImageIngestionNotice: pushToast,
     deferSubagentMount,
     onClose: closeArtifactPanel,
@@ -29221,13 +29265,7 @@ export function App({
             initialFocusRef={focusRefs.headingRef}
             onSettingsDirtyChange={onSettingsDirtyChange}
             onOpenModelSettings={
-              standalone &&
-              !managedMode &&
-              projectFeaturesAvailable &&
-              modelManagementPolicy.allowAdd &&
-              hostSidebar?.footer !== false &&
-              (hostSidebar?.footer?.items?.includes('settings') ?? true) &&
-              isItemVisible('builtin:model-management', settingsPresentation)
+              standalone && projectFeaturesAvailable && canOpenModelManagement
                 ? handleOpenModelSettings
                 : undefined
             }
@@ -32321,17 +32359,6 @@ export function App({
                             />
                           )}
                         </div>
-                        {parentOverview.dialog && (
-                          <ParentSubSessionOverview
-                            {...parentOverview.dialog}
-                            tasks={subSessions.tasks}
-                            refresh={() => setSubSessionTasksRefresh((n) => n + 1)}
-                            workspaceCwd={lockedWorkspaceCwd}
-                            onOpenSession={handleOpenSessionFromOverview}
-                            onOpenSessionInPanel={openSubSessionInPanel}
-                            onReturnFocus={handleReturnToEditor}
-                          />
-                        )}
                         {prBar}
                         {goalStagesWorkflow.inlineCardProps && (
                           <GoalStagesInlineCard
@@ -32806,6 +32833,9 @@ export function App({
                 tasks={sessionTasks}
                 agentTasks={environmentAgentTasks}
                 {...subSessions.props}
+                onOpenSubSessionsOverview={
+                  composerSubSessionFleet.onOpenOverview
+                }
                 scheduledTasks={sessionScheduledTasks.tasks}
                 scheduledTaskBusyIds={sessionScheduledTasks.busyIds}
                 manualRunActive={sessionScheduledTasks.manualRunActive}
@@ -32939,20 +32969,14 @@ export function App({
                       ? '!duration-0 !transition-none data-[state=open]:!animate-none'
                       : ''
                   }`}
-                  onCloseAutoFocus={(event) => {
-                    const trigger = artifactPanelTriggerRef.current;
-                    artifactPanelTriggerRef.current = null;
-                    const focusComposer = panelComposerFocusRef.current;
-                    if (focusComposer) {
-                      panelComposerFocusRef.current = null;
-                      event.preventDefault();
-                      focusComposer();
-                      return;
-                    }
-                    if (!trigger?.isConnected) return;
-                    event.preventDefault();
-                    trigger.focus();
-                  }}
+                  onCloseAutoFocus={(event) =>
+                    subSessionsTabs.handleDrawerCloseAutoFocus(
+                      event,
+                      panelComposerFocusRef,
+                      artifactPanelTriggerRef,
+                      handleReturnToEditor,
+                    )
+                  }
                   onEscapeKeyDown={(event) => {
                     if (event.defaultPrevented) return;
                     if (isWebTerminalTarget(event)) {
