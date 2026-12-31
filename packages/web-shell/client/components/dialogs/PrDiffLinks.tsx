@@ -19,6 +19,7 @@ import {
   exactDeclaredDependency,
   isDelivery,
   prBindingIdentity as bindingIdentity,
+  sameStackPrSnapshot,
 } from '../sidebar/session-stack';
 import { deriveStackLifecycle } from '../sidebar/session-stack-lifecycle';
 import styles from './GitHubPrDetailView.module.css';
@@ -113,38 +114,6 @@ type LayerPr = Pick<
   'state' | 'headRefName' | 'baseRefName'
 >;
 
-function normalizedBindingBranch(value: unknown) {
-  if (typeof value !== 'string') return '';
-  const trimmed = value.trim();
-  return trimmed ? trimmed.replace(/^origin\//, '') : '';
-}
-
-function sameBindingActivity(
-  first: DaemonSessionPrInfo['activity'],
-  second: DaemonSessionPrInfo['activity'],
-) {
-  if (!first && !second) return true;
-  if (!first || !second) return false;
-  const firstSha =
-    typeof first.headSha === 'string' ? first.headSha.trim().toLowerCase() : '';
-  const secondSha =
-    typeof second.headSha === 'string'
-      ? second.headSha.trim().toLowerCase()
-      : '';
-  return (
-    firstSha === secondSha &&
-    first.checks === second.checks &&
-    first.reviewDecision === second.reviewDecision &&
-    first.mergeable === second.mergeable
-  );
-}
-
-function declarationSnapshotKey(pr: DaemonSessionPrInfo) {
-  return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
-    pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
-  }`;
-}
-
 function bindingPreference(pr: DaemonSessionPrInfo): number {
   let score = 0;
   if (exactDeclaredDependency(pr)) score += 2;
@@ -157,25 +126,6 @@ function bindingPreference(pr: DaemonSessionPrInfo): number {
     score += 1;
   }
   return score;
-}
-
-function sameBindingSnapshot(
-  first: DaemonSessionPrInfo,
-  second: DaemonSessionPrInfo,
-) {
-  const firstUrl = bindingIdentity(first)?.url ?? first.url;
-  const secondUrl = bindingIdentity(second)?.url ?? second.url;
-  return (
-    firstUrl === secondUrl &&
-    first.source === second.source &&
-    declarationSnapshotKey(first) === declarationSnapshotKey(second) &&
-    (first.state ?? 'open') === (second.state ?? 'open') &&
-    normalizedBindingBranch(first.headRefName) ===
-      normalizedBindingBranch(second.headRefName) &&
-    normalizedBindingBranch(first.baseRefName) ===
-      normalizedBindingBranch(second.baseRefName) &&
-    sameBindingActivity(first.activity, second.activity)
-  );
 }
 
 function resolveLayer(
@@ -216,7 +166,7 @@ function resolveLayer(
     const existingIndex = seenBindings.get(key);
     if (existingIndex !== undefined) {
       const existing = bindings[existingIndex]!;
-      if (sameBindingSnapshot(existing.bound, binding.bound)) {
+      if (sameStackPrSnapshot(existing.bound, binding.bound)) {
         if (
           bindingPreference(binding.bound) > bindingPreference(existing.bound)
         ) {

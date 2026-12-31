@@ -310,21 +310,37 @@ export function useWorkspacePrSessionLinks(
               complete: true,
             });
           } else {
-            const observed = new Map(
-              sessions.map((session) => [session.sessionId, session]),
+            const priorById = new Map(
+              sessionCatalogRef.current.map((session) => [
+                session.sessionId,
+                session,
+              ]),
             );
-            const preserveSessionFields = sessionResult.value.complete !== true;
-            const merged = sessionCatalogRef.current.map((session) => {
-              const next = observed.get(session.sessionId);
-              return next
-                ? mergeObservedSession(session, next, preserveSessionFields)
-                : session;
-            });
-            const known = new Set(merged.map((session) => session.sessionId));
-            for (const session of sessions) {
-              if (known.has(session.sessionId)) continue;
-              merged.push(session);
-              known.add(session.sessionId);
+            let merged: DaemonSessionSummary[];
+            if (sessionResult.value.complete === true) {
+              merged = sessions.map((session) =>
+                mergeObservedSession(
+                  priorById.get(session.sessionId),
+                  session,
+                  false,
+                ),
+              );
+            } else {
+              const observed = new Map(
+                sessions.map((session) => [session.sessionId, session]),
+              );
+              merged = sessionCatalogRef.current.map((session) => {
+                const next = observed.get(session.sessionId);
+                return next
+                  ? mergeObservedSession(session, next, true)
+                  : session;
+              });
+              const known = new Set(merged.map((session) => session.sessionId));
+              for (const session of sessions) {
+                if (known.has(session.sessionId)) continue;
+                merged.push(session);
+                known.add(session.sessionId);
+              }
             }
             sessionCatalogRef.current = merged;
             setSnapshot((prev) =>
@@ -349,12 +365,27 @@ export function useWorkspacePrSessionLinks(
         }
         const titles = sessionTitlesRef.current;
         if (prLinksUsable) {
-          journalLinksRef.current = prLinksRes?.links
+          const journalPartial =
+            (prLinksRes as { partial?: boolean } | null)?.partial === true;
+          const nextJournalLinks = prLinksRes?.links
             ? indexPrSessionLinks(prLinksRes.links, titles)
             : new Map();
-          journalActivityRef.current = prLinksRes?.links
+          const nextJournalActivities = prLinksRes?.links
             ? indexPrActivitiesFromLinks(prLinksRes.links)
             : new Map();
+          if (journalPartial) {
+            journalLinksRef.current = mergePrSessionLinkMaps(
+              nextJournalLinks,
+              journalLinksRef.current,
+            );
+            journalActivityRef.current = mergePrActivityMaps(
+              nextJournalActivities,
+              journalActivityRef.current,
+            );
+          } else {
+            journalLinksRef.current = nextJournalLinks;
+            journalActivityRef.current = nextJournalActivities;
+          }
         }
         const finalLinks = mergePrSessionLinkMaps(
           journalLinksRef.current,

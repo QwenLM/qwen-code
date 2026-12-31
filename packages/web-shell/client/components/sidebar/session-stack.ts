@@ -268,7 +268,7 @@ export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   if (parsed.username || parsed.password) return undefined;
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits))?$/i.exec(
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits)|\.(?:diff|patch))?$/i.exec(
       path,
     );
   if (!match || Number(match[3]) !== pr.number) return undefined;
@@ -290,10 +290,25 @@ function isActivePrState(pr: DaemonSessionPrInfo): boolean {
   return state === undefined || state === 'open' || state === 'draft';
 }
 
-function declarationSnapshotKey(pr: DaemonSessionPrInfo): string {
+function rawDeclarationSnapshotKey(pr: DaemonSessionPrInfo): string {
   return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
     pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
   }`;
+}
+
+function sameDeclarationSnapshot(
+  first: DaemonSessionPrInfo,
+  second: DaemonSessionPrInfo,
+): boolean {
+  const firstExact = exactDeclaredDependency(first);
+  const secondExact = exactDeclaredDependency(second);
+  if (firstExact && secondExact) {
+    return (
+      firstExact.ownKey === secondExact.ownKey &&
+      firstExact.refKey === secondExact.refKey
+    );
+  }
+  return rawDeclarationSnapshotKey(first) === rawDeclarationSnapshotKey(second);
 }
 
 function normalizedSnapshotBranch(value: unknown): string {
@@ -302,7 +317,13 @@ function normalizedSnapshotBranch(value: unknown): string {
   return trimmed ? trimmed.replace(/^origin\//, '') : '';
 }
 
-function sameDeliverySnapshot(
+function normalizedSnapshotSha(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed ? trimmed : undefined;
+}
+
+export function sameStackPrSnapshot(
   first: DaemonSessionPrInfo,
   second: DaemonSessionPrInfo,
 ): boolean {
@@ -311,7 +332,7 @@ function sameDeliverySnapshot(
   if (
     firstUrl !== secondUrl ||
     first.source !== second.source ||
-    declarationSnapshotKey(first) !== declarationSnapshotKey(second) ||
+    !sameDeclarationSnapshot(first, second) ||
     (first.state ?? 'open') !== (second.state ?? 'open') ||
     normalizedSnapshotBranch(first.headRefName) !==
       normalizedSnapshotBranch(second.headRefName) ||
@@ -324,16 +345,9 @@ function sameDeliverySnapshot(
   const secondActivity = second.activity;
   if (!firstActivity && !secondActivity) return true;
   if (!firstActivity || !secondActivity) return false;
-  const firstSha =
-    typeof firstActivity.headSha === 'string'
-      ? firstActivity.headSha.trim().toLowerCase()
-      : '';
-  const secondSha =
-    typeof secondActivity.headSha === 'string'
-      ? secondActivity.headSha.trim().toLowerCase()
-      : '';
   return (
-    firstSha === secondSha &&
+    normalizedSnapshotSha(firstActivity.headSha) ===
+      normalizedSnapshotSha(secondActivity.headSha) &&
     firstActivity.checks === secondActivity.checks &&
     firstActivity.reviewDecision === secondActivity.reviewDecision &&
     firstActivity.mergeable === secondActivity.mergeable
@@ -352,7 +366,7 @@ function hasConflictingDeliverySnapshots(
   }
   for (const list of byIdentity.values()) {
     const first = list[0]!;
-    if (list.some((pr) => !sameDeliverySnapshot(first, pr))) return true;
+    if (list.some((pr) => !sameStackPrSnapshot(first, pr))) return true;
   }
   return false;
 }

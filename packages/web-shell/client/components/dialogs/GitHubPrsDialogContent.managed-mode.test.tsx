@@ -1021,6 +1021,105 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.stackSessions?.[0]?.prs).toHaveLength(1);
   });
 
+  it('prunes deleted sessions when the session page is complete despite partial bindings', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const sessionA = {
+      sessionId: 'a',
+      workspaceCwd: '/repo',
+      displayName: 'A',
+      prs: [{ number: 77, url: prUrl, source: 'create', state: 'open' }],
+    };
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [sessionA] })
+      .mockResolvedValueOnce({ sessions: [] });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({
+          links: [],
+          partial: true,
+          bindingsPartial: true,
+        }),
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'a', label: 'A' },
+    ]);
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toBeUndefined();
+  });
+
+  it('retains journal-only state during a verify-partial journal response', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/78';
+    const listPrLinks = vi
+      .fn()
+      .mockResolvedValueOnce({
+        links: [
+          {
+            url: prUrl,
+            sessionId: 'js',
+            activity: {
+              observedAt: '2026-12-29T00:00:00.000Z',
+              mergeable: 'conflicting',
+            },
+          },
+        ],
+        partial: false,
+        bindingsPartial: false,
+      })
+      .mockResolvedValueOnce({
+        links: [],
+        partial: true,
+        bindingsPartial: false,
+      });
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValue({ sessions: [] });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: { listPrLinks },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'js', label: 'js' },
+    ]);
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'js', label: 'js' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+  });
+
   it('caps session page walks and keeps the stack catalog unavailable', async () => {
     let page = 0;
     const listWorkspaceSessionsPage = vi.fn().mockImplementation(async () => {

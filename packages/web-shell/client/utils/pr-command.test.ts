@@ -325,14 +325,18 @@ function createHarness(opts?: {
     workspaceGitHubResolvePullRequest,
     workspaceGitHubPullRequests,
     updateSessionMetadata,
-    ...(opts?.fallbackPrs
-      ? {
-          listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
-            sessions: [{ sessionId: 'sess-1', prs: opts.fallbackPrs }],
-          }),
-        }
-      : {}),
   }));
+  const listWorkspaceSessionsPage = opts?.fallbackPrs
+    ? vi
+        .fn()
+        .mockResolvedValueOnce({
+          sessions: [{ sessionId: 'other-session', prs: [] }],
+          nextCursor: 'cursor-2',
+        })
+        .mockResolvedValueOnce({
+          sessions: [{ sessionId: 'sess-1', prs: opts.fallbackPrs }],
+        })
+    : undefined;
   const legacyUpdateSessionMetadata = vi.fn(
     async (
       sessionId: string,
@@ -355,6 +359,7 @@ function createHarness(opts?: {
     sessionStatus,
     workspaceByCwd,
     updateSessionMetadata: legacyUpdateSessionMetadata,
+    ...(listWorkspaceSessionsPage ? { listWorkspaceSessionsPage } : {}),
   } as unknown as DaemonClient;
   const capabilities = makeCapabilities(
     opts?.features ?? [

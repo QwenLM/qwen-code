@@ -500,28 +500,31 @@ export async function executeDirectPrCommand(
         existing.number === binding.number &&
         canonicalSessionPrBindingUrl(existing.url) === bindingCanonical,
     ) === true;
-  if (!hasSameBinding(knownPrs)) {
+  if (
+    !hasSameBinding(knownPrs) &&
+    typeof client.listWorkspaceSessionsPage === 'function'
+  ) {
     try {
-      const workspaceClient = client.workspaceByCwd(
-        workspaceCwd,
-      ) as unknown as {
-        listWorkspaceSessionsPage?: (options?: {
-          pageSize?: number;
-        }) => Promise<{
-          sessions?: Array<{
-            sessionId?: string;
-            prs?: DaemonSessionPrInfo[];
-          }>;
-        }>;
-      };
-      const page = await workspaceClient.listWorkspaceSessionsPage?.({
-        pageSize: 100,
-      });
-      const stored = page?.sessions?.find(
-        (session) => session?.sessionId === sessionId,
-      )?.prs;
-      if (Array.isArray(stored) && stored.length > 0) {
-        knownPrs = [...(knownPrs ?? []), ...stored];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const result = await client.listWorkspaceSessionsPage(workspaceCwd, {
+          pageSize: 100,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+        const found = result?.sessions?.find(
+          (session) => session?.sessionId === sessionId,
+        );
+        if (found) {
+          if (Array.isArray(found.prs) && found.prs.length > 0) {
+            knownPrs = [...(knownPrs ?? []), ...found.prs];
+          }
+          break;
+        }
+        const nextCursor = result?.nextCursor;
+        if (!nextCursor || seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
       }
     } catch {
       // Live status was unavailable; proceed with the resolved binding.

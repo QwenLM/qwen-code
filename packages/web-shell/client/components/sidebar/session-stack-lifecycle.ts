@@ -14,6 +14,7 @@ import {
   isDelivery,
   prBindingIdentity,
   prRepoKey,
+  sameStackPrSnapshot,
 } from './session-stack';
 
 /**
@@ -181,7 +182,7 @@ function selectMatchedBinding(matched: StackPrInfo[]): MatchedBinding {
   const candidates: StackPrInfo[] = [];
   for (const list of byIdentity.values()) {
     const first = list[0]!;
-    if (list.some((pr) => !samePrSnapshot(first, pr))) {
+    if (list.some((pr) => !sameStackPrSnapshot(first, pr))) {
       return { ambiguous: true };
     }
     candidates.push(first);
@@ -202,7 +203,7 @@ function hasConflictingDeliverySnapshots(session: StackSession): boolean {
   }
   for (const list of byIdentity.values()) {
     const first = list[0]!;
-    if (list.some((pr) => !samePrSnapshot(first, pr))) return true;
+    if (list.some((pr) => !sameStackPrSnapshot(first, pr))) return true;
   }
   return false;
 }
@@ -351,53 +352,6 @@ function explicitEdgeHasGitEvidence(
   );
 }
 
-function normalizedBranchName(value: unknown): string {
-  const branch = nonEmpty(value);
-  return branch ? shortBranchName(branch) : '';
-}
-
-function sameActivitySnapshot(
-  first: StackPrInfo['activity'],
-  second: StackPrInfo['activity'],
-): boolean {
-  if (!first && !second) return true;
-  if (!first || !second) return false;
-  const firstSha = normalizeSha(first.headSha);
-  const secondSha = normalizeSha(second.headSha);
-  const sameHead =
-    firstSha && secondSha
-      ? sameCommit(firstSha, secondSha)
-      : firstSha === secondSha;
-  return (
-    sameHead &&
-    first.checks === second.checks &&
-    first.reviewDecision === second.reviewDecision &&
-    first.mergeable === second.mergeable
-  );
-}
-
-function declarationSnapshotKey(pr: StackPrInfo): string {
-  return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
-    pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
-  }`;
-}
-
-function samePrSnapshot(first: StackPrInfo, second: StackPrInfo): boolean {
-  const firstUrl = prBindingIdentity(first)?.url ?? first.url;
-  const secondUrl = prBindingIdentity(second)?.url ?? second.url;
-  return (
-    firstUrl === secondUrl &&
-    first.source === second.source &&
-    declarationSnapshotKey(first) === declarationSnapshotKey(second) &&
-    (first.state ?? 'open') === (second.state ?? 'open') &&
-    normalizedBranchName(first.headRefName) ===
-      normalizedBranchName(second.headRefName) &&
-    normalizedBranchName(first.baseRefName) ===
-      normalizedBranchName(second.baseRefName) &&
-    sameActivitySnapshot(first.activity, second.activity)
-  );
-}
-
 function explicitPrDependency(
   candidates: readonly StackSession[],
   target: StackSession,
@@ -467,7 +421,7 @@ function explicitPrDependency(
       const key = `${upstream.sessionId}\u0000${identity.url}`;
       const existing = seen.get(key);
       if (existing) {
-        if (samePrSnapshot(existing, pr)) continue;
+        if (sameStackPrSnapshot(existing, pr)) continue;
         matches.push({ upstream, matchedPr: pr });
         continue;
       }

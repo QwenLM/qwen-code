@@ -1000,8 +1000,8 @@ describe('shared PR repository parsing', () => {
     ['https://github.com/acme/widgets/pull/1junk', false],
     ['https://github.com/acme/widgets/pull/1/bogus', false],
     ['https://github.com/acme/widgets/pull/1/files/extra', false],
-    ['https://github.com/acme/widgets/pull/1.diff', false],
-    ['https://github.com/acme/widgets/pull/1.patch', false],
+    ['https://github.com/acme/widgets/pull/1.diff', true],
+    ['https://github.com/acme/widgets/pull/1.patch', true],
     ['ftp://github.com/acme/widgets/pull/1', false],
     ['not-a-url', false],
   ])(

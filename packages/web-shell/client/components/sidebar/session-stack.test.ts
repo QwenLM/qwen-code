@@ -157,6 +157,22 @@ describe('exact PR dependencies', () => {
     ]);
     expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
   });
+  it('deduplicates exact declarations whose upstream URL spellings are equivalent', () => {
+    const variant = {
+      ...downstream,
+      dependsOnPrs: [
+        {
+          number: 3,
+          url: 'https://www.github.com/O/R/pull/3',
+        },
+      ],
+    };
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('child', { prs: [downstream, variant] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
   it('ignores ambiguous owners and non-delivery children', () => {
     const parent = session('parent', { prs: [upstream] });
     expect(
