@@ -401,6 +401,30 @@ Managed 专用数据库 catalog 的准入，包括嵌入场景是否允许初始
 | --- | --- | --- | --- | --- |
 | `profile` | — | 字符串 | — | 未设时保留原检查。仅在无外部转发的单一可信主机和信任域上为 `qwen serve --managed` 设置 `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local`。要求兼容的启动器和服务端、`127.0.0.1` 或 `::1`、签名认证且无额外监听、Channels 或 Worker Gateway。空值、未知值、`enterprise` 和 `untrusted-saas` 均拒启。 |
 
+## `qwen.managed-agent.session-import`
+
+云端原生 JSONL 会话导入（最高支持 1 GiB）：功能开关、直传 OSS 上传分片与有效期、私有热日志边界、解析器上限、单租户并发、工作节点租约以及暂存对象垃圾回收。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `enabled` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_ENABLED` | 布尔 | `false` | 是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。 |
+| `hot-journal-max-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_BYTES` | 整数 | `16777216` | 导入时写入私有 Managed Session Journal 的活跃热上下文最大序列化字节预算，上限 32 MiB。 |
+| `hot-journal-max-turns` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_TURNS` | 整数 | `200` | 导入时写入私有 Managed Session Journal 的尾部活跃轮次上限，最高 2000 轮。 |
+| `lease-duration` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_LEASE_DURATION` | 时长 | `60s` | 每次认领授予 Hosted Harness 导入工作节点并通过心跳续约的持久化 SQL 租约时长。 |
+| `max-attempts` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_ATTEMPTS` | 整数 | `3` | 会话导入任务在可重试失败转为终态 `FAILED` 之前允许的最大认领与重试次数。 |
+| `max-concurrent-per-tenant` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_CONCURRENT_PER_TENANT` | 整数 | `2` | 单个租户同时允许处于活跃状态（`PENDING` 或 `RUNNING`）的会话导入任务并发上限。 |
+| `max-import-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_BYTES` | 整数 | `1073741824` | 单次会话导入允许的源 JSONL 文件最大字节数，最高 1 GiB（`1073741824`）。 |
+| `max-line-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_LINE_BYTES` | 整数 | `16777216` | 单行 JSONL 字节数硬上限；超长行会被流式跳过而不缓冲并计入诊断报告。默认 16 MiB（`16777216`）。 |
+| `max-records` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_RECORDS` | 整数 | `500000` | 单次会话导入扫描的 JSONL 总记录数硬上限，最高 500000 条。 |
+| `oss-key-prefix` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_OSS_KEY_PREFIX` | 字符串 | `session-imports/` | 临时存放会话导入原始 JSONL 暂存文件的对象存储键前缀。默认 `session-imports/`。 |
+| `part-size-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_PART_SIZE_BYTES` | 整数 | `16777216` | 超过 `single-put-max-bytes` 的会话导入所使用的分片上传单片大小。默认 16 MiB（`16777216`）。 |
+| `presign-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_PRESIGN_TTL` | 时长 | `15m` | 签发给客户端用于单次 PUT 或分片上传的 OSS 预签名 URL 有效期（不超过导入任务的上传截止时间）。 |
+| `retry-delay` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_RETRY_DELAY` | 时长 | `5s` | 会话导入发生可重试失败后再次允许被认领前的退避延迟时间。 |
+| `single-put-max-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_SINGLE_PUT_MAX_BYTES` | 整数 | `67108864` | 会话导入上传采用单次预签名 PUT（而非分片上传）的大小阈值。默认 64 MiB（`67108864`）。 |
+| `source-presign-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_SOURCE_PRESIGN_TTL` | 时长 | `5m` | 下发给 Hosted Harness 导入工作节点用于读取源文件的短期 OSS 预签名 GET URL 有效期。 |
+| `staging-gc-interval` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_STAGING_GC_INTERVAL` | 时长 | `5m` | `SessionImportStagingGc` 定时扫描过期未完成上传并物理清理终态任务 OSS 暂存对象的执行间隔。 |
+| `upload-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_UPLOAD_TTL` | 时长 | `1h` | 发起会话导入后允许处于 `AWAITING_UPLOAD` 状态等待上传的最长时间，超时后自动过期并进入暂存对象清理。 |
+
 ## `qwen.managed-agent.session-resource-gc`
 
 可选的纯 MySQL 已退役 Session 资源回收，支持 SQL 轮询和 RocketMQ 唤醒。

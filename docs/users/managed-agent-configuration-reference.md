@@ -401,6 +401,30 @@ Optional startup admission, not isolation certification.
 | --- | --- | --- | --- | --- |
 | `profile` | — | string | — | Unset preserves existing checks. Set `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local` on `qwen serve --managed` only for one trusted host and domain without external forwarding. Requires a compatible launcher and server, `127.0.0.1` or `::1`, signed authentication and no extra listeners, Channels or Worker Gateway. Empty, unknown, `enterprise` and `untrusted-saas` values refuse startup. |
 
+## `qwen.managed-agent.session-import`
+
+Cloud-native JSONL Session import (up to 1 GiB): feature switch, direct-to-OSS upload sizing and TTLs, hot private-journal bounds, parser limits, per-tenant concurrency, worker leases, and staging garbage collection.
+
+| Property | Variable | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `enabled` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_ENABLED` | boolean | `false` | Whether cloud-native JSONL Session import is enabled. Defaults to false. Requires both `qwen.managed-agent.session-store.enabled=true` and configured object storage (`qwen.managed-agent.object-storage.enabled=true`). See the [Cloud Managed Agent JSONL Session Import design](../design/2026-12-19-managed-cloud-jsonl-session-import.md). |
+| `hot-journal-max-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_BYTES` | integer | `16777216` | Maximum serialized byte budget for the hot active window written into the private Managed Session Journal during import, up to 32 MiB. |
+| `hot-journal-max-turns` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_TURNS` | integer | `200` | Maximum number of trailing turns retained in the private Managed Session Journal during import, up to 2000. |
+| `lease-duration` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_LEASE_DURATION` | duration | `60s` | Duration of the durable SQL lease granted to a Hosted Harness worker per claim and renewed on each heartbeat. |
+| `max-attempts` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_ATTEMPTS` | integer | `3` | Maximum claim/retry attempts allowed for a Session import before a retryable failure transitions to terminal `FAILED`. |
+| `max-concurrent-per-tenant` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_CONCURRENT_PER_TENANT` | integer | `2` | Maximum number of active (`PENDING` or `RUNNING`) Session imports admitted concurrently per tenant. |
+| `max-import-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_BYTES` | integer | `1073741824` | Maximum accepted source JSONL byte size per Session import, up to 1 GiB (`1073741824`). |
+| `max-line-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_LINE_BYTES` | integer | `16777216` | Hard cap on a single JSONL line's byte length; longer lines are streamed past without buffering and recorded in diagnostics. Defaults to 16 MiB (`16777216`). |
+| `max-records` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_RECORDS` | integer | `500000` | Hard cap on total JSONL records scanned per Session import, up to 500000. |
+| `oss-key-prefix` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_OSS_KEY_PREFIX` | string | `session-imports/` | Object-storage key prefix under which temporary Session import staging blobs are created. Defaults to `session-imports/`. |
+| `part-size-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_PART_SIZE_BYTES` | integer | `16777216` | Fixed byte size per multipart upload chunk for Session imports exceeding `single-put-max-bytes`. Defaults to 16 MiB (`16777216`). |
+| `presign-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_PRESIGN_TTL` | duration | `15m` | Lifetime of presigned OSS PUT URLs issued to clients for single-PUT and multipart upload parts (capped at the import's upload deadline). |
+| `retry-delay` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_RETRY_DELAY` | duration | `5s` | Backoff delay applied before a retryably failed Session import becomes eligible for re-claim. |
+| `single-put-max-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_SINGLE_PUT_MAX_BYTES` | integer | `67108864` | Size threshold below or equal to which Session import uploads use a single presigned OSS PUT instead of multipart upload. Defaults to 64 MiB (`67108864`). |
+| `source-presign-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_SOURCE_PRESIGN_TTL` | duration | `5m` | Lifetime of short-lived presigned OSS GET URLs passed to Hosted Harness import workers. |
+| `staging-gc-interval` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_STAGING_GC_INTERVAL` | duration | `5m` | Interval between scheduled passes of `SessionImportStagingGc` that expire abandoned uploads and physically delete terminal staging objects. |
+| `upload-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_UPLOAD_TTL` | duration | `1h` | How long an initiated Session import stays in `AWAITING_UPLOAD` before expiring and becoming eligible for staging cleanup. |
+
 ## `qwen.managed-agent.session-resource-gc`
 
 Optional collection of retired MySQL-only Session resources with SQL polling and RocketMQ wakeups.

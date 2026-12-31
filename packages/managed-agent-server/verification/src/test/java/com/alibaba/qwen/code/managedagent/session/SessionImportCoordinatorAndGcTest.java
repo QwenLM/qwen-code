@@ -1,0 +1,319 @@
+package com.alibaba.qwen.code.managedagent.session;
+
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ImportRecord;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.InitiateCommand;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.StartSessionSpec;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionImportStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.session.SessionImportServiceTest.InMemoryMultipartObjectStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class SessionImportCoordinatorAndGcTest {
+    private static final String TENANT = "tenant-coord";
+    private static final String ACTOR = "actor-coord";
+    private static final String DIGEST = "sha256:" + "a".repeat(64);
+    private static final List<String> BASE_FEATURES = List.of(
+            "work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+            "holder-channel/1", "event-ingest/1", "first-placement/1");
+    private static final List<String> IMPORT_FEATURES = List.of(
+            "work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+            "holder-channel/1", "event-ingest/1", "first-placement/1",
+            SessionImportWorkSource.FEATURE);
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final JsonNode CAPABILITIES = JSON.createObjectNode().put("v", 1);
+
+    private JdbcSessionImportStore store;
+    private InMemoryMultipartObjectStore objects;
+    private ManagedAgentProperties properties;
+    private WriterCredentialPolicy credentials;
+    private SessionImportStagingGc stagingGc;
+    private SessionImportCoordinator coordinator;
+    private HarnessConnector harness;
+    private HarnessWorkPoll workPoll;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        var ds = new SingleConnectionDataSource(
+                "jdbc:h2:mem:session-import-coord-" + UUID.randomUUID()
+                        + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+                "sa", "", true);
+        ManagedSchema.initialize(ds);
+        var jdbc = new JdbcTemplate(ds);
+        var txManager = new DataSourceTransactionManager(ds);
+
+        properties = new ManagedAgentProperties();
+        properties.getHarness().setToken("harness-token");
+        properties.getHarness().setCapabilityDigest(DIGEST);
+        properties.getSessionStore().setEnabled(true);
+        properties.getSessionStore().setBaseUrl("http://127.0.0.1:8080");
+        properties.getSessionStore().setWorkspaceId("default-ws");
+        properties.getSessionStore().setBindingKey("0123456789abcdef0123456789abcdef");
+        properties.getSessionImport().setEnabled(true);
+        properties.getSessionImport().setLeaseDuration(Duration.ofSeconds(60));
+        properties.getSessionImport().setRetryDelay(Duration.ZERO);
+        properties.getSessionImport().setMaxAttempts(3);
+
+        objects = new InMemoryMultipartObjectStore();
+        store = new JdbcSessionImportStore(jdbc, txManager, JSON, objects, properties);
+        credentials = new WriterCredentialPolicy(properties);
+        stagingGc = new SessionImportStagingGc(store, providerOf(objects), properties, JSON);
+        coordinator = new SessionImportCoordinator(
+                store, providerOf(objects), providerOf(null), credentials, properties,
+                JSON, providerOf(stagingGc), Clock.systemUTC());
+
+        var placements = mock(HarnessPlacementStore.class);
+        var requests = mock(HarnessRequestStore.class);
+        var boots = mock(HarnessBootLeaseStore.class);
+        harness = mock(HarnessConnector.class);
+        when(harness.acceptsWorkPullClaims("pod-1", "boot-1")).thenReturn(true);
+        when(harness.acceptsWorkPullReoffers("pod-1", "boot-1")).thenReturn(true);
+
+        workPoll = new HarnessWorkPoll(placements, requests, boots, harness, properties);
+        workPoll.useSessionImports(coordinator);
+    }
+
+    @AfterEach
+    void tearDown() {
+        workPoll.shutdown();
+    }
+
+    @Test
+    void dispatchesOnlyToCapableNonDrainingPollersAndHandlesReplies() throws Exception {
+        String importId = "imp_coord_001";
+        String sessionId = UUID.randomUUID().toString();
+        String stagingKey = "session-imports/" + TENANT + "/" + importId + "/file.jsonl";
+        byte[] content = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        objects.putIfAbsent(stagingKey, content);
+        seedQueuedImport(importId, sessionId, "ws-1", stagingKey, content.length, null);
+
+        // Invalid freeImportSlots rejected at poll authentication.
+        assertThatThrownBy(() -> workPoll.poll("harness-token", new HarnessWorkPoll.Poll(
+                "pod-1", "boot-1", DIGEST, IMPORT_FEATURES, 0, 0, CAPABILITIES, 0, null, null, null, -1)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code").isEqualTo("harness_work_poller_refused");
+
+        // Poller without hosted-session-import/1 feature receives nothing.
+        var noFeatureReply = workPoll.poll("harness-token", new HarnessWorkPoll.Poll(
+                "pod-1", "boot-1", DIGEST, BASE_FEATURES, 0, 0, CAPABILITIES, 0, null, null, null, 2))
+                .get(5, TimeUnit.SECONDS);
+        assertThat(noFeatureReply.requests()).isEmpty();
+
+        // Draining poller receives nothing.
+        ManagedOpsAuditPort audit = mock(ManagedOpsAuditPort.class);
+        when(audit.isHarnessDraining("pod-1")).thenReturn(true);
+        workPoll.configureOpsAuditPort(audit);
+        var drainingReply = workPoll.poll("harness-token", new HarnessWorkPoll.Poll(
+                "pod-1", "boot-1", DIGEST, IMPORT_FEATURES, 0, 0, CAPABILITIES, 0, null, null, null, 2))
+                .get(5, TimeUnit.SECONDS);
+        assertThat(drainingReply.requests()).isEmpty();
+
+        // Healthy capable poller receives POST /internal/hosted-session-imports/start.
+        when(audit.isHarnessDraining("pod-1")).thenReturn(false);
+        var reply = workPoll.poll("harness-token", new HarnessWorkPoll.Poll(
+                "pod-1", "boot-1", DIGEST, IMPORT_FEATURES, 0, 0, CAPABILITIES, 0, null, null, null, 2))
+                .get(5, TimeUnit.SECONDS);
+        assertThat(reply.requests()).hasSize(1);
+        HarnessWorkPoll.RequestItem item = reply.requests().getFirst();
+        assertThat(item.sessionId()).isNull();
+        assertThat(item.method()).isEqualTo("POST");
+        assertThat(item.path()).isEqualTo(SessionImportWorkSource.START_PATH);
+        assertThat(item.requestId()).isEqualTo("impdisp_" + importId + "_1");
+
+        JsonNode body = JSON.readTree(item.body());
+        assertThat(body.path("importId").asText()).isEqualTo(importId);
+        assertThat(body.path("tenantId").asText()).isEqualTo(TENANT);
+        assertThat(body.path("workspaceId").asText()).isEqualTo("ws-1");
+        assertThat(body.path("sessionId").asText()).isEqualTo(sessionId);
+        assertThat(body.path("claimGeneration").asLong()).isEqualTo(1L);
+        assertThat(body.path("importToken").asText()).isEqualTo(credentials.sessionImportToken(TENANT, importId, 1L));
+        assertThat(body.path("store").path("writerId").asText()).isEqualTo("boot-1");
+        assertThat(body.path("store").path("writerToken").asText())
+                .isEqualTo(credentials.issue(TENANT, "ws-1", sessionId));
+        assertThat(body.path("lifecycleAuthority").path("operationId").asText()).isEqualTo(importId);
+        assertThat(body.path("lifecycleAuthority").path("claimGeneration").asLong()).isEqualTo(1L);
+        assertThat(body.path("source").path("url").asText()).contains(stagingKey);
+        assertThat(body.path("source").path("internalSourcePath").asText())
+                .isEqualTo("/internal/managed-session-store/v1/session-imports/" + importId + "/source");
+        assertThat(body.path("source").path("byteLength").asLong()).isEqualTo(content.length);
+
+        // Parked poller advertising freeImportSlots=0 is refreshed immediately when 202 reply lands.
+        CompletableFuture<HarnessWorkPoll.Reply> parked = workPoll.poll("harness-token", new HarnessWorkPoll.Poll(
+                "pod-1", "boot-1", DIGEST, IMPORT_FEATURES, 0, 10_000, CAPABILITIES, 0, null, null, null, 0));
+        workPoll.reply("harness-token", item.requestId(),
+                new HarnessWorkPoll.RequestReply(TENANT, "pod-1", "boot-1", 202, Map.of(), new byte[0]));
+        assertThat(parked.get(3, TimeUnit.SECONDS).requests()).isEmpty();
+        assertThat(store.findById(TENANT, importId).orElseThrow().state()).isEqualTo("RUNNING");
+
+        // A 503 rejection releases the claim back to PENDING immediately for re-claim.
+        String import2 = "imp_coord_002";
+        String session2 = UUID.randomUUID().toString();
+        String key2 = "session-imports/" + TENANT + "/" + import2 + "/file.jsonl";
+        objects.putIfAbsent(key2, content);
+        seedQueuedImport(import2, session2, null, key2, content.length, null);
+
+        var reply2 = workPoll.poll("harness-token", new HarnessWorkPoll.Poll(
+                "pod-1", "boot-1", DIGEST, IMPORT_FEATURES, 0, 0, CAPABILITIES, 0, null, null, null, 1))
+                .get(5, TimeUnit.SECONDS);
+        assertThat(reply2.requests()).hasSize(1);
+        JsonNode body2 = JSON.readTree(reply2.requests().getFirst().body());
+        // Unbound session falls back to session-store.workspace-id.
+        assertThat(body2.path("workspaceId").asText()).isEqualTo("default-ws");
+
+        workPoll.reply("harness-token", reply2.requests().getFirst().requestId(),
+                new HarnessWorkPoll.RequestReply(TENANT, "pod-1", "boot-1", 503, Map.of(), new byte[0]));
+        ImportRecord released = store.findById(TENANT, import2).orElseThrow();
+        assertThat(released.state()).isEqualTo("PENDING");
+        assertThat(released.claimOwner()).isNull();
+        assertThat(store.hasDueImports()).isTrue();
+    }
+
+    @Test
+    void stagingGcExpiresAbandonedUploadsAbortsMultipartAndRetriesOnTransientStorageFailure() throws Exception {
+        String keyExpired = "session-imports/" + TENANT + "/imp_gc_exp/file.jsonl";
+        String uploadId = objects.initiateMultipartUpload(keyExpired);
+        objects.putIfAbsent(keyExpired, "partial".getBytes(StandardCharsets.UTF_8));
+        String reqJson = JSON.writeValueAsString(Map.of(
+                "stagingKey", keyExpired,
+                "uploadMode", "multipart",
+                "multipartUploadId", uploadId));
+        store.initiate(new InitiateCommand(
+                "imp_gc_exp", TENANT, ACTOR, null, "idem-gc-1", "sha256:gc1", reqJson, 1L, 4));
+
+        AtomicBoolean failDelete = new AtomicBoolean(true);
+        ToolPublicationObjectStore flakyObjects = new ToolPublicationObjectStore() {
+            @Override
+            public void putIfAbsent(String key, byte[] bytes) {
+                objects.putIfAbsent(key, bytes);
+            }
+
+            @Override
+            public void abortMultipartUpload(String key, String id) {
+                objects.abortMultipartUpload(key, id);
+            }
+
+            @Override
+            public void deleteIfPresent(String key) {
+                if (failDelete.get()) {
+                    throw new ToolPublicationStorageException(
+                            ToolPublicationStorageException.Reason.FAILURE, new IllegalStateException("transient"));
+                }
+                objects.deleteIfPresent(key);
+            }
+
+            @Override
+            public InputStream open(String key) {
+                return objects.open(key);
+            }
+
+            @Override
+            public InputStream openRange(String key, long offset, long length, Runnable guard) {
+                return objects.openRange(key, offset, length, guard);
+            }
+
+            @Override
+            public void validateConfiguration() {
+            }
+        };
+        var flakyGc = new SessionImportStagingGc(store, providerOf(flakyObjects), properties, JSON);
+
+        // First sweep expires the operation, attempts cleanup, fails on delete -> stays candidate.
+        assertThat(flakyGc.sweep()).isZero();
+        assertThat(store.findById(TENANT, "imp_gc_exp").orElseThrow().state()).isEqualTo("EXPIRED");
+        assertThat(store.findStagingCleanupCandidates(10)).hasSize(1);
+
+        // Second sweep succeeds -> aborts multipart, deletes staging key, marks cleaned.
+        failDelete.set(false);
+        assertThat(flakyGc.sweep()).isEqualTo(1);
+        assertThat(store.findStagingCleanupCandidates(10)).isEmpty();
+        assertThat(objects.blobs).doesNotContainKey(keyExpired);
+    }
+
+    private void seedQueuedImport(String importId, String sessionId, String workspaceId,
+            String stagingKey, long bytes, String uploadId) throws Exception {
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("agentId", "qwen-code");
+        req.put("pinnedAgentRevision", "1");
+        req.put("stagingKey", stagingKey);
+        req.put("uploadMode", uploadId == null ? "single_put" : "multipart");
+        req.put("expectedBytes", bytes);
+        if (workspaceId != null) {
+            req.put("workspaceId", workspaceId);
+            req.put("cwdRelative", ".");
+        }
+        if (uploadId != null) {
+            req.put("multipartUploadId", uploadId);
+        }
+        store.initiate(new InitiateCommand(
+                importId, TENANT, ACTOR, workspaceId, "idem-" + importId,
+                "sha256:" + importId, JSON.writeValueAsString(req),
+                System.currentTimeMillis() + 3_600_000L, 10));
+        ContextBinding binding = workspaceId == null
+                ? null : new ContextBinding(TENANT, workspaceId, 1L, "storage-0", ".", "cfg", 1L);
+        store.startImport(TENANT, ACTOR, importId, new StartSessionSpec(
+                sessionId, "qwen-code", "1", null, "Title", "default",
+                workspaceId == null ? null : "hosted-workspace-files/1",
+                ACTOR, ACTOR, false, binding,
+                binding == null ? null : "cfg", binding == null ? null : "pol",
+                null, null, null, null, null, false, "sha256:start-" + importId, bytes, null));
+    }
+
+    private static <T> ObjectProvider<T> providerOf(T instance) {
+        return new ObjectProvider<>() {
+            @Override
+            public T getObject(Object... args) {
+                return instance;
+            }
+
+            @Override
+            public T getIfAvailable() {
+                return instance;
+            }
+
+            @Override
+            public T getIfUnique() {
+                return instance;
+            }
+
+            @Override
+            public T getObject() {
+                return instance;
+            }
+        };
+    }
+}

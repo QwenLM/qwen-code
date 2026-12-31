@@ -362,6 +362,18 @@ public class JdbcSessionImportStore implements SessionImportStore {
         return transactions.execute(status -> claimDueLocked(claimOwner, leaseDurationMs, limit));
     }
 
+    @Override
+    public boolean hasDueImports() {
+        long now = databaseNow();
+        return !jdbc.queryForList(
+                "SELECT 1 FROM ma_operation WHERE operation_kind = 'SESSION_IMPORT'"
+                        + " AND state IN ('PENDING', 'RUNNING')"
+                        + " AND phase IN ('QUEUED', 'INDEXING', 'INGESTING_PUBLIC', 'INGESTING_JOURNAL', 'FINALIZING')"
+                        + " AND (claim_until IS NULL OR claim_until <= ?)"
+                        + " AND available_at <= ? LIMIT 1",
+                Integer.class, now, now).isEmpty();
+    }
+
     private List<ClaimedImport> claimDueLocked(String claimOwner, long leaseDurationMs, int limit) {
         long now = databaseNow();
         String lockClause = JdbcLockClauses.isH2(jdbc) ? " FOR UPDATE" : " FOR UPDATE SKIP LOCKED";
