@@ -4,7 +4,7 @@
 
 ## Scope and design
 
-The static square identifies Stop but gives no motion feedback during quiet turns. Reuse the sidebar running-status `RunningRingIcon`, centered on the button around the stationary square: a faint full track and a 42% round-capped arc in `currentColor`, 1.5px wide. In the default layout, the SVG box extends 2px past each side of the desktop button and fits within the mobile touch target. The visible stroke stays inside the button fill. Rotate only the ring every 2.2s. Target the icon because loading shares the button style. Hide the ring while Esc confirmation is armed; forced colors keeps it visible with `ButtonText`. Keep cancellation, session state, and other actions unchanged.
+The static square identifies Stop but gives no motion feedback during quiet turns. Reuse the shared `RunningRingIcon` in `components/ui`, centered on the button around the stationary square: a faint full track and a 42% round-capped arc in `currentColor`, 1.5px wide. In the default layout, the SVG box extends 2px past each side of the desktop button and fits within the mobile touch target. The visible stroke stays inside the button fill. Rotate only the ring every 2.2s. Target the icon because loading shares the button style. Hide the ring while Esc confirmation is armed; forced colors keeps it visible with `ButtonText`. Keep cancellation, session state, and other actions unchanged.
 
 ## Acceptance
 

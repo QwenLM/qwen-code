@@ -571,7 +571,8 @@ public final class ApiModels {
         }
     }
 
-    public record WebShellSessionOptionsRequest(@NotBlank @Size(max = 128) String agentId) {
+    public record WebShellSessionOptionsRequest(@NotBlank @Size(max = 128) String agentId,
+            @Size(min = 1, max = 128) String workspaceId) {
     }
 
     public record WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,

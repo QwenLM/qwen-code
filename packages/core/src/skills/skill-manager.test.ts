@@ -111,8 +111,11 @@ const TSX_FM =
 const fsError = (message: string, code: string) =>
   Object.assign(new Error(message), { code });
 const managerWith = (params: Parameters<typeof makeFakeConfig>[0]) => {
-  const config = makeFakeConfig(params);
-  vi.spyOn(config, 'getProjectRoot').mockReturnValue(TEST_PROJECT_ROOT);
+  const config = makeFakeConfig({
+    targetDir: TEST_PROJECT_ROOT,
+    cwd: TEST_PROJECT_ROOT,
+    ...params,
+  });
   return new SkillManager(config);
 };
 const fakeExt = (name: string, fields: Partial<Extension> = {}): Extension => ({
@@ -168,8 +171,10 @@ describe('SkillManager', () => {
     // Storage.getGlobalQwenDir(), which needs os.homedir().
     vi.mocked(os.homedir).mockReturnValue(TEST_HOME);
     vi.mocked(os.tmpdir).mockReturnValue('/tmp');
-    mockConfig = makeFakeConfig({});
-    vi.spyOn(mockConfig, 'getProjectRoot').mockReturnValue(TEST_PROJECT_ROOT);
+    mockConfig = makeFakeConfig({
+      targetDir: TEST_PROJECT_ROOT,
+      cwd: TEST_PROJECT_ROOT,
+    });
     vi.clearAllMocks();
 
     // Route each fixture's YAML to a result by its content.
