@@ -53,6 +53,8 @@ export QWEN_CODE_EXECUTION_POLICY_TEMP_CWD_SUBDIR=scratch
 
 - `FILESYSTEM` defaults to `read-only`. `BWRAP_PATH` defaults to `/usr/bin/bwrap`.
   All keys use the `QWEN_CODE_EXECUTION_POLICY_` prefix.
+- `MASKED_PATHS` takes a JSON array of existing, canonical absolute paths, for example `["/srv/app/private.txt","/srv/app/internal"]`. Use `maskedPaths` in an explicit enabled policy. Linux commands see an empty read-only directory or a file backed by `/dev/null` that returns EOF or denies access. Missing paths, symlinks, multiply linked files and overlapping mounts stop launch. Keep sources and their parents stable. Enabling masks requires Linux even when the explicit policy permits fallback.
+  Masks apply only at the specified paths inside wrapped commands. They do not change model context, file tools, inherited descriptors, alternate mounts or access through other processes. Keep secrets outside the command environment and enforce process isolation separately.
 - `WRITABLE_PATHS` grants existing absolute files or directories.
   `TEMP_DIR` specifies absolute temporary storage. The relative temporary
   setting takes precedence. Lists use the platform delimiter or a comma.

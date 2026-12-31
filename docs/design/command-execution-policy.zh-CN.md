@@ -27,6 +27,8 @@ export QWEN_CODE_EXECUTION_POLICY_TEMP_CWD_SUBDIR=scratch
 ```
 
 - 所有配置使用 `QWEN_CODE_EXECUTION_POLICY_` 前缀。`FILESYSTEM` 默认值为 `read-only`，`BWRAP_PATH` 默认值为 `/usr/bin/bwrap`。
+- `MASKED_PATHS` 接收 JSON 数组，填写已有的规范绝对路径，例如 `["/srv/app/private.txt","/srv/app/internal"]`。显式启用的策略使用 `maskedPaths`。Linux 命令看到空的只读目录，文件由 `/dev/null` 覆盖，读取为空或被拒绝。路径缺失、软链接、多硬链接文件或挂载重叠时拒绝启动。宿主应保持源路径及其父目录稳定。指定屏蔽路径后即使允许回退也需要 Linux。
+  此选项只影响受控命令中的指定路径。模型上下文、内置文件工具、继承的文件描述符、其他挂载和进程访问须单独控制。敏感材料应留在命令环境之外。
 - `WRITABLE_PATHS` 授权已存在的绝对文件或目录。`TEMP_DIR` 指定绝对临时目录，相对临时目录配置优先。列表使用平台分隔符或逗号。
 - 启动器先检查前缀、拒绝授权路径中的软链接和重叠挂载、校验静态输入，再创建相对产物目录和临时目录。配置临时挂载时，`TMPDIR`、`TEMP` 和 `TMP` 均指向 `/tmp`。若工作区或产物挂载位于 `/tmp` 下，启动器会拒绝执行，避免原目录被遮挡。
 - 本地 Shell、PTY、Monitor、Hook 和托管命令在创建进程前包装可执行程序。启用策略时，Shell 跳过进程内编辑和宿主 Git 归因，关闭命令型状态栏与相关 PR 探测。部分命令可能需要确认。直接父进程退出时，已包装的命令也会结束。分离运行的 Hook 监督进程可以在 CLI 退出后继续运行。

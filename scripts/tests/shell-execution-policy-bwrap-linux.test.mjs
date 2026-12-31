@@ -21,10 +21,23 @@ test('Bubblewrap lets Python write session artifacts and /tmp while keeping inpu
   const input = path.join(cwd, 'input.txt');
   await writeFile(input, '42');
 
+  const instruction = path.join(cwd, 'instruction.txt');
+  const config = path.join(cwd, 'config');
+  const nested = path.join(config, 'internal.txt');
+  await mkdir(config);
+  await writeFile(instruction, 'private instruction');
+  await writeFile(nested, 'private config');
   const script = `
 import errno
 from pathlib import Path
 
+# A nodev bind may deny the open instead of returning EOF.
+try:
+    assert Path('instruction.txt').read_bytes() == b''
+except PermissionError as error:
+    assert error.errno == errno.EACCES
+assert list(Path('config').iterdir()) == []
+assert not Path('config/internal.txt').exists()
 source = Path('input.txt')
 value = int(source.read_text())
 root = Path.cwd().parent
@@ -50,6 +63,7 @@ else:
       filesystem: 'read-only',
       sessionRoot,
       writablePaths: [],
+      maskedPaths: [instruction, config],
       writableCwdSubdirs: ['artifacts'],
       tempCwdSubdir: 'scratch',
       failClosed: true,
@@ -60,6 +74,8 @@ else:
     env: wrapped.env,
     timeout: 10_000,
   });
+  assert.equal(await readFile(instruction, 'utf8'), 'private instruction');
+  assert.equal(await readFile(nested, 'utf8'), 'private config');
   assert.equal(await readFile(input, 'utf8'), '42');
   assert.equal(
     await readFile(path.join(sessionRoot, 'artifacts', 'result.txt'), 'utf8'),
