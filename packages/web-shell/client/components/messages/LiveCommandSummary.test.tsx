@@ -233,25 +233,75 @@ it('drops stale running snapshots and does not bind hidden task ids', async () =
   expect(button.textContent).toContain('npm run build');
 });
 
+it('keeps an in-flight runtime sample across task snapshot refreshes', async () => {
+  const pending = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime.mockReset().mockReturnValueOnce(pending.promise);
+  await renderWait([build]);
+  expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+  await renderWait([{ ...build }]);
+  await act(async () => {
+    pending.resolve(runtime);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 3s ago',
+  );
+  expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the task binding when only control characters were escaped', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  const button = await renderWait(tasks, `Wait for ${BUILD_ID}\u200f`);
+  expect(button.textContent).toContain('npm run build · Running');
+  expect(button.textContent).not.toContain('Session background');
+});
+
+it('treats legacy tasks without isBackgrounded as background shells', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const legacy = { ...build };
+  delete legacy.isBackgrounded;
+  let button = await renderWait([legacy], `Wait for ${BUILD_ID}`);
+  expect(button.textContent).toContain('npm run build · Running');
+  button = await renderWait([legacy], 'Wait for build');
+  expect(button.textContent).toContain(
+    'Session background · npm run build · Running',
+  );
+});
+
 it('ignores stale replies, mismatched sessions and empty output', async () => {
   const pending = Promise.withResolvers<typeof runtime>();
+  const task2 = { ...build, id: OTHER_ID };
+  const task3 = { ...build, id: 'bg_3c4d5e6f' };
+  const task4 = { ...build, id: 'bg_4d5e6f7a' };
   getTaskRuntime
     .mockReset()
     .mockReturnValueOnce(pending.promise)
-    .mockResolvedValueOnce({ ...runtime, sessionId: 'other' })
     .mockResolvedValueOnce({
       ...runtime,
+      taskId: task2.id,
+      sessionId: 'other',
+    })
+    .mockResolvedValueOnce({
+      ...runtime,
+      taskId: task3.id,
       runtime: { outputBytes: 0, outputAgeMs: 9000 },
     })
     .mockRejectedValueOnce(new Error('offline'));
-  const button = await renderWait([build]);
-  await renderWait([{ ...build }]);
+  await renderWait([build]);
+  await renderWait([task2]);
   await act(async () => pending.resolve(runtime));
-  expect(button.textContent).not.toContain('Last output');
-  await renderWait([{ ...build }]);
-  expect(button.textContent).not.toContain('Last output');
-  await renderWait([{ ...build }]);
-  expect(button.textContent).not.toContain('Last output');
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+  await renderWait([task3]);
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+  await renderWait([task4]);
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
   expect(getTaskRuntime).toHaveBeenCalledTimes(4);
 });
 

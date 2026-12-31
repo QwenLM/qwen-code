@@ -169,6 +169,12 @@ export function useShellDetailsValue({
     return map;
   }, [tasks]);
 
+  const snapshotRef = useRef({ tasks, at: Date.now() });
+  if (snapshotRef.current.tasks !== tasks) {
+    snapshotRef.current = { tasks, at: Date.now() };
+  }
+  const snapshotAt = snapshotRef.current.at;
+
   const taskMapRef = useRef(taskMap);
   taskMapRef.current = taskMap;
   const sessionIdRef = useRef(sessionId);
@@ -209,11 +215,19 @@ export function useShellDetailsValue({
       getTask,
       canOpen: Boolean(onOpenShell),
       sessionId,
-      snapshotAt: Date.now(),
+      snapshotAt,
       getTaskRuntime: sessionActions.getTaskRuntime,
       runningShells: Array.from(taskMap.values()).filter(
-        (task) => task.isBackgrounded && task.status === 'running',
+        (task) => task.isBackgrounded !== false && task.status === 'running',
       ),
     };
-  }, [getTask, onOpen, onOpenShell, sessionActions, sessionId, taskMap]);
+  }, [
+    getTask,
+    onOpen,
+    onOpenShell,
+    sessionActions,
+    sessionId,
+    snapshotAt,
+    taskMap,
+  ]);
 }

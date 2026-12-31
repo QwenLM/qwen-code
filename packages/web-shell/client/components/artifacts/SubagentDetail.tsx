@@ -181,12 +181,14 @@ function SubagentDetailContent({
     () => hasActiveTaskActivity(messages, { workflowsEnabled }),
     [messages, workflowsEnabled],
   );
+  // Trigger an initial tasks snapshot so cold-restored transcripts can still
+  // resolve background-shell waits whose launch call is outside the tail.
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
     taskActivityActive,
     tasksSupported && connection.status === 'connected',
-    0,
+    1,
     workflowsEnabled,
   );
   const shellDetails = useShellDetailsValue({

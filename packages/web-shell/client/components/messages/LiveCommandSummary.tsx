@@ -134,7 +134,12 @@ function WaitActivity({
   const { t } = useI18n();
   const context = useShellDetails();
   const details = enabled ? context : undefined;
-  const { sessionId, getTaskRuntime, runningShells = [] } = details ?? {};
+  const {
+    sessionId,
+    getTaskRuntime,
+    runningShells = [],
+    snapshotAt,
+  } = details ?? {};
   const matched = reason?.match(/\bbg_[0-9a-f]{8}\b/g);
   const ids = matched ? [...new Set(matched)] : undefined;
   const task = ids
@@ -145,7 +150,10 @@ function WaitActivity({
       ? runningShells[0]
       : undefined;
   const running =
-    task?.isBackgrounded && task.status === 'running' ? task : undefined;
+    task && task.isBackgrounded !== false && task.status === 'running'
+      ? task
+      : undefined;
+  const runningId = running?.id;
   const { id, startTime, command } = running ?? {};
   const source = useMemo(
     () => ({
@@ -166,9 +174,9 @@ function WaitActivity({
   }>();
 
   useEffect(() => {
-    if (!running || !sessionId || !getTaskRuntime || document.hidden) return;
+    if (!runningId || !sessionId || !getTaskRuntime || document.hidden) return;
     let disposed = false;
-    void getTaskRuntime(running.id, {
+    void getTaskRuntime(runningId, {
       tailBytes: source.parse ? buildTailBytes : 1,
     })
       .then((result) => {
@@ -176,7 +184,7 @@ function WaitActivity({
         const { runtime } = result;
         setSample(
           result.sessionId === sessionId &&
-            result.taskId === running.id &&
+            result.taskId === runningId &&
             runtime?.outputBytes &&
             runtime.outputAgeMs !== undefined
             ? {
@@ -193,7 +201,7 @@ function WaitActivity({
     return () => {
       disposed = true;
     };
-  }, [getTaskRuntime, source, running, sessionId]);
+  }, [getTaskRuntime, runningId, sessionId, snapshotAt, source]);
 
   const timer = <WaitTrack fraction={fraction} />;
 
@@ -222,7 +230,7 @@ function WaitActivity({
       ) : (
         timer
       )}
-      {task?.isBackgrounded ? (
+      {task && task.isBackgrounded !== false ? (
         <span className={styles.activity}>
           {!ids && `${background} · `}
           <MachineText>{describeCommand(task.command).core}</MachineText>
@@ -259,8 +267,11 @@ export function LiveCommandSummary({
           seconds === undefined
             ? getShellToolSemanticDescription(tool)
             : getWaitReason(tool);
-        const formattedDescription = description
-          ? sanitizeControlChars(truncateText(description, 120))
+        const truncatedDescription = description
+          ? truncateText(description, 120)
+          : undefined;
+        const formattedDescription = truncatedDescription
+          ? sanitizeControlChars(truncatedDescription)
           : undefined;
         const inlineCommand = !formattedDescription && seconds === undefined;
         const showSecondaryRow =
@@ -323,7 +334,8 @@ export function LiveCommandSummary({
                   reason={formattedDescription}
                   enabled={
                     commands.length === 1 &&
-                    formattedDescription === description
+                    description !== undefined &&
+                    truncatedDescription === description
                   }
                   now={now}
                   fraction={seconds ? Math.min(1, elapsed / seconds) : 1}
