@@ -745,6 +745,41 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.querySelector('pre')?.textContent).toBe('review');
   });
 
+  it('keeps a recognized Skill identifier when an unrelated Query preview row is present', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-query-row',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'tool_call',
+            title: 'Tool',
+            status: 'completed',
+            rawInput: {
+              name: 'skill',
+              arguments: { skill: 'review', args: 'PRIVATE_ARGUMENT' },
+            },
+            preview: {
+              kind: 'key_value',
+              rows: [
+                { label: 'Query', value: 'PRIVATE_QUERY' },
+                { label: 'name', value: 'skill' },
+              ],
+            },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(
+      /PRIVATE_ARGUMENT|PRIVATE_QUERY|PRIVATE_SKILL_BODY/,
+    );
+    expect(container.querySelector('pre')?.textContent).toBe('review');
+  });
+
   it('restores a native Skill identifier with an unrelated generic preview', () => {
     const { container } = render(
       <WebShellTranscript
