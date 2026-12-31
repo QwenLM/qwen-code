@@ -361,6 +361,18 @@ describe('extension tests', () => {
     });
   }
 
+  it('rejects immutable installs before creating a directory or requesting consent', async () => {
+    vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+    fs.rmdirSync(userExtensionsDir);
+    const { manager } = await ready();
+    const consent = vi.fn(async () => {});
+    await expect(
+      manager.installExtension(localSource(tempWorkspaceDir), consent),
+    ).rejects.toThrow('Immutable extension store');
+    expect(consent).not.toHaveBeenCalled();
+    expect(fs.existsSync(userExtensionsDir)).toBe(false);
+  });
+
   const addExt = (options: Parameters<typeof createExtension>[0] = {}) =>
     createExtension({ extensionsDir: userExtensionsDir, ...options });
   const addPlugin = (name: string, version?: string) =>

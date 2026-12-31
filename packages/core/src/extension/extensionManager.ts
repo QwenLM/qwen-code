@@ -691,6 +691,7 @@ export class ExtensionManager {
   }
 
   private beginMutation(operation: string): () => void {
+    this.extensionStore.assertWritable();
     bumpExtensionMutationEpoch();
     const id = ++this.nextMutationId;
     this.emitMutation({ id, phase: 'start', operation });
@@ -3261,6 +3262,7 @@ export class ExtensionManager {
     localSourcePathOverride?: string,
     gitCredential?: RuntimeGitCredential,
   ): Promise<Extension | PreparedExtensionMutation> {
+    this.extensionStore.assertWritable();
     if (localSourcePathOverride && installMetadata.type !== 'local') {
       throw new Error('A local source path requires a local install.');
     }

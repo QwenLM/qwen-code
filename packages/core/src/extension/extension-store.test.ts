@@ -108,6 +108,90 @@ describe('ExtensionStore', () => {
   const makeStore = () =>
     new ExtensionStore({ extensionsDir, storeDir, enablementPath });
 
+  describe('immutable extension deployments', () => {
+    function reader() {
+      vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+      try {
+        return makeStore();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+
+    it('uses an empty tree without writing state or leases', async () => {
+      const store = reader();
+      const snap = await store.ensureInitialized([]);
+      expect(snap.generation).toBe(0);
+      const release = await store.acquireTurnReader(0);
+      await release();
+      await expect(store.createStagingDirectory()).rejects.toThrow(
+        /cannot be modified/,
+      );
+      await expect(fsp.stat(storeDir)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+
+    it('reads a published generation and rejects writes and mismatched turns', async () => {
+      const identity = { id: 'b'.repeat(64), name: 'published' };
+      const state = await makeStore().ensureInitialized([identity]);
+      const before = await fsp.readFile(statePath, 'utf8');
+      const store = reader();
+      expect(
+        await store.readConsistent(async () => ({
+          extensions: [identity],
+          value: 'ok',
+        })),
+      ).toEqual({ snapshot: state, value: 'ok' });
+      await expect(
+        store.acquireTurnReader(state.generation + 1),
+      ).rejects.toThrow(/generation unavailable/);
+      await expect(
+        store.setDefaultActivation(identity, 'disabled'),
+      ).rejects.toThrow(/cannot be modified/);
+      expect(await fsp.readFile(statePath, 'utf8')).toEqual(before);
+    });
+
+    it('leaves mismatched activation data and unpublished identities untouched', async () => {
+      const identity = { id: 'b'.repeat(64), name: 'published' };
+      await makeStore().ensureInitialized([identity]);
+      const before = await fsp.readFile(statePath, 'utf8');
+      const store = reader();
+      await expect(
+        store.ensureInitialized([
+          identity,
+          { id: 'c'.repeat(64), name: 'other' },
+        ]),
+      ).rejects.toThrow(/reconciliation/);
+      const stale = JSON.stringify({
+        published: { overrides: ['*', '!example'] },
+      });
+      await fsp.writeFile(enablementPath, stale);
+      await fsp.utimes(enablementPath, new Date(0), new Date(0));
+      await expect(store.ensureInitialized([identity])).rejects.toThrow(
+        /reconciliation/,
+      );
+      expect(await fsp.readFile(enablementPath, 'utf8')).toBe(stale);
+      expect(await fsp.readFile(statePath, 'utf8')).toBe(before);
+    });
+
+    it('refuses missing state, pending journals and corrupt snapshots without recovery', async () => {
+      const store = reader();
+      await expect(
+        store.ensureInitialized([{ id: 'b'.repeat(64), name: 'demo' }]),
+      ).rejects.toThrow(/initialized state/);
+      await fsp.mkdir(path.join(storeDir, 'transactions'), { recursive: true });
+      const journal = path.join(storeDir, 'transactions', 'pending.json');
+      await fsp.writeFile(journal, '{}');
+      await expect(store.readSnapshot()).rejects.toThrow(/clean snapshot/);
+      await fsp.unlink(journal);
+      await fsp.writeFile(statePath, 'bad');
+      await expect(store.readSnapshot()).rejects.toThrow(
+        ExtensionStoreCorruptError,
+      );
+    });
+  });
+
   const newStore = (id: string, name = 'demo') => ({
     store: makeStore(),
     identity: { id, name },
