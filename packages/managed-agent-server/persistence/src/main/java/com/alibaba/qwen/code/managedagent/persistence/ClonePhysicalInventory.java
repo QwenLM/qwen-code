@@ -21,8 +21,8 @@ final class ClonePhysicalInventory {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     record Registration(Reservation reservation, Observation job, String storageKind, String storageState,
-            String ownerState, long mountRevision, String completedOperation, Marker owner,
-            String workspaceId, String workspaceState, String actor, String role) {}
+            String ownerState, long mountRevision, String completedOperation, String mountRegistrationId,
+            Marker owner, String workspaceId, String workspaceState, String actor, String role) {}
 
     record Directory(Identity identity, Instant changeTime, boolean directory) {}
 
@@ -77,7 +77,7 @@ final class ClonePhysicalInventory {
                         && reservation.registrationId().equals(registration.completedOperation())
                         && details.workspaceId().equals(registration.workspaceId()) && "ACTIVE".equals(registration.workspaceState())
                         && actor.equals(registration.actor()) && "OWNER".equals(registration.role()));
-                String mount = registration.owner().registrationId();
+                String mount = registration.mountRegistrationId();
                 require(WorkspaceStorageGuard.validId(mount) && mounts.add(mount));
                 Marker expected = new Marker(2, tenant, details.storageId(), identity.root(), identity.hostId(),
                         identity.device(), identity.inode(), identity.birthTime(), mount);

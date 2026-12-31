@@ -20,6 +20,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * Offline read-only verifier for a quiescent Linux Clone domain. Requires no concurrent directory writer or
+ * mount mutator during verification; even a match never establishes writer exclusion.
+ */
 final class CloneInventoryReader {
     private static final Path MARKER = Path.of(WorkspaceStorageMarkers.FILE_NAME);
 
@@ -78,7 +82,19 @@ final class CloneInventoryReader {
                 }
             }
         }
-        return expected.isEmpty();
+        if (!expected.isEmpty()) {
+            return false;
+        }
+        for (Root root : scan.roots()) {
+            Identity identity = root.before().identity();
+            var binding = directory.getFileAttributeView(Path.of(root.name()), BasicFileAttributeView.class,
+                    LinkOption.NOFOLLOW_LINKS).readAttributes();
+            if (!binding.isDirectory() || !key(binding, identity.device(), identity.inode())
+                    || !binding.creationTime().toInstant().toString().equals(identity.birthTime())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean markerMatches(SecureDirectoryStream<Path> child, MarkerFile marker) throws IOException {
@@ -95,14 +111,17 @@ final class CloneInventoryReader {
             return false;
         }
         try (var channel = child.newByteChannel(MARKER, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))) {
+            if (channel.size() != expected.length || !unchanged(before, view.readAttributes())) {
+                return false;
+            }
             ByteBuffer bytes = ByteBuffer.allocate(expected.length);
             while (bytes.hasRemaining()) {
                 if (channel.read(bytes) <= 0) {
                     return false;
                 }
             }
-            return channel.read(ByteBuffer.allocate(1)) == -1 && bytes.flip().equals(ByteBuffer.wrap(expected))
-                    && unchanged(before, view.readAttributes());
+            return channel.size() == expected.length && channel.read(ByteBuffer.allocate(1)) == -1
+                    && bytes.flip().equals(ByteBuffer.wrap(expected)) && unchanged(before, view.readAttributes());
         }
     }
 

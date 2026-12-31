@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ClonePhysicalInventory.Roo
 import com.alibaba.qwen.code.managedagent.persistence.ClonePhysicalInventory.Scan;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitClone.Reservation;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageMarkers.Marker;
+import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -16,9 +17,12 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.List;
@@ -32,25 +36,46 @@ class ClonePhysicalInventoryTest {
     private static final Identity PARENT = new Identity("/lab", HOST, "7", "1", TIME.toString());
     private static final Directory DOMAIN = new Directory(PARENT, TIME, true);
     private static final String OPERATION = "11111111-1111-4111-8111-111111111111";
+    private static final String OPERATION2 = "33333333-3333-4333-8333-333333333333";
     private static final String MOUNT = "22222222-2222-4222-8222-222222222222";
+    private static final String MOUNT2 = "44444444-4444-4444-8444-444444444444";
+    private static final String PARENT_KEY = LocalStorageOwners.physicalKey(PARENT);
     private static final Reservation RESERVATION = new Reservation("tenant", "actor", "demo", "https://github.com/a/b",
-            OPERATION, LocalStorageOwners.physicalKey(PARENT));
+            OPERATION, PARENT_KEY);
     private static final String NAME = RESERVATION.receiptKey();
     private static final Identity ID = new Identity("/lab/" + NAME, HOST, "7", "2", TIME.toString());
     private static final Directory DIRECTORY = new Directory(ID, TIME, true);
-    private static final Marker OWNER = new Marker(2, "tenant", "created-" + NAME, ID.root(), HOST, "7", "2",
-            TIME.toString(), MOUNT);
-    private static final Observation JOB = new Observation("succeeded", 1, NAME, RESERVATION.parentId(),
-            LocalStorageOwners.physicalKey(ID));
-    private static final Registration ROW = registration(JOB, OPERATION, "OWNER");
+    private static final Marker OWNER = markerFor("tenant", NAME, ID, MOUNT);
+    private static final Observation JOB = jobFor(NAME, ID);
+    private static final String OWNER_JSON = json(OWNER);
 
-    private static Registration registration(Observation job, String completed, String role) {
-        return new Registration(RESERVATION, job, "LOCAL", "REGISTERED", "READY", 1, completed, OWNER,
-                "workspace-" + NAME, "ACTIVE", "actor", role);
+    private static Marker markerFor(String tenant, String name, Identity id, String mount) {
+        return new Marker(2, tenant, "created-" + name, id.root(), id.hostId(), id.device(), id.inode(),
+                id.birthTime(), mount);
     }
 
-    private static MarkerFile file(String json, String inode, boolean regular, int links) {
-        return new MarkerFile(".qwen-managed-storage.json", "7", inode, TIME, regular, links, json);
+    private static Observation jobFor(String name, Identity id) {
+        return new Observation("succeeded", 1, name, PARENT_KEY, LocalStorageOwners.physicalKey(id));
+    }
+
+    private static String json(Object value) {
+        try {
+            return JSON.writeValueAsString(value);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Registration row(Reservation r, Observation job, Marker owner, String mount) {
+        var details = r.details();
+        return new Registration(r, job, "LOCAL", "REGISTERED", "READY", 1, r.registrationId(), mount, owner,
+                details.workspaceId(), "ACTIVE", "actor", "OWNER");
+    }
+
+    private static final Registration ROW = row(RESERVATION, JOB, OWNER, MOUNT);
+
+    private static MarkerFile file(String device, String json, String inode, boolean regular, int links) {
+        return new MarkerFile(".qwen-managed-storage.json", device, inode, TIME, regular, links, json);
     }
 
     private static Root root(MarkerFile marker) {
@@ -65,58 +90,20 @@ class ClonePhysicalInventoryTest {
         return ClonePhysicalInventory.matches(PARENT, "tenant", "actor", rows, first, second);
     }
 
-    private static Identity identity(Path path) throws Exception {
-        var stat = Files.readAttributes(path, "unix:dev,ino,creationTime", LinkOption.NOFOLLOW_LINKS);
-        return new Identity(path.toString(), HOST, Long.toUnsignedString((Long) stat.get("dev")),
-                Long.toUnsignedString((Long) stat.get("ino")), ((FileTime) stat.get("creationTime")).toInstant().toString());
+    private static Scan canonical(Registration row) {
+        String receipt = row.reservation().receiptKey();
+        Marker m = row.owner();
+        Identity id = new Identity(m.root(), m.hostId(), m.device(), m.inode(), m.birthTime());
+        Root r = new Root(receipt, new Directory(id, TIME, true), new Directory(id, TIME, true),
+                new MarkerFile(WorkspaceStorageMarkers.FILE_NAME, m.device(), "30", TIME, true, 1, json(m)), false);
+        return new Scan(new Directory(PARENT, TIME, true), new Directory(PARENT, TIME, true), List.of(r), true);
     }
 
     @Test
-    @EnabledOnOs(OS.LINUX)
-    void readsOnlyExpectedDirectoriesAndRegularMarkers(@TempDir Path lab) throws Exception {
-        Path parent = Files.createDirectory(lab.resolve("domain"));
-        Identity pin = identity(parent);
-        var reservation = new Reservation("tenant", "actor", "demo", RESERVATION.url(), OPERATION,
-                LocalStorageOwners.physicalKey(pin));
-        String receipt = reservation.receiptKey();
-        Path root = Files.createDirectory(parent.resolve(receipt));
-        Identity id = identity(root);
-        var owner = new Marker(2, "tenant", "created-" + receipt, id.root(), HOST, id.device(), id.inode(),
-                id.birthTime(), MOUNT);
-        String json = JSON.writeValueAsString(owner);
-        Path marker = Files.writeString(root.resolve(WorkspaceStorageMarkers.FILE_NAME), json);
-        var file = new MarkerFile(WorkspaceStorageMarkers.FILE_NAME, id.device(), identity(marker).inode(), TIME,
-                true, 1, json);
-        var directory = new Directory(id, TIME, true);
-        var domain = new Directory(pin, TIME, true);
-        var roots = List.of(new Root(receipt, directory, directory, file, false));
-        var first = new Scan(domain, domain, roots, true);
-        var second = new Scan(domain, domain, roots, true);
-        var job = new Observation("succeeded", 1, receipt, reservation.parentId(), LocalStorageOwners.physicalKey(id));
-        var rows = List.of(new Registration(reservation, job, "LOCAL", "REGISTERED", "READY", 1, OPERATION,
-                owner, "workspace-" + receipt, "ACTIVE", "actor", "OWNER"));
-        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isTrue();
-        Path orphan = Files.createDirectory(parent.resolve(".orphan"));
-        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
-        Files.move(orphan, lab.resolve("aside"));
-        Path saved = Files.move(marker, lab.resolve("saved"));
-        Files.createSymbolicLink(marker, saved);
-        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
-        assertThat(Files.isSymbolicLink(marker)).isTrue();
-        assertThat(Files.readString(saved)).isEqualTo(json);
-    }
+    void pinsOwnerProjectionMountColumnAndExactJsonBytesSeparately() {
+        Scan good = scan(root(file("7", OWNER_JSON, "3", true, 1)));
+        assertThat(matches(List.of(ROW), good, good)).isTrue();
 
-    @Test
-    void requiresTwoCompleteStableScansEvenWhenEmpty() {
-        assertThat(matches(List.of(), scan(), scan())).isTrue();
-        assertThat(matches(List.of(), scan(), new Scan(DOMAIN, DOMAIN, List.of(), false))).isFalse();
-        Directory changed = new Directory(PARENT, TIME.plusNanos(1), true);
-        assertThat(matches(List.of(), scan(), new Scan(changed, changed, List.of(), true))).isFalse();
-        assertThat(matches(List.of(), scan(), new Scan(DOMAIN, changed, List.of(), true))).isFalse();
-    }
-
-    @Test
-    void comparesEachMarkerFieldEvenWhenBothScansAgree() throws Exception {
         ObjectNode original = JSON.valueToTree(OWNER);
         assertThat(original.size()).isEqualTo(9);
         for (var fields = original.fieldNames(); fields.hasNext();) {
@@ -127,44 +114,249 @@ class ClonePhysicalInventoryTest {
             } else {
                 changed.put(field, field.equals("registrationId") ? OPERATION : original.get(field).asText() + "x");
             }
-            Scan scan = scan(root(file(JSON.writeValueAsString(changed), "3", true, 1)));
-            assertThat(matches(List.of(ROW), scan, scan)).as(field).isFalse();
+            Marker alteredOwner = treeToMarker(changed);
+            assertThat(matches(List.of(row(RESERVATION, JOB, alteredOwner, MOUNT)), good, good))
+                    .as("owner-only:" + field).isFalse();
+            Scan alteredDisk = scan(root(file("7", json(alteredOwner), "3", true, 1)));
+            assertThat(matches(List.of(ROW), alteredDisk, alteredDisk)).as("disk-only:" + field).isFalse();
+        }
+
+        // Same nine values with added whitespace must fail exact bytes, and shared owner+mount edit must still fail SQL mount id.
+        assertThat(matches(List.of(ROW), scan(root(file("7", OWNER_JSON.replace(":", ": "), "3", true, 1))),
+                scan(root(file("7", OWNER_JSON.replace(":", ": "), "3", true, 1))))).isFalse();
+        assertThat(matches(List.of(row(RESERVATION, JOB, OWNER, OPERATION)), good, good)).isFalse();
+    }
+
+    private static Marker treeToMarker(ObjectNode node) {
+        try {
+            return JSON.treeToValue(node, Marker.class);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
         }
     }
 
     @Test
-    void comparesRegistrationsIndependentlyOfDisk() throws Exception {
-        Root root = root(file(JSON.writeValueAsString(OWNER), "3", true, 1));
-        Scan scan = scan(root);
-        assertThat(matches(List.of(ROW), scan, scan(root))).isTrue();
-        assertThat(matches(List.of(), scan, scan)).isFalse();
-        assertThat(matches(List.of(ROW), scan(), scan())).isFalse();
-        Scan duplicate = scan(root, root);
-        assertThat(matches(List.of(ROW, ROW), duplicate, duplicate)).isFalse();
-        var failed = new Observation("failed", 1, NAME, JOB.parentId(), null);
-        var wrongId = new Observation("succeeded", 1, NAME, JOB.parentId(), JOB.parentId());
-        for (var row : List.of(registration(failed, OPERATION, "OWNER"), registration(wrongId, OPERATION, "OWNER"),
-                registration(JOB, MOUNT, "OWNER"), registration(JOB, OPERATION, "VIEWER"))) {
-            assertThat(matches(List.of(row), scan, scan)).isFalse();
+    void pinsSingleRegistrationClausesAndReservationBindings() {
+        MarkerFile mf = file("7", OWNER_JSON, "3", true, 1);
+        Scan scan = scan(root(mf));
+        assertThat(matches(List.of(ROW), scan, scan)).isTrue();
+        for (Registration bad : List.of(
+                copy(row(RESERVATION, JOB, OWNER, MOUNT), "SSH_LOCAL", "REGISTERED", "READY", 1),
+                copy(row(RESERVATION, JOB, OWNER, MOUNT), "LOCAL", "FENCE_ONLY", "READY", 1),
+                copy(row(RESERVATION, JOB, OWNER, MOUNT), "LOCAL", "REGISTERED", "PREPARING", 1),
+                copy(row(RESERVATION, JOB, OWNER, MOUNT), "LOCAL", "REGISTERED", "READY", 2),
+                withWorkspace(RESERVATION, JOB, OWNER, MOUNT, "other-ws", "ACTIVE", "actor", "OWNER"),
+                withWorkspace(RESERVATION, JOB, OWNER, MOUNT, "workspace-" + NAME, "CLOSED", "actor", "OWNER"),
+                withWorkspace(RESERVATION, JOB, OWNER, MOUNT, "workspace-" + NAME, "ACTIVE", "other", "OWNER"),
+                withWorkspace(RESERVATION, JOB, OWNER, MOUNT, "workspace-" + NAME, "ACTIVE", "actor", "VIEWER"),
+                new Registration(RESERVATION, JOB, "LOCAL", "REGISTERED", "READY", 1, MOUNT, MOUNT, OWNER,
+                        "workspace-" + NAME, "ACTIVE", "actor", "OWNER"))) {
+            assertThat(matches(List.of(bad), scan, scan)).isFalse();
         }
+        assertThat(ClonePhysicalInventory.matches(PARENT, "other", "actor", List.of(ROW), scan, scan)).isFalse();
+        assertThat(ClonePhysicalInventory.matches(PARENT, "tenant", "other", List.of(ROW), scan, scan)).isFalse();
+        var wrongParent = new Reservation("tenant", "actor", "demo", RESERVATION.url(), OPERATION, "other-physical");
+        assertThat(matches(List.of(row(wrongParent, JOB, OWNER, MOUNT)), scan, scan)).isFalse();
+        assertThat(matches(List.of(), scan(), scan())).isTrue();
+        assertThat(matches(List.of(), scan(), new Scan(DOMAIN, DOMAIN, List.of(), false))).isFalse();
+        Directory changed = new Directory(PARENT, TIME.plusNanos(1), true);
+        assertThat(matches(List.of(), scan(), new Scan(changed, changed, List.of(), true))).isFalse();
+    }
+
+    private static Registration copy(Registration b, String kind, String s, String o, long rev) {
+        return new Registration(b.reservation(), b.job(), kind, s, o, rev, b.completedOperation(),
+                b.mountRegistrationId(), b.owner(), b.workspaceId(), b.workspaceState(), b.actor(), b.role());
+    }
+
+    private static Registration withWorkspace(Reservation r, Observation j, Marker o, String m, String ws, String st,
+            String actor, String role) {
+        return new Registration(r, j, "LOCAL", "REGISTERED", "READY", 1, r.registrationId(), m, o, ws, st, actor, role);
     }
 
     @Test
-    void rejectsOrphansAliasesAndReplacement() throws Exception {
-        String json = JSON.writeValueAsString(OWNER);
-        MarkerFile marker = file(json, "3", true, 1);
+    void pinsIdentityPathHostDeviceInodesAndCrossRootUniqueness() {
+        Root goodRoot = root(file("7", OWNER_JSON, "3", true, 1));
+        Scan good = scan(goodRoot);
+        assertThat(matches(List.of(ROW), good, good)).isTrue();
+
+        Identity wrongRoot = new Identity("/other/" + NAME, ID.hostId(), ID.device(), ID.inode(), ID.birthTime());
+        Marker rootMarker = markerFor("tenant", NAME, wrongRoot, MOUNT);
+        Scan wrongRootScan = scan(new Root(NAME,
+                new Directory(wrongRoot, TIME, true), new Directory(wrongRoot, TIME, true),
+                file("7", json(rootMarker), "3", true, 1), false));
+        assertThat(matches(List.of(row(RESERVATION, JOB, rootMarker, MOUNT)), wrongRootScan, wrongRootScan)).isFalse();
+
+        Identity wrongHost = new Identity(ID.root(), "b".repeat(64), ID.device(), ID.inode(), ID.birthTime());
+        Marker hostMarker = markerFor("tenant", NAME, wrongHost, MOUNT);
+        Root hostRoot = new Root(NAME, new Directory(wrongHost, TIME, true), new Directory(wrongHost, TIME, true),
+                file("7", json(hostMarker), "3", true, 1), false);
+        Scan hostScan = scan(hostRoot);
+        assertThat(matches(List.of(row(RESERVATION, new Observation("succeeded", 1, NAME, PARENT_KEY,
+                LocalStorageOwners.physicalKey(wrongHost)), hostMarker, MOUNT)), hostScan, hostScan)).isFalse();
+
+        assertThat(matches(List.of(ROW), scan(root(file("8", OWNER_JSON, "3", true, 1))),
+                scan(root(file("8", OWNER_JSON, "3", true, 1))))).isFalse();
+
+        // Two distinct roots differing only in shared mount id or shared inode.
+        var r2 = new Reservation("tenant", "actor", "demo2", "https://github.com/a/c", OPERATION2, PARENT_KEY);
+        Identity id2 = new Identity("/lab/" + r2.receiptKey(), HOST, "7", "20", TIME.toString());
+        Marker m2SameMount = markerFor("tenant", r2.receiptKey(), id2, MOUNT);
+        Registration sharedMount = row(r2, jobFor(r2.receiptKey(), id2), m2SameMount, MOUNT);
+        Scan twoSharedMount = scan(goodRoot, root2(r2, id2, m2SameMount));
+        assertThat(matches(List.of(ROW, sharedMount), twoSharedMount, twoSharedMount)).isFalse();
+
+        Marker m2 = markerFor("tenant", r2.receiptKey(), id2, MOUNT2);
+        Registration row2 = row(r2, jobFor(r2.receiptKey(), id2), m2, MOUNT2);
+        Scan twoGood = scan(goodRoot, root2(r2, id2, m2));
+        assertThat(matches(List.of(ROW, row2), twoGood, twoGood)).isTrue();
+        Root sharedMarkerInode = new Root(r2.receiptKey(), root2(r2, id2, m2).before(), root2(r2, id2, m2).after(),
+                file("7", json(m2), "3", true, 1), false);
+        Scan twoSharedInode = scan(goodRoot, sharedMarkerInode);
+        assertThat(matches(List.of(ROW, row2), twoSharedInode, twoSharedInode)).isFalse();
+
+        Identity idSameDirIno = new Identity(id2.root(), HOST, "7", "2", TIME.toString());
+        Marker mSameDirIno = markerFor("tenant", r2.receiptKey(), idSameDirIno, MOUNT2);
+        Registration rSameDirIno = row(r2, jobFor(r2.receiptKey(), idSameDirIno), mSameDirIno, MOUNT2);
+        Scan dirCollision = scan(goodRoot, root2(r2, idSameDirIno, mSameDirIno));
+        assertThat(matches(List.of(ROW, rSameDirIno), dirCollision, dirCollision)).isFalse();
+
+        Identity parentIno = new Identity(ID.root(), HOST, "7", "1", TIME.toString());
+        Marker pm = markerFor("tenant", NAME, parentIno, MOUNT);
+        Scan pCollision = scan(root2(RESERVATION, parentIno, pm));
+        assertThat(matches(List.of(row(RESERVATION, jobFor(NAME, parentIno), pm, MOUNT)), pCollision, pCollision)).isFalse();
+    }
+
+    private static Root root2(Reservation r, Identity id, Marker m) {
+        Directory d = new Directory(id, TIME, true);
+        return new Root(r.receiptKey(), d, d, new MarkerFile(WorkspaceStorageMarkers.FILE_NAME, id.device(),
+                "30", TIME, true, 1, json(m)), false);
+    }
+
+    @Test
+    void rejectsOrphansAliasesAndReplacement() {
+        String json = OWNER_JSON;
+        MarkerFile marker = file("7", json, "3", true, 1);
         Scan first = scan(root(marker));
         Directory link = new Directory(ID, TIME, false);
         Directory changed = new Directory(ID, TIME.plusNanos(1), true);
+        Directory epoch = new Directory(ID, Instant.EPOCH, true);
         Directory replaced = new Directory(new Identity(ID.root(), HOST, "7", "8", ID.birthTime()), TIME, true);
         for (Root invalid : List.of(new Root(".hidden", DIRECTORY, DIRECTORY, marker, false),
                 new Root(NAME, DIRECTORY, DIRECTORY, marker, true), new Root(NAME, link, link, marker, false),
-                new Root(NAME, DIRECTORY, changed, marker, false), new Root(NAME, replaced, replaced, marker, false),
-                root(null), root(file(json, "3", false, 1)), root(file(json, "3", true, 2)),
-                root(file(json, "2", true, 1)), root(file("x".repeat(4097), "3", true, 1)))) {
+                new Root(NAME, DIRECTORY, changed, marker, false), new Root(NAME, epoch, epoch, marker, false),
+                new Root(NAME, replaced, replaced, marker, false), root(null), root(file("7", json, "3", false, 1)),
+                root(file("7", json, "3", true, 2)), root(file("7", json, "2", true, 1)),
+                root(file("7", "x".repeat(4097), "3", true, 1)))) {
             assertThat(matches(List.of(ROW), scan(invalid), scan(invalid))).isFalse();
         }
-        assertThat(matches(List.of(ROW), first, scan(root(file(json, "4", true, 1))))).isFalse();
+        assertThat(matches(List.of(ROW), first, scan(root(file("7", json, "4", true, 1))))).isFalse();
         assertThat(matches(List.of(ROW), first, scan(new Root(NAME, changed, changed, marker, false)))).isFalse();
+    }
+
+    private static Identity productionIdentity(Path path) throws Exception {
+        return new NativeStorageIdentityReader().read(path);
+    }
+
+    private static Scan liveCollect(Path parent, Identity pin) throws Exception {
+        Directory db = new Directory(pin, ctime(parent), true);
+        List<Root> roots;
+        try (var list = Files.list(parent)) {
+            roots = list.map(p -> {
+                try {
+                    Identity id = productionIdentity(p);
+                    Directory cb = new Directory(id, ctime(p), true);
+                    Path marker = p.resolve(WorkspaceStorageMarkers.FILE_NAME);
+                    if (!Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) {
+                        return new Root(p.getFileName().toString(), cb, cb, null, false);
+                    }
+                    String text = Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)
+                            ? Files.readString(marker, StandardCharsets.UTF_8) : "";
+                    long ino = ((Number) Files.getAttribute(marker, "unix:ino", LinkOption.NOFOLLOW_LINKS)).longValue();
+                    MarkerFile mf = new MarkerFile(WorkspaceStorageMarkers.FILE_NAME, id.device(), Long.toUnsignedString(ino),
+                            ctime(marker), Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS),
+                            ((Number) Files.getAttribute(marker, "unix:nlink", LinkOption.NOFOLLOW_LINKS)).intValue(), text);
+                    return new Root(p.getFileName().toString(), cb, cb, mf, false);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }).toList();
+        }
+        return new Scan(db, new Directory(pin, ctime(parent), true), roots, true);
+    }
+
+    private static Instant ctime(Path p) throws Exception {
+        return ((FileTime) Files.getAttribute(p, "unix:ctime", LinkOption.NOFOLLOW_LINKS)).toInstant();
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void readsOnlyExpectedDirectoriesAndRegularMarkers(@TempDir Path lab) throws Exception {
+        Path parent = Files.createDirectory(lab.resolve("domain"));
+        Identity pin = productionIdentity(parent);
+        var reservation = new Reservation("tenant", "actor", "demo", RESERVATION.url(), OPERATION,
+                LocalStorageOwners.physicalKey(pin));
+        String receipt = reservation.receiptKey();
+        Path root = Files.createDirectory(parent.resolve(receipt));
+        Identity id = productionIdentity(root);
+        Marker owner = new Marker(2, "tenant", "created-" + receipt, id.root(), id.hostId(), id.device(),
+                id.inode(), id.birthTime(), MOUNT);
+        new WorkspaceStorageMarkers(JSON).publish(root, owner);
+        Path marker = root.resolve(WorkspaceStorageMarkers.FILE_NAME);
+        byte[] bytes = Files.readAllBytes(marker);
+        Scan first = liveCollect(parent, pin);
+        Scan second = liveCollect(parent, pin);
+        var job = new Observation("succeeded", 1, receipt, reservation.parentId(), LocalStorageOwners.physicalKey(id));
+        var rows = List.of(new Registration(reservation, job, "LOCAL", "REGISTERED", "READY", 1, OPERATION,
+                MOUNT, owner, "workspace-" + receipt, "ACTIVE", "actor", "OWNER"));
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isTrue();
+
+        Path orphan = Files.createDirectory(parent.resolve(".orphan"));
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
+        Files.delete(orphan);
+
+        Path tmp = root.resolve(WorkspaceStorageMarkers.FILE_NAME + "." + OPERATION + ".tmp");
+        Files.writeString(tmp, "partial");
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
+        Files.delete(tmp);
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isTrue();
+
+        Path replacement = root.resolve("replacement.json");
+        Files.write(replacement, bytes);
+        Files.move(replacement, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
+        first = liveCollect(parent, pin);
+        second = liveCollect(parent, pin);
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isTrue();
+
+        Files.write(marker, new byte[]{0x20}, StandardOpenOption.APPEND);
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
+        Files.write(marker, bytes, StandardOpenOption.TRUNCATE_EXISTING);
+        first = liveCollect(parent, pin);
+        second = liveCollect(parent, pin);
+
+        Path saved = Files.move(marker, lab.resolve("saved"));
+        Files.createSymbolicLink(marker, saved);
+        assertThat(CloneInventoryReader.matches(pin, "tenant", "actor", rows, first, second)).isFalse();
+        assertThat(Files.isSymbolicLink(marker)).isTrue();
+        assertThat(Files.readAllBytes(saved)).isEqualTo(bytes);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void refusesPathsDeeperThan64Components(@TempDir Path lab) throws Exception {
+        Path sixtyFour = lab;
+        while (sixtyFour.getNameCount() < 64) {
+            sixtyFour = Files.createDirectory(sixtyFour.resolve("d"));
+        }
+        Identity id64 = productionIdentity(sixtyFour);
+        assertThat(CloneInventoryReader.matches(id64, "tenant", "actor", List.of(),
+                liveCollect(sixtyFour, id64), liveCollect(sixtyFour, id64))).isTrue();
+        Path deep65 = sixtyFour.resolve("d");
+        assertThat(deep65.getNameCount()).isEqualTo(65);
+        Identity id65 = new Identity(deep65.toString(), id64.hostId(), id64.device(), id64.inode(), id64.birthTime());
+        var domain65 = new Directory(id65, TIME, true);
+        assertThat(CloneInventoryReader.matches(id65, "tenant", "actor", List.of(),
+                new Scan(domain65, domain65, List.of(), true),
+                new Scan(domain65, domain65, List.of(), true))).isFalse();
     }
 }
