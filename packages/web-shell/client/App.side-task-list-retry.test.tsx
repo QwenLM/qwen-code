@@ -164,6 +164,7 @@ describe('active side task catalog recovery', () => {
         }),
       );
     });
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
     release();
     await flush();
     expect(trigger().hasAttribute('aria-haspopup')).toBe(false);

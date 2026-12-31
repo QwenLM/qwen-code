@@ -66,7 +66,7 @@ describe('useSideTaskEmptyMenu focus intent', () => {
     item.setAttribute('data-side-task-entry', '');
     item.tabIndex = 0;
     shadow.appendChild(item);
-    const outside = document.createElement('input');
+    const outside = document.createElement('div');
     document.body.appendChild(outside);
     const { result, rerender } = renderHook(
       (props) => useSideTaskEmptyMenu(props),
@@ -78,7 +78,6 @@ describe('useSideTaskEmptyMenu focus intent', () => {
         new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
       );
     });
-    act(() => outside.focus());
     item.remove();
     rerender({ ...baseProps, open: false });
     expect(result.current.shouldFocusEntry).toBe(false);
