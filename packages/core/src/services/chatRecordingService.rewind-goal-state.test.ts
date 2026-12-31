@@ -731,4 +731,41 @@ describe('rewindRecording goal_state cold restore', () => {
       }),
     });
   });
+
+  it('re-anchors a cursor written after a projection resume', async () => {
+    const recorder = new ChatRecordingService(makeConfig(), undefined, false);
+    recorder.recordUserMessage([{ text: 'first prompt' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'first answer' }],
+    });
+    await recorder.recordGoalState(
+      'goal-create',
+      goalPayload('resumed cursor', 'goal-create'),
+    );
+    await recorder.flush();
+
+    const resumed = await projectionRecorder();
+    resumed.recordUserMessage([{ text: 'resumed prompt' }]);
+    resumed.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'resumed answer' }],
+    });
+    const cursorId = resumed.getTranscriptCursor().recordId;
+    expect(cursorId).toEqual(expect.any(String));
+    const finished = goalPayload('resumed cursor', cursorId!);
+    finished.cause = 'turn_finished';
+    await resumed.recordGoalState('goal-turn', finished);
+    resumed.rewindRecording(1, { truncatedCount: 1 });
+    await resumed.flush();
+
+    const loaded = await loadSession();
+    expect(
+      loaded.conversation.messages.some((record) => record.uuid === cursorId),
+    ).toBe(false);
+    expectCursorResolves(
+      loaded.conversation.messages as GoalEvidenceRecord[],
+      recoverGoalFromRecords(loaded.conversation.messages),
+    );
+  });
 });

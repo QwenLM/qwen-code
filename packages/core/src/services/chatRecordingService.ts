@@ -3680,6 +3680,7 @@ export class ChatRecordingService {
       recordUuid,
       this.activeBranchRecords,
       this.turnParentUuids.length,
+      this.lastRecordUuid,
     );
     const record: ChatRecord = {
       ...this.createBaseRecord('system'),

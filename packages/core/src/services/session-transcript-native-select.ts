@@ -87,6 +87,7 @@ import {
   resolveSessionScanner,
 } from './session-scanner.js';
 import { tryRunNativeSelectViaWorker } from './session-scanner-worker-ops.js';
+import { goalStateRecordingFields } from './goal-state-rewind.js';
 import {
   openRegularTranscriptFile,
   openRegularTranscriptFileWithStat,
@@ -1831,23 +1832,14 @@ export async function tryReadRestoreProjectionWithRustSelect(
 
   const resolvedStartTime = raw.startTime ?? lastUpdated;
   const restoreStartTime = raw.firstRecordTimestamp ?? resolvedStartTime;
-  const goalTurnCounts = await goalTurnCountsFromNativeTranscript(
-    filePath,
-    sessionId,
-    raw.leafUuid,
-    readOptions.signal,
-  );
-  const goalStateTurnCount = selectedGoalRecovery.sourceUuid
-    ? goalTurnCounts?.get(selectedGoalRecovery.sourceUuid)
-    : undefined;
-  const goalCursorId =
+  const goalTurnCounts =
     selectedGoalRecovery.recovery.kind === 'v2'
-      ? selectedGoalRecovery.recovery.payload.snapshot.goal?.evidenceCursor
-          .recordId
-      : undefined;
-  const goalCursorTurnCount =
-    typeof goalCursorId === 'string'
-      ? goalTurnCounts?.get(goalCursorId)
+      ? await goalTurnCountsFromNativeTranscript(
+          filePath,
+          sessionId,
+          raw.leafUuid,
+          readOptions.signal,
+        )
       : undefined;
 
   const runtime: SessionRuntimeResumeState = {
@@ -1874,23 +1866,9 @@ export async function tryReadRestoreProjectionWithRustSelect(
       ...(sessionModel !== undefined ? { sessionModel } : {}),
       ...(sessionApprovalMode !== undefined ? { sessionApprovalMode } : {}),
       ...(sessionWorkflowMode !== undefined ? { sessionWorkflowMode } : {}),
-      ...(selectedGoalRecovery.recovery.kind === 'v2'
-        ? {
-            goalState: selectedGoalRecovery.recovery.payload,
-            ...(goalStateTurnCount !== undefined &&
-            selectedGoalRecovery.sourceUuid
-              ? {
-                  goalStateAnchor: {
-                    recordUuid: selectedGoalRecovery.sourceUuid,
-                    turnCount: goalStateTurnCount,
-                    ...(goalCursorTurnCount !== undefined
-                      ? { cursorTurnCount: goalCursorTurnCount }
-                      : {}),
-                  },
-                }
-              : {}),
-          }
-        : {}),
+      ...goalStateRecordingFields(selectedGoalRecovery, (uuid) =>
+        goalTurnCounts?.get(uuid),
+      ),
       ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
       ...(executionEngine.status === 'verified' && executionEngine.recorded
         ? { executionEngine: executionEngine.engine }

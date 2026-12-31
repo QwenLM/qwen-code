@@ -99,7 +99,38 @@ function cursorIsAbsent(
   ) {
     return state.priorCursorTurnCount > retainedTurnCount;
   }
-  return false;
+  return !state.chainComplete;
+}
+
+function cursorTurnCountAtWrite(
+  cursorId: string | undefined,
+  recordUuid: string,
+  tipUuid: string | null,
+  records: readonly ChatRecord[],
+  sessionTurnCount: number,
+  previous: GoalStateBranchState,
+): number | undefined {
+  if (typeof cursorId !== 'string') return undefined;
+  if (cursorId === recordUuid || cursorId === tipUuid) return sessionTurnCount;
+  const index = records.findIndex((record) => record.uuid === cursorId);
+  if (index >= 0) {
+    const turns = new SessionTurnStateAccumulator(records[index]!.sessionId);
+    let atCursor = 0;
+    let atEnd = 0;
+    for (let i = 0; i < records.length; i++) {
+      turns.add(records[i]!);
+      atEnd = turns.finish().turnParentUuids.length;
+      if (i === index) atCursor = atEnd;
+    }
+    return sessionTurnCount - (atEnd - atCursor);
+  }
+  if (previous.payload?.snapshot.goal?.evidenceCursor.recordId === cursorId) {
+    return previous.cursorTurnCount;
+  }
+  if (previous.priorCursorRecordId === cursorId) {
+    return previous.priorCursorTurnCount;
+  }
+  return undefined;
 }
 
 export function persistedGoalStatePayload(
@@ -162,6 +193,7 @@ export class GoalStateBranch {
     recordUuid: string,
     records: readonly ChatRecord[],
     turnCount: number,
+    tipUuid: string | null,
   ): { payload: GoalStateRecordPayloadV2; previous: GoalStateBranchState } {
     const persisted = persistedGoalStatePayload(
       payload,
@@ -174,21 +206,14 @@ export class GoalStateBranch {
     const cursorId = persisted.snapshot.goal?.evidenceCursor.recordId;
     this.state = {
       ...goalBranchAfterWrite(previous, persisted, recordUuid, turnCount),
-      cursorTurnCount:
-        cursorId === recordUuid
-          ? turnCount
-          : cursorId ===
-              previous.payload?.snapshot.goal?.evidenceCursor.recordId
-            ? previous.cursorTurnCount
-            : cursorId === previous.priorCursorRecordId
-              ? previous.priorCursorTurnCount
-              : previous.chainComplete && typeof cursorId === 'string'
-                ? cursorTurnCountOf(
-                    records,
-                    records[0]?.sessionId ?? '',
-                    persisted,
-                  )
-                : undefined,
+      cursorTurnCount: cursorTurnCountAtWrite(
+        typeof cursorId === 'string' ? cursorId : undefined,
+        recordUuid,
+        tipUuid,
+        records,
+        turnCount,
+        previous,
+      ),
       priorCursorRecordId: previous.priorCursorRecordId,
       priorCursorTurnCount: previous.priorCursorTurnCount,
     };
