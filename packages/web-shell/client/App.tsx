@@ -11850,9 +11850,11 @@ export function App({
   const splitClassificationGenerationRef = useRef(0);
   const withdrawSplitGuardRef = useRef<(() => void) | null>(null);
   const rearmSplitGuardRef = useRef<(() => void) | null>(null);
+  const revertSplitGuardRef = useRef<(() => void) | null>(null);
   const pendingNavigationSplitRearmRef = useRef<{
     generation: number | null;
     rearm: () => void;
+    revert?: () => void;
   } | null>(null);
   const artifactLibraryJumpGenRef = useRef(0);
   const artifactLibraryJumpDispatchingRef = useRef<string | undefined>(
@@ -12677,23 +12679,34 @@ export function App({
       const pendingSplitGeneration =
         pendingSplitOpenRef.current?.generation ?? null;
       const rearm = rearmSplitGuardRef.current;
+      const revert = revertSplitGuardRef.current;
       withdrawSplitGuardRef.current();
       withdrawSplitGuardRef.current = null;
       rearmSplitGuardRef.current = null;
+      revertSplitGuardRef.current = null;
       pendingNavigationSplitRearmRef.current = rearm
-        ? { generation: pendingSplitGeneration, rearm }
+        ? {
+            generation: pendingSplitGeneration,
+            rearm,
+            revert: revert ?? undefined,
+          }
         : null;
     }
     const resolvePendingSplitRearm = () => {
       const pendingRearm = pendingNavigationSplitRearmRef.current;
       pendingNavigationSplitRearmRef.current = null;
       if (!pendingRearm) return;
-      if (
-        pendingRearm.generation !== null &&
-        (pendingSplitOpenRef.current?.generation !== pendingRearm.generation ||
-          splitClassificationGenerationRef.current !== pendingRearm.generation)
-      ) {
-        return;
+      if (pendingRearm.generation !== null) {
+        const pendingGeneration = pendingSplitOpenRef.current?.generation;
+        if (pendingGeneration !== pendingRearm.generation) {
+          return;
+        }
+        if (
+          splitClassificationGenerationRef.current !== pendingRearm.generation
+        ) {
+          pendingRearm.revert?.();
+          return;
+        }
       }
       pendingRearm.rearm();
     };
@@ -12845,6 +12858,7 @@ export function App({
       pendingSplitOpenRef.current = null;
       withdrawSplitGuardRef.current = null;
       rearmSplitGuardRef.current = null;
+      revertSplitGuardRef.current = null;
     }
     setPendingSplitPaneIds((current) =>
       current?.generation === generation ? null : current,
@@ -13071,6 +13085,7 @@ export function App({
     withdrawSplitGuardRef.current?.();
     withdrawSplitGuardRef.current = null;
     rearmSplitGuardRef.current = null;
+    revertSplitGuardRef.current = null;
     pendingNavigationSplitRearmRef.current = null;
     if (!externalSplitControlled) return;
     if (suppressSplitRevertGuardRef.current !== undefined) {
@@ -13164,12 +13179,7 @@ export function App({
             previous === 'split' ? previous : 'split',
           );
         };
-        const cancelControlledSplit = () => {
-          if (!splitRequestIsCurrent()) {
-            settlePendingSplitOpen(generation);
-            setSplitViewSettled(true);
-            return;
-          }
+        const revertControlledSplit = () => {
           const currentPreviousPaneIds = splitSessionIdsRef.current;
           settlePendingSplitOpen(generation);
           setSplitViewSettled(true);
@@ -13185,6 +13195,14 @@ export function App({
             .slice(0, MAX_SPLIT_PANES)
             .join('\0');
           onSplitSessionIdsChangeRef.current(currentPreviousPaneIds);
+        };
+        const cancelControlledSplit = () => {
+          if (!splitRequestIsCurrent()) {
+            settlePendingSplitOpen(generation);
+            setSplitViewSettled(true);
+            return;
+          }
+          revertControlledSplit();
         };
         const queueControlledSplit = () => {
           if (
@@ -13202,6 +13220,7 @@ export function App({
           if (pendingSplitOpenRef.current?.generation === generation) {
             withdrawSplitGuardRef.current = withdraw;
             rearmSplitGuardRef.current = queueControlledSplit;
+            revertSplitGuardRef.current = revertControlledSplit;
           }
         };
         queueControlledSplit();

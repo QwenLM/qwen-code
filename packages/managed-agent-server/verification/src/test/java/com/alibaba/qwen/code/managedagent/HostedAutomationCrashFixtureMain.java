@@ -77,6 +77,7 @@ public final class HostedAutomationCrashFixtureMain {
             new CountDownLatch(1);
     private static final CountDownLatch RECORD_RELEASE =
             new CountDownLatch(1);
+    private static final AtomicBoolean RECORD_FINISHED = new AtomicBoolean();
     private static final AtomicReference<String> PUT_HOLD_MODE =
             new AtomicReference<>("");
     private static final AtomicBoolean PUT_HELD = new AtomicBoolean();
@@ -255,10 +256,10 @@ public final class HostedAutomationCrashFixtureMain {
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
         });
-        control.createContext("/control/record-reached", exchange -> {
-            byte[] body = ("{\"reached\":"
-                    + (RECORD_REACHED.getCount() == 0) + "}")
-                    .getBytes(StandardCharsets.UTF_8);
+        control.createContext("/control/record-status", exchange -> {
+            byte[] body = mapper.writeValueAsBytes(Map.of(
+                    "reached", RECORD_REACHED.getCount() == 0,
+                    "finished", RECORD_FINISHED.get()));
             exchange.getResponseHeaders().set("Content-Type",
                     "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -304,11 +305,10 @@ public final class HostedAutomationCrashFixtureMain {
     // `firing` and then calls runAutomationOperation; holding that call
     // leaves the occurrence in exactly the state a Spring crash between the
     // occurrence and its answer produces, without touching the wire.
-    // The watermark window: the answer is already committed as `fired`,
-    // and the covered marker has not moved yet. Locking the schedule row
-    // cannot express it (the settle's HELD proof reads the same row), so
-    // the fixture parks the store's own advanceWatermark call instead.
+    // Ignore empty-window initialization: only park after a durable firing decision.
     static class HoldStore extends JdbcAutomationLedgerStore {
+        private volatile long heldFence = -1;
+
         HoldStore(JdbcTemplate jdbc) {
             super(jdbc);
         }
@@ -317,6 +317,7 @@ public final class HostedAutomationCrashFixtureMain {
         public Optional<OccurrenceRow> recordOccurrence(OccurrenceRow row,
                 String owner) {
             if (ARM_RECORD.compareAndSet(true, false)) {
+                heldFence = row.fence();
                 RECORD_REACHED.countDown();
                 try {
                     RECORD_RELEASE.await(180, TimeUnit.SECONDS);
@@ -328,9 +329,18 @@ public final class HostedAutomationCrashFixtureMain {
         }
 
         @Override
+        public void release(String tenantId, String scheduleId, String owner,
+                long fence, long now) {
+            super.release(tenantId, scheduleId, owner, fence, now);
+            if (fence == heldFence) {
+                RECORD_FINISHED.set(true);
+            }
+        }
+
+        @Override
         public boolean advanceWatermark(String tenantId, String scheduleId,
-                String owner, long fence, long slot, long now) {
-            if (ARM_WATERMARK.get()) {
+                String owner, long fence, long revision, long slot, long nextFireAt, long now) {
+            if (ARM_WATERMARK.get() && !findFiring(tenantId, scheduleId, now).isEmpty()) {
                 WATERMARK_REACHED.countDown();
                 try {
                     WATERMARK_RELEASE.await(180, TimeUnit.SECONDS);
@@ -339,7 +349,7 @@ public final class HostedAutomationCrashFixtureMain {
                 }
             }
             return super.advanceWatermark(tenantId, scheduleId, owner, fence,
-                    slot, now);
+                    revision, slot, nextFireAt, now);
         }
     }
 
