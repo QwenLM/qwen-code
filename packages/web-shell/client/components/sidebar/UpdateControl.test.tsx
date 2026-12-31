@@ -546,15 +546,17 @@ describe('UpdateControl', () => {
       expect(
         queryByRole(container, 'button', { name: 'Restarting…' }),
       ).toBeNull();
-      if (settledState !== 'installing') {
-        client.daemonUpdateStatus.mockResolvedValue({
-          ...ready,
-          state: 'error',
-          canInstall: false,
-          message: 'offline',
-        });
-        await act(async () => bump());
-        await flushReact();
+      client.daemonUpdateStatus.mockResolvedValue({
+        ...ready,
+        state: 'error',
+        canInstall: false,
+        message: 'offline',
+      });
+      await act(async () => bump());
+      await flushReact();
+      if (settledState === 'installing') {
+        expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
+      } else {
         expect(queryByRole(container, 'button', { name: 'Update' })).toBeNull();
       }
     },
