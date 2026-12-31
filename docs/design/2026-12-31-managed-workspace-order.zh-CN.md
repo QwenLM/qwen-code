@@ -8,7 +8,7 @@
 
 ## 数据归属
 
-- `WorkspaceOrderController` 提供 POST `/api/agent/web-shell/v1/workspaces/order/query` 和 `/set`，使用 `workspaceIds`，通过 `capabilities.workspaceOrder` 声明。`ManagedWorkspaceOrderStore` 在 V28 `ma_actor_workspace_order` 按租户和用户保存偏好，写入时去重并过滤不可读或已移除的 ID，读取时复查权限，最多接受 1000 个 ID 且序列化不超过 1 MiB。未认证返回 401，并发竞争失败的写入返回 409。最后写入生效，刷新后恢复，不实时同步。仅旧服务使用按提供方隔离的浏览器降级存储。服务端空数组重置顺序。
+- `WorkspaceOrderController` 提供 POST `/api/agent/web-shell/v1/workspaces/order/query` 和 `/set`，使用 `workspaceIds`，通过 `capabilities.workspaceOrder` 声明。`ManagedWorkspaceOrderStore` 在 V29 `ma_actor_workspace_order` 按租户和用户保存偏好，写入时去重并过滤不可读或已移除的 ID，读取时复查权限，最多接受 1000 个 ID 且序列化不超过 1 MiB。未认证返回 401，并发竞争失败的写入返回 409。最后写入生效，刷新后恢复，不实时同步。仅旧服务使用按提供方隔离的浏览器降级存储。服务端空数组重置顺序。
 - 本地目录仍归 Daemon 管理。`use-mixed-workspace-order.ts` 按 Daemon 和托管提供方隔离浏览器布局，只存可重复的 `local` / `managed` 标记。不向 Java 发送本机路径，不迁移实验版标识列表。
 - `MixedWorkspaceList.tsx` 与 `SessionSortMenu.tsx` 共用展示算法：默认按名称确定槽位，有保存布局则按来源分别填入排好序的行。跳过多余槽位，剩余行追加；发现列表变化不触发写入。重排时未加载的 ID 保持其已保存索引。
 

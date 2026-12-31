@@ -205,7 +205,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             }
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("19", "20", "22", "23", "24", "25", "26", "27", "28");
+                    String.class)).doesNotContain("19", "20", "22", "23", "24", "25", "26", "27", "28", "29");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();
@@ -306,7 +306,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             }
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("20", "22", "23", "24", "25", "26", "27", "28");
+                    String.class)).doesNotContain("20", "22", "23", "24", "25", "26", "27", "28", "29");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();
@@ -451,7 +451,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             }
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28");
+                    String.class)).doesNotContain("18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();
@@ -462,7 +462,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
     }
 
     @Test
-    void olderDistributionsRefuseV28MySqlCatalog(@TempDir Path tempDir) throws Exception {
+    void olderDistributionsRefuseLatestMySqlCatalog(@TempDir Path tempDir) throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             var source = database.source();
             migrateTo(source, "26");
@@ -479,7 +479,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
 
             for (String[] pair : new String[][] {
                     {"17", "18"}, {"18", "19"}, {"19", "20"}, {"21", "22"},
-                    {"22", "23"}, {"23", "25"}, {"25", "26"}, {"26", "27"}}) {
+                    {"22", "23"}, {"23", "25"}, {"25", "26"}, {"26", "27"}, {"27", "28"}}) {
                 String olderVersion = pair[0];
                 String firstUnsupported = pair[1];
                 List<ManagedSchema.MigrationScript> olderChain = scriptsUpTo(olderVersion);
