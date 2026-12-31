@@ -288,6 +288,7 @@ describe('MCPOAuthProvider', () => {
         refreshToken: 'refresh_token_456',
         tokenType: 'Bearer',
         scope: 'read write',
+        issuedAt: expect.any(Number),
         expiresAt: expect.any(Number),
       });
 
@@ -323,7 +324,10 @@ describe('MCPOAuthProvider', () => {
       const tokenStorage = new MCPOAuthTokenStorage();
       expect(tokenStorage.saveToken).toHaveBeenCalledWith(
         'test-server',
-        expect.objectContaining({ expiresAt: 1_700_000_000_000 }),
+        expect.objectContaining({
+          issuedAt: 1_700_000_000_000,
+          expiresAt: 1_700_000_000_000,
+        }),
         'test-client-id',
         'https://auth.example.com/token',
         undefined,
@@ -883,7 +887,10 @@ describe('MCPOAuthProvider', () => {
       expect(result).toBe('new_access_token');
       expect(tokenStorage.saveToken).toHaveBeenCalledWith(
         'test-server',
-        expect.objectContaining({ expiresAt: 1_700_000_000_000 }),
+        expect.objectContaining({
+          issuedAt: 1_700_000_000_000,
+          expiresAt: 1_700_000_000_000,
+        }),
         'test-client-id',
         'https://auth.example.com/token',
         undefined,

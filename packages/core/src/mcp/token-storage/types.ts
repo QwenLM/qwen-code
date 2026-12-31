@@ -10,6 +10,8 @@
 export interface OAuthToken {
   accessToken: string;
   refreshToken?: string;
+  /** When the token was received; with `expiresAt` it gives the lifetime. */
+  issuedAt?: number;
   expiresAt?: number;
   tokenType: string;
   scope?: string;

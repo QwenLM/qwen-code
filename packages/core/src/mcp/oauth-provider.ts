@@ -1516,7 +1516,8 @@ export class MCPOAuthProvider {
 
     const expiresIn = parseExpiresIn(tokenResponse.expires_in);
     if (expiresIn !== undefined) {
-      token.expiresAt = Date.now() + expiresIn * 1000;
+      token.issuedAt = Date.now();
+      token.expiresAt = token.issuedAt + expiresIn * 1000;
     }
 
     // Save token
@@ -1687,7 +1688,8 @@ export class MCPOAuthProvider {
 
             const expiresIn = parseExpiresIn(newTokenResponse.expires_in);
             if (expiresIn !== undefined) {
-              newToken.expiresAt = Date.now() + expiresIn * 1000;
+              newToken.issuedAt = Date.now();
+              newToken.expiresAt = newToken.issuedAt + expiresIn * 1000;
             }
 
             // An interactive re-authentication does not take this lock, so a
