@@ -546,6 +546,15 @@ describe('CLI entry import boundary', () => {
       `Unexpected ACP runtime imports:\n${forbiddenImports.join('\n')}`,
     ).toEqual([]);
   });
+
+  it('keeps the managed launcher static source graph free of the legacy front door', () => {
+    const graph = collectStaticSourceGraph(
+      resolve(cliPackageRoot, 'src/managed-local-serve.ts'),
+    );
+
+    expect(graph.localFiles).toContain('src/managed-local-serve.ts');
+    expect(graph.localFiles).not.toContain('src/run-qwen-serve.ts');
+  });
 });
 
 describe('serve fast path argument parsing', () => {
