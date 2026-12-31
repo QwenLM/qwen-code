@@ -71,9 +71,8 @@ function buildScenario(sessionCount = 12) {
 async function openMobileOverview(
   page: Page,
   baseURL: string,
-  sessionCount = 12,
+  scenario = buildScenario(),
 ) {
-  const scenario = buildScenario(sessionCount);
   await installMockDaemon(page, scenario, { baseURL });
   await page.goto('/');
   await expect(
@@ -277,6 +276,44 @@ test('opens the row action sheet and details drawer from the compact list', asyn
   await expect(detailsSheet).toBeVisible();
   await expect(detailsSheet.getByText('Mobile session 1 with')).toBeVisible();
   await expect(detailsSheet.locator('button').first()).toBeVisible();
+});
+
+test('keeps background activity visible after a long retry reason at 320px', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessions: [
+      {
+        sessionId: 'retry',
+        workspaceCwd,
+        hasActivePrompt: true,
+        hasRunningBackgroundTasks: true,
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 5,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+          errorMessage: 'Connection timed out waiting for response',
+        },
+      },
+    ],
+  });
+  const panel = await openMobileOverview(
+    page,
+    String(testInfo.project.use.baseURL),
+    scenario,
+  );
+  await panel.locator('[data-web-shell-overview-row-actions]').tap();
+  await page.locator('[data-web-shell-session-details]').tap();
+  const status = page.locator('[data-web-shell-session-details-concurrent-bg]');
+  await expect(status).toBeVisible();
+  await expect(status).toContainText('Retrying (1/5 · Connection timed out');
+  await expect(status).toContainText('Background tasks running');
+  expect(
+    await status.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
 });
 
 test('opens overlay from the mobile list, navigates the queue, and restores filters on back', async ({
@@ -666,7 +703,7 @@ test('uses progressive load-more with filter-sheet page size and keeps loaded ra
   const panel = await openMobileOverview(
     page,
     String(testInfo.project.use.baseURL),
-    25,
+    buildScenario(25),
   );
 
   await expect(panel.locator('[data-web-shell-session-footer]')).toHaveCount(0);

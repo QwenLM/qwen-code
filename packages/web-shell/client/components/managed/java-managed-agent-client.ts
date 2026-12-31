@@ -865,8 +865,13 @@ export class JavaManagedAgentClient {
   getSessionOptions(
     agentId: string,
     signal?: AbortSignal,
+    workspaceId?: string,
   ): Promise<Schemas['WebShellSessionOptions']> {
-    return this.post('/session-options/query', { agentId }, signal);
+    return this.post(
+      '/session-options/query',
+      { agentId, workspaceId },
+      signal,
+    );
   }
 
   lifecycleCommand(
