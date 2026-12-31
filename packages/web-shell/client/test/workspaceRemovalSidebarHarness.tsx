@@ -373,6 +373,8 @@ export interface RenderSidebarOverrides {
   footer?: Parameters<typeof WebShellSidebarComponent>[0]['footer'];
   onNewSession?: (workspaceCwd?: string) => boolean;
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
+  onLeaveCurrentStandaloneForDelete?: (sessionId: string) => Promise<boolean>;
+  currentSessionRunning?: boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession?: (sessionId: string, workspaceCwd?: string) => void;
   onAddSessionToSplitView?: (sessionId: string) => void;
@@ -463,6 +465,11 @@ export function setupWorkspaceRemovalSidebarSuite(
             splitSessionIds={overrides.splitSessionIds}
             onNewSession={overrides.onNewSession ?? (() => false)}
             onNewStandaloneSession={overrides.onNewStandaloneSession}
+            onLeaveCurrentStandaloneForDelete={
+              overrides.onLeaveCurrentStandaloneForDelete ??
+              vi.fn().mockResolvedValue(false)
+            }
+            currentSessionRunning={overrides.currentSessionRunning}
             standaloneSessionsReloadToken={
               overrides.standaloneSessionsReloadToken
             }
@@ -821,6 +828,8 @@ export function setupWorkspaceRemovalSidebarSuite(
     stateHooks.setContainer?.(container);
     stateHooks.setArchivedSessionsTarget?.(archivedSessionsTarget);
     connection.sessionId = null;
+    connection.clientId = undefined;
+    connection.status = 'connected';
     connection.sessionContext = undefined;
     connection.workspaceCwd = '/tmp/project';
     connection.supportedCommands = undefined;

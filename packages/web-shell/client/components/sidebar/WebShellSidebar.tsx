@@ -411,6 +411,7 @@ import {
   sessionBlocksDelete,
 } from '../../session-catalog/session-live-work';
 import { StandaloneRecents } from './StandaloneRecents';
+import { useSessionDeleteState } from './use-session-delete-state';
 import { RecentSessions } from './RecentSessions';
 import { ActivityDateSessions } from './ActivityDateSessions';
 import { useSidebarWorkingFold } from './WebShellSidebarWorkingFold';
@@ -855,6 +856,8 @@ interface WebShellSidebarProps {
   daemonIssueCount?: number;
   daemonIssues?: readonly DaemonStatusReportIssue[];
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
+  onLeaveCurrentStandaloneForDelete: (sessionId: string) => Promise<boolean>;
+  currentSessionRunning?: boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
     sessionId: string,
@@ -1137,6 +1140,8 @@ export function WebShellSidebar({
   daemonIssueCount,
   daemonIssues,
   onNewStandaloneSession,
+  onLeaveCurrentStandaloneForDelete,
+  currentSessionRunning,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
   onBranchSession,
@@ -6591,6 +6596,11 @@ export function WebShellSidebar({
   }, [connection.capabilities, workspace.capabilities, workspaces]);
 
   const navigationBase = useWebShellNavigation()?.basePath;
+  const getSessionDeleteState = useSessionDeleteState(
+    connection,
+    currentSessionRunning,
+    t,
+  );
   const { portableAction, importAction, portableDialog } = usePortableSessions({
     client: workspace.client,
     baseUrl: workspaceOrderScope,
@@ -6634,7 +6644,9 @@ export function WebShellSidebar({
         ? connection.sessionContext?.kind === 'standalone' &&
           connection.sessionId === session.sessionId
         : isCurrentSession(session);
-      const running = hasLiveWork(session);
+      const running =
+        hasLiveWork(session) ||
+        Boolean(standalone && isCurrent && currentSessionRunning);
       const trusted = scope.kind !== 'unknown' && scope.kind !== 'untrusted';
       const isLiveSession =
         session.sourceType === 'qwen-live' ||
@@ -6930,19 +6942,17 @@ export function WebShellSidebar({
           ? sessionActionItems.has('delete')
           : canShowDeleteSession(session)
       ) {
-        const blocked = sessionBlocksDelete(session, isCurrent);
+        const { deleteDisabled, deleteDisabledTitle } = getSessionDeleteState(
+          session,
+          isCurrent,
+          Boolean(standalone && isCurrent),
+          busy,
+        );
         items.push({
           id: 'delete',
           label: t('sidebar.delete'),
-          disabled: busy || Boolean(standalone && isCurrent) || blocked,
-          disabledTitle:
-            standalone && isCurrent
-              ? t('sidebar.currentStandaloneDeleteDisabled')
-              : isCurrent && running
-                ? t('sidebar.currentDeleteDisabled')
-                : blocked
-                  ? t('sidebar.deleteRunningDisabled')
-                  : undefined,
+          disabled: deleteDisabled,
+          disabledTitle: deleteDisabledTitle,
           destructive: true,
           opensDialog: true,
           onSelect: standalone
@@ -6999,6 +7009,8 @@ export function WebShellSidebar({
       canMutateSessionArchive,
       handleArchive,
       canShowDeleteSession,
+      currentSessionRunning,
+      getSessionDeleteState,
       handleDeleteSession,
     ],
   );
@@ -8690,6 +8702,7 @@ export function WebShellSidebar({
             })
           }
           onLoadSession={handleLoadStandaloneSession}
+          onLeaveCurrentSession={onLeaveCurrentStandaloneForDelete}
           onRenameSession={(sessionId, displayName) =>
             onSessionRenameConfirmed?.(undefined, sessionId, displayName)
           }
@@ -8772,6 +8785,7 @@ export function WebShellSidebar({
     managedArchivedSessions,
     onError,
     handleLoadStandaloneSession,
+    onLeaveCurrentStandaloneForDelete,
     onLoadStandaloneSession,
     onSessionRenameConfirmed,
     onStandaloneNotice,
@@ -11659,6 +11673,7 @@ export function WebShellSidebar({
                   onNewSession={onNewStandaloneSession}
                   newSessionDisabled={newSessionDisabled}
                   onLoadSession={handleLoadStandaloneSession}
+                  onLeaveCurrentSession={onLeaveCurrentStandaloneForDelete}
                   onRenameSession={(sessionId, displayName) =>
                     onSessionRenameConfirmed?.(
                       undefined,

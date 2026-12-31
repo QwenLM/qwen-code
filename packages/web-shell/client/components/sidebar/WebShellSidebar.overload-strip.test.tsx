@@ -187,6 +187,7 @@ function renderSidebar(
       onOpenGoals={() => {}}
       onOpenSessions={() => {}}
       onOpenSplitView={() => {}}
+      onLeaveCurrentStandaloneForDelete={async () => false}
       onNewSession={onNewSession}
       onLoadSession={loadSession}
       onError={onError}

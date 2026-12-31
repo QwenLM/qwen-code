@@ -194,6 +194,7 @@ describe('parent-navigation caller delegation', () => {
         onThemeChange={() => {}}
         onOpenSessions={() => {}}
         onOpenSplitView={() => {}}
+        onLeaveCurrentStandaloneForDelete={async () => false}
         onNewSession={() => false}
         onLoadSession={mocks.loadSession}
         onError={() => {}}
@@ -242,6 +243,7 @@ describe('parent-navigation caller delegation', () => {
         onThemeChange={() => {}}
         onOpenSessions={() => {}}
         onOpenSplitView={() => {}}
+        onLeaveCurrentStandaloneForDelete={async () => false}
         onNewSession={() => false}
         onLoadSession={mocks.loadSession}
         onError={() => {}}

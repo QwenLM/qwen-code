@@ -44,6 +44,7 @@ function createWorkspaceModelHarness(
     sessionRecoveryGeneration: new WeakMap(),
     heartbeatSupportedRef: { current: false },
     manualSessionClearRef: { current: false },
+    pendingStrictDetachRef: { current: undefined },
     skipNextCleanupDetachSessionRef: { current: undefined },
     passiveAssistantDoneTimerRef: { current: undefined },
     daemonActivePromptRef: { current: undefined },

@@ -177,6 +177,7 @@ function renderSidebar(): void {
             onOpenGoals={() => {}}
             onOpenSessions={() => {}}
             onOpenSplitView={() => {}}
+            onLeaveCurrentStandaloneForDelete={async () => false}
             onNewSession={() => false}
             onLoadSession={vi.fn()}
             onError={() => {}}
@@ -326,6 +327,7 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
               onOpenGoals={() => {}}
               onOpenSessions={() => {}}
               onOpenSplitView={() => {}}
+              onLeaveCurrentStandaloneForDelete={async () => false}
               onNewSession={() => false}
               onLoadSession={vi.fn()}
               onError={() => {}}

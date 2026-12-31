@@ -177,6 +177,7 @@ async function renderDaemonRig(): Promise<void> {
             onOpenGoals={() => {}}
             onOpenSessions={() => {}}
             onOpenSplitView={() => {}}
+            onLeaveCurrentStandaloneForDelete={async () => false}
             onNewSession={() => false}
             onLoadSession={loadSession}
             onError={() => {}}

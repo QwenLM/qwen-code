@@ -421,7 +421,7 @@ describe('WebShellSidebar standalone grouping', () => {
     expect(details?.textContent).not.toContain('/private/standalone');
   });
 
-  it('keeps delete disabled on the current no-workspace row', async () => {
+  it('enables delete on the current no-workspace row when it can leave first', async () => {
     const standaloneCapabilities = {
       ...capabilities,
       features: [...capabilities.features, 'standalone_sessions_v1'],
@@ -429,6 +429,7 @@ describe('WebShellSidebar standalone grouping', () => {
     connection.capabilities = standaloneCapabilities;
     workspace.capabilities = standaloneCapabilities;
     connection.sessionId = 'standalone-current';
+    connection.clientId = 'current-client';
     connection.sessionContext = { kind: 'standalone' };
     listStandaloneSessionsPage.mockImplementation(
       async ({ archiveState }: { archiveState: string }) => ({
@@ -450,29 +451,44 @@ describe('WebShellSidebar standalone grouping', () => {
       }),
     );
 
-    renderSidebar({
+    const onLeaveCurrentStandaloneForDelete = vi.fn().mockResolvedValue(false);
+    const props = {
       onLoadStandaloneSession: vi.fn(),
+      onLeaveCurrentStandaloneForDelete,
       onStandaloneNotice: vi.fn(),
       sessionActions: { items: ['delete'], inlineItems: ['delete'] },
-    });
-    await vi.waitFor(() => {
-      expect(
-        inlineSessionAction('Current standalone chat', 'Delete'),
-      ).toBeDefined();
-    });
-
-    // The attached no-workspace session answers `session_busy`, so the row must
-    // not offer a delete that can never succeed (#12619, option A): it stays
-    // disabled, like on main, and says what unblocks it.
-    const current = inlineSessionAction('Current standalone chat', 'Delete')!;
-    expect(current.disabled).toBe(true);
-    expect(current.title).toContain('Open another chat first');
-
-    // The guard is about the attachment, not about standalone sessions: a
-    // no-workspace row this tab is not attached to stays deletable.
+    } satisfies Parameters<typeof renderSidebar>[0];
+    const current = () =>
+      inlineSessionAction('Current standalone chat', 'Delete')!;
+    renderSidebar(props);
+    await vi.waitFor(() => expect(current()).toBeDefined());
+    expect(current().disabled).toBe(false);
     const other = inlineSessionAction('Other standalone chat', 'Delete');
     expect(other).toBeDefined();
     expect(other!.disabled).toBe(false);
+
+    renderSidebar({ ...props, currentSessionRunning: true });
+    expect(current().disabled).toBe(true);
+    expect(current().title).toContain('running');
+
+    connection.clientId = undefined;
+    renderSidebar(props);
+    expect(current().disabled).toBe(true);
+    expect(current().title).toContain('not ready yet');
+
+    connection.clientId = 'current-client';
+    renderSidebar(props);
+    await act(async () => click(current()));
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const confirm = Array.from(dialog!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Delete',
+    );
+    expect(confirm).toBeDefined();
+    await act(async () => click(confirm!));
+    expect(onLeaveCurrentStandaloneForDelete).toHaveBeenCalledExactlyOnceWith(
+      'standalone-current',
+    );
   });
 
   it('puts No workspace beside Projects and hides it for a locked workspace', async () => {
