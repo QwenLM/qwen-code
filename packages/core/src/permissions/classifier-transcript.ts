@@ -42,7 +42,11 @@ import {
 import { isSessionReferencesPartText } from '../services/session-reference-context.js';
 import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
 import { isLiveContext } from '../core/live-conversation-context.js';
-import { AUTO_MEMORY_RECALL_METADATA } from '../memory/request-context.js';
+import {
+  AUTO_MEMORY_RECALL_METADATA,
+  AUTO_MEMORY_SNAPSHOT_PREFIX,
+} from '../memory/request-context.js';
+import { TEXT_ATTACHMENT_METADATA } from '../services/text-attachment-context.js';
 import { REATTACH_BOUNDARY_METADATA } from '../services/image-payload-references.js';
 import {
   isDeliveredNotificationTurn,
@@ -81,8 +85,7 @@ import {
 /** Registered-name prefix every discovered MCP tool carries. */
 const MCP_TOOL_NAME_PREFIX = 'mcp__';
 
-const AUTO_MEMORY_SNAPSHOT_PREFIX =
-  'Current memory catalog (full snapshot; supersedes all earlier memory catalogs):';
+const EMBEDDED_FILE_CONTEXT_PATTERN = /^File:\s+\S[^\n]*\n/;
 const MID_TURN_USER_MESSAGE_PREFIX_PATTERN =
   /^\s*\[User message received during tool execution\]:\s*/;
 
@@ -610,6 +613,7 @@ function isSyntheticSystemPartMetadata(part: Part): boolean {
     meta[AUTO_MEMORY_RECALL_METADATA] === true ||
     meta[PERMISSION_CONTEXT_METADATA] !== undefined ||
     meta[DATE_REMINDER_METADATA] !== undefined ||
+    meta[TEXT_ATTACHMENT_METADATA] !== undefined ||
     isLiveContext(part)
   );
 }
@@ -627,6 +631,15 @@ function isPeerEnvelopeText(text: string): boolean {
     trimmed.endsWith(OWN_PROCESS_AUTHORITY_NOTICE) ||
     trimmed.endsWith('</session_authority>') ||
     trimmed.endsWith('</cross_session_message>')
+  );
+}
+
+function isAttachedFileContentText(text: string): boolean {
+  return (
+    EMBEDDED_FILE_CONTEXT_PATTERN.test(text) ||
+    text.startsWith('--- Content from referenced files ---') ||
+    text.startsWith('--- Content from MCP resource ') ||
+    /^Content from [^\n]+:\s*\n/.test(text)
   );
 }
 
@@ -673,6 +686,7 @@ function isNonUserEnvelopeText(text: string): boolean {
     isPeerEnvelopeText(trimmed) ||
     isSessionReferencesPartText(trimmed) ||
     isClearedMediaPlaceholder(trimmed) ||
+    isAttachedFileContentText(trimmed) ||
     isStrippedAutoMemorySnapshot(trimmed)
   );
 }

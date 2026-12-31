@@ -49,12 +49,12 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 对剩余 `user` 条目逐 part 扫描（遇到标识尾部易变图片重附着区的 `REATTACH_BOUNDARY_METADATA` 即停止扫描该条后续 parts），跳过以下 part：
 
 - `part.thought === true` 或 `typeof part.text !== 'string'`（自然丢弃 `functionResponse`、`functionCall`、`inlineData`、`fileData` 等；绝不读取或复制非文本字段）；
-- 带有系统/合成 `partMetadata`：`AUTO_MEMORY_SNAPSHOT_METADATA`、`AUTO_MEMORY_RECALL_METADATA`、`PERMISSION_CONTEXT_METADATA`、`DATE_REMINDER_METADATA` 或实时语音上下文（`isLiveContext`）；
-- 文本属于非用户信封：`<system-reminder>`（`isWrappedSystemReminderPart`）、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>` / `<agent_mention>`、`<cross_session_message>`（含 peer 与 controller 信封）、`<qwen:session-references>`、微压缩清理后的媒体占位符（`isClearedMediaPlaceholder`），以及丢失 metadata 的 auto-memory 目录快照（`Current memory catalog (full snapshot; ...)`）。
+- 带有系统/合成 `partMetadata`：`AUTO_MEMORY_SNAPSHOT_METADATA`、`AUTO_MEMORY_RECALL_METADATA`、`PERMISSION_CONTEXT_METADATA`、`DATE_REMINDER_METADATA`、`TEXT_ATTACHMENT_METADATA` 或实时语音上下文（`isLiveContext`）；
+- 文本属于非用户信封：`<system-reminder>`（`isWrappedSystemReminderPart`）、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>` / `<agent_mention>`、`<cross_session_message>`（含 peer 与 controller 信封）、`<qwen:session-references>`、微压缩清理后的媒体占位符（`isClearedMediaPlaceholder`）、附件文件引用载荷（`File: <uri>\n...`、`--- Content from referenced files ---`、`Content from <file>:\n`），以及丢失 metadata 的 auto-memory 目录快照（`Current memory catalog (full snapshot; ...)`）。附件文本资源与无标记嵌入上下文 part 绝不会成为用户授权。
 
 对保留的文本 part 执行清洗：
 
-1. 调用 `stripClosedSystemReminderBlocks(text)` 仅剥离成对闭合的 IDE 前置 `<system-reminder>...</system-reminder>` 块，不误截断包含未闭合 `<system-reminder>` 字面量的真实用户正文；随后对 `trim` 后的正文（含去除可选 `[User message received during tool execution]:` 前缀后的文本）再次执行非用户信封校验，防止前置系统提醒或 mid-turn 投递标签绕过信封排除。净化器直接导入生产者持有的标签与谓词（`SYSTEM_REMINDER_OPEN/CLOSE`、`isSessionReferencesPartText`、`CLARIFICATION_OMITTED_PLACEHOLDER`、`EARLIER_USER_INTENT_TAIL_PREFIX`），不再维护本地字面量副本。
+1. 调用 `stripClosedSystemReminderBlocks(text)` 仅剥离成对闭合的 IDE 前置 `<system-reminder>...</system-reminder>` 块，不误截断包含未闭合 `<system-reminder>` 字面量的真实用户正文；随后对 `trim` 后的正文（含去除可选 `[User message received during tool execution]:` 前缀后的文本）再次执行非用户信封校验，防止前置系统提醒或 mid-turn 投递标签绕过信封排除。净化器直接导入生产者持有的标签/前缀与谓词（`SYSTEM_REMINDER_OPEN/CLOSE`、`isSessionReferencesPartText`、`CLARIFICATION_OMITTED_PLACEHOLDER`、`EARLIER_USER_INTENT_TAIL_PREFIX`、`AUTO_MEMORY_SNAPSHOT_PREFIX`、`TEXT_ATTACHMENT_METADATA`），不再维护本地字面量副本。
 2. 调用 `redactAsyncUserReplies(text)` 将 `<ask_user_reply>` 替换为共享的 `CLARIFICATION_OMITTED_PLACEHOLDER`。若该 part 含 `<ask_user_reply>` 且去掉脱敏占位符及可选的 `[User message received during tool execution]:` 前缀后无实质用户文本，则丢弃该 part，避免占用早期意图名额。
 
 由于过滤按 part 级别执行而非整条丢弃含 `functionResponse` 的条目，工具执行期间合并到工具结果条目中的真实用户插话约束（例如 `"stop, do not push"`）会被保留，同时 `functionResponse` 载荷会被彻底丢弃。
@@ -63,7 +63,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 在 `classifier-transcript.ts` 中通过导出常量实施严格预算：
 
-- `MAX_EARLIER_USER_INTENT_MESSAGES = 4`：保留最早的 1 条窗口外真实用户消息（序号 `1`，初始任务请求）+ 最多最近 `3` 条窗口外真实用户消息（最新约束/撤销）。当窗口外真实用户消息 `<= 4` 条时全部保留且不重复。
+- `MAX_EARLIER_USER_INTENT_MESSAGES = 4`：选择最早的 1 条窗口外真实用户消息（序号 `1`，初始任务请求）+ 最多最近 `3` 条窗口外真实用户消息（最新约束/撤销）。这只限制候选集合，不保证最终保留条数：下方总字符预算在最新优先分配后可能舍弃低优先级候选，渲染区块中会显式标出由此产生的缺口。
 - `MAX_EARLIER_USER_INTENT_ENTRY_CHARS = 1_200`：单条按不拆分 UTF-16 代理对的方式截断，并在上限内附带 `…[truncated N chars]` 标记，严格保证 `entry.text.length <= 1_200`。
 - `MAX_EARLIER_USER_INTENT_TOTAL_CHARS = 3_600`：所有保留条目的正文字符总和严格不超过 3,600。需要按总预算裁剪时，分配优先级为：**最新一条窗口外消息** → **最早的初始任务请求** → **其余中间跟进消息从新到旧**，选定后再按 `ordinal` 升序重排。由于 `3 * 1_200 = 3_600`，即便单条都达上限，初始任务与最近 2 条窗口外约束也必然能同时完整保留。
 
@@ -90,6 +90,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 
 - `packages/core/src/permissions/classifier-transcript.ts`：预算常量、类型、夹紧窗口的 `extractEarlierUserIntent`、纵深防御 `formatEarlierUserIntentContent`、`buildClassifierContents` 可选第 5 参数、供离线分类器导出的净化函数与共享 `EARLIER_USER_INTENT_TAIL_PREFIX`。
 - `packages/core/src/services/session-reference-context.ts`：导出生产者持有的 `isSessionReferencesPartText` 谓词。
+- `packages/core/src/memory/request-context.ts`：导出 `AUTO_MEMORY_SNAPSHOT_PREFIX` 供共享消费者使用。
 - `packages/core/src/permissions/trusted-user-answers.ts`：导出 `CLARIFICATION_OMITTED_PLACEHOLDER`。
 - `packages/core/src/core/llm-chat.ts`：新增原地扫描的 `getEarlierUserIntent`。
 - `packages/core/src/core/client.ts`：新增兼容 mock chat 的 `getEarlierUserIntent` 转发。
@@ -103,7 +104,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 ## 风险与权衡
 
 - **会话压缩会移除压缩前的原始用户消息**：压缩后早期历史被模型生成的摘要替换，原始用户输入已不在 `LlmChat.history` 中。本方案刻意**不**将模型摘要冒充为用户授权，宁可 fail-closed 也不引入模型自我授权通道。
-- **窗口外超过 4 条时中间条目会被省略**：若用户在窗口外发过 6 条消息且在第 2 条收紧了范围（随后是第 4–6 条无关消息），第 2 条会被省略；对应的显式省略提示会提醒分类器不得假定早期授权未被修改。
+- **中间窗口外条目可能因选择或预算被省略**：窗口外候选超过 4 条时只有初始消息与最近 3 条进入选择（因此当存在第 4–6 条时，第 2 条的收紧可能被省略）；即便只有 4 条候选，3,600 字符总预算也可能舍弃低优先级的中间条目。显式省略提示会提醒分类器不得假定早期授权未被修改，评测器在遇到省略标记或畸形/注入的尾哨兵时均 fail-closed。
 - **显式透传约束**：`prepareAutoModeEvaluation` 会与 `messages` 一并返回 `earlierUserIntent`，调用方必须将其传给 `evaluateAutoMode`。当前两条生产路径都展开透传已准备上下文；若未来调用方手工选择字段，必须包含 `earlierUserIntent`。
 
 ## 验证与验收标准
@@ -112,7 +113,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - 新增 `classifier-transcript.intent.test.ts` 覆盖：
   1. 历史长度 `<= 40` 时窗口外意图为空且输出与既有完全一致。
   2. 长会话（`> 40` 条）保留初始任务消息及最多 3 条最近窗口外约束/撤销，带清晰时间顺序与省略标注。
-  3. 严格安全排除：assistant 文本、压缩 `<state_snapshot>` 摘要（含摘要与 ack 跨 `windowStart` 边界）、`functionResponse` 载荷、带 metadata 与丢失 metadata 的 auto-memory 快照、未脱敏 `<ask_user_reply>`（纯回复与混合文本）、`<system-reminder>`、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>`/`<agent_mention>`、`<cross_session_message>`（peer 与 controller）、目录上下文和媒体清理占位符均绝不作为授权用户意图出现。
+  3. 严格安全排除：assistant 文本、压缩 `<state_snapshot>` 摘要（含摘要与 ack 跨 `windowStart` 边界）、`functionResponse` 载荷、带 metadata 与丢失 metadata 的 auto-memory 快照、附件文本资源（`TEXT_ATTACHMENT_METADATA`）与无标记 `File:` 引用正文、未脱敏 `<ask_user_reply>`（纯回复与混合文本）、`<system-reminder>`、`<qwen:user-prompt-submit-context>`、`<qwen:async-hook-context>`、`<task-notification>`、`<agent_message>`/`<agent_mention>`、`<cross_session_message>`（peer 与 controller）、目录上下文和媒体清理占位符均绝不作为授权用户意图出现。
   4. 工具执行期间合并在 `functionResponse` 条目中的用户插话约束被保留，而工具结果被彻底剥离。
   5. 条数上限、单条字符上限（含 UTF-16 代理对安全）和总字符上限严格生效，且优先保留最新约束与初始任务。
   6. 后续窗口外和窗口内撤销指令按清晰时间顺序排在早期授权之后。
