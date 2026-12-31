@@ -172,6 +172,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     private WorkspaceGitCapabilities gitCapabilities;
     private ManagedSessionPrStore sessionPrStore;
+    private SessionImportService sessionImports;
     private ExtensionPackages extensionPackages;
 
     @Autowired(required = false)
@@ -285,6 +286,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     public void setSessionPrStore(ManagedSessionPrStore value) {
         this.sessionPrStore = value;
+    }
+
+    @Autowired(required = false)
+    public void setSessionImports(SessionImportService value) {
+        this.sessionImports = value;
     }
 
     @Autowired
@@ -525,13 +531,14 @@ public class ManagedAgentService implements UserMessagePolicy {
         var options = store.workspaceSessionOptions(tenantId, agentId);
         List<WebShellModelOption> catalog = store.modelOptions(
                 tenantId, actorId, harness.supportsHostModelCatalog(), harness.supportsModelReasoning());
+        boolean sessionImportSupported = sessionImports != null && sessionImports.isAvailable();
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
             boolean modelSelection = (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                     && !catalog.isEmpty() && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                     false, false, harness.supportsSessionSkills(), modelSelection,
                     modelSelection && harness.supportsReasoningEffort(),
-                    modelSelection ? catalog : List.of());
+                    modelSelection ? catalog : List.of(), sessionImportSupported);
         }
         if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
             List<String> available = WorkspaceToolProfiles.creationApprovalModes(
@@ -541,7 +548,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             return new WebShellSessionOptions(options.approvalMode(), available,
                     harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                     modelSelection, modelSelection && harness.supportsReasoningEffort(),
-                    modelSelection ? catalog : List.of());
+                    modelSelection ? catalog : List.of(), sessionImportSupported);
         }
         boolean modelSelection = store.workspaceFilesEnabled()
                 && !catalog.isEmpty() && harness.supportsModelSelection();
@@ -550,7 +557,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         && options.planModeSupported(),
                 harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                 modelSelection, modelSelection && harness.supportsReasoningEffort(),
-                modelSelection ? catalog : List.of());
+                modelSelection ? catalog : List.of(), sessionImportSupported);
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,

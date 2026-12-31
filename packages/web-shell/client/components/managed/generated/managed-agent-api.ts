@@ -2328,6 +2328,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/session-imports/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Initiate a cloud-native native Qwen JSONL Session import and obtain a direct-to-object-storage upload plan. */
+        post: operations["createWebShellSessionImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/upload-urls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Refresh short-lived presigned PUT URLs for specified multipart upload parts. */
+        post: operations["refreshWebShellSessionImportUploadUrls"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Finalize object-storage staging verification, create the importing Session, and queue asynchronous Hosted Harness import. */
+        post: operations["startWebShellSessionImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Query actor-scoped status, progress, diagnostics, and completed Session ID for a Session import. */
+        post: operations["getWebShellSessionImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-imports/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Idempotently cancel an awaiting or in-flight Session import and clean up staging artifacts. */
+        post: operations["cancelWebShellSessionImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5374,6 +5459,8 @@ export interface components {
             models?: components["schemas"]["WebShellModelOption"][];
             /** @description Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store. */
             skillsSupported?: boolean;
+            /** @description Optional deployment capability for cloud-native JSONL Session import. Missing means false. */
+            sessionImportSupported?: boolean;
         };
         WebShellSessionOptionsRequest: {
             agentId: string;
@@ -6571,6 +6658,91 @@ export interface components {
          * @example services/api
          */
         WorkspaceRelativePath: string;
+        WebShellSessionImportCreateRequest: {
+            requestId?: string;
+            idempotencyKey: string;
+            agentId: string;
+            agentRevision?: string;
+            title?: string;
+            workspace?: components["schemas"]["WebShellWorkspaceSelection"];
+            modelId?: string;
+            /** @enum {string} */
+            approvalMode?: "default" | "auto-edit" | "yolo";
+            /** @enum {string} */
+            sourceFormat: "qwen-chat-record-jsonl/1";
+            /** Format: int64 */
+            expectedBytes: number;
+            expectedSha256?: string;
+            /** @enum {string} */
+            hotContextMode?: "auto_compaction_cutoff";
+        };
+        WebShellSessionImportUploadUrlsRequest: {
+            requestId?: string;
+            importId: string;
+            partNumbers: number[];
+        };
+        WebShellSessionImportStartPart: {
+            partNumber: number;
+            etag: string;
+        };
+        WebShellSessionImportStartRequest: {
+            requestId?: string;
+            importId: string;
+            parts?: components["schemas"]["WebShellSessionImportStartPart"][];
+            sha256?: string;
+        };
+        WebShellSessionImportRequest: {
+            requestId?: string;
+            importId: string;
+        };
+        WebShellSessionImportUploadUrl: {
+            partNumber: number;
+            /** Format: uri */
+            url: string;
+            /** @enum {string} */
+            method: "PUT";
+            headers: {
+                [key: string]: string;
+            };
+            /** Format: int64 */
+            expiresAt: number;
+        };
+        WebShellSessionImportUploadPlan: {
+            /** @enum {string} */
+            mode: "single_put" | "multipart";
+            partSizeBytes: number;
+            partCount: number;
+            urls: components["schemas"]["WebShellSessionImportUploadUrl"][];
+        };
+        WebShellSessionImportProgress: {
+            /** Format: int64 */
+            processedBytes: number;
+            /** Format: int64 */
+            totalBytes: number;
+            importedTurns?: number;
+            totalTurns?: number;
+        };
+        WebShellSessionImport: {
+            importId: string;
+            /** @enum {string} */
+            state: "pending" | "running" | "succeeded" | "failed" | "cancelled" | "expired";
+            /** @enum {string} */
+            phase: "awaiting_upload" | "queued" | "indexing" | "ingesting_public" | "ingesting_journal" | "finalizing" | "completed" | "failed" | "cancelled" | "expired";
+            /** Format: uuid */
+            sessionId?: string;
+            /** Format: int64 */
+            expiresAt?: number;
+            upload?: components["schemas"]["WebShellSessionImportUploadPlan"];
+            progress?: components["schemas"]["WebShellSessionImportProgress"];
+            report?: {
+                [key: string]: unknown;
+            };
+            failureCode?: string;
+            failureMessage?: string;
+            diagnostics?: {
+                [key: string]: unknown;
+            }[];
+        };
     };
     responses: {
         /** @description Invalid request. */
@@ -7043,6 +7215,42 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["ManagedDiagnosticTurnTimingsPage"];
+            };
+        };
+        /** @description Resource or upload window has expired. */
+        Gone: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Per-tenant concurrency or rate limit exceeded. */
+        TooManyRequests: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Cloud-native JSONL Session import state. */
+        WebShellSessionImportResponse: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImport"];
+            };
+        };
+        /** @description Presigned upload URL plan for a Session import. */
+        WebShellSessionImportUploadPlanResponse: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportUploadPlan"];
             };
         };
     };
@@ -10836,6 +11044,120 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    createWebShellSessionImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportCreateRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["WebShellSessionImportResponse"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    refreshWebShellSessionImportUploadUrls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportUploadUrlsRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["WebShellSessionImportUploadPlanResponse"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    startWebShellSessionImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportStartRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["WebShellSessionImportResponse"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getWebShellSessionImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["WebShellSessionImportResponse"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelWebShellSessionImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionImportRequest"];
+            };
+        };
+        responses: {
+            200: components["responses"]["WebShellSessionImportResponse"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
         };
     };
 }
