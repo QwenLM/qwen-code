@@ -11,14 +11,18 @@ import java.io.IOException;
 import java.nio.channels.ServerSocketChannel;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 
 final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     enum Fact { ADOPTED, LOOP_READY, ADMITTED, CUT_OFF, EXITED }
 
-    record Probe(Binding binding, Role role, Fact fact) {
+    record Probe(Binding binding, Role role, Fact fact, long deadlineNanos) {
     }
 
     record Evidence(Probe probe, Binding observed, Role role, Fact fact, long sampledNanos) {
@@ -26,7 +30,7 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
 
     interface Supervisor {
         // sample Evidence.sampledNanos with this JVM's System.nanoTime().
-        // ADMITTED atomically rechecks live roles and ownership before opening the host gate.
+        // ADMITTED atomically rechecks deadlineNanos, permanent freeze, live roles and ownership at the gate.
         Evidence observe(Probe probe);
 
         void freeze(Binding binding);
@@ -43,6 +47,7 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     private final CloneManagement relayChannel;
     private final CloneManagement serverChannel;
     private final AtomicBoolean sealed = new AtomicBoolean();
+    private final AtomicBoolean checkingStop = new AtomicBoolean();
     private final CountDownLatch localRevoked = new CountDownLatch(1);
     private volatile boolean relayIssued;
     private volatile Runnable localRevoke;
@@ -80,9 +85,8 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     long issue(Endpoint endpoint, Authority authority) {
         boolean issued = false;
         try {
-            long budget = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
             if (sealed.get() || endpoint != relay && endpoint != server
-                    || endpoint == server && (!relayIssued || !relayReady(budget))) {
+                    || endpoint == server && (!relayIssued || !within(2, this::relayReady))) {
                 return 0;
             }
             long remaining = authority.remainingNanos(endpoint);
@@ -122,9 +126,8 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
     public AutoCloseable subscribe(Binding expected, Consumer<Proof> renew, Runnable revoke) {
         boolean admitted = false;
         var delivered = new AtomicBoolean();
-        long readyBudget = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         try {
-            if (!binding.equals(expected) || !attach(revoke) || !relayReady(readyBudget) || sealed.get()
+            if (!binding.equals(expected) || !attach(revoke) || !within(2, this::relayReady) || sealed.get()
                     || serverChannel.subscribe(binding, proof -> {
                         if (!sealed.get()) {
                             renew.accept(proof);
@@ -133,9 +136,9 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
                     }, this::lost) == null || !delivered.get() || sealed.get()) {
                 return null;
             }
-            long budget = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            admitted = observed(Role.SERVER, Fact.ADOPTED, budget) && relayReady(budget) && !sealed.get()
-                    && observed(Role.SERVER, Fact.ADMITTED, budget) && !sealed.get();
+            admitted = within(3, deadline -> observed(Role.SERVER, Fact.ADOPTED, deadline)
+                    && relayReady(deadline) && !sealed.get() && observed(Role.SERVER, Fact.ADMITTED, deadline))
+                    && !sealed.get();
             return admitted ? this : null;
         } finally {
             if (!admitted) {
@@ -156,25 +159,55 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
         return observed(Role.RELAY, Fact.ADOPTED, deadline) && observed(Role.RELAY, Fact.LOOP_READY, deadline);
     }
 
-    private boolean observed(Role role, Fact fact, long deadline) {
-        var probe = new Probe(binding, role, fact);
-        long start = System.nanoTime();
-        try {
-            Evidence evidence = start - deadline < 0 ? supervisor.observe(probe) : null;
-            long now = System.nanoTime();
-            return evidence != null && evidence.probe() == probe && binding.equals(evidence.observed())
-                    && evidence.role() == role && evidence.fact() == fact
-                    && evidence.sampledNanos() - start >= 0 && now - evidence.sampledNanos() >= 0
-                    && now - start >= 0 && now <= deadline;
-        } catch (RuntimeException | AssertionError | LinkageError unavailable) {
+    private static boolean within(int seconds, LongPredicate check) {
+        if (Thread.currentThread().isInterrupted()) {
             return false;
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        var task = new FutureTask<>(() -> check.test(deadline));
+        try {
+            Thread.ofVirtual().name("clone-probe").inheritInheritableThreadLocals(false).start(task);
+            return task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) && System.nanoTime() - deadline < 0;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException | TimeoutException | RuntimeException | AssertionError | LinkageError unavailable) {
+            return false;
+        } finally {
+            if (!task.isDone()) {
+                // Interrupting a probe can synchronously close its I/O on the interrupting thread.
+                asyncSignal("clone-probe-cancel", () -> task.cancel(true));
+            }
         }
     }
 
+    private boolean observed(Role role, Fact fact, long deadline) {
+        var probe = new Probe(binding, role, fact, deadline);
+        long start = System.nanoTime();
+        if (start - deadline >= 0 || Thread.currentThread().isInterrupted()) {
+            return false;
+        }
+        Evidence evidence = supervisor.observe(probe);
+        long now = System.nanoTime();
+        return evidence != null && evidence.probe() == probe && binding.equals(evidence.observed())
+                && evidence.role() == role && evidence.fact() == fact
+                && evidence.sampledNanos() - start >= 0 && now - evidence.sampledNanos() >= 0
+                && now - start >= 0 && now - probe.deadlineNanos() < 0;
+    }
+
     boolean hostStopped() {
-        long budget = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        return sealed.get() && observed(Role.RELAY, Fact.CUT_OFF, budget) && observed(Role.SERVER, Fact.CUT_OFF, budget)
-                && observed(Role.RELAY, Fact.EXITED, budget) && observed(Role.SERVER, Fact.EXITED, budget);
+        return sealed.get() && within(5, deadline -> {
+            // A supervisor that ignores interruption may outlive the caller's timeout.
+            if (!checkingStop.compareAndSet(false, true)) {
+                return false;
+            }
+            try {
+                return observed(Role.RELAY, Fact.CUT_OFF, deadline) && observed(Role.SERVER, Fact.CUT_OFF, deadline)
+                        && observed(Role.RELAY, Fact.EXITED, deadline) && observed(Role.SERVER, Fact.EXITED, deadline);
+            } finally {
+                checkingStop.set(false);
+            }
+        });
     }
 
     // Callback threads must never wait on another channel's close latch.
@@ -208,9 +241,10 @@ final class CloneCoordination implements CoordinatedManager, AutoCloseable {
 
     private static void asyncSignal(String name, Runnable action) {
         try {
-            Thread.ofVirtual().name(name).start(() -> signal(action));
+            Thread.ofVirtual().name(name).inheritInheritableThreadLocals(false).start(() -> signal(action));
         } catch (RuntimeException | AssertionError | LinkageError unavailable) {
-            signal(action);
+            System.getLogger(CloneCoordination.class.getName()).log(System.Logger.Level.WARNING,
+                    "Clone stop signal dispatch failed: {0}", name);
         }
     }
 

@@ -333,6 +333,7 @@ class CloneAuthorizationTest {
                 } else {
                     renew.accept(new Proof(PIN, 2, System.nanoTime(), TimeUnit.SECONDS.toNanos(31)));
                 }
+                assertThat(events).containsExactly("acquire", "subscribe", "lost");
                 renew.accept(proof(2));
                 assertThat(live(authorization)).isFalse();
                 assertThat(events).containsExactly("acquire", "subscribe", "lost");

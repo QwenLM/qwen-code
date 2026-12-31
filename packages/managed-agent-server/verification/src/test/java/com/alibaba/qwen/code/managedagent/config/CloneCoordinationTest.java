@@ -14,15 +14,20 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.spi.AbstractInterruptibleChannel;
 import java.nio.file.Path;
 import java.nio.file.attribute.GroupPrincipal;
 import java.nio.file.attribute.UserPrincipal;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -136,7 +141,7 @@ class CloneCoordinationTest {
                 p -> new Evidence(p, PIN, p.role(), Fact.EXITED, System.nanoTime()),
                 p -> new Evidence(p, PIN, p.role(), p.fact(), System.nanoTime() - 60_000_000_000L),
                 p -> new Evidence(p, PIN, p.role(), p.fact(), System.nanoTime() + 60_000_000_000L),
-                p -> fresh(new Probe(PIN, p.role(), p.fact())),
+                p -> fresh(new Probe(PIN, p.role(), p.fact(), p.deadlineNanos())),
                 p -> p.fact() == Fact.LOOP_READY ? null : fresh(p),
                 p -> { throw new IllegalStateException(); })) {
             sample = invalid;
@@ -169,7 +174,114 @@ class CloneCoordinationTest {
     }
 
     @Test
+    void blockedReadinessSealsBeforeProbeReturns() throws Exception {
+        var release = new CompletableFuture<Void>();
+        var entered = new CountDownLatch(1);
+        var closing = new CountDownLatch(1);
+        var channel = new AbstractInterruptibleChannel() {
+            Evidence observe(Probe probe) {
+                begin();
+                entered.countDown();
+                release.join();
+                try {
+                    end(true);
+                    return fresh(probe);
+                } catch (IOException interrupted) {
+                    return null;
+                }
+            }
+
+            @Override
+            protected void implCloseChannel() {
+                closing.countDown();
+                release.join();
+            }
+        };
+        sample = channel::observe;
+        var client = new CloneCoordination(relay, server, host);
+        var revokes = new AtomicInteger();
+        var subscription = new FutureTask<>(() -> client.subscribe(PIN, proof -> {}, revokes::incrementAndGet));
+        try {
+            Thread.ofVirtual().start(subscription);
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(subscription.get(3, TimeUnit.SECONDS)).isNull();
+            assertThat(revokes.get()).isOne();
+            assertThat(closing.await(2, TimeUnit.SECONDS)).isTrue();
+            awaitEvents(events, "freeze", "cut");
+        } finally {
+            release.complete(null);
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void blockedAdmissionRevokesLeaseAndReleasesOwnershipBeforeProbeReturns() throws Exception {
+        var release = new CompletableFuture<Void>();
+        var adopted = new CompletableFuture<Probe>();
+        var admitting = new CompletableFuture<Probe>();
+        sample = p -> {
+            if (p.role() == Role.SERVER && p.fact() == Fact.ADOPTED) {
+                adopted.complete(p);
+            }
+            if (p.fact() == Fact.ADMITTED) {
+                admitting.complete(p);
+                release.join();
+            }
+            return fresh(p);
+        };
+        var settings = new ManagedAgentProperties();
+        settings.getRuntimeBroker().setProviderOptions(Map.of("git-clone-sha256", PIN.workerSha256()));
+        var inventory = new CloneAuthorizationConfiguration.Inventory(PIN, null);
+        var releases = new AtomicInteger();
+        try (var channels = mockConstruction(CloneManagement.class, (channel, context) ->
+                when(channel.subscribe(eq(PIN), any(), any())).thenAnswer(call -> {
+                    call.<Consumer<Proof>>getArgument(1).accept(new Proof(PIN, 1, System.nanoTime(), 30_000_000_000L));
+                    return channel;
+                })); var authorization = new CloneAuthorization(settings, inventory)) {
+            var client = new CloneCoordination(relay, server, host);
+            var started = new FutureTask<>(() -> authorization.start((pin, revoke) -> releases::incrementAndGet, client));
+            Thread.ofVirtual().start(started);
+            long deadline = admitting.get(2, TimeUnit.SECONDS).deadlineNanos();
+            assertThat(deadline).isEqualTo(adopted.get(1, TimeUnit.SECONDS).deadlineNanos());
+            assertThat(started.get(4, TimeUnit.SECONDS)).isFalse();
+            assertThat(System.nanoTime() - deadline).isNotNegative();
+            assertThat(releases.get()).isOne();
+            awaitEvents(events, "freeze", "cut", "revoke:RELAY", "revoke:SERVER");
+            verify(channels.constructed().get(1), timeout(2000)).close();
+            assertThat(authorization.githubOnly("t", "a", "v", PIN.socket(), PIN.identity())).isFalse();
+        } finally {
+            release.complete(null);
+        }
+    }
+
+    @Test
+    void blockedStopProbeCannotConfirmShutdownOrAccumulateOnRetry() throws Exception {
+        var release = new CompletableFuture<Void>();
+        var entered = new CountDownLatch(1);
+        sample = p -> {
+            entered.countDown();
+            release.join();
+            return fresh(p);
+        };
+        var client = new CloneCoordination(relay, server, host);
+        client.close();
+        var stopped = new FutureTask<>(client::hostStopped);
+        try {
+            Thread.ofVirtual().start(stopped);
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(stopped.get(6, TimeUnit.SECONDS)).isFalse();
+            var retry = new FutureTask<>(client::hostStopped);
+            Thread.ofVirtual().start(retry);
+            assertThat(retry.get(1, TimeUnit.SECONDS)).isFalse();
+            assertThat(events).containsOnlyOnce("RELAY:CUT_OFF");
+        } finally {
+            release.complete(null);
+        }
+    }
+
+    @Test
     void blockingFreezeStarvesNoStopAndCloseIsSynchronous() throws Exception {
+        var enteredFreeze = new CountDownLatch(1);
         var releaseFreeze = new CountDownLatch(1);
         var independent = new CountDownLatch(3);
         var blockingHost = new Supervisor() {
@@ -180,6 +292,7 @@ class CloneCoordinationTest {
 
             @Override
             public void freeze(Binding binding) {
+                enteredFreeze.countDown();
                 try {
                     releaseFreeze.await(5, TimeUnit.SECONDS);
                 } catch (InterruptedException interrupted) {
@@ -205,17 +318,29 @@ class CloneCoordinationTest {
             var localRevokes = new AtomicInteger();
             var client = new CloneCoordination(relay, server, blockingHost);
             assertThat(client.subscribe(PIN, proof -> {}, localRevokes::incrementAndGet)).isSameAs(client);
-            long start = System.nanoTime();
-            client.close();
-            assertThat(System.nanoTime() - start).isLessThan(TimeUnit.SECONDS.toNanos(2));
-            assertThat(localRevokes.get()).isOne();
-            assertThat(independent.await(2, TimeUnit.SECONDS)).isTrue();
+            var context = new InheritableThreadLocal<String>() {
+                @Override
+                protected String childValue(String value) {
+                    throw new IllegalStateException("Cannot copy caller context");
+                }
+            };
+            context.set("caller");
+            try {
+                long start = System.nanoTime();
+                client.close();
+                assertThat(System.nanoTime() - start).isLessThan(TimeUnit.SECONDS.toNanos(2));
+                assertThat(localRevokes.get()).isOne();
+                assertThat(enteredFreeze.await(2, TimeUnit.SECONDS)).isTrue();
+                assertThat(independent.await(2, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                context.remove();
+                releaseFreeze.countDown();
+            }
             for (var channel : channels.constructed()) {
                 verify(channel, timeout(2000).atLeastOnce()).close();
             }
             client.close();
             assertThat(localRevokes.get()).isOne();
-            releaseFreeze.countDown();
         }
     }
 
