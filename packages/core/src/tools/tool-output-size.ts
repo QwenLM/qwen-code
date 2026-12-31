@@ -7,7 +7,7 @@
 import type { Part, PartListUnion } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
-import { classifyShellCommandSafety } from '../utils/shellAstParser.js';
+import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
 import type { ShellToolParams } from './shell.js';
 import { getToolCallRepeatKey } from './tool-call-repeat-key.js';
 import { ToolNames } from './tool-names.js';
@@ -156,6 +156,9 @@ export function recordShellFailure(
 
 // Classify the command after hook rewrites. The model-facing text includes a
 // different process group ID on each run, so fingerprint the process output.
+// The classifier needs the directory the command ran in, which is also the
+// field the fingerprint below uses: a local `diff.external` or `core.fsmonitor`
+// makes `git diff`/`git status` run an external program.
 export async function getShellReadKey(
   params: object,
   result: Pick<ToolResult, 'returnDisplay' | 'persistedOutputFiles'>,
@@ -179,7 +182,10 @@ export async function getShellReadKey(
     result.persistedOutputFiles !== undefined ||
     display.outputFiles.length > 0 ||
     display.output.length > 256_000 ||
-    (await classifyShellCommandSafety(command)) !== 'read-only'
+    (await classifyShellCommandSafetyInDirectory(
+      command,
+      display.directory,
+    )) !== 'read-only'
   ) {
     return undefined;
   }
