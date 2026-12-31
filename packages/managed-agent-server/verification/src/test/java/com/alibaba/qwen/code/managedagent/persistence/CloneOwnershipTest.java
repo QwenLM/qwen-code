@@ -94,6 +94,7 @@ class CloneOwnershipTest {
         approve(jdbc, 5, 7, "C");
         assertThat(restart.consume(7, "C", DIGEST)).isFalse();
         jdbc.update("DELETE FROM ma_clone_gate");
+        ManagedSchema.initialize(source);
         assertThatThrownBy(() -> restart.consume(7, "C", DIGEST)).isInstanceOf(EmptyResultDataAccessException.class);
     }
 
