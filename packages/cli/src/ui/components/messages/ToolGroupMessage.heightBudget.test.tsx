@@ -111,17 +111,18 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
   });
 
   it.each([
-    [6, 0],
-    [4, 2],
-  ])(
-    'fits %i parallel edits with args, Auto rows and %i results',
-    (size, results) => {
+    [6, 0, true],
+    [4, 2, true],
+    [5, 4, false],
+  ] as const)(
+    'fits %i parallel edits with Auto rows and %i results (args: %s)',
+    (size, results, showArgs) => {
       const tools = pendingBatch
         .slice(0, size)
         .map<IndividualToolCallDisplay>((tool, index) => ({
           ...tool,
           resultDisplay:
-            index < results ? 'result line\n'.repeat(40) : undefined,
+            index < results ? 'result line\n'.repeat(40).trimEnd() : undefined,
           autoApproval: {
             id: tool.callId,
             source: 'policy',
@@ -138,11 +139,12 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
           isPending
           availableTerminalHeight={AVAILABLE_TERMINAL_HEIGHT}
         />,
-        true,
+        showArgs,
       );
       const frame = lastFrame() ?? '';
       expect(frame.match(/Auto · approved/g)).toHaveLength(size);
-      expect(frame.match(/chars \(ctrl\+o\)/g)).toHaveLength(size);
+      if (showArgs)
+        expect(frame.match(/chars \(ctrl\+o\)/g)).toHaveLength(size);
       if (results) expect(frame).toContain('result line');
       expect(frameLines(frame)).toBeLessThanOrEqual(AVAILABLE_TERMINAL_HEIGHT);
     },

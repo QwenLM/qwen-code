@@ -636,6 +636,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
                 fullDetail={fullDetail}
                 showToolCallArgs={showToolCallArgs}
                 inlineArgsLines={inlineArgsLines}
+                limitResultToBudget={approvalHeight > 0}
                 forceShowResult={
                   fullDetail ||
                   isUserInitiated ||

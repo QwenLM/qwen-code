@@ -752,6 +752,7 @@ export interface ToolMessageProps extends IndividualToolCallDisplay {
    */
   showToolCallArgs?: boolean;
   inlineArgsLines?: number;
+  limitResultToBudget?: boolean;
   /**
    * Whether this subagent owns keyboard input for the inline approval
    * surface — when true the focus-holder banner renders and the
@@ -795,6 +796,7 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   fullDetail,
   showToolCallArgs,
   inlineArgsLines,
+  limitResultToBudget,
   args,
   isFocused,
   isPending,
@@ -880,7 +882,13 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
   const availableHeight = availableTerminalHeight
     ? Math.max(
         availableTerminalHeight - STATIC_HEIGHT - RESERVED_LINE_COUNT,
-        MIN_TOOL_RESULT_HEIGHT,
+        // Auto rows have already been reserved by the group. Leave one line for the header.
+        limitResultToBudget
+          ? Math.min(
+              MIN_TOOL_RESULT_HEIGHT,
+              Math.max(1, availableTerminalHeight - 1),
+            )
+          : MIN_TOOL_RESULT_HEIGHT,
       )
     : undefined;
   const inlineImageHeight =
