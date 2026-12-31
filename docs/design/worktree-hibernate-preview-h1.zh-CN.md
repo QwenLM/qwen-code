@@ -10,7 +10,7 @@ H1 堆叠在 R1（`POST /workspaces/:workspace/git/worktrees/artifacts/release/p
 
 - **严格只读**：绝不删除 `node_modules` 或任何文件，绝不对目标检出执行 `pnpm install` 或 `npm run build`，绝不在磁盘上创建快照归档或元数据文件。
 - **不回归相邻能力**：不修改现有自动 retention、磁盘准入、C1 `GET /workspaces/:workspace/git/worktrees/storage-preview`、R1 `artifacts/release` 以及 `GET /workspaces/:workspace/git/worktrees` 列表行为；普通工作树列表绝不触发递归扫描。
-- **仅限 Serve 与 SDK**：Web Shell UI 留待后续切片（H4）实现。
+- **Serve 与 SDK** 提供预览接口。Core 将现有元数据序列化逻辑与预览共用，保持快照格式不变。Web Shell UI 留待 H4 实现。
 
 ## 范围
 
@@ -60,6 +60,8 @@ H1 严格只读且不引入新的 daemon 能力标志；其独立维护 Linux + 
    - 仅含未跟踪文件、工作区修改、已跟踪删除或不可丢弃忽略文件的脏检出，在满足全部快照捕获不变式时具备资格（`snapshot.required: true`、`snapshot.eligible: true`）。
    - 拒绝无 HEAD（`worktree_head_missing`）、hidden index bit（`assume-unchanged` 或非法 `skip-worktree`，复用 `hasHiddenIndexBit()`，原因码 `snapshot_hidden_index_bit`）、staged 与工作树内容分离（`snapshot_staged_worktree_mismatch`）、`skip-worktree` 路径暂存修改（`snapshot_staged_skip_worktree`）、未解决合并冲突（`snapshot_unmerged_conflict`）、非 UTF-8 删除路径或符号链接目标（`snapshot_non_utf8_path`）、大小写变体受保护路径（`.GIT`、`.QWEN-SESSION`，原因码 `snapshot_protected_path`）、非普通文件条目（`snapshot_non_regular_entry`）、嵌套 Git 仓库（`nested_repository`），以及超出 `DEFAULT_SNAPSHOT_MAX_FILES` / `DEFAULT_SNAPSHOT_MAX_BYTES` 上限（`snapshot_bounds_exceeded`）。
    - 快照文件系统不变式与 `planDeltaSnapshotCapture` 的整树遍历（`walkWorktreeTree`）对齐：在单一共享 `InventoryBudget` 下遍历所有未被排除的目录——包括普通已跟踪目录与无需快照的干净检出——拒绝嵌套 FIFO/套接字/设备（`snapshot_non_regular_entry`）以及已跟踪干净符号链接的非 UTF-8 目标（`snapshot_non_utf8_path`）。可丢弃忽略树（`node_modules`、`dist`、各类缓存、嵌套工作树）按计划器一致跳过，非可丢弃忽略目录由既有增量字节遍历覆盖；该校验遍历与计划器一致不额外施加目录深度上限，但访问条目总数与耗时仍受 `DEFAULT_STORAGE_INVENTORY_MAX_ENTRIES` 与 `DEFAULT_STORAGE_INVENTORY_MAX_DURATION_MS` 全局预算约束。
+   - 整树遍历逐个检查子目录，识别 Git 的 `.git` 文件或目录，以及裸仓库同时存在的 `HEAD`、`objects` 和 `refs` 标记。即使 Git 状态没有单独列出目录，也能识别已跟踪目录中的仓库和未跟踪的裸仓库。
+   - 快照条目包括普通文件、符号链接和空目录，空目录也包括被 Git 忽略但需要保留的目录。快照源文件按逻辑大小计量，同一 inode 只计一次。预览复用快照序列化逻辑，检查包含删除路径和重命名源路径的 UTF-8 元数据是否超过 64 KiB。两个提交 ID 的长度均按登记的 HEAD 计算，未知会话按 UUID 预留空间，无法获得托管工作树标识时使用工作树目录名。实际捕获时会再次检查完整元数据。元数据或源文件超限均返回 `snapshot_bounds_exceeded`，快照和恢复空间估算均为 `null`。
 4. **依赖与锁文件一致性校验（`dependencies`）**：
    - 使用不跟随符号链接的同设备有界读取（`openNoFollow`）读取 `package.json`、`.nvmrc`、`pnpm-lock.yaml`、`node_modules/.modules.yaml`（同时兼容 pnpm v11 JSON 与 pnpm v9/v10 YAML）以及 `node_modules/.pnpm/lock.yaml`。
    - 输出 `present`、`rootKind`（`directory` | `symlink` | `missing` | `unsupported`）、`packageManagerDeclared`、`packageManagerInstalled`、`lockfileMatchesInstalled`（`boolean | null`）与 `estimatedBytes`（`number | null`）。
@@ -112,6 +114,7 @@ H1 严格只读且不引入新的 daemon 能力标志；其独立维护 Linux + 
 - Serve 单元测试（`packages/serve/src/routes/workspace-git-worktrees-hibernate-preview.test.ts`）按平台边界清晰分层：
   - 跨平台契约套件在所有操作系统（Linux、macOS、Windows）上无条件运行，验证 `isHibernatePreviewPlatformSupported()`、`parseDarwinLsofCwds()`、`400 invalid_path` / `404 worktree_not_found` / `503 workspace_runtime_unavailable`、不支持平台的稳定 `platform_unsupported` fail-closed 响应（全 `null` 字节估算与磁盘零改动），以及 macOS 上 `lsof` 不可用时的 `worktree_process_unknown` 兜底。
   - 支持平台全路径套件在 Linux 上必全量运行（macOS 上当 `lsof` 可探测当前用户 cwd 时全量运行；Windows 等不支持平台通过 `describe.skipIf` 跳过以避免误红），覆盖合格干净检出、合格未跟踪/修改检出、缺 `node_modules`、symlink `node_modules`、缺 `.modules.yaml`、`packageManager` 不匹配、`pnpm-lock.yaml` 与安装副本不一致、staged 与工作树分离、hidden index bit（`assume-unchanged` 与 `skip-worktree`）、populated submodule、nested worktree、活跃会话、运行进程占用、兄弟 workspace、主检出、locked/operation-in-progress/`index.lock`、generation 关闭、预算与深度耗尽返回 `null`，以及预览前后磁盘完全无变化断言。
+- 快照文件系统测试覆盖已跟踪目录中的嵌套仓库、裸仓库、排除可丢弃文件后的空目录、逻辑大小恰好达到和超过 512 MiB 的稀疏文件硬链接，以及经 JSON 序列化后超过 64 KiB 的批量删除和重命名。
 - SDK 单元测试（`packages/sdk-typescript/test/unit/DaemonClient.worktree-hibernate-preview.test.ts`）覆盖 URL/body 构造、eligible 与 blocked 诊断响应、类型导出以及旧 daemon 404 透传。
 - 在临时 Git 仓库与隔离随机端口 daemon 上完成 shipped HTTP 冒烟验证，不触碰 `4170` 或任何真实用户 worktree。
 - 验收标准：

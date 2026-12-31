@@ -24,7 +24,10 @@ import {
 import {
   DEFAULT_SNAPSHOT_MAX_BYTES,
   DEFAULT_SNAPSHOT_MAX_FILES,
-} from '@qwen-code/qwen-code-core/services/worktree-snapshot-delta.js';
+  serializeWorktreeSnapshotMeta,
+  WORKTREE_SNAPSHOT_SCHEMA_VERSION,
+  type WorktreeSnapshotMeta,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
   runGitCapture,
   streamGitRecords,
@@ -999,6 +1002,7 @@ async function inspectBuildOutputs(
 
 async function inspectSnapshot(
   ctx: PreviewContext,
+  meta: Omit<WorktreeSnapshotMeta, 'dirty'>,
   preBlocked: boolean,
 ): Promise<DaemonGitWorktreeHibernateSnapshot> {
   let required = false;
@@ -1138,10 +1142,10 @@ async function inspectSnapshot(
     }
   }
 
-  if (statusRaw !== null) {
+  if (statusRaw !== null && workingStatus) {
     const trackedDirty = new Set<string>();
     const untrackedEntries = new Set<string>();
-    const deletedTracked = new Set<string>();
+    const deletedTracked: string[] = [];
     const ignoredNonDisposableFiles = new Set<string>();
     const ignoredNonDisposableDirs = new Set<string>();
     const disposableMatcher: DisposableMatcher = {
@@ -1198,8 +1202,8 @@ async function inspectSnapshot(
       }
 
       if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
-        const sourceRel = normalizeRel(records[i + 1] ?? '');
-        i += 1;
+        const sourceRaw = records[++i] ?? '';
+        const sourceRel = normalizeRel(sourceRaw);
         if (rel === WORKTREE_SESSION_FILE) continue;
         if (rel && isProtectedRel(rel))
           markIneligible('snapshot_protected_path');
@@ -1207,7 +1211,7 @@ async function inspectSnapshot(
         if ((x === 'R' || y === 'R') && sourceRel) {
           if (sourceRel.includes('\uFFFD'))
             markIneligible('snapshot_non_utf8_path');
-          if (!isProtectedRel(sourceRel)) deletedTracked.add(sourceRel);
+          if (!isProtectedRel(sourceRel)) deletedTracked.push(sourceRaw);
         }
         continue;
       }
@@ -1220,11 +1224,21 @@ async function inspectSnapshot(
         untrackedEntries.add(rel);
       } else if (x === 'D' || y === 'D') {
         if (rel.includes('\uFFFD')) markIneligible('snapshot_non_utf8_path');
-        if (!isProtectedRel(rel)) deletedTracked.add(rel);
+        if (!isProtectedRel(rel)) deletedTracked.push(rawEntry);
       } else {
         trackedDirty.add(rel);
       }
     }
+
+    let totalEntries = 0;
+    const scannedDirs: Array<{ rel: string; hadChildren: boolean }> = [];
+    const nonEmptyDirs = new Set<string>();
+    const countEntry = (): boolean => {
+      totalEntries += 1;
+      if (totalEntries <= DEFAULT_SNAPSHOT_MAX_FILES) return true;
+      markIneligible('snapshot_bounds_exceeded');
+      return false;
+    };
 
     // Validate the non-excluded worktree tree (parity with
     // planDeltaSnapshotCapture's walkWorktreeTree): git status never reports
@@ -1269,7 +1283,10 @@ async function inspectSnapshot(
             eligible = null;
             break;
           }
+          const markers = { hasHead: false, hasObjects: false, hasRefs: false };
+          let hadChildren = false;
           for await (const child of dirHandle) {
+            hadChildren = true;
             if (!ctx.budgetState.consume()) {
               ctx.reasons.add('inventory_budget_exhausted');
               if (eligible === true) eligible = null;
@@ -1303,9 +1320,17 @@ async function inspectSnapshot(
               treeWalkOk = false;
               break;
             }
+            if (relDir && trackNestedRepoMarkers(markers, child.name, stat)) {
+              markIneligible('nested_repository');
+              treeWalkOk = false;
+              break;
+            }
             if (stat.isDirectory()) {
               dirsToValidate.push(rel);
-            } else if (stat.isSymbolicLink()) {
+              continue;
+            }
+            nonEmptyDirs.add(relDir);
+            if (stat.isSymbolicLink()) {
               if (!(await validateSymlinkTargetUtf8(full))) {
                 markIneligible('snapshot_non_utf8_path');
               }
@@ -1313,6 +1338,7 @@ async function inspectSnapshot(
               markIneligible('snapshot_non_regular_entry');
             }
           }
+          if (relDir) scannedDirs.push({ rel: relDir, hadChildren });
         }
       }
     } catch {
@@ -1320,31 +1346,43 @@ async function inspectSnapshot(
       eligible = null;
     }
 
-    const countsDirty =
-      workingStatus !== null &&
-      workingStatus.staged +
-        workingStatus.unstaged +
-        workingStatus.untracked +
-        workingStatus.conflicted >
-        0;
+    const tracked =
+      workingStatus.staged + workingStatus.unstaged + workingStatus.conflicted;
     dirty =
       trackedDirty.size > 0 ||
       untrackedEntries.size > 0 ||
-      deletedTracked.size > 0 ||
+      deletedTracked.length > 0 ||
       unmergedIndex ||
-      countsDirty;
+      tracked + workingStatus.untracked > 0;
     required =
       dirty ||
       ignoredNonDisposableFiles.size > 0 ||
       ignoredNonDisposableDirs.size > 0;
 
-    if (!required) {
+    if (
+      deletedTracked.length > 0 &&
+      serializeWorktreeSnapshotMeta({
+        ...meta,
+        dirty: {
+          tracked,
+          untracked: workingStatus.untracked,
+          deleted: deletedTracked,
+        },
+      }) === null
+    ) {
+      markIneligible('snapshot_bounds_exceeded');
+    }
+    if (
+      ctx.reasons.has('nested_repository') ||
+      ctx.reasons.has('snapshot_bounds_exceeded')
+    ) {
+      estimatedSourceBytes = null;
+    } else if (!required) {
       estimatedSourceBytes = ctx.budgetState.exhausted ? null : 0;
     } else if (!ctx.budgetState.canContinue()) {
       ctx.reasons.add('inventory_budget_exhausted');
       if (eligible === true) eligible = null;
     } else {
-      let totalFiles = 0;
       let totalBytes = 0;
       let scanOk = true;
       const seenInodes = new Set<string>();
@@ -1395,27 +1433,19 @@ async function inspectSnapshot(
           dirsToWalk.push({ rel, depth: nextDepth });
           return true;
         }
+        nonEmptyDirs.add(path.posix.dirname(rel));
         if (stat.isSymbolicLink()) {
           if (!(await validateSymlinkTargetUtf8(full))) {
             markIneligible('snapshot_non_utf8_path');
           }
-          totalFiles += 1;
-          if (totalFiles > DEFAULT_SNAPSHOT_MAX_FILES) {
-            markIneligible('snapshot_bounds_exceeded');
-            return false;
-          }
-          return true;
+          return countEntry();
         }
         if (stat.isFile()) {
-          totalFiles += 1;
-          if (totalFiles > DEFAULT_SNAPSHOT_MAX_FILES) {
-            markIneligible('snapshot_bounds_exceeded');
-            return false;
-          }
+          if (!countEntry()) return false;
           const inodeKey = stat.ino > 0 ? `${stat.dev}:${stat.ino}` : '';
           if (!inodeKey || !seenInodes.has(inodeKey)) {
             if (inodeKey) seenInodes.add(inodeKey);
-            totalBytes += previewFileBytes(stat);
+            totalBytes += stat.size;
             if (totalBytes > DEFAULT_SNAPSHOT_MAX_BYTES) {
               markIneligible('snapshot_bounds_exceeded');
               return false;
@@ -1457,7 +1487,9 @@ async function inspectSnapshot(
           break;
         }
         const markers = { hasHead: false, hasObjects: false, hasRefs: false };
+        let hadChildren = false;
         for await (const child of dirHandle) {
+          hadChildren = true;
           const childStat = await lstatOrNull(path.join(fullDir, child.name));
           if (!childStat) {
             ctx.reasons.add('inventory_scan_failed');
@@ -1476,6 +1508,27 @@ async function inspectSnapshot(
             break;
           }
         }
+        scannedDirs.push({ rel: current.rel, hadChildren });
+      }
+      // Walk back from leaves like walkWorktreeTree. An excluded cache can
+      // leave an ordinary parent empty, but its own disposable shell vanishes.
+      while (scanOk && scannedDirs.length > 0) {
+        const { rel, hadChildren } = scannedDirs.pop()!;
+        if (!nonEmptyDirs.has(rel)) {
+          if (
+            hadChildren &&
+            (ignoredNonDisposableDirs.has(rel) ||
+              isDisposableIgnoredEntry(`${rel}/`, ctx.configuredWorktreeRoot) ||
+              disposableSubpathsUnderIgnoredDir(
+                `${rel}/`,
+                ctx.configuredWorktreeRoot,
+              ).length > 0)
+          ) {
+            continue;
+          }
+          if (!countEntry()) scanOk = false;
+        }
+        nonEmptyDirs.add(path.posix.dirname(rel));
       }
       estimatedSourceBytes = scanOk ? totalBytes : null;
     }
@@ -1752,6 +1805,17 @@ async function previewHibernate(options: {
 
   const snapshot = await inspectSnapshot(
     ctx,
+    {
+      version: WORKTREE_SNAPSHOT_SCHEMA_VERSION,
+      createdAt: Date.now(),
+      // Reserve a UUID for an unowned checkout. Both commit IDs use the repository's object format.
+      sessionId:
+        ownershipInfo.sessionSummary.primarySessionId ?? '0'.repeat(36),
+      slug: ownershipInfo.slug ?? path.basename(realPath),
+      baseCommit: entry.head,
+      headCommit: entry.head,
+      branch: entry.branch ?? '',
+    },
     hasPopulatedSubmodule ||
       submoduleUnknown ||
       hasNestedWorktree ||
