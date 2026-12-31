@@ -212,20 +212,34 @@ test('compact background row separates the PR and its signals only when space pe
   const badge = sidebar.locator('[data-web-shell-pr-badge]');
   const signals = badge.locator('[data-web-shell-pr-attention]');
   await expect(signals).toBeVisible();
-  for (const width of [360, 260]) {
+  const expectSpacing = async (direction: 'ltr' | 'rtl', width: number) => {
     await sidebar.evaluate((el, px) => {
       el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
     }, width);
     await expect(sidebar).toHaveCSS('width', `${width}px`);
     const tagBox = (await tag.boundingBox())!;
     const badgeBox = (await badge.boundingBox())!;
-    expect(badgeBox.x - tagBox.x - tagBox.width).toBeCloseTo(
-      width === 360 ? 6 : 4,
-    );
-    await expect(signals).toHaveCSS(
-      'padding-inline-start',
-      width === 360 ? '5px' : '3px',
-    );
+    const gap =
+      direction === 'ltr'
+        ? badgeBox.x - tagBox.x - tagBox.width
+        : tagBox.x - badgeBox.x - badgeBox.width;
+    const extra = Math.min(2, Math.max(0, width - 320));
+    expect(gap).toBeCloseTo((direction === 'ltr' ? 4 : 8) + extra);
+    await expect(signals).toHaveCSS('padding-inline-start', `${3 + extra}px`);
+  };
+  for (const width of [360, 321, 320, 260]) {
+    await expectSpacing('ltr', width);
+  }
+  await page.evaluate(() => {
+    document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
+    document.documentElement.dir = 'rtl';
+  });
+  await expect(page.locator('[data-web-shell-root]').first()).toHaveAttribute(
+    'dir',
+    'rtl',
+  );
+  for (const width of [360, 321, 320, 260]) {
+    await expectSpacing('rtl', width);
   }
 });
 
