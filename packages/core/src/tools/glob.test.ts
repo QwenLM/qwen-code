@@ -697,6 +697,27 @@ describe('GlobTool', () => {
       expect(result.returnDisplay).toContain('(truncated)');
     });
 
+    it('reports an incomplete scan when denied entries consume the collection limit', async () => {
+      mockGlobStreamResults('denied', 10_005);
+      const tool = jsFallbackTool({
+        getPermissionManager: () => ({
+          hasReadDenyRules: () => true,
+          isFileReadDenied: () => true,
+        }),
+      });
+
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: '*.streamlimit' }, tool),
+      );
+      const llmContent = partListUnionToString(result.llmContent);
+
+      expect(llmContent).toContain('Search did not complete for pattern');
+      expect(llmContent).toContain('Narrow the pattern or path');
+      expect(llmContent).not.toContain('No files found');
+      expect(result.returnDisplay).toBe('Search incomplete');
+      expect(result.codeModeData).toEqual({ paths: [], truncated: true });
+    });
+
     it('absorbs an ERR_STREAM_DESTROYED error emitted when stopping at the collection limit', async () => {
       const emitter = new EventEmitter();
       let yielded = 0;

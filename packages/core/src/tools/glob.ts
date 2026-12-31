@@ -381,9 +381,15 @@ class GlobToolInvocation extends BaseToolInvocation<
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
 
       if (!filteredEntries || filteredEntries.length === 0) {
+        // Denied entries can consume the collection limit, so an empty result
+        // after an early stop is not evidence that no match exists.
         return {
-          llmContent: `No files found matching pattern "${this.params.pattern}" ${searchLocationDescription}`,
-          returnDisplay: `No files found`,
+          llmContent: hitCollectionLimit
+            ? `Search did not complete for pattern "${this.params.pattern}" ${searchLocationDescription}. The scan stopped at the entry limit, so matching files may exist beyond it. Narrow the pattern or path.`
+            : `No files found matching pattern "${this.params.pattern}" ${searchLocationDescription}`,
+          returnDisplay: hitCollectionLimit
+            ? 'Search incomplete'
+            : 'No files found',
           ...(codeMode && {
             codeModeData: { paths: [], truncated: hitCollectionLimit },
           }),
