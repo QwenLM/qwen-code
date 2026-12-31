@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -57,6 +58,7 @@ interface SideTaskPanelProps {
   ) => Promise<{ sessionId: string; displayName?: string }>;
   onCreated: (tabId: string, sessionId: string) => void;
   onStatus?: (kind: SidebarSessionStatusKind | null | undefined) => void;
+  onCancelled?: () => void;
   onTitleChange: (
     tabId: string,
     title: string,
@@ -113,6 +115,7 @@ export function SideTaskPanel({
   createSession,
   onCreated,
   onStatus,
+  onCancelled,
   onTitleChange,
   onRightPanelOpen,
   onArtifactsChange,
@@ -149,12 +152,13 @@ export function SideTaskPanel({
       maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
       suppressOwnUserEcho
     >
-      {onStatus && (
+      {onStatus && onCancelled && (
         <SideTaskStatusBridge
           key={JSON.stringify([workspaceCwd, sessionId])}
           sessionId={sessionId}
           workspaceCwd={workspaceCwd}
           onStatus={onStatus}
+          onCancelled={onCancelled}
         />
       )}
       <SideTaskSession
@@ -269,7 +273,10 @@ function SideTaskStatusBridge({
   sessionId,
   workspaceCwd,
   onStatus,
-}: Required<Pick<SideTaskPanelProps, 'sessionId' | 'onStatus'>> & {
+  onCancelled,
+}: Required<
+  Pick<SideTaskPanelProps, 'sessionId' | 'onStatus' | 'onCancelled'>
+> & {
   workspaceCwd?: string;
 }) {
   const connection = useConnection();
@@ -281,11 +288,15 @@ function SideTaskStatusBridge({
     connection.workspaceCwd === workspaceCwd &&
     !connection.loadingTranscript &&
     !connection.catchingUp;
-  const pending = blocks.filter(
-    (block) =>
-      block.kind === 'permission' &&
-      !block.resolved &&
-      block.sessionId === sessionId,
+  const pending = useMemo(
+    () =>
+      blocks.filter(
+        (block) =>
+          block.kind === 'permission' &&
+          block.resolved === undefined &&
+          (block.sessionId === undefined || block.sessionId === sessionId),
+      ),
+    [blocks, sessionId],
   );
   const kind = resolveSidebarSessionStatus(
     {
@@ -298,20 +309,45 @@ function SideTaskStatusBridge({
     },
     false,
   );
-  const [terminal, setTerminal] = useState<SidebarSessionStatusKind | null>();
+  const [terminal, setTerminal] = useState<
+    SidebarSessionStatusKind | null | undefined
+  >();
+  const pendingSettlementRef = useRef<{
+    kind: SidebarSessionStatusKind | null;
+  } | null>(null);
   useDaemonPromptSettled((event) => {
-    if (!connected || event.replay || event.sessionId !== sessionId) return;
-    setTerminal(
+    if (event.sessionId !== sessionId || event.queued) return;
+    const settled: SidebarSessionStatusKind | null =
       event.outcome === 'failed'
         ? 'error'
         : event.outcome === 'completed'
           ? 'unread'
-          : null,
-    );
+          : null;
+    if (settled === null) onCancelled();
+    if (!connected) {
+      pendingSettlementRef.current = { kind: settled };
+      return;
+    }
+    pendingSettlementRef.current = null;
+    setTerminal(settled);
   });
+  const activeKindRef = useRef<SidebarSessionStatusKind | undefined>(kind);
   useLayoutEffect(() => {
-    if (!connected || kind) setTerminal(undefined);
-  }, [connected, kind, onStatus]);
+    if (!connected) {
+      activeKindRef.current = undefined;
+      setTerminal(undefined);
+      return;
+    }
+    if (pendingSettlementRef.current) {
+      const settled = pendingSettlementRef.current.kind;
+      pendingSettlementRef.current = null;
+      activeKindRef.current = kind;
+      setTerminal(settled);
+      return;
+    }
+    if (kind && !activeKindRef.current) setTerminal(undefined);
+    activeKindRef.current = kind;
+  }, [connected, kind]);
   const status = connected ? (kind ?? terminal) : undefined;
   useLayoutEffect(() => {
     onStatus(status);

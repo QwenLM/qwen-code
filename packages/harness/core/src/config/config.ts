@@ -900,6 +900,7 @@ export interface ConfigParameters {
   deleteToolEnabled?: boolean;
   mainAgentTools?: string[];
   excludeTools?: string[];
+  extraExcludes?: readonly string[];
   mcpServerCommand?: string;
   mcpServers?: Record<string, MCPServerConfig>;
   /** Whether settings.json / .mcp.json may contribute MCP servers. */
@@ -1439,7 +1440,8 @@ export class Config implements AgentLoopContext {
   private readonly coreTools: string[] | undefined;
   private readonly deleteToolEnabled: boolean;
   private readonly mainAgentTools: string[] | undefined;
-  private readonly excludeTools: string[] | undefined;
+  private excludeTools: string[] | undefined;
+  private readonly extraExcludes: readonly string[];
   private readonly mcpServerCommand: string | undefined;
   private readonly mcpEnabled: boolean;
   private readonly mcpSettingsSourcesEnabled: boolean;
@@ -1931,6 +1933,7 @@ export class Config implements AgentLoopContext {
     this.deleteToolEnabled = params.deleteToolEnabled === true;
     this.mainAgentTools = params.mainAgentTools;
     this.excludeTools = params.excludeTools;
+    this.extraExcludes = params.extraExcludes ?? [];
     this.mcpServerCommand = params.mcpServerCommand;
     this.diskMcpServers = params.mcpServers;
     this.managedResourcesProvider = params.managedResourcesProvider;
@@ -4533,6 +4536,9 @@ export class Config implements AgentLoopContext {
     signal: AbortSignal,
   ) => Promise<void>;
 
+  /** Host hook of this session; subagents share it through this Config. */
+  beforeInterTurnDrain?: import('../core/query-params.js').BeforeInterTurnDrain;
+
   // ── Pull-mode model policy（SDK headless 会话） ──
   // 独立辅助请求仍读取回调；query 通过 manager 内绑定的策略执行。
   private _getModelPolicy?: import('@qwen-code/core').GetModelPolicyCallback;
@@ -4858,6 +4864,27 @@ export class Config implements AgentLoopContext {
   }
 
   /**
+   * Returns the statically configured tool exclusions (without permission deny rules).
+   */
+  getConfiguredExcludeTools(): readonly string[] | undefined {
+    return this.excludeTools;
+  }
+
+  /**
+   * Replaces the statically configured tool exclusions mid-session.
+   * Only invalidates the tool schema cache when the excluded set changes.
+   */
+  setExcludeTools(tools: readonly string[] | undefined): void {
+    const prev = new Set(this.excludeTools ?? []);
+    const nextList = tools ? [...tools] : undefined;
+    const next = new Set(nextList ?? []);
+    this.excludeTools = nextList;
+    if (prev.size !== next.size || [...next].some((name) => !prev.has(name))) {
+      this.toolRegistry?.invalidateSchemaCache();
+    }
+  }
+
+  /**
    * All the excluded tools from static configuration, loaded extensions, or
    * other sources (like the Policy Engine).
    *
@@ -4868,7 +4895,10 @@ export class Config implements AgentLoopContext {
     allToolNames?: Set<string>,
   ): Set<string> | undefined {
     // Right now this is present for backward compatibility with settings.json exclude
-    const excludeToolsSet = new Set([...(this.excludeTools ?? [])]);
+    const excludeToolsSet = new Set([
+      ...(this.excludeTools ?? []),
+      ...this.extraExcludes,
+    ]);
     // Tool-wide deny rules hide the tool entirely, whichever source wrote them.
     const denyRules = this.permission?.getRules().deny;
     if (denyRules) {
@@ -6058,6 +6088,11 @@ export class Config implements AgentLoopContext {
       if (!(await this.setModel(entry.key, true))) return;
     }
     this.lastAppliedSavedModel = nextSavedModel;
+  }
+
+  /** Returns the live custom provider settings record, if configured. */
+  getCustomProviderSettings(): Record<string, unknown> | undefined {
+    return this.getCustomProviderSettingsRecord();
   }
 
   private getCustomProviderSettingsRecord():
@@ -8306,6 +8341,7 @@ export class Config implements AgentLoopContext {
     this.skillSettingsUnsubscribe = undefined;
     this.modelSelectionController?.abort();
     this.prepareMainModelRequest = undefined;
+    this.beforeInterTurnDrain = undefined;
     this.preparePendingSessionTools = undefined;
     this.disposeToolExecution();
     try {

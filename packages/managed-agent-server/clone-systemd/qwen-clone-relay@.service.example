@@ -1,0 +1,15 @@
+# Not installable. Ordering does not establish lease adoption (D69).
+[Unit]
+Description=Disabled Clone relay reference (%i)
+RefuseManualStart=yes
+Requisite=qwen-clone-guard@%i.service qwen-clone-manager@%i.service
+After=qwen-clone-guard@%i.service qwen-clone-manager@%i.service
+
+[Service]
+Type=notify
+User=qwen-clone-relay
+Group=qwen-clone-relay
+Slice=qwenclone.slice
+Restart=no
+KillMode=control-group
+ExecStart=/usr/bin/false

@@ -66,9 +66,14 @@ import {
   BridgeTimeoutError,
   SessionRestoreTimeoutError,
   createIdleWorkspaceMcpStatus,
+  createIdleWorkspaceSkillsStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from './status.js';
+import type {
+  MemoryImportPlanParams,
+  MemoryImportPlanResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -3090,20 +3095,26 @@ describe('createAcpSessionBridge', () => {
   });
 
   it('starts a workspace-owned channel for import consolidation without a chat session', async () => {
-    const proposal = {
-      decision: 'skip',
-      reason: 'No durable knowledge.',
-      documents: [],
+    const id = 'a'.repeat(64);
+    const proposal: MemoryImportPlanResult = {
+      items: [
+        {
+          id,
+          decision: 'skip',
+          reason: 'No durable knowledge.',
+          documents: [],
+        },
+      ],
     };
-    const input = {
+    const input: MemoryImportPlanParams = {
       scope: 'project',
-      source: 'Synthetic historical context',
+      sources: [{ id, content: 'Synthetic historical context' }],
       existing: [],
     };
     const handle = makeChannel({
       extMethodImpl: async (method) =>
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan
-          ? proposal
+          ? { ...proposal }
           : {},
     });
     const channelFactory = vi.fn().mockResolvedValue(handle.channel);
@@ -3152,7 +3163,10 @@ describe('createAcpSessionBridge', () => {
     });
     expect(handle.killed).toBe(true);
     await expect(
-      bridge.invokeWorkspaceCommand('qwen/control/workspace/other'),
+      bridge.invokeWorkspaceCommand(
+        SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+        { cwd: WS_A },
+      ),
     ).rejects.toBeInstanceOf(SessionNotFoundError);
     expect(channelFactory).toHaveBeenCalledTimes(1);
 
@@ -36881,7 +36895,7 @@ describe('preheat', () => {
 
   it('reaps an idle-timeout-zero preheat after workspace status settles', async () => {
     const statusResult = deferred<Record<string, unknown>>();
-    const statusMethod = 'qwen/status/workspace/test';
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceHooks;
     const handle = makeChannel({
       extMethodImpl: async (method) => {
         if (method === statusMethod) return await statusResult.promise;
@@ -36894,9 +36908,7 @@ describe('preheat', () => {
     });
     await bridge.preheat();
 
-    const status = bridge.queryWorkspaceStatus(statusMethod, () => ({
-      idle: true,
-    }));
+    const status = bridge.queryWorkspaceStatus(statusMethod, vi.fn());
     await vi.waitFor(() =>
       expect(handle.agent.extMethodCalls).toContainEqual({
         method: statusMethod,
@@ -36941,7 +36953,7 @@ describe('preheat', () => {
     await expect(
       bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceSkills,
-        () => ({ initialized: false, skills: [] }),
+        () => createIdleWorkspaceSkillsStatus(WS_A),
       ),
     ).resolves.toMatchObject({ initialized: true, runtimeEpoch: 1 });
 
@@ -37396,7 +37408,7 @@ describe('preheat', () => {
   it('transfers an outer reservation before an idle workspace call drains', async () => {
     const statusResult = deferred<Record<string, unknown>>();
     const initializeResult = deferred<Record<string, unknown>>();
-    const statusMethod = 'qwen/status/workspace/reservation-race';
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceHooks;
     const handle = makeChannel({
       extMethodImpl: async (method) => {
         if (method === statusMethod) return await statusResult.promise;
@@ -37412,9 +37424,7 @@ describe('preheat', () => {
     });
     await bridge.preheat();
 
-    const status = bridge.queryWorkspaceStatus(statusMethod, () => ({
-      idle: true,
-    }));
+    const status = bridge.queryWorkspaceStatus(statusMethod, vi.fn());
     await vi.waitFor(() =>
       expect(handle.agent.extMethodCalls).toContainEqual({
         method: statusMethod,

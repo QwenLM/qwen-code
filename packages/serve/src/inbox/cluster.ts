@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { INBOX_AGENT_EVENT_KINDS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { INBOX_AGENT_PR_SIGNALS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { GITHUB_PR_EVENT_KINDS } from './events.js';
 import type { TriageEvent } from './triage.js';
 
 export type InboxPrSignal = (typeof INBOX_AGENT_PR_SIGNALS)[number];
@@ -82,6 +83,7 @@ const KNOWN_EVENT_KINDS = new Set<string>([
   'background_running',
   'session_idle_resident',
 ]);
+const OPERATOR_TASK_KINDS = new Set<string>(GITHUB_PR_EVENT_KINDS);
 
 const PR_PATH_SUFFIXES = ['/files', '/commits', '.diff', '.patch'] as const;
 
@@ -312,6 +314,7 @@ export function clusterInboxEvents(
   const remaining: EventEntry[] = [];
 
   for (const event of dedupedEvents) {
+    if (OPERATOR_TASK_KINDS.has(event.kind)) continue;
     const evidence = validEvidenceFor(event, evidenceByEventId.get(event.id));
     const pr = matchEventPrEvidence(event, evidence);
 

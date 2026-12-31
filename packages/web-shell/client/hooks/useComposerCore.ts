@@ -230,10 +230,12 @@ import {
   dedupeAttachmentName,
   extractFiles,
   extractFileTransfer,
+  extractPastedImageDataUrl,
   hasFileTransferPayload,
   MAX_IMAGE_ATTACHMENT_DATA_BYTES,
   MAX_FILE_ATTACHMENT_DATA_BYTES,
   readImageTransfer,
+  readPastedImageDataUrl,
   readFileTransfer,
   sanitizeAttachmentName,
   type ExtractedFileTransfer,
@@ -1019,6 +1021,7 @@ export interface UseComposerCoreOptions {
   oneShotShellMode?: boolean;
   attachmentsEnabled?: boolean;
   textAttachmentsEnabled?: boolean;
+  maxFileAttachmentBytes?: number;
   onTablePaste?: (paste: TablePaste) => void;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
@@ -1346,6 +1349,7 @@ export function useComposerCore(
     oneShotShellMode = false,
     attachmentsEnabled = true,
     textAttachmentsEnabled = attachmentsEnabled,
+    maxFileAttachmentBytes = MAX_FILE_ATTACHMENT_DATA_BYTES,
     onTablePaste,
     workspaceFeaturesEnabled = true,
     fileReferenceActions,
@@ -2366,18 +2370,17 @@ export function useComposerCore(
       lane.tail = lane.tail
         .then(async () => {
           if (imageIngestionLaneRef.current !== lane) return;
-          const imageResult = await readImageTransfer(
-            transfer.imageCandidates,
-            {
-              onReaderCreated: lane.onReaderCreated,
-              onReaderSettled: lane.onReaderSettled,
-              isCancelled: () => imageIngestionLaneRef.current !== lane,
-              maxBytes: MAX_IMAGE_ATTACHMENT_DATA_BYTES,
-            },
-          );
+          const imageResult = transfer.imageDataUrl
+            ? await readPastedImageDataUrl(transfer.imageDataUrl)
+            : await readImageTransfer(transfer.imageCandidates, {
+                onReaderCreated: lane.onReaderCreated,
+                onReaderSettled: lane.onReaderSettled,
+                isCancelled: () => imageIngestionLaneRef.current !== lane,
+                maxBytes: MAX_IMAGE_ATTACHMENT_DATA_BYTES,
+              });
           if (imageIngestionLaneRef.current !== lane) return;
           const fileResult = await readFileTransfer(transfer.fileCandidates, {
-            maxBytes: MAX_FILE_ATTACHMENT_DATA_BYTES,
+            maxBytes: maxFileAttachmentBytes,
           });
           if (imageIngestionLaneRef.current !== lane) return;
           if (imageResult.accepted.length > 0) {
@@ -2457,7 +2460,7 @@ export function useComposerCore(
         });
       return true;
     },
-    [emitImageIngestionNotice, syncDraftAttachments],
+    [emitImageIngestionNotice, maxFileAttachmentBytes, syncDraftAttachments],
   );
   const enqueueImageTransfer = useCallback(
     (dataTransfer: DataTransfer, source: 'paste' | 'drop') =>
@@ -2492,8 +2495,7 @@ export function useComposerCore(
       if (
         disabledRef.current ||
         shellModeRef.current ||
-        !attachmentsEnabledRef.current ||
-        !textAttachmentsEnabled
+        !attachmentsEnabledRef.current
       ) {
         return false;
       }
@@ -2515,6 +2517,9 @@ export function useComposerCore(
       ) {
         return false;
       }
+      const imageTransfer = extractPastedImageDataUrl(text, clipboard);
+      if (imageTransfer) return enqueueExtractedTransfer(imageTransfer, true);
+      if (!textAttachmentsEnabled) return false;
       if (
         onTablePaste &&
         !autoTriggerRef.current &&
@@ -2540,7 +2545,13 @@ export function useComposerCore(
       syncDraftAttachments(draftIdentityRef.current.storageKey);
       return true;
     },
-    [dialogOpen, onTablePaste, syncDraftAttachments, textAttachmentsEnabled],
+    [
+      dialogOpen,
+      enqueueExtractedTransfer,
+      onTablePaste,
+      syncDraftAttachments,
+      textAttachmentsEnabled,
+    ],
   );
   const imageTransferHandlers = useMemo<ComposerImageTransferHandlers>(
     () => ({
@@ -5921,9 +5932,7 @@ export function useComposerCore(
     const handler = (event: KeyboardEvent) => {
       if (disabledRef.current || searchMode || dialogOpen) return;
       if (event.defaultPrevented) return;
-      // Only capture keystrokes if the target is within the web-shell container
-      // or if no specific element has focus (document.body is active). A
-      // marked focus region (the managed page's non-interactive tabindex=-1
+      // A marked focus region (the managed page's non-interactive tabindex=-1
       // wrapper) parks focus without intent to interact, so it counts as
       // body focus too — otherwise clicking the pane silences "type anywhere".
       const target = event.target as Node;
@@ -5945,7 +5954,13 @@ export function useComposerCore(
         document.activeElement === document.body ||
         (activeRegion?.hasAttribute('data-web-shell-focus-region') === true &&
           activeRegion.contains(editor));
-      if (!isWithinContainer && !isBodyFocused) return;
+      // The transcript keeps focus for native arrow scrolling. Only route
+      // typed characters to the composer in the same chat surface.
+      const isTranscriptTyping =
+        event.key.length === 1 &&
+        activeRegion?.hasAttribute('data-web-shell-message-list') &&
+        activeRegion.closest('[data-web-shell-chat-surface]')?.contains(editor);
+      if (!isWithinContainer && !isBodyFocused && !isTranscriptTyping) return;
       const view = viewRef.current;
       if (
         event.key === 'Escape' ||

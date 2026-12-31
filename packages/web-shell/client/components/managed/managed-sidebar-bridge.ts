@@ -25,7 +25,8 @@ import {
   usePersonalWorkerCatalog,
 } from './compute-nodes/PersonalWorkerCatalogProvider';
 import {
-  formatPersonalWorkerBadgeText,
+  formatPersonalWorkerBadgeParts,
+  type PersonalWorkerBadgeStatus,
   formatPersonalWorkerTooltip,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
@@ -89,6 +90,7 @@ export interface ManagedSidebarWorkspaceOption {
   readonly label: string;
   readonly count?: number;
   readonly executionLabel?: string;
+  readonly executionStatus?: PersonalWorkerBadgeStatus;
   readonly remoteWorker?: boolean;
   readonly title?: string;
 }
@@ -302,10 +304,25 @@ export function syncManagedSessionSummary(
 }
 
 export interface ManagedSidebarHostFilters {
+  readonly onWorkspaceRemoved?: (workspaceId: string) => void;
+  readonly workspaceTargets?: ReadonlyMap<string, HTMLElement>;
+  /** Both sources have rows, so the sidebar labels each one. */
+  readonly mixed?: boolean;
   readonly workspaceFilter: string;
   readonly archivedSearchQuery: string;
   readonly archivedWorkspaceFilter: string;
   readonly useActionSheet: boolean;
+}
+
+/** Both sources carry rows, which is what the source labels describe. */
+export function managedSidebarMixed(
+  workspaces: readonly { kind?: 'live' }[],
+  snapshot: { workspaces: readonly unknown[] } | undefined,
+): boolean {
+  return (
+    workspaces.some((workspace) => workspace.kind !== 'live') &&
+    Boolean(snapshot?.workspaces.length)
+  );
 }
 
 export function isManagedWorkspaceFilter(filter: string): boolean {
@@ -657,11 +674,16 @@ export function useManagedSidebarBridge({
       const label = ws.displayName || ws.workspaceId;
       const workerMeta = personalWorkerCatalog.getWorkspaceMeta(ws.workspaceId);
       if (workerMeta) {
+        const { host, status } = formatPersonalWorkerBadgeParts(
+          workerMeta,
+          workerCopy,
+        );
         return {
           workspaceId: ws.workspaceId,
           label,
           remoteWorker: true,
-          executionLabel: formatPersonalWorkerBadgeText(workerMeta, workerCopy),
+          executionLabel: host,
+          executionStatus: status,
           title: formatPersonalWorkerTooltip(
             label,
             workerMeta,
@@ -824,17 +846,45 @@ export function useManagedSidebarHostSync({
   const [managedHostNode, setManagedHostNode] = useState<HTMLDivElement | null>(
     null,
   );
+  const [workspaceTargets, setWorkspaceTargets] = useState(
+    () => new Map<string, HTMLElement>(),
+  );
+  const registerWorkspace = useCallback(
+    (id: string, node: HTMLElement | null) => {
+      setWorkspaceTargets((current) => {
+        const next = new Map(current);
+        if (node) next.set(id, node);
+        else next.delete(id);
+        return next;
+      });
+    },
+    [],
+  );
   const onFiltersRef = useRef(onManagedHostFiltersChange);
   onFiltersRef.current = onManagedHostFiltersChange;
   const hasFiltersCallback = onManagedHostFiltersChange !== undefined;
   const {
+    mixed,
     workspaceFilter,
     archivedSearchQuery,
     archivedWorkspaceFilter,
     useActionSheet,
+    onWorkspaceRemoved,
   } = filters;
+  const onWorkspaceRemovedRef = useRef(onWorkspaceRemoved);
+  onWorkspaceRemovedRef.current = onWorkspaceRemoved;
+  const hasWorkspaceRemoved = onWorkspaceRemoved !== undefined;
+  const notifyWorkspaceRemoved = useCallback(
+    (id: string) => onWorkspaceRemovedRef.current?.(id),
+    [],
+  );
   useEffect(() => {
     onFiltersRef.current?.({
+      ...(hasWorkspaceRemoved
+        ? { onWorkspaceRemoved: notifyWorkspaceRemoved }
+        : {}),
+      ...(workspaceTargets.size ? { workspaceTargets } : {}),
+      ...(mixed ? { mixed } : {}),
       workspaceFilter,
       archivedSearchQuery,
       archivedWorkspaceFilter,
@@ -842,6 +892,10 @@ export function useManagedSidebarHostSync({
     });
   }, [
     hasFiltersCallback,
+    hasWorkspaceRemoved,
+    notifyWorkspaceRemoved,
+    workspaceTargets,
+    mixed,
     workspaceFilter,
     archivedSearchQuery,
     archivedWorkspaceFilter,
@@ -886,5 +940,10 @@ export function useManagedSidebarHostSync({
     };
   }, [managedHostNode, searchOpen]);
 
-  return { setManagedSearchSlot, setManagedHomeNode, setManagedHostNode };
+  return {
+    setManagedSearchSlot,
+    setManagedHomeNode,
+    setManagedHostNode,
+    registerWorkspace,
+  };
 }

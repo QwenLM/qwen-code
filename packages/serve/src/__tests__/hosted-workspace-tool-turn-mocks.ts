@@ -32,6 +32,7 @@ export const HOSTED_BROKER_METHODS = [
 
 export interface HostedBrokerMock {
   capabilityDigest: string;
+  backgroundWork?: boolean;
   toolMeasurements: Mock;
   releaseToolMeasurements: Mock;
   fileHistory: Mock;
@@ -69,6 +70,7 @@ export async function mockHostedWorkspaceBroker(
     HostedWorkspaceBroker: class {
       readonly runtimeSessionId = 'prompt';
       readonly capabilityDigest = broker.capabilityDigest;
+      readonly backgroundWork = broker.backgroundWork;
       claim?: string;
       mountClaim = () => this.claim;
       toolMeasurements = broker.toolMeasurements;

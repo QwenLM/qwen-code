@@ -4,12 +4,172 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SettingDefinition } from './settingsSchema.js';
 import {
   DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
   DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
   DEFAULT_STALE_AGENT_WORKTREE_DAYS,
   MAX_SERVE_CLEANUP_INTERVAL_HOURS,
 } from './serve-cleanup-defaults.js';
+
+export const CANONICAL_GITHUB_PR_REPOSITORY =
+  /^(?!www\.)(?!.*\.git$)[a-z0-9._-]+\/[a-z0-9._-]+\/[a-z0-9._-]+$/;
+
+function validateRepositoryMap(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  for (const key of Object.keys(value)) {
+    if (!CANONICAL_GITHUB_PR_REPOSITORY.test(key)) {
+      return 'Repository keys must use canonical host/owner/repository format';
+    }
+  }
+  return undefined;
+}
+
+export type GitHubPrTaskActionSettings = {
+  enabled?: boolean;
+  modelServiceId?: string;
+};
+
+export type GitHubPrTasksSettings = {
+  enabled?: boolean;
+  maxConcurrentTasks?: number;
+  queuePolicy?: 'latest-head-wins';
+  actions?: {
+    review?: GitHubPrTaskActionSettings;
+    'verify-pr'?: GitHubPrTaskActionSettings;
+  };
+  repositories?: Record<string, string>;
+};
+
+export const SERVE_GITHUB_PR_TASKS_SETTINGS = {
+  type: 'object',
+  label: 'GitHub PR Tasks',
+  category: 'Advanced',
+  requiresRestart: true,
+  default: {} as Partial<GitHubPrTasksSettings>,
+  description:
+    'Operator-only GitHub pull request task processing configuration. Disabled by default; maps repositories to daemon workspaces and bounds review and verify-pr task concurrency. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable PR task processing or map repositories to workspaces.',
+  showInDialog: false,
+  properties: {
+    enabled: {
+      type: 'boolean',
+      label: 'Enable GitHub PR Tasks',
+      category: 'Advanced',
+      requiresRestart: true,
+      default: false,
+      description:
+        'Enable GitHub pull request tasks. Defaults to false and is honored from operator settings only.',
+      showInDialog: false,
+    },
+    maxConcurrentTasks: {
+      type: 'integer',
+      label: 'Max Concurrent GitHub PR Tasks',
+      category: 'Advanced',
+      requiresRestart: true,
+      default: 1 as number,
+      minimum: 1,
+      maximum: 16,
+      description:
+        'Maximum number of GitHub pull request tasks that may run concurrently (integer 1-16, default 1).',
+      showInDialog: false,
+    },
+    queuePolicy: {
+      type: 'enum',
+      label: 'GitHub PR Task Queue Policy',
+      category: 'Advanced',
+      requiresRestart: true,
+      default: 'latest-head-wins',
+      options: [{ value: 'latest-head-wins', label: 'Latest head wins' }],
+      description:
+        'Queue policy for repeated pull request head events. Only latest-head-wins is currently supported.',
+      showInDialog: false,
+    },
+    actions: {
+      type: 'object',
+      label: 'GitHub PR Task Actions',
+      category: 'Advanced',
+      requiresRestart: true,
+      default: {},
+      description:
+        'Action-specific settings for review and verify-pr tasks. Both actions are disabled by default.',
+      showInDialog: false,
+      properties: {
+        review: {
+          type: 'object',
+          label: 'Review Action',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: {},
+          showInDialog: false,
+          properties: {
+            enabled: {
+              type: 'boolean',
+              label: 'Enable Review Action',
+              category: 'Advanced',
+              requiresRestart: true,
+              default: false,
+              showInDialog: false,
+            },
+            modelServiceId: {
+              type: 'string',
+              label: 'Review Model Service ID',
+              category: 'Advanced',
+              requiresRestart: true,
+              default: '' as string,
+              jsonSchemaOverride: { type: 'string', minLength: 1 },
+              showInDialog: false,
+            },
+          },
+        },
+        'verify-pr': {
+          type: 'object',
+          label: 'Verify PR Action',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: {},
+          showInDialog: false,
+          properties: {
+            enabled: {
+              type: 'boolean',
+              label: 'Enable Verify PR Action',
+              category: 'Advanced',
+              requiresRestart: true,
+              default: false,
+              showInDialog: false,
+            },
+            modelServiceId: {
+              type: 'string',
+              label: 'Verify PR Model Service ID',
+              category: 'Advanced',
+              requiresRestart: true,
+              default: '' as string,
+              jsonSchemaOverride: { type: 'string', minLength: 1 },
+              showInDialog: false,
+            },
+          },
+        },
+      },
+    },
+    repositories: {
+      type: 'object',
+      label: 'GitHub PR Task Repositories',
+      category: 'Advanced',
+      requiresRestart: true,
+      default: {} as Record<string, string>,
+      jsonSchemaOverride: {
+        type: 'object',
+        propertyNames: { pattern: CANONICAL_GITHUB_PR_REPOSITORY.source },
+        additionalProperties: { type: 'string', minLength: 1 },
+      },
+      description:
+        'Maps each GitHub repository name (host/owner/repository, for example github.com/qwenlm/qwen-code) to its served workspaceId.',
+      validate: validateRepositoryMap,
+      showInDialog: false,
+    },
+  },
+} as const satisfies SettingDefinition;
 
 export const SERVE_SESSION_PR_WATCH_SETTINGS = {
   type: 'object',

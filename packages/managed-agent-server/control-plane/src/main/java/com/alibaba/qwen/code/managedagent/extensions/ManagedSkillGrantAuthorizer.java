@@ -48,6 +48,7 @@ public class ManagedSkillGrantAuthorizer {
     public static final int MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
     public static final int MAX_MCP_TRUST_AUTHORIZATION_ENTRIES = 512;
     public static final int MAX_SUBAGENT_AUTHORIZATION_ENTRIES = 2048;
+    public static final int MAX_PERMISSION_DECLARATIONS_BYTES = 16_777_215;
     private static final int MAX_SUBAGENT_NAME_BYTES = 257;
     private static final Pattern VALID_MCP_SERVER_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
 
@@ -169,7 +170,14 @@ public class ManagedSkillGrantAuthorizer {
             doc.put("subagents", subagentModes);
         }
         try {
-            return json.writeValueAsString(doc);
+            String encoded = json.writeValueAsString(doc);
+            if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_PERMISSION_DECLARATIONS_BYTES) {
+                throw new ManagedAgentException(
+                        400,
+                        "extension_permission_declarations_too_large",
+                        "Extension permission declarations exceed the maximum size.");
+            }
+            return encoded;
         } catch (IOException error) {
             throw new IllegalStateException("Cannot encode extension permission declarations", error);
         }

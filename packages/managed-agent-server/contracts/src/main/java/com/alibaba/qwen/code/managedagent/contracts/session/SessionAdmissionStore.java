@@ -70,9 +70,15 @@ public interface SessionAdmissionStore {
             String agentId, String requestedRevision, String title,
             List<Map<String, Object>> input, String payloadDigest,
             SessionModelConfig modelConfig, String memoryStoreId,
-            boolean askUserQuestionEnabled) {
+            boolean askUserQuestionEnabled, String hostInstructions, List<String> disabledSkills) {
         if (!askUserQuestionEnabled) {
             throw new UnsupportedOperationException("Per-Session ask_user_question control is unavailable");
+        }
+        if (hostInstructions != null) {
+            throw new UnsupportedOperationException("Host instructions are unavailable");
+        }
+        if (disabledSkills != null) {
+            throw new UnsupportedOperationException("Disabling Skills is unavailable");
         }
         return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
                 requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId);
@@ -192,13 +198,12 @@ public interface SessionAdmissionStore {
                 requestDigest, sessionId, input, payloadDigest);
     }
 
-    /** {@code shellEnvironment} overrides the Session's Shell environment for this Turn; null overrides nothing. */
     public default Admission insertTurnCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest, String sessionId,
             List<Map<String, Object>> input, String payloadDigest,
-            String actorId, Map<String, String> shellEnvironment) {
-        if (shellEnvironment != null) {
-            throw new UnsupportedOperationException("Shell environment variables are unavailable");
+            String actorId, TurnOverrides overrides) {
+        if (!TurnOverrides.NONE.equals(overrides)) {
+            throw new UnsupportedOperationException("Turn overrides are unavailable");
         }
         return insertTurnCommand(tenantId, operation, idempotencyKey,
                 requestDigest, sessionId, input, payloadDigest, actorId);

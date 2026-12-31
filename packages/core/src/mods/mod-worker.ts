@@ -16,9 +16,17 @@ import {
 } from './claude-events.js';
 import { orderResolvedModPlugins } from './dependencies.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
-import { compileModModules } from './module-loader.js';
-import { modToolInputView } from './tool-dialect.js';
-import type { ModToolCallInput, ModToolCheckResult } from './tool-events.js';
+import { compileModModules, modCalls } from './module-loader.js';
+import {
+  modToolInputView,
+  modToolNames,
+  nativeToolsHeard,
+} from './tool-dialect.js';
+import type {
+  ModToolCallInput,
+  ModToolCheckResult,
+  ModToolsHeard,
+} from './tool-events.js';
 import {
   MOD_MAX_BYTES,
   MOD_TIMEOUT_MS,
@@ -42,10 +50,8 @@ import {
 } from './render-tree.js';
 import {
   MOD_EVENTS,
-  MOD_HOST_EVENTS,
   MOD_HOST_READ_EVENTS,
   MOD_STORE_EVENTS,
-  MOD_TOOL_EVENTS,
   MOD_METHODS,
   MOD_READS,
   ModBudget,
@@ -55,9 +61,11 @@ import {
   engineOrigin,
   isModMethod,
   modelCompleteCall,
+  patternMatches,
   promptSubmitCall,
   record,
   settingsReadSource,
+  supportedModEvents,
   validateInput,
   validateResult,
   validModelResult,
@@ -68,6 +76,7 @@ import {
   type ModModelScope,
   type ModOrigin,
 } from './dispatch.js';
+import { ModRoot } from './mod-root.js';
 
 const port = parentPort!;
 const cancelled = new Int32Array(workerData as SharedArrayBuffer);
@@ -75,74 +84,12 @@ const wasm = await newQuickJSWASMModuleFromVariant(variant);
 const realms: Realm[] = [];
 const calls = new Map<number, ModInvocation>();
 const commands = new Map<string, ModCommand & { plugin: string }>();
-const notifications = new Set<Promise<unknown>>();
-const guestNotifications = new Set<Promise<unknown>>();
-const hostOperations = new Map<
-  number,
-  {
-    parent?: ModInvocation;
-    frames: ModFrame[];
-    resolve: (result: unknown) => void;
-    reject: (error: Error) => void;
-  }
->();
-// $.turn.abort calls waiting for the host, which owns the running turn.
-const turnAborts = new Map<
-  number,
-  { resolve: () => void; reject: (error: Error) => void }
->();
-// $.prompt.submit calls waiting for the host to queue what they submitted.
-const promptQueues = new Map<
-  number,
-  { resolve: (refused?: string) => void; reject: (error: Error) => void }
->();
-// $.env.get and $.settings.read calls waiting for the host's answer.
-const hostReads = new Map<
-  number,
-  { resolve: (value: unknown) => void; reject: (error: Error) => void }
->();
-// $.model.complete calls the host is running, by host operation id.
-const modelOperations = new Map<
-  number,
-  {
-    parent?: ModInvocation;
-    cancellation: Int32Array;
-    resolve: (result: unknown) => void;
-    reject: (error: Error) => void;
-  }
->();
-// The AbortController behind each running call's `options.signal`, by the
-// caller's invocation and the token its guest gave the call.
-const modelSignals = new Map<string, AbortController>();
-// $.store calls the host is answering, by id.
-const storeCalls = new Map<
-  number,
-  {
-    parent?: ModInvocation;
-    resolve: (value: unknown) => void;
-    reject: (error: Error) => void;
-  }
->();
 let serial = 0;
-let epoch = 0;
-let rootId = 0;
-let rootBudget: ModBudget | undefined;
-let toolRoot = false;
-let native: number | undefined;
-let reportedNative: number | undefined;
-let activityRevision = 0;
-let phase = 0;
-let reportedPhase = 0;
-let checks = 0;
-let lastCheck = 0;
+// The root now running, and the id of the last one started.
+let current: ModRoot | undefined;
+let lastRoot = 0;
 let executing = 0;
-let starting = false;
-let busy = false;
-let logChars = 0;
-let debugLogEnabled = true;
-let operations = 0;
 let pumping = false;
-let builtinTool: string | undefined;
 let surface: ModRenderSurface | null = null;
 let sites: readonly ModRenderSite[] = [];
 let version = 'unknown';
@@ -158,26 +105,34 @@ let readsHost = false;
 let supported: readonly ModEvent[] = MOD_EVENTS;
 // A render hook that keeps failing the same way is reported once per session.
 const renderSkips = new Set<string>();
-let facts: ModSessionFacts | undefined;
-const send = (reply: ModReply, root = rootId) =>
-  port.postMessage({ ...reply, root, phase });
-const abandoned = () =>
-  Atomics.load(cancelled, 0) !== 0 || rootBudget?.expired === true;
+// The facts of the last root, which tell when the session changed.
+let lastFacts: ModSessionFacts | undefined;
+const send = (root: ModRoot, reply: ModReply) =>
+  port.postMessage({ ...reply, root: root.id, phase: root.phase });
+const abandoned = (root: ModRoot | undefined) =>
+  Atomics.load(cancelled, 0) !== 0 ||
+  (root !== undefined && (root.ended || root.budget.expired));
 // The timeout timer cannot fire during a synchronous guest slice.
 const modelAbandoned = (scope?: ModModelScope) =>
   scope !== undefined &&
   (scope.signal.aborted || performance.now() >= scope.deadline);
-const callAbandoned = (call?: ModInvocation): boolean =>
-  abandoned() ||
+const callAbandoned = (
+  root: ModRoot | undefined,
+  call?: ModInvocation,
+): boolean =>
+  abandoned(root) ||
   Boolean(
     call &&
-      (call.epoch !== epoch ||
-        call.closed ||
+      (call.closed ||
         modelAbandoned(call.modelScope) ||
-        (call.parent && callAbandoned(call.parent))),
+        (call.parent && callAbandoned(root, call.parent))),
   );
-const assertLive = (call?: ModInvocation, modelScope?: ModModelScope) => {
-  if (callAbandoned(call) || modelAbandoned(modelScope))
+const assertLive = (
+  root: ModRoot,
+  call?: ModInvocation,
+  modelScope?: ModModelScope,
+) => {
+  if (callAbandoned(root, call) || modelAbandoned(modelScope))
     throw new Error('Mod dispatch cancelled or timed out.');
 };
 const assertBudget = (call: ModInvocation) => {
@@ -186,28 +141,37 @@ const assertBudget = (call: ModInvocation) => {
 
 // The root's clock stops while all it waits on is the host: a native tool
 // or a model call.
-function updateActivity(): void {
-  if (!busy || !rootBudget) return;
+function updateActivity(root = current): void {
+  if (!root || root.ended) return;
   const waiting =
-    !checks && toolRoot && native !== undefined && hostOperations.has(native)
-      ? native
-      : modelOperations.keys().next().value;
+    !root.checks &&
+    root.isTool &&
+    root.native !== undefined &&
+    root.hostOperations.has(root.native)
+      ? root.native
+      : root.modelOperations.keys().next().value;
   const lending =
     waiting !== undefined &&
-    !abandoned() &&
+    !abandoned(root) &&
     !executing &&
-    !guestNotifications.size &&
+    !root.guestNotifications.size &&
     !realms.some((realm) => realm.runtime.hasPendingJob()) &&
-    ![...calls.values()].some((call) => call.live && !call.budget.lending);
-  if (lending !== rootBudget.lending) {
-    if (lending) rootBudget.pause();
-    else rootBudget.resume();
+    ![...calls.values()].some(
+      (call) => call.root === root && call.live && !call.budget.lending,
+    );
+  if (lending !== root.budget.lending) {
+    if (lending) root.budget.pause();
+    else root.budget.resume();
   }
   const operation = lending ? waiting : undefined;
-  if (operation !== reportedNative || phase !== reportedPhase) {
-    reportedNative = operation;
-    reportedPhase = phase;
-    send({ type: 'activity', revision: ++activityRevision, operation });
+  if (operation !== root.reportedNative || root.phase !== root.reportedPhase) {
+    root.reportedNative = operation;
+    root.reportedPhase = root.phase;
+    send(root, {
+      type: 'activity',
+      revision: ++root.activityRevision,
+      operation,
+    });
   }
 }
 
@@ -219,6 +183,7 @@ class Realm {
   // Beside each pattern, the render sites its matcher's component allows;
   // null where it names no component.
   renderSites: Array<readonly string[] | null> = [];
+  tools: ModToolsHeard = { names: [], others: false };
   private loadDeadline = Infinity;
   private sliceDeadline = Infinity;
   private executingCall?: ModInvocation;
@@ -229,19 +194,21 @@ class Realm {
     this.runtime.setInterruptHandler(() => {
       if (performance.now() >= this.sliceDeadline) return true;
       if (this.notifying) return false;
-      if (abandoned()) return true;
+      if (abandoned(current)) return true;
       const active = this.executingCall;
       // A pending promise job has no invocation ID. Per-call limits are
       // enforced at its own hook and API boundaries instead.
       return (
-        active !== undefined && (active.budget.expired || callAbandoned(active))
+        active !== undefined &&
+        (active.budget.expired || callAbandoned(active.root, active))
       );
     });
     const bridge = this.vm.newFunction('modCall', (id, kind, data, token) => {
       const callId = this.vm.getNumber(id);
       const method = this.vm.getString(kind);
+      const root = calls.get(callId)?.root ?? current;
       if (method === 'model.abort') {
-        modelSignals.get(`${callId}:${this.vm.getNumber(data)}`)?.abort();
+        root?.modelSignals.get(`${callId}:${this.vm.getNumber(data)}`)?.abort();
         return this.vm.undefined;
       }
       const json = this.vm.getString(data);
@@ -255,15 +222,15 @@ class Realm {
       if (method === 'model.complete') {
         modelKey = `${callId}:${this.vm.getNumber(token)}`;
         model = new AbortController();
-        modelSignals.set(modelKey, model);
+        root?.modelSignals.set(modelKey, model);
       }
       const task = Promise.resolve().then(() =>
         hostCall(callId, method, JSON.parse(json), model),
       );
-      notifications.add(task);
+      root?.notifications.add(task);
       // A model call waits on the host as a next does, so its clock may stop.
       if (method !== 'next' && method !== 'model.complete')
-        guestNotifications.add(task);
+        root?.guestNotifications.add(task);
       void task
         .then((value) => {
           const json = JSON.stringify({
@@ -283,12 +250,12 @@ class Realm {
           value.dispose();
         })
         .finally(() => {
-          if (modelKey !== undefined) modelSignals.delete(modelKey);
-          notifications.delete(task);
-          guestNotifications.delete(task);
+          if (modelKey !== undefined) root?.modelSignals.delete(modelKey);
+          root?.notifications.delete(task);
+          root?.guestNotifications.delete(task);
           deferred.dispose();
           kick();
-          updateActivity();
+          updateActivity(root);
         });
       return deferred.handle;
     });
@@ -300,7 +267,7 @@ class Realm {
         name === 'validateResult' ||
         name === 'promptFallback'
       ) {
-        if (!call?.live || callAbandoned(call))
+        if (!call?.live || callAbandoned(call.root, call))
           throw new Error('Mod continuation is no longer active.');
         assertBudget(call);
         const json = this.vm.getString(input);
@@ -317,7 +284,9 @@ class Realm {
         return this.vm.undefined;
       }
       if (name === 'aborted')
-        return call?.aborted || call?.budget.expired || callAbandoned(call)
+        return call?.aborted ||
+          call?.budget.expired ||
+          callAbandoned(call?.root ?? current, call)
           ? this.vm.true
           : this.vm.false;
       return this.vm.newNumber(
@@ -389,7 +358,7 @@ class Realm {
     method: 'run' | 'recover',
     data: ModInput,
   ): Promise<unknown> {
-    assertLive(call);
+    assertLive(call.root, call);
     assertBudget(call);
     const input = this.vm.newString(JSON.stringify({ ...data, id: call.id }));
     try {
@@ -420,7 +389,8 @@ class Realm {
       input.dispose();
     }
   }
-  async load(): Promise<void> {
+  /** Returns the compiled modules it ran. */
+  async load(): Promise<ReadonlyMap<string, string>> {
     const compiled = await compileModModules(this.plugin.source);
     // Module evaluation, registration and their pending jobs share one limit.
     const deadline = (this.loadDeadline = performance.now() + MOD_TIMEOUT_MS);
@@ -440,6 +410,7 @@ class Realm {
       clearTimeout(timer);
     }
     if (performance.now() >= deadline) throw timeout;
+    return compiled.modules;
   }
   private async register(
     { modules, imports }: Awaited<ReturnType<typeof compileModModules>>,
@@ -472,6 +443,9 @@ class Realm {
     const namespace = this.vm.unwrapResult(await namespacePromise);
     const register = this.vm.getProp(namespace, 'register');
     const options = this.vm.newString(JSON.stringify(this.plugin.options));
+    const toolNames = this.vm.newString(
+      JSON.stringify(modToolNames(this.plugin.toolDialect)),
+    );
     try {
       if (performance.now() >= deadline) return;
       const hooks = (await this.settle(
@@ -483,20 +457,33 @@ class Realm {
       )) as Array<{ event: string; sites: string[] | null }>;
       this.patterns = hooks.map((hook) => hook.event);
       this.renderSites = hooks.map((hook) => hook.sites);
+      if (!supported.includes('tool.call') || performance.now() >= deadline)
+        return;
+      this.tools = nativeToolsHeard(
+        (await this.settle(
+          this.execute(() =>
+            this.vm.unwrapResult(
+              this.vm.callMethod(this.guest, 'tools', [toolNames]),
+            ),
+          ),
+        )) as ModToolsHeard,
+        this.plugin.toolDialect,
+      );
     } finally {
       register.dispose();
       options.dispose();
+      toolNames.dispose();
       namespace.dispose();
     }
   }
 }
 
 function kick(): void {
-  if (pumping || !busy) return;
+  if (pumping || !current) return;
   pumping = true;
   void (async () => {
     try {
-      while (busy && realms.some((realm) => realm.runtime.hasPendingJob())) {
+      while (current && realms.some((realm) => realm.runtime.hasPendingJob())) {
         for (const realm of realms)
           if (realm.runtime.hasPendingJob()) realm.pump();
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -540,15 +527,6 @@ function skippedRenderPatterns(realm: Realm): string[] {
   });
 }
 
-function patternMatches(pattern: string, event: string): boolean {
-  if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
-  return (
-    pattern === '*' ||
-    pattern === event ||
-    (pattern.endsWith('.*') && event.startsWith(pattern.slice(0, -1)))
-  );
-}
-
 async function bounded(
   call: ModInvocation,
   run: () => Promise<unknown>,
@@ -557,13 +535,13 @@ async function bounded(
   try {
     const expiry = new Promise<never>((_, reject) => {
       timer = setInterval(() => {
-        if (callAbandoned(call))
+        if (callAbandoned(call.root, call))
           reject(new Error('Mod dispatch cancelled or timed out.'));
         else if (call.budget.expired) reject(new ModTimeoutError());
       }, 5);
     });
     const result = await Promise.race([Promise.resolve().then(run), expiry]);
-    assertLive(call);
+    assertLive(call.root, call);
     assertBudget(call);
     return result;
   } catch (error) {
@@ -580,7 +558,7 @@ async function bounded(
     clearInterval(timer);
     call.live = false;
     if (call.aborted) realms[call.plugin].notify('abort', call.id);
-    updateActivity();
+    updateActivity(call.root);
   }
 }
 
@@ -621,12 +599,13 @@ async function ownCheck(
   return { ...answer, plugin };
 }
 
-function chargeDispatch(): void {
-  if (++operations > 4096)
+function chargeDispatch(root: ModRoot): void {
+  if (++root.operations > 4096)
     throw new Error('Mod dispatch operation limit exceeded.');
 }
 
 async function dispatch(
+  root: ModRoot,
   event: ModEvent,
   input: ModInput,
   origin: ModOrigin,
@@ -641,20 +620,30 @@ async function dispatch(
   modelScope = parent?.modelScope,
   charged = false,
 ): Promise<unknown> {
-  assertLive(parent, modelScope);
-  if (index === 0 && !charged) chargeDispatch();
+  assertLive(root, parent, modelScope);
+  if (index === 0 && !charged) chargeDispatch(root);
   const realm = realms[index];
   if (!realm) return bottom(input, frames, parent);
   let owner = parent;
   const next = (e: ModInput, nested: ModFrame[]) =>
-    dispatch(event, e, origin, nested, bottom, index + 1, owner, modelScope);
+    dispatch(
+      root,
+      event,
+      e,
+      origin,
+      nested,
+      bottom,
+      index + 1,
+      owner,
+      modelScope,
+    );
   if (!realm.patterns.some((pattern) => patternMatches(pattern, event)))
     return next(input, frames);
   const view = modToolInputView(
     event,
     input,
     realm.plugin.toolDialect,
-    builtinTool,
+    root.builtinTool,
   );
   if (!view) return next(input, frames);
   const leftOut = frames
@@ -662,7 +651,7 @@ async function dispatch(
     .map((frame) => frame.registration);
   const call: ModInvocation = {
     id: ++serial,
-    epoch,
+    root,
     parent,
     modelScope,
     closed: false,
@@ -702,9 +691,9 @@ async function dispatch(
         ? { value: value['value'] }
         : withoutDroppedFields(event, value);
     } catch (error) {
-      assertLive(call);
+      assertLive(root, call);
       await call.last?.catch(() => {});
-      assertLive(call);
+      assertLive(root, call);
       recovery = {
         ...call,
         last: call.last ? (call.promptFallback ?? call.last) : undefined,
@@ -743,7 +732,7 @@ async function dispatch(
             : withoutDroppedFields(event, value);
         }
       } catch {
-        assertLive(call);
+        assertLive(root, call);
       }
       const why = failure(error);
       if (
@@ -752,7 +741,7 @@ async function dispatch(
       ) {
         if (event === 'ui.render')
           renderSkips.add(realm.plugin.name + '\0' + why);
-        send({
+        send(root, {
           type: 'log',
           plugin: realm.plugin.name,
           to: 'debug',
@@ -768,13 +757,13 @@ async function dispatch(
   } finally {
     call.live = false;
     call.closed = true;
-    cancelAbandonedOperations();
+    cancelAbandonedOperations(root);
     realm.notify('finish', call.id);
     calls.delete(call.id);
     if (recovery) {
       recovery.live = false;
       recovery.closed = true;
-      cancelAbandonedOperations();
+      cancelAbandonedOperations(root);
       realm.notify('finish', recovery.id);
       calls.delete(recovery.id);
     }
@@ -816,10 +805,11 @@ async function hostCall(
   model?: AbortController,
 ): Promise<unknown> {
   const call = calls.get(id);
-  if (!call?.live || callAbandoned(call) || model?.signal.aborted) {
+  if (!call?.live || callAbandoned(call.root, call) || model?.signal.aborted) {
     if (model) return ABORTED_MODEL_CALL;
     throw new Error('Mod continuation is no longer active.');
   }
+  const { root } = call;
   if (
     !record(payload) ||
     !Array.isArray(payload['frames']) ||
@@ -846,11 +836,11 @@ async function hostCall(
       call.last = task;
     }
     void task.catch(() => {});
-    updateActivity();
+    updateActivity(root);
     try {
       return await task;
     } finally {
-      updateActivity();
+      updateActivity(root);
     }
   }
   if (!isModMethod(method)) throw new Error('Mod API not supported: ' + method);
@@ -870,8 +860,12 @@ async function hostCall(
   let settings: SettingsSnapshot | undefined;
   if (method === 'settings.read') {
     source = settingsReadSource(value);
-    chargeDispatch();
-    settings = (await hostRead({ method, source }, call)) as SettingsSnapshot;
+    chargeDispatch(root);
+    settings = (await hostRead(
+      root,
+      { method, source },
+      call,
+    )) as SettingsSnapshot;
   }
   // A submitted prompt raises prompt.submit as a typed one does, through
   // every hook but the caller's. What arrives beneath them last is queued once
@@ -917,16 +911,17 @@ async function hostCall(
   }
   const invoke = async () => {
     const result = await dispatch(
+      root,
       method,
       input as ModInput,
       { plugin: plugin.name, tier: 'user' },
       frames,
       async (e, _frames, owner) => {
-        assertLive(detached ? undefined : call, modelScope);
-        if (call.epoch !== epoch)
+        assertLive(root, detached ? undefined : call, modelScope);
+        if (root.ended)
           throw new Error('Mod call belongs to an ended dispatch.');
         if (method === 'command.register') {
-          if (!starting)
+          if (!root.starting)
             throw new Error('Register Mod commands during session.start.');
           const {
             immediate: _immediate,
@@ -991,8 +986,9 @@ async function hostCall(
           };
         const fact = SESSION_FACTS[method];
         if (fact) {
-          if (!facts) throw new Error('Mod session facts are unavailable.');
-          return { value: facts[fact] };
+          if (!root.facts)
+            throw new Error('Mod session facts are unavailable.');
+          return { value: root.facts[fact] };
         }
         if (method === 'session.surfaces')
           return { value: surface ? [surface] : [] };
@@ -1003,12 +999,16 @@ async function hostCall(
           return { value: undefined };
         }
         if (method === 'turn.abort') {
-          await abortTurn(String(e['turnId']));
+          await abortTurn(root, String(e['turnId']));
           return { value: undefined };
         }
         if (method === 'env.get')
           return {
-            value: await hostRead({ method, name: String(e['name']) }, owner),
+            value: await hostRead(
+              root,
+              { method, name: String(e['name']) },
+              owner,
+            ),
           };
         if (method === 'session.messages') {
           if (e['as'] !== undefined)
@@ -1023,6 +1023,7 @@ async function hostCall(
             };
           return {
             value: await hostRead(
+              root,
               {
                 method,
                 ...(e['last'] !== undefined && { last: Number(e['last']) }),
@@ -1041,21 +1042,22 @@ async function hostCall(
           };
         // Rows and marks go nowhere; the debug log shows what was asked.
         if (method === 'telemetry.log' || method === 'telemetry.mark') {
-          if (!debugLogEnabled) return { value: undefined };
+          if (!root.debugLogEnabled) return { value: undefined };
           const text = `${method} (not sent): ${JSON.stringify(e).slice(0, 2000)}`;
           const cost = text.length + 1;
-          if (logChars + cost <= 100_000) {
-            logChars += cost;
-            send({ type: 'log', plugin: plugin.name, text, to: 'debug' });
+          if (root.logChars + cost <= 100_000) {
+            root.logChars += cost;
+            send(root, { type: 'log', plugin: plugin.name, text, to: 'debug' });
           }
           return { value: undefined };
         }
         if (model && modelScope)
-          return { value: await completeModel(e, modelScope, owner) };
+          return { value: await completeModel(root, e, modelScope, owner) };
         if (store) {
           const key = String(e['key']);
           return {
             value: await storeCall(
+              root,
               method === 'store.keys'
                 ? { method, plugin: plugin.name }
                 : method === 'store.set'
@@ -1078,16 +1080,17 @@ async function hostCall(
           return arrived;
         }
         if (method === 'ui.invalidate') {
-          send({
+          send(root, {
             type: 'invalidate',
             plugin: plugin.name,
             event: String(e['event']),
           });
           return { value: undefined };
         }
-        logChars += String(e['text']).length + 1;
-        if (logChars > 100_000) throw new Error('Mod log budget exceeded.');
-        send({
+        root.logChars += String(e['text']).length + 1;
+        if (root.logChars > 100_000)
+          throw new Error('Mod log budget exceeded.');
+        send(root, {
           type: 'log',
           plugin: plugin.name,
           text: String(e['text']),
@@ -1100,9 +1103,9 @@ async function hostCall(
       modelScope,
       method === 'settings.read',
     );
-    if (modelScope) assertLive(model ? call : undefined, modelScope);
+    if (modelScope) assertLive(root, model ? call : undefined, modelScope);
     if (!record(result)) throw new Error('Invalid Mod API result.');
-    if (submits) return queueArrived(result, arrived, plugin.name);
+    if (submits) return queueArrived(root, result, arrived, plugin.name);
     if ('deny' in result) throw new Error(String(result['deny']));
     return result['value'];
   };
@@ -1115,7 +1118,7 @@ async function hostCall(
       ? invoke()
       : call.budget.lend(invoke));
   } catch (error) {
-    if (model && (modelAbandoned(modelScope) || callAbandoned(call))) {
+    if (model && (modelAbandoned(modelScope) || callAbandoned(root, call))) {
       model.abort();
       return ABORTED_MODEL_CALL;
     }
@@ -1147,18 +1150,18 @@ function sleep(call: ModInvocation, ms: number): Promise<void> {
     const timer = setTimeout(() => settle(), Math.min(ms, 2 ** 31 - 1));
     const watch = setInterval(() => {
       // A hook that timed out is no longer live while its catch recovers.
-      if (!call.live || callAbandoned(call))
+      if (!call.live || callAbandoned(call.root, call))
         settle(new Error('Mod sleep ended with its hook.'));
     }, 5);
   });
 }
 
-function abortTurn(turnId: string): Promise<void> {
+function abortTurn(root: ModRoot, turnId: string): Promise<void> {
   const id = ++serial;
   return new Promise<void>((resolve, reject) => {
-    turnAborts.set(id, { resolve, reject });
-    send({ type: 'turn-abort', id, turnId });
-  }).finally(() => turnAborts.delete(id));
+    root.turnAborts.set(id, { resolve, reject });
+    send(root, { type: 'turn-abort', id, turnId });
+  }).finally(() => root.turnAborts.delete(id));
 }
 
 // A hook that passed the prompt on more than once queues it once, as it last
@@ -1169,6 +1172,7 @@ const overPromptBudget = (prompt: ModInput) =>
   Buffer.byteLength(JSON.stringify(prompt)) > MOD_MAX_BYTES / 2;
 
 async function queueArrived(
+  root: ModRoot,
   result: ModInput,
   arrived: ModInput | undefined,
   plugin: string,
@@ -1182,7 +1186,7 @@ async function queueArrived(
     return { drop: 'a hook made the prompt too long for a Mod payload' };
   const context = arrived['context'] as string[] | undefined;
   const origin = arrived['origin'] as ModInput;
-  const refused = await queuePrompt({
+  const refused = await queuePrompt(root, {
     plugin,
     text: String(arrived['text']),
     ...(context !== undefined && { context }),
@@ -1192,62 +1196,71 @@ async function queueArrived(
 }
 
 function storeCall(
+  root: ModRoot,
   operation: ModStoreOperation,
   parent?: ModInvocation,
 ): Promise<unknown> {
-  assertLive(parent);
+  assertLive(root, parent);
   const id = ++serial;
   return new Promise<unknown>((resolve, reject) => {
-    storeCalls.set(id, { parent, resolve, reject });
-    send({
+    root.storeCalls.set(id, { parent, resolve, reject });
+    send(root, {
       type: 'store',
       id,
       operation,
       deadline: parent?.modelScope?.deadline ?? Infinity,
     });
-  }).finally(() => storeCalls.delete(id));
+  }).finally(() => root.storeCalls.delete(id));
 }
 
-function hostRead(read: ModHostRead, parent?: ModInvocation): Promise<unknown> {
-  assertLive(parent);
-  if (hostReads.size >= 32) throw new Error('Too many pending Mod host reads.');
+function hostRead(
+  root: ModRoot,
+  read: ModHostRead,
+  parent?: ModInvocation,
+): Promise<unknown> {
+  assertLive(root, parent);
+  if (root.hostReads.size >= 32)
+    throw new Error('Too many pending Mod host reads.');
   const id = ++serial;
   return new Promise<unknown>((resolve, reject) => {
-    hostReads.set(id, { resolve, reject });
-    send({ type: 'read', id, read });
-  }).finally(() => hostReads.delete(id));
+    root.hostReads.set(id, { resolve, reject });
+    send(root, { type: 'read', id, read });
+  }).finally(() => root.hostReads.delete(id));
 }
 
-function queuePrompt(prompt: ModQueuedPrompt): Promise<string | undefined> {
+function queuePrompt(
+  root: ModRoot,
+  prompt: ModQueuedPrompt,
+): Promise<string | undefined> {
   const id = ++serial;
   return new Promise<string | undefined>((resolve, reject) => {
-    promptQueues.set(id, { resolve, reject });
-    send({ type: 'prompt-queue', id, prompt });
-  }).finally(() => promptQueues.delete(id));
+    root.promptQueues.set(id, { resolve, reject });
+    send(root, { type: 'prompt-queue', id, prompt });
+  }).finally(() => root.promptQueues.delete(id));
 }
 
-function cancelAbandonedOperations(): void {
+function cancelAbandonedOperations(root: ModRoot): void {
   const cancelled: number[] = [];
-  for (const [id, operation] of hostOperations) {
-    if (!callAbandoned(operation.parent)) continue;
-    hostOperations.delete(id);
+  for (const [id, operation] of root.hostOperations) {
+    if (!callAbandoned(root, operation.parent)) continue;
+    root.hostOperations.delete(id);
     cancelled.push(id);
     operation.reject(new Error('Mod tool continuation is no longer active.'));
   }
-  for (const [id, operation] of modelOperations) {
-    if (!callAbandoned(operation.parent)) continue;
+  for (const [id, operation] of root.modelOperations) {
+    if (!callAbandoned(root, operation.parent)) continue;
     Atomics.store(operation.cancellation, 0, 1);
-    modelOperations.delete(id);
+    root.modelOperations.delete(id);
     cancelled.push(id);
     operation.reject(new Error('Mod model call ended with its dispatch.'));
   }
-  for (const [id, operation] of storeCalls) {
-    if (!callAbandoned(operation.parent)) continue;
-    storeCalls.delete(id);
+  for (const [id, operation] of root.storeCalls) {
+    if (!callAbandoned(root, operation.parent)) continue;
+    root.storeCalls.delete(id);
     cancelled.push(id);
     operation.reject(new Error('Mod store call ended with its dispatch.'));
   }
-  if (cancelled.length) send({ type: 'host-cancel', ids: cancelled });
+  if (cancelled.length) send(root, { type: 'host-cancel', ids: cancelled });
 }
 
 const ABORTED_MODEL_CALL: ModModelCompleteResult = Object.freeze({
@@ -1263,13 +1276,17 @@ const ABORTED_MODEL_CALL: ModModelCompleteResult = Object.freeze({
 
 // The host runs the call; the caller's signal cuts it, resolving `aborted`.
 async function completeModel(
+  root: ModRoot,
   input: ModInput,
   { signal, deadline }: ModModelScope,
   parent?: ModInvocation,
 ): Promise<unknown> {
-  assertLive(parent);
+  assertLive(root, parent);
   if (signal.aborted) return ABORTED_MODEL_CALL;
-  if (++operations > 4096 || hostOperations.size + modelOperations.size >= 32)
+  if (
+    ++root.operations > 4096 ||
+    root.hostOperations.size + root.modelOperations.size >= 32
+  )
     throw new Error('Mod host operation limit exceeded.');
   const id = ++serial;
   // The host can receive the request after its cancellation has already run.
@@ -1284,88 +1301,96 @@ async function completeModel(
   let abort: (() => void) | undefined;
   try {
     return await new Promise((resolve, reject) => {
-      modelOperations.set(id, { parent, cancellation, resolve, reject });
+      root.modelOperations.set(id, { parent, cancellation, resolve, reject });
       abort = () => {
-        if (!modelOperations.delete(id)) return;
+        if (!root.modelOperations.delete(id)) return;
         Atomics.store(cancellation, 0, 1);
-        send({ type: 'host-cancel', ids: [id] });
+        send(root, { type: 'host-cancel', ids: [id] });
         resolve(ABORTED_MODEL_CALL);
       };
       signal.addEventListener('abort', abort, { once: true });
-      timer = setInterval(cancelAbandonedOperations, 5);
-      send({ type: 'model-complete', id, input: sent, deadline, cancellation });
-      updateActivity();
+      timer = setInterval(() => cancelAbandonedOperations(root), 5);
+      send(root, {
+        type: 'model-complete',
+        id,
+        input: sent,
+        deadline,
+        cancellation,
+      });
+      updateActivity(root);
     });
   } finally {
     clearInterval(timer);
     if (abort) signal.removeEventListener('abort', abort);
-    modelOperations.delete(id);
-    updateActivity();
+    root.modelOperations.delete(id);
+    updateActivity(root);
   }
 }
 
 async function executeHostTool(
+  root: ModRoot,
   input: ModInput,
   frames: ModFrame[],
   parent?: ModInvocation,
 ): Promise<unknown> {
-  assertLive(parent);
-  if (++operations > 4096 || hostOperations.size >= 32)
+  assertLive(root, parent);
+  if (++root.operations > 4096 || root.hostOperations.size >= 32)
     throw new Error('Mod host operation limit exceeded.');
   const id = ++serial;
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
     return await new Promise((resolve, reject) => {
-      hostOperations.set(id, { parent, frames, resolve, reject });
-      timer = setInterval(cancelAbandonedOperations, 5);
-      send({ type: 'host-call', id, input: input as ModToolCallInput });
+      root.hostOperations.set(id, { parent, frames, resolve, reject });
+      timer = setInterval(() => cancelAbandonedOperations(root), 5);
+      send(root, { type: 'host-call', id, input: input as ModToolCallInput });
     });
   } finally {
     clearInterval(timer);
-    hostOperations.delete(id);
-    updateActivity();
+    root.hostOperations.delete(id);
+    updateActivity(root);
   }
 }
 
 port.on('message', async (request: ModWorkerRequest) => {
+  const running = current?.id === request.root ? current : undefined;
   if (
     request.type === 'native' ||
     request.type === 'host-result' ||
     request.type === 'tool-check'
   ) {
-    if (!busy || request.root !== rootId) return;
-    if (request.phase < phase) return;
-    phase = request.phase;
+    if (!running) return;
+    if (request.phase < running.phase) return;
+    running.phase = request.phase;
   }
   if (request.type === 'native') {
-    if (!hostOperations.has(request.id)) return;
-    native = request.id;
-    updateActivity();
+    if (!running?.hostOperations.has(request.id)) return;
+    running.native = request.id;
+    updateActivity(running);
     return;
   }
   if (request.type === 'host-result') {
-    const operation = hostOperations.get(request.id);
-    if (!operation) return;
-    if (native === request.id) native = undefined;
-    updateActivity();
-    hostOperations.delete(request.id);
+    const operation = running?.hostOperations.get(request.id);
+    if (!running || !operation) return;
+    if (running.native === request.id) running.native = undefined;
+    updateActivity(running);
+    running.hostOperations.delete(request.id);
     if (request.error !== undefined) operation.reject(new Error(request.error));
     else operation.resolve(request.result);
     return;
   }
   if (request.type === 'turn-abort-result') {
-    if (!busy || request.root !== rootId) return;
-    const pending = turnAborts.get(request.id);
+    if (!running) return;
+    const pending = running.turnAborts.get(request.id);
     if (request.error !== undefined) pending?.reject(new Error(request.error));
     else pending?.resolve();
     return;
   }
   if (request.type === 'model-result') {
-    if (!busy || request.root !== rootId) return;
-    const operation = modelOperations.get(request.id);
+    if (!running) return;
+    const operation = running.modelOperations.get(request.id);
     if (!operation) return;
-    modelOperations.delete(request.id);
-    updateActivity();
+    running.modelOperations.delete(request.id);
+    updateActivity(running);
     if (request.error !== undefined)
       operation.reject(new Error('Mod model.complete: ' + request.error));
     else if (!validModelResult(request.result))
@@ -1374,34 +1399,35 @@ port.on('message', async (request: ModWorkerRequest) => {
     return;
   }
   if (request.type === 'prompt-queue-result') {
-    if (!busy || request.root !== rootId) return;
-    promptQueues.get(request.id)?.resolve(request.refused);
+    if (!running) return;
+    running.promptQueues.get(request.id)?.resolve(request.refused);
     return;
   }
   if (request.type === 'read-result') {
-    if (!busy || request.root !== rootId) return;
-    const pending = hostReads.get(request.id);
+    if (!running) return;
+    const pending = running.hostReads.get(request.id);
     if (request.error !== undefined) pending?.reject(new Error(request.error));
     else pending?.resolve(request.value);
     return;
   }
   if (request.type === 'store-result') {
-    if (!busy || request.root !== rootId) return;
-    const pending = storeCalls.get(request.id);
+    if (!running) return;
+    const pending = running.storeCalls.get(request.id);
     if (request.error !== undefined) pending?.reject(new Error(request.error));
     else pending?.resolve(request.value);
     return;
   }
   if (request.type === 'tool-check') {
-    if (request.id <= lastCheck) return;
-    lastCheck = request.id;
-    const operation = hostOperations.get(request.operation);
-    checks++;
-    updateActivity();
+    if (!running || request.id <= running.lastCheck) return;
+    running.lastCheck = request.id;
+    const operation = running.hostOperations.get(request.operation);
+    running.checks++;
+    updateActivity(running);
     try {
-      if (!busy || !operation) throw new Error('Mod tool operation has ended.');
-      assertLive(operation.parent);
+      if (!operation) throw new Error('Mod tool operation has ended.');
+      assertLive(running, operation.parent);
       const result = (await dispatch(
+        running,
         'tool.check',
         request.input,
         engineOrigin,
@@ -1410,60 +1436,49 @@ port.on('message', async (request: ModWorkerRequest) => {
         0,
         operation.parent,
       )) as ModToolCheckResult;
-      assertLive(operation.parent);
-      send({ type: 'check-result', id: request.id, result }, request.root);
+      assertLive(running, operation.parent);
+      send(running, { type: 'check-result', id: request.id, result });
     } catch (error) {
-      send(
-        {
-          type: 'check-result',
-          id: request.id,
-          error: String(error).slice(0, 4000),
-        },
-        request.root,
-      );
+      send(running, {
+        type: 'check-result',
+        id: request.id,
+        error: String(error).slice(0, 4000),
+      });
     } finally {
-      if (request.root === rootId) {
-        checks--;
-        updateActivity();
-      }
+      running.checks--;
+      updateActivity(running);
     }
     return;
   }
-  if (busy) {
-    send(
-      {
-        type: 'error',
-        message: 'Concurrent Mod dispatch is not supported.',
-      },
-      request.root,
-    );
+  if (current) {
+    port.postMessage({
+      type: 'error',
+      message: 'Concurrent Mod dispatch is not supported.',
+      root: request.root,
+      phase: request.phase,
+    });
     return;
   }
-  if (request.root <= rootId) return;
-  busy = true;
-  rootId = request.root;
-  phase = reportedPhase = request.phase;
-  toolRoot = request.type === 'tool';
-  native = reportedNative = undefined;
-  activityRevision = 0;
-  checks = 0;
-  lastCheck = 0;
-  builtinTool = request.type === 'tool' ? request.builtinTool : undefined;
+  if (request.root <= lastRoot) return;
+  lastRoot = request.root;
   if (
-    facts?.id !== request.facts?.id ||
-    facts?.generation !== request.facts?.generation
+    lastFacts?.id !== request.facts?.id ||
+    lastFacts?.generation !== request.facts?.generation
   )
     renderSkips.clear();
-  facts = request.facts;
-  debugLogEnabled = request.debugLogEnabled ?? true;
-  epoch++;
-  logChars = 0;
-  operations = 0;
-  rootBudget = new ModBudget(
-    request.type === 'end' ? MOD_END_TIMEOUT_MS : 60_000,
-  );
+  lastFacts = request.facts;
+  const root = (current = new ModRoot(
+    request.root,
+    request.phase,
+    new ModBudget(request.type === 'end' ? MOD_END_TIMEOUT_MS : 60_000),
+    request.facts,
+    request.debugLogEnabled ?? true,
+    request.type === 'tool',
+    request.type === 'tool' ? request.builtinTool : undefined,
+  ));
   try {
     let result: unknown;
+    let toolsHeard: ModToolsHeard | undefined;
     if (request.type === 'load') {
       if (realms.length) throw new Error('Mods already loaded.');
       surface = request.surface;
@@ -1473,22 +1488,16 @@ port.on('message', async (request: ModWorkerRequest) => {
       runsModels = request.models === true;
       keepsStore = request.stores === true;
       readsHost = request.reads === true;
-      supported = MOD_EVENTS.filter(
-        (event) =>
-          !MOD_HOST_EVENTS.includes(event) ||
-          (event === 'prompt.submit'
-            ? request.prompts === true
-            : MOD_TOOL_EVENTS.includes(event)
-              ? request.tools === true
-              : MOD_STORE_EVENTS.includes(event)
-                ? keepsStore
-                : MOD_HOST_READ_EVENTS.includes(event)
-                  ? readsHost
-                  : sites.length > 0),
-      );
+      supported = supportedModEvents({
+        sites,
+        prompts: request.prompts === true,
+        tools: request.tools === true,
+        stores: keepsStore,
+        reads: readsHost,
+      });
       const failed = new Map<string, string>();
       for (const plugin of orderResolvedModPlugins(request.plugins)) {
-        assertLive();
+        assertLive(root);
         const realm = new Realm(plugin);
         realms.push(realm);
         try {
@@ -1497,7 +1506,7 @@ port.on('message', async (request: ModWorkerRequest) => {
           if (skipped.length && plugin.unsupportedEvents === 'reject')
             throw new Error('Mod events not supported: ' + skipped.join(', '));
         } catch (error) {
-          assertLive();
+          assertLive(root);
           // Out of the list, so its pending jobs no longer run.
           realms.pop();
           failed.set(plugin.id, String(error).slice(0, 2000));
@@ -1530,9 +1539,9 @@ port.on('message', async (request: ModWorkerRequest) => {
         ].sort();
         // Diagnostics do not consume the load reply's result budget.
         if (patterns.length)
-          send({ type: 'skipped', pluginId: realm.plugin.id, patterns });
+          send(root, { type: 'skipped', pluginId: realm.plugin.id, patterns });
         if (skipped.length)
-          send({
+          send(root, {
             type: 'log',
             plugin: realm.plugin.name,
             to: 'transcript',
@@ -1541,8 +1550,9 @@ port.on('message', async (request: ModWorkerRequest) => {
               skipped.join(', '),
           });
       }
-      starting = true;
+      root.starting = true;
       await dispatch(
+        root,
         'session.start',
         // A surface that draws has a person at its prompt.
         { cwd: request.cwd, surface, isInteractive: surface !== null },
@@ -1560,6 +1570,11 @@ port.on('message', async (request: ModWorkerRequest) => {
                 ),
               )
               .map((realm) => realm.plugin.name);
+      const heardNames = new Set(realms.flatMap((realm) => realm.tools.names));
+      toolsHeard = {
+        names: modToolNames().filter((name) => heardNames.has(name)),
+        others: realms.some((realm) => realm.tools.others),
+      };
       result = {
         failed: [...failed],
         commands: [...commands.values()],
@@ -1586,10 +1601,22 @@ port.on('message', async (request: ModWorkerRequest) => {
           ]),
         ),
       };
+    } else if (request.type === 'inspect') {
+      const realm = new Realm(request.plugins[0]);
+      realms.push(realm);
+      const modules = await realm.load();
+      result = {
+        hooks: realm.patterns.map((pattern, index) => ({
+          pattern,
+          sites: realm.renderSites[index],
+        })),
+        calls: modCalls([...modules.values()]),
+      };
     } else if (request.type === 'command') {
       if (!commands.has(request.command))
         throw new Error('Unknown Mod command.');
       result = await dispatch(
+        root,
         'command.run',
         {
           command: request.command,
@@ -1608,14 +1635,16 @@ port.on('message', async (request: ModWorkerRequest) => {
       );
     } else if (request.type === 'tool') {
       result = await dispatch(
+        root,
         'tool.call',
         request.input,
         engineOrigin,
         [],
-        executeHostTool,
+        (e, frames, parent) => executeHostTool(root, e, frames, parent),
       );
     } else if (request.type === 'turn-start') {
       result = await dispatch(
+        root,
         'turn.start',
         { ...request.input },
         engineOrigin,
@@ -1626,6 +1655,7 @@ port.on('message', async (request: ModWorkerRequest) => {
       // The prompt that enters is the one that arrives beneath the hooks.
       let arrived: ModInput | undefined;
       const settled = await dispatch(
+        root,
         'prompt.submit',
         { ...request.input },
         engineOrigin,
@@ -1651,6 +1681,7 @@ port.on('message', async (request: ModWorkerRequest) => {
       // The engine draws with the props that last reached it.
       let props: unknown = request.input.props;
       const tree = await dispatch(
+        root,
         'ui.render',
         { ...request.input },
         engineOrigin,
@@ -1665,6 +1696,7 @@ port.on('message', async (request: ModWorkerRequest) => {
         : tree;
     } else if (request.type === 'turn-complete') {
       result = await dispatch(
+        root,
         'turn.complete',
         { ...request.input },
         engineOrigin,
@@ -1676,6 +1708,7 @@ port.on('message', async (request: ModWorkerRequest) => {
       );
     } else {
       result = await dispatch(
+        root,
         'session.end',
         {
           sessionId: request.sessionId,
@@ -1687,49 +1720,33 @@ port.on('message', async (request: ModWorkerRequest) => {
         async (e) => ({ sessionId: e['sessionId'] }),
       );
     }
-    while (notifications.size) {
-      assertLive();
-      await Promise.allSettled([...notifications]);
+    while (root.notifications.size) {
+      assertLive(root);
+      await Promise.allSettled([...root.notifications]);
     }
-    assertLive();
-    send({ type: 'result', json: JSON.stringify(result) });
+    assertLive(root);
+    send(root, {
+      type: 'result',
+      json: JSON.stringify(result),
+      ...(toolsHeard && { toolsHeard }),
+    });
   } catch (error) {
-    send({ type: 'error', message: String(error).slice(0, 4000) });
+    send(root, { type: 'error', message: String(error).slice(0, 4000) });
   } finally {
-    for (const operation of modelOperations.values())
+    for (const operation of root.modelOperations.values())
       Atomics.store(operation.cancellation, 0, 1);
     for (const call of calls.values()) {
+      if (call.root !== root) continue;
       call.closed = true;
       call.aborted = true;
       realms[call.plugin].notify('abort', call.id);
     }
-    if (hostOperations.size || modelOperations.size)
-      send({
+    if (root.hostOperations.size || root.modelOperations.size)
+      send(root, {
         type: 'host-cancel',
-        ids: [...hostOperations.keys(), ...modelOperations.keys()],
+        ids: [...root.hostOperations.keys(), ...root.modelOperations.keys()],
       });
-    for (const operation of [
-      ...hostOperations.values(),
-      ...modelOperations.values(),
-      ...turnAborts.values(),
-      ...promptQueues.values(),
-      ...storeCalls.values(),
-      ...hostReads.values(),
-    ]) {
-      operation.reject(new Error('Mod root dispatch has ended.'));
-    }
-    hostOperations.clear();
-    modelOperations.clear();
-    modelSignals.clear();
-    turnAborts.clear();
-    promptQueues.clear();
-    storeCalls.clear();
-    hostReads.clear();
-    starting = false;
-    builtinTool = undefined;
-    rootBudget = undefined;
-    native = reportedNative = undefined;
-    toolRoot = false;
-    busy = false;
+    root.end();
+    current = undefined;
   }
 });

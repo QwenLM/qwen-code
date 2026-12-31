@@ -51,6 +51,7 @@ export interface StreamWorkerAuthAdapter {
       platform: string;
       capabilities: readonly string[];
       allowedRoots: readonly string[];
+      resources?: unknown;
     },
   ): void;
   markConnectionOffline(
@@ -301,6 +302,7 @@ export class WorkerStreamRegistry {
               platform: asString(frame['platform']),
               capabilities: asStringArray(frame['capabilities']),
               allowedRoots: asStringArray(frame['allowedRoots']),
+              resources: frame['resources'],
             });
           } catch (error) {
             const status =
