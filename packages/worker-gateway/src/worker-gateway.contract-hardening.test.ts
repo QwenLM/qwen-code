@@ -14,16 +14,14 @@ import {
   translateAttestResponseBody,
 } from './index.js';
 import {
-  cleanups,
-  cleanupContractHardeningTestHelpers,
-  setupProvisionedGateway,
-  startCustomHttpServer,
-} from './contract-hardening-test-helpers.js';
-import {
   actorHeaders,
   buildJavaProvisionBody,
+  cleanups,
+  cleanupContractHardeningTestHelpers,
   connectSimulatedWorker,
   postJson,
+  setupProvisionedGateway,
+  startCustomHttpServer,
 } from './test-helpers.js';
 
 afterEach(cleanupContractHardeningTestHelpers);
