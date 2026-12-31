@@ -2283,11 +2283,14 @@ function skillPreviewArgs(block: DaemonToolTranscriptBlock) {
   const { preview, rawInput } = block;
   const input = getRecord(rawInput);
   if (preview?.kind === 'key_value') {
+    const exportedSkillQuery =
+      (block as DaemonToolTranscriptBlock & { skillQuery?: boolean })
+        .skillQuery === true;
     if (
       preview.rows.length === 1 &&
       preview.rows[0].label === 'Query' &&
-      preview.rows[0].value === input?.['query'] &&
-      isSkillQuery(input)
+      (exportedSkillQuery ||
+        (preview.rows[0].value === input?.['query'] && isSkillQuery(input)))
     )
       return PROJECTED_SKILL_QUERY;
     const skill = preview.rows.find((row) => row.label === 'skill')?.value;

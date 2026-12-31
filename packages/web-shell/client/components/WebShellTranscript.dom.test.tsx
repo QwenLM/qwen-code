@@ -520,6 +520,35 @@ describe('WebShellTranscript DOM integration', () => {
     },
   );
 
+  it('projects an exported Skill query marker without rawInput or query text', () => {
+    const exportedBlock = {
+      ...block({
+        id: 'exported-skill-query',
+        kind: 'tool',
+        toolCallId: 'call',
+        toolName: 'skill',
+        title: 'Skill',
+        status: 'completed',
+        preview: {
+          kind: 'key_value',
+          rows: [{ label: 'Query', value: '[redacted]' }],
+        },
+      }),
+      skillQuery: true,
+    } as DaemonTranscriptBlock;
+    const { container } = render(
+      <WebShellTranscript
+        blocks={[exportedBlock]}
+        language="en"
+        renderMode="document"
+        documentExpanded
+      />,
+    );
+    expect(container.textContent).toContain('Skill query');
+    expect(container.innerHTML).not.toContain('[redacted]');
+    expect(container.innerHTML).not.toMatch(/private/);
+  });
+
   it('keeps Skill instructions out of document summaries and details', () => {
     const { blocks } = reduceDaemonTranscriptEvents(
       createDaemonTranscriptState(),
