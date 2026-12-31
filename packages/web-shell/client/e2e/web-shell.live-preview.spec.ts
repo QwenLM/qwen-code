@@ -262,7 +262,9 @@ test('keeps a live preview and its viewport across turns', async ({ page }) => {
   const second = transcript.locator('[title="Updated webpage"] > button');
   const frames = page.locator('iframe[title="Web preview frame"]');
   await first.click();
+  await page.getByRole('button', { name: 'Viewport', exact: true }).click();
   await page.getByRole('button', { name: 'Mobile width (390 px)' }).click();
+  await page.keyboard.press('Escape');
   const input = appFrame(page).getByRole('textbox');
   await input.fill('still mounted');
   await second.click();
@@ -327,9 +329,11 @@ test('runs modules, storage and HMR, preserves tabs, and restores settings', asy
   await expect(app.locator('#message')).toHaveText('After update');
   await expect(app.getByRole('textbox')).toHaveValue('Keep this state');
 
+  await page.getByRole('button', { name: 'Viewport', exact: true }).click();
   await page
     .getByRole('button', { name: 'Mobile width (390 px)', exact: true })
     .click();
+  await page.keyboard.press('Escape');
   expect(await app.locator('html').evaluate(() => window.innerWidth)).toBe(390);
   await expect(app.getByRole('textbox')).toHaveValue('Keep this state');
 
@@ -447,6 +451,7 @@ test('keeps the external fallback available for frame-blocked applications', asy
       violations.some((message) => message.includes('frame-ancestors')),
     )
     .toBe(true);
+  await page.getByText('Live preview details').click();
   await expect(page.getByText('Blank page?', { exact: false })).toBeVisible();
   await expect(
     page.getByRole('link', { name: 'Open externally' }),
@@ -469,6 +474,7 @@ test('reopens a live webpage from its historical message after closing the tab a
     ).toBeVisible();
     await transcript.locator('[title="Historical webpage"] > button').click();
     await expect(appFrame(page).locator('#storage')).toHaveText('working');
+    await page.getByText('Live preview details').click();
     await expect(page.getByText('Live page.', { exact: false })).toBeVisible();
     await page
       .getByRole('button', { name: 'Close Historical webpage', exact: true })

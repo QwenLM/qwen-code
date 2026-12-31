@@ -728,6 +728,10 @@ export const RU_PART3: Record<
   'webPreview.mobile': 'Ширина для телефона (390 px)',
   'webPreview.external': 'Открыть снаружи',
   'webPreview.frame': 'Кадр веб-превью',
+  'webPreview.versionLive': 'Живая страница',
+  'webPreview.versionSaved': 'Снимок',
+  'webPreview.versionTurn': 'ID хода:',
+  'webPreview.openLivePage': 'Открыть живую страницу',
   'webPreview.saved': 'Сохранённая версия',
   'webPreview.savedFrame': 'Сохранённая версия страницы',
   'webPreview.savedUnavailable':

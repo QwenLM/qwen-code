@@ -16,6 +16,7 @@ import {
   isSessionNotFoundArtifactError,
 } from '../artifacts/artifactUtils';
 import { Button } from '../ui/button';
+import { PreviewVersion } from './PreviewVersion';
 
 const DOWNLOAD_CONFIRMED_MS = 1500;
 
@@ -23,13 +24,15 @@ export function SavedWebPreview({
   artifact,
   sourceSessionId,
   onSessionNotFound,
+  onOpenLivePage,
 }: {
+  onOpenLivePage?: (url: string) => void;
   artifact: DaemonSessionArtifact;
   sourceSessionId?: string;
   onSessionNotFound?: () => void;
 }) {
   const { t } = useI18n();
-  const { client } = useWorkspace();
+  const { client, baseUrl } = useWorkspace();
   const connection = useConnection();
   const sessionId = sourceSessionId ?? connection.sessionId;
   const clientId =
@@ -98,7 +101,6 @@ export function SavedWebPreview({
   const current = result?.key === key ? result : undefined;
   const title = t('webPreview.savedFrame');
   const downloadName = savedWebPreviewFilename(artifact.title);
-  const savedTimeText = new Date(artifact.createdAt).toLocaleString();
   const previewDocument = useMemo(
     () =>
       current?.html === undefined
@@ -112,16 +114,14 @@ export function SavedWebPreview({
       className="flex h-full min-h-0 flex-col gap-3"
       data-web-shell-saved-preview
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-        <p
-          className="min-w-0 truncate"
-          title={`${t('webPreview.saved')} · ${savedTimeText}`}
-        >
-          {t('webPreview.saved')} ·{' '}
-          <time dateTime={artifact.createdAt}>{savedTimeText}</time>
-        </p>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <PreviewVersion
+          artifact={artifact}
+          baseUrl={baseUrl}
+          onOpenLivePage={onOpenLivePage}
+        />
         {current?.failed !== 'unavailable' && (
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <Button
               variant="ghost"
               size="sm"

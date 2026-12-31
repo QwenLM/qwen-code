@@ -203,11 +203,12 @@ import type { SwarmPanelTabData } from '../swarm/swarm-tab-persistence';
 import type { SessionWorkflowProjection } from '../workflow/session-workflow-model';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
-import { WebPreviewPanel } from '../preview/WebPreviewPanel';
-import type { AddPreviewSelection } from '../preview/WebPreviewSelection';
+import {
+  WebPreviewPanelAdapter,
+  type WebPreviewPanelAdapterCallbacks,
+} from '../preview/WebPreviewPanelAdapter';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import type { PreviewSources } from '../preview/web-preview-services';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
@@ -546,7 +547,7 @@ const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
   'changeOverview',
 ];
 
-interface ArtifactPanelProps {
+interface ArtifactPanelProps extends WebPreviewPanelAdapterCallbacks {
   contextUsageControls?: Readonly<Record<string, ContextUsageControls>>;
   artifacts: readonly DaemonSessionArtifact[];
   /**
@@ -555,7 +556,6 @@ interface ArtifactPanelProps {
    * carries pane/open-time extras used for preview-tab icon lookup).
    */
   sessionArtifacts?: readonly DaemonSessionArtifact[];
-  previewSources?: PreviewSources;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
   tabs: readonly ArtifactPanelTab[];
@@ -614,9 +614,8 @@ interface ArtifactPanelProps {
   onReferenceFile?: (path: string) => void;
   tableComposer?: TableComposer;
   onOpenWebPreview?: (mode?: 'new') => void;
-  onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
-  onAddPreviewSelection?: AddPreviewSelection;
-  onInsertPreviewContext?: (text: string, source?: 'web') => void;
+  onOpenLivePage?: (url: string) => void;
+  onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
   sideTasks?: readonly SideTaskListItem[];
@@ -891,8 +890,10 @@ export function ArtifactPanel({
   onReferenceFile,
   tableComposer,
   onOpenWebPreview,
+  onOpenLivePage,
   onWebPreviewChange,
   onAddPreviewSelection,
+  onInsertWebDiagnostics,
   onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
@@ -1570,30 +1571,15 @@ export function ArtifactPanel({
         )}
         onInsertContext={onInsertPreviewContext}
       >
-        {tabs
-          .filter((tab) => tab.kind === 'web_preview')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className="h-full"
-              hidden={tab.id !== activeTab?.id}
-            >
-              <WebPreviewPanel
-                key={JSON.stringify([workspaceCwd, currentSessionId])}
-                active={tab.id === activeTab?.id}
-                onAddSelection={onAddPreviewSelection}
-                state={tab}
-                previewSources={
-                  tab.id === activeTab?.id ? previewSources : undefined
-                }
-                onChange={(state) => onWebPreviewChange?.(tab.id, state)}
-                onInsertContext={
-                  onInsertPreviewContext &&
-                  ((text) => onInsertPreviewContext(text, 'web'))
-                }
-              />
-            </div>
-          ))}
+        <WebPreviewPanelAdapter
+          key={JSON.stringify([workspaceCwd, currentSessionId])}
+          tabs={tabs}
+          activeId={activeTab?.id}
+          previewSources={previewSources}
+          onWebPreviewChange={onWebPreviewChange}
+          onAddPreviewSelection={onAddPreviewSelection}
+          onInsertWebDiagnostics={onInsertWebDiagnostics}
+        />
         {tabs
           .filter((tab) => tab.kind === 'files')
           .map((tab) => {
@@ -1888,6 +1874,7 @@ export function ArtifactPanel({
               key={activeTab.id}
               artifacts={artifacts}
               artifactId={activeTab.artifactId}
+              onOpenLivePage={onOpenLivePage}
               sourceSessionId={activeTab.sourceSessionId}
               workspaceActions={activeWorkspaceActions}
               previewContent={activeTab.previewContent}
@@ -2187,6 +2174,7 @@ function ArtifactDetailTab({
   artifacts,
   artifactId,
   sourceSessionId,
+  onOpenLivePage,
   workspaceActions,
   previewContent,
   loading,
@@ -2195,6 +2183,7 @@ function ArtifactDetailTab({
   artifacts: readonly DaemonSessionArtifact[];
   artifactId: string;
   sourceSessionId?: string;
+  onOpenLivePage?: (url: string) => void;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
   loading?: boolean;
@@ -2207,6 +2196,7 @@ function ArtifactDetailTab({
       <ArtifactDetail
         artifact={artifact}
         sourceSessionId={sourceSessionId}
+        onOpenLivePage={onOpenLivePage}
         workspaceActions={workspaceActions}
         previewContent={previewContent}
       />
@@ -4087,6 +4077,7 @@ function sortTree(node: FileTreeNode) {
 export function ArtifactDetail({
   artifact,
   sourceSessionId,
+  onOpenLivePage,
   workspaceActions,
   previewContent,
   onInsertContext,
@@ -4094,6 +4085,7 @@ export function ArtifactDetail({
 }: {
   artifact: DaemonSessionArtifact;
   sourceSessionId?: string;
+  onOpenLivePage?: (url: string) => void;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
   onInsertContext?: (text: string) => void;
@@ -4116,6 +4108,7 @@ export function ArtifactDetail({
       <SavedWebPreview
         artifact={artifact}
         sourceSessionId={sourceSessionId}
+        onOpenLivePage={onOpenLivePage}
         onSessionNotFound={onSnapshotSessionNotFound}
       />
     );

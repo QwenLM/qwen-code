@@ -6466,14 +6466,16 @@ export function App({
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
   const openWebPreviewTab = useCallback(
-    (mode?: 'new') => {
+    (mode?: 'new', url = '') => {
       const tab = blankPreviewTab(
         mode === 'new' ? [] : artifactPanelTabsRef.current,
         activeArtifactPanelTabIdRef.current,
         t('webPreview.title'),
       );
       setArtifactPanelTabs((tabs) =>
-        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
+        tabs.some((item) => item.id === tab.id)
+          ? tabs
+          : [...tabs, { ...tab, url }],
       );
       setActiveArtifactPanelTabId(tab.id);
       setArtifactPanelOpen(true);
@@ -28388,6 +28390,9 @@ export function App({
           }
         : undefined,
     onOpenWebPreview: workspaceContextActive ? openWebPreviewTab : undefined,
+    onOpenLivePage: webPreviewAvailable
+      ? (url: string) => openWebPreviewTab('new', url)
+      : undefined,
     onWebPreviewChange: updateWebPreviewTab,
     onAddPreviewSelection:
       workspaceContextActive &&
@@ -28406,13 +28411,24 @@ export function App({
             return true;
           }
         : undefined,
+    onInsertWebDiagnostics:
+      workspaceContextActive &&
+      !dialogOpen &&
+      !composerShellMode &&
+      mainView === 'chat'
+        ? (text: string) => {
+            const editor = editorRef.current;
+            if (!editor || editor.isShellMode()) return;
+            revealPanelComposer();
+            appendPreviewText(editor, text);
+            requestAnimationFrame(() => editor.focus());
+          }
+        : undefined,
     onInsertPreviewContext:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
-        ? (text: string, source?: 'web') => {
+        ? (text: string) => {
             revealPanelComposer();
-            const editor = editorRef.current;
-            if (editor && source === 'web') appendPreviewText(editor, text);
-            else editor?.insertText(text);
+            editorRef.current?.insertText(text);
             requestAnimationFrame(() => editorRef.current?.focus());
           }
         : undefined,
@@ -29219,10 +29235,10 @@ export function App({
             !showMissingSessionState && composerAttachmentsEnabled
               ? {
                   sessionKey: logicalSessionKey ?? activeWorkspaceCwd,
-                  blocked: dialogOpen,
+                  blocked: dialogOpen || composerShellMode,
                   attach(image) {
                     const editor = editorRef.current;
-                    if (!editor) return false;
+                    if (!editor || editor.isShellMode()) return false;
                     editor.restoreImages([image]);
                     revealPanelComposer();
                     return true;
