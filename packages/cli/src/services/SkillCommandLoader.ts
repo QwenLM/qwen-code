@@ -6,6 +6,7 @@
 
 import type { Config } from '@qwen-code/qwen-code-core';
 import { recordAutoSkillUsage } from '@qwen-code/qwen-code-core/skills/skill-curator.js';
+import { resolveSkillProjectRoot } from '@qwen-code/qwen-code-core/skills/skill-paths.js';
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
@@ -47,7 +48,7 @@ export async function recordAutoSkillCommandUsage(
     return;
   }
   try {
-    await recordAutoSkillUsage(config.getProjectRoot(), {
+    await recordAutoSkillUsage(resolveSkillProjectRoot(config), {
       name: detail.name,
       level: 'project',
       filePath: detail.filePath,

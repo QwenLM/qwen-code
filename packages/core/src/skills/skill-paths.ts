@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
+import { QWEN_DIR, Storage } from '../config/storage.js';
+import {
+  DEFAULT_WORKTREE_ROOT,
+  extractWorktreeFromPath,
+} from '../utils/worktree-root.js';
 
 export const PROJECT_SKILLS_RELATIVE_DIR = path.join('.qwen', 'skills');
 export const ARCHIVED_SKILLS_RELATIVE_DIR = path.join(
@@ -13,6 +19,135 @@ export const ARCHIVED_SKILLS_RELATIVE_DIR = path.join(
   'archived-skills',
 );
 export const SKILL_FILE_NAME = 'SKILL.md';
+
+export interface SkillProjectRootConfig {
+  getProjectRoot(): string;
+  getTargetDir?: () => string;
+  getWorktreeRoot?: () => string | undefined;
+  storage?: {
+    getProjectRoot?: () => string;
+  };
+}
+
+function foldsPathCase(): boolean {
+  return process.platform === 'win32' || process.platform === 'darwin';
+}
+
+function normalizePathForComparison(value: string): string {
+  const resolved = path.resolve(value);
+  return foldsPathCase() ? resolved.toLowerCase() : resolved;
+}
+
+function isStrictlyWithinDir(candidate: string, root: string): boolean {
+  const rel = path.relative(
+    normalizePathForComparison(root),
+    normalizePathForComparison(candidate),
+  );
+  return (
+    rel.length > 0 &&
+    rel !== '..' &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  );
+}
+
+function extractWorktreeRootIfInside(
+  candidate: string,
+  anchor: string,
+  configuredWorktreeRoot?: string,
+): string | null {
+  if (configuredWorktreeRoot) {
+    try {
+      const configuredMatch = extractWorktreeFromPath(
+        candidate,
+        configuredWorktreeRoot,
+        anchor,
+      );
+      if (configuredMatch) {
+        return configuredMatch.worktreePath;
+      }
+    } catch {
+      // Ignore invalid worktree.root values in defensive/test configs.
+    }
+  }
+  const defaultMatch = extractWorktreeFromPath(
+    candidate,
+    DEFAULT_WORKTREE_ROOT,
+    anchor,
+  );
+  if (defaultMatch) {
+    return defaultMatch.worktreePath;
+  }
+  return null;
+}
+
+/**
+ * Resolves the canonical project root for project-level skills across both
+ * discovery (`SkillManager`) and write/maintenance paths (auto-skill review,
+ * pending staging, usage tracking, curator, and `/learn`).
+ *
+ * When a session runs inside a workspace subdirectory (`targetDir` strictly
+ * inside `storage.getProjectRoot()`), anchors project skills to the workspace
+ * storage root — or, when inside a git worktree checkout under the default or
+ * configured worktree root, to that worktree's root so branch-local skills
+ * remain isolated from the main checkout even from nested worktree
+ * subdirectories. Falls back to `config.getProjectRoot()` when:
+ * - `storage` has no distinct workspace root (or matches `targetDir`),
+ * - `storageRoot` is the user's home directory or global `.qwen` parent (whose
+ *   skills belong to user scope rather than hiding the working directory's
+ *   project skills), or
+ * - `sessionRoot` is outside `storageRoot`.
+ */
+export function resolveSkillProjectRoot(
+  config: SkillProjectRootConfig,
+): string {
+  const sessionRoot = config.getProjectRoot();
+  const storageRoot = config.storage?.getProjectRoot?.();
+  if (!sessionRoot || !storageRoot) {
+    return sessionRoot;
+  }
+  const targetDir = config.getTargetDir?.() ?? sessionRoot;
+  const normalizedStorage = normalizePathForComparison(storageRoot);
+  const normalizedTarget = normalizePathForComparison(targetDir);
+  const normalizedSession = normalizePathForComparison(sessionRoot);
+  if (
+    normalizedStorage === normalizedTarget ||
+    normalizedStorage === normalizedSession
+  ) {
+    return sessionRoot;
+  }
+  const homeDir = os.homedir();
+  if (
+    (homeDir && normalizedStorage === normalizePathForComparison(homeDir)) ||
+    normalizePathForComparison(path.join(storageRoot, QWEN_DIR)) ===
+      normalizePathForComparison(Storage.getGlobalQwenDir())
+  ) {
+    return sessionRoot;
+  }
+  if (!isStrictlyWithinDir(sessionRoot, storageRoot)) {
+    return sessionRoot;
+  }
+  const worktreePath = extractWorktreeRootIfInside(
+    sessionRoot,
+    storageRoot,
+    config.getWorktreeRoot?.(),
+  );
+  if (worktreePath) {
+    return worktreePath;
+  }
+  return storageRoot;
+}
+
+export function isConfigProjectSkillPath(
+  filePath: string,
+  config: SkillProjectRootConfig,
+): boolean {
+  const sessionRoot = config.getProjectRoot();
+  const resolved = path.isAbsolute(filePath)
+    ? filePath
+    : path.resolve(sessionRoot, filePath);
+  return isProjectSkillPath(resolved, resolveSkillProjectRoot(config));
+}
 
 export function getProjectSkillsRoot(projectRoot: string): string {
   return path.join(projectRoot, PROJECT_SKILLS_RELATIVE_DIR);

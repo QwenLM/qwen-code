@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
@@ -301,5 +302,31 @@ describe('learnCommand', () => {
       messageType: 'error',
       content: expect.stringMatching(/native video input/i),
     });
+  });
+
+  it('targets the workspace storage root when running in a workspace subdirectory', async () => {
+    const workspaceRoot = path.resolve('/tmp/learn-workspace');
+    const sessionSubdir = path.join(workspaceRoot, 'sessions', 's1');
+    const ctx = createMockCommandContext({
+      services: {
+        config: {
+          getProjectRoot: () => sessionSubdir,
+          getTargetDir: () => sessionSubdir,
+          storage: { getProjectRoot: () => workspaceRoot },
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any,
+      },
+    });
+    const result = await learnCommand.action!(
+      ctx,
+      'Always run lint before pushing',
+    );
+    expect(result).toMatchObject({ type: 'submit_prompt' });
+    expect((result as SubmitPromptActionReturn).content).toContain(
+      path.join(workspaceRoot, '.qwen', 'skills'),
+    );
+    expect((result as SubmitPromptActionReturn).content).not.toContain(
+      path.join(sessionSubdir, '.qwen', 'skills'),
+    );
   });
 });

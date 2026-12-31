@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandContext } from './types.js';
 
@@ -338,4 +339,92 @@ describe('curator command', () => {
       }
     },
   );
+
+  it('targets the workspace storage root for subdirectory sessions', async () => {
+    const workspaceRoot = path.resolve('/workspace');
+    const sessionSubdir = path.join(workspaceRoot, 'sessions', 's1');
+    const subdirContext = {
+      services: {
+        config: {
+          getProjectRoot: () => sessionSubdir,
+          getTargetDir: () => sessionSubdir,
+          storage: { getProjectRoot: () => workspaceRoot },
+          isSafeMode: () => false,
+          isTrustedFolder: () => true,
+          getSkillManager: () => ({
+            refreshCache: mocks.refreshCache,
+          }),
+        },
+      },
+    } as unknown as CommandContext;
+    mocks.getStatus.mockResolvedValue({
+      active: [
+        {
+          directoryName: 'auto-skill-active',
+          skillName: 'active',
+          state: 'active',
+          lastActivityAt: '2026-01-01T00:00:00.000Z',
+          useCount: 1,
+          pinned: false,
+        },
+      ],
+      stale: [],
+      archived: [
+        {
+          directoryName: 'auto-skill-archived',
+          skillName: 'archived',
+          state: 'archived',
+          lastActivityAt: '2026-01-01T00:00:00.000Z',
+          useCount: 0,
+          pinned: false,
+        },
+      ],
+    });
+    mocks.run.mockResolvedValue({
+      dryRun: false,
+      checked: 1,
+      seeded: [],
+      markedStale: [],
+      reactivated: [],
+      archived: [],
+      skippedCollisions: [],
+      skippedErrors: [],
+    });
+
+    const runSub = curatorCommand.subCommands!.find((c) => c.name === 'run')!;
+    const pinSub = curatorCommand.subCommands!.find((c) => c.name === 'pin')!;
+    const restoreSub = curatorCommand.subCommands!.find(
+      (c) => c.name === 'restore',
+    )!;
+
+    const result = await curatorCommand.action!(subdirContext, '');
+    expect(result).toMatchObject({ type: 'message', messageType: 'info' });
+    expect(mocks.getStatus).toHaveBeenCalledWith(workspaceRoot);
+
+    await runSub.action!(subdirContext, '');
+    expect(mocks.run).toHaveBeenCalledWith(workspaceRoot, { dryRun: false });
+
+    await pinSub.action!(subdirContext, 'auto-skill-active');
+    expect(mocks.setPinned).toHaveBeenCalledWith(
+      workspaceRoot,
+      'auto-skill-active',
+      true,
+    );
+    mocks.getStatus.mockClear();
+    expect(await pinSub.completion!(subdirContext, 'auto-')).toEqual([
+      'auto-skill-active',
+    ]);
+    expect(mocks.getStatus).toHaveBeenCalledWith(workspaceRoot);
+
+    await restoreSub.action!(subdirContext, 'auto-skill-archived');
+    expect(mocks.restore).toHaveBeenCalledWith(
+      workspaceRoot,
+      'auto-skill-archived',
+    );
+    mocks.getStatus.mockClear();
+    expect(await restoreSub.completion!(subdirContext, 'auto-')).toEqual([
+      'auto-skill-archived',
+    ]);
+    expect(mocks.getStatus).toHaveBeenCalledWith(workspaceRoot);
+  });
 });

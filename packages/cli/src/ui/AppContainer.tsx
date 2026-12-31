@@ -88,6 +88,7 @@ import {
   worktreeBranchForSlug,
   type GoalTurnHost,
 } from '@qwen-code/qwen-code-core';
+import { resolveSkillProjectRoot } from '@qwen-code/qwen-code-core/skills/skill-paths.js';
 import {
   applyCollapsePolicyAndSummary,
   buildResumedHistoryItems,
@@ -2252,7 +2253,7 @@ export const AppContainer = (props: AppContainerProps) => {
   // Subscribe to skill-review task changes and keep skillReviewPending in sync.
   useEffect(() => {
     const mgr = config.getMemoryManager();
-    const projectRoot = config.getProjectRoot();
+    const projectRoot = resolveSkillProjectRoot(config);
     // Skip the state update (and the re-render of every UIState consumer) when
     // the pending set hasn't actually changed — skill-review notifications fire
     // for unrelated transitions too.

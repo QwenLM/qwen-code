@@ -162,7 +162,10 @@ import {
   toAutoMemoryRef,
 } from '../memory/tree.js';
 import { isManagedMemoryPath } from '../memory/paths.js';
-import { isProjectSkillPath } from '../skills/skill-paths.js';
+import {
+  isConfigProjectSkillPath,
+  resolveSkillProjectRoot,
+} from '../skills/skill-paths.js';
 import {
   ToolNames,
   canonicalToolName,
@@ -3630,7 +3633,7 @@ export class LlmClient {
       messageType === SendMessageType.UserQuery ||
       messageType === SendMessageType.ToolResult
     ) {
-      const projectRoot = this.config.getProjectRoot();
+      const projectRoot = resolveSkillProjectRoot(this.config);
       const sessionId = this.config.getSessionId();
       const mgr = this.config.getMemoryManager();
       const autoSkillEnabled = this.config.getAutoSkillEnabled();
@@ -3818,7 +3821,7 @@ export class LlmClient {
       const filePath = args['file_path'] ?? args['path'] ?? args['target_file'];
       if (
         typeof filePath === 'string' &&
-        isProjectSkillPath(filePath, this.config.getProjectRoot())
+        isConfigProjectSkillPath(filePath, this.config)
       ) {
         this.skillsModifiedInSession = true;
       }
