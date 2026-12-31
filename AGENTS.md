@@ -71,7 +71,8 @@ approve.**
     cannot, for example because the fix belongs in the upstream Harness
     repository, give the reason and link a follow-up under **Risk & Scope**.
   - **No counterpart yet:** implement it or record the gap. List missing ACP
-    messages in `packages/qwen/e2e/conformance-child.ts` and other gaps under
+    messages and optional handshake capabilities in
+    `packages/qwen/e2e/conformance-child.ts` and other gaps under
     **Risk & Scope**. Make sure the daemon degrades cleanly when the child
     lacks the feature.
   - **Not affected** (0.x TUI only, or daemon-only logic that both children
