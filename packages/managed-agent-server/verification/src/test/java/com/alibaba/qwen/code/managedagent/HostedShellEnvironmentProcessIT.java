@@ -11,6 +11,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
@@ -31,6 +32,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +80,7 @@ class HostedShellEnvironmentProcessIT {
     private Process harness;
     private final List<Path> harnessLogs = new ArrayList<>();
     private IsolatedManagedSchemaMySqlTestDatabase mysqlDatabase;
+    private Path extensionCgroupRoot;
     private Path child;
     private Path cli;
     private String node;
@@ -86,21 +89,54 @@ class HostedShellEnvironmentProcessIT {
 
     @AfterEach
     void tearDown() throws Exception {
-        try {
-            stopHarness();
-        } finally {
+        List<Executable> cleanup = List.of(
+                this::stopHarness,
+                () -> {
+                    if (spring != null) {
+                        spring.close();
+                    }
+                },
+                () -> HostedDurableWorkers.stop(temporary.resolve("broker"), json),
+                () -> {
+                    if (extensionCgroupRoot != null) {
+                        Files.writeString(extensionCgroupRoot.resolve("cgroup.kill"), "1");
+                        await().atMost(Duration.ofSeconds(10)).until(() -> Files.readAllLines(
+                                extensionCgroupRoot.resolve("cgroup.events")).contains("populated 0"));
+                        try (var entries = Files.walk(extensionCgroupRoot)) {
+                            for (Path entry : entries.filter(Files::isDirectory)
+                                    .sorted(Comparator.reverseOrder()).toList()) {
+                                Files.delete(entry);
+                            }
+                        }
+                    }
+                },
+                () -> {
+                    if (model != null) {
+                        model.stop(0);
+                    }
+                },
+                () -> {
+                    if (mysqlDatabase != null) {
+                        mysqlDatabase.close();
+                    }
+                });
+        Throwable failure = null;
+        for (var step : cleanup) {
             try {
-                if (spring != null) {
-                    spring.close();
-                }
-            } finally {
-                if (model != null) {
-                    model.stop(0);
-                }
-                if (mysqlDatabase != null) {
-                    mysqlDatabase.close();
+                step.execute();
+            } catch (Throwable error) {
+                if (failure == null) {
+                    failure = error;
+                } else {
+                    failure.addSuppressed(error);
                 }
             }
+        }
+        if (failure instanceof Exception exception) {
+            throw exception;
+        }
+        if (failure instanceof Error error) {
+            throw error;
         }
     }
 
@@ -508,9 +544,17 @@ class HostedShellEnvironmentProcessIT {
                     "--qwen.managed-agent.extensions.allowed-actors[0]=actor",
                     "--qwen.managed-agent.extensions.artifact-directory=" + temporary.resolve("artifacts"),
                     "--qwen.managed-agent.managed-extensions.enabled=true",
-                    "--qwen.managed-agent.managed-extensions.mode=developer-process-group",
                     "--qwen.managed-agent.managed-extensions.cache-directory="
                             + Files.createDirectory(temporary.resolve("cache"), OWNER_ONLY)));
+            if ("Linux".equals(System.getProperty("os.name"))) {
+                String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
+                assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
+                extensionCgroupRoot = Files.createDirectory(
+                        Path.of(delegated).resolve("shell-environment-" + UUID.randomUUID()));
+                arguments.add("--qwen.managed-agent.managed-extensions.cgroup-root=" + extensionCgroupRoot);
+            } else {
+                arguments.add("--qwen.managed-agent.managed-extensions.mode=developer-process-group");
+            }
         }
         Map<String, byte[]> objects = new ConcurrentHashMap<>();
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
