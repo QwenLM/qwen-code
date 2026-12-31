@@ -27,6 +27,8 @@ export interface DelegationLaunchEnvelope {
   /** The Turn that delegates: the control plane derives who is acting from it. */
   readonly sourcePromptId: string;
   readonly targetWorkspaceId: string;
+  /** The existing Session to continue; null starts a new one. */
+  readonly targetSessionId: string | null;
   /** The new Session's title, if the call gave one. */
   readonly name: string | null;
   readonly prompt: string;
@@ -34,18 +36,27 @@ export interface DelegationLaunchEnvelope {
 
 const ENVELOPE_KEYS =
   'name,prompt,schemaVersion,sourcePromptId,targetWorkspaceId';
+const FOLLOW_UP_ENVELOPE_KEYS =
+  'followUp,schemaVersion,sourcePromptId,targetWorkspaceId';
+const FOLLOW_UP_KEYS = 'prompt,targetSessionId';
+
+const keysOf = (value: object): string => Object.keys(value).sort().join(',');
 
 /** Encodes the envelope; one beyond the launch bound is refused. */
 export function encodeDelegationLaunchEnvelope(
   envelope: DelegationLaunchEnvelope,
 ): Buffer {
+  const { targetSessionId, name, prompt } = envelope;
   const bytes = Buffer.from(
     JSON.stringify({
       schemaVersion: 1,
       sourcePromptId: envelope.sourcePromptId,
       targetWorkspaceId: envelope.targetWorkspaceId,
-      name: envelope.name,
-      prompt: envelope.prompt,
+      // A server that knows no follow-ups must fail on one for want of a
+      // prompt; beside a prompt it would miss the Session and create a new one.
+      ...(targetSessionId === null
+        ? { name, prompt }
+        : { followUp: { targetSessionId, prompt } }),
     }),
     'utf8',
   );
@@ -66,18 +77,34 @@ export function decodeDelegationLaunchEnvelope(
   } catch {
     value = {};
   }
-  const { sourcePromptId, targetWorkspaceId, name, prompt } = value;
+  const { sourcePromptId, targetWorkspaceId, followUp } = value;
+  const continues =
+    keysOf(value) === FOLLOW_UP_ENVELOPE_KEYS &&
+    keysOf(followUp ?? {}) === FOLLOW_UP_KEYS;
+  const {
+    targetSessionId = null,
+    name = null,
+    prompt,
+  } = (continues ? followUp : value) as Record<string, unknown>;
   if (
-    Object.keys(value).sort().join(',') !== ENVELOPE_KEYS ||
+    (!continues && keysOf(value) !== ENVELOPE_KEYS) ||
     value['schemaVersion'] !== 1 ||
     typeof sourcePromptId !== 'string' ||
     typeof targetWorkspaceId !== 'string' ||
     typeof prompt !== 'string' ||
+    (targetSessionId !== null && typeof targetSessionId !== 'string') ||
+    continues !== (targetSessionId !== null) ||
     (name !== null && typeof name !== 'string')
   ) {
     throw new ManagedSessionRecordError('Invalid delegation launch envelope.');
   }
-  return Object.freeze({ sourcePromptId, targetWorkspaceId, name, prompt });
+  return Object.freeze({
+    sourcePromptId,
+    targetWorkspaceId,
+    targetSessionId,
+    name,
+    prompt,
+  });
 }
 
 /** Revision 1 (`startChildRun`): the launch intent before any side effect. */

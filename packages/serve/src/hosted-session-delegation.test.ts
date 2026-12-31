@@ -264,6 +264,14 @@ describe('create_sub_session admission', () => {
       [{ ...ARGS, name: '' }, 'name must be a nonempty string'],
       [{ ...ARGS, model: 'other' }, 'unsupported argument "model"'],
       [
+        { ...ARGS, sessionId: 'target-session', name: 'Build' },
+        'takes no name with sessionId',
+      ],
+      [{ ...ARGS, sessionId: '' }, 'must be the ID of an existing Session'],
+      [{ ...ARGS, sessionId: 7 }, 'must be the ID of an existing Session'],
+      [{ ...ARGS, sessionId: ' ' }, 'sessionId must not begin or end'],
+      [{ ...ARGS, sessionId: ' target ' }, 'sessionId must not begin or end'],
+      [
         {
           ...ARGS,
           prompt: '好'.repeat(MANAGED_CHILD_LIMITS.maxEnvelopeBytes / 3 + 1),
@@ -389,7 +397,7 @@ describe('create_sub_session with completion "sent"', () => {
     });
     const text = await execute(sent);
     expect(text).toContain(
-      `Delegated Session target-session started in Workspace workspace-b as ${children.taskIdOf(RUN)}.`,
+      `Session target-session in Workspace workspace-b started on it as ${children.taskIdOf(RUN)}.`,
     );
     expect(text).toContain('produces no notification');
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(RUN);
@@ -408,7 +416,26 @@ describe('create_sub_session with completion "sent"', () => {
     ).toEqual({
       sourcePromptId: 'prompt',
       targetWorkspaceId: 'workspace-b',
+      targetSessionId: null,
       name: 'Build',
+      prompt: ARGS.prompt,
+    });
+  });
+
+  it('asks for a follow-up of the Session it names', async () => {
+    await execute([
+      call({ ...ARGS, completion: 'sent', sessionId: 'target-session' }),
+    ]);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(RUN);
+    expect(
+      decodeDelegationLaunchEnvelope(
+        await session.resources.read(record()!.inputRef),
+      ),
+    ).toEqual({
+      sourcePromptId: 'prompt',
+      targetWorkspaceId: 'workspace-b',
+      targetSessionId: 'target-session',
+      name: null,
       prompt: ARGS.prompt,
     });
   });
@@ -416,7 +443,7 @@ describe('create_sub_session with completion "sent"', () => {
   it('answers a refusal as an error and ends the record unstarted', async () => {
     dispatch.mockResolvedValue(REFUSED);
     expect(await execute(sent)).toBe(
-      'The delegation was refused (delegation_access_denied): No access. No Session was started.',
+      'The delegation was refused (delegation_access_denied): No access. Nothing was started.',
     );
     expect(answered).toEqual(['error']);
     expect(record()).toMatchObject({
@@ -492,7 +519,9 @@ describe('create_sub_session that waits for the first Turn', () => {
       }, 5);
       return TARGET;
     });
-    expect(await execute()).toBe('All green.');
+    expect(await execute()).toBe(
+      'All green.\n\n[delegated session] This is the answer of Session target-session in Workspace workspace-b; to continue it, pass its ID as sessionId.',
+    );
     expect(record()).toMatchObject({
       completion: 'tool',
       run: { state: 'settled', delivery: { state: 'accepted' } },
@@ -507,7 +536,7 @@ describe('create_sub_session that waits for the first Turn', () => {
       message: 'Stopped.',
     });
     expect(await execute()).toBe(
-      'The delegation was stopped before it started; no Session was started.',
+      'The delegation was stopped before it started; nothing was started.',
     );
     expect(record()).toMatchObject({
       stopReason: 'stop_requested',
