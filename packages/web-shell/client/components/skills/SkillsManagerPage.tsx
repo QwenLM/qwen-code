@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -103,6 +104,7 @@ import { SkillCreateDialog } from './SkillCreateDialog';
 import { SkillFilesEditor } from './SkillFilesEditor';
 import { SkillInstallDialog } from './SkillInstallDialog';
 import { SkillRefreshDialog } from './SkillRefreshDialog';
+import { InlinePanelSuspendedContext } from '../panels/inline-panel-suspended-context';
 import styles from './SkillsManagerPage.module.css';
 
 import type { Message } from '../../adapters/types';
@@ -213,9 +215,11 @@ export function SkillsManagerPage({
   embedded,
   workspaceCwd,
   workspaceControl,
-  suspended = false,
+  suspended: suspendedProp = false,
 }: SkillsManagerPageProps) {
   const { t } = useI18n();
+  const hostSuspended = useContext(InlinePanelSuspendedContext);
+  const suspended = suspendedProp || hostSuspended;
   const connection = useConnection();
   const workspace = useWorkspace();
   const {
@@ -986,6 +990,7 @@ export function SkillsManagerPage({
               onDirtyChange={setEditorDirty}
               onBusyChange={setEditorBusy}
               onManifestSaved={handleManifestSaved}
+              suspended={suspended}
             />
           ) : null}
 

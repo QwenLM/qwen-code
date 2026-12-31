@@ -29021,7 +29021,6 @@ export function App({
             onClose={closePanel}
             onUseSkill={handleUseSkill}
             skillComposer={skillComposer}
-            suspended={focusRefs.suspended}
           />
         );
       case 'agents':

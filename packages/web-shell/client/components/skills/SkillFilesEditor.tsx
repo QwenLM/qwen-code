@@ -6,6 +6,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -37,6 +38,7 @@ import { useI18n } from '../../i18n';
 import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
 import { invalidateNavigationApproval } from '../../unsaved-navigation-guard';
 import { extractErrorDetail } from '../../utils/errorDetail';
+import { InlinePanelSuspendedContext } from '../panels/inline-panel-suspended-context';
 import { Alert, AlertDescription } from '../ui/alert';
 import {
   AlertDialog,
@@ -160,6 +162,7 @@ export interface SkillFilesEditorProps {
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
   onManifestSaved?: () => void;
+  suspended?: boolean;
 }
 
 type PendingUnsavedAction =
@@ -177,8 +180,11 @@ export function SkillFilesEditor({
   onDirtyChange,
   onBusyChange,
   onManifestSaved,
+  suspended: suspendedProp = false,
 }: SkillFilesEditorProps) {
   const { t } = useI18n();
+  const hostSuspended = useContext(InlinePanelSuspendedContext);
+  const suspended = suspendedProp || hostSuspended;
   const tRef = useRef(t);
   tRef.current = t;
   const [files, setFiles] = useState<DaemonSkillFileEntry[]>([]);
@@ -247,6 +253,12 @@ export function SkillFilesEditor({
   useLayoutEffect(() => {
     onBusyChange?.(isBusy);
   }, [isBusy, onBusyChange]);
+
+  useLayoutEffect(() => {
+    if (!suspended) return;
+    setDeleteTargetPath(null);
+    setPendingAction(null);
+  }, [suspended]);
 
   usePreserveImeEscape(creatingFile);
 

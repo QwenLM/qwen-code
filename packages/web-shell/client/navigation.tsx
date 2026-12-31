@@ -88,6 +88,46 @@ const NavigationContext = createContext<NavigationController | undefined>(
 export const useWebShellNavigation = () => useContext(NavigationContext);
 const STATE_KEY = '__qwenWebShellNavigation';
 
+type HistoryWriteRecorder = () => void;
+const historyWriteRecorders = new Set<HistoryWriteRecorder>();
+let historyTrackingInstalled = false;
+let nativeHistoryReplaceState: History['replaceState'] = () => undefined;
+let nativeHistoryPushState: History['pushState'] = () => undefined;
+
+function notifyHistoryWrite(): void {
+  for (const record of historyWriteRecorders) record();
+}
+
+const patchedHistoryReplaceState: History['replaceState'] = function (
+  this: History,
+  ...args: Parameters<History['replaceState']>
+) {
+  nativeHistoryReplaceState.apply(this, args);
+  notifyHistoryWrite();
+};
+
+const patchedHistoryPushState: History['pushState'] = function (
+  this: History,
+  ...args: Parameters<History['pushState']>
+) {
+  nativeHistoryPushState.apply(this, args);
+  notifyHistoryWrite();
+};
+
+function trackHistoryWrites(record: HistoryWriteRecorder): () => void {
+  if (!historyTrackingInstalled) {
+    nativeHistoryReplaceState = History.prototype.replaceState;
+    nativeHistoryPushState = History.prototype.pushState;
+    History.prototype.replaceState = patchedHistoryReplaceState;
+    History.prototype.pushState = patchedHistoryPushState;
+    historyTrackingInstalled = true;
+  }
+  historyWriteRecorders.add(record);
+  return () => {
+    historyWriteRecorders.delete(record);
+  };
+}
+
 function sessionTarget(route: SessionUrlTarget): NavigationSessionProps {
   return {
     sessionId: route.sessionId,
@@ -337,26 +377,12 @@ export function WebShellNavigationBoundary({
 
   useIsomorphicLayoutEffect(() => {
     if (!enabled) return;
-    const originalReplaceState = window.history.replaceState;
-    const originalPushState = window.history.pushState;
-    const recordHistoryLocation = () => {
+    return trackHistoryWrites(() => {
       lastLocationRef.current = {
         href: window.location.href,
         state: window.history.state as unknown,
       };
-    };
-    window.history.replaceState = (...args) => {
-      originalReplaceState.apply(window.history, args);
-      recordHistoryLocation();
-    };
-    window.history.pushState = (...args) => {
-      originalPushState.apply(window.history, args);
-      recordHistoryLocation();
-    };
-    return () => {
-      window.history.replaceState = originalReplaceState;
-      window.history.pushState = originalPushState;
-    };
+    });
   }, [enabled]);
 
   useEffect(() => {

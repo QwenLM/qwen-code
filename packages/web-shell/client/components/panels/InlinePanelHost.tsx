@@ -26,6 +26,7 @@ import {
   getInlinePanelMountKey,
   type BuiltinActivePanel,
 } from './page-panel-registry';
+import { InlinePanelSuspendedContext } from './inline-panel-suspended-context';
 
 export interface InlinePanelFocusRefs {
   readonly headingRef: RefObject<HTMLHeadingElement | null>;
@@ -196,7 +197,7 @@ export function InlinePanelHost({
       ? getInlinePanelMountKey(activeInlinePanelMeta.id)
       : activePanel);
 
-  const content = activeCustomPanel?.renderContent ? (
+  const panelContent = activeCustomPanel?.renderContent ? (
     <ErrorBoundary
       label={`custom-sidebar-panel:${activeCustomPanel.panelKey ?? activeCustomPanel.id}`}
       resetKeys={
@@ -225,6 +226,11 @@ export function InlinePanelHost({
       suspended,
     })
   ) : null;
+  const content = (
+    <InlinePanelSuspendedContext.Provider value={suspended}>
+      {panelContent}
+    </InlinePanelSuspendedContext.Provider>
+  );
 
   return (
     <section

@@ -934,8 +934,22 @@ async function scanSkillFiles(
         continue;
       }
       try {
-        if (normalizeSkillFilePath(relativePath) !== relativePath) continue;
+        if (normalizeSkillFilePath(relativePath) !== relativePath) {
+          if (options.rejectUnsafe) {
+            fileError(
+              'unsafe_skill_path',
+              `Unsafe skill file path: ${relativePath}`,
+            );
+          }
+          continue;
+        }
       } catch {
+        if (options.rejectUnsafe) {
+          fileError(
+            'unsafe_skill_path',
+            `Unsafe skill file path: ${relativePath}`,
+          );
+        }
         continue;
       }
       const absolutePath = path.join(directory, entry.name);
@@ -955,7 +969,15 @@ async function scanSkillFiles(
         continue;
       }
 
-      if (!entry.isFile()) continue;
+      if (!entry.isFile()) {
+        if (options.rejectUnsafe) {
+          fileError(
+            'unsafe_skill_path',
+            `Refusing to access non-regular skill entry: ${relativePath}`,
+          );
+        }
+        continue;
+      }
       const stats = await fs.lstat(absolutePath).catch(() => undefined);
       if (!stats) continue;
       if (
@@ -1011,7 +1033,10 @@ async function scanSkillFiles(
   return { entries, totalBytes };
 }
 
-async function hashFileHandle(handle: FileHandle): Promise<string> {
+async function hashFileHandle(
+  handle: FileHandle,
+  maxBytes: number,
+): Promise<{ digest: string; bytesRead: number }> {
   const hash = createHash('sha256');
   const buffer = Buffer.allocUnsafe(64 * 1024);
   let total = 0;
@@ -1019,7 +1044,7 @@ async function hashFileHandle(handle: FileHandle): Promise<string> {
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
     if (bytesRead === 0) break;
     total += bytesRead;
-    if (total > MAX_SKILL_ARCHIVE_EXPANDED_BYTES) {
+    if (total > maxBytes) {
       fileError(
         'skill_package_too_large',
         `Skill exceeds the ${MAX_SKILL_ARCHIVE_EXPANDED_BYTES}-byte expanded size limit`,
@@ -1028,7 +1053,7 @@ async function hashFileHandle(handle: FileHandle): Promise<string> {
     }
     hash.update(buffer.subarray(0, bytesRead));
   }
-  return hash.digest('hex');
+  return { digest: hash.digest('hex'), bytesRead: total };
 }
 
 async function hashSkillFiles(
@@ -1039,6 +1064,7 @@ async function hashSkillFiles(
     rejectUnsafe: true,
   });
   const hashes = new Map<string, string>();
+  let totalBytes = 0;
   for (const entry of entries) {
     const segments = entry.path.split('/');
     const leafName = segments[segments.length - 1]!;
@@ -1076,7 +1102,12 @@ async function hashSkillFiles(
         { flags: fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) },
       );
       try {
-        hashes.set(entry.path, await hashFileHandle(handle));
+        const { digest, bytesRead } = await hashFileHandle(
+          handle,
+          MAX_SKILL_ARCHIVE_EXPANDED_BYTES - totalBytes,
+        );
+        totalBytes += bytesRead;
+        hashes.set(entry.path, digest);
       } finally {
         await handle.close().catch(() => undefined);
       }
