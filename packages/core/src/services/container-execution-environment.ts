@@ -26,7 +26,6 @@ import { createInterface } from 'node:readline';
 import { parse } from 'shell-quote';
 import { Mutex } from 'async-mutex';
 import type { Config } from '../config/config.js';
-import { resolveActiveExecutionPolicy } from './shell-execution-policy.js';
 import { Storage } from '../config/storage.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -464,17 +463,6 @@ export class ContainerExecutionEnvironment implements ExecutionEnvironment {
     signal: AbortSignal,
   ): Promise<ContainerExecutionEnvironment> {
     signal.throwIfAborted();
-    // This worker mounts the workspace read-write and does not inherit the
-    // host's command policy. Reject the combination before creating a container.
-    if (
-      resolveActiveExecutionPolicy(
-        config.getShellExecutionConfig?.().executionPolicy,
-      )
-    ) {
-      throw new Error(
-        'Command execution policy cannot be combined with a container execution worker.',
-      );
-    }
     const workspace = await realpath(config.getWorkingDir());
     const bundleDirectory = await realpath(options.bundleDirectory);
     const temporaryRoot = await realpath(tmpdir());

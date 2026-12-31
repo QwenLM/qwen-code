@@ -145,7 +145,7 @@ The Worker names its support in a response header of its answers to the attestat
 The Worker declares support only if all of this is true:
 
 - It runs extension packages in `developer-process-group` mode as an external Worker.
-- `QWEN_MANAGED_RUNTIME_OBSERVATION` is not `0`. No setting is needed to turn background work on.
+- `QWEN_MANAGED_RUNTIME_OBSERVATION` is not set, or is `1`. No setting is needed to turn background work on. Any other value, such as `0`, `false` or an empty one, turns it off, so a typo never turns it on.
 - Its ledger can give the proof of section 5. This excludes a Worker with `QWEN_MANAGED_HOOK_CGROUP_ROOT`, which gives no proof today.
 
 The Broker keeps the latest declaration in memory with the connection. It is not saved with the binding, because another version of the Worker can start in the same place. The Broker admits background calls to a Worker that declared its support, and adds `backgroundWork: true` to the acquire answer for the Harness.

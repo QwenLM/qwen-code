@@ -632,9 +632,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_REGISTRATION_GET',
   },
-  workspace_display_name: NO_MANAGED_EQUIVALENT(
-    'Workspace identity is the registered directory',
-  ),
+  workspace_display_name: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_RENAME',
+  },
   workspace_order: NO_MANAGED_EQUIVALENT(
     'daemon-local workspace presentation order',
   ),
@@ -645,9 +646,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   git_workspace_clone: NO_MANAGED_EQUIVALENT(
     'the Managed workspace creation surface only creates empty directories',
   ),
-  workspace_runtime_removal: NO_MANAGED_EQUIVALENT(
-    'no Managed Workspace removal route',
-  ),
+  workspace_runtime_removal: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_REMOVE',
+  },
   workspace_directories: NO_MANAGED_EQUIVALENT(
     'a Managed Workspace exposes one root; there is no extra-directory list',
   ),
@@ -1046,6 +1048,8 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'WORKSPACE_GIT_READ',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',
+  'WORKSPACE_REMOVED_QUERY',
+  'WORKSPACE_RESTORE',
 ];
 
 /**

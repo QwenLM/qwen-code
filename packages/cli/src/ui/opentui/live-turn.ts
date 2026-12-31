@@ -69,6 +69,7 @@ import {
   type LiveHistoryItem,
 } from './live-session-model.js';
 import { batchTextEvents } from './text-batcher.js';
+import { shouldUseSmoothStreamPacing } from '../model/stream-pacer.js';
 import {
   getInteractiveModSession,
   MODS_FAILED_TO_INITIALIZE,
@@ -868,7 +869,7 @@ export function useOpenTuiLiveTurn(
             },
           }),
           undefined,
-          { leading: true },
+          { leading: true, smooth: shouldUseSmoothStreamPacing() },
         )) {
           if (seq !== turnSeqRef.current) return;
           if (ev.type === 'retry-countdown')

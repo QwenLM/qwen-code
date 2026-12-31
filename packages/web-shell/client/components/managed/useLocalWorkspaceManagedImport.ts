@@ -38,15 +38,31 @@ export interface ManagedWorkspaceImportSidebarActions {
 }
 
 export interface LocalWorkspaceManagedImportResult {
-  status: 'imported' | 'reused' | 'failed';
+  status: 'imported' | 'reused' | 'failed' | 'restore-pending';
   workspaceId?: string;
   error?: string;
+}
+
+export interface LocalWorkspaceRestorePrompt {
+  readonly id: string;
+  readonly binding: Pick<
+    NonNullable<ManagedAgentProvider['workspaceBinding']>,
+    'listRemovedWorkspaces' | 'restoreWorkspace'
+  >;
+  readonly match?: {
+    localPath: string;
+    data: Array<{ workspaceId: string; displayName: string }>;
+  };
+  readonly storageConflict?: { workspaceId?: string };
+  readonly onRestored: (workspace: ManagedAgentWorkspace) => void;
+  readonly onClose: () => void;
 }
 
 export interface LocalWorkspaceManagedImportController {
   readonly enabled: boolean;
   readonly clientId: string;
   readonly importableWorkspaces: readonly DaemonWorkspaceCapability[];
+  readonly restorePrompt?: LocalWorkspaceRestorePrompt;
   readonly getActionState: (
     cwd: string,
   ) => LocalWorkspaceManagedActionState | undefined;
@@ -133,6 +149,7 @@ export function useLocalWorkspaceManagedImport({
     ReadonlySet<string>
   >(() => new Set());
   const [canImportLocalDir, setCanImportLocalDir] = useState(false);
+  const [canRestoreList, setCanRestoreList] = useState(false);
   const [registrationNodes, setRegistrationNodes] = useState<
     readonly ManagedRuntimeNode[]
   >([]);
@@ -142,6 +159,8 @@ export function useLocalWorkspaceManagedImport({
   const [errorsByPath, setErrorsByPath] = useState<
     Readonly<Record<string, string>>
   >({});
+  const [restorePrompt, setRestorePrompt] =
+    useState<LocalWorkspaceRestorePrompt>();
 
   const linksRef = useRef(links);
   linksRef.current = links;
@@ -155,25 +174,32 @@ export function useLocalWorkspaceManagedImport({
   const catalogLoadedRef = useRef(managedCatalogLoaded);
   catalogLoadedRef.current = managedCatalogLoaded;
   const inFlightRef = useRef(new Set<string>());
+  const promptSeq = useRef(0);
+  const activeRestorePromptId = useRef<string | undefined>(undefined);
   const lifecycleAbortRef = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
     lifecycleAbortRef.current = controller;
+    inFlightRef.current = new Set();
+    activeRestorePromptId.current = undefined;
     setLinks(readStoredManagedImportLinks(storageKey));
     setSessionImportedIds(new Set());
     sessionImportCatalogRef.current = undefined;
+    setImportingPaths(new Set());
     setErrorsByPath({});
+    setRestorePrompt(undefined);
     return () => {
       controller.abort();
       if (lifecycleAbortRef.current === controller) {
         lifecycleAbortRef.current = undefined;
       }
     };
-  }, [storageKey]);
+  }, [binding, storageKey]);
 
   useEffect(() => {
     setCanImportLocalDir(false);
+    setCanRestoreList(false);
     setRegistrationNodes([]);
     if (!binding) return;
     const abort = new AbortController();
@@ -205,11 +231,13 @@ export function useLocalWorkspaceManagedImport({
             typeof binding.createWorkspace === 'function',
         );
         setCanImportLocalDir(canImport);
+        setCanRestoreList(Boolean(page?.canRestoreWorkspace));
         if (!canImport) probeRegistrationNodes();
       })
       .catch(() => {
         if (abort.signal.aborted) return;
         setCanImportLocalDir(false);
+        setCanRestoreList(false);
         probeRegistrationNodes();
       });
     return () => abort.abort();
@@ -350,11 +378,13 @@ export function useLocalWorkspaceManagedImport({
         return { status: 'reused', workspaceId: existingId };
       }
 
-      if (inFlightRef.current.has(normalized)) {
+      const inFlight = inFlightRef.current;
+      const signal = lifecycleAbortRef.current?.signal;
+      if (inFlight.has(normalized)) {
         return { status: 'failed', error: 'Import already in progress.' };
       }
 
-      inFlightRef.current.add(normalized);
+      inFlight.add(normalized);
       setImportingPaths((prev) => new Set(prev).add(normalized));
       setErrorsByPath((prev) => {
         if (!(normalized in prev)) return prev;
@@ -364,88 +394,11 @@ export function useLocalWorkspaceManagedImport({
       });
 
       const stableName = stableDisplayNameForLocalPath(normalized);
-      const abort = new AbortController();
-      const lifecycle = lifecycleAbortRef.current;
-      const onLifecycleAbort = () => abort.abort();
-      if (lifecycle?.signal.aborted) abort.abort();
-      else
-        lifecycle?.signal.addEventListener('abort', onLifecycleAbort, {
-          once: true,
-        });
 
-      try {
-        let importedWorkspace: ManagedAgentWorkspace | undefined;
-        const registrationNode = selectRegistrationNode(registrationNodes);
-
-        if (binding.registration && registrationNode) {
-          const checked = await binding.registration.checkDirectory(
-            { nodeId: registrationNode.nodeId, path: normalized },
-            { clientId, signal: abort.signal },
-          );
-          if (
-            checked.nodeId !== registrationNode.nodeId ||
-            !checked.canonicalPath
-          ) {
-            throw new Error('Workspace directory check failed.');
-          }
-          const canonical = checked.canonicalPath;
-          const idempotencyKey = deterministicWorkspaceImportKey(
-            canonical,
-            'register',
-            registrationNode.nodeId,
-          );
-          let operation = await binding.registration.create(
-            {
-              nodeId: registrationNode.nodeId,
-              path: canonical,
-              displayName: stableDisplayNameForLocalPath(canonical),
-            },
-            { clientId, idempotencyKey, signal: abort.signal },
-          );
-          for (
-            let attempt = 0;
-            attempt < REGISTRATION_POLL_MAX_ATTEMPTS &&
-            (operation.status === 'pending' || operation.status === 'running');
-            attempt += 1
-          ) {
-            await waitMs(REGISTRATION_POLL_INTERVAL_MS, abort.signal);
-            operation = await binding.registration.query(
-              operation.operationId,
-              { clientId, signal: abort.signal },
-            );
-          }
-          if (operation.status !== 'completed' || !operation.workspaceId) {
-            throw new Error(
-              operation.status === 'failed' || operation.status === 'cancelled'
-                ? 'Managed workspace registration failed.'
-                : 'Managed workspace registration did not settle.',
-            );
-          }
-          importedWorkspace = await binding.get(operation.workspaceId, {
-            clientId,
-            signal: abort.signal,
-          });
-        } else if (canImportLocalDir && binding.createWorkspace) {
-          const idempotencyKey = deterministicWorkspaceImportKey(
-            normalized,
-            'local',
-          );
-          importedWorkspace = await binding.createWorkspace(
-            {
-              displayName: stableName,
-              localPath: normalized,
-            },
-            { clientId, idempotencyKey, signal: abort.signal },
-          );
-        } else {
-          throw new Error(
-            'Managed workspace directory import is not enabled on this gateway.',
-          );
-        }
-
-        if (abort.signal.aborted) {
-          return { status: 'failed', error: 'Import aborted.' };
-        }
+      function completeImport(
+        importedWorkspace: ManagedAgentWorkspace,
+        restored = false,
+      ): LocalWorkspaceManagedImportResult {
         const link: StoredManagedImportLink = {
           workspaceId: importedWorkspace.workspaceId,
           displayName: importedWorkspace.displayName || stableName,
@@ -469,7 +422,10 @@ export function useLocalWorkspaceManagedImport({
         sessionImportCatalogRef.current = currentManaged;
         sessionImportedIdsRef.current = nextSessionIds;
         setSessionImportedIds(nextSessionIds);
-        notifyManagedWorkspaceRefresh(storageKey);
+        notifyManagedWorkspaceRefresh(
+          storageKey,
+          restored ? importedWorkspace.workspaceId : undefined,
+        );
 
         if (navigate) {
           onSelectManagedWorkspace(importedWorkspace.workspaceId);
@@ -486,13 +442,227 @@ export function useLocalWorkspaceManagedImport({
           status: 'imported',
           workspaceId: importedWorkspace.workspaceId,
         };
+      }
+
+      let promptHoldsSlot = false;
+      const releaseSlot = () => {
+        inFlight.delete(normalized);
+        if (signal?.aborted) return;
+        setImportingPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(normalized);
+          return next;
+        });
+      };
+      try {
+        let importedWorkspace: ManagedAgentWorkspace | undefined;
+        const registrationNode = selectRegistrationNode(registrationNodes);
+
+        if (binding.registration && registrationNode) {
+          const checked = await binding.registration.checkDirectory(
+            { nodeId: registrationNode.nodeId, path: normalized },
+            { clientId, signal },
+          );
+          if (
+            checked.nodeId !== registrationNode.nodeId ||
+            !checked.canonicalPath
+          ) {
+            throw new Error('Workspace directory check failed.');
+          }
+          const canonical = checked.canonicalPath;
+          const idempotencyKey = deterministicWorkspaceImportKey(
+            canonical,
+            'register',
+            registrationNode.nodeId,
+          );
+          let operation = await binding.registration.create(
+            {
+              nodeId: registrationNode.nodeId,
+              path: canonical,
+              displayName: stableDisplayNameForLocalPath(canonical),
+            },
+            { clientId, idempotencyKey, signal },
+          );
+          for (
+            let attempt = 0;
+            attempt < REGISTRATION_POLL_MAX_ATTEMPTS &&
+            (operation.status === 'pending' || operation.status === 'running');
+            attempt += 1
+          ) {
+            await waitMs(REGISTRATION_POLL_INTERVAL_MS, signal);
+            operation = await binding.registration.query(
+              operation.operationId,
+              { clientId, signal },
+            );
+          }
+          if (operation.status !== 'completed' || !operation.workspaceId) {
+            throw new Error(
+              operation.status === 'failed' || operation.status === 'cancelled'
+                ? 'Managed workspace registration failed.'
+                : 'Managed workspace registration did not settle.',
+            );
+          }
+          importedWorkspace = await binding.get(operation.workspaceId, {
+            clientId,
+            signal,
+          });
+        } else if (canImportLocalDir && binding.createWorkspace) {
+          const canPromptRestore = Boolean(
+            navigate &&
+              canRestoreList &&
+              binding.listRemovedWorkspaces &&
+              binding.restoreWorkspace,
+          );
+          const idempotencyKey = deterministicWorkspaceImportKey(
+            normalized,
+            'local',
+          );
+          const retryCreate = async () => {
+            try {
+              const created = await binding.createWorkspace!(
+                { displayName: stableName, localPath: normalized },
+                { clientId, idempotencyKey, signal },
+              );
+              if (!signal?.aborted) completeImport(created);
+            } catch (failure) {
+              const message =
+                failure instanceof Error ? failure.message : String(failure);
+              if (!signal?.aborted) {
+                setErrorsByPath((prev) => ({ ...prev, [normalized]: message }));
+                if (onToast && translate) {
+                  onToast(
+                    translate('managedImport.toast.failed', {
+                      name: displayLabel,
+                      error: message,
+                    }),
+                    'error',
+                  );
+                }
+              }
+            } finally {
+              releaseSlot();
+            }
+          };
+          const startRestorePrompt = (
+            options: Pick<
+              LocalWorkspaceRestorePrompt,
+              'match' | 'storageConflict'
+            >,
+            retryAfterRestore: boolean,
+          ) => {
+            if (activeRestorePromptId.current) {
+              throw new Error('Import already in progress.');
+            }
+            const id = `rp-${++promptSeq.current}`;
+            activeRestorePromptId.current = id;
+            promptHoldsSlot = true;
+            const dismissPrompt = () => {
+              if (signal?.aborted || activeRestorePromptId.current !== id) {
+                return false;
+              }
+              activeRestorePromptId.current = undefined;
+              setRestorePrompt(undefined);
+              return true;
+            };
+            setRestorePrompt({
+              ...options,
+              id,
+              binding: {
+                listRemovedWorkspaces: binding.listRemovedWorkspaces!,
+                restoreWorkspace: binding.restoreWorkspace!,
+              },
+              onRestored: (restored) => {
+                if (!dismissPrompt()) return;
+                if (retryAfterRestore) {
+                  notifyManagedWorkspaceRefresh(
+                    storageKey,
+                    restored.workspaceId,
+                  );
+                  void retryCreate();
+                } else {
+                  try {
+                    completeImport(restored, true);
+                  } finally {
+                    releaseSlot();
+                  }
+                }
+              },
+              onClose: () => {
+                if (dismissPrompt()) releaseSlot();
+              },
+            });
+          };
+          if (canPromptRestore) {
+            let removed: Array<{ workspaceId: string; displayName: string }> =
+              [];
+            try {
+              removed = (
+                await binding.listRemovedWorkspaces!(
+                  { localPath: normalized },
+                  { clientId, signal },
+                )
+              ).data;
+            } catch {
+              // The create response can still report a removed storage owner.
+            }
+            if (signal?.aborted)
+              return { status: 'failed', error: 'Import aborted.' };
+            if (Array.isArray(removed) && removed.length > 0) {
+              startRestorePrompt(
+                { match: { localPath: normalized, data: removed } },
+                false,
+              );
+              return { status: 'restore-pending' };
+            }
+          }
+          try {
+            importedWorkspace = await binding.createWorkspace(
+              {
+                displayName: stableName,
+                localPath: normalized,
+              },
+              { clientId, idempotencyKey, signal },
+            );
+          } catch (failure) {
+            if (
+              canPromptRestore &&
+              !signal?.aborted &&
+              typeof failure === 'object' &&
+              failure !== null &&
+              (failure as { code?: unknown }).code ===
+                'workspace_storage_removed'
+            ) {
+              const rawId = (failure as { removedWorkspaceId?: unknown })
+                .removedWorkspaceId;
+              startRestorePrompt(
+                {
+                  storageConflict: {
+                    workspaceId: typeof rawId === 'string' ? rawId : undefined,
+                  },
+                },
+                true,
+              );
+              return { status: 'restore-pending' };
+            }
+            throw failure;
+          }
+        } else {
+          throw new Error(
+            'Managed workspace directory import is not enabled on this gateway.',
+          );
+        }
+
+        if (signal?.aborted) {
+          return { status: 'failed', error: 'Import aborted.' };
+        }
+        return completeImport(importedWorkspace);
       } catch (failure) {
         const message =
           failure instanceof Error ? failure.message : String(failure);
-        if (!abort.signal.aborted) {
+        if (!signal?.aborted) {
           setErrorsByPath((prev) => ({ ...prev, [normalized]: message }));
         }
-        if (navigate && onToast && translate && !abort.signal.aborted) {
+        if (navigate && onToast && translate && !signal?.aborted) {
           onToast(
             translate('managedImport.toast.failed', {
               name: displayLabel,
@@ -503,14 +673,8 @@ export function useLocalWorkspaceManagedImport({
         }
         return { status: 'failed', error: message };
       } finally {
-        lifecycle?.signal.removeEventListener('abort', onLifecycleAbort);
-        inFlightRef.current.delete(normalized);
-        if (!abort.signal.aborted) {
-          setImportingPaths((prev) => {
-            const next = new Set(prev);
-            next.delete(normalized);
-            return next;
-          });
+        if (!promptHoldsSlot) {
+          releaseSlot();
         }
       }
     },
@@ -518,6 +682,7 @@ export function useLocalWorkspaceManagedImport({
       binding,
       registrationNodes,
       canImportLocalDir,
+      canRestoreList,
       clientId,
       storageKey,
       resolveExistingId,
@@ -557,6 +722,7 @@ export function useLocalWorkspaceManagedImport({
     enabled,
     clientId,
     importableWorkspaces,
+    restorePrompt,
     getActionState,
     getImportedWorkspaceId,
     getError,
