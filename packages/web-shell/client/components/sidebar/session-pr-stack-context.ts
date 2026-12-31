@@ -141,6 +141,16 @@ export interface SessionPrStackRetargetContext {
   downstreamOpenPrs: readonly DownstreamStackedPrRef[];
 }
 
+export function formatPrMergeSuccess(
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  message: string,
+  stack: SessionPrStackRetargetContext | undefined,
+): string {
+  if (!stack?.downstreamOpenPrs.length) return message;
+  const prs = stack.downstreamOpenPrs.map((pr) => `#${pr.prNumber}`).join(', ');
+  return `${message} ${t('sidebar.sessionPrMergeDownstreamHint', { prs })}`;
+}
+
 function sessionLabelOf(session: DaemonSessionSummary): string {
   return session.displayName?.trim() || session.sessionId.slice(0, 8);
 }

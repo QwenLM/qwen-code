@@ -123,7 +123,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   ) {
     return act(async () => {
       root.render(
-        <I18nProvider initialLanguage="en">
+        <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portal}>
             <SessionDetailsContent {...props} />
           </WebShellPortalRootContext.Provider>
@@ -662,6 +662,66 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     });
     expect(sendSync).not.toHaveBeenCalled();
   });
+
+  it.each(['catalog eviction', 'cleared dependency'])(
+    'blocks sync after %s removes the upstream while open',
+    async (event) => {
+      const parent = makeSession('parent', [
+        makePr({
+          number: 101,
+          url: 'https://github.com/QwenLM/qwen-code/pull/101',
+          state: 'merged',
+          headRefName: 'feat/parent',
+          baseRefName: 'release/2.0',
+        }),
+      ]);
+      const child = makeSession('child', [makePr()]);
+      const send = vi.fn();
+      const props = {
+        session: child,
+        label: 'Child',
+        onSendSyncFollowUp: send,
+        prActions:
+          event === 'catalog eviction'
+            ? {
+                retarget: {
+                  getRetargetInfo: async () => makeRetargetInfo(),
+                  retarget: vi.fn(),
+                },
+              }
+            : undefined,
+      };
+      await renderDetails({ ...props, stackSessions: [parent, child] });
+      await act(async () => {
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-retarget]',
+          )!
+          .click();
+      });
+      expect(portal.querySelector('pre')?.textContent).toContain(
+        'origin/release/2.0',
+      );
+      const cleared = makeSession('child', [
+        makePr({ dependsOnPrsUpdatedAt: '2026-12-31T00:00:00Z' }),
+      ]);
+      await renderDetails(
+        event === 'catalog eviction'
+          ? { ...props, stackSessions: [child] }
+          : { ...props, session: cleared, stackSessions: [parent, cleared] },
+      );
+      expect(
+        portal.querySelector('[data-web-shell-retarget-sync-target-missing]'),
+      ).not.toBeNull();
+      expect(portal.querySelector('pre')).toBeNull();
+      const submit = portal.querySelector<HTMLButtonElement>(
+        '[data-web-shell-retarget-submit-sync]',
+      )!;
+      expect(submit.disabled).toBe(true);
+      await act(async () => submit.click());
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps the merged upstream base for session sync when the branch list is truncated', async () => {
     const parentPr = makePr({

@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fileDiff from '@qwen-code/qwen-code-core/utils/github-pr-file-diff.js';
 import type { SessionPr } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { getAdvertisedServeFeatures } from '../capabilities.js';
@@ -24,6 +25,7 @@ import {
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { resolveTrustedRuntime } from '../workspace-route-runtime.js';
 import { registerSessionPrRetargetRoutes } from './session-pr-retarget-route.js';
+import { registerWorkspaceGitHubPrRoutesBundle } from './workspace-github-pr-bundle.js';
 
 function createRuntimeWithDirs(
   rootDir: string,
@@ -96,6 +98,7 @@ describe('session-pr-retarget-route', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
@@ -136,7 +139,7 @@ describe('session-pr-retarget-route', () => {
       isAllowedHost: options.isAllowedHost ?? (async () => true),
       refreshBootWaitMs: 0,
     });
-    return { app, mutateCalls };
+    return { app, mutateCalls, registry };
   }
 
   it('advertises session_pr_retarget outside hostedHarness and executionSandbox', () => {
@@ -261,6 +264,78 @@ describe('session-pr-retarget-route', () => {
       .send({ baseBranch: 'release/2.0', expectedBaseRefName: 'feat/parent' });
     expect(conflictRes.status).toBe(409);
     expect(conflictRes.body.code).toBe('pr_base_mismatch');
+  });
+
+  it('invalidates the workspace diff for an unchanged head even without a sidecar refresh', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    const selected = createRuntimeWithDirs(tmpRoot, 'selected', false, true);
+    const url = 'https://github.com/QwenLM/qwen-code/pull/102';
+    const headSha = 'a'.repeat(40);
+    seedSessionWithPrs(selected, sessionId, [
+      { number: 102, url, state: 'open', baseRefName: 'feat/parent' },
+    ]);
+    const { app, registry } = createApp({
+      runtimes: [primary, selected],
+      retargetPr: async () => ({
+        kind: 'ok',
+        retargeted: true,
+        previousBaseRefName: 'feat/parent',
+        baseRefName: 'main',
+      }),
+    });
+    vi.spyOn(fileDiff, 'resolveWorkspacePullRequestHead').mockResolvedValue({
+      kind: 'ok',
+      number: 102,
+      url,
+      host: 'github.com',
+      headSha,
+    });
+    let patch = '+old';
+    const fetchFiles = vi
+      .spyOn(fileDiff, 'fetchGitHubPullRequestFilesPage')
+      .mockImplementation(async () => ({
+        kind: 'ok',
+        page: {
+          page: 1,
+          hasMore: false,
+          observedBlobHeadSha: headSha,
+          files: [
+            {
+              path: 'app.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 0,
+              changes: 1,
+              patch,
+            },
+          ],
+        },
+      }));
+    registerWorkspaceGitHubPrRoutesBundle(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: () => (_req, _res, next) => next(),
+    });
+    const read = (runtime: WorkspaceRuntime) =>
+      request(app)
+        .get(
+          `/workspaces/${runtime.workspaceId}/github/prs/102/files/diff?path=app.ts&headSha=${headSha}`,
+        )
+        .expect(200);
+    expect((await read(selected)).body.file.patch).toBe('+old');
+    await read(primary);
+    await read(selected);
+    expect(fetchFiles).toHaveBeenCalledTimes(2);
+    await request(app)
+      .post(
+        `/workspaces/${selected.workspaceId}/session/${sessionId}/prs/102/retarget`,
+      )
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' })
+      .expect(200);
+    patch = '+new';
+    expect((await read(selected)).body.file.patch).toBe('+new');
+    expect((await read(primary)).body.file.patch).toBe('+old');
+    expect(fetchFiles).toHaveBeenCalledTimes(3);
   });
 
   it('rejects unknown fields, identical base, invalid branch names, and merged PRs', async () => {

@@ -20,20 +20,19 @@ export interface AppStackSyncFollowUpOptions {
     sessionId?: string;
     workspaceCwd?: string;
   }>;
-  handleSubmitRef: RefObject<(prompt: string) => boolean>;
-  prepareSubmitRef: RefObject<unknown>;
-  onSubmitBeforeRef: RefObject<unknown>;
-  createSessionPromiseRef: RefObject<unknown>;
+  lastSubmitDeferredRef: { current: boolean };
+  submit: (
+    prompt: string,
+    onStackSyncResult: (accepted: boolean) => void,
+  ) => boolean;
 }
 
 export function useAppStackSyncFollowUp({
   runSendCommand,
   t,
   connectionRef,
-  handleSubmitRef,
-  prepareSubmitRef,
-  onSubmitBeforeRef,
-  createSessionPromiseRef,
+  lastSubmitDeferredRef,
+  submit,
 }: AppStackSyncFollowUpOptions): StackSyncFollowUpHandler {
   const getCurrentSession = useCallback(
     () => ({
@@ -43,21 +42,13 @@ export function useAppStackSyncFollowUp({
     [connectionRef],
   );
   const submitCurrentSession = useCallback(
-    (prompt: string) => {
-      if (handleSubmitRef.current(prompt)) return true;
-      // Deferred hosts (prepareSubmit/onSubmitBefore) keep the prompt in flight
-      // after handleSubmit returns false; only a synchronous rejection is final.
-      return (
-        Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current) ||
-        createSessionPromiseRef.current !== null
-      );
-    },
-    [
-      createSessionPromiseRef,
-      handleSubmitRef,
-      onSubmitBeforeRef,
-      prepareSubmitRef,
-    ],
+    (prompt: string) =>
+      new Promise<boolean>((resolve) => {
+        lastSubmitDeferredRef.current = false;
+        const accepted = submit(prompt, resolve);
+        if (!lastSubmitDeferredRef.current) resolve(accepted);
+      }),
+    [lastSubmitDeferredRef, submit],
   );
   return useStackSyncFollowUp(
     runSendCommand,

@@ -84,7 +84,7 @@ export function useStackSyncFollowUp(
     sessionId?: string;
     workspaceCwd?: string;
   },
-  submitCurrentSession?: (prompt: string) => boolean,
+  submitCurrentSession?: (prompt: string) => boolean | Promise<boolean>,
 ): StackSyncFollowUpHandler {
   return useCallback(
     async (
@@ -105,7 +105,7 @@ export function useStackSyncFollowUp(
         current?.sessionId === targetSessionId &&
         sameWorkspace
       ) {
-        if (submitCurrentSession(prompt) === false) {
+        if (!(await submitCurrentSession(prompt))) {
           throw new Error(t('sidebar.stackSync.refused'));
         }
         return;

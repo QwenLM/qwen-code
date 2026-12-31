@@ -21,6 +21,7 @@ import {
   SAMPLE_PR_URL,
   makeSampleDecisionResponse,
   makeSampleFilesPayload,
+  makeStackedPrSessions,
 } from '../../test/pr-panel-fixtures';
 
 const workspaceGitHubPullRequestFiles = vi.fn();
@@ -143,6 +144,13 @@ function stubRetargetRoutes() {
           viewerLogin: 'wenshao',
         });
       }
+      if (path.includes('/merge') && init?.method === 'POST') {
+        return Promise.resolve({
+          merged: true,
+          method: 'squash',
+          message: 'Merged.',
+        });
+      }
       if (path.includes('/retarget') && init?.method === 'POST') {
         return Promise.resolve({
           retargeted: true,
@@ -178,37 +186,9 @@ afterEach(async () => {
 });
 
 describe('PrPanelView retarget support', () => {
-  it('shows the open-upstream merge guardrail and opens retarget from the right panel', async () => {
+  async function openStackedMerge() {
     stubRetargetRoutes();
-    const parentSession = {
-      sessionId: 's-parent',
-      workspaceCwd: '/repo',
-      displayName: 'Parent session',
-      prs: [
-        {
-          number: 101,
-          url: 'https://github.com/org/repo/pull/101',
-          state: 'open',
-          headRefName: 'feat/parent',
-          baseRefName: 'main',
-        },
-      ],
-    } as DaemonSessionSummary;
-    const childSession = {
-      sessionId: 's-child',
-      workspaceCwd: '/repo',
-      displayName: 'Child session',
-      prs: [
-        {
-          number: 108,
-          url: SAMPLE_PR_URL,
-          state: 'open',
-          headRefName: 'feat/child',
-          baseRefName: 'feat/parent',
-        },
-      ],
-    } as DaemonSessionSummary;
-    mount([parentSession, childSession]);
+    mount(makeStackedPrSessions());
     await flush();
 
     await act(async () => byId('pr-panel-merge-btn')!.click());
@@ -218,6 +198,21 @@ describe('PrPanelView retarget support', () => {
     );
     expect(warning?.textContent).toContain('#101');
     expect(warning?.textContent).toContain('feat/parent');
+  }
+
+  it('reports the open downstream PR after merging', async () => {
+    await openStackedMerge();
+    const submit = document.body.querySelector<HTMLButtonElement>(
+      '[data-web-shell-merge-pr-submit]',
+    );
+    expect(submit!.disabled).toBe(false);
+    await act(async () => submit!.click());
+    expect(container.textContent).toContain('PR merged.');
+    expect(container.textContent).toContain('#109');
+  });
+
+  it('opens retarget from the upstream warning', async () => {
+    await openStackedMerge();
     const shortcut = document.body.querySelector<HTMLButtonElement>(
       '[data-web-shell-merge-pr-open-retarget]',
     );

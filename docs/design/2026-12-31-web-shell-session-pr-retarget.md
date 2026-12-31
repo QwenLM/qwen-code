@@ -101,8 +101,9 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
   - `POST /workspaces/:workspace/session/:id/prs/:number/retarget`
   - Enforces trusted workspace, bound non-terminal GitHub PR lookup, host
     allowlist, generation guard, abort scope, and `deps.mutate({ strict: true })`
-    on `POST`. Refreshes the bound PR sidecar best-effort after a successful
-    retarget and returns the refreshed `pr`.
+    on `POST`. A successful retarget invalidates the selected workspace's PR
+    caches even when the head SHA stays the same. The route then attempts to
+    refresh the bound PR sidecar and returns the refreshed `pr` when available.
 - **`workspace_github_pr_retarget`** — selected-runtime, trusted-workspace,
   workspace-scoped PR routes (`packages/serve/src/routes/workspace-github-pr-retarget.ts`):
   - `GET /workspaces/:workspace/github/prs/:number/retarget-info`
@@ -140,6 +141,9 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     active session submits through the normal prompt flow, while other sessions
     call `/send` with the explicit target workspace (including cross-workspace
     popovers), avoiding self-send refusals and wrong-workspace delivery.
+    Sync leaves the editor draft untouched. It reports success only after the
+    daemon accepts the prompt or the active session queues it. A refusal during
+    host preparation keeps the dialog open for retry.
   - The interactive entry supplies cached session pages through
     `StackCatalogSessionsContext` using `peekSessionCatalogWorkspaceSessions`
     and `subscribeCatalog`, so opening a popover never mints a new query key or
@@ -163,7 +167,9 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
        dropdown) and is preserved even when the fetched branch list is
        truncated. When live `retarget-info` is supported, submit waits for the
        live check, blocks terminal PRs, and shows a “no sync needed” notice if
-       the live base no longer targets the upstream branch.
+       the live base no longer targets the upstream branch. If the catalog loses
+       the upstream relationship or its target branch, the dialog removes the
+       preview and disables sync. A direct change already in flight can finish.
     2. **Change GitHub PR base only** (direct API): lets users select from
        recommended/fetched branches or enter a custom branch name when truncated,
        warns explicitly that local commits are not rebased, enforces
@@ -239,11 +245,14 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
      already moved off the upstream branch. Direct base change supports
      `expectedBaseRefName` + 409 recovery.
    - Session sync dispatches the current session through the normal prompt flow
-     and includes the explicit workspace for cross-workspace targets.
+     and includes the explicit workspace for cross-workspace targets. Verify
+     draft preservation during queuing and delayed preparation, refusal feedback,
+     and disabled sync after catalog eviction or explicit dependency removal.
    - Both sync prompts order local rebase → checks → explicit confirmation →
      push/retarget, and footer buttons meet mobile touch targets.
    - `MergePrDialog` warns when targeting an open or merged upstream branch and
-     surfaces a post-merge downstream hint when applicable.
+     lists open downstream PRs after a successful merge from the session popover,
+     decision console, or right panel. Toggling auto-merge skips this notice.
    - `PrDecisionConsole` and `PrPanelView` show `Change base…` only when
      `workspace_github_pr_retarget` is advertised and the viewer can write, and
      both reload file lists (discarding in-flight stale responses) after

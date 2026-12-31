@@ -14,6 +14,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { makeStackedPrSessions } from '../../test/pr-panel-fixtures';
 import { WebShellPortalRootContext } from '../../portalRoot';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -140,7 +141,7 @@ describe('PrDecisionConsole retarget support', () => {
     root = createRoot(host);
     await act(async () => {
       root.render(
-        <I18nProvider initialLanguage="en">
+        <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portal}>
             <PrDecisionConsole
               pr={samplePr()}
@@ -177,35 +178,7 @@ describe('PrDecisionConsole retarget support', () => {
     ).toBeNull();
   });
 
-  it('shows the open-upstream merge guardrail and opens retarget from the decision console', async () => {
-    const parentSession = {
-      sessionId: 's-parent',
-      workspaceCwd: '/repo',
-      displayName: 'Parent session',
-      prs: [
-        {
-          number: 101,
-          url: 'https://github.com/org/repo/pull/101',
-          state: 'open',
-          headRefName: 'feat/parent',
-          baseRefName: 'main',
-        },
-      ],
-    } as DaemonSessionSummary;
-    const childSession = {
-      sessionId: 's-child',
-      workspaceCwd: '/repo',
-      displayName: 'Child session',
-      prs: [
-        {
-          number: 108,
-          url: 'https://github.com/org/repo/pull/108',
-          state: 'open',
-          headRefName: 'feat/child',
-          baseRefName: 'feat/parent',
-        },
-      ],
-    } as DaemonSessionSummary;
+  async function openStackedMerge() {
     workspaceJsonRequest.mockImplementation(
       async (_ws: string, path: string) => {
         if (path.includes('/decision')) {
@@ -227,6 +200,9 @@ describe('PrDecisionConsole retarget support', () => {
             viewerLogin: 'wenshao',
           };
         }
+        if (path.includes('/merge')) {
+          return { merged: true, method: 'squash', message: 'Merged.' };
+        }
         if (path.includes('/retarget-info')) {
           return {
             state: 'open',
@@ -246,7 +222,7 @@ describe('PrDecisionConsole retarget support', () => {
       },
     );
 
-    await renderConsole(vi.fn(), [parentSession, childSession]);
+    await renderConsole(vi.fn(), makeStackedPrSessions());
     const mergeBtn = host.querySelector<HTMLButtonElement>(
       '[data-testid="pr-decision-merge-btn"]',
     );
@@ -259,7 +235,21 @@ describe('PrDecisionConsole retarget support', () => {
     );
     expect(warning?.textContent).toContain('#101');
     expect(warning?.textContent).toContain('feat/parent');
+  }
 
+  it('reports the open downstream PR after merging', async () => {
+    await openStackedMerge();
+    const submit = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-merge-pr-submit]',
+    );
+    expect(submit!.disabled).toBe(false);
+    await act(async () => submit!.click());
+    expect(host.textContent).toContain('PR merged.');
+    expect(host.textContent).toContain('#109');
+  });
+
+  it('opens retarget from the upstream warning', async () => {
+    await openStackedMerge();
     const shortcut = portal.querySelector<HTMLButtonElement>(
       '[data-web-shell-merge-pr-open-retarget]',
     );

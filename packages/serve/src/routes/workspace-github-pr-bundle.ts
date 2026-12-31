@@ -66,6 +66,10 @@ interface ReportCacheEntry {
   warnings: string[];
 }
 
+export interface WorkspacePrCacheLocals {
+  invalidateWorkspacePr?: (workspaceCwd: string, prNumber: number) => void;
+}
+
 export function registerWorkspaceGitHubPrRoutesBundle(
   app: Application,
   deps: {
@@ -287,6 +291,8 @@ export function registerWorkspaceGitHubPrRoutesBundle(
       prNumber,
     );
   };
+  // The lazy router shares the parent app's locals with the session routes.
+  (app.locals as WorkspacePrCacheLocals).invalidateWorkspacePr = onPrMutated;
 
   registerWorkspaceGitHubPrDiscussionRoutes(app, {
     workspaceRegistry: deps.workspaceRegistry,

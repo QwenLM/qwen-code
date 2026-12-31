@@ -82,6 +82,7 @@ import {
 } from '../sidebar/session-pr-actions';
 import {
   deriveSessionPrStackRetargetContextForPr,
+  formatPrMergeSuccess,
   useStackCatalogSessions,
 } from '../sidebar/session-pr-stack-context';
 import {
@@ -3141,13 +3142,17 @@ export function PrPanelView({
               );
             }
             handleAfterMutation(
-              t(
-                outcome.action === 'merged'
-                  ? 'prDecision.actions.mergeCompleted'
-                  : outcome.action === 'auto_merge_enabled'
-                    ? 'prDecision.actions.autoMergeEnabled'
-                    : 'prDecision.actions.autoMergeDisabled',
-              ),
+              outcome.action === 'merged'
+                ? formatPrMergeSuccess(
+                    t,
+                    t('prDecision.actions.mergeCompleted'),
+                    stackContext,
+                  )
+                : t(
+                    outcome.action === 'auto_merge_enabled'
+                      ? 'prDecision.actions.autoMergeEnabled'
+                      : 'prDecision.actions.autoMergeDisabled',
+                  ),
             );
           }}
         />

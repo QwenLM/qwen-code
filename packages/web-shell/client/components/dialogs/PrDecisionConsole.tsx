@@ -66,7 +66,10 @@ import {
   type SessionPrMergeHandlers,
   type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
-import { deriveSessionPrStackRetargetContextForPr } from '../sidebar/session-pr-stack-context';
+import {
+  deriveSessionPrStackRetargetContextForPr,
+  formatPrMergeSuccess,
+} from '../sidebar/session-pr-stack-context';
 import { SubmitPrReviewDialog } from './SubmitPrReviewDialog';
 import styles from './PrDecisionConsole.module.css';
 
@@ -1736,13 +1739,17 @@ export function PrDecisionConsole({
           }
           onActionCompleted={(outcome) =>
             handleAfterMutation(
-              t(
-                outcome.action === 'merged'
-                  ? 'prDecision.actions.mergeCompleted'
-                  : outcome.action === 'auto_merge_enabled'
-                    ? 'prDecision.actions.autoMergeEnabled'
-                    : 'prDecision.actions.autoMergeDisabled',
-              ),
+              outcome.action === 'merged'
+                ? formatPrMergeSuccess(
+                    t,
+                    t('prDecision.actions.mergeCompleted'),
+                    stackContext,
+                  )
+                : t(
+                    outcome.action === 'auto_merge_enabled'
+                      ? 'prDecision.actions.autoMergeEnabled'
+                      : 'prDecision.actions.autoMergeDisabled',
+                  ),
             )
           }
         />

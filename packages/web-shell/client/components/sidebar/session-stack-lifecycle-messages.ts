@@ -86,6 +86,8 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetSyncFailed': 'Failed to send sync instruction.',
   'sidebar.sessionPrRetargetSyncUnavailable':
     'Direct GitHub base editing is unavailable on this daemon; use session sync instead.',
+  'sidebar.sessionPrRetargetSyncTargetMissing':
+    'Cannot confirm the upstream target branch. Close this dialog and check the PR dependencies before syncing.',
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `This pull request no longer targets the upstream branch (current base: ${v?.['base'] ?? ''}). No sync is needed.`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>
@@ -179,6 +181,8 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetSyncFailed': '同期指示の送信に失敗しました。',
   'sidebar.sessionPrRetargetSyncUnavailable':
     'このデーモンでは GitHub ベースの直接変更が利用できないため、セッション同期を使用してください。',
+  'sidebar.sessionPrRetargetSyncTargetMissing':
+    '上流の対象ブランチを確認できません。このダイアログを閉じ、同期する前に PR の依存関係を確認してください。',
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `このプルリクエストは上流ブランチを対象にしていません（現在のベース: ${v?.['base'] ?? ''}）。同期は不要です。`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>
@@ -267,6 +271,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetSyncFailed': '发送同步指令失败。',
   'sidebar.sessionPrRetargetSyncUnavailable':
     '当前 Daemon 不支持直接修改 GitHub 目标分支，请使用会话同步方式。',
+  'sidebar.sessionPrRetargetSyncTargetMissing':
+    '无法确认上游目标分支。请关闭弹窗，检查 PR 依赖关系后再同步。',
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `此 PR 已不再指向上游分支（当前目标分支：${v?.['base'] ?? ''}），无需同步。`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>
@@ -356,6 +362,8 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetSyncFailed': '傳送同步指令失敗。',
   'sidebar.sessionPrRetargetSyncUnavailable':
     '目前 Daemon 不支援直接修改 GitHub 目標分支，請使用工作階段同步方式。',
+  'sidebar.sessionPrRetargetSyncTargetMissing':
+    '無法確認上游目標分支。請關閉對話框，檢查 PR 相依關係後再同步。',
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `此 PR 已不再指向上游分支（目前目標分支：${v?.['base'] ?? ''}），無需同步。`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>
@@ -450,6 +458,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
     'Не удалось отправить инструкцию синхронизации.',
   'sidebar.sessionPrRetargetSyncUnavailable':
     'Прямая смена базы на GitHub недоступна в этом демоне; используйте синхронизацию в сессии.',
+  'sidebar.sessionPrRetargetSyncTargetMissing':
+    'Не удалось определить целевую ветку вышестоящего PR. Закройте окно и проверьте зависимости PR перед синхронизацией.',
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `Этот PR больше не нацелен на ветку верхнего PR (текущая база: ${v?.['base'] ?? ''}). Синхронизация не требуется.`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>
@@ -541,6 +551,8 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetSyncFailed': 'فشل إرسال تعليمة المزامنة.',
   'sidebar.sessionPrRetargetSyncUnavailable':
     'تعديل فرع الأساس مباشرة على GitHub غير متاح على هذا الخادم؛ استخدم مزامنة الجلسة بدلاً من ذلك.',
+  'sidebar.sessionPrRetargetSyncTargetMissing':
+    'تعذّر تحديد الفرع المستهدف لطلب السحب السابق. أغلق مربع الحوار وتحقّق من تبعيات طلب السحب قبل المزامنة.',
   'sidebar.sessionPrRetargetSyncNotNeeded': (v) =>
     `لم يعد طلب السحب هذا يستهدف فرع المنبع (فرع الأساس الحالي: ${v?.['base'] ?? ''}). لا حاجة إلى المزامنة.`,
   'sidebar.sessionPrMergeOpenUpstreamWarn': (v) =>

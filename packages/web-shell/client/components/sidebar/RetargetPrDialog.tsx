@@ -281,7 +281,11 @@ export function RetargetPrDialog({
     liveBaseKey !== undefined &&
     liveBaseKey !== upstreamHeadKey;
 
-  const canSubmitSync =
+  const syncTargetMissing =
+    !stackContext?.isStackedTarget ||
+    !stackContext.upstreamPr ||
+    !syncTargetBranch;
+  const syncReady =
     canSessionSync &&
     (!canDirectApi ||
       (!loading &&
@@ -289,6 +293,7 @@ export function RetargetPrDialog({
         data !== undefined &&
         !isTerminalPr &&
         !syncNoLongerNeeded));
+  const canSubmitSync = syncReady && !syncTargetMissing;
 
   const canSubmitDirect =
     canDirectApi &&
@@ -301,24 +306,22 @@ export function RetargetPrDialog({
     Boolean(currentBase) &&
     targetBranchValid;
 
-  const effectiveSyncTarget = syncTargetBranch;
-
   const syncPrompt = useMemo(() => {
+    if (syncTargetMissing) return undefined;
     if (
-      stackContext?.syncFollowUpPrompt &&
-      (!effectiveSyncTarget ||
-        effectiveSyncTarget === stackContext.recommendedBaseBranch)
+      stackContext.syncFollowUpPrompt &&
+      syncTargetBranch === stackContext.recommendedBaseBranch
     ) {
       return stackContext.syncFollowUpPrompt;
     }
     return buildManualRetargetSyncPrompt(
       pr,
-      effectiveSyncTarget,
-      stackContext?.needsRetargetAfterUpstreamMerge
+      syncTargetBranch,
+      stackContext.needsRetargetAfterUpstreamMerge
         ? stackContext.upstreamPr?.number
         : undefined,
     );
-  }, [effectiveSyncTarget, pr, stackContext]);
+  }, [syncTargetMissing, syncTargetBranch, pr, stackContext]);
 
   const handleDirectSubmit = async () => {
     if (!canSubmitDirect || !retargetActions || !currentBase) return;
@@ -357,7 +360,7 @@ export function RetargetPrDialog({
 
   const handleSyncSubmit = async () => {
     if (
-      !canSessionSync ||
+      !syncPrompt ||
       !sessionId ||
       !onSendSyncFollowUp ||
       busyAction ||
@@ -373,7 +376,7 @@ export function RetargetPrDialog({
       if (actionGenRef.current !== generation) return;
       onRetargeted({
         mode: 'session_sync',
-        ...(effectiveSyncTarget ? { baseBranch: effectiveSyncTarget } : {}),
+        baseBranch: syncTargetBranch,
       });
       onOpenChange(false);
     } catch (error) {
@@ -474,6 +477,16 @@ export function RetargetPrDialog({
                 })}
               </div>
             )}
+
+          {mode === 'sync' && syncReady && syncTargetMissing && (
+            <div
+              role="alert"
+              className="rounded-lg border border-border/60 bg-muted/40 p-2.5 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+              data-web-shell-retarget-sync-target-missing=""
+            >
+              {t('sidebar.sessionPrRetargetSyncTargetMissing')}
+            </div>
+          )}
 
           {canSessionSync && canDirectApi && (
             <fieldset
@@ -599,11 +612,7 @@ export function RetargetPrDialog({
                 </div>
               )}
 
-              {(!canDirectApi ||
-                (!loading &&
-                  !loadError &&
-                  data?.state === 'open' &&
-                  !syncNoLongerNeeded)) && (
+              {canSubmitSync && (
                 <>
                   <div className="text-xs font-medium text-foreground">
                     {t('sidebar.sessionPrRetargetSyncPromptPreview')}

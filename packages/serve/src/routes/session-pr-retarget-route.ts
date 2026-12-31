@@ -17,6 +17,7 @@ import { requireSessionId, safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { sendGenerationClosedError } from '../workspace-route-runtime.js';
 import { applyReadHeaders } from './workspace-file-read.js';
+import type { WorkspacePrCacheLocals } from './workspace-github-pr-bundle.js';
 import {
   createRequestAbortScope,
   mapActionFailureToHttp,
@@ -246,6 +247,12 @@ export function registerSessionPrRetargetRoutes(
             signal: abortScope.signal,
           },
         );
+        if (outcome.kind === 'ok') {
+          (req.app.locals as WorkspacePrCacheLocals).invalidateWorkspacePr?.(
+            runtime.workspaceCwd,
+            ids.prNumber,
+          );
+        }
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }

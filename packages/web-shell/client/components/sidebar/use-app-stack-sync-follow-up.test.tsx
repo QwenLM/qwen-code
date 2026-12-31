@@ -6,85 +6,102 @@
  */
 
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { StackSyncFollowUpHandler } from './session-pr-stack-context';
-import { useAppStackSyncFollowUp } from './use-app-stack-sync-follow-up';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  deferred,
+  editorClear,
+  flush,
+  mockConnection,
+  mockSessionActions,
+  rawEnqueuePrompt,
+  renderApp,
+  testState,
+} from '../../test/app-fixture';
 
-describe('useAppStackSyncFollowUp', () => {
-  let host: HTMLDivElement;
-  let root: Root;
+const prompt = 'Stack sync request from the Web Shell.';
+const sync = () =>
+  testState.sendStackSyncFollowUp!('session-1', prompt, '/tmp/project');
 
-  beforeEach(() => {
-    host = document.createElement('div');
-    document.body.appendChild(host);
-    root = createRoot(host);
+describe('App stack sync in the current session', () => {
+  it('queues only the sync prompt without clearing an unrelated draft', async () => {
+    testState.streamingState = 'responding';
+    renderApp({ language: 'en' });
+    await flush();
+    testState.prompt = 'unfinished draft';
+    await act(async () => {
+      await sync();
+    });
+    expect(rawEnqueuePrompt.mock.calls.at(-1)?.[0]).toBe(prompt);
+    expect(editorClear).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('unfinished draft');
   });
 
-  afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
-    host.remove();
-  });
-
-  it('submits the active session through handleSubmit and routes other sessions with their workspace', async () => {
-    const runSendCommand = vi.fn().mockResolvedValue(true);
-    const handleSubmit = vi
-      .fn()
-      .mockReturnValueOnce(true)
-      .mockReturnValueOnce(false)
-      .mockReturnValueOnce(false);
-    const connectionRef = {
-      current: { sessionId: 'current', workspaceCwd: '/repo' },
-    };
-    const handleSubmitRef = { current: handleSubmit };
-    const prepareSubmitRef: { current: unknown } = { current: undefined };
-    const onSubmitBeforeRef: { current: unknown } = { current: undefined };
-    const createSessionPromiseRef: { current: unknown } = { current: null };
-    let send: StackSyncFollowUpHandler | undefined;
-
-    function Probe() {
-      send = useAppStackSyncFollowUp({
-        runSendCommand,
-        t: (key) => `t:${key}`,
-        connectionRef: connectionRef as never,
-        handleSubmitRef: handleSubmitRef as never,
-        prepareSubmitRef: prepareSubmitRef as never,
-        onSubmitBeforeRef: onSubmitBeforeRef as never,
-        createSessionPromiseRef: createSessionPromiseRef as never,
-      });
-      return null;
-    }
-
-    await act(async () => {
-      root.render(<Probe />);
-    });
-
-    await expect(
-      send!('current', 'sync current', '/repo'),
-    ).resolves.toBeUndefined();
-    expect(handleSubmit).toHaveBeenCalledWith('sync current');
-
-    prepareSubmitRef.current = () => undefined;
-    await expect(
-      send!('current', 'deferred sync', '/repo'),
-    ).resolves.toBeUndefined();
-    expect(runSendCommand).not.toHaveBeenCalled();
-
-    prepareSubmitRef.current = undefined;
-    await expect(send!('current', 'rejected sync', '/repo')).rejects.toThrow(
-      't:sidebar.stackSync.refused',
+  it('preserves the draft and waits for admission after host preparation', async () => {
+    const preparation = deferred<undefined>();
+    const prepareSubmit = vi.fn(() => preparation.promise);
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      async (_text, options) => {
+        options.onAdmitted({ promptId: 'sync' });
+      },
     );
-
-    await expect(
-      send!('other', 'sync other', '/other'),
-    ).resolves.toBeUndefined();
-    expect(runSendCommand).toHaveBeenCalledWith({
-      ok: true,
-      sessionId: 'other',
-      message: 'sync other',
-      workspace: '/other',
+    renderApp({ language: 'en', prepareSubmit });
+    await flush();
+    testState.prompt = 'unfinished draft';
+    const sent = vi.fn();
+    await act(async () => {
+      const result = sync().then(sent);
+      await Promise.resolve();
+      expect(sent).not.toHaveBeenCalled();
+      preparation.resolve(undefined);
+      await result;
     });
+    expect(prepareSubmit).toHaveBeenCalledOnce();
+    expect(sent).toHaveBeenCalledOnce();
+    expect(mockSessionActions.sendPrompt.mock.calls[0]?.[0]).toBe(prompt);
+    expect(editorClear).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('unfinished draft');
   });
+
+  it('keeps the editor empty when the session refuses a sync before admission', async () => {
+    mockSessionActions.sendPrompt.mockRejectedValueOnce(new Error('refused'));
+    renderApp({ language: 'en' });
+    await flush();
+    testState.prompt = '';
+    await act(async () => {
+      await expect(sync()).rejects.toThrow('not accepted');
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    expect(editorClear).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('');
+  });
+
+  it('reports an early refusal even when host preparation is configured', async () => {
+    mockConnection.loadingTranscript = true;
+    const prepareSubmit = vi.fn(async () => undefined);
+    renderApp({ language: 'en', prepareSubmit });
+    await flush();
+    await act(async () => {
+      await expect(sync()).rejects.toThrow('not accepted');
+    });
+    expect(prepareSubmit).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+  });
+
+  it.each(['idle', 'responding'] as const)(
+    'reports a rejected host preflight while %s',
+    async (state) => {
+      testState.streamingState = state;
+      const onSubmitBefore = vi.fn().mockRejectedValue(new Error('cancelled'));
+      renderApp({ language: 'en', onSubmitBefore });
+      await flush();
+      await act(async () => {
+        await expect(sync()).rejects.toThrow('not accepted');
+      });
+      expect(onSubmitBefore).toHaveBeenCalledOnce();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+      expect(editorClear).not.toHaveBeenCalled();
+    },
+  );
 });

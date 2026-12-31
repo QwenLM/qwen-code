@@ -16349,6 +16349,7 @@ export function App({
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
       onPromptAdmitted?: () => void,
+      onStackSyncResult?: (accepted: boolean) => void,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16445,6 +16446,7 @@ export function App({
           sessionWriteBlockGenerationRef.current === writeBlockGeneration &&
           composerSourceVersionRef.current === sourceVersion;
         void (async () => {
+          let queued = false;
           let preparedPrompt = text;
           let preparedInputAnnotations = normalizedInputAnnotations;
           let preparedExtraBlocks: PromptContentBlock[] | undefined;
@@ -16475,7 +16477,7 @@ export function App({
               });
             }
             if (!submissionOwnerIsCurrent()) return;
-            enqueuePreparedPrompt(
+            queued = enqueuePreparedPrompt(
               {
                 prompt: preparedPrompt,
                 inputAnnotations: preparedInputAnnotations,
@@ -16499,6 +16501,8 @@ export function App({
             if (submissionSessionIsCurrent()) {
               reportError(err, 'Message could not be submitted');
             }
+          } finally {
+            onStackSyncResult?.(queued);
           }
         })();
         lastSubmitDeferredRef.current = true;
@@ -23375,6 +23379,7 @@ export function App({
       files?: PromptFile[],
       commitComposerAccepted?: ComposerSubmitCommit,
       metadata?: ComposerSubmitMetadata,
+      onStackSyncResult?: (accepted: boolean) => void,
     ) => {
       const submission = resolveComposerSubmission(submittedText, metadata);
       const { text, promptAnnotations } = submission;
@@ -23527,7 +23532,8 @@ export function App({
           files: promptFiles,
           getText: () => submittedPromptText,
           getInputAnnotations: () => submittedInputAnnotations,
-          getEditor: () => editorRef.current,
+          // A refused stack sync has no editor draft to restore.
+          getEditor: () => (onStackSyncResult ? null : editorRef.current),
           owner: admissionOwner,
           getCurrentSessionId: () => connectionRef.current.sessionId,
           getCurrentSourceVersion: () => composerSourceVersionRef.current,
@@ -23599,6 +23605,7 @@ export function App({
               },
               onAdmitted: () => {
                 admitted = true;
+                onStackSyncResult?.(true);
                 acknowledgeReminder?.();
                 commitPr?.();
                 if (recovering && !earlyCommit.committed)
@@ -23704,8 +23711,13 @@ export function App({
           });
         if (!clearComposerOnPromptStart)
           markPastedImagesSubmitted(promptImages);
-        void attempt().finally(releaseUnusedImages);
-        lastSubmitDeferredRef.current = clearComposerOnPromptStart;
+        void attempt().finally(() => {
+          releaseUnusedImages();
+          if (!admitted) onStackSyncResult?.(false);
+        });
+        // Stack sync waits for admission even without a host preflight.
+        lastSubmitDeferredRef.current =
+          clearComposerOnPromptStart || onStackSyncResult !== undefined;
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -25081,6 +25093,7 @@ export function App({
             metadata?.inputAnnotations,
             text,
             prFill.prepareQueue(text),
+            onStackSyncResult,
           );
         }
         return submitPromptFromEditor(
@@ -25188,14 +25201,25 @@ export function App({
 
   const handleSubmitRef = useRef(handleSubmit);
   handleSubmitRef.current = handleSubmit;
+  const submitStackSync = useCallback(
+    (prompt: string, onStackSyncResult: (accepted: boolean) => void) =>
+      // A stack action submits its own text and must not commit the editor draft.
+      handleSubmitRef.current(
+        prompt,
+        undefined,
+        undefined,
+        NOOP,
+        undefined,
+        onStackSyncResult,
+      ),
+    [],
+  );
   const sendStackSyncFollowUp = useAppStackSyncFollowUp({
     runSendCommand,
     t,
     connectionRef,
-    handleSubmitRef,
-    prepareSubmitRef,
-    onSubmitBeforeRef,
-    createSessionPromiseRef,
+    lastSubmitDeferredRef,
+    submit: submitStackSync,
   });
   const handleEditorSubmit = useCallback(
     (

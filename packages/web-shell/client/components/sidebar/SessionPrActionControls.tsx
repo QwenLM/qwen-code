@@ -26,9 +26,10 @@ import {
   extractPrActionErrorMessage,
   type SessionPrActionHandlers,
 } from './session-pr-actions';
-import type {
-  SessionPrStackRetargetContext,
-  StackSyncFollowUpHandler,
+import {
+  formatPrMergeSuccess,
+  type SessionPrStackRetargetContext,
+  type StackSyncFollowUpHandler,
 } from './session-pr-stack-context';
 
 export type SessionPrCompletedAction =
@@ -509,26 +510,17 @@ export function useSessionPrRowActions({
               prUrl: pr.url,
               ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
             });
-            const baseText =
+            const text =
               action === 'merged'
-                ? t('sidebar.sessionPrMergeSucceeded')
+                ? formatPrMergeSuccess(
+                    t,
+                    t('sidebar.sessionPrMergeSucceeded'),
+                    stackContext,
+                  )
                 : action === 'auto_merge_enabled'
                   ? t('sidebar.sessionPrAutoMergeEnabledSucceeded')
                   : t('sidebar.sessionPrAutoMergeDisabledSucceeded');
-            const downstreamHint =
-              action === 'merged' &&
-              stackContext &&
-              stackContext.downstreamOpenPrs.length > 0
-                ? ` ${t('sidebar.sessionPrMergeDownstreamHint', {
-                    prs: stackContext.downstreamOpenPrs
-                      .map((item) => `#${item.prNumber}`)
-                      .join(', '),
-                  })}`
-                : '';
-            showFeedback({
-              kind: 'success',
-              text: `${baseText}${downstreamHint}`,
-            });
+            showFeedback({ kind: 'success', text });
           }}
         />
       )}
