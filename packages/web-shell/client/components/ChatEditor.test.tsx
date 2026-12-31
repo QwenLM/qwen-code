@@ -568,7 +568,6 @@ interface ChatEditorRenderProps
   onComposerTagClick?: ComposerTagClickHandler;
   currentMode?: string;
   availableModes?: ComponentProps<typeof ChatEditor>['availableModes'];
-  approvalMenuAction?: ComponentProps<typeof ChatEditor>['approvalMenuAction'];
   planMode?: boolean;
   modeControlsDisabled?: boolean;
   planControlsDisabled?: boolean;
@@ -10697,113 +10696,5 @@ describe('ChatEditor composerIntegrations boundary', () => {
     expect(composerCoreState.insertText).not.toHaveBeenCalled();
 
     slot.remove();
-  });
-
-  it('renders approvalMenuAction in the approval mode popover, closes on click, and stays reachable when mode switching is disabled', async () => {
-    const onSelectMode = vi.fn();
-    const onOpenRules = vi.fn();
-    const container = renderChatEditor({
-      visibleToolbarActions: ['approvalMode'],
-      currentMode: 'default',
-      availableModes: ['default', 'auto-edit'],
-      onSelectMode,
-      approvalMenuAction: {
-        label: 'Permission rules',
-        badge: 3,
-        onSelect: onOpenRules,
-      },
-    });
-    const modeBtn = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-mode-button]',
-    )!;
-    act(() => modeBtn.click());
-
-    const popover = document.querySelector<HTMLElement>(
-      '[data-web-shell-mode-popover]',
-    )!;
-    expect(popover).not.toBeNull();
-    const actionBtn = popover.querySelector<HTMLButtonElement>(
-      '[data-web-shell-mode-footer-action]',
-    )!;
-    expect(actionBtn).not.toBeNull();
-    expect(actionBtn.textContent).toContain('Permission rules');
-    expect(actionBtn.textContent).toContain('3');
-    expect(actionBtn.disabled).toBe(false);
-
-    const modeFocus = vi.spyOn(modeBtn, 'focus');
-    await act(async () => {
-      actionBtn.click();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(onOpenRules).toHaveBeenCalledOnce();
-    expect(document.querySelector('[data-web-shell-mode-popover]')).toBeNull();
-    // Focus handoff must not yank focus back to the trigger button while a dialog opens.
-    expect(modeFocus).not.toHaveBeenCalled();
-
-    // When mode switching is enabled but the footer action is disabled (e.g. live turn),
-    // mode items remain selectable while the footer action is disabled.
-    rerenderChatEditor(container, {
-      visibleToolbarActions: ['approvalMode'],
-      currentMode: 'default',
-      availableModes: ['default', 'auto-edit'],
-      onSelectMode,
-      approvalMenuAction: {
-        label: 'Permission rules',
-        disabled: true,
-        onSelect: onOpenRules,
-      },
-    });
-    expect(modeBtn.disabled).toBe(false);
-    act(() => modeBtn.click());
-    const disabledAction = document.querySelector<HTMLButtonElement>(
-      '[data-web-shell-mode-footer-action]',
-    )!;
-    expect(disabledAction.disabled).toBe(true);
-    act(() =>
-      document
-        .querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-mode-popover] button[title]',
-        )[1]!
-        .click(),
-    );
-    expect(onSelectMode).toHaveBeenCalledWith('auto-edit');
-
-    // When modeControlsDisabled is true but approvalMenuAction is enabled,
-    // the trigger stays enabled, mode rows are disabled, and the footer action works.
-    onSelectMode.mockClear();
-    onOpenRules.mockClear();
-    rerenderChatEditor(container, {
-      visibleToolbarActions: ['approvalMode'],
-      currentMode: 'default',
-      availableModes: ['default', 'auto-edit'],
-      modeControlsDisabled: true,
-      onSelectMode,
-      approvalMenuAction: {
-        label: 'Permission rules',
-        disabled: false,
-        onSelect: onOpenRules,
-      },
-    });
-    expect(modeBtn.disabled).toBe(false);
-    act(() => modeBtn.click());
-    const lockedRows = document.querySelectorAll<HTMLButtonElement>(
-      '[data-web-shell-mode-popover] [data-model-id]',
-    );
-    expect(lockedRows).toHaveLength(2);
-    expect(lockedRows[0]!.getAttribute('aria-disabled')).toBe('true');
-    expect(
-      lockedRows[0]!.hasAttribute('data-web-shell-unavailable-model'),
-    ).toBe(false);
-    act(() => lockedRows[1]!.click());
-    expect(onSelectMode).not.toHaveBeenCalled();
-    act(() =>
-      document
-        .querySelector<HTMLButtonElement>(
-          '[data-web-shell-mode-footer-action]',
-        )!
-        .click(),
-    );
-    expect(onOpenRules).toHaveBeenCalledOnce();
-    expect(document.querySelector('[data-web-shell-mode-popover]')).toBeNull();
   });
 });

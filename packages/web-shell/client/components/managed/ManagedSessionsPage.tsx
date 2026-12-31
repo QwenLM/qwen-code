@@ -23,7 +23,6 @@ import { languageDirection, useI18n } from '../../i18n';
 import { modelShortcutKey, recordModelSwitch } from '../model-shortcuts';
 import { useManagedRecoveryText } from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
-import composerStatusStackStyles from '../ComposerStatusStack.module.css';
 import pageStyles from './ManagedSessionsPage.module.css';
 import type { Message } from '../../adapters/types';
 import type { MessageListHandle } from '../MessageList';
@@ -97,7 +96,7 @@ import { useManagedContextCompression } from './use-managed-context-compression'
 import { useManagedModelChange } from './use-managed-model-change';
 import { useManagedModelHealth } from './use-managed-model-health';
 import { useManagedApprovalChange } from './use-managed-approval-change';
-import { ManagedPermissionRulesDialog } from './ManagedPermissionRulesDialog';
+import { useManagedPermissionRulesControl } from './ManagedPermissionRulesDialog';
 import { useManagedSkills } from './use-managed-skills';
 import { useManagedMcp } from './use-managed-mcp';
 import { isNonRetryableClientError } from './managed-request-error';
@@ -1643,19 +1642,6 @@ function ManagedSessionsContent({
     detail.refreshSummary,
     interactive,
   );
-  const [permissionRulesOpen, setPermissionRulesOpen] = useState(false);
-  useEffect(() => {
-    setPermissionRulesOpen(false);
-  }, [provider.storageKey, sessionId, interactive]);
-  useEffect(() => {
-    if (
-      permissionRulesOpen &&
-      approvalChange.options &&
-      !approvalChange.options.permissionRulesSupported
-    ) {
-      setPermissionRulesOpen(false);
-    }
-  }, [permissionRulesOpen, approvalChange.options]);
   const compression = useManagedContextCompression(
     provider,
     clientId,
@@ -3481,28 +3467,31 @@ function ManagedSessionsContent({
     compression.blocked ||
     approvalChange.blocked ||
     sendsBlocked;
-  const permissionRulesSupported = Boolean(
-    interactive &&
-      summary?.approvalMode &&
-      approvalChange.options?.permissionRulesSupported,
-  );
-  const permissionRulesCount = approvalChange.options?.permissionRules
-    ? approvalChange.options.permissionRules.allow.length +
-      approvalChange.options.permissionRules.ask.length +
-      approvalChange.options.permissionRules.deny.length
-    : 0;
-  const permissionRulesDisabled =
-    !approvalChange.options?.supported ||
-    approvalChange.optionsLoading ||
-    approvalChange.isBlocked() ||
-    compression.isBlocked() ||
-    modelChange.isBlocked() ||
-    busy ||
-    Boolean(active) ||
-    pendingActionsBlocked ||
-    Boolean(pending) ||
-    approvalChange.options.approvalRevision !==
-      (summary?.approvalRevision ?? 0);
+  const permissionRules = useManagedPermissionRulesControl({
+    storageKey: provider.storageKey,
+    sessionId,
+    interactive,
+    approvalMode: summary?.approvalMode,
+    options: approvalChange.options,
+    busy: approvalChange.busy,
+    errorCode: approvalChange.errorCode,
+    disabled:
+      !approvalChange.options?.supported ||
+      approvalChange.optionsLoading ||
+      approvalChange.isBlocked() ||
+      compression.isBlocked() ||
+      modelChange.isBlocked() ||
+      busy ||
+      Boolean(active) ||
+      pendingActionsBlocked ||
+      Boolean(pending) ||
+      approvalChange.options.approvalRevision !==
+        (summary?.approvalRevision ?? 0),
+    onSave: (mode, rules) => approvalChange.submit(mode, undefined, rules),
+    composerContainerRef,
+    composerRef,
+    isTouchComposer,
+  });
   const tableComposer =
     sessionId && currentSummary
       ? {
@@ -4453,22 +4442,15 @@ function ManagedSessionsContent({
                         <ManagedComposerStatus notice={composerStatus.notice} />
                       </div>
                     )}
-                    {userMessages.snapshot &&
-                      (userMessages.snapshot.messages.length > 0 ||
-                        userMessages.snapshot.paused) && (
-                        <div
-                          className={composerStatusStackStyles.root}
-                          data-testid="composer-status-stack"
-                          data-has-queued="true"
-                        >
-                          <ManagedUserMessageQueue
-                            key={sessionId}
-                            snapshot={userMessages.snapshot}
-                            command={userMessages.command}
-                            active={active}
-                          />
-                        </div>
-                      )}
+                    {userMessages.snapshot && (
+                      <ManagedUserMessageQueue
+                        key={sessionId}
+                        snapshot={userMessages.snapshot}
+                        command={userMessages.command}
+                        active={active}
+                        docked
+                      />
+                    )}
                   </>
                 }
                 commands={[
@@ -4677,20 +4659,7 @@ function ManagedSessionsContent({
                   availableModes:
                     approvalChange.options?.availableApprovalModes ??
                     (summary?.approvalMode ? [summary.approvalMode] : []),
-                  approvalMenuAction: permissionRulesSupported
-                    ? {
-                        label: t('managed.permissionRules.title'),
-                        badge:
-                          permissionRulesCount > 0
-                            ? permissionRulesCount
-                            : undefined,
-                        disabled: permissionRulesDisabled,
-                        onSelect: () => {
-                          if (!permissionRulesDisabled)
-                            setPermissionRulesOpen(true);
-                        },
-                      }
-                    : undefined,
+                  approvalMenuAction: permissionRules.menuAction,
                   modeControlsDisabled:
                     !interactive ||
                     !approvalChange.supported ||
@@ -4741,7 +4710,7 @@ function ManagedSessionsContent({
                   dialogOpen:
                     !interactive ||
                     conversationSearchOpen ||
-                    permissionRulesOpen,
+                    permissionRules.open,
                   disabled: composerDisabled,
                   placeholderText: t(
                     alignManagedChatWithHost
@@ -5013,39 +4982,7 @@ function ManagedSessionsContent({
                 onClose={() => setArtifactLibraryWorkspace(undefined)}
               />
             )}
-          {permissionRulesSupported && approvalChange.options && (
-            <ManagedPermissionRulesDialog
-              key={`permission-rules:${provider.storageKey}:${sessionId}`}
-              open={permissionRulesOpen}
-              onOpenChange={setPermissionRulesOpen}
-              rules={approvalChange.options.permissionRules}
-              revision={approvalChange.options.approvalRevision}
-              busy={approvalChange.busy}
-              errorCode={approvalChange.errorCode}
-              disabled={permissionRulesDisabled}
-              onSave={(rules) =>
-                summary?.approvalMode
-                  ? approvalChange.submit(
-                      summary.approvalMode,
-                      undefined,
-                      rules,
-                    )
-                  : Promise.resolve(undefined)
-              }
-              onCloseAutoFocus={(event) => {
-                event.preventDefault();
-                const modeButton =
-                  composerContainerRef.current?.querySelector<HTMLButtonElement>(
-                    '[data-web-shell-mode-button]:not(:disabled)',
-                  );
-                if (modeButton) {
-                  modeButton.focus({ preventScroll: true });
-                } else if (!isTouchComposer) {
-                  composerRef.current?.focus();
-                }
-              }}
-            />
-          )}
+          {permissionRules.dialog}
           <ManagedGitHubPrsDialogs
             controller={githubPrs}
             restoreFocusRef={

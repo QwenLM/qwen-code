@@ -15,6 +15,7 @@ import {
   parseReplyQuotesFromMessage,
 } from '../../utils/reply-quote';
 import { Button } from '../ui/button';
+import composerStatusStackStyles from '../ComposerStatusStack.module.css';
 import type { ManagedInputBlock } from './managed-agent-provider';
 import type {
   ManagedUserMessageCommand,
@@ -25,10 +26,12 @@ export function ManagedUserMessageQueue({
   snapshot,
   command,
   active = false,
+  docked = false,
 }: {
   snapshot: ManagedUserMessageSnapshot;
   command: (command: ManagedUserMessageCommand) => Promise<void>;
   active?: boolean;
+  docked?: boolean;
 }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState<{
@@ -65,7 +68,7 @@ export function ManagedUserMessageQueue({
   const hasBlocked = snapshot.messages.some(
     (message) => message.state === 'recovery_blocked',
   );
-  return (
+  const content = (
     <section
       aria-label={t('managed.queue.title')}
       data-web-shell-queued-prompts=""
@@ -314,5 +317,15 @@ export function ManagedUserMessageQueue({
         </div>
       )}
     </section>
+  );
+  if (!docked) return content;
+  return (
+    <div
+      className={composerStatusStackStyles.root}
+      data-testid="composer-status-stack"
+      data-has-queued="true"
+    >
+      {content}
+    </div>
   );
 }

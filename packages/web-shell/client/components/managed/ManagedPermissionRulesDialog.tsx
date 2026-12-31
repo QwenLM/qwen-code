@@ -1,6 +1,8 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState, type RefObject } from 'react';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
+import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
+import type { ComposerApprovalMenuAction } from '../ChatEditor-approval-mode';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
 import {
@@ -12,7 +14,11 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '../ui/dialog';
-import type { ManagedPermissionRules } from './managed-agent-provider';
+import type {
+  ManagedApprovalMode,
+  ManagedPermissionRules,
+  ManagedSessionApproval,
+} from './managed-agent-provider';
 import { managedPermissionRulesEqual } from './managed-agent-provider';
 
 const KINDS = ['allow', 'ask', 'deny'] as const;
@@ -184,4 +190,92 @@ export function ManagedPermissionRulesDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+export function useManagedPermissionRulesControl({
+  storageKey,
+  sessionId,
+  interactive,
+  approvalMode,
+  options,
+  disabled,
+  busy,
+  errorCode,
+  onSave,
+  composerContainerRef,
+  composerRef,
+  isTouchComposer,
+}: {
+  storageKey: string;
+  sessionId?: string;
+  interactive: boolean;
+  approvalMode?: ManagedApprovalMode;
+  options?: ManagedSessionApproval;
+  disabled: boolean;
+  busy: boolean;
+  errorCode?: string;
+  onSave: (
+    mode: ManagedApprovalMode,
+    rules: ManagedPermissionRules,
+  ) => Promise<boolean | undefined>;
+  composerContainerRef: RefObject<HTMLDivElement | null>;
+  composerRef: RefObject<EditorHandle | null>;
+  isTouchComposer: boolean;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    setOpen(false);
+  }, [storageKey, sessionId, interactive]);
+  useEffect(() => {
+    if (open && options && !options.permissionRulesSupported) {
+      setOpen(false);
+    }
+  }, [open, options]);
+
+  const supported = Boolean(
+    interactive && approvalMode && options?.permissionRulesSupported,
+  );
+  const rules = options?.permissionRules;
+  const count = rules
+    ? rules.allow.length + rules.ask.length + rules.deny.length
+    : 0;
+  const menuAction: ComposerApprovalMenuAction | undefined = supported
+    ? {
+        label: t('managed.permissionRules.title'),
+        badge: count > 0 ? count : undefined,
+        disabled,
+        onSelect: () => {
+          if (!disabled) setOpen(true);
+        },
+      }
+    : undefined;
+  const dialog =
+    supported && options && approvalMode ? (
+      <ManagedPermissionRulesDialog
+        key={`permission-rules:${storageKey}:${sessionId}`}
+        open={open}
+        onOpenChange={setOpen}
+        rules={options.permissionRules}
+        revision={options.approvalRevision}
+        busy={busy}
+        errorCode={errorCode}
+        disabled={disabled}
+        onSave={(nextRules) => onSave(approvalMode, nextRules)}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const modeButton =
+            composerContainerRef.current?.querySelector<HTMLButtonElement>(
+              '[data-web-shell-mode-button]:not(:disabled)',
+            );
+          if (modeButton) {
+            modeButton.focus({ preventScroll: true });
+          } else if (!isTouchComposer) {
+            composerRef.current?.focus();
+          }
+        }}
+      />
+    ) : null;
+
+  return { open, menuAction, dialog };
 }

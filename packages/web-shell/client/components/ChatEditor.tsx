@@ -122,8 +122,10 @@ import { ModeIcon } from './ModeIcon';
 import {
   ApprovalModeContent,
   ApprovalModeMeasurements,
+  buildApprovalMenuFooterAction,
   getApprovalModeItems,
   getModeLabel,
+  type ComposerApprovalMenuAction,
 } from './ChatEditor-approval-mode';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
@@ -284,12 +286,7 @@ const ACTIVE_TOOLBAR_ACTION_SET = new Set<ComposerToolbarAction>(
   ACTIVE_TOOLBAR_ACTIONS,
 );
 
-export interface ComposerApprovalMenuAction {
-  label: string;
-  badge?: string | number;
-  disabled?: boolean;
-  onSelect: () => void;
-}
+export type { ComposerApprovalMenuAction };
 
 interface ChatEditorProps {
   onSubmit: (
@@ -3635,22 +3632,7 @@ export const ChatEditor = memo(
               }}
               onSelect={handleModeSelect}
               onSelectCloseAutoFocus={core.focus}
-              footerAction={
-                approvalMenuAction
-                  ? {
-                      label: approvalMenuAction.label,
-                      badge: approvalMenuAction.badge,
-                      disabled: approvalMenuAction.disabled,
-                      icon: (
-                        <Settings2Icon
-                          className="size-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                      ),
-                      onSelect: approvalMenuAction.onSelect,
-                    }
-                  : undefined
-              }
+              footerAction={buildApprovalMenuFooterAction(approvalMenuAction)}
               tooltip={modeLabel}
               trigger={
                 <button

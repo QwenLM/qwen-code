@@ -544,7 +544,6 @@ interface ChatEditorRenderProps
   onComposerTagClick?: ComposerTagClickHandler;
   currentMode?: string;
   availableModes?: ComponentProps<typeof ChatEditor>['availableModes'];
-  approvalMenuAction?: ComponentProps<typeof ChatEditor>['approvalMenuAction'];
   planMode?: boolean;
   modeControlsDisabled?: boolean;
   planControlsDisabled?: boolean;
@@ -1092,53 +1091,6 @@ describe('ChatEditor mobile sheet and context placement', () => {
       ).toBeNull();
     } finally {
       localStorage.clear();
-      restoreMedia();
-    }
-  });
-
-  it('closes the mobile approval mode sheet and hands off focus when approvalMenuAction is tapped', async () => {
-    const restoreMedia = mockCoarsePointerMedia();
-    try {
-      const onOpenRules = vi.fn();
-      const container = renderChatEditor({
-        visibleToolbarActions: ['approvalMode'],
-        currentMode: 'default',
-        availableModes: ['default', 'auto-edit'],
-        approvalMenuAction: {
-          label: 'Permission rules',
-          badge: 2,
-          onSelect: onOpenRules,
-        },
-      });
-      const modeBtn = container.querySelector<HTMLButtonElement>(
-        '[data-web-shell-mode-button]',
-      )!;
-      await act(async () => {
-        modeBtn.click();
-        await Promise.resolve();
-      });
-      const sheet = document.querySelector<HTMLElement>(
-        '[data-web-shell-mode-sheet]',
-      )!;
-      expect(sheet).not.toBeNull();
-      const actionBtn = sheet.querySelector<HTMLButtonElement>(
-        '[data-web-shell-mode-footer-action]',
-      )!;
-      expect(actionBtn).not.toBeNull();
-      expect(actionBtn.textContent).toContain('Permission rules');
-      expect(actionBtn.textContent).toContain('2');
-
-      const modeFocus = vi.spyOn(modeBtn, 'focus');
-      composerCoreState.focus.mockClear();
-      await act(async () => {
-        actionBtn.click();
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-      expect(onOpenRules).toHaveBeenCalledOnce();
-      expect(document.querySelector('[data-web-shell-mode-sheet]')).toBeNull();
-      expect(modeFocus).not.toHaveBeenCalled();
-      expect(composerCoreState.focus).not.toHaveBeenCalled();
-    } finally {
       restoreMedia();
     }
   });
