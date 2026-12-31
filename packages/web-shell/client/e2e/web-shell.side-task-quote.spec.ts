@@ -89,7 +89,7 @@ for (const width of [1440, 390]) {
 }
 
 for (const width of [1440, 390]) {
-  test(`batch quote selected side-task answers at ${width}px`, async ({
+  test(`batch quote selected side-task answers at ${width}px @smoke`, async ({
     page,
     baseURL,
   }) => {
@@ -149,6 +149,7 @@ for (const width of [1440, 390]) {
     }
     const select = page.locator('button[data-side-task-quote-select]');
     await expect(select).toHaveCount(2);
+    await expect(select.first().locator('svg')).toHaveCSS('width', '13px');
     await select.nth(1).focus();
     await select.nth(1).press('Enter');
     await select.nth(0).focus();

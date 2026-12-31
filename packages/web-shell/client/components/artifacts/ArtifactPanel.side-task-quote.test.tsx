@@ -372,6 +372,35 @@ it('selects answers in interaction order and appends them once', () => {
   ).toBeNull();
 });
 
+it('toggles a selected answer off and clears the selection', () => {
+  const { container } = setup();
+  const select = () =>
+    container.querySelectorAll<HTMLButtonElement>(
+      'button[data-side-task-quote-select]',
+    );
+  act(() => select()[0]!.click());
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).not.toBeNull();
+  act(() => select()[0]!.click());
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).toBeNull();
+
+  act(() => {
+    select()[0]!.click();
+    select()[1]!.click();
+  });
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Clear selection"]')
+      ?.click(),
+  );
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).toBeNull();
+});
+
 it('keeps a batch selection when the expanded prompt is oversized', () => {
   const { editor, container } = setup();
   editor.getText.mockReturnValue('x'.repeat(MAX_QUOTED_PROMPT_LENGTH));
@@ -484,6 +513,45 @@ it('removes a selected answer and clears selections when the task changes', () =
   ).toBeNull();
 });
 
+it('clears a batch selection when the parent session changes', () => {
+  const { container, panel } = setup();
+  const select = container.querySelectorAll<HTMLButtonElement>(
+    'button[data-side-task-quote-select]',
+  );
+  act(() => {
+    select[0]!.click();
+    select[1]!.click();
+  });
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).not.toBeNull();
+  rerenderReact(container, panel('other'));
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).toBeNull();
+});
+
+it('focuses the parent editor after appending a batch', () => {
+  vi.useFakeTimers();
+  const { editor, container } = setup();
+  const select = container.querySelectorAll<HTMLButtonElement>(
+    'button[data-side-task-quote-select]',
+  );
+  act(() => {
+    select[1]!.click();
+    select[0]!.click();
+  });
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('button[data-side-task-quote-append]')
+      ?.click(),
+  );
+  act(() => {
+    vi.advanceTimersToNextFrame();
+  });
+  expect(editor.focus).toHaveBeenCalledTimes(1);
+});
+
 it('keeps a batch selection when the parent owner or editor becomes invalid', () => {
   let shellMode = false;
   const editor = {
@@ -547,6 +615,22 @@ it('keeps a batch selection when the parent owner or editor becomes invalid', ()
 
   isCurrent.mockReturnValue(true);
   shellMode = true;
+  act(() => append()?.click());
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).not.toBeNull();
+
+  shellMode = false;
+  target.enabled = false;
+  act(() => append()?.click());
+  expect(editor.insertText).not.toHaveBeenCalled();
+  expect(
+    container.querySelector('[data-side-task-quote-selection]'),
+  ).not.toBeNull();
+
+  target.enabled = true;
+  target.editor.current = null;
   act(() => append()?.click());
   expect(editor.insertText).not.toHaveBeenCalled();
   expect(

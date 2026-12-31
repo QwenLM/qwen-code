@@ -456,7 +456,7 @@ function SideTaskSession({
   >([]);
   useEffect(() => {
     setSelectedQuotes([]);
-  }, [parentComposer?.scope, sessionId, workspaceCwd]);
+  }, [parentComposer?.scope, sessionId, tabId, workspaceCwd]);
 
   const taskTitle = connection.displayName?.trim() || title;
   const canQuote =
