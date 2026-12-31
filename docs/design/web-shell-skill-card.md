@@ -8,9 +8,11 @@ ToolGroup can print model instructions from content or fall back to titles conta
 
 ## Decision
 
-Interactive and read-only history share an identifier and a bounded one-line summary from the display channel. Screen names and descriptions for provider and auth-scheme credentials after Unicode normalization and before clipping. Bound valid names to 128 code points. Reject paths and normalized argument echoes, including exact short echoes and compatibility forms. Preserve the original spelling for display. These checks can omit legitimate descriptions and cannot certify arbitrary producer prose.
+Interactive and read-only history share an identifier and a bounded one-line summary from the display channel. Screen names and descriptions for provider and auth-scheme credentials after Unicode normalization and before clipping. Bound valid names to 128 code points. Allow safe single-line MCP command names containing spaces, `/` or `+`; reject traversal, leading `/`, quotes and control characters. Reject paths and normalized argument echoes, including exact short echoes and compatibility forms. Preserve the original spelling for display. These checks can omit legitimate descriptions and cannot certify arbitrary producer prose.
 
-In document mode, including portable HTML, the SDK can derive a result preview from model instructions. Ignore Skill result previews and take only the `skill` row from the `key_value` input preview. Apply the same identifier checks. Never fall back to raw input, titles or content. This limits what the card renders and leaves the underlying records and export payload unchanged.
+In document mode, including portable HTML, the SDK can derive a result preview from model instructions. Ignore Skill result previews and take the `skill` row from the `key_value` input preview. Recognize a deferred `tool_call` envelope by its preview `name` row of `skill`; when structured raw input is available, use only its inner `arguments.skill` value and validate it. Without that value, show no identifier. Never fall back to arbitrary raw input, titles or content. This limits what the card renders and leaves the underlying records and export payload unchanged.
+
+Failed calls remain expandable and show a screened failure feedback fallback. Pending and cancelled calls retain their feedback.
 
 ## Information density
 

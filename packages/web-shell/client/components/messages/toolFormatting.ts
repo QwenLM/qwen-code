@@ -538,11 +538,16 @@ export function getToolDescription(
 ): string {
   if (isSkillToolName(tool.toolName)) {
     const name = tool.args?.skill;
-    // Mirror SKILL_NAME_PATTERN in core/src/skills/types.ts without importing core.
-    return typeof name === 'string' &&
-      /^[\p{L}\p{N}_:.-]+$/u.test(name) &&
-      !SKILL_CREDENTIAL.test(name.normalize('NFKC'))
-      ? truncateText(name, 128)
+    if (typeof name !== 'string') return '';
+    const normalized = name.normalize('NFKC');
+    return normalized.trim() === normalized &&
+      normalized.length > 0 &&
+      /^[\p{L}\p{M}\p{N}_:.+ /-]+$/u.test(normalized) &&
+      !normalized.startsWith('/') &&
+      !normalized.includes('..') &&
+      !normalized.includes('//') &&
+      !SKILL_CREDENTIAL.test(normalized)
+      ? truncateText(normalized, 128)
       : '';
   }
   if (tool.toolName === GENERATED_UI_TOOL_NAME) {
@@ -804,16 +809,19 @@ export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
 
 // Also screen short sk-/AIza values and single JWT segments before clipping.
 const SKILL_CREDENTIAL =
-  /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,})/i;
+  /(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Za-z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?:proj-|ant-)[A-Za-z0-9_-]{4,}|(?<![\p{L}\p{N}])sk-[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,})/iu;
 
 declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 function foldSkillEcho(text: string) {
   return text
+    .normalize('NFKC')
     .trim()
-    .replace(/\s+/g, ' ')
     .toLowerCase()
-    .replaceAll('i\u0307', 'i');
+    .replaceAll('i\u0307', 'i')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 // ACP rawOutput carries resultDisplay, not a guarantee of shareability.
@@ -834,7 +842,7 @@ function skillDisplay(tool: ACPToolCall): string {
     // Even when replay omits args, quoted output may contain a truncated query.
     /["“‘]|(?:^|\s)['’][^'’]+['’]/u.test(text) ||
     // Keep inline so the portable-HTML build can prune the whole guard.
-    /password|passwd|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
+    /password|passwd|passphrase|passcode|secret|token|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\b(?:recovery|backup)[ _-]?codes?\b|\d(?:[ \t.-]*\d){7,}|[a-z0-9]{32}|[\p{C}\p{Zl}\p{Zp}]/iu.test(
       text,
     )
   )
@@ -850,7 +858,7 @@ function skillDisplay(tool: ACPToolCall): string {
   const normalized = foldSkillEcho(text);
   for (const value of [tool.args?.args, tool.args?.query]) {
     if (typeof value !== 'string') continue;
-    const needle = foldSkillEcho(value.normalize('NFKC'));
+    const needle = foldSkillEcho(value);
     if (!needle) continue;
     if (
       normalized === needle ||
@@ -859,7 +867,7 @@ function skillDisplay(tool: ACPToolCall): string {
       return '';
   }
   const preview = truncateText(raw.trim(), 64);
-  return /^[\p{L}\p{M}\p{N} .,，。、！？()（）!?:;'’—–…-]+$/u.test(preview)
+  return /^[\p{L}\p{M}\p{N} .,，。、！？()（）!?:;'’_—–…-]+$/u.test(preview)
     ? preview
     : '';
 }

@@ -671,7 +671,11 @@ function GenericToolDetails({
       planSubSessionResult(tool, t) ||
       (skill
         ? getToolResultSummary(tool) ||
-          (argumentsText || pending || cancelled ? '' : '—')
+          (tool.status === 'failed' && !tool.wasCancelled
+            ? t('tool.status.failed')
+            : argumentsText || pending || cancelled
+              ? ''
+              : '—')
         : toolResultText(tool, !tool.wasCancelled) ||
           (tool.wasCancelled
             ? cancelledOutputText(tool.rawOutput)
@@ -1139,12 +1143,21 @@ function getSingleToolSummaryInfo(
 }
 
 function inlineSkill(tool: ACPToolCall, canLoad: boolean) {
-  if (isActiveToolStatus(tool.status) || tool.wasCancelled) return false;
-  if (canLoad && (tool.args === undefined || tool.rawOutput === undefined))
+  if (
+    isActiveToolStatus(tool.status) ||
+    tool.wasCancelled ||
+    tool.status === 'failed' ||
+    tool.toolResult
+  ) {
     return false;
+  }
+  if (canLoad && (tool.args === undefined || tool.rawOutput === undefined)) {
+    return false;
+  }
   const name = getToolDescription(tool);
   const output = getToolResultSummary(tool);
-  return !(name && output) && (name || output).length <= 20;
+  const inlineText = name || output;
+  return !(name && output) && inlineText.length > 0 && inlineText.length <= 20;
 }
 
 function SingleToolSummary({
@@ -2022,6 +2035,7 @@ export const ToolLine = memo(function ToolLine({
     skill &&
     !isForcedExpanded &&
     !renderToolHeaderExtra &&
+    !userToggledRef.current &&
     inlineSkill(tool, !!detailLoader);
   // When a long description is expanded we move it out of the header into a
   // wrapped block below, so the header drops its single-line copy.
@@ -2558,6 +2572,7 @@ export const ToolGroup = memo(function ToolGroup({
   const [monitorDetailsUnavailable, setMonitorDetailsUnavailable] =
     useState(false);
   const [chatExpanded, setChatExpanded] = useState(false);
+  const userToggledGroupRef = useRef(false);
   const detailLoader = useContext(ToolDetailsContext);
   const { renderToolHeaderExtra } = useWebShellCustomization();
   const singleTool = tools.length === 1 ? tools[0] : undefined;
@@ -2567,6 +2582,7 @@ export const ToolGroup = memo(function ToolGroup({
     !documentMode &&
     !thoughts?.length &&
     !renderToolHeaderExtra &&
+    !userToggledGroupRef.current &&
     inlineSkill(singleTool, !!detailLoader);
   const showGroupContent = documentMode
     ? documentExpanded
@@ -2785,6 +2801,7 @@ export const ToolGroup = memo(function ToolGroup({
               tryOpenMonitorDetails();
               return;
             }
+            userToggledGroupRef.current = true;
             setChatExpanded((value) => !value);
           }}
           aria-expanded={
