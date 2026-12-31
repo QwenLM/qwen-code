@@ -134,6 +134,9 @@ export function usePersonalWorkerCatalogController({
   >([]);
   const [workspacesFailed, setWorkspacesFailed] = useState(false);
   const workspacesFailedRef = useRef(false);
+  const optimisticBoundRef = useRef<
+    Map<string, { record: PersonalWorkspaceRecord; addedAt: number }>
+  >(new Map());
   const [refreshTick, setRefreshTick] = useState(0);
   const inFlightRef = useRef<'load' | 'poll' | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -157,6 +160,7 @@ export function usePersonalWorkerCatalogController({
         setError(null);
         setNodes([]);
         setWorkspaces([]);
+        optimisticBoundRef.current.clear();
         workspacesFailedRef.current = false;
         setWorkspacesFailed(false);
         return;
@@ -166,6 +170,7 @@ export function usePersonalWorkerCatalogController({
         setSupported(null);
         setNodes([]);
         setWorkspaces([]);
+        optimisticBoundRef.current.clear();
         setError(null);
         workspacesFailedRef.current = false;
         setWorkspacesFailed(false);
@@ -189,6 +194,7 @@ export function usePersonalWorkerCatalogController({
           setSupported(false);
           setNodes([]);
           setWorkspaces([]);
+          optimisticBoundRef.current.clear();
           workspacesFailedRef.current = false;
           setWorkspacesFailed(false);
           return;
@@ -203,7 +209,21 @@ export function usePersonalWorkerCatalogController({
             (signal) => client.listWorkspaces(signal),
           );
           if (!controller.signal.aborted && wsResult.supported) {
-            setWorkspaces(wsResult.workspaces);
+            const loadedIds = new Set(
+              wsResult.workspaces.map((item) => item.workspaceId),
+            );
+            const now = Date.now();
+            for (const [id, entry] of optimisticBoundRef.current) {
+              if (loadedIds.has(id) || now - entry.addedAt > 60_000) {
+                optimisticBoundRef.current.delete(id);
+              }
+            }
+            const mergedWorkspaces = [...wsResult.workspaces];
+            for (const { record } of optimisticBoundRef.current.values()) {
+              if (!loadedIds.has(record.workspaceId))
+                mergedWorkspaces.push(record);
+            }
+            setWorkspaces(mergedWorkspaces);
             workspacesFailedRef.current = false;
             setWorkspacesFailed(false);
           } else if (!controller.signal.aborted) {
@@ -230,6 +250,7 @@ export function usePersonalWorkerCatalogController({
           setSupported(false);
           setNodes([]);
           setWorkspaces([]);
+          optimisticBoundRef.current.clear();
           workspacesFailedRef.current = false;
           setWorkspacesFailed(false);
           return;
@@ -307,6 +328,10 @@ export function usePersonalWorkerCatalogController({
 
   const notifyWorkspaceBound = useCallback(
     (workspace: PersonalWorkspaceRecord) => {
+      optimisticBoundRef.current.set(workspace.workspaceId, {
+        record: workspace,
+        addedAt: Date.now(),
+      });
       setSupported((current) => (current === false ? current : true));
       setWorkspaces((current) => [
         ...current.filter((item) => item.workspaceId !== workspace.workspaceId),

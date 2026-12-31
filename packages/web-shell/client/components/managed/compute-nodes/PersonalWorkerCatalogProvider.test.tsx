@@ -839,4 +839,62 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
       latest.getWorkspaceMeta(ws.workspaceId)?.capacity?.activeSessions,
     ).toBe(3);
   });
+
+  it('keeps an optimistically bound workspace until /workspaces snapshots confirm it', async () => {
+    vi.useFakeTimers();
+    const ws = makePersonalWorkspace();
+    let serverWorkspaces = [] as (typeof ws)[];
+    let nodeCalls = 0;
+    let workspacesCalls = 0;
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path.includes('/nodes')) {
+        nodeCalls += 1;
+        return jsonResponse({
+          nodes: [makeWorkerNode({ activeSessions: 2, maxSessions: 8 })],
+        });
+      }
+      workspacesCalls += 1;
+      return jsonResponse({ workspaces: serverWorkspaces });
+    });
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(latest.workspaces).toHaveLength(0);
+
+    await act(async () => {
+      latest.notifyWorkspaceBound(ws);
+      await flushMicrotasks();
+    });
+    await flushMicrotasks();
+    expect(workspacesCalls).toBeGreaterThanOrEqual(2);
+    expect(latest.workspaces).toHaveLength(1);
+    expect(latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName).toBe(
+      'MacBook Pro',
+    );
+
+    const nodesBeforePoll = nodeCalls;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushMicrotasks();
+    });
+    expect(nodeCalls).toBeGreaterThan(nodesBeforePoll);
+    expect(latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName).toBe(
+      'MacBook Pro',
+    );
+
+    serverWorkspaces = [ws];
+    await act(async () => {
+      latest.refresh();
+      await flushMicrotasks();
+    });
+    expect(latest.workspaces).toHaveLength(1);
+    expect(latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName).toBe(
+      'MacBook Pro',
+    );
+  });
 });
