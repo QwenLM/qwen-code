@@ -2865,16 +2865,16 @@ button.livePendingSession:hover {
     .sessionRow:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved)
     > .sessionActions:only-child
-    > button:only-child,
+    > .sessionActionButton:only-child,
   :is(.sidebar, .collapsedSessionPopover)
     .compactTreeRow
     .sessionMetaSlotReserved
     > .sessionActions:only-child
-    > button:only-child,
+    > .sessionActionButton:only-child,
   .sessionRow[data-managed-session-id]:has([data-desktop-title])
     .sessionMetaSlot:not(.sessionMetaSlotReserved)
     > .sessionActions:only-child
-    > button:only-child {
+    > .sessionActionButton:only-child {
     flex-basis: 24px;
   }
 
