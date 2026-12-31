@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SidebarSessionSource } from './SessionSourceTabs';
 import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
 import { useWebShellSessions } from '../../session-catalog/session-catalog-hooks';
 import type { SessionSort } from './session-display-options';
@@ -17,7 +18,7 @@ export interface UsePrimaryPinnedCatalogOptions {
   nextCursor: string | undefined;
   truncated: boolean | undefined;
   error: boolean | undefined;
-  sourceType?: 'default' | 'channel';
+  sourceType?: SidebarSessionSource;
   groupByParent?: boolean;
   sortBy?: SessionSort;
 }

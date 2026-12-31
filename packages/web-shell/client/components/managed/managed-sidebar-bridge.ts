@@ -806,7 +806,8 @@ export function shouldResetArchivedWorkspaceFilter(
   archivedWorkspaceFilter: string,
 ): boolean {
   if (
-    effectiveArchiveType === 'channels' &&
+    (effectiveArchiveType === 'channels' ||
+      effectiveArchiveType === 'scheduled_tasks') &&
     archivedWorkspaceFilter === '__standalone__'
   ) {
     return true;
