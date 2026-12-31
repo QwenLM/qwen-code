@@ -2165,6 +2165,7 @@ function extractOperationsFromTokens(
   cwd: string,
   depth: number,
   cwdUnknown: boolean,
+  workingDirectories?: Set<string | undefined>,
 ): { ops: ShellOperation[]; unwrapped: boolean; opsCwdUnknown: boolean } {
   let idx = 0;
   while (idx < rawTokens.length && isEnvAssignmentToken(rawTokens[idx]!)) {
@@ -2191,6 +2192,7 @@ function extractOperationsFromTokens(
     const applyWrapperChdir = (dir: string | undefined): void => {
       if (!dir || isDynamicShellPath(dir)) {
         nextCwdUnknown = true;
+        workingDirectories?.add(undefined);
         return;
       }
       nextCwd = resolvePath(dir, nextCwd);
@@ -2238,6 +2240,7 @@ function extractOperationsFromTokens(
               nextCwd,
               depth + 1,
               nextCwdUnknown,
+              workingDirectories,
             );
           }
         }
@@ -2297,6 +2300,7 @@ function extractOperationsFromTokens(
         nextCwd,
         depth,
         nextCwdUnknown,
+        workingDirectories,
       );
     }
     return { ops: [], unwrapped: false, opsCwdUnknown: nextCwdUnknown };
@@ -2311,6 +2315,7 @@ function extractOperationsFromTokens(
           interpreterScript,
           { cwds: [cwd], unknown: cwdUnknown },
           depth + 1,
+          workingDirectories,
         ),
         unwrapped: true,
         opsCwdUnknown: cwdUnknown,
@@ -2322,6 +2327,8 @@ function extractOperationsFromTokens(
     return { ops: [], unwrapped: false, opsCwdUnknown: cwdUnknown };
   }
 
+  // Pathless searches use this directory without naming a file operand.
+  workingDirectories?.add(cwd);
   return {
     ops: extractShellArgumentOperations(cmdName, args, cwd),
     unwrapped: false,
@@ -2347,6 +2354,7 @@ function extractShellOperationsWithDepth(
   cwd: string,
   depth: number,
   cwdUnknown: boolean,
+  workingDirectories?: Set<string | undefined>,
 ): ShellOperation[] {
   if (!simpleCommand.trim()) return [];
 
@@ -2368,6 +2376,7 @@ function extractShellOperationsWithDepth(
     cwd,
     depth,
     cwdUnknown,
+    workingDirectories,
   );
   const redirectOps = toRedirectOperations({
     readFiles: redirectReads,
@@ -2422,6 +2431,7 @@ function extractShellOperationsAtCwds(
   simpleCommand: string,
   state: ShellCwdState,
   depth: number,
+  workingDirectories?: Set<string | undefined>,
 ): ShellOperation[] {
   if (!simpleCommand.trim()) return [];
   const fdRedirects = new Set<number>();
@@ -2481,8 +2491,18 @@ function extractShellOperationsAtCwds(
           const innerState = state;
           ops.push(
             ...(depth < MAX_SHELL_UNWRAP_DEPTH
-              ? walkCompoundCommand(payload, innerState, depth + 1)
-              : extractShellOperationsAtCwds(payload, innerState, depth + 1)),
+              ? walkCompoundCommand(
+                  payload,
+                  innerState,
+                  depth + 1,
+                  workingDirectories,
+                )
+              : extractShellOperationsAtCwds(
+                  payload,
+                  innerState,
+                  depth + 1,
+                  workingDirectories,
+                )),
           );
         }
       }
@@ -2503,7 +2523,12 @@ function extractShellOperationsAtCwds(
   const callback = getMapfileCallback(tokens, commandIndex);
   if (callback !== undefined && depth < MAX_SHELL_UNWRAP_DEPTH) {
     ops.push(
-      ...walkCompoundCommand(callback, { ...state, unknown: true }, depth + 1),
+      ...walkCompoundCommand(
+        callback,
+        { ...state, unknown: true },
+        depth + 1,
+        workingDirectories,
+      ),
     );
   }
   const args = tokens.slice(commandIndex + 1);
@@ -2519,7 +2544,13 @@ function extractShellOperationsAtCwds(
     (firstName === 'command' && ['-v', '-V'].includes(tokens[1] ?? ''))
   ) {
     return state.cwds.flatMap((cwd) =>
-      extractShellOperationsWithDepth(simpleCommand, cwd, depth, state.unknown),
+      extractShellOperationsWithDepth(
+        simpleCommand,
+        cwd,
+        depth,
+        state.unknown,
+        workingDirectories,
+      ),
     );
   }
   const script = extractShellInterpreterScript(cmdName, args);
@@ -2531,7 +2562,15 @@ function extractShellOperationsAtCwds(
       ? stripShellWrapper(wrapper)
       : wrapper;
     const payload = expanded === wrapper ? script : expanded;
-    return [...walkCompoundCommand(payload, state, depth + 1), ...redirectOps];
+    return [
+      ...walkCompoundCommand(payload, state, depth + 1, workingDirectories),
+      ...redirectOps,
+    ];
+  }
+  // Record where a command runs, after dispatching nested interpreters.
+  if (workingDirectories) {
+    if (state.unknown) workingDirectories.add(undefined);
+    for (const cwd of state.cwds) workingDirectories.add(cwd);
   }
   const handler = Object.hasOwn(COMMANDS, cmdName)
     ? COMMANDS[cmdName]
@@ -2546,7 +2585,12 @@ function extractShellOperationsAtCwds(
   if (cmdName === 'find' && depth < MAX_SHELL_UNWRAP_DEPTH) {
     // Execution clauses share the complete cwd set and nesting budget.
     ops.push(
-      ...extractFindExecOps(tokens.slice(commandIndex + 1), state, depth),
+      ...extractFindExecOps(
+        tokens.slice(commandIndex + 1),
+        state,
+        depth,
+        workingDirectories,
+      ),
     );
   }
 
@@ -2589,6 +2633,7 @@ type CdResolution =
       kind: 'static';
       cwd: string;
       cwdUnknown: boolean;
+      physical: boolean;
       redirects: RedirectResult;
     };
 
@@ -2622,12 +2667,14 @@ function resolveCdTargetCwd(
   // Skip POSIX `cd` flags (-L, -P, --, -e, -@) without consuming the special
   // `cd -` (previous directory) which is non-static and should bail out.
   let targetIndex = 1;
+  let physical = false;
   while (
     targetIndex < words.length &&
     words[targetIndex]!.startsWith('-') &&
     words[targetIndex] !== '-' &&
     words[targetIndex] !== '--'
   ) {
+    physical ||= words[targetIndex]!.includes('P');
     targetIndex++;
   }
   if (words[targetIndex] === '--') {
@@ -2662,6 +2709,7 @@ function resolveCdTargetCwd(
       (!!process.env['CDPATH'] &&
         !isShellAbsolutePath(target) &&
         !/^(?:\.|\.\.)(?:\/|$)/.test(target)),
+    physical,
     redirects,
   };
 }
@@ -2720,8 +2768,14 @@ function toRedirectOperations({
 export function extractShellOperationsAcrossCommand(
   command: string,
   cwd: string,
+  workingDirectories?: Set<string | undefined>,
 ): ShellOperation[] {
-  const ops = walkCompoundCommand(command, { cwds: [cwd], unknown: false }, 0);
+  const ops = walkCompoundCommand(
+    command,
+    { cwds: [cwd], unknown: false },
+    0,
+    workingDirectories,
+  );
   // CR is an ordinary Bash filename. A CRLF delimiter may leave an
   // ambiguous body, so retain redirects targeting a lone CR on that path.
   if (command.includes('<<') && command.includes('\r\n')) {
@@ -2738,6 +2792,7 @@ function extractFindExecOps(
   args: string[],
   state: ShellCwdState,
   depth: number,
+  workingDirectories?: Set<string | undefined>,
 ): ShellOperation[] {
   const ops: ShellOperation[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -2767,6 +2822,7 @@ function extractFindExecOps(
         innerCommand,
         { ...state, unknown: state.unknown || marker.endsWith('dir') },
         depth + 1,
+        workingDirectories,
       ),
     );
   }
@@ -2960,6 +3016,7 @@ function walkCompoundCommand(
   command: string,
   initialState: ShellCwdState,
   depth: number,
+  workingDirectories?: Set<string | undefined>,
 ): ShellOperation[] {
   command = removeShellLineContinuations(stripHeredocBodies(command));
   const subCommands = splitCompoundCommandSegments(command);
@@ -3009,12 +3066,15 @@ function walkCompoundCommand(
           }),
         );
         if (cdTargets.some((target) => target.kind === 'dynamic')) {
+          workingDirectories?.add(undefined);
           // source/. can change cwd even when the sourced command fails.
           nextSuccess = nextFailure = { ...input, unknown: true };
         } else {
           nextSuccess = { cwds: [], unknown: false };
           for (const target of cdTargets) {
             if (target.kind === 'static') {
+              // Physical resolution may differ from the lexical rule path.
+              if (target.physical) workingDirectories?.add(undefined);
               nextSuccess = joinCwdStates(nextSuccess, {
                 cwds: [target.cwd],
                 unknown: target.cwdUnknown,
@@ -3027,7 +3087,14 @@ function walkCompoundCommand(
         // Unwrap after the outer split so sibling segments remain visible.
         const unprefixed = stripShellCommandPrefixes(sub) ?? sub;
         const unwrapped = stripShellWrapper(unprefixed);
-        ops.push(...extractShellOperationsAtCwds(sub, input, depth));
+        ops.push(
+          ...extractShellOperationsAtCwds(
+            sub,
+            input,
+            depth,
+            workingDirectories,
+          ),
+        );
         if (unwrapped !== unprefixed) {
           // A child shell cannot change the parent directory.
           nextSuccess = nextFailure = input;

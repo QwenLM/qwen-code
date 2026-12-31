@@ -310,11 +310,20 @@ export type ManagedReasoningEffort =
   | 'xhigh'
   | 'max';
 
+/** What can be selected for a model: a tier, or `none` to turn thinking off. */
+export type ManagedReasoningSelection = ManagedReasoningEffort | 'none';
+
 export interface ManagedModelOption {
   modelId: string;
   label: string;
   contextWindowSize?: number;
   reasoningEfforts?: ManagedReasoningEffort[];
+  /** Present when the host declared how thinking is controlled. */
+  reasoning?: {
+    canDisable: boolean;
+    toggleOnly: boolean;
+    defaultEffort?: ManagedReasoningEffort;
+  };
 }
 
 export interface ManagedSessionOptions {
@@ -356,7 +365,7 @@ export interface ManagedModelContext {
 export interface ManagedModelSelection {
   modelId?: string;
   revision: number;
-  reasoningEffort?: ManagedReasoningEffort;
+  reasoningEffort?: ManagedReasoningSelection;
 }
 
 export interface ManagedSessionModels {
@@ -392,6 +401,18 @@ export type ManagedSessionWorktreeOptions =
 
 export interface ManagedAgentSessionSummary {
   sessionId: string;
+  workerEnvironment?: {
+    platform: string;
+    arch: string;
+    osVersion?: string;
+    shell?: string;
+    executionEnvironment?: string;
+    capabilities?: {
+      shell?: 'enabled' | 'approval_required' | 'disabled';
+      files?: boolean;
+      git?: boolean;
+    };
+  };
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
   prs?: DaemonSessionPrInfo[];
@@ -468,6 +489,8 @@ export type ManagedAgentSessionEventType =
   | 'agent_started'
   | 'assistant_thought'
   | 'assistant_delta'
+  | 'workspace_wait'
+  | 'workspace_wait_ended'
   | 'tool_requested'
   | 'tool_started'
   | 'tool_completed'
@@ -961,7 +984,7 @@ export interface ManagedAgentProvider {
       request: {
         modelId: string;
         expectedRevision: number;
-        reasoningEffort?: ManagedReasoningEffort;
+        reasoningEffort?: ManagedReasoningSelection;
       },
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedModelChangeResult>;
@@ -1035,6 +1058,7 @@ export interface ManagedAgentProvider {
       canCreateWorkspace?: boolean;
       canSelectDirectory?: boolean;
       canImportLocalDirectory?: boolean;
+      canRestoreWorkspace?: boolean;
       supportsApprovalModeSelection?: boolean;
       githubPrCiPreview?: boolean;
       githubPrPreviewCache?: boolean;
@@ -1043,6 +1067,16 @@ export interface ManagedAgentProvider {
     }>;
     get(
       workspaceId: string,
+      options: ManagedAgentRequestOptions,
+    ): Promise<ManagedAgentWorkspace>;
+    renameWorkspace?(workspaceId: string, displayName: string): Promise<void>;
+    removeWorkspace?(workspaceId: string): Promise<void>;
+    listRemovedWorkspaces?(
+      request: { localPath?: string },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ data: Array<{ workspaceId: string; displayName: string }> }>;
+    restoreWorkspace?(
+      request: { workspaceId: string; localPath?: string },
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedAgentWorkspace>;
     createWorkspace?(
@@ -1068,7 +1102,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
-        reasoningEffort?: ManagedReasoningEffort;
+        reasoningEffort?: ManagedReasoningSelection;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -1085,7 +1119,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
-        reasoningEffort?: ManagedReasoningEffort;
+        reasoningEffort?: ManagedReasoningSelection;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -1321,6 +1355,12 @@ export interface ManagedAgentWorkspace {
   displayName: string;
   state: string;
   canCreateSession: boolean;
+  capabilities?: {
+    rename?: boolean;
+    remove?: boolean;
+    sharedStorage?: boolean;
+    blocked?: boolean;
+  };
   defaultCwdRelative?: string;
   canSelectDirectory?: boolean;
 }

@@ -476,6 +476,27 @@ describe('admitSessionPrompt', () => {
     expect(calls[0]!.context['promptId']).toBe(first.promptId);
   });
 
+  it('keeps the fresh cursor for an internally minted ID with a relay key', () => {
+    const { runtime, calls } = fakeRuntime();
+    const input = {
+      runtime,
+      sessionId: freshSessionId(),
+      promptId: 'internal-turn',
+      prompt: [{ type: 'text', text: 'hi' }],
+      request: {},
+      classification: plain,
+      idempotencyKey: 'relay-event',
+    };
+    admitSessionPrompt(deps, input);
+    lastEventId.value = 57;
+    expect(admitSessionPrompt(deps, input)).toMatchObject({
+      deduplicated: true,
+      promptId: input.promptId,
+      lastEventId: 57,
+    });
+    expect(calls).toHaveLength(1);
+  });
+
   it('passes a trusted per-turn model selection through the bridge context', () => {
     const { runtime, calls } = fakeRuntime();
     const turnModelOverride = { modelServiceId: 'trusted-route' };

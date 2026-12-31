@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { evaluatePermissionRules } from '../core/permission-helpers.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
+import { isSubpath } from '../utils/paths.js';
 import {
   parseRule,
   parseRules,
@@ -192,7 +193,9 @@ function makeConfig(opts: PmOpts = {}): PermissionManagerConfig {
 
 /** An initialized PermissionManager over `makeConfig(opts)`. */
 function makePm(opts?: PmOpts): PermissionManager {
-  const manager = new PermissionManager(makeConfig(opts));
+  const manager = new PermissionManager(makeConfig(opts), (file) =>
+    isSubpath(path.resolve(opts?.projectRoot ?? '/project'), file),
+  );
   manager.initialize();
   return manager;
 }
@@ -1855,6 +1858,12 @@ describe('PermissionManager', () => {
       });
     });
 
+    it('asks for reads unless it is told what may be read', async () => {
+      const manager = new PermissionManager(makeConfig());
+      manager.initialize();
+      expect(await manager.isCommandAllowed('ls')).toBe('ask');
+    });
+
     it('isCommandAllowed delegates to evaluate', async () => {
       expect(await pm.isCommandAllowed('git commit')).toBe('allow');
       expect(await pm.isCommandAllowed('rm -rf /')).toBe('deny');
@@ -2038,6 +2047,43 @@ describe('PermissionManager', () => {
         projectRoot: '/repo',
       });
       expect(await pm.evaluate(sh(command, '/repo'))).toBe(expected);
+    });
+
+    it('requires an exact grant for a literal command cd', () => {
+      const command = 'command cd example';
+      const rule = parseRule('Bash(command cd example)');
+      expect(matchesRule(rule, 'run_shell_command', command)).toBe(true);
+      expect(matchesRule(rule, 'run_shell_command', command + ' extra')).toBe(
+        false,
+      );
+      expect(
+        matchesRule(
+          parseRule('Bash(command cd *)'),
+          'run_shell_command',
+          command,
+        ),
+      ).toBe(false);
+      expect(
+        matchesRule(
+          parseRule('Bash(command cd "$DIR")'),
+          'run_shell_command',
+          'command cd "$DIR"',
+        ),
+      ).toBe(false);
+    });
+
+    it('checks both restricted comments and later monitor statements', async () => {
+      const manager = makePm({
+        permissionsAllow: ['Monitor(npm test)'],
+        permissionsDeny: ['Monitor(# hold)', 'Monitor(npm publish)'],
+      });
+      const evaluate = (command: string) =>
+        manager.evaluate({ toolName: 'monitor', command });
+      expect(await evaluate('npm test\n# hold\nnpm test')).toBe('deny');
+      expect(await evaluate('npm test\n# nightly\nnpm publish')).toBe('deny');
+      expect(await evaluate('npm test\n# nightly\nnpm run build')).not.toBe(
+        'allow',
+      );
     });
 
     // The declared tradeoff: bash runs one command (all from `#` on is a

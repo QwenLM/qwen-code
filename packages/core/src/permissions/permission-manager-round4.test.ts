@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { isSubpath } from '../utils/paths.js';
 import { PermissionManager } from './permission-manager.js';
 
 const shellType = vi.hoisted(() => ({
@@ -61,14 +62,17 @@ function manager(
   cwd = root,
   allow = ['Bash(cd *)', 'Bash(pushd *)'],
 ): PermissionManager {
-  const pm = new PermissionManager({
-    getPermissionsAllow: () => allow,
-    getPermissionsAsk: () => [],
-    getPermissionsDeny: () => [],
-    getProjectRoot: () => root,
-    getCwd: () => cwd,
-    getShellExecutionSandbox: () => false,
-  });
+  const pm = new PermissionManager(
+    {
+      getPermissionsAllow: () => allow,
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+      getProjectRoot: () => root,
+      getCwd: () => cwd,
+      getShellExecutionSandbox: () => false,
+    },
+    (file) => isSubpath(path.resolve(root), file),
+  );
   pm.initialize();
   return pm;
 }

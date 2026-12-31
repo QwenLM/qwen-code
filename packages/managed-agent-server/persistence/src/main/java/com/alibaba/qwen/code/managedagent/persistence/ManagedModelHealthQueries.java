@@ -55,7 +55,7 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
                         + " AND r.tenant_id = ?"
                         + " AND s.session_kind = 'PUBLIC'"
                         + " AND s.deleted_at IS NULL"
-                        + " AND s.status <> 'DELETED'");
+                        + " AND s.status NOT IN ('DELETED', 'IMPORTING')");
         arguments.add(ManagedModelDiagnostics.STATS_DOMAIN);
         arguments.add(tenantId);
         if (workspaceId != null) {
@@ -64,7 +64,10 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
         }
         sql.append(" AND (s.workspace_id IS NULL OR EXISTS ("
                 + " SELECT 1 FROM ma_workspace_access wa"
-                + " WHERE wa.tenant_id = s.tenant_id"
+                + " WHERE NOT EXISTS (SELECT 1 FROM ma_workspace retired"
+                + " WHERE retired.tenant_id = wa.tenant_id AND retired.workspace_id = wa.workspace_id"
+                + " AND retired.state = 'REMOVED')"
+                + " AND wa.tenant_id = s.tenant_id"
                 + " AND wa.workspace_id = s.workspace_id"
                 + " AND wa.actor_id = ?"
                 + " AND wa.role IN ('READER', 'OPERATOR', 'OWNER')))"

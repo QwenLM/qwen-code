@@ -586,8 +586,7 @@ export function parseRule(raw: string): PermissionRule {
   //   specifier = "coder", toolParamMatchers = [{model,opus},{type,*}]
   let specifier: string | undefined = rawSpecifier;
   let toolParamMatchers:
-    | Array<{ key: string; valuePattern: string }>
-    | undefined;
+    Array<{ key: string; valuePattern: string }> | undefined;
 
   if (
     specifierKind === 'literal' &&
@@ -2701,7 +2700,15 @@ export function matchesRule(
     SHELL_TOOL_NAMES.has(canonicalCtxToolName) &&
     command !== undefined &&
     getShellConfiguration().shell === 'bash' &&
-    hasUnsupportedShellSyntax(command)
+    hasUnsupportedShellSyntax(command) &&
+    // Honor an exact grant for a literal command cd, never a prefix or glob.
+    // Subsequent reads still need their own directory-aware checks.
+    !(
+      rule.specifier === command &&
+      /^command[ \t]+cd[ \t]+(?:(?:-[LP]|--)[ \t]+)?[\w./-]+(?:[ \t]+<[ \t]+\/dev\/null)?$/.test(
+        command,
+      )
+    )
   ) {
     return false;
   }

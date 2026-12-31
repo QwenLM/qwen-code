@@ -3,7 +3,7 @@
   "info": {
     "title": "Qwen Code Daemon REST API",
     "version": "v1",
-    "description": "The supported 28-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
+    "description": "The supported 32-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -3215,6 +3215,568 @@
           }
         }
       }
+    },
+    "/session/{id}/report": {
+      "get": {
+        "operationId": "getSessionReport",
+        "tags": ["Prompts and events"],
+        "summary": "Read the saved analysis report draft",
+        "description": "Reads the persisted v1 analysis-report draft and its revision for the owning session runtime.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#get-sessionidreport"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.sessionReport.get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReportSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid report request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Caller lacks operator authority for this strict-gated route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace or host cannot write reports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or saved report does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The report revision or session state conflicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The owning runtime is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A recoverable legacy draft requires explicit replace or delete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved draft is unreadable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "putSessionReport",
+        "tags": ["Prompts and events"],
+        "summary": "Save an analysis report draft",
+        "description": "Compare-and-swap saves a v1 report snapshot at an expected revision.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#put-sessionidreport"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.sessionReport.put",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReportSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid report request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Caller lacks operator authority for this strict-gated route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace or host cannot write reports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or saved report does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The report revision or session state conflicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The owning runtime is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved draft cannot be read by this daemon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The report exceeds validation capacity limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionReportSaveRequest"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteSessionReport",
+        "tags": ["Prompts and events"],
+        "summary": "Delete or discard an analysis report draft",
+        "description": "Deletes a draft at an expected revision or replaces recoverable unreadable state with a deletion record.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#delete-sessionidreport"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.sessionReport.delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReportSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid report request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Caller lacks operator authority for this strict-gated route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace or host cannot write reports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or saved report does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The report revision or session state conflicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The owning runtime is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved draft cannot be read or safely discarded by this daemon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionReportDeleteRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session/{id}/report/preview": {
+      "post": {
+        "operationId": "previewSessionReport",
+        "tags": ["Prompts and events"],
+        "summary": "Preview an analysis report draft",
+        "description": "Renders the saved report revision as a self-contained HTML document without mutating the draft.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionidreportpreview"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.sessionReport.preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReportPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid report request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Caller lacks operator authority for this strict-gated route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace or host cannot write reports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or saved report does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The report revision or session state conflicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The owning runtime is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The rendered HTML exceeds the report output limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A recoverable legacy draft requires explicit replace or delete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved draft is unreadable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionReportRevisionRequest"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5190,6 +5752,13 @@
             "minimum": 0,
             "description": "The verified workspace extension generation to reserve. Requires pinExtensions."
           },
+          "promptId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "x-qwen-capability": "caller_prompt_id",
+            "description": "Fresh lowercase UUID v4 per logical turn. Check caller_prompt_id before sending. Omit idempotencyKey or set it to the same value. Receipt replay and historical conflict detection are bounded."
+          },
           "idempotencyKey": {
             "type": "string",
             "minLength": 1,
@@ -6062,6 +6631,351 @@
           }
         },
         "additionalProperties": false
+      },
+      "SessionReportDocument": {
+        "type": "object",
+        "description": "Versioned v1 analysis report snapshot validated by web-templates.",
+        "required": [
+          "schemaVersion",
+          "id",
+          "revision",
+          "title",
+          "description",
+          "createdAt",
+          "updatedAt",
+          "blocks"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "id": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "title": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "description": {
+            "$ref": "#/components/schemas/SessionReportText"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/SessionReportTimestamp"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/SessionReportTimestamp"
+          },
+          "blocks": {
+            "type": "array",
+            "maxItems": 30,
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SessionReportTextBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionReportTableBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionReportChartBlock"
+                }
+              ]
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionReportSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "document"],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "document": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionReportDocument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SessionReportSaveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedRevision", "document"],
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "document": {
+            "$ref": "#/components/schemas/SessionReportDocument"
+          }
+        }
+      },
+      "SessionReportRevisionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedRevision"],
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "SessionReportDeleteRequest": {
+        "description": "Choose exactly one request form. Explicit discard applies only to recoverable unreadable drafts.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SessionReportRevisionRequest"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["discard"],
+            "properties": {
+              "discard": {
+                "type": "boolean",
+                "const": true
+              }
+            }
+          }
+        ]
+      },
+      "SessionReportText": {
+        "type": "string",
+        "maxLength": 4000
+      },
+      "SessionReportVisibleText": {
+        "type": "string",
+        "maxLength": 4000,
+        "pattern": "[^\\s\\p{Cc}\\p{Cf}\\p{Default_Ignorable_Code_Point}\\u2800]"
+      },
+      "SessionReportTimestamp": {
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{3})?Z$"
+      },
+      "SessionReportScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sourceType",
+          "selection",
+          "capturedAt",
+          "actualRows",
+          "actualColumns",
+          "availableRows",
+          "availableColumns",
+          "sampled",
+          "truncated"
+        ],
+        "properties": {
+          "sourceType": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "capturedAt": {
+            "$ref": "#/components/schemas/SessionReportTimestamp"
+          },
+          "actualRows": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "actualColumns": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "availableRows": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "availableColumns": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sampled": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SessionReportTextBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "type", "text"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "title": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "type": {
+            "type": "string",
+            "const": "text"
+          },
+          "text": {
+            "$ref": "#/components/schemas/SessionReportText"
+          }
+        }
+      },
+      "SessionReportTableBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "type", "scope", "columns", "rows"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "title": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "type": {
+            "type": "string",
+            "const": "table"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SessionReportScope"
+          },
+          "columns": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/SessionReportColumn"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SessionReportText"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "SessionReportColumn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "label"],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "label": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          }
+        }
+      },
+      "SessionReportChartBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "type", "scope", "alt", "image"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "title": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "type": {
+            "type": "string",
+            "const": "chart"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SessionReportScope"
+          },
+          "alt": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "image": {
+            "$ref": "#/components/schemas/SessionReportPng"
+          }
+        }
+      },
+      "SessionReportPng": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "dataUri"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "png-data-uri"
+          },
+          "dataUri": {
+            "type": "string",
+            "pattern": "^data:image/png;base64,",
+            "maxLength": 699074
+          }
+        }
+      },
+      "SessionReportPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "html"],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "html": {
+            "type": "string"
+          }
+        }
       }
     }
   }

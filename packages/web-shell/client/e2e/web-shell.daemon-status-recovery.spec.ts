@@ -198,7 +198,7 @@ test('healthy desktop sessions reach the bottom without moving rail controls on 
     .poll(() => body.evaluate((el) => el.getBoundingClientRect().bottom))
     .toBe(page.viewportSize()!.height);
   const controls = page.locator(
-    '[data-web-shell-resource-trigger], [data-web-shell-settings-shortcut], [data-web-shell-rail-more-trigger]',
+    '[data-web-shell-resource-trigger], [data-web-shell-rail-more-trigger]',
   );
   const positions = () =>
     controls.evaluateAll((buttons) =>
@@ -208,10 +208,17 @@ test('healthy desktop sessions reach the bottom without moving rail controls on 
       }),
     );
   const expanded = await positions();
-  expect(expanded).toHaveLength(3);
+  expect(expanded).toHaveLength(2);
+  const mark = page
+    .locator('[data-web-shell-rail-more-trigger]')
+    .getByTestId('qwen-brand-mark');
+  await expect(mark).toBeVisible();
+  await expect(mark).toHaveCSS('stroke', 'none');
+  await expect(mark).not.toHaveCSS('fill', 'none');
   await page.locator('[data-web-shell-sidebar-collapse]').click();
   await expect(body).toBeHidden();
   await expect.poll(positions).toEqual(expanded);
+  await expect(mark).toBeVisible();
 });
 
 test('the hovered rail summary follows pressure changes without moving the pointer', async ({
@@ -432,10 +439,10 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   await expect(reading).toBeFocused();
   await expect(reading).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('tooltip')).toContainText('Load 1.8x');
-  const settingsShortcut = rail.locator('[data-web-shell-settings-shortcut]');
+  const more = page.locator('[data-web-shell-rail-more-trigger]');
   await page.keyboard.press('Tab');
-  await expect(settingsShortcut).toBeFocused();
-  await expect(settingsShortcut).toBeInViewport({ ratio: 1 });
+  await expect(more).toBeFocused();
+  await expect(more).toBeInViewport({ ratio: 1 });
   await reading.focus();
   await expect(reading).toBeFocused();
   await reading.press('Enter');
@@ -479,9 +486,8 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
     'border-top-color',
     'rgba(0, 0, 0, 0)',
   );
-  const rail = page.locator('[data-web-shell-navigation-rail]');
   await expect(
-    rail.locator('[data-web-shell-settings-shortcut]'),
+    page.locator('[data-web-shell-rail-more-trigger]'),
   ).toBeVisible();
   const height = (await dock.boundingBox())!.height;
   expect(height).toBeGreaterThanOrEqual(28);

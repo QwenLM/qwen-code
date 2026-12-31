@@ -1435,6 +1435,7 @@ export function OpenTuiActionConfirmation(
             scrollOffset={select.scrollOffset}
             showNumbers={false}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
@@ -1544,6 +1545,7 @@ export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
@@ -1626,6 +1628,7 @@ export function OpenTuiProjectHooksApprovalDialog(
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>

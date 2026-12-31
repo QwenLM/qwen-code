@@ -14,6 +14,7 @@ import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
 
@@ -21,10 +22,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Verifies V18/V19 TEXT narrowing and V20 MEDIUMTEXT narrowing: upgrades across V17->V20, V18->V20,
- * and V19->V20, generated-column and CHECK-constraint preservation, 65,535/65,536 and
- * 16,777,215/16,777,216 byte preflight boundaries, payload-safe abort messages, older-binary
- * refusal, and ciphertext expansion bounds.
+ * Verifies V18/V19 TEXT narrowing, V20 MEDIUMTEXT narrowing, and V22 hardened TEXT/MEDIUMTEXT
+ * narrowing: upgrades across V17->V22, V18->V22, V19->V22, and V21->V22, generated-column and
+ * CHECK-constraint preservation, 65,535/65,536 and 16,777,215/16,777,216 byte preflight
+ * boundaries, payload-safe abort messages, older-binary refusal, and ciphertext expansion bounds.
  */
 class ManagedSchemaTextNarrowingTest {
     private static final String CANARY = "SECRET_PAYLOAD_CANARY_DO_NOT_LOG";
@@ -42,7 +43,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(20);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(28);
         assertThat(jdbc.queryForMap(
                 "SELECT permission_rules_json, shell_environment_json FROM ma_session WHERE session_id = 's-utf8'"))
                 .containsEntry("permission_rules_json", rulesJson)
@@ -66,7 +67,7 @@ class ManagedSchemaTextNarrowingTest {
         var okFlyway = Flyway.configure().dataSource(boundaryOk).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(boundaryOk).migrate(okFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(20);
+        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(28);
         assertThat(okJdbc.queryForObject(
                 "SELECT shell_environment_json FROM ma_turn WHERE turn_id = 't-ok'", String.class))
                 .isEqualTo(exact65535);
@@ -95,7 +96,7 @@ class ManagedSchemaTextNarrowingTest {
         // Catalog stays cleanly at V17 with zero failed Flyway rows and untouched data.
         assertThat(overJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("18", "19", "20");
+                String.class)).doesNotContain("18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28");
         assertThat(overJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -129,7 +130,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("18", "19", "20");
+                String.class)).doesNotContain("18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28");
     }
 
     @Test
@@ -144,7 +145,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(20);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(28);
         assertThat(jdbc.queryForObject(
                 "SELECT operation FROM ma_session_journal_tx WHERE transaction_id = 'tx-b2'", String.class))
                 .isEqualTo("installActivation");
@@ -197,7 +198,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("19", "20");
+                String.class)).doesNotContain("19", "20", "22", "23", "24", "25", "26", "27", "28");
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -220,7 +221,7 @@ class ManagedSchemaTextNarrowingTest {
         var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(20);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(28);
         assertThat(jdbc.queryForObject(
                 "SELECT external_package_child_proof_json FROM ma_session WHERE session_id = 's-child-b3'",
                 String.class)).isEqualTo(exact65536Ascii);
@@ -253,7 +254,7 @@ class ManagedSchemaTextNarrowingTest {
         var okFlyway = Flyway.configure().dataSource(boundaryOk).locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(boundaryOk).migrate(okFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(20);
+        assertThat(ManagedSchema.schemaVersion(boundaryOk)).isEqualTo(28);
         assertThat(okJdbc.queryForObject(
                 "SELECT OCTET_LENGTH(payload_json) FROM ma_operation_work WHERE work_kind = 'SESSION'",
                 Long.class)).isEqualTo(16_777_215L);
@@ -281,7 +282,7 @@ class ManagedSchemaTextNarrowingTest {
 
         assertThat(overJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).doesNotContain("20");
+                String.class)).doesNotContain("20", "22", "23", "24", "25", "26", "27", "28");
         assertThat(overJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
                 .isZero();
@@ -291,14 +292,144 @@ class ManagedSchemaTextNarrowingTest {
     }
 
     @Test
-    void olderV17V18AndV19DistributionsRefuseV20CatalogOnFlywayAndBrokerPaths(@TempDir Path tempDir)
-            throws Exception {
+    void upgradesV21ToV22PreservingHardenedPayloadsAndCheckConstraints() throws Exception {
         DataSource source = h2Source();
-        var v20Flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
-        new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(v20Flyway);
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(20);
+        migrateTo(source, "21");
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        String exact65535 = "😀".repeat(16_383) + "abc";
+        assertThat(exact65535.getBytes(StandardCharsets.UTF_8).length).isEqualTo(65_535);
+        String large100k = "m".repeat(100_000);
+        seedBatch4Rows(jdbc, exact65535, exact65535, large100k);
 
-        for (String[] pair : new String[][] {{"17", "18"}, {"18", "19"}, {"19", "20"}}) {
+        var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(28);
+        assertThat(jdbc.queryForObject(
+                "SELECT output_ranges_json FROM ma_event_stream WHERE session_id = 's-b4'", String.class))
+                .isEqualTo("{\"c1:stdout\":[1,2]}");
+        assertThat(jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = 'st-b4'", String.class))
+                .isEqualTo("{\"identity\":{\"kind\":\"LOCAL\"}}");
+        assertThat(jdbc.queryForMap(
+                "SELECT plan_json, identity_json FROM ma_session_worktree WHERE session_id = 's-b4'"))
+                .containsEntry("plan_json", exact65535)
+                .containsEntry("identity_json", exact65535);
+        assertThat(jdbc.queryForObject(
+                "SELECT options_json FROM ma_session_record WHERE record_id = 'rec-b4'", String.class))
+                .isEqualTo(large100k);
+        assertThat(jdbc.queryForMap(
+                "SELECT payload_json, response_json FROM ma_client_files_request WHERE request_id = 'cf-b4'"))
+                .containsEntry("payload_json", large100k)
+                .containsEntry("response_json", large100k);
+
+        // CHECK constraints referencing V22 columns remain enforced post-upgrade.
+        assertThatThrownBy(() -> {
+            try (var connection = source.getConnection();
+                    var stmt = connection.prepareStatement(
+                            "INSERT INTO ma_storage (tenant_id, storage_id, physical_id, registration_state,"
+                                    + " storage_kind, registration_revision, registration_json, gmt_create,"
+                                    + " gmt_modified) VALUES ('tenant', 'st-bad', ?, 'REGISTERED', 'LOCAL',"
+                                    + " 1, NULL, 1, 1)")) {
+                stmt.setBytes(1, "phys-bad".getBytes(StandardCharsets.UTF_8));
+                stmt.executeUpdate();
+            }
+        }).isInstanceOf(SQLException.class)
+                .extracting(error -> ((SQLException) error).getSQLState())
+                .isEqualTo("23513");
+
+        assertThatThrownBy(() -> {
+            try (var connection = source.getConnection();
+                    var stmt = connection.prepareStatement(
+                            "INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id,"
+                                    + " revision, gmt_create, record_kind, action_id, action_version,"
+                                    + " options_json) VALUES ('tenant', 's-b4', 'action', 'rec-bad',"
+                                    + " 1, 1, 'ACTION', 'act-bad', 1, NULL)")) {
+                stmt.executeUpdate();
+            }
+        }).isInstanceOf(SQLException.class)
+                .extracting(error -> ((SQLException) error).getSQLState())
+                .isEqualTo("23513");
+    }
+
+    @Test
+    void v21ToV22AbortsOnOversizedTextAndMediumtextRowsWithoutLoggingPayload() {
+        // 1. Oversized V22 TEXT column (ma_session_worktree.plan_json at 65,536 UTF-8 bytes) aborts before V22.
+        DataSource textOver = h2Source();
+        migrateTo(textOver, "21");
+        var textJdbc = new ManagedSchemaJdbcTemplate(textOver);
+        String exact65536 = CANARY + "😀".repeat(16_376);
+        assertThat(exact65536.getBytes(StandardCharsets.UTF_8).length).isEqualTo(65_536);
+        seedBatch4Rows(textJdbc, exact65536, "{\"ok\":true}", "{\"ok\":true}");
+
+        var textFlyway = Flyway.configure().dataSource(textOver).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        assertThatThrownBy(() -> new ManagedSchemaConfiguration().freshManagedSchema(textOver).migrate(textFlyway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema narrowing preflight failed")
+                .rootCause()
+                .hasMessageContaining("ma_session_worktree.plan_json")
+                .hasMessageContaining("LONGTEXT->TEXT")
+                .hasMessageContaining("limit=65535")
+                .hasMessageContaining("max_bytes=65536")
+                .hasMessageContaining("oversized_rows=1")
+                .hasMessageNotContaining(CANARY);
+
+        assertThat(textJdbc.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28");
+        assertThat(textJdbc.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
+                .isZero();
+        assertThat(textJdbc.queryForObject(
+                "SELECT plan_json FROM ma_session_worktree WHERE session_id = 's-b4'", String.class))
+                .isEqualTo(exact65536);
+
+        // 2. Oversized V22 MEDIUMTEXT column (ma_client_files_request.payload_json at 16,777,216 B) aborts before V22.
+        DataSource mediumOver = h2Source();
+        migrateTo(mediumOver, "21");
+        var mediumJdbc = new ManagedSchemaJdbcTemplate(mediumOver);
+        mediumJdbc.update(
+                "INSERT INTO ma_client_files_request (tenant_id, session_id, binding_generation, request_id,"
+                        + " payload_json, state, expires_at, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', 's-b4', 1, 'cf-over', CONCAT(?, REPEAT('😀', 4194296)),"
+                        + " 'queued', 100, 1, 1)",
+                CANARY);
+        assertThat(mediumJdbc.queryForObject(
+                "SELECT OCTET_LENGTH(payload_json) FROM ma_client_files_request WHERE request_id = 'cf-over'",
+                Long.class)).isEqualTo(16_777_216L);
+
+        var mediumFlyway = Flyway.configure().dataSource(mediumOver).locations(ManagedSchema.FLYWAY_LOCATION).load();
+        assertThatThrownBy(() -> new ManagedSchemaConfiguration().freshManagedSchema(mediumOver).migrate(mediumFlyway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema narrowing preflight failed")
+                .rootCause()
+                .hasMessageContaining("ma_client_files_request.payload_json")
+                .hasMessageContaining("LONGTEXT->MEDIUMTEXT")
+                .hasMessageContaining("limit=16777215")
+                .hasMessageContaining("max_bytes=16777216")
+                .hasMessageContaining("oversized_rows=1")
+                .hasMessageNotContaining(CANARY);
+
+        assertThat(mediumJdbc.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28");
+        assertThat(mediumJdbc.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE success = FALSE", Integer.class))
+                .isZero();
+        assertThat(mediumJdbc.queryForObject(
+                "SELECT OCTET_LENGTH(payload_json) FROM ma_client_files_request WHERE request_id = 'cf-over'",
+                Long.class)).isEqualTo(16_777_216L);
+    }
+
+    @Test
+    void olderDistributionsRefuseNewerCatalogsOnFlywayAndBrokerPaths(@TempDir Path tempDir) throws Exception {
+        DataSource source = h2Source();
+        migrateTo(source, "28");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(28);
+
+        for (String[] pair : new String[][] {
+                {"17", "18"}, {"18", "19"}, {"19", "20"}, {"21", "22"},
+                {"22", "23"}, {"23", "25"}, {"25", "26"}, {"26", "27"}, {"27", "28"}}) {
             String olderVersion = pair[0];
             String firstUnsupported = pair[1];
             List<ManagedSchema.MigrationScript> olderChain = scriptsUpTo(olderVersion);
@@ -480,6 +611,44 @@ class ManagedSchemaTextNarrowingTest {
                 "op-b3".getBytes(StandardCharsets.UTF_8),
                 "target-b3".getBytes(StandardCharsets.UTF_8),
                 large100k);
+    }
+
+    private static void seedBatch4Rows(
+            ManagedSchemaJdbcTemplate jdbc,
+            String planJson,
+            String identityJson,
+            String largeMediumtext) {
+        jdbc.update(
+                "INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id,"
+                        + " output_ranges_json, gmt_modified)"
+                        + " VALUES ('tenant', 's-b4', 'TASK', 'stream-b4', '{\"c1:stdout\":[1,2]}', 1)");
+        jdbc.update(
+                "INSERT INTO ma_storage (tenant_id, storage_id, physical_id, registration_state,"
+                        + " storage_kind, registration_revision, registration_json, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', 'st-b4', ?, 'REGISTERED', 'LOCAL', 1,"
+                        + " '{\"identity\":{\"kind\":\"LOCAL\"}}', 1, 1)",
+                "phys-b4".getBytes(StandardCharsets.UTF_8));
+        jdbc.update(
+                "INSERT INTO ma_session_worktree (tenant_id, session_id, workspace_id, storage_id,"
+                        + " physical_id, worktree_id, owner_actor_key, state, revision, plan_json,"
+                        + " identity_json, operation_id, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', 's-b4', 'ws-b4', 'st-b4', ?, ?, 'actor-1', 'READY', 1,"
+                        + " ?, ?, 'op-wt-b4', 1, 1)",
+                "phys-b4".getBytes(StandardCharsets.UTF_8),
+                "w".repeat(32),
+                planJson,
+                identityJson);
+        jdbc.update(
+                "INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id, revision,"
+                        + " gmt_create, record_kind, action_id, action_version, options_json)"
+                        + " VALUES ('tenant', 's-b4', 'action', 'rec-b4', 1, 1, 'ACTION', 'act-b4', 1, ?)",
+                largeMediumtext);
+        jdbc.update(
+                "INSERT INTO ma_client_files_request (tenant_id, session_id, binding_generation, request_id,"
+                        + " payload_json, state, response_json, expires_at, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', 's-b4', 1, 'cf-b4', ?, 'answered', ?, 100, 1, 1)",
+                largeMediumtext,
+                largeMediumtext);
     }
 
     private static void seedOperationWorkSql(

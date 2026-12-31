@@ -5,16 +5,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import {
   EXTERNAL_SHELL_CAPABILITY_DIGEST,
+  WORKSPACE_CAPABILITY_DIGEST,
   WORKSPACE_ACTIVATION_ROUTE,
   WORKSPACE_CONTEXT_CONFIG_REF,
   WORKSPACE_EXECUTION_PROFILE,
@@ -618,6 +620,69 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     expect(body.truncated).toBe(true);
   });
 
+  it('reports only session files leases over managed IPC even with shell enabled', async () => {
+    const gateway = await startMockWorkerGateway();
+    const workspace = await makeTempDir('qwen-pw-ipc-');
+    const agent = new PersonalWorkerAgent({
+      config: {
+        version: 1,
+        serverUrl: gateway.baseUrl,
+        nodeId: 'pw_node_1',
+        deviceToken: gateway.expectedToken,
+        displayName: 'IPC',
+        allowedRoots: [workspace],
+        allowShell: true,
+      },
+      clientVersion: '0.31.0',
+    });
+    const send = vi.fn();
+    const ipc = new EventEmitter();
+    vi.stubEnv('QWEN_MANAGED_WORKER_IPC', '1');
+    vi.stubGlobal(
+      'process',
+      Object.create(process, {
+        connected: { value: true },
+        send: { value: send },
+        on: { value: ipc.on.bind(ipc) },
+        off: { value: ipc.off.bind(ipc) },
+      }),
+    );
+    const running = agent.start();
+    const files = makeBootDocument(workspace, {
+      capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+    });
+    try {
+      await gateway.waitForWelcome(1);
+      for (const boot of [files, makeBootDocument(workspace)]) {
+        expect(
+          (
+            await wsPost(gateway, 'PROVISION', '/provision', {
+              canonicalRoot: workspace,
+              boot,
+            })
+          ).status,
+        ).toBe(200);
+      }
+      ipc.emit('message', 'worker.listFiles');
+      expect(send.mock.lastCall?.[0]).toEqual({
+        type: 'worker.files',
+        leases: [
+          {
+            storageId: files.storageId,
+            leaseId: files.leaseId,
+            runtimeInstanceId: files.runtimeInstanceId,
+          },
+        ],
+      });
+    } finally {
+      await agent.stop();
+      await running;
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+    expect(ipc.listenerCount('message')).toBe(0);
+  });
+
   it('runs full WSS lifecycle: externalStorage provision, file R/W, live PTY terminal, reconnect, cross-agent 4409 takeover + publication:stop-drained auto-retirement', async () => {
     const gateway = await startMockWorkerGateway();
     const workspace = await makeTempDir('qwen-pw-e2e-ws-');
@@ -707,6 +772,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       '/internal/managed-runtime/v2/publication:read',
       '/internal/managed-runtime/v2/publication:renew',
       '/internal/managed-runtime/v2/publication:ack',
+      '/internal/managed-runtime/v2/publication:discard',
       '/internal/managed-runtime/v2/publication:stop-drained',
     ];
     expect(ready.publication?.paths).toEqual(expectedPublicationPaths);

@@ -88,7 +88,7 @@ describe('StatusLineDialog', () => {
     const { lastFrame } = renderDialog({ availableTerminalHeight: 25 });
 
     expect(lastFrame()).toContain('Configure Status Line');
-    expect(lastFrame()).toContain('Type to search');
+    expect(lastFrame()).toContain('/ Search status items…');
     const frame = lastFrame() ?? '';
     expect(frame).toContain('model-with-reasoning');
     expect(frame).toContain('model-only');
@@ -165,7 +165,7 @@ describe('StatusLineDialog', () => {
     );
     act(() => stdin.write('context'));
     await vi.waitFor(() => {
-      expect(lastFrame()).toContain('Type to search');
+      expect(lastFrame()).toContain('/ context');
       expect(lastFrame()).toContain('context-remaining');
       expect(lastFrame()).not.toContain('model-only');
     });
@@ -378,9 +378,9 @@ describe('StatusLineDialog', () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(lastFrame()).toContain('> m');
-    expect(lastFrame()).not.toContain('> mj');
-    expect(lastFrame()).not.toContain('> mk');
+    expect(lastFrame()).toContain('/ m');
+    expect(lastFrame()).not.toContain('/ mj');
+    expect(lastFrame()).not.toContain('/ mk');
   });
 
   it('excludes the separator from search results', async () => {
@@ -395,11 +395,11 @@ describe('StatusLineDialog', () => {
   });
 
   it.each([
-    [16, true],
-    [15, false],
-    [14, false],
-    [13, false],
-    [12, false],
+    [13, true],
+    [12, true],
+    [11, true],
+    [10, false],
+    [9, false],
   ] as const)(
     'uses the expected layout at the %i-row boundary',
     (availableTerminalHeight, hasFullLayout) => {
@@ -449,16 +449,16 @@ describe('StatusLineDialog', () => {
 
     act(() => stdin.write('identifier'));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(lastFrame()).toContain('> identifier');
+    expect(lastFrame()).toContain('/ identifier');
     expect(lastFrame()).toContain('session-id');
     expect(lastFrame()).not.toContain('project-name');
 
-    rerender(renderAt(6));
-    expect(lastFrame()).not.toContain('Type to search');
+    rerender(renderAt(5));
+    expect(lastFrame()).not.toContain('/ Search status items…');
     expect(lastFrame()).toContain('project-name');
 
     rerender(renderAt(18));
-    expect(lastFrame()).toContain('> identifier');
+    expect(lastFrame()).toContain('/ identifier');
     expect(lastFrame()).toContain('session-id');
     expect(lastFrame()).not.toContain('project-name');
   });

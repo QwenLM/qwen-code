@@ -23,7 +23,10 @@ import {
   matchesCommandPattern,
   parseRule,
 } from './rule-parser.js';
-import { splitCommandForRules } from './permission-manager.js';
+import {
+  hasInteriorMonitorComments,
+  splitCommandForRules,
+} from './permission-manager.js';
 import { removeShellLineContinuations } from './shell-command-syntax.js';
 
 const debugLogger = createDebugLogger('PERMISSIONS');
@@ -60,19 +63,19 @@ function isSimpleTrailingHeredoc(redirect: Parser.SyntaxNode): boolean {
   );
   return Boolean(
     parent?.type === 'redirected_statement' &&
-      parent.namedChildren.length === 2 &&
-      body &&
-      redirect.startIndex >= body.endIndex &&
-      start &&
-      !start.isMissing &&
-      end &&
-      !end.isMissing &&
-      end.text.length > 0 &&
-      redirect.children.every((child) =>
-        ['<<', '<<-', 'heredoc_start', 'heredoc_body', 'heredoc_end'].includes(
-          child.type,
-        ),
+    parent.namedChildren.length === 2 &&
+    body &&
+    redirect.startIndex >= body.endIndex &&
+    start &&
+    !start.isMissing &&
+    end &&
+    !end.isMissing &&
+    end.text.length > 0 &&
+    redirect.children.every((child) =>
+      ['<<', '<<-', 'heredoc_start', 'heredoc_body', 'heredoc_end'].includes(
+        child.type,
       ),
+    ),
   );
 }
 
@@ -310,8 +313,11 @@ export async function suggestCommandRules(
   );
   // Cover the selected segments produced by the matcher splitter. This does
   // not certify an enclosing shell wrapper's permission.
-  const covered = required.every((part) =>
-    rules.some((rule) => matchesRule(rule, canonicalTool, part.text)),
+  const plainMonitor = hasInteriorMonitorComments(command, canonicalTool);
+  const covered = required.every(
+    (part) =>
+      (plainMonitor && part.text.startsWith('#')) ||
+      rules.some((rule) => matchesRule(rule, canonicalTool, part.text)),
   );
   return { permissionRules: covered ? permissionRules : [] };
 }
