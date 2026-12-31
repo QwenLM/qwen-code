@@ -233,6 +233,26 @@ describe('BaseLlmClient', () => {
       );
     });
 
+    it('reports the resolved model and usage metadata through onResponse', async () => {
+      const usage = {
+        promptTokenCount: 17,
+        candidatesTokenCount: 3,
+        totalTokenCount: 20,
+      };
+      mockGenerateContent.mockResolvedValue({
+        ...createMockResponseWithFunctionCall({ color: 'blue' }),
+        usageMetadata: usage,
+      });
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'respond_in_schema', args: { color: 'blue' } },
+      ]);
+      const onResponse = vi.fn();
+
+      await client.generateJson({ ...defaultOptions, onResponse });
+
+      expect(onResponse).toHaveBeenCalledWith('test-model', usage);
+    });
+
     it('should respect configuration overrides', async () => {
       await generateJsonWith(
         { color: 'red' },

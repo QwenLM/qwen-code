@@ -61,6 +61,35 @@ describe('runSideQuery', () => {
       );
     });
 
+    it('forwards onResponse from BaseLlmClient.generateJson', async () => {
+      const usage = {
+        promptTokenCount: 17,
+        candidatesTokenCount: 3,
+        totalTokenCount: 20,
+      };
+      const onResponse = vi.fn();
+      vi.mocked(mockBaseLlmClient.generateJson).mockImplementation(
+        async (options) => {
+          options.onResponse?.('resolved-model', usage);
+          return { ok: true };
+        },
+      );
+
+      await runSideQuery<{ ok: boolean }>(mockConfig, {
+        purpose: 'classifier',
+        contents: [{ role: 'user', parts: [{ text: 'q' }] }],
+        schema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' } },
+          required: ['ok'],
+        },
+        abortSignal: abortController.signal,
+        onResponse,
+      });
+
+      expect(onResponse).toHaveBeenCalledWith('resolved-model', usage);
+    });
+
     it('prefers fastModel when available', async () => {
       vi.mocked(mockConfig.getFastModel).mockReturnValue('fast-model');
       vi.mocked(mockBaseLlmClient.generateJson).mockResolvedValue({ ok: true });

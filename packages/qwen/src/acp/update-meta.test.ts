@@ -627,7 +627,7 @@ describe('wrapConnectionWithUpdateMeta', () => {
     expect(raw.updates[1].update).not.toHaveProperty('kind');
   });
 
-  it('leaves metadata-only toolLifecycle frames untouched', async () => {
+  it('leaves metadata-only toolLifecycle and autoApproval frames untouched', async () => {
     const { raw, connection } = setup();
     const lifecycleFrame: SessionNotification = {
       sessionId: ID,
@@ -639,6 +639,24 @@ describe('wrapConnectionWithUpdateMeta', () => {
     };
     await connection.sessionUpdate(lifecycleFrame);
     expect(raw.updates[0]).toBe(lifecycleFrame);
+    const autoApprovalFrame: SessionNotification = {
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-1',
+        _meta: {
+          toolName: 'Bash',
+          autoApproval: {
+            id: '2f000000-0000-4000-8000-000000000004',
+            source: 'classifier',
+            result: 'approved',
+            stages: [],
+          },
+        },
+      },
+    };
+    await connection.sessionUpdate(autoApprovalFrame);
+    expect(raw.updates[1]).toBe(autoApprovalFrame);
   });
 
   it('does not synthesize requestPermission on connections that omit it and maps shell/NotebookRead kinds', async () => {

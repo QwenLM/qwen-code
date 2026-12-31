@@ -239,8 +239,10 @@ import {
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
 import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
-import { createAutoApprovalReviews } from './auto-approval-scheduler.js';
-import type { AutoApprovalReview } from '../permissions/auto-approval.js';
+import {
+  AutoApprovalReviews,
+  type AutoApprovalReview,
+} from '../permissions/auto-approval.js';
 import type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 export type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 import {
@@ -1528,12 +1530,9 @@ function withPostToolBatchStop(
       ? { ...baseResponse, executionStatus }
       : baseResponse;
   calls[calls.length - 1] = {
+    ...lastCall,
     status: 'error',
-    request: lastCall.request,
-    tool: lastCall.tool,
     response,
-    startTime: lastCall.startTime,
-    durationMs: lastCall.durationMs,
     outcome: undefined,
   } as ErroredToolCall;
   return calls;
@@ -6567,7 +6566,7 @@ export class CoreToolScheduler {
     );
   }
 
-  private readonly autoReviews = createAutoApprovalReviews(() =>
+  private readonly autoReviews = new AutoApprovalReviews(() =>
     this.notifyToolCallsUpdate(),
   );
 

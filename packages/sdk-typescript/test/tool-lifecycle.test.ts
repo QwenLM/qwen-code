@@ -92,6 +92,84 @@ describe('tool lifecycle', () => {
       }),
     ).toHaveLength(1);
   });
+  it('keeps metadata-only autoApproval frames out of cards and attaches them on create', () => {
+    const autoApproval = {
+      id: '2f000000-0000-4000-8000-000000000003',
+      source: 'classifier',
+      result: 'approved',
+      stages: [],
+    };
+    const metadata = normalizeDaemonEvent({
+      id: 1,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c',
+          _meta: { toolName: 'shell', autoApproval },
+        },
+      },
+    });
+    expect(metadata).toEqual([
+      expect.objectContaining({
+        type: 'tool.update',
+        toolCallId: 'c',
+        toolName: 'shell',
+        autoApproval,
+        nameOnly: true,
+      }),
+    ]);
+    expect(
+      reduceDaemonTranscriptEvents(createDaemonTranscriptState(), metadata)
+        .blocks,
+    ).toHaveLength(0);
+
+    const text = (id: number, value: string) =>
+      normalizeDaemonEvent({
+        id,
+        v: 1,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: value },
+          },
+        },
+      });
+    const create = normalizeDaemonEvent({
+      id: 4,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c',
+          status: 'in_progress',
+          kind: 'execute',
+          title: 'Run shell',
+        },
+      },
+    });
+    const state = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
+      ...text(2, 'before '),
+      ...metadata,
+      ...text(3, 'after'),
+      ...create,
+    ]);
+    expect(
+      state.blocks.filter((block) => block.kind === 'assistant'),
+    ).toHaveLength(1);
+    expect(state.blocks.filter((block) => block.kind === 'tool')).toEqual([
+      expect.objectContaining({
+        toolCallId: 'c',
+        status: 'in_progress',
+        toolName: 'shell',
+        autoApproval,
+      }),
+    ]);
+  });
+
   it('names a status-bearing frame from the lifecycle metadata alone', () => {
     const events = normalizeDaemonEvent({
       id: 1,
