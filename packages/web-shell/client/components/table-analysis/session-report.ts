@@ -50,6 +50,17 @@ export interface ReportTarget {
   sessionId: string;
   isCurrent: () => boolean;
 }
+export type ReportPublicationReview = Awaited<
+  ReturnType<ReportTarget['api']['prepare']>
+>;
+export type ReportPublicationOutcome = Awaited<
+  ReturnType<ReportTarget['api']['publish']>
+>;
+export interface PublishedReport {
+  revision: number;
+  destination: ReportPublicationReview['destination'];
+  outcome: ReportPublicationOutcome;
+}
 export const reportLabels = {
   en: ['Session report', 'Add to session report', 'Text'],
   'zh-CN': ['会话报表', '添加到会话报表', '文本'],

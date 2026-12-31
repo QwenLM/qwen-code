@@ -10,10 +10,14 @@ import { writeClipboardText } from '../../utils/clipboard';
 import { Button } from '../ui/button';
 import { chartMessages } from './messages';
 import { publicationMessages } from './publication-messages';
-import type { Block, ReportTarget } from './session-report';
+import type {
+  Block,
+  PublishedReport,
+  ReportPublicationReview,
+  ReportTarget,
+} from './session-report';
 
-type Review = Awaited<ReturnType<ReportTarget['api']['prepare']>>;
-type Outcome = Awaited<ReturnType<ReportTarget['api']['publish']>>;
+type Review = ReportPublicationReview;
 type Busy = 'prepare' | 'publish' | undefined;
 
 function validDestination({ destination, publicationId }: Review) {
@@ -31,6 +35,82 @@ function validDestination({ destination, publicationId }: Review) {
   );
 }
 
+function publicationLink({ destination, outcome }: PublishedReport) {
+  return outcome.status === 'published' &&
+    destination.target === 'oss' &&
+    outcome.url === `${destination.id}/${outcome.publicationId}/index.html`
+    ? outcome.url
+    : undefined;
+}
+
+export function ReportPublicationResult({
+  target: { isCurrent },
+  publication,
+}: {
+  target: ReportTarget;
+  publication: PublishedReport;
+}) {
+  const { language, t } = useI18n();
+  const m = publicationMessages[language];
+  const [copied, flashCopied] = useCopiedFlash();
+  const [copyFailed, setCopyFailed] = useState(false);
+  const { destination, outcome } = publication;
+  const link = publicationLink(publication);
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-2 text-sm [overflow-wrap:anywhere]">
+      <p>
+        <bdi>
+          {destination.id}
+          {destination.target === 'local' &&
+            outcome.status === 'published' &&
+            `/${outcome.publicationId}/index.html`}
+        </bdi>
+      </p>
+      <strong
+        className={
+          destination.visibility === 'public-read'
+            ? 'text-destructive'
+            : undefined
+        }
+      >
+        {m[destination.visibility]}
+      </strong>
+      {outcome.status === 'published' && (
+        <>
+          <p role="status">{m[outcome.registration]}</p>
+          {link ? (
+            <>
+              <bdi className="select-all">{link}</bdi>
+              <Button
+                variant="outline"
+                className="justify-self-start"
+                onClick={() => {
+                  if (!isCurrent()) return;
+                  setCopyFailed(false);
+                  void writeClipboardText(link).then(flashCopied, () =>
+                    setCopyFailed(true),
+                  );
+                }}
+              >
+                {m.copy}
+              </Button>
+              <span role="status">
+                {copyFailed
+                  ? t('trajectory.inspector.copyFailed')
+                  : copied
+                    ? t('code.copied')
+                    : ''}
+              </span>
+            </>
+          ) : (
+            destination.target === 'oss' && <p role="alert">{m.unsafe}</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ReportPublication({
   target: { api, sessionId, isCurrent },
   revision,
@@ -39,9 +119,11 @@ export function ReportPublication({
   paused,
   disabled,
   busy,
+  hasCurrentPublication,
   setBusy,
   showPreview,
   onFailure,
+  onPublished,
 }: {
   target: ReportTarget;
   revision: number;
@@ -50,15 +132,16 @@ export function ReportPublication({
   paused: boolean;
   disabled: boolean;
   busy: Busy;
+  hasCurrentPublication: boolean;
   setBusy: (value: Busy) => void;
   showPreview: (html: string) => void;
   onFailure: (err: unknown) => void;
+  onPublished: (publication: PublishedReport) => void;
 }) {
   const { language, t } = useI18n();
   const m = publicationMessages[language];
   const c = chartMessages[language];
   const [review, setReview] = useState<Review>();
-  const [result, setResult] = useState<Outcome>();
   const [notice, setNotice] = useState<
     | 'expired'
     | 'forbidden'
@@ -67,8 +150,6 @@ export function ReportPublication({
     | 'unsafe'
     | 'prepareFailed'
   >();
-  const [copied, flashCopied] = useCopiedFlash();
-  const [copyFailed, setCopyFailed] = useState(false);
   const pending = useRef(false);
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -76,13 +157,13 @@ export function ReportPublication({
       panel.current?.focus();
   }, [busy, review, notice]);
   useLayoutEffect(() => {
-    if (paused && busy !== 'publish' && !result) {
+    if (paused && busy !== 'publish') {
       setReview(undefined);
       if (busy === 'prepare') pending.current = false;
     }
-  }, [paused, busy, result]);
+  }, [paused, busy]);
   useEffect(() => {
-    if (!review || busy || result || notice === 'unknown') return;
+    if (!review || busy || notice === 'unknown') return;
     const remaining = review.expiresAt - Date.now();
     if (remaining <= 0 || remaining > 2 ** 31 - 1) return;
     const timer = setTimeout(() => {
@@ -90,9 +171,9 @@ export function ReportPublication({
       setNotice('expired');
     }, remaining);
     return () => clearTimeout(timer);
-  }, [review, busy, result, notice]);
+  }, [review, busy, notice]);
 
-  async function run() {
+  async function run(forcePrepare = false) {
     if (
       paused ||
       disabled ||
@@ -102,11 +183,13 @@ export function ReportPublication({
       !isCurrent()
     )
       return;
+    const publishReview = forcePrepare ? undefined : review;
     pending.current = true;
-    setBusy(review ? 'publish' : 'prepare');
+    setBusy(publishReview ? 'publish' : 'prepare');
     setNotice(undefined);
+    if (forcePrepare) setReview(undefined);
     try {
-      if (!review) {
+      if (!publishReview) {
         const next = await api.prepare(sessionId, revision, { signal });
         if (signal.aborted || !isCurrent() || !pending.current) return;
         if (next.revision !== revision) return onFailure({ status: 409 });
@@ -115,7 +198,7 @@ export function ReportPublication({
         showPreview(next.html);
         setReview(next);
       } else {
-        const { publicationId } = review;
+        const { publicationId } = publishReview;
         const outcome = await api.publish(
           sessionId,
           { publicationId, revision, confirmed: true },
@@ -125,9 +208,14 @@ export function ReportPublication({
         if (
           outcome.publicationId === publicationId &&
           outcome.status === 'published'
-        )
-          setResult(outcome);
-        else setNotice('unknown');
+        ) {
+          onPublished({
+            revision: publishReview.revision,
+            destination: publishReview.destination,
+            outcome,
+          });
+          setReview(undefined);
+        } else setNotice('unknown');
       }
     } catch (err) {
       if (signal.aborted || !isCurrent() || !pending.current) return;
@@ -139,7 +227,7 @@ export function ReportPublication({
       } else if (status === 422) {
         setReview(undefined);
         setNotice('credential');
-      } else if (review) {
+      } else if (publishReview) {
         if (status === 409) {
           setReview(undefined);
           setNotice('expired');
@@ -157,12 +245,6 @@ export function ReportPublication({
 
   const destination = review?.destination;
   const isPublic = destination?.visibility === 'public-read';
-  const link =
-    result?.status === 'published' &&
-    destination?.target === 'oss' &&
-    result.url === `${destination.id}/${result.publicationId}/index.html`
-      ? result.url
-      : undefined;
   return (
     <section
       ref={panel}
@@ -174,17 +256,12 @@ export function ReportPublication({
       {review && destination && (
         <>
           <p>
-            <bdi>
-              {destination.id}
-              {result &&
-                destination.target === 'local' &&
-                `/${result.publicationId}/index.html`}
-            </bdi>
+            <bdi>{destination.id}</bdi>
           </p>
           <strong className={isPublic ? 'text-destructive' : undefined}>
             {m[destination.visibility]}
           </strong>
-          {!result && !busy && notice !== 'unknown' && (
+          {!busy && notice !== 'unknown' && (
             <>
               <p>{m.review}</p>
               {review.checks.sensitiveHeader && <strong>{m.header}</strong>}
@@ -215,51 +292,38 @@ export function ReportPublication({
         <p role="status">
           {busy === 'publish' ? m.publishing : t('managed.loading')}
         </p>
-      ) : result?.status === 'published' ? (
-        <>
-          <p role="status">{m[result.registration]}</p>
-          {link ? (
-            <>
-              <bdi className="select-all">{link}</bdi>
-              <Button
-                variant="outline"
-                className="justify-self-start"
-                onClick={() => {
-                  if (!isCurrent()) return;
-                  setCopyFailed(false);
-                  void writeClipboardText(link).then(flashCopied, () =>
-                    setCopyFailed(true),
-                  );
-                }}
-              >
-                {m.copy}
-              </Button>
-              <span role="status">
-                {copyFailed
-                  ? t('trajectory.inspector.copyFailed')
-                  : copied
-                    ? t('code.copied')
-                    : ''}
-              </span>
-            </>
-          ) : (
-            destination?.target === 'oss' && <p role="alert">{m.unsafe}</p>
-          )}
-        </>
       ) : (
-        notice !== 'unknown' &&
-        notice !== 'forbidden' && (
+        notice !== 'forbidden' &&
+        !hasCurrentPublication && (
           <div className="flex flex-wrap gap-2">
             <Button
-              key={review ? 'confirm' : 'prepare'}
+              key={
+                notice === 'unknown'
+                  ? 'review-again'
+                  : review
+                    ? 'confirm'
+                    : 'prepare'
+              }
               className="h-auto min-h-9 max-w-full whitespace-normal"
               disabled={paused || disabled}
-              variant={isPublic ? 'destructive' : 'outline'}
-              onClick={() => void run()}
+              variant={
+                notice === 'unknown'
+                  ? 'outline'
+                  : isPublic
+                    ? 'destructive'
+                    : 'outline'
+              }
+              onClick={() => void run(notice === 'unknown')}
             >
-              {review ? (isPublic ? m.publicConfirm : m.confirm) : m.prepare}
+              {notice === 'unknown'
+                ? m.prepare
+                : review
+                  ? isPublic
+                    ? m.publicConfirm
+                    : m.confirm
+                  : m.prepare}
             </Button>
-            {review && (
+            {review && notice !== 'unknown' && (
               <Button
                 variant="ghost"
                 disabled={paused || disabled}

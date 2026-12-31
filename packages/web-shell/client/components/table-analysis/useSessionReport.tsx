@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { lazy, Suspense, useState } from 'react';
-import type { Block, ReportTarget } from './session-report';
+import type { Block, PublishedReport, ReportTarget } from './session-report';
 
 const Editor = lazy(() => import('./SessionReport'));
 
@@ -17,7 +17,11 @@ export function useSessionReport(
     owner: ReportTarget & { cwd: string };
     blocks: Block[];
   }>();
+  const [publications, setPublications] = useState<
+    Record<string, PublishedReport>
+  >({});
   const owner = request?.owner;
+  const ownerKey = owner ? `${owner.sessionId}\0${owner.cwd}` : undefined;
   const current =
     owner &&
     owner.api === target?.api &&
@@ -46,6 +50,14 @@ export function useSessionReport(
             target={owner}
             paused={paused}
             additions={request.blocks}
+            publication={ownerKey ? publications[ownerKey] : undefined}
+            onPublished={(publication) => {
+              if (!ownerKey) return;
+              setPublications((previous) => ({
+                ...previous,
+                [ownerKey]: publication,
+              }));
+            }}
             close={() => setRequest(undefined)}
           />
         </Suspense>

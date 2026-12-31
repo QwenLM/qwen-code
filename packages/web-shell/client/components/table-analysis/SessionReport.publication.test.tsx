@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTableChartHarness } from '../../test/tableChartHarness';
 import { ReportPublication } from './ReportPublication';
 import SessionReport from './SessionReport';
+import { useSessionReport } from './useSessionReport';
 import type { ReportDocumentV1, ReportTarget } from './session-report';
 
 const h = createTableChartHarness();
@@ -53,6 +54,14 @@ afterEach(() => {
 const mount = () =>
   h.render(<SessionReport target={target} additions={[]} close={close} />);
 const title = () => h.portal.querySelector('input')!;
+const input = (value: string) =>
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(title(), value);
+    title().dispatchEvent(new Event('input', { bubbles: true }));
+  });
 const tick = async (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -109,6 +118,7 @@ it('shows confirmation when the browser clock is ahead of Serve', async () => {
   prepare.mockResolvedValueOnce({ ...prepared(), expiresAt: 10_000_000 });
   publish.mockResolvedValueOnce(published);
   await click(review);
+  await tick(1);
   expect(h.portal.textContent).toContain(confirm);
   expect(h.portal.querySelector('iframe')).not.toBeNull();
   await click(confirm);
@@ -257,6 +267,7 @@ it('drops a late preparation after ownership changes', async () => {
 it('does not render a late direct publish result after ownership is lost', async () => {
   let current = true;
   const publishOnce = vi.fn();
+  const onPublished = vi.fn();
   const pending = Promise.withResolvers<typeof published>();
   publishOnce.mockReturnValueOnce(pending.promise);
   const owner: ReportTarget = {
@@ -280,9 +291,11 @@ it('does not render a late direct publish result after ownership is lost', async
       paused={false}
       disabled={false}
       busy={undefined}
+      hasCurrentPublication={false}
       setBusy={vi.fn()}
       showPreview={vi.fn()}
       onFailure={vi.fn()}
+      onPublished={onPublished}
     />,
   );
   const clickDirect = async (label: string) =>
@@ -298,8 +311,7 @@ it('does not render a late direct publish result after ownership is lost', async
   await clickDirect(confirm);
   current = false;
   await act(async () => pending.resolve(published));
-  expect(h.host.textContent).not.toContain('Registered only');
-  expect(h.host.textContent).not.toContain(published.url);
+  expect(onPublished).not.toHaveBeenCalled();
 });
 
 it('drops a late publish result after ownership changes', async () => {
@@ -400,4 +412,108 @@ it('shows copied feedback briefly and restarts it after reset', async () => {
   await click('Copy link');
   expect(h.portal.textContent).toContain('Copied!');
   expect(writeText).toHaveBeenCalledTimes(2);
+});
+it('keeps a published link through edits and updates it on a new publication', async () => {
+  await mount();
+  vi.useFakeTimers();
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce(published);
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain(published.url);
+  input('Changed title');
+  expect(h.portal.textContent).toContain(published.url);
+  expect(h.portal.textContent).not.toContain(confirm);
+  await tick(500);
+  expect(h.portal.textContent).toContain(published.url);
+  expect(put).toHaveBeenCalledTimes(1);
+  expect(
+    [...h.portal.querySelectorAll('button')].some(
+      (b) => b.textContent === review,
+    ),
+  ).toBe(true);
+  const nextPublicationId = 'pub2';
+  prepare.mockResolvedValueOnce({
+    ...prepared(),
+    revision: 4,
+    publicationId: nextPublicationId,
+  });
+  publish.mockResolvedValueOnce({
+    ...published,
+    publicationId: nextPublicationId,
+    url: `${destination.id}/${nextPublicationId}/index.html`,
+  });
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain(
+    `${destination.id}/${nextPublicationId}/index.html`,
+  );
+  expect(h.portal.textContent).not.toContain(published.url);
+});
+
+it('keeps a published link after closing and reopening the dialog', async () => {
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce(published);
+  function Host() {
+    const report = useSessionReport({ ...target, cwd: '/test' }, false);
+    return (
+      <>
+        <button onClick={report.openFromHeader}>Open report</button>
+        {report.editor}
+      </>
+    );
+  }
+  await h.render(<Host />);
+  await act(async () => {
+    h.host.querySelector('button')!.click();
+    await import('./SessionReport');
+  });
+  await vi.waitFor(() =>
+    expect(h.portal.querySelector('input')).not.toBeNull(),
+  );
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain(published.url);
+  const closeButton = h.portal.querySelector<HTMLButtonElement>(
+    '[data-slot="dialog-close"]',
+  )!;
+  await act(async () => closeButton.click());
+  expect(h.portal.querySelector('[data-web-shell-session-report]')).toBeNull();
+  await act(async () => h.host.querySelector('button')!.click());
+  await vi.waitFor(() =>
+    expect(
+      h.portal.querySelector('[data-web-shell-session-report]'),
+    ).not.toBeNull(),
+  );
+  expect(h.portal.textContent).toContain(published.url);
+});
+
+it('keeps the destination visible and offers review again after an unknown outcome', async () => {
+  await mount();
+  vi.useFakeTimers();
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce({ publicationId: 'pub', status: 'unknown' });
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain(
+    'Publication outcome unknown. Check the destination before publishing again.',
+  );
+  expect(h.portal.textContent).toContain(destination.id);
+  expect(h.portal.textContent).not.toContain('Check the scope and data');
+  expect(h.portal.textContent).not.toContain('Confirm before');
+  expect(
+    [...h.portal.querySelectorAll('button')].filter(
+      (b) => b.textContent === review,
+    ),
+  ).toHaveLength(1);
+  await tick(60000);
+  expect(h.portal.textContent).toContain(
+    'Publication outcome unknown. Check the destination before publishing again.',
+  );
+  expect(h.portal.textContent).not.toContain('Confirmation expired or invalid');
+  expect(h.portal.textContent).toContain(destination.id);
+  prepare.mockResolvedValueOnce({ ...prepared(), publicationId: 'pub2' });
+  await click(review);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(h.portal.textContent).toContain(confirm);
 });
