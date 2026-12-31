@@ -3211,7 +3211,9 @@ export function createManager(config, dependencies = {}) {
         retiredPools.add(poolId);
       }
     }
-    if (fleet) retiredPools.delete(config.poolId);
+    // A standalone manager can reuse the previous fleet's pool ID. A fleet
+    // recovery probe without a marker, however, has no active pool yet.
+    if (fleet || !dependencies.fleetNodeId) retiredPools.delete(config.poolId);
     // A shared log directory may also hold diagnostics from unrelated pools.
     if (retiredPools.size) {
       await assertStillOwner();

@@ -174,6 +174,42 @@ test('a cleanup probe leaves an unmarked state directory unclaimed', async (t) =
   });
 });
 
+test('an unmarked fleet cleanup probe does not reactivate a retired pool', async (t) => {
+  const f = await fixture(t);
+  const fleet = () => createManager(f.config, { ...f, fleetNodeId: 'worker' });
+  const marker = join(f.config.stateDir, 'fleet-pool.json');
+  const archive = join(f.config.stateDir, 'retired-fleet-pools.json');
+  await fleet().cycle(1);
+  const { poolId } = JSON.parse(await readFile(marker, 'utf8'));
+  await writeFile(
+    join(f.config.logDir, 'qwen-' + poolId + '-1-orphan-container.log'),
+    'diagnostic',
+  );
+  await createManager(f.config, f).start({ cleanupOnly: true });
+  await fleet().start({ cleanupOnly: true });
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(archive, 'utf8')), [poolId]);
+});
+
+test('standalone takeover keeps its own active pool out of retired diagnostics', async (t) => {
+  const f = await fixture(t);
+  const poolId = 'fleet-' + 'a'.repeat(32);
+  const older = 'fleet-' + 'b'.repeat(32);
+  const marker = join(f.config.stateDir, 'fleet-pool.json');
+  const archive = join(f.config.stateDir, 'retired-fleet-pools.json');
+  await writeFile(
+    marker,
+    JSON.stringify({ repo: f.config.repo, poolId, retiredPools: [older] }),
+  );
+  for (const id of [poolId, older])
+    await writeFile(
+      join(f.config.logDir, 'qwen-' + id + '-1-orphan-container.log'),
+      'diagnostic',
+    );
+  await createManager({ ...f.config, poolId }, f).start({ cleanupOnly: true });
+  assert.deepEqual(JSON.parse(await readFile(archive, 'utf8')), [older]);
+});
+
 test('standalone restarts prune only diagnostics inherited from the previous fleet', async (t) => {
   const f = await fixture(t);
   const poolId = 'fleet-' + 'a'.repeat(32);
