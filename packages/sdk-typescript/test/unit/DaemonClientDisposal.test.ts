@@ -8,6 +8,10 @@ import { getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 import { DaemonTransportClosedError } from '../../src/daemon/DaemonTransport.js';
+import {
+  capabilityResponse,
+  recordingFetch,
+} from './daemon-standalone-test-helpers.js';
 
 function uploadLargeAttachment(client: DaemonClient) {
   return client.uploadSessionAttachment(
@@ -326,6 +330,41 @@ describe('DaemonClient disposal', () => {
       expect(fetch).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects standalone creation when disposed during capability discovery', async () => {
+    const { fetch, calls } = recordingFetch(() => {
+      client.dispose();
+      return capabilityResponse();
+    });
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+    await expect(client.createStandaloneSession()).rejects.toBeInstanceOf(
+      DaemonTransportClosedError,
+    );
+    expect(calls).toMatchObject([
+      { method: 'GET', url: 'http://daemon/capabilities' },
+    ]);
+  });
+
+  it('keeps an uncertain outcome when the transport closes during the creation POST', async () => {
+    const closed = new DaemonTransportClosedError();
+    const { fetch, calls } = recordingFetch(({ method }) => {
+      if (method === 'GET') return capabilityResponse();
+      client.dispose();
+      throw closed;
+    });
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+    await expect(client.createStandaloneSession()).rejects.toMatchObject({
+      name: 'DaemonStandaloneCreationOutcomeUnknownError',
+      originalError: closed,
+      recovery: { state: 'unknown' },
+    });
+    expect(calls).toMatchObject([
+      { method: 'GET', url: 'http://daemon/capabilities' },
+      { method: 'POST', url: 'http://daemon/standalone/sessions' },
+    ]);
+  });
 
   it('preserves a closed transport error during attachment capability discovery', async () => {
     const fetch = vi.fn().mockRejectedValue(new DaemonTransportClosedError());

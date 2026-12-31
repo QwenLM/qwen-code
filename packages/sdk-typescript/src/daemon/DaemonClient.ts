@@ -3760,6 +3760,8 @@ export class DaemonClient {
     const sessionId = (
       requestedSessionId ?? createDaemonRequestId()
     ).toLowerCase();
+    // A client disposed during preflight has no creation POST to recover.
+    this.assertOpen();
     let session: DaemonStandaloneSession;
     try {
       const response = await this.jsonRequest<unknown>(
