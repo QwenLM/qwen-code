@@ -87,10 +87,36 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
 
     await session.idle(5000);
     const finalScreen = await session.screen();
-    const afterPrompt = finalScreen.slice(
-      finalScreen.lastIndexOf('Cron: PONG7742'),
-    );
-    expect(afterPrompt).toContain('◆');
+    const cronNotification = 'Cron: PONG7742';
+    const cronIdx = finalScreen.lastIndexOf(cronNotification);
+    expect(cronIdx).toBeGreaterThanOrEqual(0);
+    const afterLines = finalScreen
+      .slice(cronIdx + cronNotification.length)
+      .split('\n');
+    let composerTop = afterLines.length;
+    for (let i = afterLines.length - 3; i >= 0; i--) {
+      if (
+        /^\s*─{20,}/.test(afterLines[i]) &&
+        /^\s*─{20,}/.test(afterLines[i + 2])
+      ) {
+        composerTop = i;
+        break;
+      }
+    }
+    if (composerTop === afterLines.length) {
+      const firstRule = afterLines.findIndex((line) => /^\s*─{20,}/.test(line));
+      if (firstRule >= 0) composerTop = firstRule;
+    }
+    // Assistant turns no longer render a leading `◆` glyph; verify the model
+    // emitted response text between the fired cron prompt and the composer.
+    const replyLines = afterLines
+      .slice(0, composerTop)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !/^[∴∵]/.test(line));
+    expect(
+      replyLines.length,
+      `expected assistant reply after "${cronNotification}". Screen:\n${finalScreen}`,
+    ).toBeGreaterThan(0);
   });
 
   it('user input takes priority over cron', { timeout: 480_000 }, async () => {
