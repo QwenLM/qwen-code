@@ -10,6 +10,7 @@ import {
   coreEvents,
   type RetryAttemptPayload,
 } from '@qwen-code/core';
+import type { DaemonNotificationSender } from './child-protocol.js';
 import { normalizeSessionId } from './session-id.js';
 
 export interface RetryStatusThreadEvent {
@@ -23,10 +24,7 @@ export interface RetryStatusHost {
   isDaemonChild(): boolean;
   isLive(sessionId: string): boolean;
   isTurnCommand?(sessionId: string, commandUuid?: string): boolean;
-  extNotification?: (
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<void>;
+  extNotification?: DaemonNotificationSender;
   now?: () => number;
 }
 
