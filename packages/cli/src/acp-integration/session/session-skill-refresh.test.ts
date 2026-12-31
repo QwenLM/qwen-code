@@ -9,6 +9,8 @@ import {
   mockClient,
   mockConfig,
   session,
+  mockSettings,
+  setTestSession,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
+import { Session } from './Session.js';
 import { SkillCommandLoader } from '../../services/SkillCommandLoader.js';
 
 describe('Session skill refresh', () => {
@@ -49,7 +52,18 @@ describe('Session skill refresh', () => {
     });
     writeSkill('Original', 'path');
     await manager.refreshCache();
+    session.dispose();
+    setTestSession(
+      new Session('test-session-id', mockConfig, mockClient, mockSettings),
+    );
+    session.deferAutomaticWorkUntilCwdRestore();
     await session.sendAvailableCommandsUpdate();
+    expect(getAvailableCommandsSpy).not.toHaveBeenCalled();
+    const publish = vi.spyOn(session, 'sendAvailableCommandsUpdate');
+    session.releaseAutomaticWorkAfterCwdRestore();
+    expect(publish).toHaveBeenCalledTimes(1);
+    await publish.mock.results[0].value;
+    publish.mockClear();
     const updates = vi.mocked(mockClient.sessionUpdate);
     expect(updates.mock.calls[0][0].update).toMatchObject({
       availableCommands: [
@@ -57,9 +71,8 @@ describe('Session skill refresh', () => {
       ],
     });
 
-    const publish = vi.spyOn(session, 'sendAvailableCommandsUpdate');
     writeSkill('Updated', 'target');
-    await manager.refreshCache();
+    await manager.refreshCache({ fromWatcher: true });
     expect(publish).toHaveBeenCalledTimes(1);
     await publish.mock.results[0].value;
     expect(updates).toHaveBeenCalledTimes(2);
@@ -71,9 +84,17 @@ describe('Session skill refresh', () => {
       ],
     });
 
+    await manager.refreshCache();
+    await session.refreshSkillsFromSettings({
+      reloadSettings: false,
+      notifyConfigChanged: false,
+    });
+    expect(getAvailableCommandsSpy).toHaveBeenCalledTimes(3);
+    expect(updates).toHaveBeenCalledTimes(2);
+
     session.dispose();
     writeSkill('After close', 'other');
-    await manager.refreshCache();
+    await manager.refreshCache({ fromWatcher: true });
     expect(publish).toHaveBeenCalledTimes(1);
   });
 });

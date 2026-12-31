@@ -2306,6 +2306,7 @@ export class Session implements SessionContext {
   private workflowModeUpdateQueue: Promise<void> = Promise.resolve();
   private availableCommandsUpdateTail: Promise<void> = Promise.resolve();
   private lastSuccessfulAvailableCommandsHash?: string;
+  private availableCommandsDeferred = false;
   private unsubscribeRequestLifecycle?: () => void;
   private unsubscribeHookBusChange?: () => void;
   private unsubscribeHookProgress?: () => void;
@@ -2630,6 +2631,13 @@ export class Session implements SessionContext {
       .setApprovalRequestCallback((entry, approval, rawArgs, signal) =>
         this.#requestWorkflowApproval(entry, approval, rawArgs, signal),
       );
+    // Explicit refreshes already publish commands. Discovery itself also
+    // notifies skill listeners, so only react to filesystem changes here.
+    this.unsubscribeSkillChange = config
+      .getSkillManager?.()
+      ?.addChangeListener?.((options) => {
+        if (options?.fromWatcher) void this.sendAvailableCommandsUpdate();
+      });
   }
 
   #bindGoalRuntime(): void {
@@ -4398,6 +4406,7 @@ export class Session implements SessionContext {
     if (!this.cwdRestorePending) return;
     this.cwdRestorePending = false;
     if (this.disposed) return;
+    if (this.availableCommandsDeferred) void this.sendAvailableCommandsUpdate();
     this.#activeWorkChanged();
     this.startCronScheduler();
     void this.#drainGoalQueue();
@@ -5822,6 +5831,7 @@ export class Session implements SessionContext {
       if (admissionCancellation.aborted) cancelPendingSend();
     }
     this.pendingPrompt = pendingSend;
+    if (this.availableCommandsDeferred) void this.sendAvailableCommandsUpdate();
     this.pendingPromptAdmissionSignal = admissionCancellation;
     const releasePendingSend = () => {
       admissionCancellation?.removeEventListener('abort', cancelPendingSend);
@@ -12537,12 +12547,9 @@ export class Session implements SessionContext {
 
   private sendAvailableCommandsUpdateOrThrow(): Promise<void> {
     const pending = this.availableCommandsUpdateTail.then(async () => {
-      if (this.disposed || this.#isAutomaticWorkHeld()) return;
-      this.unsubscribeSkillChange ??= this.config
-        .getSkillManager()
-        ?.addCacheRefreshListener?.(() => {
-          void this.sendAvailableCommandsUpdate();
-        });
+      if (this.disposed) return;
+      this.availableCommandsDeferred = this.#isAutomaticWorkHeld();
+      if (this.availableCommandsDeferred) return;
       const { availableCommands, availableSkills, availableSkillDetails } =
         await this.buildAvailableCommandsSnapshot();
       if (this.disposed || this.#isAutomaticWorkHeld()) return;

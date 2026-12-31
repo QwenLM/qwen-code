@@ -97,6 +97,11 @@ export function watcherIgnored(
   return filePath.split(path.sep).includes('.git');
 }
 
+interface SkillChangeOptions {
+  throwOnError?: boolean;
+  fromWatcher?: boolean;
+}
+
 /**
  * Manages skill configurations stored as directories containing SKILL.md files.
  * Provides discovery, parsing, validation, and caching for skills.
@@ -108,7 +113,7 @@ export class SkillManager {
   // `Promise.resolve().then(listener)` runtime adapter to swallow the
   // mismatch silently.
   private readonly changeListeners: Set<
-    (options?: { throwOnError?: boolean }) => void | Promise<void>
+    (options?: SkillChangeOptions) => void | Promise<void>
   > = new Set();
   // One-shot signal: when true, the *next* `notifyChangeListeners()` run
   // will tell `slashCommandProcessor`'s reload-listener (and any other
@@ -152,23 +157,12 @@ export class SkillManager {
    * @returns A function to remove the listener.
    */
   addChangeListener(
-    listener: (options?: { throwOnError?: boolean }) => void | Promise<void>,
+    listener: (options?: SkillChangeOptions) => void | Promise<void>,
   ): () => void {
     this.changeListeners.add(listener);
     return () => {
       this.changeListeners.delete(listener);
     };
-  }
-
-  // Command discovery itself calls notifyConfigChanged. Only a newly
-  // committed cache should trigger another command discovery.
-  addCacheRefreshListener(listener: () => void): () => void {
-    let previous = this.skillsCache;
-    return this.addChangeListener(() => {
-      if (this.skillsCache === previous) return;
-      previous = this.skillsCache;
-      listener();
-    });
   }
 
   /**
@@ -236,9 +230,9 @@ export class SkillManager {
    * `allSettled` (not `Promise.all`) so a single listener throwing
    * still lets the others finish.
    */
-  private async notifyChangeListeners(options?: {
-    throwOnError?: boolean;
-  }): Promise<void> {
+  private async notifyChangeListeners(
+    options?: SkillChangeOptions,
+  ): Promise<void> {
     // Cap each listener at 30s. Without this, a hung listener (e.g.
     // `SkillTool.refreshSkills` blocked on a slow skill reload) would
     // permanently stall
@@ -500,11 +494,12 @@ export class SkillManager {
   /**
    * Refreshes the skills cache by loading all skills from disk.
    */
-  async refreshCache(options?: {
-    throwOnError?: boolean;
-    reuseDiscovery?: boolean;
-    preserveActivations?: boolean;
-  }): Promise<void> {
+  async refreshCache(
+    options?: SkillChangeOptions & {
+      reuseDiscovery?: boolean;
+      preserveActivations?: boolean;
+    },
+  ): Promise<void> {
     debugLogger.info('Refreshing skills cache...');
     const skillsCache = new Map<SkillLevel, SkillConfig[]>();
     this.parseErrors.clear();
@@ -796,6 +791,7 @@ export class SkillManager {
     await this.refreshCache({
       reuseDiscovery: true,
       preserveActivations: true,
+      fromWatcher: true,
     });
     if (!this.watchStarted || this.watchGeneration !== generation) {
       return;
@@ -1715,11 +1711,13 @@ export class SkillManager {
       const generation = this.watchGeneration;
       // Stat-validated reuse keeps unchanged provider/bundled dirs from being
       // re-parsed across every live session watching the same root.
-      void this.refreshCache({ reuseDiscovery: true }).then(() => {
-        if (this.watchStarted && this.watchGeneration === generation) {
-          this.updateWatchersFromCache();
-        }
-      });
+      void this.refreshCache({ reuseDiscovery: true, fromWatcher: true }).then(
+        () => {
+          if (this.watchStarted && this.watchGeneration === generation) {
+            this.updateWatchersFromCache();
+          }
+        },
+      );
     }, 150);
   }
 

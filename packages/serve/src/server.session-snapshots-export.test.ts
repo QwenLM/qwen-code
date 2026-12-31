@@ -213,6 +213,7 @@ describe('createServeApp', () => {
       expect(contextRes.status).toBe(200);
       expect(contextRes.body).toEqual(context);
       expect(commandsRes.status).toBe(200);
+      expect(commandsRes.headers['cache-control']).toBe('no-store');
       expect(commandsRes.body).toEqual(commands);
       expect(statsRes.status).toBe(200);
       expect(statsRes.headers['cache-control']).toBe('private, no-cache');
@@ -1095,6 +1096,7 @@ describe('createServeApp', () => {
         state: {},
       });
       expect(commands.status).toBe(200);
+      expect(commands.headers['cache-control']).toBe('no-store');
       expect(commands.body).toEqual({
         v: 1,
         sessionId,

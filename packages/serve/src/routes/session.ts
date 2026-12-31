@@ -5571,7 +5571,7 @@ export function registerSessionRoutes(
         );
         if (!runtime) return;
         await runOwnerRuntimeActivity(runtime, async () => {
-          res.status(200).json({
+          res.set('Cache-Control', 'no-store').status(200).json({
             v: 1,
             sessionId,
             availableCommands: [],
@@ -5591,6 +5591,7 @@ export function registerSessionRoutes(
         const status =
           await sessionStatus(runtime).supportedCommands(sessionId);
         res
+          .set('Cache-Control', 'no-store')
           .status(200)
           .json(
             runtime.trusted
