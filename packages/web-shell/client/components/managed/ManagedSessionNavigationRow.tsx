@@ -19,6 +19,7 @@ import {
   isManagedSessionRunning,
   type ManagedAgentSessionSummary,
 } from './managed-agent-provider';
+import { isExternalOpenUrl } from '../../utils/externalOpen';
 
 export function ManagedSessionNavigationRow({
   session,
@@ -45,6 +46,8 @@ export function ManagedSessionNavigationRow({
   );
   const running = isManagedSessionRunning(session.phase);
   const label = session.title || session.sessionId;
+  const hasPrBadge =
+    session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
   const attention = [
     !active &&
       session.pendingApproval === true &&
@@ -127,7 +130,7 @@ export function ManagedSessionNavigationRow({
         ) : (
           title
         )}
-        {session.prs && session.prs.length > 0 && (
+        {hasPrBadge && session.prs && (
           <SessionPrBadge
             prs={session.prs}
             sessionId={session.sessionId}
@@ -142,7 +145,7 @@ export function ManagedSessionNavigationRow({
         )}
         <div
           className={
-            session.prs?.length && actions
+            hasPrBadge && actions
               ? `${styles.sessionMetaSlot} ${styles.sessionMetaSlotReserved}`
               : styles.sessionMetaSlot
           }

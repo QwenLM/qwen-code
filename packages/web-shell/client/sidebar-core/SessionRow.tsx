@@ -82,35 +82,66 @@ function rangeTextWithin(
   return intersection.toString();
 }
 
+function selectedTitleRange(outer: HTMLElement): Range | null {
+  const root = outer.getRootNode();
+  const shadowRoot = root instanceof ShadowRoot ? root : undefined;
+  const shadowSelection = shadowRoot
+    ? ((
+        shadowRoot as ShadowRoot & {
+          getSelection?: () => Selection | null;
+        }
+      ).getSelection?.() ?? null)
+    : null;
+  const selection = shadowSelection ?? outer.ownerDocument.getSelection();
+  if (!selection) return null;
+  if (shadowRoot) {
+    const composed = (
+      selection as Selection & {
+        getComposedRanges?: (options: {
+          shadowRoots: ShadowRoot[];
+        }) => StaticRange[];
+      }
+    ).getComposedRanges?.({ shadowRoots: [shadowRoot] })[0];
+    if (composed && !composed.collapsed) {
+      const range = outer.ownerDocument.createRange();
+      range.setStart(composed.startContainer, composed.startOffset);
+      range.setEnd(composed.endContainer, composed.endOffset);
+      return range;
+    }
+  }
+  if (selection.rangeCount !== 1 || selection.isCollapsed) return null;
+  return selection.getRangeAt(0);
+}
+
 function copyTitleSelection(event: ClipboardEvent<HTMLSpanElement>) {
   const outer = event.currentTarget;
-  const selection = outer.ownerDocument.getSelection();
-  if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
-  const range = selection.getRangeAt(0);
+  const range = selectedTitleRange(outer);
+  if (!range) return;
   const title = outer.querySelector('[data-desktop-title]');
-  if (!title || !range.intersectsNode(title)) return;
-  if (title.contains(range.commonAncestorContainer)) {
-    // Native copy inserts a line break between the two flex items.
-    event.clipboardData.setData('text/plain', range.toString());
-    event.preventDefault();
-    return;
-  }
+  if (!title) return;
   if (
     !outer.contains(range.startContainer) ||
     !outer.contains(range.endContainer)
   ) {
     return;
   }
+  if (title.contains(range.commonAncestorContainer)) {
+    // Native copy inserts a line break between the two flex items.
+    event.clipboardData.setData('text/plain', range.toString());
+    event.preventDefault();
+    return;
+  }
   const titleText = rangeTextWithin(outer.ownerDocument, range, title);
-  if (!titleText) return;
   const snippet = Array.from(outer.children).find((child) => child !== title);
   const snippetText = snippet
     ? rangeTextWithin(outer.ownerDocument, range, snippet)
     : null;
-  event.clipboardData.setData(
-    'text/plain',
-    snippetText ? `${titleText}\n${snippetText}` : titleText,
-  );
+  const text =
+    titleText && snippetText
+      ? `${titleText}\n${snippetText}`
+      : titleText || snippetText;
+  if (!text) return;
+  event.clipboardData.setData('text/plain', text);
   event.preventDefault();
 }
 

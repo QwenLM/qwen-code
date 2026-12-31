@@ -121,7 +121,8 @@ it('copies split title selections and title-to-snippet selections without flex b
     snippetOnly.selectNodeContents(snippet);
     selection.removeAllRanges();
     selection.addRange(snippetOnly);
-    expect(copy()).toBe(false);
+    expect(copy()).toBe(true);
+    expect(setData).toHaveBeenLastCalledWith('text/plain', 'match');
 
     const titleEnd = inner.querySelector('bdi')!.firstChild!;
     const boundaryFromTitleEnd = document.createRange();
@@ -129,7 +130,8 @@ it('copies split title selections and title-to-snippet selections without flex b
     boundaryFromTitleEnd.setEnd(snippet.firstChild!, 3);
     selection.removeAllRanges();
     selection.addRange(boundaryFromTitleEnd);
-    expect(copy()).toBe(false);
+    expect(copy()).toBe(true);
+    expect(setData).toHaveBeenLastCalledWith('text/plain', 'mat');
 
     const extra = document.createElement('span');
     extra.textContent = 'outside';
@@ -147,7 +149,7 @@ it('copies split title selections and title-to-snippet selections without flex b
     expect(copy()).toBe(false);
 
     expect(outer.textContent).toContain('Fix list #23104');
-    expect(setData).toHaveBeenCalledTimes(2);
+    expect(setData).toHaveBeenCalledTimes(4);
   } finally {
     selection.removeAllRanges();
     act(() => root.unmount());
@@ -160,6 +162,47 @@ it('keeps non-desktop labels in a single text node', () => {
   expect(inner.hasAttribute('data-desktop-title')).toBe(false);
   expect(inner.hasAttribute('dir')).toBe(false);
   expect(inner.childElementCount).toBe(0);
+});
+
+it('reads the shadow-root selection when the document selection is collapsed', () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const shadowRoot = host.attachShadow({ mode: 'open' });
+  const mount = document.createElement('div');
+  shadowRoot.append(mount);
+  const root = createRoot(mount);
+  const docSelection = vi.spyOn(document, 'getSelection').mockReturnValue({
+    rangeCount: 0,
+    isCollapsed: true,
+  } as unknown as Selection);
+  try {
+    act(() => {
+      root.render(
+        <SessionTitle desktop label="Fix list #23104" snippet="match" />,
+      );
+    });
+    const title = shadowRoot.querySelector('[data-desktop-title]')!;
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    Object.defineProperty(shadowRoot, 'getSelection', {
+      value: () => ({
+        rangeCount: 1,
+        isCollapsed: false,
+        getRangeAt: () => range,
+      }),
+      configurable: true,
+    });
+    const setData = vi.fn();
+    const event = new Event('copy', { bubbles: true, cancelable: true });
+    Object.assign(event, { clipboardData: { setData } });
+    title.querySelector('span')!.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(setData).toHaveBeenLastCalledWith('text/plain', 'Fix list #23104');
+  } finally {
+    docSelection.mockRestore();
+    act(() => root.unmount());
+    host.remove();
+  }
 });
 
 it('keeps a screen-reader prefix inline without marking a split suffix', () => {
