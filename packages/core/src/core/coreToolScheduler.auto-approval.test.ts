@@ -327,63 +327,148 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
     });
   });
 
-  it.each([
-    ['policy', false],
-    ['allow-rule', true],
-  ] as const)(
-    'records %s approval for a pending AUTO allow',
-    async (source, explicitAllow) => {
-      const permissionManager = {
-        hasRelevantRules: vi.fn().mockReturnValue(true),
-        evaluate: vi.fn().mockResolvedValue('allow'),
-        hasMatchingAskRule: vi.fn().mockReturnValue(false),
-        findMatchingDenyRule: vi.fn(),
-        hasMatchingAllowRule: vi.fn().mockResolvedValue(explicitAllow),
-      };
-      const harness = createHarness(askingTool(), {
-        getPermissionManager: () => permissionManager,
-        getToolRegistry: () => makeToolRegistry(undefined),
-      });
-      const request = toolRequest(
-        'pending-protected-write',
-        ToolNames.SHELL,
-        { command: 'cat report.csv' },
-        'prompt-pending-protected-write',
-      );
-      const invocation = {
-        params: request.args,
-        getDefaultPermission: vi.fn().mockResolvedValue('ask'),
-      } as unknown as ToolInvocation<Record<string, unknown>, ToolResult>;
-      (harness.scheduler as unknown as { toolCalls: ToolCall[] }).toolCalls = [
-        {
-          status: 'awaiting_approval',
-          request,
-          tool: {} as AnyDeclarativeTool,
-          invocation,
-          startTime: Date.now(),
-          confirmationDetails: {
-            type: 'exec',
-            title: 'Confirm shell command',
-            command: 'cat report.csv',
-            rootCommand: 'cat',
-            onConfirm: vi.fn(),
-          } as ToolCallConfirmationDetails,
-        },
-      ];
+  function pendingHarness(
+    command: string,
+    explicitAllow = false,
+    mode = ApprovalMode.AUTO,
+  ) {
+    const permissionManager = {
+      hasRelevantRules: vi.fn().mockReturnValue(true),
+      evaluate: vi.fn().mockResolvedValue('allow'),
+      hasMatchingAskRule: vi.fn().mockReturnValue(false),
+      findMatchingDenyRule: vi.fn(),
+      hasMatchingAllowRule: vi.fn().mockResolvedValue(explicitAllow),
+    };
+    const harness = createHarness(askingTool(), {
+      getPermissionManager: () => permissionManager,
+      getApprovalMode: () => mode,
+      getPlanExecutionMode: () => ApprovalMode.AUTO,
+      getToolRegistry: () => makeToolRegistry(undefined),
+    });
+    const request = shellRequest('pending', command);
+    const invocation = {
+      params: request.args,
+      getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+    } as unknown as ToolInvocation<Record<string, unknown>, ToolResult>;
+    const scheduler = harness.scheduler as unknown as {
+      toolCalls: ToolCall[];
+      autoApproveCompatiblePendingTools: (
+        signal: AbortSignal,
+        triggeringCallId: string,
+        isActive: () => boolean,
+      ) => Promise<void>;
+    };
+    scheduler.toolCalls = [
+      {
+        status: 'awaiting_approval',
+        request,
+        tool: {} as AnyDeclarativeTool,
+        invocation,
+        startTime: Date.now(),
+        confirmationDetails: {
+          type: 'exec',
+          title: 'Confirm shell command',
+          command,
+          rootCommand: command.split(' ')[0],
+          onConfirm: vi.fn(),
+        } as ToolCallConfirmationDetails,
+      },
+    ];
 
-      await (
-        harness.scheduler as unknown as {
-          autoApproveCompatiblePendingTools: (
-            signal: AbortSignal,
-            triggeringCallId: string,
-            isActive: () => boolean,
-          ) => Promise<void>;
-        }
-      ).autoApproveCompatiblePendingTools(
-        new AbortController().signal,
-        'approved-sibling',
-        () => true,
+    const signal = new AbortController().signal;
+    const recheck = (sibling: string) =>
+      scheduler.autoApproveCompatiblePendingTools(signal, sibling, () => true);
+    return { ...harness, recheck };
+  }
+
+  it.each(['older', 'newer'])(
+    'only applies the current pending review when the %s response arrives first',
+    async (first) => {
+      const { recheck, onToolCallsUpdate, config } = pendingHarness('npm test');
+      const replies: Array<(result: { shouldBlock: boolean }) => void> = [];
+      runSideQueryMock.mockImplementation(
+        () => new Promise((resolve) => replies.push(resolve)),
       );
+      const older = recheck('sibling-a');
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      const newer = recheck('sibling-b');
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      const currentId = lastBatch(onToolCallsUpdate)[0].autoApproval?.id;
+      expect(currentId).toBeDefined();
+
+      if (first === 'older') {
+        replies[0]({ shouldBlock: false });
+        await older;
+        expect(config.setAutoModeDenialState).not.toHaveBeenCalled();
+        expect(lastBatch(onToolCallsUpdate)[0]).toMatchObject({
+          status: 'awaiting_approval',
+          autoApproval: { id: currentId, result: 'reviewing' },
+        });
+      }
+      replies[1]({ shouldBlock: false });
+      await newer;
+      if (first === 'newer') {
+        replies[0]({ shouldBlock: false });
+        await older;
+      }
+
+      expect(config.setAutoModeDenialState).toHaveBeenCalledOnce();
+      expect(lastBatch(onToolCallsUpdate)[0]).toMatchObject({
+        status: 'scheduled',
+        autoApproval: { id: currentId, result: 'approved' },
+      });
+    },
+  );
+
+  it('ignores a superseded denial after its hook returns', async () => {
+    const { recheck, onToolCallsUpdate, config } = pendingHarness('npm test');
+    const hooks = config.getHookSystem()!;
+    vi.spyOn(config, 'getHookSystem').mockReturnValue(hooks);
+    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(false);
+    let finishHook!: () => void;
+    vi.mocked(hooks.firePermissionDeniedEvent).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishHook = () => resolve(undefined);
+      }),
+    );
+    runSideQueryMock
+      .mockResolvedValueOnce({ shouldBlock: true })
+      .mockResolvedValueOnce({
+        shouldBlock: true,
+        reason: 'denied',
+        thinking: 'denied',
+      });
+
+    const older = recheck('sibling-a');
+    await vi.waitFor(() =>
+      expect(hooks.firePermissionDeniedEvent).toHaveBeenCalledOnce(),
+    );
+    await recheck('sibling-b');
+    const retry = lastBatch(onToolCallsUpdate)[0].autoApproval;
+    expect(retry).toMatchObject({
+      result: 'fallback',
+      reasonCode: 'classifier_blocked_retry',
+    });
+
+    finishHook();
+    await older;
+    expect(runSideQueryMock).toHaveBeenCalledTimes(2);
+    expect(lastBatch(onToolCallsUpdate)[0]).toMatchObject({
+      status: 'awaiting_approval',
+      autoApproval: retry,
+    });
+  });
+
+  it.each([
+    ['policy', false, ApprovalMode.AUTO],
+    ['allow-rule', true, ApprovalMode.AUTO],
+    ['policy', false, ApprovalMode.PLAN],
+    ['allow-rule', true, ApprovalMode.PLAN],
+  ] as const)(
+    'records %s approval for a pending allow (explicit=%s, mode=%s)',
+    async (source, explicitAllow, mode) => {
+      const harness = pendingHarness('cat report.csv', explicitAllow, mode);
+      await harness.recheck('approved-sibling');
 
       expect(runSideQueryMock).not.toHaveBeenCalled();
       expect(
