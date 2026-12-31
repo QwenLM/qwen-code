@@ -289,6 +289,7 @@ interface SessionArtifactStoreOptions {
   videoOutputCwd?: () => string;
   sessionId: string;
   workspaceCwd: string;
+  allowWorkspaceArtifacts?: boolean;
   runtimeBaseDir?: string;
   maxArtifacts?: number;
   persistence?: SessionArtifactPersistence;
@@ -352,6 +353,7 @@ function normalizeUnmatchedWorkspaceDropKey(
 export class SessionArtifactStore {
   private readonly sessionId: string;
   private readonly workspaceCwd: string;
+  private readonly allowWorkspaceArtifacts: boolean;
   private readonly videoOutputCwd?: () => string;
   private readonly runtimeBaseDir: string;
   private readonly maxArtifacts: number;
@@ -390,6 +392,7 @@ export class SessionArtifactStore {
   constructor(options: SessionArtifactStoreOptions) {
     this.sessionId = options.sessionId;
     this.workspaceCwd = options.workspaceCwd;
+    this.allowWorkspaceArtifacts = options.allowWorkspaceArtifacts ?? true;
     this.videoOutputCwd = options.videoOutputCwd;
     this.runtimeBaseDir = options.runtimeBaseDir ?? Storage.getRuntimeBaseDir();
     this.maxArtifacts = options.maxArtifacts ?? 200;
@@ -588,6 +591,7 @@ export class SessionArtifactStore {
   async publishVideoArtifact(
     input: Record<string, unknown>,
   ): Promise<{ artifactId: string; changes: SessionArtifactChange[] }> {
+    this.assertArtifactAllowed({ storage: 'workspace' });
     const {
       sessionId,
       turnId,
@@ -687,6 +691,7 @@ export class SessionArtifactStore {
       const warningDetails: SessionArtifactWarningDetail[] = [];
       for (const input of inputs) {
         try {
+          this.assertArtifactAllowed(input);
           if (await this.isUnmatchedWorkspaceUpdate(input)) {
             this.logUnmatchedWorkspaceDrop(input.workspacePath);
             continue;
@@ -1253,6 +1258,7 @@ export class SessionArtifactStore {
     const artifacts: DaemonSessionArtifact[] = [];
     const warnings = [...snapshot.warnings];
     for (const artifact of snapshot.artifacts) {
+      if (!this.allowsArtifact(artifact)) continue;
       if (this.dropLegacyLocalPublished(artifact)) continue;
       if (artifact.retention === 'pinned') {
         warnings.push(
@@ -1406,6 +1412,11 @@ export class SessionArtifactStore {
     }
     return this.enqueue(async () => {
       this.legacyOnlyRestore = false;
+      const artifacts = this.allowWorkspaceArtifacts
+        ? snapshot.artifacts
+        : snapshot.artifacts.filter((artifact) =>
+            this.allowsArtifact(artifact),
+          );
       const warnings = [...(snapshot?.warnings ?? [])];
       const baselineWarnings = [...warnings];
       const previousState = this.cloneState();
@@ -1440,7 +1451,9 @@ export class SessionArtifactStore {
           ...this.stickyEphemeralIds,
         ]);
         for (const artifact of snapshot.markerArtifacts ?? []) {
-          if (!markerIds.has(artifact.id)) continue;
+          if (!markerIds.has(artifact.id) || !this.allowsArtifact(artifact)) {
+            continue;
+          }
           const markerArtifact = await this.normalizeRestoredMarkerArtifact(
             artifact,
             warnings,
@@ -1451,7 +1464,7 @@ export class SessionArtifactStore {
             this.markerArtifacts.set(artifact.id, markerArtifact);
         }
       }
-      for (const artifact of snapshot?.artifacts ?? []) {
+      for (const artifact of artifacts) {
         if (this.dropLegacyLocalPublished(artifact)) {
           expectedExpiredDrops++;
           droppedLegacyIds.push(artifact.id);
@@ -1575,10 +1588,7 @@ export class SessionArtifactStore {
           );
         }
       }
-      if (
-        snapshot.artifacts.length - expectedExpiredDrops > 0 &&
-        restoredCount === 0
-      ) {
+      if (artifacts.length - expectedExpiredDrops > 0 && restoredCount === 0) {
         this.restoreState(previousState);
         const rollbackWarnings = [
           ...baselineWarnings,
@@ -1638,7 +1648,7 @@ export class SessionArtifactStore {
         }
       }
       const restoredIds = new Set([
-        ...snapshot.artifacts.map((artifact) => artifact.id),
+        ...artifacts.map((artifact) => artifact.id),
         ...preservedLiveEphemeralArtifacts.map((artifact) => artifact.id),
       ]);
       const discarded = [...previousState.artifacts.values()].filter(
@@ -2155,6 +2165,26 @@ export class SessionArtifactStore {
       () => undefined,
     );
     return result;
+  }
+
+  private allowsArtifact(
+    artifact: Pick<ToolArtifactLike, 'storage' | 'workspacePath'>,
+  ): boolean {
+    return (
+      this.allowWorkspaceArtifacts ||
+      (!artifact.workspacePath && artifact.storage !== 'workspace')
+    );
+  }
+
+  private assertArtifactAllowed(
+    artifact: Pick<ToolArtifactLike, 'storage' | 'workspacePath'>,
+  ): void {
+    if (!this.allowsArtifact(artifact)) {
+      throw new SessionArtifactValidationError(
+        'Workspace artifacts are unavailable in private sessions',
+        'workspacePath',
+      );
+    }
   }
 
   private denyCrossClientMutation(
