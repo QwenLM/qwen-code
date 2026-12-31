@@ -16,7 +16,7 @@ import {
   unmarkSessionCatalogArchived,
 } from '../../session-catalog/session-catalog-store';
 import { RecentSessions } from './RecentSessions';
-import type { SessionSort } from './SessionSortMenu';
+import type { SessionSort, SessionView } from './SessionSortMenu';
 import { useSessionVisits, type SessionVisit } from './session-visits';
 
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -34,6 +34,7 @@ let list: ReturnType<typeof vi.fn>;
 let refreshKey: number;
 
 interface SidebarOptions {
+  view?: SessionView;
   context?: 'live' | 'legacy';
   batchCatalogEnabled?: boolean;
   hideSessionId?: string;
@@ -51,6 +52,7 @@ function Sidebar({
   visit,
   selection,
   trusted = true,
+  view = 'visited',
   context,
   batchCatalogEnabled,
   hideSessionId,
@@ -96,6 +98,7 @@ function Sidebar({
   return (
     <RecentSessions
       client={client}
+      view={view}
       visits={visits}
       batchCatalogEnabled={batchCatalogEnabled}
       sortBy={sortBy}
@@ -196,8 +199,8 @@ it('isolates standalone, trusted workspaces and daemon clients sharing an id', a
   expect(container.querySelectorAll('[data-ambiguous=true]')).toHaveLength(3);
   expect(await render(undefined, false, false)).toEqual(['solo:0', '/one:0']);
   client = { ...client } as DaemonClient;
-  await render();
-  expect(container.textContent).not.toContain('sidebar.continueWork');
+  expect(await render()).toEqual([]);
+  expect(container.textContent).toContain('sidebar.noSessions');
 });
 
 it.each([false, true])(
@@ -233,12 +236,12 @@ it.each([false, true])(
       '[data-focus-key="retry"]',
     )!;
     expect(retry.textContent).toBe('sidebar.loadFailed');
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>('[data-focus-key="switch"]')!
-        .click(),
+    expect(await render(undefined, false, true, { view: 'activity' })).toEqual(
+      [],
     );
-    expect(container.querySelectorAll('[data-row]')).toHaveLength(0);
+    expect(await render(undefined, false, true, { view: 'visited' })).toEqual(
+      expected,
+    );
     batch.mockResolvedValue({
       workspaces: ['/one', '/two'].map((cwd) => ({
         cwd,
@@ -250,13 +253,13 @@ it.each([false, true])(
     standalone.mockResolvedValue({ sessions: [] });
     await act(async () => retry.click());
     expect(container.querySelector('[data-focus-key="retry"]')).toBeNull();
-    expect(container.querySelector('[data-focus-key="switch"]')).toBeNull();
+    expect(container.textContent).toContain('sidebar.noSessions');
   },
 );
 
 it('ignores live sessions but resolves a legacy session to the primary workspace', async () => {
   await render({ sessionId: '0' }, false, true, { context: 'live' });
-  expect(container.querySelector('[data-focus-key="switch"]')).toBeNull();
+  expect(container.querySelector('[data-row]')).toBeNull();
   expect(
     await render({ sessionId: '1' }, false, true, { context: 'legacy' }),
   ).toEqual(['/one:1']);
@@ -280,28 +283,25 @@ it('keeps visited rows when sort or grouping changes after a partial page', asyn
     '/two:0',
     '/one:0',
   ]);
-  expect(container.textContent).toContain('sidebar.continueWork');
+  expect(container.querySelector('section')?.getAttribute('aria-label')).toBe(
+    'sidebar.recentlyVisited',
+  );
 });
 
-it('keeps the same focused header as the first visit appears and disappears', async () => {
+it('never changes the supplemental list to visit order on navigation', async () => {
   document.body.appendChild(container);
-  await render();
-  const section = container.querySelector('[data-testid="recent-sessions"]')!;
-  const toggle = section.querySelector<HTMLButtonElement>(
+  const initial = await render(undefined, false, true, { view: 'workspace' });
+  const toggle = container.querySelector<HTMLButtonElement>(
     '[data-focus-key="toggle"]',
   )!;
   toggle.focus();
-  expect(toggle.textContent).toBe('sidebar.recentSessions');
-  expect(await render(one)).toEqual(['/one:0']);
-  expect(toggle.textContent).toBe('sidebar.continueWork');
+  expect(await render(two)).toEqual(initial);
+  expect(toggle.textContent).toBe('sidebar.recentActivity');
   expect(document.activeElement).toBe(toggle);
-  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
-  expect(section.textContent).not.toContain('/one:0');
-  expect(toggle.textContent).toBe('sidebar.recentSessions');
-  expect(document.activeElement).toBe(toggle);
+  expect(container.querySelector('[data-focus-key="switch"]')).toBeNull();
 });
 
-it('returns focus to the header when the switch disappears inside a ShadowRoot', async () => {
+it('returns focus to the visited list when its last row disappears inside a ShadowRoot', async () => {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const shadow = host.attachShadow({ mode: 'open' });
@@ -309,128 +309,68 @@ it('returns focus to the header when the switch disappears inside a ShadowRoot',
   shadow.appendChild(mount);
   const shadowRoot = createRoot(mount);
   await act(async () => shadowRoot.render(<Sidebar visit={one} />));
-  const toggle = shadow.querySelector<HTMLButtonElement>(
-    '[data-focus-key="toggle"]',
-  )!;
-  const switcher = shadow.querySelector<HTMLButtonElement>(
-    '[data-focus-key="switch"]',
-  )!;
-  switcher.focus();
-  expect(shadow.activeElement).toBe(switcher);
+  const row = shadow.querySelector<HTMLElement>('[data-row]')!;
+  row.focus();
+  expect(shadow.activeElement).toBe(row);
   act(() => markSessionCatalogArchived(client, ['0'], '/one'));
-  expect(switcher.isConnected).toBe(false);
-  expect(shadow.activeElement).toBe(toggle);
+  expect(row.isConnected).toBe(false);
+  expect(shadow.activeElement).toBe(shadow.querySelector('section'));
   await act(async () => shadowRoot.unmount());
   host.remove();
 });
 
-it('falls back to the header toggle when a focused switch disappears', async () => {
-  document.body.appendChild(container);
-  await render(one);
-  const switcher = container.querySelector<HTMLButtonElement>(
-    '[data-focus-key="switch"]',
-  )!;
-  switcher.focus();
-  expect(document.activeElement).toBe(switcher);
-  act(() => markSessionCatalogArchived(client, ['0'], '/one'));
-  list.mockResolvedValue({
-    sessions: Array.from({ length: 3 }, (_, i) => session(`bg-${i}`)),
-    nextCursor: 'more',
-  });
-  refreshKey++;
-  await render(one);
-  expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
-    'toggle',
-  );
-});
-
-it('does not steal focus from outside the section when the switch disappears', async () => {
+it('does not steal focus from outside the section when the row disappears', async () => {
   document.body.appendChild(container);
   const outside = document.createElement('button');
   document.body.appendChild(outside);
   await render(one);
-  const switcher = container.querySelector<HTMLButtonElement>(
-    '[data-focus-key="switch"]',
-  )!;
-  switcher.focus();
-  expect(document.activeElement).toBe(switcher);
+  const row = container.querySelector<HTMLElement>('[data-row]')!;
+  row.focus();
+  expect(document.activeElement).toBe(row);
   outside.focus();
   act(() => markSessionCatalogArchived(client, ['0'], '/one'));
-  expect(switcher.isConnected).toBe(false);
+  expect(row.isConnected).toBe(false);
   expect(document.activeElement).toBe(outside);
   outside.remove();
 });
 
-it('keeps the Recent view when the row renderer suppresses a visit', async () => {
-  const rows = await render(one, false, true, { hideSessionId: '0' });
-  expect(rows).toContain('/one:1');
-  const section = container.querySelector('[data-testid="recent-sessions"]')!;
-  expect(section.getAttribute('aria-label')).toBe('sidebar.recentSessions');
-  expect(
-    [...section.querySelectorAll('button')].some(
-      (button) => button.textContent?.trim() === 'sidebar.recentActivity',
-    ),
-  ).toBe(false);
-});
-
-it('does not announce an empty catalog when the only row is suppressed', async () => {
-  list.mockResolvedValue({ sessions: [session('0')] });
+it('never fills an empty visited view with unrelated activity', async () => {
   expect(await render(one, false, true, { hideSessionId: '0' })).toEqual([]);
-  const toggle = container.querySelector('[data-focus-key="toggle"]')!;
-  expect(toggle.getAttribute('aria-description')).toBeNull();
+  expect(container.querySelector('section')?.getAttribute('aria-label')).toBe(
+    'sidebar.recentlyVisited',
+  );
+  expect(container.textContent).toContain('sidebar.noSessions');
 });
 
-it('keeps the Resume title and view switch while collapsed', async () => {
-  await render(one);
-  const section = container.querySelector('[data-testid="recent-sessions"]')!;
-  const toggle = section.querySelector<HTMLButtonElement>(
-    'button[aria-expanded]',
+it('hides the entire supplement when its only row is suppressed', async () => {
+  list.mockResolvedValue({ sessions: [session('0')] });
+  await render(one, false, true, { view: 'workspace', hideSessionId: '0' });
+  expect(container.childElementCount).toBe(0);
+});
+
+it('keeps a collapsed supplement independent from both explicit views', async () => {
+  await render(one, false, true, { view: 'workspace' });
+  const toggle = container.querySelector<HTMLButtonElement>(
+    '[data-focus-key="toggle"]',
   )!;
   await act(async () => toggle.click());
-  expect(container.querySelectorAll('[data-row]')).toHaveLength(0);
-  expect(section.getAttribute('aria-label')).toBe('sidebar.continueWork');
-  expect(section.textContent).toContain('sidebar.continueWork');
-  const switcher = [...section.querySelectorAll('button')].find(
-    (button) => button.textContent?.trim() === 'sidebar.recentActivity',
-  )!;
-  expect(switcher).toBeDefined();
-  expect(switcher.getAttribute('aria-controls')).toBeNull();
-});
-
-it('keeps the section name and view switch state synchronized with the rendered view', async () => {
-  await render(one);
-  const section = container.querySelector('[data-testid="recent-sessions"]')!;
-  const findSwitcher = () =>
-    section.querySelector<HTMLButtonElement>('button[aria-controls]')!;
-  const switcher = findSwitcher();
-  expect(section.getAttribute('aria-label')).toBe('sidebar.continueWork');
-  expect(switcher.hasAttribute('aria-pressed')).toBe(false);
-  expect(switcher.className).toContain('pointer-coarse:min-h-10');
-  expect(switcher.className).toContain('focus-visible:ring-2');
-  const listId = switcher.getAttribute('aria-controls');
-  expect(listId).toBeTruthy();
+  expect(await render(two)).toEqual([]);
+  expect(await render(two, false, true, { view: 'visited' })).toEqual([
+    '/two:0',
+    '/one:0',
+  ]);
+  expect(container.querySelector('button[aria-expanded]')).toBeNull();
+  const activity = await render(two, false, true, { view: 'activity' });
+  expect(activity.length).toBeGreaterThan(5);
+  expect(container.querySelector('section')?.getAttribute('aria-label')).toBe(
+    'sidebar.recentActivity',
+  );
+  expect(await render(two, false, true, { view: 'workspace' })).toEqual([]);
   expect(
-    [...container.querySelectorAll('[id]')].some(
-      (element) => element.id === listId,
-    ),
-  ).toBe(true);
-  await act(async () => switcher.click());
-  expect(section.getAttribute('aria-label')).toBe('sidebar.recentActivity');
-  const next = findSwitcher();
-  expect(next.hasAttribute('aria-pressed')).toBe(false);
-  expect(next.textContent?.trim()).toBe('sidebar.continueWork');
-});
-
-it('styles the view switch as disabled while a Recent row is being edited', async () => {
-  await render(one, false, true, { editingRecent: true });
-  const switcher = container.querySelector<HTMLButtonElement>(
-    'button[aria-controls]',
-  )!;
-  expect(switcher.disabled).toBe(true);
-  expect(switcher.className).toContain('disabled:cursor-default');
-  expect(switcher.className).toContain('disabled:opacity-50');
-  expect(switcher.className).toContain('disabled:hover:bg-transparent');
-  expect(switcher.className).toContain('disabled:hover:text-muted-foreground');
+    container
+      .querySelector('[data-focus-key="toggle"]')
+      ?.getAttribute('aria-expanded'),
+  ).toBe('false');
 });
 
 it('keeps last-known rows and visits when a targeted reload fails', async () => {
@@ -444,7 +384,9 @@ it('keeps last-known rows and visits when a targeted reload fails', async () => 
     liveStateEnabled: true,
   });
   await render({ sessionId: 'two', workspaceCwd: '/two' });
-  expect(container.textContent).toContain('sidebar.continueWork');
+  expect(container.querySelector('section')?.getAttribute('aria-label')).toBe(
+    'sidebar.recentlyVisited',
+  );
   const background = Array.from({ length: 50 }, (_, i) => ({
     ...session(`background-${i}`),
     updatedAt: '2026-12-21',
@@ -480,10 +422,7 @@ it('keeps last-known rows and visits when a targeted reload fails', async () => 
   expect(list.mock.calls.map(([cwd]) => cwd)).toEqual(['/one']);
   expect(container.textContent).toContain('/one:one');
   expect(container.textContent).toContain('/two:two');
-  const switcher = [...container.querySelectorAll('button')].find(
-    (button) => button.textContent?.trim() === 'sidebar.recentActivity',
-  )!;
-  await act(async () => switcher.click());
+  await render(undefined, false, true, { view: 'activity' });
   expect(container.textContent).toContain('/one:background-0');
 });
 
@@ -500,7 +439,7 @@ it('drops archived visits retained from a partial page', async () => {
   refreshKey++;
   const rows = await render(one);
   expect(rows).not.toContain('/one:0');
-  expect(container.textContent).not.toContain('sidebar.continueWork');
+  expect(container.textContent).toContain('sidebar.noSessions');
   act(() => unmarkSessionCatalogArchived(client, ['0'], '/one'));
   refreshKey++;
   expect(await render(one)).toContain('/one:0');
@@ -576,12 +515,10 @@ it('keeps the focus anchor on window blur when the document still owns the row',
   );
   expect(document.activeElement).toBe(row);
   act(() => markSessionCatalogArchived(client, ['0'], '/one'));
-  expect(document.activeElement).toBe(
-    container.querySelector('[data-focus-key="toggle"]'),
-  );
+  expect(document.activeElement).toBe(container.querySelector('section'));
 });
 
-it('moves focus to the header toggle when a focused visit row is removed', async () => {
+it('moves focus to the visited list when a focused visit row is removed', async () => {
   document.body.appendChild(container);
   await render(one);
   expect(await render(two)).toEqual(['/two:0', '/one:0']);
@@ -593,9 +530,7 @@ it('moves focus to the header toggle when a focused visit row is removed', async
     await Promise.resolve();
   });
   expect(container.textContent).not.toContain('/two:0');
-  expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe(
-    'toggle',
-  );
+  expect(document.activeElement).toBe(container.querySelector('section'));
 });
 
 it('does not reclaim focus after blur to the page body when a focused row is removed', async () => {
@@ -617,7 +552,10 @@ it('does not reclaim focus after blur to the page body when a focused row is rem
 it('shows the empty state when archive marks hide the last entries', async () => {
   list.mockResolvedValue({ sessions: [session('0')] });
   expect(
-    await render(undefined, false, true, { includeStandalone: false }),
+    await render(undefined, false, true, {
+      view: 'activity',
+      includeStandalone: false,
+    }),
   ).toEqual(['/one:0', '/two:0']);
   act(() => {
     markSessionCatalogArchived(client, ['0'], '/one');
@@ -627,11 +565,9 @@ it('shows the empty state when archive marks hide the last entries', async () =>
     await Promise.resolve();
   });
   expect(container.textContent).not.toContain('/one:0');
-  expect(
-    container
-      .querySelector('[data-focus-key="toggle"]')
-      ?.getAttribute('aria-description'),
-  ).toBe('sidebar.noSessions');
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    'sidebar.noSessions',
+  );
 });
 
 it('retains visits outside partial activity pages, but not after authoritative removal or archive', async () => {
@@ -644,9 +580,7 @@ it('retains visits outside partial activity pages, but not after authoritative r
   list.mockResolvedValue({ sessions: background, nextCursor: 'more' });
   refreshKey++;
   expect(await render(two)).toEqual(['/two:0', '/one:0']);
-  const selected = await render(two, true);
-  expect(selected).toHaveLength(5);
-  expect(selected.every((text) => text?.includes('background'))).toBe(true);
+  expect(await render(two, true)).toEqual(['/two:0', '/one:0']);
   expect(await render(two)).toEqual(['/two:0', '/one:0']);
   list.mockImplementation(async (cwd: string) => ({
     sessions:
@@ -658,6 +592,6 @@ it('retains visits outside partial activity pages, but not after authoritative r
   expect(await render()).toEqual(['/one:renamed']);
   list.mockResolvedValue({ sessions: [{ ...session('0'), isArchived: true }] });
   refreshKey++;
-  expect(await render()).toEqual(['solo:0']);
-  expect(container.textContent).not.toContain('sidebar.continueWork');
+  expect(await render()).toEqual([]);
+  expect(container.textContent).toContain('sidebar.noSessions');
 });

@@ -84,6 +84,7 @@ export function SelectableSessionRow({
   session,
   context,
   prBadge,
+  workspaceRowKey,
   identity,
   checked,
   disabled,
@@ -93,6 +94,7 @@ export function SelectableSessionRow({
 }: {
   session: DaemonSessionSummary;
   identity: string;
+  workspaceRowKey?: string;
   context: ReactNode;
   prBadge: ReactNode;
   checked: boolean;
@@ -166,6 +168,7 @@ export function SelectableSessionRow({
         isChild && styles.sessionTreeRow,
         checked && styles.selectionRowChecked,
       )}
+      data-workspace-row={workspaceRowKey}
       {...treeAttrs}
       {...treeRowFocusHandlers<HTMLDivElement>(tree)}
     >

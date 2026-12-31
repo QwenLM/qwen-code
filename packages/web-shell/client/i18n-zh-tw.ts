@@ -2930,7 +2930,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
-        'sidebar.continueWork': '繼續工作',
+        'sidebar.viewBy': '檢視方式',
+        'sidebar.recentlyVisited': '最近造訪',
         'sidebar.recentActivity': '最近活動',
       }),
   'sidebar.standalonePinUnavailable': '暫不支援置頂無工作區會話。',

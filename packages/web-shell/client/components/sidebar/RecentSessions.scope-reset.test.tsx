@@ -134,9 +134,7 @@ describe('recent sessions scope reset and header controls', () => {
       includeStandalone: false,
     });
     expect(container.textContent).not.toContain('sidebar.loadFailed');
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'common.loading',
-    );
+    expect(container.childElementCount).toBe(0);
     expect(rowButtons()).toHaveLength(0);
     expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
     expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
@@ -162,6 +160,9 @@ describe('recent sessions scope reset and header controls', () => {
 
   it('respects newSessionDisabled and expands and persists Recent on new-task click', async () => {
     const onNewSession = vi.fn();
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('chat', '2026-10-20', { sourceType: 'standalone' })],
+    });
     await render({ onNewSession, newSessionDisabled: true });
     const toggle = () =>
       container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;

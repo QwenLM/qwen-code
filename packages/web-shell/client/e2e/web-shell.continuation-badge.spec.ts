@@ -4,7 +4,7 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
-import { openRecentActivity } from './utils/sidebar';
+import { openRecentActivity, selectSidebarView } from './utils/sidebar';
 
 const workspaceCwd = '/tmp/continuation-primary';
 
@@ -123,12 +123,37 @@ test('sidebar marks a cold interrupted session and hides the badge while it runs
     'aria-label',
     'Continue execution needed',
   );
-  const recent = await openRecentActivity(page);
+  const sidebar = page.locator('[data-web-shell-sidebar-body]');
+  const recent = sidebar.getByTestId('recent-sessions');
+  const projects = sidebar
+    .locator('[data-session-view-header]')
+    .getByRole('button', { name: 'Workspaces', exact: true });
+  await expect(projects).toBeVisible();
+  await expect(recent).toHaveCount(0);
+  await expect(sidebar.getByText('Resume', { exact: true })).toHaveCount(0);
+
+  const titles = recent.locator('[data-web-shell-session-title]');
+  await selectSidebarView(page, 'Recently visited');
+  await expect(projects).toHaveCount(0);
+  await expect(
+    sidebar.getByText('Recently visited', { exact: true }),
+  ).toBeVisible();
+  await expect(titles).toHaveText(['current-chat']);
+  await expect(treeBadge(page)).toBeHidden();
+
+  await selectSidebarView(page, 'Recent activity');
+  await expect(
+    sidebar.getByText('Recent activity', { exact: true }),
+  ).toBeVisible();
+  await expect(titles).toHaveText(['current-chat', 'interrupted-chat']);
   await expect(
     recent.locator('[data-web-shell-session-continuation]'),
   ).toBeVisible();
 
   // A live-state tick showing the prompt running hides the tree badge.
+  await selectSidebarView(page, 'Workspace');
+  await expect(treeBadge(page)).toBeVisible();
+  await expect(recent).toHaveCount(0);
   await installLiveStateOverride(page, { hasActivePrompt: true });
   await expect(treeBadge(page)).toHaveCount(0);
   await expect(

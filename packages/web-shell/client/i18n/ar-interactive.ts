@@ -2420,7 +2420,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
-        'sidebar.continueWork': 'متابعة العمل',
+        'sidebar.viewBy': 'العرض حسب',
+        'sidebar.groupWorkspace': 'مساحة العمل',
+        'sidebar.recentlyVisited': 'تمت زيارتها مؤخرًا',
         'sidebar.recentActivity': 'النشاط الأخير',
       }),
   'sidebar.standalonePinUnavailable':

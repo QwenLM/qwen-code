@@ -57,6 +57,7 @@ const { connection, workspace, workspaceActions, active, activity } =
           getWorkspaceOrder: vi.fn().mockResolvedValue({ cwds: [] }),
           setWorkspaceOrder: vi.fn().mockResolvedValue({ cwds: [] }),
           searchWorkspaceSessions: vi.fn().mockResolvedValue({ results: [] }),
+          listWorkspaceSessionsPage: vi.fn(),
           workspaceByCwd: vi.fn(() => ({
             listWorkspaceSessions: vi.fn().mockResolvedValue([]),
             workspaceGit: vi
@@ -319,6 +320,9 @@ async function openDisplayMenu(): Promise<void> {
   });
 }
 
+const submenuRadio =
+  '[data-slot="dropdown-menu-sub-content"] [role="menuitemradio"]';
+
 async function openGroupBy(): Promise<void> {
   await openDisplayMenu();
   const trigger = Array.from(
@@ -337,7 +341,7 @@ async function openGroupBy(): Promise<void> {
 async function selectGroupBy(label: string): Promise<void> {
   await openGroupBy();
   const item = Array.from(
-    document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    document.body.querySelectorAll<HTMLElement>(submenuRadio),
   ).find((candidate) => candidate.textContent === label);
   expect(item).toBeDefined();
   await act(async () => {
@@ -361,7 +365,7 @@ async function selectWorkspaceFilter(label: string): Promise<void> {
     await Promise.resolve();
   });
   const item = Array.from(
-    document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    document.body.querySelectorAll<HTMLElement>(submenuRadio),
   ).find((candidate) => candidate.textContent === label);
   expect(item).toBeDefined();
   await act(async () => {
@@ -393,6 +397,9 @@ beforeEach(() => {
   activity.retry.mockClear();
   onLoadSession.mockClear();
   workspaceActions.updateSessionOrganization.mockReset().mockResolvedValue({});
+  workspace.client.listWorkspaceSessionsPage
+    .mockReset()
+    .mockResolvedValue({ sessions: [] });
   workspace.client.getWorkspaceOrder
     .mockReset()
     .mockResolvedValue({ cwds: [] });
@@ -434,7 +441,7 @@ describe('WebShellSidebar session grouping', () => {
       );
     });
     const detailed = document.querySelector<HTMLElement>(
-      '[role="menuitemradio"][data-state="unchecked"]',
+      `${submenuRadio}[data-state="unchecked"]`,
     )!;
     expect(detailed.textContent).toBe('Detailed');
     await act(async () => clickSidebarElement(detailed, true));
@@ -510,7 +517,7 @@ describe('WebShellSidebar session grouping', () => {
       );
     });
     const detailed = document.querySelector<HTMLElement>(
-      '[role="menuitemradio"][data-state="unchecked"]',
+      `${submenuRadio}[data-state="unchecked"]`,
     )!;
     await act(async () => clickSidebarElement(detailed, true));
     await flushSidebar();
@@ -691,7 +698,7 @@ describe('WebShellSidebar session grouping', () => {
     expect(container.textContent).toContain('Pinned');
     expect(
       container.querySelector('[data-testid="recent-sessions"]'),
-    ).not.toBeNull();
+    ).toBeNull();
     expect(
       container.querySelector('button[aria-label="Collapse all workspaces"]'),
     ).toBeNull();
@@ -864,14 +871,26 @@ describe('WebShellSidebar session grouping', () => {
 
   it('switches modes, persists the choice, and restores workspace sections', async () => {
     activity.entries = [activityEntry('alpha', '/tmp/project')];
+    workspace.client.listWorkspaceSessionsPage.mockImplementation(
+      async (cwd: string) => ({
+        sessions: cwd === '/tmp/project' ? [activity.entries[0]!.session] : [],
+      }),
+    );
+    const recent = () =>
+      container.querySelector('[data-testid="recent-sessions"]');
     renderSidebar();
     await flushSidebar();
     expect(workspaceCwds()).toEqual(['/tmp/project', '/tmp/second']);
+    expect(recent()?.textContent).toContain('alpha');
     expect(
       container.querySelector('span[aria-label="2 workspaces"]'),
     ).not.toBeNull();
     await selectGroupBy('Activity date');
     expect(workspaceCwds()).toEqual([]);
+    expect(recent()).toBeNull();
+    expect(
+      container.querySelector('section[aria-label="Today"]')?.textContent,
+    ).toContain('alpha');
     expect(activity.open).toBe(true);
     expect(container.textContent).toContain('Recent conversations');
     expect(
@@ -889,6 +908,7 @@ describe('WebShellSidebar session grouping', () => {
     ).toBe('activityDate');
     await selectGroupBy('Workspace');
     expect(workspaceCwds()).toEqual(['/tmp/project', '/tmp/second']);
+    expect(recent()?.textContent).toContain('alpha');
     expect(activity.open).toBe(false);
     expect(container.textContent).not.toContain('Recent conversations');
     expect(

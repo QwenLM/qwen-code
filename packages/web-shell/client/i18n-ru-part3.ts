@@ -939,7 +939,8 @@ export const RU_PART3: Record<
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
-        'sidebar.continueWork': 'Продолжить работу',
+        'sidebar.viewBy': 'Режим просмотра',
+        'sidebar.recentlyVisited': 'Недавно открытые',
         'sidebar.recentActivity': 'Недавняя активность',
       }),
   'sidebar.standalonePinUnavailable':

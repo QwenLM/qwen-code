@@ -3,7 +3,6 @@ import {
   cloneElement,
   isValidElement,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -37,7 +36,7 @@ import {
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
 import type { SessionVisit } from './session-visits';
-import type { SessionSort } from './SessionSortMenu';
+import type { SessionSort, SessionView } from './SessionSortMenu';
 import { sessionFamilyEntries } from './session-family-time';
 import {
   WorkingSessionsFold,
@@ -568,16 +567,15 @@ function useVisibleWorkspaceRows(listRef?: RefObject<HTMLDivElement | null>) {
   const [keys, setKeys] = useState<ReadonlySet<string>>(() => new Set());
   useLayoutEffect(() => {
     const list = listRef?.current;
-    if (!list) return;
+    const surface = list?.parentElement;
+    if (!surface) return;
     const update = () => {
-      const next = new Set(
-        Array.from(
-          list.querySelectorAll<HTMLElement>(
-            '[data-sidebar-workspace] [data-workspace-row]',
-          ),
-          (row) => row.dataset.workspaceRow!,
-        ),
-      );
+      const next = new Set<string>();
+      for (const row of surface.querySelectorAll<HTMLElement>(
+        '[data-workspace-row]',
+      )) {
+        if (!row.closest('[hidden]')) next.add(row.dataset.workspaceRow!);
+      }
       setKeys((previous) =>
         previous.size === next.size &&
         [...next].every((key) => previous.has(key))
@@ -587,10 +585,10 @@ function useVisibleWorkspaceRows(listRef?: RefObject<HTMLDivElement | null>) {
     };
     update();
     const observer = new MutationObserver(update);
-    observer.observe(list, {
+    observer.observe(surface, {
       childList: true,
       subtree: true,
-      attributeFilter: ['data-workspace-row'],
+      attributeFilter: ['data-workspace-row', 'hidden'],
     });
     return () => observer.disconnect();
   }, [listRef]);
@@ -598,6 +596,7 @@ function useVisibleWorkspaceRows(listRef?: RefObject<HTMLDivElement | null>) {
 }
 
 interface RecentSessionsProps {
+  view?: SessionView;
   visits?: readonly SessionVisit[];
   workspaceListRef?: RefObject<HTMLDivElement | null>;
   sortBy?: SessionSort;
@@ -630,7 +629,6 @@ interface RecentSessionsProps {
   onNewSession: () => void;
   newSessionDisabled: boolean;
   renderSession: (entry: RecentSessionEntry, ambiguousId: boolean) => ReactNode;
-  onVisibleRowsChange?: (keys: string) => void;
   /** Reports the standalone summaries this list already fetches, so the
    * sidebar can count them for the Event Inbox badge without a new fetch.
    * Emits the last-known set on each completed load while `includeStandalone`
@@ -659,6 +657,7 @@ interface RecentSessionsProps {
 }
 
 export function RecentSessions({
+  view = 'workspace',
   visits = [],
   workspaceListRef,
   sortBy,
@@ -677,7 +676,6 @@ export function RecentSessions({
   consumeLiveStateDirtyWorkspaces,
   refreshPaused = false,
   renderSession,
-  onVisibleRowsChange,
   onStandaloneSessionsChange,
   onNewSession,
   newSessionDisabled,
@@ -689,7 +687,8 @@ export function RecentSessions({
   editingRecent = false,
 }: RecentSessionsProps) {
   const { t } = useI18n();
-  const listId = useId();
+  const supplemental = view === 'workspace';
+  const visited = view === 'visited';
   const workspaceKey = JSON.stringify(
     workspaces.filter((ws) => ws.trusted).map((ws) => ws.cwd),
   );
@@ -701,18 +700,15 @@ export function RecentSessions({
     );
   }, [client]);
   const daemonAvailable = useDaemonAvailability() === 'available';
-  const [expanded, setExpanded] = useState(() =>
+  const [supplementExpanded, setExpanded] = useState(() =>
     readWorkspaceExpanded('recent-sessions'),
   );
+  const expanded = !supplemental || supplementExpanded;
   const workingFold = useWorkingSectionExpanded('recent');
-  const [workingVisibleCount, setWorkingVisibleCount] = useState(
-    SIDEBAR_SESSION_PREVIEW_LIMIT,
-  );
   const [visibleCount, setVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
   const [entries, setEntries] = useState<RecentSessionEntry[]>([]);
-  const [showActivity, setShowActivity] = useState(false);
   const visitsRef = useRef(visits);
   visitsRef.current = visits;
   const [catalog, setCatalog] = useState<{
@@ -1292,8 +1288,7 @@ export function RecentSessions({
   // Count renderable rows, not raw entries: renderSession returns null for
   // entries this list does not draw (e.g. an optimistically pinned session),
   // and the expand label must promise only rows the click actually reveals.
-  const renderRow = (entry: RecentSessionEntry) => {
-    const key = JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
+  const renderRow = (entry: RecentSessionEntry, key: string) => {
     const content = renderSession(entry, isAmbiguousEntry(entry));
     return {
       entry,
@@ -1307,42 +1302,39 @@ export function RecentSessions({
           : content,
     };
   };
-  const visitRows = !selectionMode
-    ? visits.flatMap(({ sessionId, workspaceCwd }) => {
-        const entry = rawEntries.find(
-          (item) =>
-            item.workspaceCwd === workspaceCwd &&
-            item.session.sessionId === sessionId,
-        );
-        if (!entry || !inScope(entry) || !isRecentSession(entry.session, true))
-          return [];
-        const row = renderRow(entry);
-        return row.node === null ? [] : [row];
-      })
-    : [];
-  const hasRenderableVisits = visitRows.length > 0;
-  const continuing = !showActivity && hasRenderableVisits;
   const visibleWorkspaceRows = useVisibleWorkspaceRows(
-    expanded && !selectionMode && !editingRecent && !hasRenderableVisits
-      ? workspaceListRef
-      : undefined,
+    supplemental ? workspaceListRef : undefined,
   );
-  const renderableRows = expanded && continuing ? visitRows : [];
-  let hasScopedEntries = false;
-  if (expanded && !continuing) {
-    for (const entry of entries) {
-      if (!inScope(entry)) continue;
-      hasScopedEntries = true;
-      if (
-        visibleWorkspaceRows?.has(
-          JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
-        )
+  const candidates = visited
+    ? visits.map(({ sessionId, workspaceCwd }) =>
+        rawEntries.find(
+          (entry) =>
+            entry.workspaceCwd === workspaceCwd &&
+            entry.session.sessionId === sessionId,
+        ),
       )
-        continue;
-      const row = renderRow(entry);
-      if (row.node !== null) renderableRows.push(row);
-      if (renderableRows.length === LIMIT) break;
-    }
+    : entries;
+  const renderableRows = [];
+  for (const entry of candidates) {
+    if (
+      !entry ||
+      !inScope(entry) ||
+      (visited && !isRecentSession(entry.session, true))
+    )
+      continue;
+    const key = JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
+    if (
+      visibleWorkspaceRows?.has(key) &&
+      !(editingRecent && isEditingSession?.(entry.session, entry.workspaceCwd))
+    )
+      continue;
+    const row = renderRow(entry, key);
+    if (row.node !== null) renderableRows.push(row);
+    if (
+      renderableRows.length === LIMIT ||
+      (!expanded && renderableRows.length > 0)
+    )
+      break;
   }
   const partitionedRows = partitionWorkingEntries(
     renderableRows,
@@ -1351,7 +1343,7 @@ export function RecentSessions({
         ? row.entry.session
         : { ...row.entry.session, workspaceCwd: row.entry.workspaceCwd },
     {
-      enabled: foldWorking && !selectionMode && !continuing,
+      enabled: foldWorking && !selectionMode && !visited,
       getScope: (row) => row.entry.workspaceCwd,
       getExtraFamilyMembers: (row) =>
         familyChildrenByKey.get(
@@ -1386,26 +1378,11 @@ export function RecentSessions({
       : -1;
   const previewLimit =
     editingRowIndex >= visibleCount ? editingRowIndex + 1 : visibleCount;
-  const rows = continuing ? activeRows : activeRows.slice(0, previewLimit);
-  const showEmpty =
-    expanded && !loading && !failed && !continuing && !hasScopedEntries;
-  const visibleWorkingRows = workingFold.expanded
-    ? workingRows.slice(0, workingVisibleCount)
-    : [];
-  const visibleKeys = JSON.stringify([
-    ...rows.map((row) => row.key),
-    ...visibleWorkingRows.map((row) => row.key),
-  ]);
-  useEffect(() => {
-    onVisibleRowsChange?.(visibleKeys);
-  }, [onVisibleRowsChange, visibleKeys]);
-  useEffect(() => () => onVisibleRowsChange?.('[]'), [onVisibleRowsChange]);
-
-  const sectionLabel = continuing
-    ? t('sidebar.continueWork')
-    : hasRenderableVisits
-      ? t('sidebar.recentActivity')
-      : t('sidebar.recentSessions');
+  const rows = supplemental ? activeRows.slice(0, previewLimit) : activeRows;
+  const showEmpty = !loading && !failed && renderableRows.length === 0;
+  const sectionLabel = t(
+    visited ? 'sidebar.recentlyVisited' : 'sidebar.recentActivity',
+  );
   const sectionRef = useRef<HTMLElement | null>(null);
   const focusedControlRef = useRef<{
     key: string;
@@ -1416,16 +1393,25 @@ export function RecentSessions({
     if (!focused || focused.element.isConnected) return;
     focusedControlRef.current = null;
     const section = sectionRef.current;
-    if (!section || !isFocusUnclaimed(section.getRootNode())) return;
-    const target =
-      [...section.querySelectorAll<HTMLElement>('[data-focus-key]')].find(
-        (candidate) => candidate.dataset.focusKey === focused.key,
-      ) ?? section.querySelector<HTMLElement>('[data-focus-key="toggle"]');
+    const list = workspaceListRef?.current;
+    const root = (section ?? list)?.getRootNode();
+    if (!root || !isFocusUnclaimed(root)) return;
+    const target = section
+      ? ([...section.querySelectorAll<HTMLElement>('[data-focus-key]')].find(
+          (candidate) => candidate.dataset.focusKey === focused.key,
+        ) ??
+        section.querySelector<HTMLElement>('[data-focus-key="toggle"]') ??
+        section)
+      : list?.parentElement?.querySelector<HTMLElement>(
+          '[data-session-view-header] button',
+        );
     target?.focus();
   });
+  if (supplemental && !failed && !renderableRows.length) return null;
   return (
     <section
       ref={sectionRef}
+      tabIndex={-1}
       aria-label={sectionLabel}
       data-testid="recent-sessions"
       onFocus={(event) => {
@@ -1441,70 +1427,59 @@ export function RecentSessions({
         }
       }}
     >
-      <div className={styles.projectsHeader} data-has-actions="true">
-        <button
-          className={styles.projectsHeaderToggle}
-          type="button"
-          data-focus-key="toggle"
-          aria-expanded={expanded}
-          aria-description={showEmpty ? t('sidebar.noSessions') : undefined}
-          onClick={() =>
-            setExpanded((value) => {
-              writeWorkspaceExpanded('recent-sessions', !value);
-              return !value;
-            })
-          }
-        >
-          <span>{sectionLabel}</span>
-          {showEmpty && (
-            <span className={styles.projectsHeaderCount} aria-hidden="true">
-              0
-            </span>
-          )}
-          {expanded ? (
-            <ChevronDownIcon size={14} />
-          ) : (
-            <ChevronRightIcon size={14} className="rtl:-scale-x-100" />
-          )}
-        </button>
-        {hasRenderableVisits && (
+      {supplemental && (
+        <div className={styles.projectsHeader} data-has-actions="true">
           <button
+            className={styles.projectsHeaderToggle}
             type="button"
-            className="min-h-8 max-w-[45%] shrink-0 cursor-pointer rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-10 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
-            data-focus-key="switch"
-            aria-controls={expanded && !selectionMode ? listId : undefined}
-            disabled={editingRecent}
-            onClick={() => setShowActivity(!showActivity)}
+            data-focus-key="toggle"
+            aria-expanded={expanded}
+            onClick={() =>
+              setExpanded((value) => {
+                writeWorkspaceExpanded('recent-sessions', !value);
+                return !value;
+              })
+            }
           >
-            {continuing
-              ? t('sidebar.recentActivity')
-              : t('sidebar.continueWork')}
+            <span>{sectionLabel}</span>
+            {expanded ? (
+              <ChevronDownIcon size={14} />
+            ) : (
+              <ChevronRightIcon size={14} className="rtl:-scale-x-100" />
+            )}
           </button>
-        )}
-        <div className={styles.projectsHeaderActions}>
-          <button
-            type="button"
-            className={styles.workspaceHeaderAction}
-            data-focus-key="new-task"
-            title={t('sidebar.newTask')}
-            aria-label={t('sidebar.newTask')}
-            disabled={newSessionDisabled}
-            onClick={() => {
-              setExpanded(true);
-              writeWorkspaceExpanded('recent-sessions', true);
-              onNewSession();
-            }}
-          >
-            <SquarePenIcon size={16} strokeWidth={1.2} />
-          </button>
+          <div className={styles.projectsHeaderActions}>
+            <button
+              type="button"
+              className={styles.workspaceHeaderAction}
+              data-focus-key="new-task"
+              title={t('sidebar.newTask')}
+              aria-label={t('sidebar.newTask')}
+              disabled={newSessionDisabled}
+              onClick={() => {
+                setExpanded(true);
+                writeWorkspaceExpanded('recent-sessions', true);
+                onNewSession();
+              }}
+            >
+              <SquarePenIcon size={16} strokeWidth={1.2} />
+            </button>
+          </div>
         </div>
-      </div>
+      )}
       {expanded && (
         <SessionList
-          id={listId}
           className={styles.pinnedSessionList}
-          scope={sortBy}
+          scope={`${view}:${sortBy}`}
         >
+          {showEmpty && (
+            <div
+              role="status"
+              className="px-3 py-1 text-xs text-muted-foreground"
+            >
+              {t('sidebar.noSessions')}
+            </div>
+          )}
           {failed && (
             <button
               className={styles.retry}
@@ -1554,8 +1529,7 @@ export function RecentSessions({
             itemCount={workingRows.length}
             expanded={workingFold.expanded}
             onToggle={workingFold.toggle}
-            visibleCount={workingVisibleCount}
-            onVisibleCountChange={setWorkingVisibleCount}
+            limitSessions={supplemental}
             renderChildren={(limit) =>
               workingRows
                 .slice(0, limit)

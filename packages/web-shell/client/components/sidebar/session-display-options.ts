@@ -6,6 +6,13 @@
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 
+export type SessionView = 'workspace' | 'visited' | 'activity';
+export const SESSION_VIEW_OPTIONS = [
+  ['workspace', 'sidebar.groupWorkspace'],
+  ['visited', 'sidebar.recentlyVisited'],
+  ['activity', 'sidebar.recentActivity'],
+] as const;
+
 export type SessionSort =
   | 'updatedAt'
   | 'lastUserPromptAt'
@@ -60,6 +67,7 @@ export function writeFoldWorkingSessions(foldWorking: boolean): void {
 /** Owned by both the desktop dropdown and the touch Bottom Sheet, without a
  * component-to-component import cycle. */
 export function restoreSessionDisplayDefaults({
+  onViewChange,
   onGroupChange,
   onWorkspaceChange,
   onChange,
@@ -67,6 +75,7 @@ export function restoreSessionDisplayDefaults({
   onFoldWorkingChange,
   recencyEnabled,
 }: {
+  onViewChange?: (view: SessionView) => void;
   onGroupChange: (value: SessionGroupBy) => void;
   onWorkspaceChange: (value: WorkspaceFilter) => void;
   onChange: (value: SessionSort) => void;
@@ -76,6 +85,7 @@ export function restoreSessionDisplayDefaults({
 }): void {
   onDetailedChange(false);
   onFoldWorkingChange?.(false);
+  onViewChange?.('workspace');
   onGroupChange('workspace');
   onWorkspaceChange('all');
   onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');

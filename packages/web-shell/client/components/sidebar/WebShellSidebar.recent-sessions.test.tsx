@@ -18,6 +18,7 @@ import {
   installSidebarDomShims,
   makeSidebarSession as makeSession,
   sidebarSessionPage,
+  selectSidebarView,
   useResolvedWebShellSessions,
   useSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
@@ -159,6 +160,13 @@ async function openDisplayMenu() {
   });
 }
 
+async function selectView(
+  label: 'Workspace' | 'Recently visited' | 'Recent activity',
+) {
+  await selectSidebarView(container, label);
+  await flushSidebar();
+}
+
 async function selectWorkspaceFilter(label: string) {
   await openDisplayMenu();
   const submenu = [
@@ -253,7 +261,7 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     container.remove();
   });
 
-  it('before the first visit skips only the rows actually shown in each workspace', async () => {
+  it('supplements only rows hidden by the workspace preview or folding, even after a visit', async () => {
     connection.sessionId = null;
     enableRecentSessions([
       { id: 'p', cwd: '/tmp/project', primary: true, trusted: true },
@@ -306,12 +314,46 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     await act(async () =>
       click(second.querySelector('button[aria-expanded]')!),
     );
-    expect(recent.textContent).not.toContain('Other workspace');
     expect(
-      recent
-        .querySelector('[data-focus-key="toggle"]')
-        ?.getAttribute('aria-description'),
+      container.querySelector('[data-testid="recent-sessions"]'),
     ).toBeNull();
+    connection.sessionId = 'row-0';
+    renderSidebar();
+    await flushSidebar();
+    expect(
+      container.querySelector('[data-testid="recent-sessions"]'),
+    ).toBeNull();
+    expect(
+      primary.querySelector('[aria-current="page"]')?.textContent,
+    ).toContain('Primary 0');
+  });
+
+  it('keeps the same current row and returns keyboard focus when its supplement disappears', async () => {
+    enableRecentSessions();
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: active.sessions,
+    });
+    renderSidebar();
+    await flushSidebar();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-session-view-header] button[aria-expanded]',
+    )!;
+    await act(async () => click(toggle));
+    const current = container.querySelector<HTMLElement>(
+      '[data-testid="recent-sessions"] [aria-current="page"]',
+    )!;
+    expect(current.textContent).toContain('Primary chat');
+    current.focus();
+    expect(document.activeElement).toBe(current);
+    await act(async () => click(toggle));
+    expect(
+      container.querySelector('[data-testid="recent-sessions"]'),
+    ).toBeNull();
+    expect(document.activeElement).toBe(toggle);
+    expect(
+      container.querySelector('[data-sidebar-workspace] [aria-current="page"]')
+        ?.textContent,
+    ).toContain('Primary chat');
   });
 
   it('routes open, archive, and pin for a Recent row from a second trusted workspace through its workspace scope', async () => {
@@ -374,17 +416,21 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
             ? 'workspace'
             : node.getAttribute('aria-label'),
       );
-    expect(sidebarOrder()).toEqual(['workspace', 'workspace', 'Resume']);
-    expect(recent.textContent).not.toContain('Second workspace chat');
-    const activity = [...recent.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Recent activity',
-    );
-    await act(async () => click(activity!));
     expect(sidebarOrder()).toEqual([
       'workspace',
       'workspace',
       'Recent activity',
     ]);
+    expect(recent.textContent).not.toContain('Primary chat');
+    expect(recent.textContent).toContain('Second workspace chat');
+    await selectView('Recently visited');
+    expect(sidebarOrder()).toEqual(['Recently visited']);
+    expect(recent.textContent).toContain('Primary chat');
+    expect(recent.textContent).not.toContain('Second workspace chat');
+    expect(recent.querySelector('[aria-current="page"]')).not.toBeNull();
+    await selectView('Recent activity');
+    expect(sidebarOrder()).toEqual(['Recent activity']);
+    expect(recent.textContent).toContain('Primary chat');
     const secondaryRow = [
       ...recent.querySelectorAll<HTMLElement>(
         `div.${sidebarStyles.sessionRow}`,
@@ -511,7 +557,11 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     });
     await flushSidebar();
 
+    await selectView('Recent activity');
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    expect(
+      container.querySelector('[data-testid="standalone-active-group"]'),
+    ).toBeNull();
     const rows = [
       ...recent.querySelectorAll<HTMLElement>(
         `div.${sidebarStyles.sessionRow}`,
@@ -563,6 +613,10 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     });
     await flushSidebar();
 
+    expect(
+      container.querySelector('[data-testid="recent-sessions"]'),
+    ).toBeNull();
+    await selectView('Recent activity');
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
     const row = recent.querySelector<HTMLElement>(
       `div.${sidebarStyles.sessionRow}`,
@@ -612,7 +666,11 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     });
     await flushSidebar();
 
+    await selectView('Recent activity');
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    expect(
+      container.querySelector('[data-testid="standalone-active-group"]'),
+    ).toBeNull();
     const rows = [
       ...recent.querySelectorAll<HTMLElement>(
         `div.${sidebarStyles.sessionRow}`,
@@ -680,7 +738,7 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     );
   });
 
-  it('records visits under a workspace filter and restores Resume when the filter clears', async () => {
+  it('records visits under a workspace filter and shows them in Recently visited when the filter clears', async () => {
     const workspaces: DaemonWorkspaceCapability[] = [
       { id: 'ws-primary', cwd: '/tmp/project', primary: true, trusted: true },
       { id: 'ws-second', cwd: '/tmp/second', primary: false, trusted: true },
@@ -708,12 +766,13 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     );
     renderSidebar();
     await flushSidebar();
+    await selectView('Recently visited');
     expect(
       container.querySelector('[data-testid="recent-sessions"]')?.textContent,
-    ).not.toContain('Resume');
+    ).toContain('No sessions.');
     await selectWorkspaceFilter('All');
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    expect(recent.textContent).toContain('Resume');
+    expect(recent.getAttribute('aria-label')).toBe('Recently visited');
     expect(recent.textContent).toContain('Primary chat');
   });
 
@@ -748,12 +807,13 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
       onStandaloneNotice: vi.fn(),
     });
     await flushSidebar();
+    await selectView('Recently visited');
     expect(
       container.querySelector('[data-testid="recent-sessions"]')?.textContent,
-    ).not.toContain('Resume');
+    ).toContain('No sessions.');
     await selectWorkspaceFilter('All');
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
-    expect(recent.textContent).toContain('Resume');
+    expect(recent.getAttribute('aria-label')).toBe('Recently visited');
     expect(recent.textContent).toContain('Filtered standalone chat');
   });
 });

@@ -25,6 +25,7 @@ export interface SessionActionCatalogOptions {
   sortBy?: SessionSort;
   sessions?: readonly DaemonSessionSummary[];
   standaloneSessions?: readonly DaemonSessionSummary[];
+  loaded?: readonly SessionActionCatalogEntry[];
   refreshKey?: number;
   standaloneRefreshKey?: number;
 }
@@ -32,6 +33,7 @@ export interface SessionActionCatalogOptions {
 export interface SessionActionCatalogEntry {
   session: DaemonSessionSummary;
   workspaceCwd?: string;
+  stale?: boolean;
 }
 
 const PAGE_OPTIONS = { archiveState: 'active', pageSize: 100 } as const;
@@ -58,6 +60,7 @@ interface Update {
 }
 
 interface Source {
+  complete: boolean;
   rows: SourceRows;
   sidebar: SourceRows;
   reused: Set<string>;
@@ -92,7 +95,12 @@ function applyUpdate(previous: Source | undefined, update: Update): Source {
     if (visible) sidebar.set(id, visible);
     else sidebar.delete(id);
   }
-  return { rows, sidebar, reused };
+  return {
+    rows,
+    sidebar,
+    reused,
+    complete: update.complete || Boolean(previous?.complete),
+  };
 }
 
 export function useSessionActionCatalog({
@@ -106,6 +114,7 @@ export function useSessionActionCatalog({
   sortBy,
   sessions,
   standaloneSessions,
+  loaded,
   refreshKey,
   standaloneRefreshKey,
 }: SessionActionCatalogOptions) {
@@ -594,7 +603,7 @@ export function useSessionActionCatalog({
         const latest = rows.get(workspaceCwd)?.get(session.sessionId);
         return !latest?.isArchived || latest.updatedAt !== session.updatedAt;
       });
-    return { entries, archived, changed };
+    return { entries, archived, changed, rows };
   }, [archives, current, scope, sessions, standaloneSessions]);
   useEffect(() => {
     if (merged.changed) setArchives({ scope, entries: merged.archived });
@@ -611,11 +620,26 @@ export function useSessionActionCatalog({
   );
   const entries = useMemo(() => {
     void revision;
-    return merged.entries.filter(
-      ({ session, workspaceCwd }) =>
-        !store.isSessionDeleted(session.sessionId, workspaceCwd),
+    // Cached-only rows can fill a failed or pending workspace walk, but never
+    // replace a returned row or revive one a complete walk excluded.
+    const fallback = loaded?.filter(
+      ({ workspaceCwd, session }) =>
+        workspaceCwd &&
+        scope.cwds.has(workspaceCwd) &&
+        belongsTo(session, workspaceCwd) &&
+        !session.isArchived &&
+        !current?.rows.get(workspaceCwd)?.complete &&
+        !merged.rows.get(workspaceCwd)?.has(session.sessionId),
     );
-  }, [merged.entries, store, revision]);
+    const known = fallback?.length
+      ? merged.entries.concat(fallback)
+      : merged.entries;
+    return known.filter(
+      ({ session, workspaceCwd }) =>
+        !store.isSessionDeleted(session.sessionId, workspaceCwd) &&
+        !store.isSessionArchived(session.sessionId, workspaceCwd),
+    );
+  }, [merged, store, revision, loaded, scope, current]);
   return {
     entries,
     loading:

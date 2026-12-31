@@ -3088,7 +3088,8 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
-        'sidebar.continueWork': '继续工作',
+        'sidebar.viewBy': '查看方式',
+        'sidebar.recentlyVisited': '最近访问',
         'sidebar.recentActivity': '最近活动',
       }),
   'sidebar.standalonePinUnavailable': '暂不支持置顶无工作区会话。',

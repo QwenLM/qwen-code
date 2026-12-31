@@ -5,56 +5,68 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
-import { SessionCatalogStore } from '../../session-catalog/session-catalog-store';
-import {
-  installSidebarDomShims,
-  makeSidebarSession,
-} from '../../test/sidebarHarness';
-import { SidebarNeedsAction } from './SidebarNeedsAction';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
+import { makeSidebarSession } from '../../test/sidebarHarness';
+import { useSidebarActionQueue } from './use-sidebar-action-queue';
 
-installSidebarDomShims();
-const host = document.createElement('div');
-let root: ReturnType<typeof createRoot>;
-afterEach(() => act(() => root.unmount()));
-
+afterEach(cleanup);
+const cwd = '/tmp/project';
+const workspaces = [
+  { id: 'a', cwd, primary: true, trusted: true },
+  { id: 'b', cwd: '/b', primary: false, trusted: true },
+  { id: 'c', cwd: '/untrusted', primary: false, trusted: false },
+];
+const live = {
+  sessionId: 'cont',
+  clientCount: 1,
+  hasActivePrompt: false,
+  isWaitingForPermission: false,
+  isWaitingForUserQuestion: false,
+};
+const retryStatus = { attempt: 1, maxRetries: 3, delayMs: 100, retryAt: 123 };
 function mount(
   sessions: DaemonSessionSummary[],
   cached: DaemonSessionSummary[] = [],
-  liveStateCwds?: string[],
+  liveStateCwds = [cwd, '/b'],
 ) {
-  const store = new SessionCatalogStore({} as DaemonClient);
+  const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
+  const store = getSessionCatalogStore(client);
   vi.spyOn(store, 'peekWorkspaceSessions').mockImplementation((cwd) =>
     cached.filter((s) => s.workspaceCwd === cwd),
   );
   const refresh = vi.spyOn(store, 'requestWorkspaceLiveStateRefresh');
-  const onOpen = vi.fn();
-  root = createRoot(host);
-  const rerender = (nextSessions: DaemonSessionSummary[]) => {
-    act(() =>
-      root.render(
-        <I18nProvider language="en">
-          <SidebarNeedsAction
-            store={store}
-            cwds={['/tmp/project', '/b']}
-            liveStateCwds={liveStateCwds}
-            sessions={nextSessions}
-            canOpen={(s) => s.sessionId !== 'denied'}
-            onOpen={onOpen}
-          />
-        </I18nProvider>,
+  const onSelect = vi.fn();
+  const { result, rerender } = renderHook(
+    (nextSessions: DaemonSessionSummary[]) =>
+      useSidebarActionQueue({
+        client,
+        visible: true,
+        attentionReady: true,
+        liveStateCwds,
+        workspaces,
+        sessions: nextSessions,
+        daemonScope: 'test',
+        includeStandalone: false,
+        autofix: null,
+        currentIdentity: null,
+        onSelect,
+      })!,
+    {
+      initialProps: sessions,
+      wrapper: ({ children }) => (
+        <I18nProvider language="en">{children}</I18nProvider>
       ),
-    );
-  };
-  rerender(sessions);
-  return { store, onOpen, rerender, refresh };
+    },
+  );
+  const reasons = () => result.current.rows.flatMap((row) => row.manualReasons);
+  return { store, client, onSelect, rerender, result, reasons, refresh };
 }
 
-it('keeps equal ids in different workspaces and navigates only to the chosen session', () => {
+it('deduplicates loaded rows within each owner and routes to the chosen session', () => {
   const a = makeSidebarSession('same', {
     isWaitingForUserQuestion: true,
     hasActivePrompt: true,
@@ -63,116 +75,100 @@ it('keeps equal ids in different workspaces and navigates only to the chosen ses
     workspaceCwd: '/b',
     isWaitingForPermission: true,
   });
-  const { onOpen } = mount(
+  const { result, onSelect } = mount(
     [a],
     [makeSidebarSession('resume', { needsContinuation: true }), a, b],
   );
-  const [toggle, first, second, last] = host.querySelectorAll('button');
-  expect(toggle.textContent).toContain('Needs your attention3');
-  expect(first.textContent).toContain('Input');
-  expect(second.textContent).toContain('Approval');
-  expect(last.textContent).toContain('Continue');
-  act(() => toggle.click());
-  expect(host.querySelectorAll('button')).toHaveLength(1);
-  expect(toggle.getAttribute('aria-expanded')).toBe('false');
-  act(() => toggle.click());
-  act(() => host.querySelectorAll('button')[2].click());
-  expect(onOpen.mock.calls).toEqual([[b]]);
+  expect(result.current.view.enabled).toBe(false);
+  expect(result.current.coverage).toBe('partial');
+  expect(result.current.rows).toMatchObject([
+    { sessionId: 'resume', manualReasons: ['continuation'] },
+    { workspaceCwd: cwd, sessionId: 'same', manualReasons: ['question'] },
+    { workspaceCwd: '/b', sessionId: 'same', manualReasons: ['permission'] },
+  ]);
+  result.current.onSelect(result.current.rows[2]!);
+  expect(onSelect.mock.calls).toEqual([[b, false]]);
+});
+
+it('counts standalone separately without exposing its private cwd, and honors the lock and readiness gate', () => {
+  const client = {
+    listStandaloneSessionsPage: vi.fn(),
+  } as unknown as DaemonClient;
+  const session = makeSidebarSession('same', { needsContinuation: true });
+  const standalone = {
+    ...session,
+    sourceType: 'standalone',
+    workspaceCwd: '/private',
+  };
+  const { result, rerender } = renderHook(
+    ({ lockedWorkspaceCwd, attentionReady }) =>
+      useSidebarActionQueue({
+        client,
+        visible: true,
+        attentionReady,
+        liveStateCwds: [cwd],
+        workspaces,
+        sessions: [session],
+        standaloneSessions: [standalone],
+        daemonScope: 'test',
+        lockedWorkspaceCwd,
+        includeStandalone: true,
+        autofix: null,
+        currentIdentity: null,
+        onSelect: vi.fn(),
+      })!,
+    {
+      initialProps: {
+        lockedWorkspaceCwd: undefined as string | undefined,
+        attentionReady: true,
+      },
+      wrapper: ({ children }) => (
+        <I18nProvider language="en">{children}</I18nProvider>
+      ),
+    },
+  );
+  expect(result.current.rows.map((row) => row.workspaceCwd)).toEqual([cwd, '']);
+  rerender({ lockedWorkspaceCwd: cwd, attentionReady: true });
+  expect(result.current.rows.map((row) => row.workspaceCwd)).toEqual([cwd]);
+  rerender({ lockedWorkspaceCwd: undefined, attentionReady: false });
+  expect(result.current.rows).toEqual([]);
+  expect(client.listStandaloneSessionsPage).not.toHaveBeenCalled();
 });
 
 it('hides inactive, retrying and inaccessible rows', () => {
   const wait = { isWaitingForPermission: true };
-  mount([
+  const { result } = mount([
     makeSidebarSession('ordinary'),
     makeSidebarSession('busy', {
       needsContinuation: true,
       hasActivePrompt: true,
     }),
-    makeSidebarSession('retry', {
+    makeSidebarSession('queued', {
       needsContinuation: true,
-      retryStatus: { attempt: 1, maxRetries: 3, delayMs: 100, retryAt: 123 },
+      pendingPromptCount: 1,
+    }),
+    makeSidebarSession('retry', {
+      ...wait,
+      needsContinuation: true,
+      retryStatus,
     }),
     makeSidebarSession('unknown', { ...wait, workspaceCwd: '/untrusted' }),
     makeSidebarSession('archived', { ...wait, isArchived: true }),
-    makeSidebarSession('denied', wait),
+    makeSidebarSession('channel', { ...wait, sourceType: 'channel' }),
+    makeSidebarSession('', wait),
   ]);
-  expect(host.childElementCount).toBe(0);
+  expect(result.current.rows).toEqual([]);
 });
 
-it('keeps persisted continuation rows while live-state errors clear only volatile waits', () => {
-  const cwd = '/tmp/project';
-  const { store } = mount([
-    makeSidebarSession('cont', { needsContinuation: true }),
+it('keeps both distinct live waits once, ahead of a continuation', () => {
+  const { reasons } = mount([
+    makeSidebarSession('both', {
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: true,
+      needsContinuation: true,
+    }),
   ]);
-  expect(host.textContent).toContain('Continue');
-  let release: () => void;
-  act(() => {
-    release = store.retainWorkspaceLiveState(cwd);
-    store.applyLiveState(cwd, []);
-  });
-  act(() => store.recordLiveStateError(cwd, new Error('offline')));
-  expect(host.textContent).toContain('Continue');
-  act(() => store.clearLiveStateError(cwd));
-  expect(host.textContent).toContain('Continue');
-  act(() => release());
-});
-
-it('uses live updatedAt to decide whether a healthy snapshot supersedes continuation', () => {
-  const cwd = '/tmp/project';
-  const { store } = mount([
-    makeSidebarSession('cont', { needsContinuation: true }),
-  ]);
-  expect(host.textContent).toContain('Continue');
-  let release: () => void;
-  act(() => {
-    release = store.retainWorkspaceLiveState(cwd);
-  });
-  act(() =>
-    store.applyLiveState(cwd, [
-      {
-        sessionId: 'cont',
-        clientCount: 1,
-        hasActivePrompt: false,
-        isWaitingForPermission: false,
-        isWaitingForUserQuestion: false,
-        updatedAt: '2026-01-02T00:00:00.000Z',
-      },
-    ]),
-  );
-  expect(host.childElementCount).toBe(0);
-  act(() =>
-    store.applyLiveState(cwd, [
-      {
-        sessionId: 'cont',
-        clientCount: 1,
-        hasActivePrompt: false,
-        isWaitingForPermission: false,
-        isWaitingForUserQuestion: false,
-        updatedAt: '2025-12-31T00:00:00.000Z',
-      },
-    ]),
-  );
-  expect(host.textContent).toContain('Continue');
-  act(() => release());
-});
-
-it('drops non-web-shell sources and store-archived cached rows', () => {
-  const cached = makeSidebarSession('cached-archived', {
-    needsContinuation: true,
-  });
-  const { store } = mount(
-    [
-      makeSidebarSession('channel', {
-        sourceType: 'channel',
-        isWaitingForPermission: true,
-      }),
-    ],
-    [cached],
-  );
-  expect(host.textContent).toContain('Continue');
-  expect(host.textContent).not.toContain('Approval');
-  act(() => store.markSessionsArchived(['cached-archived'], '/tmp/project'));
-  expect(host.childElementCount).toBe(0);
+  expect(reasons()).toEqual(['permission', 'question']);
 });
 
 it('prefers fresh session props over stale cached waits', () => {
@@ -181,193 +177,126 @@ it('prefers fresh session props over stale cached waits', () => {
     hasActivePrompt: true,
   });
   const fresh = makeSidebarSession('same', { needsContinuation: true });
-  mount([fresh], [cached]);
-  expect(host.textContent).toContain('Continue');
-  expect(host.textContent).not.toContain('Approval');
+  const { reasons } = mount([fresh], [cached]);
+  expect(reasons()).toEqual(['continuation']);
 });
 
-it('does not infer freshness from the first render of a delayed snapshot', () => {
-  const delayed = makeSidebarSession('in-flight', { needsContinuation: true });
-  const { store, rerender } = mount([]);
-  act(() => store.markSessionsArchived(['in-flight'], '/tmp/project'));
-  rerender([delayed]);
-  expect(host.childElementCount).toBe(0);
-  act(() => store.unmarkSessionsArchived(['in-flight'], '/tmp/project'));
-  expect(host.textContent).toContain('Continue');
-});
-
-it('hides a session archived after its session snapshot was captured', () => {
-  const { store } = mount([
-    makeSidebarSession('stale-archived', { needsContinuation: true }),
-  ]);
-  act(() => store.markSessionsArchived(['stale-archived'], '/tmp/project'));
-  expect(host.childElementCount).toBe(0);
-});
-
-it('does not treat a returning pre-mark session object as fresh', () => {
-  const session = makeSidebarSession('returning-stale', {
-    needsContinuation: true,
-  });
-  const { store, rerender } = mount([session]);
-  act(() => store.markSessionsArchived(['returning-stale'], '/tmp/project'));
-  expect(host.childElementCount).toBe(0);
+it('rejects delayed, cached and returning snapshots until the archive mark is removed', () => {
+  const session = makeSidebarSession('cont', { needsContinuation: true });
+  const cached = makeSidebarSession('cached', { isWaitingForPermission: true });
+  const { store, rerender, reasons } = mount([], [cached]);
+  expect(reasons()).toEqual(['permission']);
+  act(() => store.markSessionsArchived(['cont', 'cached'], cwd));
+  rerender([session]);
+  expect(reasons()).toEqual([]);
+  act(() => store.unmarkSessionsArchived(['cont'], cwd));
+  expect(reasons()).toEqual(['continuation']);
+  act(() => store.markSessionsArchived(['cont'], cwd));
+  expect(reasons()).toEqual([]);
   rerender([]);
   rerender([session]);
-  expect(host.childElementCount).toBe(0);
+  expect(reasons()).toEqual([]);
 });
 
-it('prioritizes user input over approval when both flags are present', () => {
-  mount([
-    makeSidebarSession('both', {
-      isWaitingForPermission: true,
-      isWaitingForUserQuestion: true,
-      hasActivePrompt: true,
-    }),
+it('drops filtered cached waits, but retains fresh waits and persisted continuations', () => {
+  const fresh = makeSidebarSession('fresh', { isWaitingForUserQuestion: true });
+  const cached = makeSidebarSession('cached', { isWaitingForPermission: true });
+  const cont = makeSidebarSession('cont', { needsContinuation: true });
+  const { reasons } = mount([fresh], [cached, cont], ['/b']);
+  expect(reasons()).toEqual(['continuation', 'question']);
+});
+
+it('hides continuation while work is ongoing or superseded by newer activity', () => {
+  const { store, reasons } = mount([
+    makeSidebarSession('cont', { needsContinuation: true }),
   ]);
-  expect(host.textContent).toContain('Input');
-  expect(host.textContent).not.toContain('Approval');
+  expect(reasons()).toEqual(['continuation']);
+  for (const state of [
+    { hasActivePrompt: true },
+    { hasRunningBackgroundTasks: true },
+    { activeWorkState: 'active' as const },
+    { updatedAt: '2026-01-02T00:00:00.000Z' },
+  ]) {
+    act(() => {
+      store.applyLiveState(cwd, [{ ...live, ...state }]);
+    });
+    expect(reasons()).toEqual([]);
+  }
+  act(() => {
+    store.applyLiveState(cwd, [
+      { ...live, updatedAt: '2025-12-31T00:00:00.000Z' },
+    ]);
+  });
+  expect(reasons()).toEqual(['continuation']);
 });
 
-it('keeps persisted continuation when the live snapshot is missing or stale after an error', () => {
-  const cwd = '/tmp/project';
-  const { store } = mount([
+it('keeps persisted continuation when unavailable live state leaves obsolete waits, work and retries', () => {
+  const { store, reasons } = mount([
     makeSidebarSession('cont', {
       needsContinuation: true,
       isWaitingForPermission: true,
+      hasActivePrompt: true,
+      retryStatus,
     }),
   ]);
   let release: () => void;
   act(() => {
     release = store.retainWorkspaceLiveState(cwd);
   });
-  expect(host.textContent).toContain('Continue');
-  expect(host.textContent).not.toContain('Approval');
+  expect(reasons()).toEqual(['continuation']);
+  act(() => {
+    store.applyLiveState(cwd, []);
+  });
+  expect(reasons()).toEqual(['continuation']);
   act(() => {
     store.applyLiveState(cwd, [
       {
-        sessionId: 'cont',
-        clientCount: 1,
+        ...live,
         hasActivePrompt: true,
         isWaitingForPermission: true,
-        isWaitingForUserQuestion: false,
-        retryStatus: {
-          attempt: 1,
-          maxRetries: 3,
-          delayMs: 100,
-          retryAt: 123,
-        },
+        retryStatus,
         updatedAt: '2099-01-01T00:00:00.000Z',
       },
     ]);
   });
-  expect(host.childElementCount).toBe(0);
+  expect(reasons()).toEqual([]);
   act(() => store.recordLiveStateError(cwd, new Error('offline')));
-  expect(host.textContent).toContain('Continue');
-  expect(host.textContent).not.toContain('Approval');
+  expect(reasons()).toEqual(['continuation']);
   act(() => store.clearLiveStateError(cwd));
+  expect(reasons()).toEqual([]);
   act(() => release());
-});
-
-it('keeps persisted continuation when live errors leave live-derived fields on the cached session', () => {
-  const cwd = '/tmp/project';
-  const { store } = mount([
-    makeSidebarSession('busy', {
-      needsContinuation: true,
-      hasActivePrompt: true,
-      retryStatus: {
-        attempt: 1,
-        maxRetries: 3,
-        delayMs: 100,
-        retryAt: 123,
-      },
-      isWaitingForPermission: true,
-    }),
-  ]);
-  let release: () => void;
-  act(() => {
-    release = store.retainWorkspaceLiveState(cwd);
-  });
-  act(() => store.recordLiveStateError(cwd, new Error('offline')));
-  expect(host.textContent).toContain('Continue');
-  expect(host.textContent).not.toContain('Approval');
-  act(() => release());
-});
-
-it('does not surface stale cached approval for a filtered workspace without live state', () => {
-  const cached = makeSidebarSession('cached', {
-    isWaitingForPermission: true,
-    hasActivePrompt: true,
-  });
-  const { store } = mount([], [cached], ['/b']);
-  expect(store.isWorkspaceLiveStateEnabled('/tmp/project')).toBe(false);
-  expect(host.childElementCount).toBe(0);
-});
-
-it('keeps a fresh session-prop wait visible when its workspace is filtered', () => {
-  const fresh = makeSidebarSession('fresh', {
-    isWaitingForPermission: true,
-    hasActivePrompt: true,
-  });
-  mount([fresh], [], ['/b']);
-  expect(host.textContent).toContain('Approval');
-});
-
-it('uses coarse-pointer target sizes and focus rings on attention controls', () => {
-  mount([makeSidebarSession('wait', { isWaitingForPermission: true })]);
-  const buttons = [...host.querySelectorAll('button')];
-  expect(buttons).toHaveLength(2);
-  for (const button of buttons) {
-    expect(button.className).toContain('pointer-coarse:min-h-11');
-    expect(button.className).toContain('focus-visible:ring-2');
-  }
 });
 
 it('removes resolved, unavailable and deleted waits without refetching', () => {
-  const cwd = '/tmp/project';
-  const { store, refresh } = mount([
-    makeSidebarSession('a', { isWaitingForPermission: true }),
+  const { store, client, refresh, reasons } = mount([
+    makeSidebarSession('cont', { isWaitingForPermission: true }),
   ]);
-  expect(host.textContent).toContain('Approval');
+  expect(reasons()).toEqual(['permission']);
   let release: () => void;
   act(() => {
     release = store.retainWorkspaceLiveState(cwd);
   });
   act(() => {
-    store.applyLiveState(cwd, [
-      {
-        sessionId: 'a',
-        clientCount: 1,
-        hasActivePrompt: true,
-        isWaitingForPermission: true,
-        isWaitingForUserQuestion: false,
-      },
-    ]);
+    store.applyLiveState(cwd, [{ ...live, isWaitingForPermission: true }]);
   });
-  expect(host.textContent).toContain('Approval');
+  expect(reasons()).toEqual(['permission']);
   act(() => {
     store.applyLiveState(cwd, []);
   });
-  expect(host.childElementCount).toBe(0);
+  expect(reasons()).toEqual([]);
   act(() => store.markWorkspaceLiveStateUnavailable(cwd));
-  expect(host.childElementCount).toBe(0);
+  expect(reasons()).toEqual([]);
   act(() => {
-    store.applyLiveState(cwd, [
-      {
-        sessionId: 'a',
-        clientCount: 1,
-        hasActivePrompt: true,
-        isWaitingForPermission: false,
-        isWaitingForUserQuestion: true,
-      },
-    ]);
+    store.applyLiveState(cwd, [{ ...live, isWaitingForUserQuestion: true }]);
   });
-  expect(host.textContent).toContain('Input');
+  expect(reasons()).toEqual(['question']);
   act(() => store.recordLiveStateError(cwd, new Error('offline')));
-  expect(host.childElementCount).toBe(0);
+  expect(reasons()).toEqual([]);
   act(() => store.clearLiveStateError(cwd));
-  expect(host.textContent).toContain('Input');
-  act(() => store.markSessionsDeleted(['a'], cwd));
-  expect(host.childElementCount).toBe(0);
+  expect(reasons()).toEqual(['question']);
+  act(() => store.markSessionsDeleted(['cont'], cwd));
+  expect(reasons()).toEqual([]);
   expect(refresh).not.toHaveBeenCalled();
+  expect(client.workspaceByCwd).not.toHaveBeenCalled();
   act(() => release());
 });

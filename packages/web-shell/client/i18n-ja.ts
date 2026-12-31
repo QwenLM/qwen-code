@@ -3119,7 +3119,8 @@ ${v.url}`
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
-        'sidebar.continueWork': '作業を再開',
+        'sidebar.viewBy': '表示方法',
+        'sidebar.recentlyVisited': '最近開いたセッション',
         'sidebar.recentActivity': '最近のアクティビティ',
       }),
   'sidebar.standalonePinUnavailable':

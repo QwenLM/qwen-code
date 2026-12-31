@@ -13,6 +13,7 @@ import {
   writeWorkspaceFilter,
   type SessionGroupBy,
   type SessionSort,
+  type SessionView,
   type WorkspaceFilter,
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
@@ -280,7 +281,6 @@ import {
   selectEventInboxWorkspaceCwds,
   useEventInboxBadgeAttentionCount,
 } from '../event-inbox/event-inbox-attention';
-import { SidebarNeedsAction } from './SidebarNeedsAction';
 import { buildEventInboxNavEntry } from '../event-inbox/event-inbox-nav-entry';
 import { useStandaloneAttentionSessions } from '../event-inbox/use-standalone-attention-sessions';
 import {
@@ -1721,7 +1721,6 @@ export function WebShellSidebar({
     (workspaceFilter === 'all' ||
       displayedWorkspaces.some((workspace) => workspace.primary));
   const liveStateWorkspaceCwds = useTrustedWorkspaceCwds(displayedWorkspaces);
-  const trustedWorkspaceCwds = useTrustedWorkspaceCwds(sidebarWorkspaces);
   const liveStateWorkspaceCwdSet = useMemo(
     () => new Set(liveStateWorkspaceCwds),
     [liveStateWorkspaceCwds],
@@ -2444,18 +2443,6 @@ export function WebShellSidebar({
   >({ default: null, channel: null });
   const lastTrackedSessionSourceRef = useRef(sessionSource);
   const autoOpenedContextRef = useRef<string | null>(null);
-  const [visibleRecentRows, setVisibleRecentRows] = useState('[]');
-  const visibleRecentRowKeys = useMemo<Set<string>>(
-    () => new Set(JSON.parse(visibleRecentRows) as string[]),
-    [visibleRecentRows],
-  );
-  const [selectedSessionRow, setSelectedSessionRow] = useState<{
-    identity: string;
-    recent: boolean;
-  } | null>(null);
-  const [pendingRecentCreation, setPendingRecentCreation] = useState<{
-    previousIdentity: string | null;
-  } | null>(null);
   const currentSessionId = connection.sessionId;
   const workspaceRemovalEnabled = Boolean(
     connection.capabilities?.features?.includes('workspace_runtime_removal'),
@@ -2533,7 +2520,22 @@ export function WebShellSidebar({
       ? groupByPreference.value
       : readSessionGroupBy(sortHost)
     : 'workspace';
-  const activityDateMode = sessionGroupBy === 'activityDate';
+  const [view, setView] = useState<{ host: string; value: SessionView }>({
+    host: sortHost,
+    value: 'workspace',
+  });
+  const canChooseView =
+    workspaceQualifiedRestCoreEnabled &&
+    !hideProjectHeader &&
+    !sectionView &&
+    selectedSessionSource !== 'channel' &&
+    managedWorkspaces === undefined &&
+    (workspaceFilter === 'all' ||
+      !displayedWorkspaces.some((ws) => ws.kind === 'live'));
+  const sessionView =
+    canChooseView && view.host === sortHost ? view.value : 'workspace';
+  const recentOnly = sessionView !== 'workspace';
+  const activityDateMode = !recentOnly && sessionGroupBy === 'activityDate';
   const [activityOpen, setActivityOpen] = useState(false);
   const readingAnchor = useSidebarReadingAnchor(
     searchOpen ||
@@ -2553,6 +2555,7 @@ export function WebShellSidebar({
           selectedSessionSource,
           sessionSort,
           sessionGroupBy,
+          sessionView,
           workspaceFilter,
           projectExpanded,
           selectionMode,
@@ -2652,25 +2655,6 @@ export function WebShellSidebar({
         connection.catchingUp ||
         connection.status === 'connecting',
     );
-  useEffect(() => {
-    if (connection.loadingTranscript || !currentSessionActive) {
-      setPendingRecentCreation(null);
-      return;
-    }
-    if (
-      pendingRecentCreation &&
-      currentRowIdentity &&
-      currentRowIdentity !== pendingRecentCreation.previousIdentity
-    ) {
-      setSelectedSessionRow({ identity: currentRowIdentity, recent: true });
-      setPendingRecentCreation(null);
-    }
-  }, [
-    connection.loadingTranscript,
-    currentSessionActive,
-    currentRowIdentity,
-    pendingRecentCreation,
-  ]);
   const [catalogChangeToken, setCatalogChangeToken] = useState(0);
   const activePriorityWorkspaceCwds = useMemo(
     () => [selectedWorkspaceCwd, connection.workspaceCwd],
@@ -3898,11 +3882,6 @@ export function WebShellSidebar({
     }
     return undefined;
   }, [completedUnreadIds, getIdentityForSession, statusSessions]);
-  const canOpenAttentionSession = useCallback(
-    (session: DaemonSessionSummary) =>
-      canUseWorkspaceQualifiedActions(resolveSessionWorkspaceScope(session)),
-    [canUseWorkspaceQualifiedActions, resolveSessionWorkspaceScope],
-  );
   const eventInboxAttentionCount = useEventInboxBadgeAttentionCount({
     client: workspace.client,
     enabled: eventInboxNavigationEnabled,
@@ -4286,7 +4265,7 @@ export function WebShellSidebar({
   );
 
   const handleNewSession = useCallback(
-    (workspaceCwd?: string, fromRecent = false) => {
+    (workspaceCwd?: string) => {
       if (creatingSessionRef.current) return;
       if (overloadPaused) {
         if (onOverloadRefused) {
@@ -4302,13 +4281,9 @@ export function WebShellSidebar({
 
       creatingSessionRef.current = true;
       setCreatingSession(true);
-      setPendingRecentCreation(
-        fromRecent ? { previousIdentity: currentRowIdentity } : null,
-      );
       void (async () => {
         try {
           const created = await onNewSession(workspaceCwd);
-          if (!created) setPendingRecentCreation(null);
           if (created && sessionContent === undefined) {
             bumpWorkspaceReload();
             const ownerCwd = workspaceCwd ?? primaryWorkspaceCwd;
@@ -4317,7 +4292,6 @@ export function WebShellSidebar({
             }
           }
         } catch (err) {
-          setPendingRecentCreation(null);
           if (!isAbortError(err)) {
             onError(err, t('sidebar.newSessionFailed'));
           }
@@ -4329,7 +4303,6 @@ export function WebShellSidebar({
     },
     [
       bumpWorkspaceReload,
-      currentRowIdentity,
       onError,
       onOverloadRefused,
       onNewSession,
@@ -7026,7 +6999,10 @@ export function WebShellSidebar({
           (livePresence.callId !== undefined &&
             session.sourceId === `realtime_voice:${livePresence.callId}`));
       const label = getSessionLabel(session, t('sidebar.untitledSession'));
-      const stamp = sessionSortStamp(session, sessionSort);
+      const stamp = sessionSortStamp(
+        session,
+        recent ? recencySort : sessionSort,
+      );
       const time = stamp ? formatDateTime(stamp) : '';
       const busy = standalone?.busy ?? busySessionIds.has(sessionIdentity);
       const exporting =
@@ -7343,6 +7319,10 @@ export function WebShellSidebar({
         );
       }
 
+      const recentKey = JSON.stringify([
+        standalone ? undefined : resolvedCwd,
+        session.sessionId,
+      ]);
       if (selectionMode && !standalone) {
         const checked = selectedSessions.has(sessionIdentity);
         const disabled = busy || bulkWorking || !isSessionSelectable(session);
@@ -7351,6 +7331,7 @@ export function WebShellSidebar({
             key={sessionIdentity}
             session={session}
             identity={sessionIdentity}
+            workspaceRowKey={recent ? undefined : recentKey}
             prBadge={hasPrBadge ? prBadge : null}
             context={
               <SelectionContext
@@ -7387,23 +7368,8 @@ export function WebShellSidebar({
       const rowIdentity = standalone
         ? JSON.stringify(['standalone', session.sessionId])
         : sessionIdentity;
-      const recentKey = JSON.stringify([
-        standalone ? undefined : resolvedCwd,
-        session.sessionId,
-      ]);
-      const isSelected =
-        currentSessionActive &&
-        isCurrent &&
-        (selectedSessionRow?.identity === rowIdentity &&
-        (!selectedSessionRow.recent || visibleRecentRowKeys.has(recentKey))
-          ? selectedSessionRow.recent === Boolean(recent)
-          : !recent);
+      const isSelected = currentSessionActive && isCurrent;
       const openRow = () => {
-        setPendingRecentCreation(null);
-        setSelectedSessionRow({
-          identity: rowIdentity,
-          recent: Boolean(recent),
-        });
         if (isCurrent && !connection.error && standalone) {
           onSelectCurrentSession?.();
         } else if (standalone) standalone.onOpen();
@@ -7574,7 +7540,7 @@ export function WebShellSidebar({
             busy && styles.busySession,
           )}
           data-focus-key={recent ? recentKey : undefined}
-          data-workspace-row={recent || standalone ? undefined : recentKey}
+          data-workspace-row={recent ? undefined : recentKey}
           data-session-tree-depth={tree ? tree.depth : undefined}
           data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
           data-has-tree-toggle={
@@ -7904,8 +7870,6 @@ export function WebShellSidebar({
       handleSessionMenuPointerDownOutside,
       handleUnarchive,
       isCurrentSession,
-      selectedSessionRow,
-      visibleRecentRowKeys,
       connection.error,
       connection.sessionContext?.kind,
       connection.sessionId,
@@ -7929,6 +7893,7 @@ export function WebShellSidebar({
       detailed,
       activityNow,
       sessionSort,
+      recencySort,
       getParentSessionDetails,
       getSessionStackDetails,
       stacksByIdentity,
@@ -8249,18 +8214,17 @@ export function WebShellSidebar({
   const renderRecent = (
     adapter?: (session: DaemonSessionSummary) => StandaloneSessionRowAdapter,
   ) =>
-    !sectionView &&
-    !hideProjectHeader &&
-    workspaceQualifiedRestCoreEnabled && (
+    !activityDateMode &&
+    canChooseView && (
       <RecentSessions
+        view={sessionView}
         visits={visits}
-        workspaceListRef={projectsExpanded ? workspaceListRef : undefined}
-        sortBy={requestSort}
+        workspaceListRef={workspaceListRef}
+        sortBy={recencySort}
         groupByParent={groupByParent}
         client={workspace.client}
-        onVisibleRowsChange={setVisibleRecentRows}
         onStandaloneSessionsChange={standaloneAttention.onRecent}
-        onNewSession={() => handleNewSession(undefined, true)}
+        onNewSession={() => handleNewSession()}
         newSessionDisabled={newSessionDisabled}
         refreshPaused={sessionTransitioning}
         workspaces={projectWorkspaces}
@@ -8885,7 +8849,7 @@ export function WebShellSidebar({
   const renderWorkspaceRows = (
     renderLocal: (ws: (typeof projectWorkspaces)[number]) => ReactNode,
   ) =>
-    activityDateMode
+    activityDateMode || recentOnly
       ? null
       : workspaceView.visible.map((row) =>
           'cwd' in row ? (
@@ -9574,6 +9538,9 @@ export function WebShellSidebar({
     organizationEnabled,
     sortBy: recencySort,
     sessions: statusSessions,
+    attentionReady:
+      daemonAvailable && !connection.error && !connection.catchingUp && !error,
+    liveStateCwds: liveStateWorkspaceCwds,
     standaloneSessions: standaloneAttention.treeSessions,
     onStandaloneSessions: standaloneAttention.onQueue,
     refreshKey: workspaceSessionsReloadToken,
@@ -9581,8 +9548,6 @@ export function WebShellSidebar({
     autofix: autofixPrCtx,
     currentIdentity: currentRowIdentity,
     onSelect: async (session, current) => {
-      setPendingRecentCreation(null);
-      setSelectedSessionRow(null);
       setHomePreviewOpen(false);
       setCollapsedSessionsOpen(false);
       if (session.workspaceCwd) {
@@ -10597,30 +10562,6 @@ export function WebShellSidebar({
               isCloseBlocked={isCollapsedCloseBlocked}
               onPendingGroupClose={invalidateGroupCatalogRequests}
             >
-              {actionQueue &&
-                daemonAvailable &&
-                !connection.error &&
-                !connection.catchingUp &&
-                !error && (
-                  <SidebarNeedsAction
-                    store={getSessionCatalogStore(workspace.client)}
-                    cwds={trustedWorkspaceCwds}
-                    liveStateCwds={liveStateWorkspaceCwds}
-                    sessions={statusSessions}
-                    canOpen={canOpenAttentionSession}
-                    onOpen={(session) => {
-                      setPendingRecentCreation(null);
-                      setSelectedSessionRow(null);
-                      setHomePreviewOpen(false);
-                      setCollapsedSessionsOpen(false);
-                      handleLoadSession(
-                        session.sessionId,
-                        session.workspaceCwd,
-                        session.artifactCount,
-                      );
-                    }}
-                  />
-                )}
               {!channelNavigationEnabled &&
                 !liveView &&
                 showSessionSourceSwitch &&
@@ -10664,7 +10605,8 @@ export function WebShellSidebar({
                     </EmptyDescription>
                   </Empty>
                 )}
-              {!channelView &&
+              {!recentOnly &&
+                !channelView &&
                 (!liveNavigationEnabled || liveView) &&
                 showLive &&
                 workspaceFilter === 'all' &&
@@ -10687,7 +10629,8 @@ export function WebShellSidebar({
                     {livePendingRow}
                   </div>
                 )}
-              {!channelView &&
+              {!recentOnly &&
+                !channelView &&
                 (!liveNavigationEnabled || liveView) &&
                 liveWorkspaces.map((ws) => (
                   <WorkspaceSection
@@ -10793,8 +10736,20 @@ export function WebShellSidebar({
                 </>
               )}
               {!liveView && !hideProjectHeader && (
-                <div className={styles.projectsHeader} data-has-actions="true">
-                  {activityDateMode ? (
+                <div
+                  className={styles.projectsHeader}
+                  data-session-view-header=""
+                  data-has-actions="true"
+                >
+                  {recentOnly ? (
+                    <span className="min-w-0 truncate text-sm font-medium">
+                      {t(
+                        sessionView === 'visited'
+                          ? 'sidebar.recentlyVisited'
+                          : 'sidebar.recentActivity',
+                      )}
+                    </span>
+                  ) : activityDateMode ? (
                     <span
                       className={styles.projectsHeaderToggle}
                       style={{ cursor: 'default' }}
@@ -10836,6 +10791,14 @@ export function WebShellSidebar({
                       displayMenuEnabled &&
                       sessionContent === undefined && (
                         <SessionSortMenu
+                          view={sessionView}
+                          onViewChange={
+                            canChooseView &&
+                            !editingSessionIdentity &&
+                            !selectionMode
+                              ? (value) => setView({ host: sortHost, value })
+                              : undefined
+                          }
                           detailed={detailed}
                           onDetailedChange={changeDetailed}
                           {...workingFold.menuProps}
@@ -10859,6 +10822,7 @@ export function WebShellSidebar({
                         />
                       )}
                     {!activityDateMode &&
+                      !recentOnly &&
                       managedWorkspaces === undefined &&
                       projectWorkspaces.length > 0 && (
                         <button
@@ -10935,8 +10899,13 @@ export function WebShellSidebar({
                 </div>
               )}
               <div
+                ref={workspaceListRef}
                 className="flex flex-col"
-                hidden={liveView || (!projectsExpanded && !activityDateMode)}
+                hidden={
+                  recentOnly ||
+                  liveView ||
+                  (!projectsExpanded && !activityDateMode)
+                }
               >
                 {/* Multi-daemon (#13727): the connected host occupies its
                     fixed origin rank instead of floating to the top, so a
@@ -10954,10 +10923,7 @@ export function WebShellSidebar({
                 >
                   {!hideProjectHeader && <WorkspaceHostHeading />}
                   <div className={styles.workspacePicker}>
-                    <div
-                      className={styles.workspaceList}
-                      ref={workspaceListRef}
-                    >
+                    <div className={styles.workspaceList}>
                       {activityDateMode && (
                         <ActivityDateSessions
                           key={activityOperationScope}
@@ -11687,6 +11653,7 @@ export function WebShellSidebar({
               handleLoadStandaloneSession &&
               onStandaloneNotice ? (
                 <StandaloneRecents
+                  hideSessionGroup={recentOnly}
                   sortBy={requestSort}
                   archiveState="active"
                   foldWorking={workingFold.foldWorking}

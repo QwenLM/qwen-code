@@ -16,11 +16,13 @@ import {
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
-import { restoreSessionDisplayDefaults } from './session-display-options';
-import type {
-  SessionGroupBy,
-  SessionSort,
-  WorkspaceFilter,
+import {
+  SESSION_VIEW_OPTIONS,
+  restoreSessionDisplayDefaults,
+  type SessionGroupBy,
+  type SessionSort,
+  type SessionView,
+  type WorkspaceFilter,
 } from './session-display-options';
 
 export interface WorkspaceFilterOption {
@@ -39,6 +41,8 @@ const OPTION_ROW_CLASS =
   'flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-start text-sm text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 export interface SessionSortSheetProps {
+  view?: SessionView;
+  onViewChange?: (view: SessionView) => void;
   value: SessionSort;
   onChange: (value: SessionSort) => void;
   workspaceValue: WorkspaceFilter;
@@ -60,6 +64,8 @@ export interface SessionSortSheetProps {
 }
 
 export function SessionSortSheet({
+  view = 'workspace',
+  onViewChange,
   value,
   onChange,
   workspaceValue,
@@ -91,6 +97,42 @@ export function SessionSortSheet({
       setPage('root');
     }
   };
+
+  function radioGroup<T extends string>(
+    label: string,
+    options: readonly (readonly [T, string])[],
+    selected: T,
+    onSelect: (next: T) => void,
+  ) {
+    return (
+      <div className="flex flex-col gap-0.5" role="group" aria-label={label}>
+        <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">
+          {label}
+        </div>
+        {options.map(([option, key]) => (
+          <button
+            key={option}
+            type="button"
+            role="menuitemradio"
+            aria-checked={selected === option}
+            className={OPTION_ROW_CLASS}
+            onClick={() => {
+              onSelect(option);
+              handleOpenChange(false);
+            }}
+          >
+            <span className="min-w-0 flex-1 truncate">{t(key)}</span>
+            {selected === option && (
+              <CheckIcon
+                className="size-4 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        ))}
+      </div>
+    );
+  }
 
   const prevPageRef = useRef(page);
   useEffect(() => {
@@ -181,50 +223,26 @@ export function SessionSortSheet({
           >
             {page === 'root' ? (
               <div className="flex flex-col gap-3" role="menu">
-                {groupEnabled && (
-                  <div
-                    className="flex flex-col gap-0.5"
-                    role="group"
-                    aria-label={t('sidebar.groupBy')}
-                  >
-                    <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">
-                      {t('sidebar.groupBy')}
-                    </div>
-                    {(
-                      [
-                        ['workspace', t('sidebar.groupWorkspace')],
-                        ['activityDate', t('sidebar.groupActivityDate')],
-                      ] as const
-                    ).map(([optionValue, label]) => {
-                      const checked = groupValue === optionValue;
-                      return (
-                        <button
-                          key={optionValue}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={checked}
-                          className={OPTION_ROW_CLASS}
-                          onClick={() => {
-                            onGroupChange(optionValue);
-                            handleOpenChange(false);
-                          }}
-                        >
-                          <span className="min-w-0 flex-1 truncate">
-                            {label}
-                          </span>
-                          {checked && (
-                            <CheckIcon
-                              className="size-4 shrink-0 text-primary"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                {onViewChange &&
+                  radioGroup(
+                    t('sidebar.viewBy'),
+                    SESSION_VIEW_OPTIONS,
+                    view,
+                    onViewChange,
+                  )}
+                {view === 'workspace' &&
+                  groupEnabled &&
+                  radioGroup(
+                    t('sidebar.groupBy'),
+                    [
+                      ['workspace', 'sidebar.groupWorkspace'],
+                      ['activityDate', 'sidebar.groupActivityDate'],
+                    ],
+                    groupValue,
+                    onGroupChange,
+                  )}
 
-                {sortEnabled && (
+                {view === 'workspace' && sortEnabled && (
                   <div
                     className="flex flex-col gap-0.5"
                     role="group"
@@ -417,6 +435,7 @@ export function SessionSortSheet({
                     className={OPTION_ROW_CLASS}
                     onClick={() => {
                       restoreSessionDisplayDefaults({
+                        onViewChange,
                         onGroupChange,
                         onWorkspaceChange,
                         onChange,

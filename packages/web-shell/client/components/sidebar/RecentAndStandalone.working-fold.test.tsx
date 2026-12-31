@@ -79,7 +79,7 @@ afterEach(() => {
 });
 
 describe('RecentSessions and StandaloneRecents working fold', () => {
-  it('folds running recent sessions, keeps parents with attention children active, and reports exact sliced visibleKeys', async () => {
+  it('folds running recent sessions, keeps parents with attention children active, and slices the expanded fold', async () => {
     writeWorkspaceExpanded('recent-sessions', true);
     const totalWorkers = SIDEBAR_SESSION_PREVIEW_LIMIT + 2;
     const workers = Array.from({ length: totalWorkers }, (_, i) =>
@@ -108,7 +108,6 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
     const workspaces: DaemonWorkspaceCapability[] = [
       { id: 'ws-1', cwd: '/repo/demo', trusted: true, primary: true },
     ];
-    const onVisibleRowsChange = vi.fn();
 
     await act(async () => {
       root.render(
@@ -123,7 +122,6 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
             onNewSession={vi.fn()}
             newSessionDisabled={false}
             foldWorking
-            onVisibleRowsChange={onVisibleRowsChange}
             renderSession={(entry) => (
               <div
                 key={entry.session.sessionId}
@@ -150,7 +148,6 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
       `Working· ${totalWorkers}`,
     );
 
-    // Expanding Working slices to SIDEBAR_SESSION_PREVIEW_LIMIT and visibleKeys matches exact rendered row count.
     await act(async () => {
       fold?.querySelector('button')?.click();
     });
@@ -158,10 +155,9 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
       '[data-testid="recent-row"]',
     );
     expect(renderedAfterExpand).toHaveLength(2 + SIDEBAR_SESSION_PREVIEW_LIMIT);
-    const lastReportedKeys = JSON.parse(
-      onVisibleRowsChange.mock.calls.at(-1)?.[0] ?? '[]',
-    ) as string[];
-    expect(lastReportedKeys).toHaveLength(2 + SIDEBAR_SESSION_PREVIEW_LIMIT);
+    expect(fold?.querySelectorAll('[data-testid="recent-row"]')).toHaveLength(
+      SIDEBAR_SESSION_PREVIEW_LIMIT,
+    );
   });
 
   it('folds active standalone sessions, auto-expands on search, and leaves archived standalone untouched', async () => {
@@ -448,7 +444,7 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
     expect(visibleIds()).toEqual(['idle-1']);
   });
 
-  it('reveals a Recent editing row beyond the preview quota and syncs visible keys', async () => {
+  it('reveals a Recent editing row beyond the preview quota with its focus key', async () => {
     writeWorkspaceExpanded('recent-sessions', true);
     const sessions: DaemonSessionSummary[] = [
       ...Array.from({ length: SIDEBAR_SESSION_PREVIEW_LIMIT }, (_, i) =>
@@ -468,7 +464,6 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
     const workspaces: DaemonWorkspaceCapability[] = [
       { id: 'ws-1', cwd: '/repo/demo', trusted: true, primary: true },
     ];
-    const onVisibleRowsChange = vi.fn();
     const renderRecent = (editing: boolean, editingRecent = true) =>
       act(async () => {
         root.render(
@@ -482,7 +477,6 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
               refreshKey={0}
               onNewSession={vi.fn()}
               newSessionDisabled={false}
-              onVisibleRowsChange={onVisibleRowsChange}
               foldWorking
               editingRecent={editingRecent}
               isEditingSession={(session) =>
@@ -533,7 +527,6 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
       container.querySelectorAll('[data-testid="recent-row"]'),
     ).toHaveLength(SIDEBAR_SESSION_PREVIEW_LIMIT);
 
-    onVisibleRowsChange.mockClear();
     await renderRecent(true);
     await flushSidebar();
     expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
@@ -541,9 +534,10 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
       container.querySelector('[data-testid="rename-input"]'),
     ).not.toBeNull();
     expect(container.textContent).not.toContain('Show 1 more');
-    const lastReportedKeys = JSON.parse(
-      onVisibleRowsChange.mock.calls.at(-1)?.[0] ?? '[]',
-    ) as string[];
-    expect(lastReportedKeys.some((key) => key.includes('work-old'))).toBe(true);
+    expect(
+      container
+        .querySelector('[data-testid="rename-input"]')
+        ?.getAttribute('data-focus-key'),
+    ).toBe(JSON.stringify(['/repo/demo', 'work-old']));
   });
 });

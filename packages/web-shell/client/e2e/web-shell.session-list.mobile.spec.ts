@@ -617,8 +617,8 @@ test('A touch embedded host sizes dense rows by its own width', async ({
     });
     await expect(sidebar).toHaveAttribute('data-narrow', '');
     const title = 'Embedded narrow row with PR and goal metadata';
-    const row = sidebar
-      .getByTestId('recent-sessions')
+    const recent = sidebar.getByTestId('recent-sessions');
+    const row = recent
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: title })
       .locator('..');
@@ -626,9 +626,11 @@ test('A touch embedded host sizes dense rows by its own width', async ({
       sidebar.locator('[data-sidebar-workspace]').getByText(title),
     ).toBeVisible();
     await expect(row).toHaveCount(0);
-    await sidebar
-      .getByRole('button', { name: 'Workspaces', exact: true })
-      .tap();
+    const projects = sidebar.getByRole('button', {
+      name: 'Workspaces',
+      exact: true,
+    });
+    await projects.tap();
     const previewPr = row.locator('button[data-web-shell-pr-badge]');
     await expect(previewPr).toBeVisible();
     await expect(previewPr).toHaveText('#52484 +1');
@@ -660,8 +662,7 @@ test('A touch embedded host sizes dense rows by its own width', async ({
     ).toBeVisible();
     await closeMenuWithEscape(sheet);
     await expect(sheet).toHaveCount(0);
-    const crowdedRow = sidebar
-      .getByTestId('recent-sessions')
+    const crowdedRow = recent
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: 'Run' })
       .locator('..');
@@ -791,8 +792,7 @@ test('A touch embedded host sizes dense rows by its own width', async ({
     ).toBeVisible();
     await closeMenuWithEscape(sheet);
     await expect(sheet).toHaveCount(0);
-    const continuationRow = sidebar
-      .getByTestId('recent-sessions')
+    const continuationRow = recent
       .locator('[data-web-shell-session-title]')
       .filter({
         hasText: 'Embedded continuation row with PR and goal metadata',
@@ -871,7 +871,6 @@ test('A touch embedded host sizes dense rows by its own width', async ({
     await closeMenuWithEscape(sheet);
     await expect(sheet).toHaveCount(0);
     await expect(continuationMore).toBeFocused();
-    const recent = sidebar.getByTestId('recent-sessions');
     await expect(recent.locator('[data-web-shell-session-title]')).toHaveCount(
       5,
     );
@@ -957,6 +956,11 @@ test('A touch embedded host sizes dense rows by its own width', async ({
     await expect(recent.locator('[data-web-shell-session-title]')).toHaveCount(
       7,
     );
+    await projects.tap();
+    await expect(row).toHaveCount(0);
+    await openRecentActivity(page);
+    await expect(projects).toHaveCount(0);
+    await expect(row).toBeVisible();
     const statusOnlyRow = statusOnlyTitle.locator('..');
     await expect(statusOnlyRow).toBeVisible();
     await expect(
@@ -1005,8 +1009,7 @@ test('A touch embedded host sizes dense rows by its own width', async ({
     });
     await expect(sidebar).toHaveAttribute('data-narrow', '');
     await expect(sidebar).toHaveAttribute('data-ultra-narrow', '');
-    const fitRow = sidebar
-      .getByTestId('recent-sessions')
+    const fitRow = recent
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: /^A$/ })
       .locator('..');
@@ -1153,9 +1156,9 @@ test('Recent touch rows keep actions reachable and preserve pointer focus', asyn
     });
     await expect(sidebar).toBeVisible();
     const recent = await openRecentActivity(page);
-    await recent
-      .getByRole('button', { name: 'Show 1 more', exact: true })
-      .click();
+    await expect(recent.locator('[data-web-shell-session-title]')).toHaveCount(
+      6,
+    );
     const row = recent
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: 'Recent narrow row with PR and goal metadata' })
@@ -1413,11 +1416,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus', asyn
       );
       await page.getByRole('button', { name: 'Toggle menu' }).tap();
       await expect(sidebar).toBeVisible();
-      const showMore = recent.getByRole('button', {
-        name: 'Show 1 more',
-        exact: true,
-      });
-      if (await showMore.isVisible()) await showMore.tap();
+      await expect(candidateRow).toBeVisible();
       await goal.click({ trial: true });
       await pr.click({ trial: true });
       // Trial clicks leave the synthetic mouse over the PR badge; move off it
@@ -1521,7 +1520,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus', asyn
       );
       await page.getByRole('button', { name: 'Toggle menu' }).tap();
       await expect(sidebar).toBeVisible();
-      if (await showMore.isVisible()) await showMore.tap();
+      await expect(candidateRow).toBeVisible();
     }
     await more.tap();
     const sheet = page.locator('[data-web-shell-session-action-sheet]');

@@ -461,6 +461,37 @@ describe('useSessionActionCatalog', () => {
     expect(list).toHaveBeenCalledTimes(5);
   });
 
+  it('keeps only uncovered cached rows for incomplete owners until a successful retry', async () => {
+    const { options, list } = fixture('/a', '/b');
+    const cached = { ...row('known', '/b'), needsContinuation: true };
+    options.loaded = [
+      { workspaceCwd: '/a', session: row('gone') },
+      { workspaceCwd: '/b', session: cached },
+      { workspaceCwd: '/b', session: row('covered', '/b') },
+    ];
+    const covered = { ...row('covered', '/b'), isWaitingForPermission: true };
+    list.mockResolvedValueOnce({ sessions: [] }).mockResolvedValueOnce({
+      sessions: [covered],
+      truncated: true,
+    });
+    await render(options);
+    expect(result.partial).toBe(true);
+    expect(result.entries.map(({ session }) => session)).toEqual([
+      covered,
+      cached,
+    ]);
+    const store = getSessionCatalogStore(options.client);
+    act(() => store.markSessionsArchived(['covered'], '/b'));
+    expect(result.entries.map(({ session }) => session)).toEqual([cached]);
+    act(() => store.markSessionsArchived(['known'], '/b'));
+    expect(result.entries).toEqual([]);
+    act(() => store.unmarkSessionsArchived(['known'], '/b'));
+    expect(result.entries.map(({ session }) => session)).toEqual([cached]);
+    await render({ ...options, refreshKey: 1 });
+    expect(result.entries).toEqual([]);
+    expect(result.partial).toBe(false);
+  });
+
   it('drops confirmed deletions without rescanning or hiding other owners', async () => {
     const { options, list } = fixture('/a', '/b');
     list.mockImplementation(async (cwd) => ({ sessions: [row('same', cwd)] }));

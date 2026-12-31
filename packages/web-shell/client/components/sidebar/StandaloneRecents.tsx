@@ -100,6 +100,7 @@ interface StandaloneRecentsProps {
       onDelete: () => void;
     },
   ) => ReactNode;
+  hideSessionGroup?: boolean;
   renderRecent?: (adapter?: StandaloneAdapter) => ReactNode;
   onSessionIdsChange?: (sessionIds: ReadonlySet<string>) => void;
   /** Reports all loaded standalone summaries (including child sessions) after
@@ -189,6 +190,7 @@ export function StandaloneRecents({
   onNewSession,
   newSessionDisabled = false,
   renderSession,
+  hideSessionGroup = false,
   renderRecent,
   onLoadSession,
   onRenameSession,
@@ -560,13 +562,14 @@ export function StandaloneRecents({
 
   const canShowInlineError = useCallback(
     (sessionId: string) =>
+      !hideSessionGroup &&
       sessionsRef.current.some((entry) => entry.sessionId === sessionId) &&
       isStandaloneSessionListed(
         { sessionId },
         getSessionCatalogStore(workspace.client),
         archiveState,
       ),
-    [archiveState, workspace.client],
+    [archiveState, hideSessionGroup, workspace.client],
   );
 
   const run = useCallback(
@@ -1125,7 +1128,7 @@ export function StandaloneRecents({
 
   return (
     <>
-      {renderGroup()}
+      {!hideSessionGroup && renderGroup()}
       {renderRecent?.(adapter)}
       {renameCandidate && (
         <SessionRenameDialog

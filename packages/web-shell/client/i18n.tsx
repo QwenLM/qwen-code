@@ -3199,7 +3199,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
-        'sidebar.continueWork': 'Resume',
+        'sidebar.viewBy': 'View by',
+        'sidebar.recentlyVisited': 'Recently visited',
         'sidebar.recentActivity': 'Recent activity',
       }),
   'sidebar.standalonePinUnavailable':

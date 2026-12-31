@@ -4,7 +4,7 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
-import { openRecentActivity } from './utils/sidebar';
+import { openRecentActivity, selectSidebarView } from './utils/sidebar';
 
 const workspaceCwd = '/tmp/touch-sidebar-workspace';
 
@@ -78,6 +78,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   const scenario = createWebShellDaemonScenario({
     workspaceCwd,
     sessionId: 'sess-current',
+    displayName: 'Current conversation',
     capabilities: {
       features: [
         'session_events',
@@ -193,6 +194,15 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await expect(
     recentRow.getByRole('button', { name: 'Archive', exact: true }),
   ).toHaveCount(0);
+
+  await expect(targetRow).toBeHidden();
+  await selectSidebarView(page, 'Recently visited');
+  await expect(recent.locator('[data-web-shell-session-title]')).toHaveText([
+    'Current conversation',
+  ]);
+  await selectSidebarView(page, 'Workspace');
+  await expect(targetRow).toBeVisible();
+  await expect(recent).toHaveCount(0);
 
   // Single More button only (no inline Pin) with enlarged touch dimensions.
   await expect(

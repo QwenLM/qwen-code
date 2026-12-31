@@ -52,23 +52,40 @@ it('keeps trusted continuations across filters but drops stale waits and closes 
   active.sessions.push(
     makeSidebarSession('question', { isWaitingForUserQuestion: true }),
   );
+  const list = vi.fn(async (cwd: string) => {
+    if (cwd === workspaceCwd) throw new Error('offline');
+    return { sessions: active.sessions };
+  });
+  const workspaceClient =
+    workspace.client.workspaceByCwd.getMockImplementation()!;
+  workspace.client.workspaceByCwd.mockImplementation((cwd = '') => ({
+    ...workspaceClient(),
+    listWorkspaceSessionsPage: list.bind(null, cwd),
+  }));
   const onLoadSession = vi.fn();
   const props = { layout: 'rail', activePage: 'home', onLoadSession } as const;
+  const todo = () =>
+    document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-action-queue] button:nth-of-type(2)',
+    )!;
   const attention = () =>
-    document.querySelector('section[aria-label="Needs your attention"]');
+    document.querySelector('section[aria-label="Needs me"]');
   const state = Object.assign(connection, { catchingUp: true });
   renderSidebar(props);
   await flushSidebar();
-  expect(attention()).toBeNull();
+  expect(todo().querySelector('bdi')).toBeNull();
 
   state.catchingUp = false;
   renderSidebar(props);
   await flushSidebar();
-  expect(attention()?.textContent).toContain('Session wait');
+  expect(
+    document.querySelector('section[aria-label="Needs your attention"]'),
+  ).toBeNull();
+  expect(attention()).toBeNull();
+  expect(todo().getAttribute('aria-description')).toBe('3+');
   await selectSidebarWorkspaceFilter('project');
-  expect(attention()?.textContent).not.toContain('Session wait');
-  expect(attention()?.textContent).toContain('Session question');
-  expect(attention()?.textContent).toContain('Session resume');
+  expect(todo().getAttribute('aria-description')).toBe('2+');
+  expect(list).not.toHaveBeenCalled();
 
   renderSidebar({ ...props, activePage: 'plugins' });
   const hover = new PointerEvent('pointerover', { bubbles: true });
@@ -78,11 +95,18 @@ it('keeps trusted continuations across filters but drops stale waits and closes 
       .querySelector('[data-web-shell-home-trigger]')!
       .dispatchEvent(hover);
   });
-  const resume = attention()?.querySelector<HTMLButtonElement>(
-    'button[aria-label="Continue · Session resume · /tmp/other"]',
-  );
-  expect(resume?.closest('[data-web-shell-home-popover]')).toBeTruthy();
-  await act(async () => click(resume!));
+  await act(async () => click(todo()));
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(todo().getAttribute('aria-description')).toBe('2+');
+  expect(attention()?.textContent).toContain('Only loaded');
+  expect(attention()?.textContent).not.toContain('Session wait');
+  expect(attention()?.textContent).toContain('Session question');
+  const resume = Array.from(
+    attention()!.querySelectorAll<HTMLButtonElement>('li button'),
+  ).find((button) => button.textContent?.includes('Session resume'))!;
+  expect(resume.textContent).toContain('Continue');
+  expect(resume.closest('[data-web-shell-home-popover]')).toBeTruthy();
+  await act(async () => click(resume));
   expect(onLoadSession.mock.calls).toEqual([['resume', workspaceCwd, 2]]);
   expect(document.querySelector('[data-web-shell-home-popover]')).toBeNull();
 });

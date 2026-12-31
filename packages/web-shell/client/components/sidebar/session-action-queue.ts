@@ -45,6 +45,7 @@ export type SessionActionState = 'actionable' | 'processing' | 'waiting';
 export type SessionActionReason =
   | 'permission'
   | 'question'
+  | 'continuation'
   | 'turnError'
   | 'needsHuman'
   | 'conflict'
@@ -229,9 +230,11 @@ export function buildSessionActionQueue(
     const reasons: SessionActionReason[] = [];
     if (session.isWaitingForPermission) reasons.push('permission');
     if (session.isWaitingForUserQuestion) reasons.push('question');
+    const waiting = reasons.length > 0;
+    if (!waiting && session.needsContinuation) reasons.push('continuation');
     if (
       session.hasTurnError &&
-      !reasons.length &&
+      !waiting &&
       !session.hasActivePrompt &&
       session.activeWorkState !== 'active'
     ) {

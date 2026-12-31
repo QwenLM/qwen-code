@@ -62,9 +62,11 @@ async function openGroupBy(page: Page) {
   await displayOptions.locator('../..').hover();
   await displayOptions.click();
   await page.getByRole('menuitem', { name: /^Group by/ }).hover();
+  const submenu = page.getByRole('menu', { name: /^Group by/ });
   await expect(
-    page.getByRole('menuitemradio', { name: 'Workspace', exact: true }),
+    submenu.getByRole('menuitemradio', { name: 'Workspace', exact: true }),
   ).toBeVisible();
+  return submenu;
 }
 
 async function startDrag(page: Page, index: number) {
@@ -160,12 +162,12 @@ test('activity date grouping filters, persists, and restores workspace grouping'
 }, testInfo) => {
   await bootSidebar(page, testInfo);
   await page.clock.setFixedTime(new Date(2026, 0, 2, 12));
-  await openGroupBy(page);
+  const groupBy = await openGroupBy(page);
   await expect(
-    page.getByRole('menuitemradio', { name: 'Workspace', exact: true }),
+    groupBy.getByRole('menuitemradio', { name: 'Workspace', exact: true }),
   ).toHaveAttribute('aria-checked', 'true');
   await page.screenshot({ path: testInfo.outputPath('group-by-menu.png') });
-  await page
+  await groupBy
     .getByRole('menuitemradio', { name: 'Activity date', exact: true })
     .click();
   await expect.poll(() => order(page)).toEqual([]);
@@ -211,7 +213,7 @@ test('activity date grouping filters, persists, and restores workspace grouping'
   await expect(thisWeek).toContainText('sidebar-second session 7');
   await openGroupBy(page);
   await expect(
-    page.getByRole('menuitemradio', { name: 'Activity date', exact: true }),
+    groupBy.getByRole('menuitemradio', { name: 'Activity date', exact: true }),
   ).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Escape');
   await openWorkspaceFilter(page);

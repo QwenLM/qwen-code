@@ -104,6 +104,8 @@ it('excludes failed workspaces before selecting the watch for a shared PR and ma
   function Harness() {
     queue = useSidebarActionQueue({
       visible: true,
+      attentionReady: true,
+      liveStateCwds: ['/a', '/b'],
       daemonScope: 'watch',
       includeStandalone: false,
       client,
@@ -197,6 +199,8 @@ it('stays available for standalone-only daemons and keeps winning-state-only rea
   function StandaloneOnly() {
     standaloneQueue = useSidebarActionQueue({
       visible: true,
+      attentionReady: true,
+      liveStateCwds: ['/a', '/b'],
       daemonScope: 'solo-only',
       includeStandalone: true,
       client,
@@ -211,6 +215,8 @@ it('stays available for standalone-only daemons and keeps winning-state-only rea
   function Mixed() {
     mixedQueue = useSidebarActionQueue({
       visible: true,
+      attentionReady: true,
+      liveStateCwds: ['/a', '/b'],
       daemonScope: 'mixed',
       includeStandalone: false,
       client,

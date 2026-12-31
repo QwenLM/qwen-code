@@ -551,6 +551,9 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   const scenario = createWebShellDaemonScenario({
     capabilities: {
       features: [...standaloneFeatures, 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: WORKSPACE_CWD, primary: true, trusted: true },
+      ],
     },
     standaloneSessions: [
       standaloneSummary(sessionId, 'Independent conversation'),
@@ -566,7 +569,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
       exact: true,
     })
     .first();
-  await expect(sidebar.getByTestId('recent-sessions')).toBeVisible();
+  const recent = sidebar.getByTestId('recent-sessions');
   const group = sidebar.getByTestId('standalone-active-group');
   const toggle = group.getByRole('button', {
     name: 'No-workspace sessions',
@@ -575,10 +578,16 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   });
   const row = group.getByText('Independent conversation', { exact: true });
   await expect(row).toBeVisible();
+  await expect(
+    sidebar.locator('[data-sidebar-workspace]').getByText('Previous Session'),
+  ).toBeVisible();
+  await expect(recent).toHaveCount(0);
   await projects.click();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(group).toBeVisible();
   await expect(row).toBeVisible();
+  await expect(recent.getByText('Previous Session')).toBeVisible();
+  await expect(recent.getByText('Independent conversation')).toHaveCount(0);
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(row).toBeVisible();
@@ -592,6 +601,8 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await projects.click();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(recent.getByText('Independent conversation')).toBeVisible();
+  await expect(recent.getByText('Previous Session')).toHaveCount(0);
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -646,7 +657,12 @@ test('no-workspace category matches peer header geometry and expansion affordanc
   await page.goto('/');
 
   const sidebar = page.getByRole('complementary');
-  const names = ['Pinned', 'Workspaces', 'No-workspace sessions', 'Recent'];
+  const names = [
+    'Pinned',
+    'Workspaces',
+    'No-workspace sessions',
+    'Recent activity',
+  ];
   const toggles = names.map((name) =>
     sidebar.getByRole('button', { name, exact: true }).first(),
   );

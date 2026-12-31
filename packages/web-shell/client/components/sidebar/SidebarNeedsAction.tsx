@@ -4,172 +4,134 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronDownIcon } from 'lucide-react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionLiveState,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import { isWebShellSessionSource } from '../../constants/sessions';
-import { useI18n } from '../../i18n';
 import type { SessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { getSessionIdentity } from '../overview/overview-model';
+import type { SessionActionCatalogEntry } from './use-session-action-catalog';
 import { hasSessionOngoingWork } from './working-fold';
 
-interface Props {
-  store: SessionCatalogStore;
-  cwds: readonly string[];
-  liveStateCwds?: readonly string[];
-  sessions: readonly DaemonSessionSummary[];
-  canOpen: (session: DaemonSessionSummary) => boolean;
-  onOpen: (session: DaemonSessionSummary) => void;
-}
-
-export function SidebarNeedsAction({
-  store,
-  cwds,
-  liveStateCwds,
-  sessions,
-  canOpen,
-  onOpen,
-}: Props) {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(true);
-  const [version, setVersion] = useState(0);
-  useEffect(() => {
-    const refresh = () => setVersion((n) => n + 1);
-    const stops = [
-      store.subscribeCatalog(refresh),
-      store.subscribeLiveStateErrors(refresh),
-      store.subscribeWorkspaceLiveState(refresh),
-      ...cwds.map((cwd) => store.subscribeLiveSessions(cwd, refresh)),
-    ];
-    return () => stops.forEach((stop) => stop());
-  }, [store, cwds]);
-
-  const rows = useMemo(() => {
-    void version;
-    const known = new Map<string, DaemonSessionSummary>();
-    const allowed = new Set(cwds);
-    for (const cwd of allowed) {
-      for (const session of store.peekWorkspaceSessions(cwd)) {
-        known.set(getSessionIdentity(session), session);
-      }
-    }
-    const freshIdentities = new Set<string>();
-    for (const session of sessions) {
-      if (!allowed.has(session.workspaceCwd)) continue;
-      const identity = getSessionIdentity(session);
-      freshIdentities.add(identity);
-      known.set(identity, session);
-    }
-    const result = [];
-    for (const [id, session] of known) {
-      const { workspaceCwd: cwd, sessionId } = session;
-      const liveStateEnabled = store.isWorkspaceLiveStateEnabled(cwd);
-      const snapshot = store.getWorkspaceLiveSessions(cwd);
-      const liveCovered =
-        liveStateCwds === undefined || liveStateCwds.includes(cwd);
-      // Missing live rows or a failed live channel clear volatile waits and
-      // retry hints, never persisted continuation evidence.
-      const live = snapshot
-        ? snapshot.get(sessionId)
-        : liveStateEnabled
-          ? undefined
-          : freshIdentities.has(id) || liveCovered
-            ? session
-            : undefined;
-      const liveUnavailable = Boolean(store.getLiveStateError(cwd)) || !live;
-      if (!liveUnavailable && live?.retryStatus) continue;
-      const wait = liveUnavailable
-        ? undefined
-        : live?.isWaitingForUserQuestion
-          ? 'sidebar.userInputNeededShort'
-          : live?.isWaitingForPermission
-            ? 'sidebar.waitingForApprovalShort'
-            : undefined;
-      if (liveUnavailable) {
-        if (!session.needsContinuation) continue;
-      } else if (!wait) {
-        if (!session.needsContinuation || hasSessionOngoingWork(session))
-          continue;
-        if (
-          live &&
-          live !== session &&
-          (hasSessionOngoingWork({ ...session, ...live }) ||
-            Date.parse(live.updatedAt ?? '') >
-              (Date.parse(session.updatedAt ?? session.createdAt ?? '') || 0))
-        )
-          continue;
-      }
-      if (
-        !sessionId ||
-        session.isArchived ||
-        !isWebShellSessionSource(session.sourceType) ||
-        store.isSessionDeleted(sessionId, cwd) ||
-        store.isSessionArchived(sessionId, cwd) ||
-        !canOpen(session)
-      )
-        continue;
-      result.push({
-        id,
+export function loadedActionEntries(
+  store: SessionCatalogStore,
+  workspaces: readonly { cwd: string }[],
+  liveStateCwds: readonly string[],
+  sessions: readonly DaemonSessionSummary[] = [],
+  standalone: readonly DaemonSessionSummary[] = [],
+): SessionActionCatalogEntry[] {
+  const allowed = new Set(workspaces.map(({ cwd }) => cwd));
+  const covered = new Set(liveStateCwds);
+  const known = new Map<string, SessionActionCatalogEntry>();
+  for (const cwd of allowed) {
+    for (const session of store.peekWorkspaceSessions(cwd)) {
+      if (session.workspaceCwd !== cwd) continue;
+      known.set(getSessionIdentity(session), {
         session,
-        wait,
-        reason: wait ?? 'sidebar.continuationNeededShort',
+        workspaceCwd: cwd,
+        stale: !covered.has(cwd),
       });
     }
-    return result.sort((a, b) => Number(!a.wait) - Number(!b.wait));
-  }, [version, store, cwds, liveStateCwds, sessions, canOpen]);
-
-  if (!rows.length) return null;
-  return (
-    <section
-      className="mx-2 mb-1 min-w-0 shrink-0"
-      aria-label={t('sidebar.needsAction')}
-    >
-      <button
-        type="button"
-        className="flex min-h-8 w-full items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11"
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-      >
-        <ChevronDownIcon
-          aria-hidden="true"
-          className={expanded ? 'size-3' : 'size-3 -rotate-90 rtl:rotate-90'}
-        />
-        {t('sidebar.needsAction')}
-        <span className="text-muted-foreground tabular-nums">
-          {rows.length}
-        </span>
-      </button>
-      {expanded && (
-        <div className="max-h-32 overflow-y-auto">
-          {rows.map(({ id, session, reason }) => {
-            const title =
-              session.displayName?.trim() || session.sessionId.slice(0, 8);
-            const cwd = session.workspaceCwd;
-            return (
-              <button
-                key={id}
-                type="button"
-                className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-start text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11"
-                aria-label={`${t(reason)} · ${title} · ${cwd}`}
-                title={`${title} · ${cwd}`}
-                onClick={() => onOpen(session)}
-              >
-                <span className="shrink-0 text-primary">{t(reason)}</span>
-                <span className="min-w-0 flex-1 truncate">{title}</span>
-                <span
-                  className="max-w-1/3 truncate text-muted-foreground"
-                  dir="auto"
-                >
-                  {cwd
-                    .split(/[\\/]+/)
-                    .filter(Boolean)
-                    .at(-1) ?? cwd}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </section>
+  }
+  for (const session of sessions) {
+    if (
+      allowed.has(session.workspaceCwd) &&
+      session.sourceType !== 'standalone'
+    )
+      known.set(getSessionIdentity(session), {
+        session,
+        workspaceCwd: session.workspaceCwd,
+      });
+  }
+  for (const session of standalone) {
+    if (session.sourceType === 'standalone')
+      known.set(`\0${session.sessionId}`, { session });
+  }
+  return [...known.values()].filter(
+    ({ session, workspaceCwd }) =>
+      session.sessionId &&
+      !session.isArchived &&
+      (!workspaceCwd || isWebShellSessionSource(session.sourceType)) &&
+      !store.isSessionDeleted(session.sessionId, workspaceCwd) &&
+      !store.isSessionArchived(session.sessionId, workspaceCwd),
   );
+}
+
+export function actionSession(
+  { session, workspaceCwd, stale }: SessionActionCatalogEntry,
+  store: SessionCatalogStore,
+  turnStates: WeakMap<DaemonSessionSummary, DaemonSessionLiveState | undefined>,
+  attentionReady: boolean,
+): DaemonSessionSummary {
+  const snapshot = workspaceCwd
+    ? store.getWorkspaceLiveSessions(workspaceCwd)
+    : undefined;
+  const live = snapshot?.get(session.sessionId);
+  const observed = snapshot || turnStates.has(session);
+  const unavailable =
+    workspaceCwd &&
+    (store.getLiveStateError(workspaceCwd) ||
+      (!live &&
+        (observed ||
+          stale ||
+          store.isWorkspaceLiveStateEnabled(workspaceCwd))));
+  // Missing live rows and failed feeds invalidate waits and retry hints, not
+  // persisted continuation evidence. Compare activity before advancing the
+  // Inbox error fingerprint below.
+  const status = unavailable ? undefined : (live ?? session);
+  const ready = attentionReady && !status?.retryStatus;
+  const isWaitingForPermission =
+    ready && Boolean(status?.isWaitingForPermission);
+  const isWaitingForUserQuestion =
+    ready && Boolean(status?.isWaitingForUserQuestion);
+  const previousTime =
+    Date.parse(session.updatedAt ?? session.createdAt ?? '') || 0;
+  let needsContinuation = ready ? session.needsContinuation : undefined;
+  if (
+    needsContinuation &&
+    ((workspaceCwd && !isWebShellSessionSource(session.sourceType)) ||
+      (status && hasSessionOngoingWork(session)) ||
+      (status &&
+        live &&
+        (hasSessionOngoingWork({ ...session, ...live }) ||
+          Date.parse(live.updatedAt ?? '') > previousTime)))
+  )
+    needsContinuation = undefined;
+  const turn =
+    live?.hasTurnError !== undefined ? live : turnStates.get(session);
+  const activity = live?.updatedAt ?? turn?.updatedAt;
+  const updatedAt =
+    activity && Date.parse(activity) > previousTime
+      ? activity
+      : session.updatedAt;
+  const hasActivePrompt = observed
+    ? (live?.hasActivePrompt ?? false)
+    : session.hasActivePrompt;
+  const activeWorkState = observed
+    ? live?.activeWorkState
+    : session.activeWorkState;
+  const hasTurnError = turn?.hasTurnError ?? session.hasTurnError;
+  if (
+    workspaceCwd &&
+    Boolean(session.isWaitingForPermission) === isWaitingForPermission &&
+    Boolean(session.isWaitingForUserQuestion) === isWaitingForUserQuestion &&
+    session.needsContinuation === needsContinuation &&
+    session.hasActivePrompt === hasActivePrompt &&
+    session.activeWorkState === activeWorkState &&
+    session.hasTurnError === hasTurnError &&
+    session.updatedAt === updatedAt
+  )
+    return session;
+  return {
+    ...session,
+    workspaceCwd: workspaceCwd ?? '',
+    isWaitingForPermission,
+    isWaitingForUserQuestion,
+    needsContinuation,
+    hasActivePrompt,
+    activeWorkState,
+    hasTurnError,
+    updatedAt,
+  };
 }

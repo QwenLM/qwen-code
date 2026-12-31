@@ -120,16 +120,22 @@ function menu() {
   });
 }
 
-it('leaves the tree alone without reading the catalog until requested', () => {
-  const data = new Proxy(rows, {
-    get() {
-      throw new Error('scanned');
-    },
-  });
-  render({ data });
+it('shows only a nonzero todo count without enabling the catalog until requested', () => {
+  render({ coverage: 'partial' });
   expect(host.textContent).toContain('tree');
   expect(host.firstElementChild?.getAttribute('data-enabled')).toBe('false');
+  const todo = button('待我处理');
+  expect(todo.getAttribute('aria-description')).toBe('3+');
+  expect(todo.querySelector('bdi[aria-hidden="true"]')?.textContent).toBe('3+');
+  expect(button('全部').querySelector('bdi')).toBeNull();
+  expect(todo.className).toContain('pointer-coarse:min-h-11');
+  expect(todo.className).toContain('focus-visible:ring-2');
+  render({ data: rows.filter((row) => row.state !== 'todo') });
+  expect(todo.hasAttribute('aria-description')).toBe(false);
+  expect(todo.querySelector('bdi')).toBeNull();
   render();
+  expect(todo.getAttribute('aria-description')).toBe('3');
+  expect(todo.querySelector('bdi')?.textContent).toBe('3');
   menu();
   expect(host.firstElementChild?.getAttribute('data-enabled')).toBe('true');
   act(() => {
