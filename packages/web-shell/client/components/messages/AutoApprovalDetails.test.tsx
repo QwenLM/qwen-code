@@ -174,6 +174,47 @@ describe('agent launch approval', () => {
     },
   );
 
+  it('keeps a reviewing parallel subagent badge visible after expanding a compact group', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const view = render(
+      <ToolGroup
+        compactSummary
+        thoughts={[{ id: 'thought-1', content: 'thinking' }]}
+        tools={[
+          {
+            ...tool,
+            callId: 'agent-reviewing',
+            status: 'in_progress',
+            autoApproval: snapshot({
+              id: 'parallel-review',
+              result: 'reviewing',
+              stages: [
+                {
+                  stage: 'fast',
+                  model: 'fast-model',
+                  status: 'running',
+                  startedAt: 1000,
+                },
+              ],
+            }),
+          },
+          { ...tool, callId: 'agent-done', autoApproval: undefined },
+        ]}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    const badge = () =>
+      view.querySelector('[data-testid="auto-approval-status"]');
+    expect(badge()?.textContent).toContain('Reviewing · Fast');
+    act(() =>
+      view
+        .querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+        .click(),
+    );
+    expect(badge()?.textContent).toContain('Reviewing · Fast');
+  });
+
   it('keeps the launch review reachable from a disabled group summary', () => {
     const view = render(
       <ToolGroup
