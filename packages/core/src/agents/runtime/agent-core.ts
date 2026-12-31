@@ -944,21 +944,32 @@ export class AgentCore {
         const deferMcp =
           this.toolConfig.deferMcpTools &&
           isDirectToolBridgeAvailable(toolRegistry);
-        toolsList.push(
-          ...toolRegistry
-            .getFunctionDeclarations({ includeDeferred: true })
-            .filter(
-              ({ name }) =>
-                !isExcluded(name) &&
-                !isHiddenByEagerAllowList(name) &&
-                !(
-                  deferMcp &&
-                  name &&
-                  toolRegistry.isDeferredAndHidden(name) &&
-                  toolRegistry.getMcpToolIdentity(name)
-                ),
-            ),
-        );
+        const deferredNames: string[] = [];
+        for (const declaration of toolRegistry.getFunctionDeclarations({
+          includeDeferred: true,
+        })) {
+          const { name } = declaration;
+          if (isExcluded(name) || isHiddenByEagerAllowList(name)) continue;
+          if (
+            deferMcp &&
+            name &&
+            toolRegistry.isDeferredAndHidden(name) &&
+            toolRegistry.getMcpToolIdentity(name)
+          ) {
+            if (!this.isToolDisallowedByAgentConfig(name, toolRegistry)) {
+              deferredNames.push(name);
+            }
+            continue;
+          }
+          toolsList.push(declaration);
+        }
+        if (deferredNames.length) {
+          this.runtimeContext
+            .getDebugLogger()
+            ?.debug(
+              `[prepareTools] Deferred MCP tools: ${deferredNames.join(', ')}`,
+            );
+        }
       } else {
         // Explicit tool list: apply the full subagent exclusion set (not just
         // the recursion guard). This prevents control-plane tools

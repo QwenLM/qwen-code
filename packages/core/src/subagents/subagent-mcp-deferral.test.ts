@@ -13,11 +13,13 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentCore } from '../agents/runtime/agent-core.js';
 import { AgentEventType } from '../agents/runtime/agent-events.js';
 import { ContextState } from '../agents/runtime/agent-headless.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import type { ConfigParameters } from '../config/config.js';
 import { StreamEventType } from '../core/llm-chat.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { streamOf } from '../test-utils/model-fixtures.js';
+import { stampBackgroundPromptPolicy } from '../tools/agent/agent.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { BuiltinAgentRegistry } from './builtin-agents.js';
@@ -42,7 +44,10 @@ const mcp = new DiscoveredMCPTool(
 
 async function launch(
   agent = worker,
-  options: Partial<ConfigParameters> = {},
+  {
+    background,
+    ...options
+  }: Partial<ConfigParameters> & { background?: boolean } = {},
   overrides?: Parameters<SubagentManager['createAgentHeadless']>[2],
   registeredTool = mcp,
 ) {
@@ -58,6 +63,7 @@ async function launch(
   if (options.toolSearchThreshold !== undefined) {
     await parent.getLlmClient().startChat();
   }
+  if (background) stampBackgroundPromptPolicy(parent, false);
   const manager = new SubagentManager(parent);
   const { subagent, dispose } = await manager.createAgentHeadless(
     agent,
@@ -68,8 +74,12 @@ async function launch(
   const core = subagent.getCore() as AgentCore;
   const chat = await core.createChat(new ContextState());
   if (!chat) throw new Error('Expected a worker chat');
+  const debug = vi.spyOn(parent.getDebugLogger(), 'debug');
   const tools = await core.prepareTools();
   return {
+    deferredLogs: debug.mock.calls
+      .map(([message]) => String(message))
+      .filter((message) => message.includes('[prepareTools] Deferred MCP')),
     parent,
     core,
     chat,
@@ -84,7 +94,8 @@ async function launch(
 
 describe('general-purpose MCP declarations', () => {
   it('lists deferred MCP tools by name and keeps the discovery and call tools', async () => {
-    const { names, history } = await launch();
+    const { names, history, deferredLogs } = await launch();
+    expect(deferredLogs).toEqual([expect.stringContaining(mcp.name)]);
     expect(names).toEqual(
       expect.arrayContaining([
         ToolNames.TOOL_SEARCH,
@@ -103,15 +114,19 @@ describe('general-purpose MCP declarations', () => {
   it('defers MCP schemas when a workflow adds a deny list', async () => {
     const { names, history } = await launch({
       ...worker,
-      disallowedTools: ['ExitPlanMode'],
+      disallowedTools: [ToolNames.READ_FILE],
     });
-    expect(names).not.toContain(ToolNames.EXIT_PLAN_MODE);
+    expect(names).not.toContain(ToolNames.READ_FILE);
     expect(names).not.toContain(mcp.name);
     expect(history).toContain(mcp.name);
   });
 
   it('keeps explicit wildcard definitions on full schemas', async () => {
-    const { names, history } = await launch({ ...worker, tools: ['*'] });
+    const { names, history, deferredLogs } = await launch({
+      ...worker,
+      tools: ['*'],
+    });
+    expect(deferredLogs).toEqual([]);
     expect(names).toContain(mcp.name);
     expect(history).not.toContain(mcp.name);
   });
@@ -130,35 +145,21 @@ describe('general-purpose MCP declarations', () => {
   );
 
   it('leaves disallowed MCP servers out of declarations and reminders', async () => {
-    const { names, history } = await launch({
+    const { names, history, deferredLogs } = await launch({
       ...worker,
       disallowedTools: ['mcp__fixture'],
     });
+    expect(deferredLogs).toEqual([]);
     expect(names).not.toContain(mcp.name);
     expect(history).not.toContain(mcp.name);
   });
 
-  it('discovers and invokes a deferred MCP tool through the worker scheduler', async () => {
+  async function runCalls(
+    { parent, core, chat, tools }: Awaited<ReturnType<typeof launch>>,
+    calls: FunctionCall[],
+  ) {
     callTool.mockClear();
-    const { parent, core, chat, tools } = await launch(worker, {
-      permissions: { allow: [mcp.name] },
-    });
     await parent.getLlmClient().startChat();
-    const args = { id: 'fixture-id' };
-    const invoke = (id: string): FunctionCall => ({
-      id,
-      name: ToolNames.TOOL_CALL,
-      args: { name: mcp.name, arguments: args },
-    });
-    const calls: FunctionCall[] = [
-      invoke('without-schema'),
-      {
-        id: 'discover-schema',
-        name: ToolNames.TOOL_SEARCH,
-        args: { query: `select:${mcp.name}` },
-      },
-      invoke('with-schema'),
-    ];
     const results = new Map<string, unknown>();
     core
       .getEventEmitter()
@@ -200,6 +201,28 @@ describe('general-purpose MCP declarations', () => {
       { maxTurns: 5 },
     );
 
+    return results;
+  }
+
+  it('discovers and invokes a deferred MCP tool through the worker scheduler', async () => {
+    const agent = await launch(worker, {
+      permissions: { allow: [mcp.name] },
+    });
+    const args = { id: 'fixture-id' };
+    const invoke = (id: string): FunctionCall => ({
+      id,
+      name: ToolNames.TOOL_CALL,
+      args: { name: mcp.name, arguments: args },
+    });
+    const results = await runCalls(agent, [
+      invoke('without-schema'),
+      {
+        id: 'discover-schema',
+        name: ToolNames.TOOL_SEARCH,
+        args: { query: `select:${mcp.name}` },
+      },
+      invoke('with-schema'),
+    ]);
     expect(JSON.stringify(results.get('without-schema'))).toContain(
       'no verified schema review',
     );
@@ -211,6 +234,67 @@ describe('general-purpose MCP declarations', () => {
       { name: 'lookup', args },
     ]);
   });
+
+  it.each(['allow', 'ask'] as const)(
+    'keeps direct MCP calls subject to %s when background discovery needs confirmation',
+    async (permission) => {
+      const agent = await launch(worker, {
+        background: true,
+        interactive: true,
+        approvalMode: ApprovalMode.AUTO_EDIT,
+        permissions: {
+          ask:
+            permission === 'ask'
+              ? [ToolNames.TOOL_SEARCH, mcp.name]
+              : [ToolNames.TOOL_SEARCH],
+          allow: [mcp.name],
+        },
+      });
+      expect(agent.names).toContain(mcp.name);
+      expect(agent.history).not.toContain(mcp.name);
+      expect(agent.deferredLogs).toEqual([]);
+
+      const args = { id: 'fixture-id' };
+      const results = await runCalls(agent, [
+        { id: 'direct', name: mcp.name, args },
+      ]);
+      const response = JSON.stringify(results.get('direct'));
+      if (permission === 'ask') {
+        expect(response).toContain('background agents cannot prompt');
+        expect(callTool).not.toHaveBeenCalled();
+      } else {
+        expect(response).toContain('fixture record');
+        expect(callTool).toHaveBeenCalledExactlyOnceWith([
+          { name: 'lookup', args },
+        ]);
+      }
+    },
+  );
+
+  it.each([
+    { background: true, approvalMode: ApprovalMode.AUTO_EDIT, ask: [] },
+    {
+      background: false,
+      approvalMode: ApprovalMode.AUTO_EDIT,
+      ask: [ToolNames.TOOL_SEARCH],
+    },
+    {
+      background: true,
+      approvalMode: ApprovalMode.YOLO,
+      ask: [ToolNames.TOOL_SEARCH],
+    },
+  ])(
+    'keeps deferring when discovery is usable (%j)',
+    async ({ background, approvalMode, ask }) => {
+      const { names, history } = await launch(worker, {
+        background,
+        approvalMode,
+        permissions: { ask },
+      });
+      expect(names).not.toContain(mcp.name);
+      expect(history).toContain(mcp.name);
+    },
+  );
 
   it.each([ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL])(
     'keeps MCP declarations without %s',
