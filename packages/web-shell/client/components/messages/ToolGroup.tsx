@@ -1547,9 +1547,10 @@ function areToolLinePropsEqual(
   const b = next.tool;
   return (
     a.callId === b.callId &&
-    a.toolCallId === b.toolCallId &&
-    a.sourceRecordIds === b.sourceRecordIds &&
-    prev.sourceRecordIds === next.sourceRecordIds &&
+    (import.meta.env.MODE === 'transcript' ||
+      (a.toolCallId === b.toolCallId &&
+        a.sourceRecordIds === b.sourceRecordIds &&
+        prev.sourceRecordIds === next.sourceRecordIds)) &&
     a.generatedUiToolCallId === b.generatedUiToolCallId &&
     a.toolName === b.toolName &&
     a.status === b.status &&

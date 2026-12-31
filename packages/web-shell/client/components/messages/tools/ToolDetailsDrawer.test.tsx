@@ -57,6 +57,8 @@ afterEach(() => {
   portal.remove();
 });
 
+const messageRecords = ['message'];
+
 function render(
   tools: ACPToolCall[],
   {
@@ -88,7 +90,7 @@ function render(
                     role: 'tool_group',
                     id: 'group',
                     tools,
-                    sourceRecordIds: ['message'],
+                    sourceRecordIds: messageRecords,
                   }}
                 />
               </ToolDetailsDrawerScope>
