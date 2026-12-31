@@ -39,8 +39,8 @@
   }
 
   .headerBadgeBusy {
-    /* Compact rows share .location with the phase pill; resist proportional squeeze. */
-    flex-shrink: 0.15;
+    /* Fixed flex-basis keeps shrink shares independent of host length while badge can still shrink inside .location. */
+    flex-basis: 18rem;
     font-size: var(--web-shell-text-2xs);
   }
 
