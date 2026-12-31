@@ -25,7 +25,6 @@ import {
   MAX_USER_HINTS_PER_SECTION,
 } from './classifier-prompts/system-prompt.js';
 import {
-  getSpelledAuthType,
   lookupConfiguredModel,
   type MatchedRegistryModel,
 } from './classifier-registry.js';
@@ -326,7 +325,7 @@ function resolveRouteSummary(
 ): {
   summary: ClassifierModelRouteSummary;
   matchedModel?: MatchedRegistryModel;
-  spelledAuthType?: AuthType;
+  requestedAuthType?: AuthType;
   fallsBackToMainGenerator: boolean;
 } {
   const mainConfig = config.getContentGeneratorConfig?.();
@@ -350,7 +349,6 @@ function resolveRouteSummary(
   const { model: modelPart, baseUrl: pin } = splitModelEndpointPin(
     selection.selector,
   );
-  const spelledAuthType = getSpelledAuthType(modelPart);
   let resolved;
   try {
     resolved = resolveModelId(modelPart, buildModelIdContext(config));
@@ -363,7 +361,7 @@ function resolveRouteSummary(
   const matchedModel = lookupConfiguredModel(
     config,
     requestedId,
-    spelledAuthType ?? resolved?.authType,
+    resolved?.authType,
     pin,
   );
 
@@ -426,7 +424,7 @@ function resolveRouteSummary(
       ...(registered !== undefined && { registered }),
     },
     matchedModel,
-    spelledAuthType,
+    requestedAuthType: resolved?.authType,
     fallsBackToMainGenerator,
   };
 }
@@ -508,16 +506,16 @@ function collectStageModelFindings(
     const requestedModel = sanitizeModelPart(selection.effectiveModel);
     const mainAuthType = config.getContentGeneratorConfig?.()?.authType;
     const isCrossAuth =
-      resolved.spelledAuthType !== undefined &&
+      resolved.requestedAuthType !== undefined &&
       mainAuthType !== undefined &&
-      resolved.spelledAuthType !== mainAuthType;
+      resolved.requestedAuthType !== mainAuthType;
     findings.push({
       code: 'unregistered_model_override',
       severity: 'warning',
       path,
       message: isCrossAuth
         ? `${stageLabel} model "${requestedModel}" is not registered under ` +
-          `authType "${resolved.spelledAuthType}"; runtime cannot build a separate client and will fall back to the main session route.`
+          `authType "${resolved.requestedAuthType}"; runtime cannot build a separate client and will fall back to the main session route.`
         : resolved.fallsBackToMainGenerator
           ? `${stageLabel} model "${requestedModel}" is not registered at the pinned endpoint; runtime will fall back to the main session route.`
           : `${stageLabel} model "${requestedModel}" was not found in configured modelProviders; ` +

@@ -890,6 +890,32 @@ describe('diagnoseAutoModeConfig', () => {
     });
   });
 
+  it('uses the resolved foreign protocol even when the pin is the main URL', () => {
+    const baseUrl = 'https://main.example.com/v1';
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        baseUrl,
+        configuredModels: [
+          {
+            id: 'small',
+            label: 'Small',
+            authType: AuthType.USE_ANTHROPIC,
+            baseUrl: 'https://other.example.com/v1',
+          },
+        ],
+        autoMode: { classifier: { stage1Model: `small\0${baseUrl}` } },
+      }),
+    );
+    expect(report.stages.stage1).toMatchObject({
+      modelId: 'qwen-max',
+      usesMainRoute: true,
+      registered: false,
+    });
+    expect(report.stages.mainFallback.disabledReason).toBe(
+      'falls_back_to_main',
+    );
+  });
+
   it('reports a pinned unregistered selector as falling back to the main base URL', () => {
     const report = diagnoseAutoModeConfig(
       makeMockConfig({

@@ -33,10 +33,7 @@ import {
   resolveModelId,
   type ResolvedModelId,
 } from '../utils/modelId.js';
-import {
-  getSpelledAuthType,
-  lookupConfiguredModel,
-} from './classifier-registry.js';
+import { lookupConfiguredModel } from './classifier-registry.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import type { AutoApprovalReview } from './auto-approval.js';
 import {
@@ -704,19 +701,18 @@ export function classifierStageFallsBackToMainModel(
   }
   if (!resolved) return false;
 
-  const spelledAuthType = getSpelledAuthType(modelPart);
   const matched = lookupConfiguredModel(
     config,
     resolved.modelId,
-    spelledAuthType ?? resolved.authType,
+    resolved.authType,
     pin,
   );
   if (matched) return false;
 
   const foreignAuth =
-    spelledAuthType !== undefined &&
+    resolved.authType !== undefined &&
     mainConfig.authType !== undefined &&
-    spelledAuthType !== mainConfig.authType;
+    resolved.authType !== mainConfig.authType;
   const pinDiffers = pin !== undefined && pin !== mainConfig.baseUrl;
   return foreignAuth || pinDiffers;
 }

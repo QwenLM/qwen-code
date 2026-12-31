@@ -22,7 +22,6 @@ export type MatchedRegistryModel = Pick<
   videoOnly?: boolean;
 };
 
-const KNOWN_AUTH_TYPES = new Set<string>(Object.values(AuthType));
 const ALL_AUTH_TYPES: readonly AuthType[] = Object.values(AuthType);
 
 export function lookupConfiguredModel(
@@ -72,11 +71,4 @@ export function lookupConfiguredModel(
     if (found) return found;
   }
   return resolvedAuthType ? undefined : allConfigured.find(matchesModel);
-}
-
-export function getSpelledAuthType(modelPart: string): AuthType | undefined {
-  const colonIndex = modelPart.indexOf(':');
-  if (colonIndex === -1) return undefined;
-  const candidate = modelPart.slice(0, colonIndex).trim();
-  return KNOWN_AUTH_TYPES.has(candidate) ? (candidate as AuthType) : undefined;
 }

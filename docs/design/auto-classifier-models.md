@@ -147,7 +147,7 @@ Stage 1 timeout fallback to the main session model runs only when:
 ## Constraints and risks
 
 - **Unregistered foreign selectors**. Diagnostics retain `unregistered_model_override` for the requested selector, report the session model as the effective route, and disable redundant main-model review when this happens in Stage 1.
-- **Registry ambiguity**: When multiple `modelProviders` entries share the same `id` and `authType`, diagnostics resolve via the same first-match/pin precedence used by `ModelRegistry.getModel`.
+- **Registry ambiguity**. Resolve the protocol first, including for a bare model ID. An endpoint pin selects among entries for that protocol using the precedence of `ModelRegistry.getModel`. To use a different protocol for the same ID, qualify the selector as `authType:modelId`.
 - **No live connectivity check**: Because `diagnoseAutoModeConfig` is pure and offline, it cannot detect remote API outages, expired keys, or server-side model deprecation.
 
 ## Validation plan
