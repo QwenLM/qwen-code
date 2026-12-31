@@ -25,7 +25,7 @@ import {
   SHELL_EXPANSION_TYPES,
 } from '../utils/shellAstParser.js';
 
-type CanRead = (filePath: string) => boolean;
+export type CanRead = (filePath: string, context?: 'leading-glob') => boolean;
 
 /**
  * - `flag`: takes no value, or a long option takes one only after `=`.
@@ -338,7 +338,8 @@ function canReadLeadingGlob(
 
   return directories.every((directory) => {
     try {
-      if (!canRead(directory)) return false;
+      // An unexpanded glob cannot be checked against file-specific rules.
+      if (!canRead(directory, 'leading-glob')) return false;
       const entries = fs.readdirSync(directory, { withFileTypes: true });
       return entries.every((entry) => {
         if (entry.name.startsWith('-')) return false;

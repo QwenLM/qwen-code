@@ -16,7 +16,11 @@ import {
   it,
   vi,
 } from 'vitest';
+import type { Config } from '../config/config.js';
+import { canReadWithoutApproval } from '../tools/file-read-permission.js';
+import { ToolNames } from '../tools/tool-names.js';
 import { isSubpath } from '../utils/paths.js';
+import { PermissionManager } from './permission-manager.js';
 import {
   isUnpromptedShellRead,
   needsRuleForEveryPart,
@@ -263,6 +267,45 @@ describe('isUnpromptedShellRead', () => {
     expect(await runs('grep -- foo */secret.txt', dashed)).toBe(true);
     expect(await runs('cat *', dashed)).toBe(true);
   });
+
+  it.each(['ask', 'deny'])(
+    'asks before using a leading wildcard with a Read %s rule',
+    async (decision) => {
+      const canRead = (file: string) => isSubpath(workspace, file);
+      const rule = 'Read(./draft.md)';
+      const permissionManager = new PermissionManager(
+        {
+          getPermissionsAllow: () => [],
+          getPermissionsAsk: () => (decision === 'ask' ? [rule] : []),
+          getPermissionsDeny: () => (decision === 'deny' ? [rule] : []),
+          getProjectRoot: () => workspace,
+          getCwd: () => workspace,
+        },
+        canRead,
+      );
+      permissionManager.initialize();
+      const config = {
+        getPermissionManager: () => permissionManager,
+        getWorkspaceContext: () => ({ isPathWithinWorkspace: canRead }),
+      } as unknown as Config;
+      const command = 'wc -l *.txt';
+
+      expect(
+        await isUnpromptedShellRead(
+          command,
+          workspace,
+          canReadWithoutApproval(config),
+        ),
+      ).toBe(false);
+      expect(
+        await permissionManager.evaluate({
+          toolName: ToolNames.SHELL,
+          cwd: workspace,
+          command,
+        }),
+      ).toBe('ask');
+    },
+  );
 
   it('asks for status expansion in file arguments and redirects', async () => {
     expect(await runs('head "$?"')).toBe(false);
