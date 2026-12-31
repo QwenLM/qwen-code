@@ -264,6 +264,11 @@ export class StalledToolGuard {
       return this.escalate('transcript', pending);
     }
     const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
+    const narratedSearch =
+      hasText &&
+      calls.every(
+        ({ name }) => name && canonicalToolName(name) === ToolNames.GREP,
+      );
     this.batch++;
     const now = Date.now();
     const results: Array<Pattern | undefined> = [];
@@ -352,7 +357,7 @@ export class StalledToolGuard {
       }
       // Describing a reread does not make the returned lines new.
       const ordinaryRead = file && !sleep && !args['pages'];
-      if (hasText && !ordinaryRead) {
+      if (hasText && !ordinaryRead && !narratedSearch) {
         this.resetProgress();
         return;
       }
@@ -416,6 +421,10 @@ export class StalledToolGuard {
         const entry = getToolOutputProvenance(part)?.truncated
           ? undefined
           : searchEvidence(args, output);
+        if (narratedSearch && !entry?.matched) {
+          this.resetProgress();
+          return;
+        }
         if (entry) searched.push({ at: results.length, entry });
         results.push(undefined);
       } else {
@@ -430,6 +439,9 @@ export class StalledToolGuard {
     for (const { at, entry } of searched) {
       if (this.repeated(entry, now)) results[at] = 'search';
     }
+    // A new narrated search still ends prior work, but its complete hits
+    // must become the baseline for the next round.
+    if (narratedSearch && results.includes(undefined)) this.resetProgress();
     if (searched.length) this.lastSearchAt = now;
     // Compare every result with the same history before storing this batch.
     for (const { entry } of searched) {
