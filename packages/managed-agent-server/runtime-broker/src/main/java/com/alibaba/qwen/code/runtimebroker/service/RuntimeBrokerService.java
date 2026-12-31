@@ -145,6 +145,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         bindingRegistry.configureConfirmFreshness(freshness);
     }
 
+    public boolean isBindingWarm(RuntimeBindingRecord binding) {
+        return !closed.get() && bindingRegistry.isConfirmFreshnessEnabled() && bindingRegistry.isBindingWarm(binding);
+    }
+
     @Override
     public boolean isWarm(String harnessSessionId) {
         if (closed.get() || !bindingRegistry.isConfirmFreshnessEnabled()) {
@@ -241,14 +245,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             throw new IllegalArgumentException(
                     "service dependencies are required");
         }
-        this.brokerOwnerId = BrokerValues.requireWorkerOwner(brokerOwnerId,
-                "brokerOwnerId");
-        this.operationLeaseDuration = requireDuration(
-                operationLeaseDuration, "operationLeaseDuration");
-        this.dispatchLeaseDuration = requireDuration(
-                dispatchLeaseDuration, "dispatchLeaseDuration");
-        this.v3ResultWindow = requireDuration(v3ResultWindow,
-                "v3ResultWindow");
+        this.brokerOwnerId = BrokerValues.requireWorkerOwner(brokerOwnerId, "brokerOwnerId");
+        this.operationLeaseDuration = requireDuration(operationLeaseDuration, "operationLeaseDuration");
+        this.dispatchLeaseDuration = requireDuration(dispatchLeaseDuration, "dispatchLeaseDuration");
+        this.v3ResultWindow = requireDuration(v3ResultWindow, "v3ResultWindow");
         if (this.v3ResultWindow.compareTo(MIN_V3_RESULT_WINDOW) < 0) {
             // In managed-agent-server a suffix-less override binds as
             // seconds, so the floor refuses only sub-second values; a
