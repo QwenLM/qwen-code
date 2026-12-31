@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { wasmLoader } from 'esbuild-plugin-wasm';
+import { buildQwenNextBundle } from './scripts/build-qwen-next-bundle.mjs';
 import { isStubbedSdkNodeExporterImport } from './scripts/sdk-node-exporter-stub.js';
 
 let esbuild;
@@ -435,6 +436,9 @@ const cloneBuild = esbuild.build({
   define: { QWEN_CLONE_VERSION: JSON.stringify(pkg.version) },
 });
 
+const withNextBundle =
+  process.argv.includes('--with-next') || process.env.QWEN_BUNDLE_NEXT === '1';
+
 Promise.all([
   mainBuild,
   cloneBuild,
@@ -444,6 +448,16 @@ Promise.all([
   githubIdentityBuild,
   mem0Build,
   workerGatewayBuild,
+  ...(withNextBundle
+    ? [
+        buildQwenNextBundle({
+          esbuild,
+          rootDir: __dirname,
+          outDir: path.resolve(__dirname, 'dist'),
+          version: process.env.QWEN_NEXT_VERSION || pkg.version,
+        }),
+      ]
+    : []),
 ])
   .then(([{ metafile }]) => {
     if (process.env.DEV === 'true') {

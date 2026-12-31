@@ -57,11 +57,13 @@ const FATAL_SANDBOX_EXIT_CODE = 44;
 describe('scripts/cli-entry.js production entry', () => {
   const originalArgv = process.argv;
   const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const originalQwenEngine = process.env.QWEN_ENGINE;
   let exitSpy;
 
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    existsSyncMock.mockImplementation(() => false);
     homedirMock.mockReturnValue('/home/test-user');
     tmpdirMock.mockReturnValue('/tmp');
     // Every import stamps these into the real process.env, and the pin's
@@ -73,6 +75,7 @@ describe('scripts/cli-entry.js production entry', () => {
     delete process.env.QWEN_CODE_MANAGED_NPM_PIN;
     delete process.env.QWEN_CODE_MANAGED_NPM_ROOT;
     delete process.env.QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE;
+    delete process.env.QWEN_ENGINE;
     // A non-fast-path command on Windows, so the entry takes the spawnSync
     // branch (mocked) instead of importing the real dist/cli.js in-process.
     process.argv = ['node', 'scripts/cli-entry.js', 'review', 'check'];
@@ -84,6 +87,11 @@ describe('scripts/cli-entry.js production entry', () => {
   afterEach(() => {
     process.argv = originalArgv;
     Object.defineProperty(process, 'platform', originalPlatform);
+    if (originalQwenEngine === undefined) {
+      delete process.env.QWEN_ENGINE;
+    } else {
+      process.env.QWEN_ENGINE = originalQwenEngine;
+    }
     exitSpy.mockRestore();
   });
 
@@ -747,5 +755,194 @@ describe('scripts/cli-entry.js production entry', () => {
         delete process.env.QWEN_CODE_LAUNCHER_PATH;
       }
     });
+  });
+
+  describe('dual-engine dispatching (--engine / QWEN_ENGINE)', () => {
+    it('defaults to qwen-next.js when present, skips 0.x managed updates, and stamps QWEN_ENGINE=next', async () => {
+      existsSyncMock.mockImplementation((p) =>
+        normalizePath(p).endsWith('/dist/qwen-next.js'),
+      );
+
+      await import('../cli-entry.js?engine-default-next');
+
+      expect(process.env.QWEN_ENGINE).toBe('next');
+      expect(
+        vi
+          .mocked(readFileSync)
+          .mock.calls.some(([file]) =>
+            normalizePath(file).endsWith('/active.json'),
+          ),
+      ).toBe(false);
+      const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/qwen-next\.js$/);
+      expect(spawnArgs.slice(2)).toEqual(['review', 'check']);
+      expect(spawnOpts.env.QWEN_ENGINE).toBe('next');
+    });
+
+    it('leaves QWEN_ENGINE unset in a standard 0.x installation with no flag or env', async () => {
+      await import('../cli-entry.js?engine-default-legacy-0x');
+
+      expect('QWEN_ENGINE' in process.env).toBe(false);
+      const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/cli\.js$/);
+      expect('QWEN_ENGINE' in spawnOpts.env).toBe(false);
+    });
+
+    it.each([
+      {
+        label: '--engine=legacy',
+        argv: ['--engine=legacy', 'review', 'check'],
+        envEngine: 'next',
+      },
+      {
+        label: '--engine legacy',
+        argv: ['review', '--engine', 'legacy', 'check'],
+        envEngine: 'next',
+      },
+      {
+        label: 'QWEN_ENGINE=legacy',
+        argv: ['review', 'check'],
+        envEngine: 'legacy',
+      },
+    ])(
+      'routes to cli.js via $label, strips --engine, and stamps QWEN_ENGINE=legacy',
+      async ({ argv, envEngine }) => {
+        existsSyncMock.mockImplementation(
+          (p) =>
+            normalizePath(p).endsWith('/dist/qwen-next.js') ||
+            normalizePath(p).endsWith('/dist/cli.js'),
+        );
+        process.env.QWEN_ENGINE = envEngine;
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+
+        await import('../cli-entry.js');
+
+        expect(process.env.QWEN_ENGINE).toBe('legacy');
+        const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+        expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/cli\.js$/);
+        expect(spawnArgs.slice(2)).toEqual(['review', 'check']);
+        expect(spawnOpts.env.QWEN_ENGINE).toBe('legacy');
+      },
+    );
+
+    it('splices stripped cliArgs into process.argv on the in-process serve fast path', async () => {
+      const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p) === normalizePath(cliPath),
+      );
+      vi.doMock(cliPath, () => ({}));
+      process.argv = [
+        'node',
+        'scripts/cli-entry.js',
+        '--engine=legacy',
+        'serve',
+        '--port',
+        '4170',
+      ];
+      try {
+        await import('../cli-entry.js?fast-path-strips-engine');
+
+        expect(spawnSyncMock).not.toHaveBeenCalled();
+        expect(process.argv.slice(1)).toEqual([
+          cliPath,
+          'serve',
+          '--port',
+          '4170',
+        ]);
+        expect(process.env.QWEN_ENGINE).toBe('legacy');
+      } finally {
+        vi.doUnmock(cliPath);
+      }
+    });
+
+    it('does not parse or strip --engine arguments after --', async () => {
+      existsSyncMock.mockImplementation((p) =>
+        normalizePath(p).endsWith('/dist/qwen-next.js'),
+      );
+      process.argv = [
+        'node',
+        'scripts/cli-entry.js',
+        'review',
+        '--',
+        '--engine=bogus',
+        '--engine',
+        'legacy',
+      ];
+
+      await import('../cli-entry.js?engine-after-double-dash');
+
+      expect(process.env.QWEN_ENGINE).toBe('next');
+      const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/qwen-next\.js$/);
+      expect(spawnArgs.slice(2)).toEqual([
+        'review',
+        '--',
+        '--engine=bogus',
+        '--engine',
+        'legacy',
+      ]);
+    });
+
+    it.each([
+      {
+        label: 'invalid --engine=bogus',
+        argv: ['--engine=bogus', 'review'],
+        expectedStderr:
+          'qwen: invalid --engine value "bogus". Expected "next" or "legacy".\n',
+      },
+      {
+        label: 'empty --engine=',
+        argv: ['--engine=', 'review'],
+        expectedStderr:
+          'qwen: --engine requires a value (expected "next" or "legacy").\n',
+      },
+      {
+        label: 'missing --engine value at end',
+        argv: ['review', '--engine'],
+        expectedStderr:
+          'qwen: --engine requires a value (expected "next" or "legacy").\n',
+      },
+      {
+        label: 'missing --engine value before --',
+        argv: ['--engine', '--', 'review'],
+        expectedStderr:
+          'qwen: --engine requires a value (expected "next" or "legacy").\n',
+      },
+      {
+        label: 'invalid QWEN_ENGINE=bogus',
+        argv: ['review'],
+        envEngine: 'bogus',
+        expectedStderr:
+          'qwen: invalid QWEN_ENGINE value "bogus". Expected "next" or "legacy".\n',
+      },
+      {
+        label: '--engine=next when qwen-next.js is absent',
+        argv: ['--engine=next', 'review'],
+        expectedStderr:
+          'qwen: --engine=next is not available in this installation (qwen-next.js not found).\n',
+      },
+    ])(
+      'writes an error to stderr and exits 1 on $label',
+      async ({ argv, envEngine, expectedStderr }) => {
+        if (envEngine !== undefined) {
+          process.env.QWEN_ENGINE = envEngine;
+        }
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+        const stderrSpy = vi
+          .spyOn(process.stderr, 'write')
+          .mockImplementation(() => true);
+        try {
+          await import('../cli-entry.js');
+
+          expect(stderrSpy).toHaveBeenCalledWith(expectedStderr);
+          expect(exitSpy).toHaveBeenCalledWith(1);
+          expect(spawnSyncMock).not.toHaveBeenCalled();
+        } finally {
+          stderrSpy.mockRestore();
+        }
+      },
+    );
   });
 });
