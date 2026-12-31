@@ -13,6 +13,7 @@ import {
   type HookExecutionResponse,
 } from '../confirmation-bus/types.js';
 import type { AutoModeDecision } from '../permissions/autoMode.js';
+import { isAutoDeniedCall } from '../permissions/classifier-transcript.js';
 import type { AutoModeDenialState } from '../permissions/denialTracking.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { MockTool } from '../test-utils/mock-tool.js';
@@ -61,7 +62,11 @@ const denialState = (
  */
 async function runReplacedWrite(
   decisions: AutoModeDecision[],
-  options: { denials?: AutoModeDenialState; ruleUpdates?: boolean } = {},
+  options: {
+    denials?: AutoModeDenialState;
+    ruleUpdates?: boolean;
+    preToolUse?: boolean;
+  } = {},
 ) {
   for (const decision of decisions) {
     evaluateAutoMode.mockResolvedValueOnce(decision);
@@ -109,9 +114,12 @@ async function runReplacedWrite(
                 },
               },
             }
-          : {},
+          : options.preToolUse && eventName === 'PreToolUse'
+            ? { hookSpecificOutput: { updatedInput: REPLACEMENT } }
+            : {},
     }),
   );
+  const functionCall = { id: 'call-r', name: tool.name, args: ORIGINAL };
   const persistRule = vi.fn().mockResolvedValue(undefined);
   const config = makeFakeConfig({
     cwd: '/repo',
@@ -127,9 +135,14 @@ async function runReplacedWrite(
     ({ request }) as unknown as ReturnType<Config['getMessageBus']>;
   config.hasHooksForEvent = () => true;
   config.getLlmClient = () =>
-    ({ getHistoryTail: () => [] }) as unknown as ReturnType<
-      Config['getLlmClient']
-    >;
+    ({
+      getHistoryTail: () => [],
+      getChat: () => ({
+        getHistoryTailShallow: () => [
+          { role: 'model', parts: [{ functionCall }] },
+        ],
+      }),
+    }) as unknown as ReturnType<Config['getLlmClient']>;
   config.getOnPersistPermissionRule = () => persistRule;
   config.getToolRegistry = () =>
     ({
@@ -168,6 +181,7 @@ async function runReplacedWrite(
     call,
     executed,
     persistRule,
+    markedOriginal: isAutoDeniedCall(config, functionCall),
     denials: config.getAutoModeDenialState(),
     classified: evaluateAutoMode.mock.calls.map(([input]) => input.toolParams),
     hookEvents: request.mock.calls.map(([{ eventName }]) => eventName),
@@ -214,8 +228,30 @@ describe('CoreToolScheduler AUTO review of a PermissionRequest replacement', () 
         expect(result.call.status).toBe('error');
         expect(result.call.response.error?.message).toContain('test decision');
       }
+      // The history lists the original input, which was never denied.
+      expect(result.markedOriginal).toBe(false);
     },
   );
+
+  it('does not mark the original input when a PreToolUse replacement is denied', async () => {
+    const result = await runReplacedWrite(
+      [classifierDecision({ shouldBlock: true, unavailable: false })],
+      { preToolUse: true },
+    );
+
+    expect(result.classified).toEqual([REPLACEMENT]);
+    expect(result.executed).toEqual([]);
+    expect(result.markedOriginal).toBe(false);
+  });
+
+  it('marks the original input when it is itself denied', async () => {
+    const result = await runReplacedWrite([
+      classifierDecision({ shouldBlock: true, unavailable: false }),
+    ]);
+
+    expect(result.classified).toEqual([ORIGINAL]);
+    expect(result.markedOriginal).toBe(true);
+  });
 
   it("resets AUTO recovery from the replacement's fallback once it is approved", async () => {
     const result = await runReplacedWrite(

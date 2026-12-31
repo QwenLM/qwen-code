@@ -4475,6 +4475,7 @@ export class CoreToolScheduler {
                 denialState,
                 actionFingerprint,
                 reqInfo.callId,
+                this.getReviewedArgs(reqInfo),
               ),
               reqInfo.callId,
               (reason) =>
@@ -6512,6 +6513,7 @@ export class CoreToolScheduler {
         config: this.config,
         callId,
         toolName: call.request.name,
+        args: call.request.args,
         invocation: call.invocation,
         signal,
         hasExplicitAsk: this.preToolUseAsks.has(callId),
@@ -6539,6 +6541,21 @@ export class CoreToolScheduler {
       }
       return false;
     }
+  }
+
+  /**
+   * The input under AUTO review, to compare with the call in the history. A
+   * call made through `tool_call` is unwrapped here but not in the history, so
+   * its input is comparable, and known to differ, only once it was replaced.
+   */
+  private getReviewedArgs(
+    request: ToolCallRequestInfo,
+  ): Record<string, unknown> | undefined {
+    const { modelFacingArgs } = request as SchedulerToolCallRequestInfo;
+    return modelFacingArgs === undefined ||
+      this.replacedInputCallIds.has(request.callId)
+      ? request.args
+      : undefined;
   }
 
   private denyByPermission(request: ToolCallRequestInfo, message?: string) {
@@ -9578,6 +9595,7 @@ export class CoreToolScheduler {
               denialState,
               actionFingerprint,
               pendingTool.request.callId,
+              this.getReviewedArgs(pendingTool.request),
             ),
             pendingTool.request.callId,
             (reason) =>

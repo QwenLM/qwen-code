@@ -1799,7 +1799,13 @@ describe('Session', () => {
         const functionCall = { id: 'plan-selected-policy', name, args };
         mockConfig.getLlmClient = vi.fn().mockReturnValue({
           ...mockLlmClient,
-          getHistoryTail: () => [{ role: 'model', parts: [{ functionCall }] }],
+          getHistoryTail: () => [],
+          getChat: () =>
+            Object.assign(mockChat, {
+              getHistoryTailShallow: () => [
+                { role: 'model', parts: [{ functionCall }] },
+              ],
+            }),
         });
         mockConfig.getModel = vi.fn(() => 'test-model');
         mockConfig.getCwd = vi.fn(() => process.cwd());

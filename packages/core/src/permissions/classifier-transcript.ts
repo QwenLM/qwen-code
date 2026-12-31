@@ -99,9 +99,10 @@ export const MAX_HISTORICAL_ACTIONS_TOTAL_CHARS = 40_000;
 
 /**
  * Fixed host text for a call AUTO mode denied. It sits before the tool name,
- * so nothing in a call's arguments can add it to or remove it from a line.
+ * so nothing in a call's arguments can add it to or remove it from a line;
+ * {@link formatHistoricalToolName} keeps the name itself from imitating it.
  */
-const AUTO_DENIED_MARK = '[denied by AUTO mode, did not run] ';
+export const AUTO_DENIED_MARK = '[denied by AUTO mode, did not run] ';
 const MAX_AUTO_DENIED_CALLS = 200;
 const autoDeniedCalls = new WeakMap<Config, Map<string, string>>();
 
@@ -112,24 +113,37 @@ const autoDeniedKeyPrefix = (config: Config) => `${config.getSessionId?.()}:`;
  * call is in the history, so {@link pruneAutoDeniedCalls} ends the record with
  * the call; the fingerprint, from the history entry, is a second check.
  * Subagent calls are skipped: the classifier reads the main session's history,
- * where they do not appear.
+ * where they do not appear. Calls nested in a Code Mode `exec` are not in it
+ * either (only the `exec` is), so their denials are not recorded.
+ *
+ * `reviewedArgs` is the input AUTO mode judged, as raw as the model's own. If
+ * it is not the input in the history (a hook, the host or an edit replaced
+ * it), nothing is recorded, since the listed call is not the one denied. Leave
+ * it out when the input was not replaced but its form differs from the
+ * history, as for a call made through `tool_call`.
  */
 export function recordAutoDeniedCall(
   config: Config,
   callId: string | undefined,
+  reviewedArgs?: Record<string, unknown>,
 ): void {
   if (!callId || getCurrentAgentId() !== null) return;
   const call = config
     .getLlmClient?.()
-    ?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false)
+    ?.getChat()
+    .getHistoryTailShallow(MAX_TRANSCRIPT_MESSAGES, false)
     .flatMap((message) => message.parts ?? [])
     .find((part) => part.functionCall?.id === callId)?.functionCall;
   if (!call) return;
+  const fingerprint = getToolCallFingerprint(call.name, call.args);
+  if (
+    reviewedArgs &&
+    getToolCallFingerprint(call.name, reviewedArgs) !== fingerprint
+  ) {
+    return;
+  }
   const denied = autoDeniedCalls.get(config) ?? new Map<string, string>();
-  denied.set(
-    `${autoDeniedKeyPrefix(config)}${callId}`,
-    getToolCallFingerprint(call.name, call.args),
-  );
+  denied.set(`${autoDeniedKeyPrefix(config)}${callId}`, fingerprint);
   if (denied.size > MAX_AUTO_DENIED_CALLS) {
     denied.delete(denied.keys().next().value!);
   }
@@ -390,7 +404,7 @@ function applyHistoricalActionsBudget(
       role: 'user',
       parts: [
         {
-          text: `Prior action: ${mark}${toolName}([omitted: transcript budget exhausted])`,
+          text: `Prior action: ${mark}${formatHistoricalToolName(toolName)}([omitted: transcript budget exhausted])`,
         },
       ],
     };
@@ -408,7 +422,16 @@ function formatHistoricalActionPrompt(
   toolRegistry: ToolRegistry,
 ): string {
   const projected = projectFunctionArgs(toolName, toolArgs, toolRegistry);
-  return `Prior action: ${mark}${toolName}(${JSON.stringify(projected)})`;
+  return `Prior action: ${mark}${formatHistoricalToolName(toolName)}(${JSON.stringify(projected)})`;
+}
+
+/**
+ * A name in the history is whatever the model sent, registered or not. Quote
+ * one that is not a plain identifier, so it cannot imitate the host's mark or
+ * start a line of its own.
+ */
+function formatHistoricalToolName(name: string): string {
+  return /^[A-Za-z0-9_.-]+$/.test(name) ? name : JSON.stringify(name);
 }
 
 /**

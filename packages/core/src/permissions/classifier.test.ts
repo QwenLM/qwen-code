@@ -27,7 +27,7 @@ import {
   STAGE2_TIMEOUT_MS,
   type ClassifierInput,
 } from './classifier.js';
-import { applyAutoModeDecision } from './autoMode.js';
+import { applyAutoModeDecision, type AutoModeDecision } from './autoMode.js';
 import type { Config } from '../config/config.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
@@ -632,7 +632,9 @@ describe('classifyAction after an AUTO-mode denial', () => {
 
   /** Runs the verdict on `rm`, then returns the request built for the `cp`. */
   async function cpRequestAfter(
-    verdict: { shouldBlock: boolean; unavailable?: boolean },
+    verdict:
+      | { shouldBlock: boolean; unavailable?: boolean }
+      | Extract<AutoModeDecision, { via: 'blocked:destructive-command' }>,
     {
       callId = rm.id,
       history = [rm],
@@ -650,18 +652,22 @@ describe('classifyAction after an AUTO-mode denial', () => {
     const config = {
       ...makeConfig(),
       getSessionId: () => 'session-1',
-      getLlmClient: () => ({ getHistoryTail: () => messages }),
+      getLlmClient: () => ({
+        getChat: () => ({ getHistoryTailShallow: () => messages }),
+      }),
       setAutoModeDenialState: vi.fn(),
     } as unknown as Config;
     applyAutoModeDecision(
-      {
-        via: 'classifier',
-        reason: 'r',
-        unavailable: false,
-        stage: 'thinking',
-        durationMs: 1,
-        ...verdict,
-      },
+      'via' in verdict
+        ? verdict
+        : {
+            via: 'classifier',
+            reason: 'r',
+            unavailable: false,
+            stage: 'thinking',
+            durationMs: 1,
+            ...verdict,
+          },
       config,
       state,
       undefined,
@@ -710,6 +716,20 @@ describe('classifyAction after an AUTO-mode denial', () => {
       },
     );
     expect(request).not.toContain(MARK);
+  });
+
+  it('marks a call the destructive-command guard blocked, unless escalated', async () => {
+    const guard = { via: 'blocked:destructive-command', reason: 'r' } as const;
+    expect(await cpRequestAfter(guard)).toContain(MARK);
+    const escalated = await cpRequestAfter(guard, {
+      state: {
+        consecutiveBlock: 2,
+        consecutiveUnavailable: 0,
+        totalBlock: 2,
+        totalUnavailable: 0,
+      },
+    });
+    expect(escalated).not.toContain(MARK);
   });
 
   it('records nothing for a call id that is not in the session history', async () => {

@@ -102,8 +102,6 @@ describe('LlmChat AUTO-mode denial records', () => {
       getChatRecordingService: () => undefined,
       getLlmClient: () => ({
         getChat: () => chat,
-        getHistoryTail: (count: number, curated: boolean) =>
-          chat.getHistoryTail(count, curated),
       }),
     } as unknown as Config;
     chat = new LlmChat(config, {}, deniedTurn());

@@ -16,6 +16,7 @@ import { StructuredToolError, ToolErrorType } from '../tools/tool-error.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { Kind, ToolConfirmationOutcome } from '../tools/tools.js';
+import type { LlmChat } from './llm-chat.js';
 import {
   CoreToolScheduler,
   type CompletedToolCall,
@@ -51,6 +52,9 @@ async function runWithHostInput(
     cwd: '/tmp',
   });
   vi.spyOn(config.getLlmClient(), 'getHistoryTail').mockReturnValue([]);
+  vi.spyOn(config.getLlmClient(), 'getChat').mockReturnValue({
+    getHistoryTailShallow: () => [],
+  } as unknown as LlmChat);
   const abort = new AbortController();
   const executed: unknown[] = [];
   const confirmed: unknown[] = [];

@@ -5412,7 +5412,10 @@ describe('CoreToolScheduler', () => {
     const call = { id: 'auto-denied', name: request.name, args: request.args };
     const { config } = harness.scheduler as unknown as { config: Config };
     const history = [{ role: 'model', parts: [{ functionCall: call }] }];
-    const llmClient = { getHistoryTail: () => history };
+    const llmClient = {
+      getHistoryTail: () => history,
+      getChat: () => ({ getHistoryTailShallow: () => history }),
+    };
     config.getLlmClient = () => llmClient as never;
 
     await scheduleAndSettle(harness, request, abortController.signal);
@@ -10138,9 +10141,12 @@ describe('CoreToolScheduler request queueing', () => {
       getAutoModeDenialState: () => denialState,
       setAutoModeDenialState,
       getLlmClient: () => ({
-        getHistoryTail: () => [
-          { role: 'model', parts: [{ functionCall: pendingCall }] },
-        ],
+        getHistoryTail: () => [],
+        getChat: () => ({
+          getHistoryTailShallow: () => [
+            { role: 'model', parts: [{ functionCall: pendingCall }] },
+          ],
+        }),
       }),
       getToolRegistry: () => toolRegistry,
       getAutoModeSettings: () => ({}),
