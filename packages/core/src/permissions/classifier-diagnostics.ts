@@ -252,7 +252,7 @@ export function diagnoseAutoModeConfig(
       severity: 'warning',
       path,
       message:
-        `Stage 1 resolves to the same model route as the main session (${stage1Route.summary.effectiveModel}), ` +
+        `Stage 1 resolves to the same model route as the main session (${safeModelLabel(stage1Route.summary.effectiveModel)}), ` +
         'so Stage 1 timeouts will fall back directly to manual approval without a distinct main-model review.',
       suggestion:
         'Configure a distinct fast model via /model --fast or permissions.autoMode.classifier.stage1Model ' +
@@ -282,18 +282,45 @@ export function diagnoseAutoModeConfig(
 
   // Data-flow summary & cross-provider transparency notice
   const dataFlow = buildDataFlowSummary(
-    stage1Route.summary,
-    stage2Route.summary,
+    stage1Route,
+    stage2Route,
     mainFallback,
-    mainRoute.summary,
+    mainRoute,
     forwardsMcpArguments,
     classifyAllShell,
   );
 
   if (dataFlow.usesDistinctClassifierEndpoint) {
-    const distinctEndpoints = dataFlow.endpoints
-      .filter((endpoint) => !endpointMatchesMain(endpoint, mainRoute.summary))
-      .map(formatEndpointLabel);
+    const distinctEndpoints = Array.from(
+      new Set(
+        [stage1Route, stage2Route]
+          .filter(
+            (route) =>
+              !route.summary.usesMainRoute &&
+              !endpointMatchesMain(
+                route.summary,
+                route.endpointIdentity,
+                mainRoute.summary,
+                mainRoute.endpointIdentity,
+              ),
+          )
+          .map((route) =>
+            formatEndpointLabel({
+              stages: [],
+              ...(route.summary.authType !== undefined && {
+                authType: route.summary.authType,
+              }),
+              ...(route.summary.provider !== undefined && {
+                provider: route.summary.provider,
+              }),
+              ...(route.summary.baseUrl !== undefined && {
+                baseUrl: route.summary.baseUrl,
+              }),
+              models: [],
+            }),
+          ),
+      ),
+    );
     findings.push({
       code: 'cross_provider_data_flow',
       severity: 'info',
@@ -327,6 +354,7 @@ function resolveRouteSummary(
   matchedModel?: MatchedRegistryModel;
   requestedAuthType?: AuthType;
   fallsBackToMainGenerator: boolean;
+  endpointIdentity?: string;
 } {
   const mainConfig = config.getContentGeneratorConfig?.();
   const mainAuthType = mainConfig?.authType;
@@ -382,10 +410,12 @@ function resolveRouteSummary(
   let authType: AuthType | undefined;
   let baseUrl: string | undefined;
   let provider: string | undefined;
+  let rawEndpointUrl: string | undefined;
 
   if (usesMainRoute) {
     authType = mainAuthType ?? matchedModel?.authType ?? resolved?.authType;
     baseUrl = mainBaseUrl ?? sanitizeBaseUrl(matchedModel?.baseUrl);
+    rawEndpointUrl = mainConfig?.baseUrl ?? matchedModel?.baseUrl;
     provider =
       resolveProviderId(
         config,
@@ -396,6 +426,7 @@ function resolveRouteSummary(
   } else if (matchedModel) {
     authType = matchedModel.authType;
     baseUrl = sanitizeBaseUrl(matchedModel.baseUrl ?? pin);
+    rawEndpointUrl = matchedModel.baseUrl ?? pin;
     provider =
       resolveProviderId(
         config,
@@ -406,6 +437,7 @@ function resolveRouteSummary(
   } else {
     authType = resolved?.authType ?? mainAuthType;
     baseUrl = sanitizeBaseUrl(pin) ?? mainBaseUrl;
+    rawEndpointUrl = pin !== undefined ? pin : mainConfig?.baseUrl;
     provider = authType;
   }
 
@@ -426,6 +458,7 @@ function resolveRouteSummary(
     matchedModel,
     requestedAuthType: resolved?.authType,
     fallsBackToMainGenerator,
+    endpointIdentity: endpointIdentityForBaseUrl(rawEndpointUrl),
   };
 }
 
@@ -446,7 +479,7 @@ function collectStageModelFindings(
       path,
       message:
         `${stageLabel} model override is blank or non-string; runtime ignores it and falls back to ` +
-        `${selection.effectiveModel} (${selection.source}).`,
+        `${safeModelLabel(selection.effectiveModel)} (${selection.source}).`,
       suggestion: `Remove ${path} to inherit fastModel/mainModel cleanly, or set a valid model ID or authType:modelId.`,
     });
     return;
@@ -459,7 +492,7 @@ function collectStageModelFindings(
       path,
       message:
         `${stageLabel} model override has an invalid selector format; runtime ignores it and falls back to ` +
-        `${selection.effectiveModel} (${selection.source}).`,
+        `${safeModelLabel(selection.effectiveModel)} (${selection.source}).`,
       suggestion: `Update ${path} to a valid model ID (e.g. "qwen-turbo") or "authType:modelId" selector.`,
     });
     return;
@@ -490,7 +523,7 @@ function collectStageModelFindings(
       severity: 'error',
       path,
       message:
-        `${stageLabel} model "${resolved.summary.effectiveModel}" is marked ${capabilityFlag} ` +
+        `${stageLabel} model "${safeModelLabel(resolved.summary.effectiveModel)}" is marked ${capabilityFlag} ` +
         'and cannot run structured text classification.',
       suggestion: `Select a text/chat-capable model for ${path} (or remove the override to inherit fastModel/mainModel).`,
     });
@@ -503,7 +536,7 @@ function collectStageModelFindings(
     return;
 
   if (resolved.summary.registered === false) {
-    const requestedModel = sanitizeModelPart(selection.effectiveModel);
+    const requestedModel = safeModelLabel(selection.effectiveModel);
     const mainAuthType = config.getContentGeneratorConfig?.()?.authType;
     const isCrossAuth =
       resolved.requestedAuthType !== undefined &&
@@ -576,12 +609,14 @@ function evaluateStageTimeout(
     !Number.isFinite(raw) ||
     raw < MIN_CLASSIFIER_TIMEOUT_MS
   ) {
+    const rawDisplay =
+      typeof raw === 'number' ? String(raw) : safeModelLabel(String(raw));
     findings.push({
       code: 'timeout_below_floor',
       severity: 'warning',
       path,
       message:
-        `${label} timeout (${String(raw)}) is invalid or below the ${MIN_CLASSIFIER_TIMEOUT_MS}ms floor; ` +
+        `${label} timeout (${rawDisplay}) is invalid or below the ${MIN_CLASSIFIER_TIMEOUT_MS}ms floor; ` +
         `runtime ignores it and uses the default ${fallbackMs}ms.`,
       suggestion: `Set ${path} to a finite number >= ${MIN_CLASSIFIER_TIMEOUT_MS}ms, or remove it to use the default.`,
     });
@@ -777,22 +812,35 @@ function collectShellAndHintFindings(
 }
 
 function buildDataFlowSummary(
-  stage1: ClassifierModelRouteSummary,
-  stage2: ClassifierModelRouteSummary,
+  stage1: ReturnType<typeof resolveRouteSummary>,
+  stage2: ReturnType<typeof resolveRouteSummary>,
   mainFallback: ClassifierMainFallbackSummary,
-  mainRoute: ClassifierModelRouteSummary,
+  mainRoute: ReturnType<typeof resolveRouteSummary>,
   forwardsMcpArguments: boolean,
   classifyAllShell: boolean,
 ): ClassifierDataFlowSummary {
   const activeStages: Array<{
     stage: ClassifierStageName;
     flow: ClassifierModelRouteSummary;
+    endpointIdentity?: string;
   }> = [
-    { stage: 'stage1', flow: stage1 },
-    { stage: 'stage2', flow: stage2 },
+    {
+      stage: 'stage1',
+      flow: stage1.summary,
+      endpointIdentity: stage1.endpointIdentity,
+    },
+    {
+      stage: 'stage2',
+      flow: stage2.summary,
+      endpointIdentity: stage2.endpointIdentity,
+    },
   ];
   if (mainFallback.enabled) {
-    activeStages.push({ stage: 'mainFallback', flow: mainFallback.route });
+    activeStages.push({
+      stage: 'mainFallback',
+      flow: mainFallback.route,
+      endpointIdentity: mainRoute.endpointIdentity,
+    });
   }
 
   const endpointMap = new Map<
@@ -806,8 +854,11 @@ function buildDataFlowSummary(
     }
   >();
 
-  for (const { stage, flow } of activeStages) {
-    const key = JSON.stringify([flow.authType ?? null, flow.baseUrl ?? null]);
+  for (const { stage, flow, endpointIdentity } of activeStages) {
+    const key = JSON.stringify([
+      flow.authType ?? null,
+      endpointIdentity ?? null,
+    ]);
     let entry = endpointMap.get(key);
     if (!entry) {
       entry = {
@@ -830,7 +881,14 @@ function buildDataFlowSummary(
   );
 
   const usesDistinctClassifierEndpoint = [stage1, stage2].some(
-    (stage) => !stage.usesMainRoute && !endpointMatchesMain(stage, mainRoute),
+    (route) =>
+      !route.summary.usesMainRoute &&
+      !endpointMatchesMain(
+        route.summary,
+        route.endpointIdentity,
+        mainRoute.summary,
+        mainRoute.endpointIdentity,
+      ),
   );
 
   return {
@@ -847,7 +905,9 @@ function endpointMatchesMain(
     provider?: string;
     baseUrl?: string;
   },
+  candidateIdentity: string | undefined,
   mainRoute: ClassifierModelRouteSummary,
+  mainIdentity: string | undefined,
 ): boolean {
   if (
     candidate.authType !== undefined &&
@@ -856,9 +916,9 @@ function endpointMatchesMain(
     return false;
   }
   if (
-    candidate.baseUrl === undefined ||
-    mainRoute.baseUrl === undefined ||
-    candidate.baseUrl !== mainRoute.baseUrl
+    candidateIdentity === undefined ||
+    mainIdentity === undefined ||
+    candidateIdentity !== mainIdentity
   ) {
     return false;
   }
@@ -921,6 +981,39 @@ function sanitizeModelDisplayPart(model: string): string {
     if (code > 0x1f && code !== 0x7f) safe += char;
   }
   return safe.slice(0, 80);
+}
+
+function safeModelLabel(value: string | undefined): string {
+  const safe = value ? sanitizeModelPart(value) : '';
+  return safe || 'unknown';
+}
+
+function endpointIdentityForBaseUrl(
+  raw: string | undefined,
+): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}${pathname}`;
+    }
+    if (parsed.host) {
+      return `${parsed.protocol}//${parsed.host}${pathname}`;
+    }
+    if (pathname.includes('@')) {
+      const atIndex = pathname.lastIndexOf('@');
+      return `${parsed.protocol}${pathname.slice(atIndex + 1)}`;
+    }
+    return `${parsed.protocol}${pathname}`;
+  } catch {
+    return undefined;
+  }
 }
 
 const SAFE_MODEL_PART_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/;

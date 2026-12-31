@@ -451,6 +451,93 @@ describe('diagnoseAutoModeConfig', () => {
     );
   });
 
+  it('does not leak credentials through finding messages', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'https://bob:s3cr3t@gw.example.com/openai/v1/qwen',
+        autoMode: {
+          classifier: {
+            stage1Model: '',
+            timeouts: {
+              stage1Ms:
+                'https://gw.example.com/v1?api_key=sk-live-123' as unknown as number,
+            },
+          },
+        },
+      }),
+    );
+
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain('s3cr3t');
+    expect(serialized).not.toContain('bob');
+    expect(serialized).not.toContain('sk-live-123');
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'blank_model_override',
+        message: expect.stringContaining('https://gw.example.com'),
+      }),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'timeout_below_floor',
+        message: expect.not.stringContaining('sk-live-123'),
+      }),
+    );
+
+    const unknownReport = diagnoseAutoModeConfig(
+      makeMockConfig({
+        fastModel: 'user:sekret@api.example.com/v1',
+        autoMode: {
+          classifier: { stage1Model: '' },
+        },
+      }),
+    );
+    expect(JSON.stringify(unknownReport)).not.toContain('sekret');
+    expect(unknownReport.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'blank_model_override',
+        message: expect.stringContaining('unknown (fastModel)'),
+      }),
+    );
+  });
+
+  it('keeps distinct endpoint identity for different paths on the same host', () => {
+    const mainUrl = 'https://gw.corp/compatible-mode/v1';
+    const stageUrl = 'https://gw.corp/beta/v1';
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: mainUrl,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: mainUrl,
+          },
+          {
+            id: 'qwen-pro',
+            label: 'Qwen Pro',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: stageUrl,
+          },
+        ],
+        autoMode: {
+          classifier: { stage1Model: 'openai:qwen-pro' },
+        },
+      }),
+    );
+
+    expect(report.stages.stage1.baseUrl).toBe('https://gw.corp');
+    expect(report.stages.mainFallback.route.baseUrl).toBe('https://gw.corp');
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.findings.map((f) => f.code)).toContain(
+      'cross_provider_data_flow',
+    );
+    expect(report.dataFlow.endpoints).toHaveLength(2);
+  });
+
   it('preserves origins for non-allowlisted preset paths and still detects distinct endpoints', () => {
     const dashscope = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
     const qwenCloud = 'https://maas.qianwenaiapi.com/compatible-mode/v1';
