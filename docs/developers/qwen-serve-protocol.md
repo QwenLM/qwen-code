@@ -251,7 +251,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'mcp_workspace_pool', 'mcp_pool_restart',
  'require_auth', 'allow_origin', 'auth_device_flow',
  'permission_mediation', 'prompt_absolute_deadline', 'writer_idle_timeout',
- 'non_blocking_prompt', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
+ 'non_blocking_prompt', 'caller_prompt_id', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
  'workspace_hooks', 'session_hooks', 'workspace_extensions',
  'session_branch', 'rate_limit', 'workspace_reload', 'workspace_model_reload', 'channel_delivery',
  'scheduled_task_multi_delivery',
@@ -4980,7 +4980,41 @@ rules still apply.
 Any result arrives asynchronously as `followup_suggestion` on the session SSE
 stream. Match its `daemonPromptId` to the `promptId` from the 202 receipt.
 
-`idempotencyKey` is an optional non-empty string of at most 200 characters
+Clients that assign an ID before dispatch must check for `caller_prompt_id`
+in `GET /capabilities` first. Older daemons may silently ignore `promptId`.
+Omit it to keep server-generated IDs. Otherwise choose a fresh lowercase
+UUID v4 per logical turn and keep it across retries in the same session.
+The supplied ID doubles as the idempotency key. Omit `idempotencyKey` or
+set it to the same value. An invalid ID returns `400 invalid_prompt_id`
+and conflicting keys return `400 invalid_idempotency_key`.
+
+```json
+{
+  "promptId": "b6d907a6-f0ab-44e0-8f45-86ddfa28ba68",
+  "prompt": [{ "type": "text", "text": "Summarize the report" }]
+}
+```
+
+The `202` response echoes the supplied ID. While the receipt is cached,
+an identical retry returns the original cursor and `deduplicated: true`.
+Changing the serialized prompt, switching between explicit ID and key-only
+requests on the same key, or replaying an explicit ID across event epochs
+returns `409 prompt_id_conflict`. Keep all other options unchanged.
+A replay does not publish a second terminal event. Use the original cursor
+or query `GET /session/:id/turns/:promptId` to reconcile. In the TypeScript
+session client use `DaemonSessionClient.submitPrompt()` for explicit IDs.
+`DaemonSessionClient.prompt()` rejects them before dispatch because its
+shared live subscription cannot replay an earlier terminal event.
+
+On a receipt miss, a turn visible to the runtime status lookup returns
+`409 prompt_id_conflict`. Visibility depends on the runtime. The CLI checks
+the live queue, a 64-entry terminal overlay and up to 10 backward pages
+of up to 500 records each on the active branch. This read can be expensive.
+Older, interrupted or removed turns can be invisible. A lookup miss does
+not establish non-execution. Keep durable admission state where required
+and do not automatically resubmit uncertain work after a restart.
+
+For requests without `promptId`, `idempotencyKey` is an optional non-empty string of at most 200 characters
 (invalid values return `400 invalid_idempotency_key`). It identifies the
 caller's EVENT, not the HTTP request: the first admission remembers the key
 per session, and a repeat POST with the same key returns the original
@@ -5087,6 +5121,8 @@ active generation and artifacts, then submit a nonblocking prompt.
 Verify `extensionGeneration` in the HTTP 202 response. A matching retry
 returns the original receipt and replay cursor. Reusing a key for a different
 generation or prompt returns HTTP 409 `turn_extension_receipt_conflict`.
+With an explicit `promptId`, a prompt mismatch takes precedence and returns
+`409 prompt_id_conflict` even when extensions are pinned.
 If the generation cannot be acquired, HTTP 409
 `turn_extension_generation_unavailable` includes the session ID and
 `definitivelyNotStarted: true`. Refresh the catalog before resubmitting.

@@ -49,6 +49,7 @@ import {
 } from '../hosted-approval-selection.js';
 import { ChannelGenerationStaleError } from '../hosted-channel-session.js';
 import { ChildMessagesPendingError } from '../hosted-child-agent-session.js';
+import { applyHostedDelegationOperation } from '../hosted-session-delegation.js';
 import { HOSTED_UUID } from '../hosted-file-history.js';
 import { readHostedTurnModelSelection } from '../hosted-model-selection.js';
 import { settlePendingMonitorInputs } from '../hosted-monitor-wake.js';
@@ -294,6 +295,12 @@ export function childAgentsOf(session: HostedSession) {
       },
       queueConsumption: (childRunId: string) =>
         session.childConsumption.add(childRunId),
+      ...(session.crossWorkspaceDelegation && session.stores
+        ? {
+            delegate: (childRunId: string) =>
+              session.stores!.delegationsDispatch(childRunId),
+          }
+        : {}),
     }
   );
 }
@@ -381,6 +388,18 @@ export function registerHostedInteractionRoutes(
       // durable writes and restores the prior stamp on every exit —
       // `try/finally` because a `return` inside any case must close too.
       try {
+        if (children.delegation(childRunId) !== undefined) {
+          const applied = await applyHostedDelegationOperation(
+            children,
+            childRunId,
+            kind,
+            body!,
+          );
+          if (applied === 'invalid')
+            return error(res, 400, 'invalid_child_operation');
+          if (applied === 'done')
+            return res.status(202).json({ operationId, state: 'settled' });
+        }
         switch (kind) {
           case 'dispatch_started': {
             const dispatchId = body?.['dispatchId'];
