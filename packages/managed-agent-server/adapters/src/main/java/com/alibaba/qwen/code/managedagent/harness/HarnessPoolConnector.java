@@ -841,6 +841,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsModelReasoning() {
+        return feature(HarnessFeature.MODEL_REASONING);
+    }
+
+    @Override
     public boolean supportsModelConfiguration() {
         return feature(HarnessFeature.MODEL_CONFIGURATION);
     }

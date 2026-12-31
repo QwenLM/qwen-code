@@ -4905,10 +4905,10 @@ export interface components {
             /** Format: int64 */
             revision: number;
             /**
-             * @description Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults.
+             * @description Optional selected reasoning effort for later Turns. Omitted when using model/provider defaults. "none" means that thinking is turned off; only an embedding host can select it.
              * @enum {string}
              */
-            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+            reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellOperation: components["schemas"]["WebShellCwdOperation"] | components["schemas"]["WebShellCommandOperation"] | components["schemas"]["WebShellContextCompressionOperation"];
         WebShellOperationRequest: {

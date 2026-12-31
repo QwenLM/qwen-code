@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+
 import java.util.List;
 
 /**
@@ -33,6 +35,10 @@ public interface SessionDelegationStore {
     record Source(String status, String workspaceId, String toolProfile,
             boolean ownerOnly, boolean child, boolean delegated,
             String ownerId) {
+        public boolean mayDelegate() {
+            return "ACTIVE".equals(status) && workspaceId != null && WorkspaceToolProfiles.isPublicShell(toolProfile)
+                    && !ownerOnly && !child && !delegated;
+        }
     }
 
     record TargetTurn(String status, Long completedAt) {
