@@ -744,7 +744,7 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"expired", "empty", "successor"})
+    @ValueSource(strings = {"expired", "empty", "successor", "receipt"})
     void interruptedIdleRelease(String fault) {
         verifyExternalRelease(newDataSource(), false, false, true, fault);
     }
@@ -752,6 +752,7 @@ class RuntimeExternalWorkspaceDrainTest {
     static void verifyExternalRelease(DataSource source, boolean extensionProfile, boolean shared,
             boolean idleRelease, String fault) {
         var stopAttempts = new java.util.concurrent.atomic.AtomicInteger();
+        var confirmed = new AtomicReference<RuntimeDrainReceipt>();
         String digest = extensionProfile
                 ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                 : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
@@ -766,6 +767,9 @@ class RuntimeExternalWorkspaceDrainTest {
         var failOnce = new java.util.concurrent.atomic.AtomicBoolean(!fault.equals("normal") && !fault.equals("expired"));
         doAnswer(invocation -> {
             RuntimeBindingRecord replacement = invocation.getArgument(1);
+            if (fault.equals("receipt") && replacement.getDrainReceipt() != null && failOnce.compareAndSet(true, false)) {
+                throw new IllegalStateException("interrupted before JDBC receipt commit");
+            }
             if (replacement.getState() == RuntimeBindingRecord.State.RELEASED && failOnce.compareAndSet(true, false)) {
                 throw new IllegalStateException("interrupted after handback");
             }
@@ -848,6 +852,9 @@ class RuntimeExternalWorkspaceDrainTest {
             Map<?, ?> ref = invocation.getArgument(2);
             ackAuthorities.add(rs.getScope().getLifecycleAuthority());
             acknowledged.add("v2:" + rs.getHarnessSessionId() + ":" + ref.get("callId"));
+            if (confirmed.get() != null) {
+                return CompletableFuture.failedFuture(new RuntimeBrokerException(403, "lease_fenced", "Stopped", false));
+            }
             return CompletableFuture.completedFuture(null);
         });
         org.mockito.Mockito.when(physical.acknowledgeV4(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
@@ -907,8 +914,12 @@ class RuntimeExternalWorkspaceDrainTest {
                     return CompletableFuture.completedFuture(RuntimeObservation.ready(handle, previous.getEndpoint(),
                             previous.getRuntimeInstanceId(), previous.getLeaseId(), previous.getEpoch()));
                 }
+                @Override
+                public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+                    return CompletableFuture.completedFuture(confirmed.get());
+                }
                 public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
-                    if (idleRelease && stopAttempts.incrementAndGet() == 1) {
+                    if (idleRelease && stopAttempts.incrementAndGet() == 1 && !fault.equals("receipt")) {
                         return CompletableFuture.failedFuture(new IllegalStateException("stop not confirmed"));
                     }
                     var receipt = extensionProfile
@@ -918,6 +929,9 @@ class RuntimeExternalWorkspaceDrainTest {
                             : new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
                                     binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(),
                                     clock.instant());
+                    if (fault.equals("receipt")) {
+                        confirmed.set(receipt);
+                    }
                     return CompletableFuture.completedFuture(receipt);
                 }
             };
@@ -935,6 +949,15 @@ class RuntimeExternalWorkspaceDrainTest {
                     String id = binding.getBindingId();
                     long generation = binding.getGeneration();
                     assertFalse(service.isIdleBinding("tenant", id, generation));
+                    String argsDigest = "sha256:" + DigestUtils.sha256Hex("write_file");
+                    var execution = bindings.admitExecution(sessions, executions, ToolExecutionRecord.prepared(
+                            "exec-write", "key-write", id, generation, "s1", "rs-1", "turn-1", "call-write", argsDigest,
+                            Map.of("sessionId", "rs-1", "promptId", "turn-1", "callId", "call-write",
+                                    "argsDigest", argsDigest, "dispatchMode", "deferred")));
+                    var claim = executions.claimDispatch(execution.getExecutionCallId(), "broker", Duration.ofMinutes(1));
+                    assertNotNull(executions.compareAndSet(claim, claim.withResult(
+                            Map.of("executionStatus", "success", "responseParts", List.of()), 1, clock.instant()),
+                            "broker", claim.getDispatchGeneration()));
                     assertTrue(service.release("s1", "rs-1").toCompletableFuture().join());
                     if (fault.equals("successor")) {
                         assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-next", "bootstrap")));
@@ -957,6 +980,10 @@ class RuntimeExternalWorkspaceDrainTest {
                     assertEquals(RuntimeBindingRecord.State.DRAINING, interrupted.getState());
                     assertNull(interrupted.getDrainReceipt());
                     assertTrue(ownership.hasHolder(interrupted));
+                    if (fault.equals("receipt")) {
+                        assertTrue(confirmed.get().matches(interrupted));
+                        assertFalse(failOnce.get());
+                    }
                     if (fault.equals("expired")) {
                         assertNotNull(bindings.claimOperation(id, "other-broker", Duration.ofSeconds(10)));
                         assertFalse(service.isIdleBinding("tenant", id, generation));
@@ -986,7 +1013,9 @@ class RuntimeExternalWorkspaceDrainTest {
                     assertNotNull(bindings.findById(id).getDrainReceipt());
                     assertFalse(ownership.hasHolder(binding));
                     assertEquals("ACTIVE", jdbc.queryForObject("SELECT status FROM ma_session WHERE session_id = 's1'", String.class));
-                    assertEquals(2, stopAttempts.get());
+                    int expected = fault.equals("receipt") ? 1 : 2;
+                    assertEquals(expected, stopAttempts.get());
+                    assertEquals(expected, acknowledged.size());
                     assertFalse(bindings.isHarnessDraining("tenant", "s1"));
                     var other = service.acquire("s2", "rs-2", "bootstrap").toCompletableFuture().join();
                     assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());

@@ -187,6 +187,8 @@ class HttpRuntimeTransportTest {
         });
         assertThrows(ExecutionException.class, () -> transport.stopExternalWorkspaceDrained(lease, externalRequest(), seed, 3)
                 .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertThrows(ExecutionException.class, () -> transport.recoverExternalFileDrain(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
         assertEquals(0, requestCount.get());
         available.set(true);
         reply.set(json(200, externalDrained().getBytes(StandardCharsets.UTF_8)));
@@ -196,9 +198,31 @@ class HttpRuntimeTransportTest {
         assertEquals(1, requestCount.get());
         assertEquals(seed.getGatewayIncarnation(), capturedHeaders.get().getFirst("X-Qwen-Managed-Runtime-Incarnation"));
         assertEquals("3", capturedHeaders.get().getFirst("X-Qwen-Managed-Storage-Revision"));
+        assertTrue(transport.recoverExternalFileDrain(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertEquals("/internal/managed-runtime/v2/publication:drain-receipt", capturedPath.get());
+        assertEquals(2, requestCount.get());
+        ObjectNode channels = (ObjectNode) JSON.readTree(externalDrained());
+        channels.putArray("receipts").addObject().put("channelId", "d349deae-7931-48c2-9f22-39c340bbaaf9")
+                .set("receipt", channels.get("proof").deepCopy());
+        reply.set(json(200, JSON.writeValueAsBytes(channels)));
+        assertThrows(ExecutionException.class, () -> transport.recoverExternalFileDrain(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
         reply.set(json(200, "{\"state\":\"drained\"}".getBytes(StandardCharsets.UTF_8)));
+        assertThrows(ExecutionException.class, () -> transport.recoverExternalFileDrain(lease, externalRequest(), seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
         assertThrows(ExecutionException.class, () -> transport.stopExternalWorkspaceDrained(lease, externalRequest(), seed, 3)
                 .toCompletableFuture().get(2, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void receiptLookupNeverStopsALiveFileWorker() throws Exception {
+        var request = externalRequest();
+        var seed = ManagedContextProtocolTest.seed();
+        externalAttestation(request, seed);
+        assertFalse(transport.recoverExternalFileDrain(contextLease(seed), request, seed, 3)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(0, requestCount.get());
     }
 
     @Test
