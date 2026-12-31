@@ -48,6 +48,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   scheduledTaskPending: true,
   clientCount: true,
   hasActivePrompt: true,
+  hasActiveSideRequest: true,
   pendingPromptCount: true,
   activeWorkState: true,
   backgroundTurn: true,
@@ -196,6 +197,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       commentId: true,
     };
     const activityFields: Record<keyof SessionPrActivity, true> = {
+      inboxAttention: true,
       observedAt: true,
       commentsObservedAt: true,
       headSha: true,
@@ -236,6 +238,20 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       commentId: 'IC_verify_1',
     };
     const fullActivity: SessionPrActivity = {
+      inboxAttention: {
+        headSha: 'abcdef1',
+        observedAt: '2026-12-12T00:00:00Z',
+        validUntil: '2026-12-12T00:10:00Z',
+        complete: false,
+        reasons: [
+          {
+            kind: 'thread',
+            key: 'thread',
+            state: 'action',
+            evidence: 'unresolved',
+          },
+        ],
+      },
       observedAt: '2026-12-12T00:00:00Z',
       commentsObservedAt: '2026-12-12T00:00:00Z',
       headSha: 'abcdef1',
@@ -263,8 +279,15 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       number: 19993,
       url: 'https://github.com/QwenLM/qwen-code/pull/19993',
       state: 'open',
-      source: 'review',
-      role: 'review',
+      source: 'create',
+      role: 'fix',
+      dependsOnPrs: [
+        {
+          number: 19992,
+          url: 'https://github.com/QwenLM/qwen-code/pull/19992',
+        },
+      ],
+      dependsOnPrsUpdatedAt: '2026-12-12T00:00:00.000Z',
       activity: fullActivity,
       issues: [
         {
@@ -290,6 +313,8 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       issues: true,
       headRefName: true,
       baseRefName: true,
+      dependsOnPrs: true,
+      dependsOnPrsUpdatedAt: true,
     };
     const emittedPr = toSessionPrInfo(prInput);
     const projectedSession = projectListSummary({
@@ -316,6 +341,46 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       Object.keys(activityFields).sort(),
     );
     expect(activitySchema.additionalProperties).toBe(false);
+    const attentionSchema = activitySchema.properties!['inboxAttention'] as {
+      additionalProperties?: unknown;
+      properties?: {
+        reasons?: {
+          items?: {
+            additionalProperties?: unknown;
+            properties?: { evidence?: { enum?: string[] } };
+          };
+        };
+      };
+    };
+    expect(attentionSchema.additionalProperties).toBe(false);
+    expect(
+      attentionSchema.properties?.reasons?.items?.additionalProperties,
+    ).toBe(false);
+    expect(
+      [
+        ...(attentionSchema.properties?.reasons?.items?.properties?.evidence
+          ?.enum ?? []),
+      ].sort(),
+    ).toEqual(
+      [
+        'rerequested',
+        'head_updated',
+        'prior_review',
+        'changes_requested',
+        'recheck_requested',
+        'review_resolved',
+        'unresolved',
+        'threads_resolved',
+        'checks_failed',
+        'checks_passed',
+        'checks_pending',
+        'conflicting',
+        'mergeable',
+        'behind',
+        'up_to_date',
+        'incomplete',
+      ].sort(),
+    );
 
     const commentRef = (
       activitySchema.properties!['latestComment'] as { $ref: string }

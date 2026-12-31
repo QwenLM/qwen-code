@@ -14,7 +14,14 @@ const CLI = fileURLToPath(new URL('../../../../dist/cli.js', import.meta.url));
 /** `qwen --acp`, from the bundle. */
 const legacyCli: ChildUnderTest = {
   name: 'legacy-cli',
-  async launch({ home, modelBaseUrl, videoBaseUrl, promptHook, env }) {
+  async launch({
+    home,
+    modelBaseUrl,
+    videoBaseUrl,
+    promptHook,
+    toolHook,
+    env,
+  }) {
     const qwenHome = path.join(home, '.qwen');
     await mkdir(qwenHome, { recursive: true });
     await writeFile(
@@ -29,6 +36,7 @@ const legacyCli: ChildUnderTest = {
           UserPromptSubmit: [
             { hooks: [{ type: 'command', command: promptHook }] },
           ],
+          PostToolUse: [{ hooks: [{ type: 'command', command: toolHook }] }],
         },
         modelProviders: {
           openai: [
@@ -86,6 +94,11 @@ const legacyCli: ChildUnderTest = {
     }),
     giveTitle: (input) => ({ name: 'respond_in_schema', input }),
     giveAgent: (input) => ({ name: 'respond_in_schema', input }),
+    giveImportPlan: ({ items }) => ({
+      name: 'respond_in_schema',
+      input: { items },
+    }),
+    useSkill: ({ name }) => ({ name: 'skill', input: { skill: name } }),
     startAgent: ({ background, ...input }) => ({
       name: 'agent',
       input: { ...input, run_in_background: background },
@@ -109,6 +122,13 @@ const legacyCli: ChildUnderTest = {
       name: 'autofix_pr',
       input: { command: 'cleanup', pr },
     }),
+    addSource: ({ title, url }) => ({
+      name: 'record_source',
+      input: { title, locator: { type: 'url', url } },
+    }),
+    captureScreen: () => ({ name: 'capture_screen_context', input: {} }),
+    listThreads: (input) => ({ name: 'list_threads', input }),
+    speak: (input) => ({ name: 'speak_to_user', input }),
   },
   unsupported: {},
 };

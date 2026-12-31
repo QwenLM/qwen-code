@@ -70,6 +70,7 @@ import {
   HostedLoopDetectedError,
   type HostedLoopStop,
 } from '../hosted-turn-tool-call-cap.js';
+import { readHostedHostInstructions } from '../hosted-turn-settings.js';
 import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
 import {
   HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
@@ -109,6 +110,7 @@ import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
 import {
   ensureMemberPlanMode,
   hostedApprovalForTurn,
+  hostedTurnSettings,
   waitAtStepBoundary,
 } from './turn.js';
 import {
@@ -485,13 +487,15 @@ export function registerHostedTakeoverRoutes({
               });
             const wakeIngest = () =>
               session.eventIngests?.get(promptId)?.wake();
+            const buffer =
+              session.stores?.supportsEphemeralTextDeltas?.() === true
+                ? ensureHostedPromptDeltaBuffer(session, promptId)
+                : undefined;
             const deltas = new HostedTextDeltaStream(
               session.managed,
               promptId,
               wakeIngest,
-              session.stores?.supportsEphemeralTextDeltas?.() === true
-                ? ensureHostedPromptDeltaBuffer(session, promptId)
-                : undefined,
+              buffer,
               wakeIngest,
             );
             const commit = async (
@@ -517,6 +521,7 @@ export function registerHostedTakeoverRoutes({
               return message.uuid;
             };
             const workspaceContext = { read: () => session.workspaceContext };
+            const turnSettings = await hostedTurnSettings(session, promptId);
             toolTurn = new HostedWorkspaceToolTurn(
               brokerOptions,
               session.managed,
@@ -538,6 +543,18 @@ export function registerHostedTakeoverRoutes({
                 );
               })(),
               {
+                onWorkspaceWait: (call) =>
+                  buffer?.workspaceWait(
+                    call,
+                    () => session.managed.authority.committedSequence,
+                    wakeIngest,
+                  ),
+                onWorkspaceWaitResolved: (call) =>
+                  buffer?.workspaceWaitResolved(
+                    call,
+                    () => session.managed.authority.committedSequence,
+                    wakeIngest,
+                  ),
                 memory: session.memory,
                 memoryOnly: !session.toolProfile,
                 mcp: session.mcp,
@@ -545,9 +562,7 @@ export function registerHostedTakeoverRoutes({
                 skills: session.skills,
                 skillGrants: await refreshHostedSkillGrants(session),
                 restorePackages: async () =>
-                  session.extensions?.restoreRuntime(() =>
-                    session.hooks?.workerRestarted(),
-                  ),
+                  session.extensions?.restoreRuntime(),
                 extensionConfig: session.extensionBundle
                   ? {
                       revision: session.extensionBundle.configRevision,
@@ -584,6 +599,8 @@ export function registerHostedTakeoverRoutes({
                 commands: session.commands,
                 memberPlanMode: await ensureMemberPlanMode(session),
                 publicPlanMode: approvalSelection?.planMode === true,
+                shellEnvironment: turnSettings.shellEnvironment,
+                hostInstructionsRef: turnSettings.hostInstructionsRef,
               },
             );
             if (session.skills)
@@ -902,6 +919,10 @@ export function registerHostedTakeoverRoutes({
                   session.managed.resources,
                 ),
                 userInstructions: session.userInstructions,
+                hostInstructions: await readHostedHostInstructions(
+                  session,
+                  turnSettings.hostInstructionsRef,
+                ),
                 skills: session.skills,
                 toolTurn,
                 stepBoundary: () =>

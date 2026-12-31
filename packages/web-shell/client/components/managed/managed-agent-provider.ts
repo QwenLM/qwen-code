@@ -383,12 +383,27 @@ export type ManagedExportPage = components['schemas']['WebShellExportPage'];
 export type ManagedExportItem = components['schemas']['WebShellItem'];
 
 export type ManagedSessionWorktree =
-  components['schemas']['WebShellSessionWorktree'] & { gitInspect?: boolean };
+  components['schemas']['WebShellSessionWorktree'] & {
+    gitInspect?: boolean;
+    gitOperations?: readonly string[];
+  };
 export type ManagedSessionWorktreeOptions =
   components['schemas']['WebShellSessionWorktreeOptions'];
 
 export interface ManagedAgentSessionSummary {
   sessionId: string;
+  workerEnvironment?: {
+    platform: string;
+    arch: string;
+    osVersion?: string;
+    shell?: string;
+    executionEnvironment?: string;
+    capabilities?: {
+      shell?: 'enabled' | 'approval_required' | 'disabled';
+      files?: boolean;
+      git?: boolean;
+    };
+  };
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
   prs?: DaemonSessionPrInfo[];
@@ -465,6 +480,8 @@ export type ManagedAgentSessionEventType =
   | 'agent_started'
   | 'assistant_thought'
   | 'assistant_delta'
+  | 'workspace_wait'
+  | 'workspace_wait_ended'
   | 'tool_requested'
   | 'tool_started'
   | 'tool_completed'
@@ -1007,6 +1024,7 @@ export interface ManagedAgentProvider {
         isDirectory: boolean;
         allowed: boolean;
         canonicalPath?: string;
+        diskFreeBytes?: number;
         reason?: string;
       }>;
       createWorkspace(
@@ -1033,6 +1051,7 @@ export interface ManagedAgentProvider {
       canImportLocalDirectory?: boolean;
       supportsApprovalModeSelection?: boolean;
       githubPrCiPreview?: boolean;
+      githubPrPreviewCache?: boolean;
       githubPrListCache?: boolean;
       artifactLibrary?: boolean;
     }>;
@@ -1119,7 +1138,10 @@ export interface ManagedAgentProvider {
   readonly workspaceGit?: WorkspaceGitReadClient;
   readonly gitDiscovery?: Pick<
     WorkspaceGitReadClient,
-    'readWorkspaceGit' | 'inspectWorkspaceGit'
+    | 'readWorkspaceGit'
+    | 'inspectWorkspaceGit'
+    | 'previewWorkspaceGit'
+    | 'mutateWorkspaceGit'
   > & {
     capabilities(
       scope: GitScope,
@@ -1308,6 +1330,7 @@ export interface ManagedSessionSearchResult {
 }
 
 export interface ManagedAgentWorkspace {
+  gitOperations?: readonly string[];
   workspaceId: string;
   displayName: string;
   state: string;

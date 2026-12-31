@@ -741,6 +741,64 @@ describe('handleSlashCommand', () => {
     }
   });
 
+  it('records before a non-skill action can rotate the session', async () => {
+    const beforeNonSkillAction = vi.fn();
+    const action = vi.fn().mockResolvedValue({
+      type: 'message',
+      messageType: 'info',
+      content: 'cleared',
+    });
+    mockGetCommands.mockReturnValue([
+      {
+        name: 'clear',
+        kind: CommandKind.BUILT_IN,
+        supportedModes: ['acp', 'non_interactive'],
+        action,
+      },
+    ]);
+    await handleSlashCommand(
+      '/clear',
+      abortController,
+      mockConfig,
+      mockSettings,
+      { beforeNonSkillAction },
+    );
+    expect(beforeNonSkillAction).toHaveBeenCalledOnce();
+    expect(action).toHaveBeenCalledOnce();
+    expect(beforeNonSkillAction).toHaveBeenCalledBefore(action);
+  });
+
+  it.each(['bundled', 'user', 'project', 'extension'])(
+    'uses the resolved %s skill, not slash text',
+    async (source) => {
+      mockGetCommands.mockReturnValue([
+        {
+          name: 'probe',
+          kind: CommandKind.SKILL,
+          description: 'test',
+          source: source === 'bundled' ? 'bundled-skill' : 'skill-dir-command',
+          skillDetail: { name: 'probe', level: source, filePath: '/private' },
+          action: vi.fn().mockResolvedValue({
+            type: 'submit_prompt',
+            content: [{ text: 'instructions' }],
+          }),
+        },
+      ]);
+      const beforeNonSkillAction = vi.fn();
+      const result = await handleSlashCommand(
+        '/probe private',
+        abortController,
+        mockConfig,
+        mockSettings,
+        { beforeNonSkillAction },
+      );
+      expect(beforeNonSkillAction).not.toHaveBeenCalled();
+      expect(result.type === 'submit_prompt' && result.skillActivation).toEqual(
+        { trigger: 'manual', source },
+      );
+    },
+  );
+
   it('records successful SKILL submit_prompt commands in session metrics', async () => {
     const mockSkillCommand = {
       name: 'review',
@@ -1432,6 +1490,7 @@ describe('handleSlashCommand', () => {
         expect(texts).toContain('SKILL_BODY:feat-dev:feature workflow');
         expect(texts).toContain('SKILL_BODY:e2e-testing:e2e workflow');
         expect(texts).toContain('implement X');
+        expect(result.skillActivation).toEqual({ trigger: 'manual' });
         expect(result.stackedSkillOverflow).toBeUndefined();
       }
     });

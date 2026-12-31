@@ -85,12 +85,12 @@ A 的验证包括 operator/tenant/闭合请求测试、精确回执重放与不�
 
 `state` 就是阶段一 observe 的成员，只取四个值——`RUNNING`、`STARTING`、`UNKNOWN`、`GONE`——本 profile 应答在 `protocolVersion: 1` 上，不允许出现第二套状态词汇；其他任何取值都按阶段一的做法阻断采用。`storage` 只承载存储侧证据，自身不携带状态：它只在 `RUNNING` 时出现，而缺少它的 `RUNNING` 等于没有证据，不能授权写入。本文别处对本 profile 使用的 `READY` 是 Broker 本地判定（定义见下），绝不是线上取值。
 
-| `state`    | 阶段一含义                                                   | 本 profile 需要的证据                                                                                              | 允许的动作                                                                                                                                                    |
-| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RUNNING`  | worker 的 HTTP(S) origin 有应答；采用仍需 Broker 独立 attest | 存在 `storage` 证据：注册的存储树已在 `storage.mountRoot` 落地、marker 与注册记录一致、publication 就绪 probe 通过 | 只有在 `continuity: "confirms"` 时才能写入；也是唯一允许报 `READY` 的状态                                                                                     |
-| `STARTING` | 已分配但尚未对外服务                                         | 没有 `storage` 证据；provision 已接受，存储树或 publication 面尚未就绪                                             | 不写入、不替换；重试 `storage:observe`                                                                                                                        |
-| `UNKNOWN`  | 不确定：超时、应答歧义或不可解析                             | 什么都无法确立                                                                                                     | 保留归属、不写入、不替换；重试                                                                                                                                |
-| `GONE`     | 不存在；阻断采用且绝不触发替换                               | worker 与其 sandbox 已消失                                                                                         | 绝不采用；除非持久存储上的共享（workspace 隔离）Workspace 收到不带 `storage` 且附带有效终止记录的 `GONE`，否则绝不替换且存储归属与护栏继续存在（§4 附注、§8） |
+| `state`    | 阶段一含义                                                   | 本 profile 需要的证据                                                                                              | 允许的动作                                                                                                                                                   |
+| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RUNNING`  | worker 的 HTTP(S) origin 有应答；采用仍需 Broker 独立 attest | 存在 `storage` 证据：注册的存储树已在 `storage.mountRoot` 落地、marker 与注册记录一致、publication 就绪 probe 通过 | 只有在 `continuity: "confirms"` 时才能写入；也是唯一允许报 `READY` 的状态                                                                                    |
+| `STARTING` | 已分配但尚未对外服务                                         | 没有 `storage` 证据；provision 已接受，存储树或 publication 面尚未就绪                                             | 不写入、不替换；重试 `storage:observe`                                                                                                                       |
+| `UNKNOWN`  | 不确定：超时、应答歧义或不可解析                             | 什么都无法确立                                                                                                     | 保留归属、不写入、不替换；重试                                                                                                                               |
+| `GONE`     | 不存在；阻断采用且绝不触发替换                               | worker 与其 sandbox 已消失                                                                                         | 绝不采用；只替换持久存储上的共享（workspace 隔离）Workspace，且仅当本回答的顶层带有有效的 `termination` 记录（见下方附注、§8）；否则存储归属与其护栏继续存在 |
 
 `READY` 是 Broker 本地判定：`state == "RUNNING"` 且 `continuity: "confirms"`，且 publication 就绪。它只用于允许写入和对外宣告 Hosted 工具档案，不能替代独立 attest，也不会由其他状态报出。`continuity: "denies"` 在任何状态下（包括 `RUNNING`）都禁止写入，也绝不构成替换授权。
 
@@ -302,7 +302,7 @@ remote191 上指定的公开 files/close E2E（`ExternalPublicFilesE2E`，随第
 
 这是 §7 默认了但没写明的形状，也正是「这份 grant 永远不下发到该 worker」的原因。
 
-外部 worker 自己保留 capture store——它就是私有目录上一个完整的 `LocalShellResultCapture`——并通过 `publication:begin`、`publication:read`、`publication:renew`、`publication:ack`、`publication:stop-drained` 暴露它。它对控制面**没有任何凭据**。所以 producer 这个角色由 Broker 承担：
+外部 worker 自己保留 capture store——它就是私有目录上一个完整的 `LocalShellResultCapture`——并通过 `publication:begin`、`publication:read`、`publication:renew`、`publication:ack`、`publication:discard`、`publication:stop-drained` 暴露它。它对控制面**没有任何凭据**。所以 producer 这个角色由 Broker 承担：
 
 1. **dispatch 之前**，`publication:begin` 打开 worker channel 并返回 channel id。这个 channel 的生命周期由 grant 自己的 horizon 界定；binding 已经 reserve 过，所以 `captureId` 是定下来的，由 worker 采纳，而不是 worker 自己造一个。这个 horizon 取自校验 dispatch grant 的**同一次加锁读**，绝不再做一次无锁读。
 2. Shell 在 worker 上运行，worker 在本地结算自己的 capture 与最终 manifest。

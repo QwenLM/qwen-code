@@ -15,10 +15,13 @@ import {
 } from '../status.js';
 import type {
   DaemonToChildRequests,
-  MethodName,
   ParamsOf,
   ResultOf,
 } from '@qwen-code/acp-protocol/child/contract.js';
+import type {
+  SessionSourceFailure,
+  SourcesRequests,
+} from '@qwen-code/acp-protocol/child/families/sources.js';
 import {
   PERMISSIONS_SET_RULES_METHOD,
   SESSION_SOURCES_METHODS,
@@ -34,11 +37,6 @@ const ttl = {
   stats: SESSION_STATS_CACHE_TTL_MS,
   sources: SESSION_SOURCES_CACHE_TTL_MS,
 };
-/** The protocol package has no types for these yet; the caller names one. */
-export type UntypedMethodName = Exclude<
-  MethodName,
-  keyof DaemonToChildRequests
->;
 type Kind = keyof typeof ttl;
 type Kinds = Kind | readonly Kind[];
 const contextAndStats = ['context', 'stats'] as const;
@@ -353,24 +351,12 @@ export function createSessionStatusReadCoordinator<
       invalidateChannelContext(info);
     }
   }
-  function requestSessionStatus<M extends keyof DaemonToChildRequests>(
+  async function requestSessionStatus<M extends keyof DaemonToChildRequests>(
     sessionId: string,
     method: M,
     params: Omit<ParamsOf<DaemonToChildRequests, M>, 'sessionId'>,
-    timeoutMs?: number,
-  ): Promise<ResultOf<DaemonToChildRequests, M>>;
-  function requestSessionStatus<T>(
-    sessionId: string,
-    method: UntypedMethodName,
-    params?: Record<string, unknown>,
-    timeoutMs?: number,
-  ): Promise<T>;
-  async function requestSessionStatus<T>(
-    sessionId: string,
-    method: string,
-    params: Record<string, unknown> = {},
     timeoutMs = deps.defaultTimeoutMs,
-  ): Promise<T> {
+  ): Promise<ResultOf<DaemonToChildRequests, M>> {
     const { entry } = live(sessionId);
     const reportOutcome = (timedOut: boolean) => {
       try {
@@ -387,7 +373,7 @@ export function createSessionStatusReadCoordinator<
           method,
         ),
         deps.getTransportClosedReject(entry),
-      ) as Promise<T>;
+      ) as Promise<ResultOf<DaemonToChildRequests, M>>;
     const kinds = sessionStatusMutationKindsForControlMethod(method);
     try {
       const result = await (kinds
@@ -402,22 +388,19 @@ export function createSessionStatusReadCoordinator<
       throw error;
     }
   }
-  async function requestSessionSources<T>(
+  async function requestSessionSources<M extends keyof SourcesRequests>(
     sessionId: string,
-    method: UntypedMethodName,
-    params: Record<string, unknown> = {},
-  ): Promise<T> {
-    const result = await requestSessionStatus<
-      T & {
-        sourceError?: { code: SessionSourceError['code']; message: string };
-      }
-    >(sessionId, method, params);
-    if (result.sourceError)
-      throw new SessionSourceError(
-        result.sourceError.code,
-        result.sourceError.message,
-      );
-    return result;
+    method: M,
+    params: Omit<ParamsOf<SourcesRequests, M>, 'sessionId'>,
+  ): Promise<Exclude<ResultOf<SourcesRequests, M>, SessionSourceFailure>> {
+    const result = await requestSessionStatus(sessionId, method, params);
+    const { sourceError } = result as Partial<SessionSourceFailure>;
+    if (sourceError)
+      throw new SessionSourceError(sourceError.code, sourceError.message);
+    return result as Exclude<
+      ResultOf<SourcesRequests, M>,
+      SessionSourceFailure
+    >;
   }
   function resolveSessionSourcesEntry(
     sessionId: string,

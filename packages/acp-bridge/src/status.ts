@@ -17,11 +17,23 @@ import {
   type SessionSupportedCommandsResult,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
 import type {
+  ExtensionStatusEntry,
+  WorkspaceExtensionsResult,
+} from '@qwen-code/acp-protocol/child/families/extensions.js';
+import type {
+  HookStatusEntry,
+  ServeHookEventMeta,
+  SessionHooksResult,
+  WorkspaceHooksResult,
+} from '@qwen-code/acp-protocol/child/families/hooks.js';
+import type {
   WorkspaceMcpResourcesResult,
   WorkspaceMcpResult,
   WorkspaceMcpToolsResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { ScheduledDeliveryStage } from '@qwen-code/acp-protocol/child/families/channel.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type { WorkspaceSkillsResult } from '@qwen-code/acp-protocol/child/families/skills.js';
 import type { ServeWorkflowActionInput } from '@qwen-code/acp-protocol/child/families/tasks.js';
 
 export type {
@@ -65,6 +77,26 @@ export {
   type ServeWorkspaceToolsStatus,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
 export type {
+  ServeExtensionCapabilities,
+  ServeExtensionDetails,
+  ServeExtensionInstallType,
+  ServeExtensionOriginSource,
+  ServeExtensionUpdateState,
+} from '@qwen-code/acp-protocol/child/families/extensions.js';
+export {
+  HOOK_PUBLIC_PROJECTION,
+  type ServeCommandHookConfig,
+  type ServeFunctionHookConfig,
+  type ServeHookConfig,
+  type ServeHookEventMeta,
+  type ServeHookHealthStatus,
+  type ServeHookMatcherKind,
+  type ServeHookSource,
+  type ServeHttpHookConfig,
+  type ServePromptHookConfig,
+  type ServeUnknownHookConfig,
+} from '@qwen-code/acp-protocol/child/families/hooks.js';
+export type {
   ServeMcpBudgetMode,
   ServeMcpBudgetStatusCell,
   ServeMcpDiscoveryState,
@@ -81,6 +113,13 @@ export type {
   ServeWorkspaceProviderStatus,
   SessionModelUsage,
 } from '@qwen-code/acp-protocol/child/families/mode-model.js';
+export type {
+  ServeSessionResourcesStatus,
+  ServeSkillLevel,
+  ServeWorkspaceSkillsRefreshReason,
+  ServeWorkspaceSkillsRefreshResult,
+  ServeWorkspaceSkillStatus,
+} from '@qwen-code/acp-protocol/child/families/skills.js';
 export type {
   ServeSavedWorkflowMeta,
   ServeSessionAgentTaskStatus,
@@ -213,22 +252,9 @@ export const WEB_SHELL_MOD_ROW_SITES: readonly string[] = [
   'Thinking',
 ];
 
-/**
- * A session's answer for one row: no hook hears its site, so the client asks
- * no more of the session; its hooks did not answer in time or the session
- * moved on, so it may ask again; or their answer, with `props` to draw only
- * where they rewrote the row.
- */
-export type BridgeModRowAnswer =
-  | { status: 'unhooked' }
-  | { status: 'unanswered' }
-  | { status: 'answered'; props?: Record<string, unknown> };
+export type { BridgeModRowAnswer } from '@qwen-code/acp-protocol/child/families/ui.js';
 
-/**
- * Which of a scheduled run's two messages a delivery is. A run whose work
- * settles within its first turn sends one message and names no stage.
- */
-export type ScheduledDeliveryStage = 'interim' | 'final';
+export type { ScheduledDeliveryStage };
 
 export function scheduledDeliveryId(
   taskId: string,
@@ -253,43 +279,8 @@ export interface ServeWorkspaceMcpResourcesStatus
   runtimeEpoch?: number;
 }
 
-export type ServeSkillLevel = 'project' | 'user' | 'extension' | 'bundled';
-
-export interface ServeWorkspaceSkillStatus extends ServeStatusCell {
-  kind: 'skill';
-  name: string;
-  description: string;
-  level: ServeSkillLevel;
-  modelInvocable: boolean;
-  disabledReason?: 'hard' | 'default' | 'inactive_extension';
-  lockedScope?: 'system' | 'user' | 'systemDefaults';
-  userInvocable?: false;
-  installedPath?: string;
-  argumentHint?: string;
-  model?: string;
-  /** Canonical name of the extension that provides this skill. */
-  extensionName?: string;
-  /** Localized presentation name; never use as an extension identity. */
-  extensionDisplayName?: string;
-}
-
-export interface ServeWorkspaceSkillsRefreshResult {
-  sessionsRefreshed: number;
-  sessionsFailed: number;
-  configsRefreshed?: number;
-  configsFailed?: number;
-  reason?: ServeWorkspaceSkillsRefreshReason;
-}
-
-export type ServeWorkspaceSkillsRefreshReason = 'settings' | 'content' | 'all';
-
-export interface ServeWorkspaceSkillsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
+export interface ServeWorkspaceSkillsStatus extends WorkspaceSkillsResult {
   runtimeEpoch?: number;
-  skills: ServeWorkspaceSkillStatus[];
-  errors?: ServeStatusCell[];
   /** Daemon observation metadata; omitted by direct runtime/config reads. */
   snapshot?: {
     observedAt: number;
@@ -297,27 +288,6 @@ export interface ServeWorkspaceSkillsStatus {
     stale: boolean;
     refreshing: boolean;
   };
-}
-
-/**
- * Sanitized Skill and MCP snapshots built from one live session's Config.
- * The nested workspace status envelopes are reused intentionally so their
- * loading, error, discovery, and compatibility fields remain identical.
- */
-export interface ServeSessionResourcesStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  workspaceCwd: string;
-  skills: ServeWorkspaceSkillsStatus;
-  /**
-   * Session-scoped MCP snapshot. Status, discovery, and accounting come from
-   * the selected session's manager; workspace-owned pool, budget, and
-   * discovery-error enrichments are absent. The name-keyed `hasOAuthTokens`,
-   * `requiresAuth`, `authenticationState`, and `authenticationError` fields
-   * are always absent; consumers must not treat their absence as a negative
-   * authentication state.
-   */
-  mcp: ServeWorkspaceMcpStatus;
 }
 
 export type ServeWorkspaceNewSessionModelMode =
@@ -525,152 +495,14 @@ export interface ServeWorkspaceAgentsStatus {
 // Issue #4514 T3.9: workspace + session hooks diagnostic surfaces.
 // ---------------------------------------------------------------------------
 
-export type ServeHookMatcherKind =
-  | 'toolName'
-  | 'agentType'
-  | 'trigger'
-  | 'sessionTrigger'
-  | 'error'
-  | 'notificationType'
-  | 'commandName'
-  | 'filePath';
-
-export interface ServeHookEventMeta {
-  description: string;
-  matcherKind?: ServeHookMatcherKind;
-}
-
-export interface ServeCommandHookConfig {
-  type: 'command';
-  command: string;
-  /** Display text for an exec-form hook, with settings placeholders intact. */
-  commandText?: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  hasCustomPath?: boolean;
-  async?: boolean;
-  shell?: 'bash' | 'powershell';
-  statusMessage?: string;
-}
-
-export interface ServeHttpHookConfig {
-  type: 'http';
-  url: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  allowedEnvVars?: string[];
-  if?: string;
-  statusMessage?: string;
-  once?: boolean;
-}
-
-export interface ServeFunctionHookConfig {
-  type: 'function';
-  id?: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  errorMessage?: string;
-  statusMessage?: string;
-}
-
-export interface ServePromptHookConfig {
-  type: 'prompt';
-  prompt: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  model?: string;
-  statusMessage?: string;
-}
-
-export interface ServeUnknownHookConfig {
-  type: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  statusMessage?: string;
-}
-
-export type ServeHookConfig =
-  | ServeCommandHookConfig
-  | ServeHttpHookConfig
-  | ServeFunctionHookConfig
-  | ServePromptHookConfig
-  | ServeUnknownHookConfig;
-
-export type ServeHookSource =
-  | 'project'
-  | 'user'
-  | 'system'
-  | 'extensions'
-  | 'session';
-
-/**
- * Read-only static health of a hook config, computed by the serve layer
- * under the contract shared with the hooks-core PR (PR 1). Never executes
- * the hook.
- */
-export interface ServeHookHealthStatus {
-  status: 'ok' | 'warning' | 'broken';
-  code?:
-    | 'missing_executable'
-    | 'missing_script'
-    | 'platform_path_mismatch'
-    | 'legacy_ms_timeout';
-  message?: string;
-}
-
-export const HOOK_PUBLIC_PROJECTION = 'redacted-v1' as const;
-
-export interface ServeHookEntry {
-  kind: 'hook';
-  eventName: string;
-  config: ServeHookConfig;
-  source: ServeHookSource;
-  matcher?: string;
-  sequential?: boolean;
-  enabled: boolean;
-  /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
-  disabledReason?: string;
-  /** Child-to-daemon marker for already-redacted data; not a management field. */
-  publicProjection?: typeof HOOK_PUBLIC_PROJECTION;
-  /** Stable management key (v1 contract shared with hooks-core). */
-  hookKey?: string;
+export interface ServeHookEntry extends HookStatusEntry {
   disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
   ambiguous?: boolean;
-  /** Static health; absent when not requested or unavailable. */
-  health?: ServeHookHealthStatus;
-  muteMessage?: string;
-  hookId?: string;
-  skillRoot?: string;
 }
 
-export interface ServeWorkspaceHooksStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
-  disabled: boolean;
+/** What the daemon adds to the child's answer. */
+export interface ServeWorkspaceHooksStatus extends WorkspaceHooksResult {
   hooks: ServeHookEntry[];
-  events: Record<string, ServeHookEventMeta>;
-  /**
-   * The workspace's project hooks await the user's approval decision. A
-   * client renders its approval affordance from this flag and records the
-   * decision via SERVE_CONTROL_EXT_METHODS.projectHooksApprove.
-   */
-  pendingApproval?: boolean;
-  /** Sanitized display lines of the withheld hooks, for the approval prompt. */
-  pendingApprovalHooks?: string[];
-  /**
-   * The canonical hash of the block this prompt renders. The client echoes
-   * it back with the decision so the daemon binds that decision to the
-   * exact block the user reviewed; a block that changed since the render
-   * stays pending instead of being approved unseen.
-   */
-  pendingApprovalHash?: string;
-  errors?: ServeStatusCell[];
   /** Effective top-level `disableAllHooks` across settings scopes. */
   allHooksDisabled?: boolean;
   /** Scope supplying the effective boolean, including an explicit false. */
@@ -687,13 +519,8 @@ export interface ServeWorkspaceHooksStatus {
   writable?: boolean;
 }
 
-export interface ServeSessionHooksStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  workspaceCwd: string;
-  disabled: boolean;
+export interface ServeSessionHooksStatus extends SessionHooksResult {
   hooks: ServeHookEntry[];
-  errors?: ServeStatusCell[];
 }
 
 export const IDLE_HOOK_EVENTS: Record<HookEventName, ServeHookEventMeta> = {
@@ -772,82 +599,15 @@ export const IDLE_HOOK_EVENTS: Record<HookEventName, ServeHookEventMeta> = {
 // Workspace extensions diagnostic surface.
 // ---------------------------------------------------------------------------
 
-export type ServeExtensionInstallType =
-  | 'git'
-  | 'local'
-  | 'link'
-  | 'github-release'
-  | 'npm'
-  | 'archive-url'
-  | 'snapshot';
-
-export type ServeExtensionOriginSource =
-  | 'QwenCode'
-  | 'Claude'
-  | 'Gemini'
-  | 'Qoder'
-  | 'AgentPlugins';
-
-export interface ServeExtensionCapabilities {
-  mcpServerCount: number;
-  skillCount: number;
-  agentCount: number;
-  hookCount: number;
-  commandCount: number;
-  contextFileCount: number;
-  channelCount: number;
-  hasSettings: boolean;
-}
-
-export type ServeExtensionUpdateState =
-  | 'checking for updates'
-  | 'updated, needs restart'
-  | 'updated with warnings'
-  | 'updating'
-  | 'updated'
-  | 'update available'
-  | 'up to date'
-  | 'error'
-  | 'not updatable'
-  | 'unknown';
-
-export interface ServeExtensionDetails {
-  mcpServers: string[];
-  commands: string[];
-  skills: string[];
-  agents: string[];
-  contextFiles: string[];
-  settings: string[];
-}
-
-export interface ServeExtensionEntry {
+export interface ServeExtensionEntry extends ExtensionStatusEntry {
   /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
   archiveSha256?: string;
-  kind: 'extension';
-  id: string;
-  name: string;
-  displayName?: string;
-  description?: string;
-  version: string;
-  isActive: boolean;
-  path: string;
-  source?: string;
-  installType?: ServeExtensionInstallType;
-  originSource?: ServeExtensionOriginSource;
-  ref?: string;
-  autoUpdate?: boolean;
   credentialPersistence?: 'stored' | 'one_time';
-  updateState?: ServeExtensionUpdateState;
-  capabilities: ServeExtensionCapabilities;
-  details?: ServeExtensionDetails;
 }
 
-export interface ServeWorkspaceExtensionsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
+export interface ServeWorkspaceExtensionsStatus
+  extends WorkspaceExtensionsResult {
   extensions: ServeExtensionEntry[];
-  errors?: ServeStatusCell[];
 }
 
 export type ServeExtensionSummary = Omit<

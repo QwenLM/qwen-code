@@ -54,11 +54,14 @@ class ManagedConfigInstallContractTest {
     void consumesSharedSuccessorsAndDerivedPhaseIdentities() throws IOException {
         for (JsonNode fixture : fixtures().required("successors")) {
             ObjectNode previous = fixture.path("previous").isNull() ? null : record(content(fixture.path("previous").asText()), 1);
+            ObjectNode active = fixture.path("active").isMissingNode() || fixture.path("active").isNull()
+                    ? null : record(content(fixture.path("active").asText()), 1);
             ObjectNode next = record(content(fixture.path("next").asText()), 1);
             if (fixture.path("valid").asBoolean()) {
-                assertDoesNotThrow(() -> ManagedConfigInstall.successor(previous, next), fixture.path("name").asText());
+                assertDoesNotThrow(() -> ManagedConfigInstall.successor(previous, next, active), fixture.path("name").asText());
             } else {
-                assertThrows(ManagedExtensionRecords.InvalidRecordException.class, () -> ManagedConfigInstall.successor(previous, next), fixture.path("name").asText());
+                assertThrows(ManagedExtensionRecords.InvalidRecordException.class,
+                        () -> ManagedConfigInstall.successor(previous, next, active), fixture.path("name").asText());
             }
         }
         for (JsonNode fixture : fixtures().required("phaseOperationIds")) {

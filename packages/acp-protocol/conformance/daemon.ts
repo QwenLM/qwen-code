@@ -17,8 +17,11 @@ import {
   RequestError,
   type AnyMessage,
   type InitializeRequest,
+  type LoadSessionResponse,
   type NewSessionResponse,
   type PromptResponse,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
   type SessionNotification,
   type SessionUpdate,
 } from '@agentclientprotocol/sdk';
@@ -42,6 +45,9 @@ import type { Sandbox } from './sandbox.js';
 
 type Params = Record<string, unknown>;
 type Answer = (params: Params) => Params | Promise<Params>;
+type Decide = (
+  request: RequestPermissionRequest,
+) => RequestPermissionResponse | Promise<RequestPermissionResponse>;
 
 const DEFAULT_WAIT_MS = 10_000;
 
@@ -66,12 +72,21 @@ const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
   ],
 ];
 
+export const ALLOW_ONCE: Decide = ({ options }) => {
+  const once = options.find(({ kind }) => kind === 'allow_once');
+  return {
+    outcome: once
+      ? { outcome: 'selected', optionId: once.optionId }
+      : { outcome: 'cancelled' },
+  };
+};
+
 /** The child did not send this in time. */
 export class NotReceivedError extends Error {
   constructor(
     readonly kind: MessageKind,
     readonly method: MethodName,
-    /** What it sent instead. */
+    /** What the child sent during the case. */
     readonly received: readonly Received[],
     waitMs: number,
   ) {
@@ -110,12 +125,17 @@ export async function startDaemon(
     hookOutput,
     JSON.stringify({ terminalSequence: TERMINAL_SEQUENCE }),
   );
+  const toolHookOutput = path.join(sandbox.home, 'tool-hook.json');
+  const afterTools = (output: Params): Promise<void> =>
+    writeFile(toolHookOutput, JSON.stringify(output));
+  await afterTools({});
   const { command, args, env } = await child.launch({
     home: sandbox.home,
     cwd: sandbox.project,
     modelBaseUrl: services.modelBaseUrl,
     videoBaseUrl: services.videoBaseUrl,
     promptHook: `cat '${hookOutput}'`,
+    toolHook: `cat '${toolHookOutput}'`,
     env: {
       ...sandbox.env,
       NODE_EXTRA_CA_CERTS: services.videoCaFile,
@@ -151,9 +171,11 @@ export async function startDaemon(
   });
   const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
   let received: Received[] = [];
+  let unread: Received[] = [];
   let nextSequence = 0;
   let updates: SessionNotification[] = [];
   let answers = new Map(DEFAULT_ANSWERS);
+  let decide = ALLOW_ONCE;
   /** Maps each method-not-found error to the request that produced it. */
   const notImplemented = new Map<unknown, MethodName>();
   /** The child's answers to requests, with their positions in its stream. */
@@ -166,12 +188,14 @@ export async function startDaemon(
     if ('method' in message) {
       const { method } = message;
       if (STANDARD_METHODS.has(method)) return;
-      received.push({
+      const entry: Received = {
         kind: 'id' in message ? 'request' : 'notification',
         method,
         params: (message.params ?? {}) as Params,
         sequence: nextSequence++,
-      });
+      };
+      received.push(entry);
+      unread.push(entry);
     } else if ('result' in message && message.result instanceof Object) {
       answered.set(message.result, nextSequence++);
     }
@@ -186,14 +210,7 @@ export async function startDaemon(
   const connection = new ClientSideConnection(
     () => ({
       sessionUpdate: async (update) => void updates.push(update),
-      requestPermission: async ({ options }) => {
-        const once = options.find(({ kind }) => kind === 'allow_once');
-        return {
-          outcome: once
-            ? { outcome: 'selected', optionId: once.optionId }
-            : { outcome: 'cancelled' },
-        };
-      },
+      requestPermission: async (request) => decide(request),
       writeTextFile: async ({ path, content }) => {
         await writeFile(path, content);
         return {};
@@ -308,13 +325,13 @@ export async function startDaemon(
       ) {
         throw childExited(connection.signal.reason);
       }
-      const index = received.findIndex(
+      const index = unread.findIndex(
         (message) =>
           message.kind === kind &&
           message.method === method &&
           matches(message.params),
       );
-      if (index >= 0) return received.splice(index, 1)[0]!;
+      if (index >= 0) return unread.splice(index, 1)[0]!;
       if (Date.now() >= deadline) {
         throw new NotReceivedError(kind, method, received, withinMs);
       }
@@ -335,12 +352,13 @@ export async function startDaemon(
   const openSession = (
     requestedId: string = randomUUID(),
     cwd: string = sandbox.project,
+    meta: Params = {},
   ): Promise<NewSessionResponse> =>
     settled(
       connection.newSession({
         cwd,
         mcpServers: [],
-        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
+        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId, ...meta },
       }),
     );
 
@@ -363,9 +381,12 @@ export async function startDaemon(
         );
       }
       received = [];
+      unread = [];
       updates = [];
       answers = new Map(DEFAULT_ANSWERS);
+      decide = ALLOW_ONCE;
       notImplemented.clear();
+      await afterTools({});
     },
 
     openSession,
@@ -374,19 +395,28 @@ export async function startDaemon(
      * Opens a session, under this id as the daemon can ask for one, in the
      * workspace or in this directory.
      */
-    newSession: async (requestedId?: string, cwd?: string): Promise<string> =>
-      (await openSession(requestedId, cwd)).sessionId,
+    newSession: async (
+      requestedId?: string,
+      cwd?: string,
+      meta?: Params,
+    ): Promise<string> => (await openSession(requestedId, cwd, meta)).sessionId,
 
-    /** The child sends the history as updates. */
-    async loadSession(sessionId: string): Promise<void> {
-      await settled(
+    /** The child sends the history as updates, unless this asks otherwise. */
+    loadSession: (
+      sessionId: string,
+      meta?: Params,
+    ): Promise<LoadSessionResponse> =>
+      settled(
         connection.loadSession({
           sessionId,
           cwd: sandbox.project,
           mcpServers: [],
+          ...(meta && { _meta: meta }),
         }),
-      );
-    },
+      ),
+
+    /** What the hook after a tool call prints for the rest of the case. */
+    afterTools,
 
     async setMode(sessionId: string, modeId: string): Promise<void> {
       await settled(connection.setSessionMode({ sessionId, modeId }));
@@ -402,6 +432,7 @@ export async function startDaemon(
       sessionId: string,
       text: string,
       promptId: string = randomUUID(),
+      meta: Params = {},
     ): Promise<PromptResponse> {
       const tracked: { promise?: Promise<PromptResponse> } = {};
       const pending = (async () => {
@@ -416,6 +447,7 @@ export async function startDaemon(
                   sessionId,
                   promptId,
                 },
+                ...meta,
               },
             }),
           );
@@ -473,6 +505,17 @@ export async function startDaemon(
     answer(method: MethodName, answer: Answer): void {
       answers.set(method, answer);
     },
+
+    /** Decides about permission requests, for the rest of the case. */
+    onPermission(decision: Decide): void {
+      decide = decision;
+    },
+
+    /** Whether the child sent this during the case, even if it was read. */
+    hasReceived: (kind: MessageKind, method: MethodName): boolean =>
+      received.some(
+        (message) => message.kind === kind && message.method === method,
+      ),
 
     /** The matching message and its position in the child's stream. */
     nextMessage,

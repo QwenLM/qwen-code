@@ -16,9 +16,17 @@ import {
 } from './claude-events.js';
 import { orderResolvedModPlugins } from './dependencies.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
-import { compileModModules } from './module-loader.js';
-import { modToolInputView } from './tool-dialect.js';
-import type { ModToolCallInput, ModToolCheckResult } from './tool-events.js';
+import { compileModModules, modCalls } from './module-loader.js';
+import {
+  modToolInputView,
+  modToolNames,
+  nativeToolsHeard,
+} from './tool-dialect.js';
+import type {
+  ModToolCallInput,
+  ModToolCheckResult,
+  ModToolsHeard,
+} from './tool-events.js';
 import {
   MOD_MAX_BYTES,
   MOD_TIMEOUT_MS,
@@ -42,10 +50,8 @@ import {
 } from './render-tree.js';
 import {
   MOD_EVENTS,
-  MOD_HOST_EVENTS,
   MOD_HOST_READ_EVENTS,
   MOD_STORE_EVENTS,
-  MOD_TOOL_EVENTS,
   MOD_METHODS,
   MOD_READS,
   ModBudget,
@@ -55,9 +61,11 @@ import {
   engineOrigin,
   isModMethod,
   modelCompleteCall,
+  patternMatches,
   promptSubmitCall,
   record,
   settingsReadSource,
+  supportedModEvents,
   validateInput,
   validateResult,
   validModelResult,
@@ -219,6 +227,7 @@ class Realm {
   // Beside each pattern, the render sites its matcher's component allows;
   // null where it names no component.
   renderSites: Array<readonly string[] | null> = [];
+  tools: ModToolsHeard = { names: [], others: false };
   private loadDeadline = Infinity;
   private sliceDeadline = Infinity;
   private executingCall?: ModInvocation;
@@ -420,7 +429,8 @@ class Realm {
       input.dispose();
     }
   }
-  async load(): Promise<void> {
+  /** Returns the compiled modules it ran. */
+  async load(): Promise<ReadonlyMap<string, string>> {
     const compiled = await compileModModules(this.plugin.source);
     // Module evaluation, registration and their pending jobs share one limit.
     const deadline = (this.loadDeadline = performance.now() + MOD_TIMEOUT_MS);
@@ -440,6 +450,7 @@ class Realm {
       clearTimeout(timer);
     }
     if (performance.now() >= deadline) throw timeout;
+    return compiled.modules;
   }
   private async register(
     { modules, imports }: Awaited<ReturnType<typeof compileModModules>>,
@@ -472,6 +483,9 @@ class Realm {
     const namespace = this.vm.unwrapResult(await namespacePromise);
     const register = this.vm.getProp(namespace, 'register');
     const options = this.vm.newString(JSON.stringify(this.plugin.options));
+    const toolNames = this.vm.newString(
+      JSON.stringify(modToolNames(this.plugin.toolDialect)),
+    );
     try {
       if (performance.now() >= deadline) return;
       const hooks = (await this.settle(
@@ -483,9 +497,22 @@ class Realm {
       )) as Array<{ event: string; sites: string[] | null }>;
       this.patterns = hooks.map((hook) => hook.event);
       this.renderSites = hooks.map((hook) => hook.sites);
+      if (!supported.includes('tool.call') || performance.now() >= deadline)
+        return;
+      this.tools = nativeToolsHeard(
+        (await this.settle(
+          this.execute(() =>
+            this.vm.unwrapResult(
+              this.vm.callMethod(this.guest, 'tools', [toolNames]),
+            ),
+          ),
+        )) as ModToolsHeard,
+        this.plugin.toolDialect,
+      );
     } finally {
       register.dispose();
       options.dispose();
+      toolNames.dispose();
       namespace.dispose();
     }
   }
@@ -538,15 +565,6 @@ function skippedRenderPatterns(realm: Realm): string[] {
         : 'ui.render',
     ];
   });
-}
-
-function patternMatches(pattern: string, event: string): boolean {
-  if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
-  return (
-    pattern === '*' ||
-    pattern === event ||
-    (pattern.endsWith('.*') && event.startsWith(pattern.slice(0, -1)))
-  );
 }
 
 async function bounded(
@@ -1464,6 +1482,7 @@ port.on('message', async (request: ModWorkerRequest) => {
   );
   try {
     let result: unknown;
+    let toolsHeard: ModToolsHeard | undefined;
     if (request.type === 'load') {
       if (realms.length) throw new Error('Mods already loaded.');
       surface = request.surface;
@@ -1473,19 +1492,13 @@ port.on('message', async (request: ModWorkerRequest) => {
       runsModels = request.models === true;
       keepsStore = request.stores === true;
       readsHost = request.reads === true;
-      supported = MOD_EVENTS.filter(
-        (event) =>
-          !MOD_HOST_EVENTS.includes(event) ||
-          (event === 'prompt.submit'
-            ? request.prompts === true
-            : MOD_TOOL_EVENTS.includes(event)
-              ? request.tools === true
-              : MOD_STORE_EVENTS.includes(event)
-                ? keepsStore
-                : MOD_HOST_READ_EVENTS.includes(event)
-                  ? readsHost
-                  : sites.length > 0),
-      );
+      supported = supportedModEvents({
+        sites,
+        prompts: request.prompts === true,
+        tools: request.tools === true,
+        stores: keepsStore,
+        reads: readsHost,
+      });
       const failed = new Map<string, string>();
       for (const plugin of orderResolvedModPlugins(request.plugins)) {
         assertLive();
@@ -1560,6 +1573,11 @@ port.on('message', async (request: ModWorkerRequest) => {
                 ),
               )
               .map((realm) => realm.plugin.name);
+      const heardNames = new Set(realms.flatMap((realm) => realm.tools.names));
+      toolsHeard = {
+        names: modToolNames().filter((name) => heardNames.has(name)),
+        others: realms.some((realm) => realm.tools.others),
+      };
       result = {
         failed: [...failed],
         commands: [...commands.values()],
@@ -1585,6 +1603,17 @@ port.on('message', async (request: ModWorkerRequest) => {
               : [],
           ]),
         ),
+      };
+    } else if (request.type === 'inspect') {
+      const realm = new Realm(request.plugins[0]);
+      realms.push(realm);
+      const modules = await realm.load();
+      result = {
+        hooks: realm.patterns.map((pattern, index) => ({
+          pattern,
+          sites: realm.renderSites[index],
+        })),
+        calls: modCalls([...modules.values()]),
       };
     } else if (request.type === 'command') {
       if (!commands.has(request.command))
@@ -1692,7 +1721,11 @@ port.on('message', async (request: ModWorkerRequest) => {
       await Promise.allSettled([...notifications]);
     }
     assertLive();
-    send({ type: 'result', json: JSON.stringify(result) });
+    send({
+      type: 'result',
+      json: JSON.stringify(result),
+      ...(toolsHeard && { toolsHeard }),
+    });
   } catch (error) {
     send({ type: 'error', message: String(error).slice(0, 4000) });
   } finally {

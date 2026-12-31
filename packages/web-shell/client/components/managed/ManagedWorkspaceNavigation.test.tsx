@@ -444,6 +444,33 @@ describe('Managed workspace navigation', () => {
     expect(selectSession).toHaveBeenCalledWith('outside', 'unpaged');
   });
 
+  it('keeps managed selection and filtering scoped to the portalled group', async () => {
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    try {
+      await render({ workspaceTargets: new Map([['a', slot]]) });
+      const row = '[data-managed-session-id="one"]';
+      await act(async () => slot.querySelector<HTMLElement>(row)!.click());
+      expect(selectSession).toHaveBeenCalledWith('one', 'a');
+      await render({ workspaceFilterId: '__none__' });
+      expect(slot.childElementCount).toBe(0);
+      await render({ workspaceFilterId: 'a' });
+      expect(slot.querySelectorAll(row)).toHaveLength(1);
+      expect(container.querySelector(row)).toBeNull();
+    } finally {
+      slot.remove();
+    }
+  });
+
+  it('falls back inline when the host still holds a detached slot', async () => {
+    const slot = document.createElement('div');
+    await render({ workspaceTargets: new Map([['a', slot]]) });
+    expect(
+      container.querySelector('[data-managed-session-id="one"]'),
+    ).not.toBeNull();
+    expect(slot.childElementCount).toBe(0);
+  });
+
   it('keeps background navigation clickable without marking a hidden conversation current', async () => {
     await render({ active: false });
     expect(container.querySelector('[aria-current]')).toBeNull();

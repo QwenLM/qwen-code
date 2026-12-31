@@ -711,8 +711,8 @@ describe('ManagedFleetSection components', () => {
       tasksUnknown: false,
       recovery: undefined,
       tasks: {
-        total: 4,
-        activeTotal: 3,
+        total: 5,
+        activeTotal: 4,
         failedCount: 0,
         childAgents: 0,
         backgroundShells: 0,
@@ -720,7 +720,7 @@ describe('ManagedFleetSection components', () => {
         workflows: 0,
         automationRuns: 1,
         channelDeliveries: 1,
-        other: 0,
+        other: 1,
         hasMore: true,
         items: [
           {
@@ -747,6 +747,12 @@ describe('ManagedFleetSection components', () => {
             state: 'completed',
             stopRequested: true,
             updatedAt: Date.now() - 4_000,
+          },
+          {
+            taskId: 'task-delegation',
+            kind: 'session_delegation',
+            state: 'running',
+            updatedAt: Date.now() - 5_000,
           },
         ],
       },
@@ -812,6 +818,11 @@ describe('ManagedFleetSection components', () => {
       )?.textContent,
     ).toContain('未知状态');
     expect(drawer?.textContent).not.toContain('future_state');
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-task-item="task-delegation"]',
+      )?.textContent,
+    ).toContain('跨工作区委派');
   });
 
   it('renders reused read-only PRs without creating Managed-scoped attention ack records', () => {

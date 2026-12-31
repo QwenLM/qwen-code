@@ -707,6 +707,7 @@ describe('Session', () => {
           nonInteractiveCliCommands.handleSlashCommand,
         ).mockImplementationOnce(
           async (_query, _abort, _config, _settings, hooks) => {
+            hooks?.beforeNonSkillAction?.();
             callOrder.push('action-start');
             hooks?.startNewSession?.('new-session-id');
             callOrder.push('action-end');
