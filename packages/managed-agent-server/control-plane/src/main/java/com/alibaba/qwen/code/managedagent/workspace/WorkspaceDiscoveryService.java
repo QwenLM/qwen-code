@@ -26,6 +26,11 @@ public class WorkspaceDiscoveryService {
 
     public WorkspacePage list(String tenantId, String actorId,
             String cursor, Integer requestedLimit) {
+        return list(tenantId, actorId, cursor, requestedLimit, true);
+    }
+
+    public WorkspacePage list(String tenantId, String actorId,
+            String cursor, Integer requestedLimit, boolean includeRemoved) {
         int limit = requestedLimit == null ? 50 : requestedLimit;
         if (limit < 1 || limit > 100) {
             throw invalidCursor();
@@ -50,7 +55,7 @@ public class WorkspaceDiscoveryService {
             }
         }
         List<WorkspaceSummary> fetched = registry.listReadable(tenantId,
-                actorId, after, limit + 1);
+                actorId, after, limit + 1, includeRemoved);
         boolean hasMore = fetched.size() > limit;
         List<WorkspaceSummary> data = hasMore ? fetched.subList(0, limit)
                 : fetched;
