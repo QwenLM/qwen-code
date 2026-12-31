@@ -4,13 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, type CSSProperties, type MutableRefObject } from 'react';
+import {
+  useCallback,
+  useRef,
+  type CSSProperties,
+  type MutableRefObject,
+} from 'react';
+import { isDaemonTurnError } from '@qwen-code/sdk/daemon';
 import {
   useActions,
   useConnection,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { RetainedHistory } from './components/RetainedHistory';
+import { isSystemOverloadedError } from './daemon/session/httpErrors.js';
+import { formatWorktreeRestoreFailure } from './daemon/session/worktree-restore-error.js';
+import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverloadPause.js';
 import {
   retainedWorktreeHint,
   useRetainedWorktree,
@@ -18,12 +27,78 @@ import {
 import type { UseComposerCoreOptions } from './hooks/useComposerCore.js';
 import { useI18n } from './i18n';
 import type { WebShellLanguage } from './i18n-language.js';
+import { isAbortError } from './utils/errorDetail';
 import styles from './App.module.css';
+
+type TranslateFn = ReturnType<typeof useI18n>['t'];
 
 type RetainedSubmit = UseComposerCoreOptions['onSubmit'];
 type RetainedWorktreeControl = NonNullable<
   ReturnType<typeof useAppRetainedWorktree>
 >;
+type ToastFn = (tone: 'info' | 'warning' | 'error', message: string) => void;
+type OverloadSetter = (
+  value: { message: string; expiresAt: number } | null,
+) => void;
+
+function isAlreadyDispatched(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { _alreadyDispatched?: unknown })._alreadyDispatched === true
+  );
+}
+
+export function reportRetainedRestoreFailure(
+  error: unknown,
+  t: TranslateFn,
+  setOverloadRefusal: OverloadSetter,
+  pushToast: ToastFn,
+): void {
+  if (
+    isAbortError(error) ||
+    isDaemonTurnError(error) ||
+    isAlreadyDispatched(error)
+  ) {
+    return;
+  }
+  const message = formatWorktreeRestoreFailure(t, error);
+  const overloaded = isSystemOverloadedError(error);
+  if (overloaded) {
+    setOverloadRefusal({
+      message,
+      expiresAt: Date.now() + OVERLOAD_REFUSAL_TTL_MS,
+    });
+  }
+  pushToast(overloaded ? 'warning' : 'error', message);
+}
+
+export function useOverviewOpen(
+  t: TranslateFn,
+  pushToast: ToastFn,
+  reportError: (error: unknown, fallback: string) => void,
+) {
+  return useCallback(
+    (opening: Promise<void>, onRestoreAccepted: (() => void) | undefined) => {
+      if (onRestoreAccepted) {
+        return opening.catch((error: unknown) => {
+          if (
+            !isAbortError(error) &&
+            !isDaemonTurnError(error) &&
+            !isAlreadyDispatched(error)
+          ) {
+            pushToast('error', t('worktreeRestore.openFailed'));
+          }
+        });
+      }
+      void opening.catch((error: unknown) => {
+        reportError(error, 'Failed to open session');
+      });
+      return undefined;
+    },
+    [pushToast, reportError, t],
+  );
+}
 
 export function useRetainedSubmitRef() {
   return useRef<RetainedSubmit | undefined>(undefined);
@@ -33,7 +108,11 @@ export function useAppRetainedWorktree(
   sessionOpenInvocationRef: MutableRefObject<number>,
   navigationRevision: number | undefined,
   navigationRef: MutableRefObject<{ historyRevision?: number } | undefined>,
-  onFailure: (error: unknown) => void,
+  feedback: {
+    t: TranslateFn;
+    setOverloadRefusal: OverloadSetter;
+    pushToast: ToastFn;
+  },
   submitRef: MutableRefObject<RetainedSubmit | undefined>,
   sessionWriteBlocked: boolean,
 ) {
@@ -50,7 +129,13 @@ export function useAppRetainedWorktree(
       retainedInvocation === sessionOpenInvocationRef.current &&
       navigationRevision === navigationRef.current?.historyRevision &&
       workspace.client === clientRef.current,
-    onFailure,
+    (error) =>
+      reportRetainedRestoreFailure(
+        error,
+        feedback.t,
+        feedback.setOverloadRefusal,
+        feedback.pushToast,
+      ),
     workspace.client,
     (...args) => submitRef.current?.(...args) ?? false,
     sessionWriteBlocked,

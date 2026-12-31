@@ -5835,6 +5835,9 @@ describe('worktree snapshot restore in the session overview', () => {
   const cwd = '/work/secondary';
 
   function present(cardCanRestore = true): void {
+    onOpenSession.mockImplementation((_id, _cwd, _context, _client, options) =>
+      options.onRestoreAccepted(),
+    );
     connectionState.capabilities = {
       ...connectionState.capabilities,
       features: [
@@ -5928,6 +5931,7 @@ describe('worktree snapshot restore in the session overview', () => {
           cwd,
           undefined,
           restored,
+          { onRestoreAccepted: expect.any(Function) },
         ),
       );
       expect(restored.detach).not.toHaveBeenCalled();
@@ -5946,7 +5950,7 @@ describe('worktree snapshot restore in the session overview', () => {
 
     await vi.waitFor(() =>
       expect(container!.textContent).toContain(
-        'Snapshot restore failed: catalog unavailable',
+        'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
       ),
     );
     expect(restored.detach).toHaveBeenCalledOnce();
@@ -6027,6 +6031,7 @@ describe('worktree snapshot restore in the session overview', () => {
         cwd,
         undefined,
         restored,
+        { onRestoreAccepted: expect.any(Function) },
       ),
     );
     expect(restored.detach).not.toHaveBeenCalled();
@@ -6093,7 +6098,7 @@ describe('worktree snapshot restore in the session overview', () => {
     });
     await vi.waitFor(() =>
       expect(container!.textContent).toContain(
-        'Snapshot restore failed: damaged snapshot',
+        'Could not confirm snapshot restoration. Check the connection and refresh the session list before retrying.',
       ),
     );
     expect(onOpenSession).not.toHaveBeenCalled();

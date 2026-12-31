@@ -62,6 +62,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import { useI18n } from '../i18n';
+import { formatWorktreeRestoreFailure } from '../daemon/session/worktree-restore-error.js';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useWebShellNavigation } from '../navigation';
 import { McpAppGeneratedUiOwnerContext } from '../mcpAppHostContext';
@@ -281,8 +282,8 @@ interface SessionOverviewPanelProps {
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
-    options?: { historyMode?: 'replace' },
-  ) => void;
+    options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
+  ) => void | Promise<void>;
   parentScope?: SubSessionsOverviewProps['parentScope'];
   onOpenSessionInPanel?: (
     target: SubSessionOpenTarget,
@@ -1500,18 +1501,22 @@ function SessionOverviewPanelInner({
           if (!mountedRef.current) return;
           await reloadData({ failOnError: true });
           if (!mountedRef.current) return;
-          onOpenSession(
+          await onOpenSession(
             card.sessionId,
             card.workspaceCwd,
             openSessionContext(card),
             restored,
+            {
+              onRestoreAccepted: () => {
+                handedOff = true;
+              },
+            },
           );
-          handedOff = true;
         } catch (error) {
           setActionError(
-            `${t('sessionsOverview.restoreWorktreeFailed')}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+            restoredSession
+              ? t('worktreeRestore.openFailed')
+              : formatWorktreeRestoreFailure(t, error),
           );
         } finally {
           if (restoredSession && !handedOff) {

@@ -12,9 +12,183 @@ import {
   renderApp,
   testState,
 } from './test/app-fixture';
-import { DaemonHttpError } from '@qwen-code/sdk/daemon';
+import {
+  DaemonHttpError,
+  type DaemonSessionClient,
+} from '@qwen-code/sdk/daemon';
 import { act } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+
+const canLeave = vi.hoisted(() => vi.fn(() => true));
+vi.mock('./hooks/useInboxLeaveGuard', () => ({
+  useInboxLeaveGuard: () => ({
+    canLeaveEventInbox: canLeave,
+    blockRouteLeave: () => false,
+    onSettingsDirtyChange: () => {},
+  }),
+}));
+
+describe('App — overview restore handoff', () => {
+  async function overview() {
+    const onToast = vi.fn();
+    const { container } = renderApp({ language: 'zh-CN', onToast });
+    await flush();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )!
+        .click(),
+    );
+    await flush();
+    const open = testState.latestSessionOverviewProps!.onOpenSession!;
+    const restored = { detach: vi.fn() } as unknown as DaemonSessionClient;
+    const onRestoreAccepted = vi.fn();
+    const restore = () =>
+      open('other', '/tmp/project', undefined, restored, { onRestoreAccepted });
+    return { open, restore, onToast, restored, onRestoreAccepted };
+  }
+
+  it('leaves cleanup with the overview when navigation is refused', async () => {
+    const { restore, onRestoreAccepted, onToast } = await overview();
+    canLeave.mockReturnValueOnce(false);
+    await act(async () => restore());
+    expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
+    expect(onRestoreAccepted).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      new Error('private detail'),
+      [['error', '快照已恢复，但未能打开会话。请刷新会话列表后重新打开。']],
+    ],
+    [new DOMException('cancelled', 'AbortError'), []],
+    [Object.assign(new Error('reported'), { _alreadyDispatched: true }), []],
+    [undefined, []],
+  ] as const)(
+    'acknowledges the client before load settles: %s',
+    async (error, messages) => {
+      const { restore, onRestoreAccepted, onToast, restored } =
+        await overview();
+      if (error) mockSessionActions.loadSession.mockRejectedValueOnce(error);
+      await act(async () => {
+        const opening = restore();
+        expect(onRestoreAccepted).toHaveBeenCalledOnce();
+        await opening;
+      });
+      expect(mockSessionActions.loadSession).toHaveBeenCalledExactlyOnceWith(
+        'other',
+        expect.objectContaining({
+          restoredSession: restored,
+          workspaceCwd: '/tmp/project',
+        }),
+      );
+      expect(restored.detach).not.toHaveBeenCalled();
+      expect(onToast.mock.calls).toEqual(messages);
+    },
+  );
+
+  it('keeps ordinary open errors on the existing path', async () => {
+    const { open, onToast } = await overview();
+    mockSessionActions.loadSession.mockRejectedValueOnce(
+      new Error('ordinary failure'),
+    );
+    act(() => {
+      open('other', '/tmp/project');
+    });
+    await flush();
+    expect(onToast.mock.calls).toEqual([['error', 'ordinary failure']]);
+  });
+});
+
+describe('App — retained worktree restore', () => {
+  it.each([
+    [
+      new DaemonHttpError(
+        409,
+        { code: 'worktree_restore_active' },
+        'private detail',
+      ),
+      '会话正忙。请等待当前操作结束，再刷新会话列表。',
+    ],
+    [
+      new Error('private detail'),
+      '无法确认快照是否已恢复。请检查连接并刷新会话列表，再决定是否重试。',
+    ],
+    [new DOMException('cancelled', 'AbortError'), undefined],
+    [
+      new DaemonHttpError(503, { code: 'system_overloaded' }, 'private detail'),
+      '服务器负载过高。请稍后再查看会话状态。',
+    ],
+    [
+      Object.assign(new Error('handled'), { _alreadyDispatched: true }),
+      undefined,
+    ],
+  ] as const)(
+    'reports a manual restore failure once: %s',
+    async (error, message) => {
+      const target = {
+        sessionId: 'session-1',
+        workspaceCwd: mockConnection.workspaceCwd,
+      };
+      const connection = Object.assign(mockConnection, {
+        status: 'error' as const,
+        sessionContext: {
+          kind: 'workspace' as const,
+          cwd: target.workspaceCwd,
+        },
+        retainedWorktree: target,
+      });
+      connection.capabilities.features = ['session_worktree_restore_v1'];
+      const actions = Object.assign(mockSessionActions, {
+        restoreWorktreeSession: vi.fn().mockRejectedValueOnce(error),
+      });
+      const onToast = vi.fn();
+      try {
+        const { container, rerender } = renderApp({
+          language: 'zh-CN',
+          onToast,
+        });
+        await flush();
+        const button = container.querySelector<HTMLButtonElement>(
+          '[data-testid="retained-worktree"] button',
+        )!;
+        act(() => button.click());
+        await flush();
+        const overloaded =
+          error instanceof DaemonHttpError && error.status === 503;
+        const tone = overloaded ? 'warning' : 'error';
+        expect(onToast.mock.calls).toEqual(message ? [[tone, message]] : []);
+        if (overloaded) {
+          onToast.mockClear();
+          testState.notices = [
+            {
+              id: 'overloaded',
+              severity: 'warning',
+              category: 'user_action',
+              operation: 'load_session',
+              code: 'system_overloaded',
+              message: 'Ordinary load refused',
+              createdAt: Date.now(),
+            },
+          ];
+          rerender();
+          await flush();
+          expect(onToast.mock.calls).toEqual([
+            ['warning', 'Ordinary load refused'],
+          ]);
+        }
+        expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
+        expect(actions.loadSession).not.toHaveBeenCalled();
+        expect(button.disabled).toBe(false);
+      } finally {
+        Reflect.deleteProperty(connection, 'retainedWorktree');
+        Reflect.deleteProperty(actions, 'restoreWorktreeSession');
+      }
+    },
+  );
+});
 
 describe('App — worktree restore integrity toast surfacing', () => {
   it('surfaces localized actionable toasts from the production notice effect', async () => {
