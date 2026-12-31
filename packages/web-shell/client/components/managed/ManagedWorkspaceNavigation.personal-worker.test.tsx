@@ -277,6 +277,9 @@ describe('Personal worker workspace navigation', () => {
           'true',
         );
         expect(manageWorkspace).not.toHaveBeenCalled();
+        expect(document.body.textContent).not.toContain(
+          'Failed to load changes',
+        );
       },
     );
 
@@ -474,6 +477,47 @@ describe('Personal worker workspace navigation', () => {
       expect(document.body.textContent).not.toContain('stale');
     });
 
+    it('shows a diff error and retries loading the patch on demand', async () => {
+      const readWorkspaceGit = vi
+        .fn()
+        .mockResolvedValueOnce({ branch: 'main', changed: 1 })
+        .mockRejectedValueOnce(
+          new WorkerGatewayClientError(409, 'busy', 'too many changes'),
+        )
+        .mockResolvedValueOnce({
+          branch: 'main',
+          changed: 1,
+          diff: '-old\n+new',
+        });
+      await render({}, { ...catalog, readWorkspaceGit });
+      await act(async () =>
+        group(workspaceId)
+          .querySelector<HTMLButtonElement>('button[aria-label^="Diff"]')!
+          .click(),
+      );
+      const dialog = () =>
+        document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog().textContent).toContain('Failed to load changes');
+      expect(dialog().textContent).not.toContain(
+        'Git is not available for this workspace',
+      );
+      const retry = Array.from(
+        dialog().querySelectorAll<HTMLButtonElement>('button'),
+      ).find((button) => button.textContent === 'Try again');
+      expect(retry).toBeDefined();
+
+      await act(async () => retry!.click());
+      expect(readWorkspaceGit).toHaveBeenCalledTimes(3);
+      expect(readWorkspaceGit).toHaveBeenLastCalledWith(
+        workspaceId,
+        'diff',
+        expect.any(AbortSignal),
+      );
+      expect(dialog().querySelector('pre')?.textContent).toBe('-old\n+new');
+      expect(dialog().textContent).not.toContain('Failed to load changes');
+      expect(dialog().textContent).not.toContain('Try again');
+    });
+
     it('requires explicit confirmation and keeps a rejected removal visible', async () => {
       const manageWorkspace = vi.fn().mockRejectedValue(new Error('busy'));
       await render({}, { ...catalog, manageWorkspace });
@@ -491,7 +535,7 @@ describe('Personal worker workspace navigation', () => {
       await act(async () => item('Remove workspace').click());
       await act(async () => item('Remove workspace').click());
       expect(manageWorkspace.mock.calls).toEqual([
-        [workspaceId, { operation: 'remove' }],
+        [workspaceId, { operation: 'remove' }, expect.any(AbortSignal)],
       ]);
       expect(document.querySelector('[role="alert"]')?.textContent).toBe(
         'Failed to remove workspace',

@@ -103,6 +103,7 @@ export function PersonalWorkerWorkspaceMenu({
   const [failed, setFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [diff, setDiff] = useState<GitResult | 'upgrade' | 'failed'>();
+  const [diffRetry, setDiffRetry] = useState(0);
   useEffect(() => {
     if (!summary.current || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(([entry]) =>
@@ -156,7 +157,7 @@ export function PersonalWorkerWorkspaceMenu({
       cancel?.();
       controller.abort();
     };
-  }, [git, operation, workspaceId, retryNonce]);
+  }, [git, operation, workspaceId, retryNonce, diffRetry]);
   const upgrade = legacyBinding || status === 'upgrade';
   const manage =
     supported && canonicalRoot && !upgrade ? manageWorkspace : undefined;
@@ -195,12 +196,13 @@ export function PersonalWorkerWorkspaceMenu({
     setBusy(true);
     setError('');
     try {
-      await withWorkerTimeout(undefined, () =>
+      await withWorkerTimeout(undefined, (signal) =>
         manage(
           workspaceId,
           removing
             ? { operation: 'remove' }
             : { operation: 'rename', displayName },
+          signal,
         ),
       );
       setPanel(undefined);
@@ -397,7 +399,13 @@ export function PersonalWorkerWorkspaceMenu({
               ) : !git ? (
                 unavailable
               ) : (
-                <WorkerDiff result={diff} />
+                <WorkerDiff
+                  result={diff}
+                  onRetry={() => {
+                    setDiff(undefined);
+                    setDiffRetry((value) => value + 1);
+                  }}
+                />
               )
             ) : (
               <form
@@ -450,9 +458,27 @@ export function PersonalWorkerWorkspaceMenu({
   );
 }
 
-function WorkerDiff({ result }: { result?: GitResult | 'failed' | 'upgrade' }) {
+function WorkerDiff({
+  result,
+  onRetry,
+}: {
+  result?: GitResult | 'failed' | 'upgrade';
+  onRetry: () => void;
+}) {
   const { t } = useI18n();
   const copy = useWorkerWorkspaceMessages();
+  if (result === 'failed') {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="alert" className="text-sm text-destructive">
+          {t('gitDiff.error')}
+        </p>
+        <Button type="button" variant="outline" onClick={onRetry}>
+          {t('common.retry')}
+        </Button>
+      </div>
+    );
+  }
   if (typeof result !== 'object')
     return result ? t('gitDiff.unavailable') : t('gitDiff.loading');
   return (

@@ -252,6 +252,12 @@ it('does not commit Java changes against a legacy gateway', async () => {
   expect(upstream).toHaveBeenCalledTimes(1);
 });
 
+it('returns 501 for Git reads on a legacy gateway before consulting Java', async () => {
+  upstream.mockResolvedValueOnce(Response.json(workspace));
+  await post('git', { operation: 'status' }).expect(501);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
 it('rejects concurrent mutations until both stores have acknowledged the first', async () => {
   visible();
   let finish!: (response: Response) => void;

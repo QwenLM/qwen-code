@@ -859,10 +859,7 @@ export function mountManagedLocalWorkerManagement(
           );
           if (binding.workspaceId !== workspaceId)
             throw new Error('Wrong workspace');
-          if (
-            mutation &&
-            owned.headers.get('X-Qwen-Workspace-Management') !== '1'
-          ) {
+          if (owned.headers.get('X-Qwen-Workspace-Management') !== '1') {
             res.sendStatus(501);
             return;
           }

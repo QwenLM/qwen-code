@@ -383,6 +383,7 @@ export interface WorkerGatewayClient {
     action:
       | { operation: 'rename'; displayName: string }
       | { operation: 'remove' },
+    signal?: AbortSignal,
   ): Promise<void>;
   previewPlacement(
     request?: PlacementPreviewRequest,
@@ -1521,10 +1522,10 @@ export function createWorkerGatewayClient(
       };
     },
 
-    async manageWorkspace(workspaceId, action) {
+    async manageWorkspace(workspaceId, action, signal) {
       const result = await requestJson<unknown>(
         `${API_BASE_PATH}/workspaces/${encodeURIComponent(workspaceId)}/manage`,
-        { method: 'POST', body: action },
+        { method: 'POST', body: action, signal },
       );
       if (!isRecord(result) || result['ok'] !== true) {
         throw new WorkerGatewayClientError(

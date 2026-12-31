@@ -256,8 +256,8 @@ export function usePersonalWorkerCatalogController({
     PersonalWorkerCatalogValue['manageWorkspace']
   >(() => {
     if (!client) return undefined;
-    return async (workspaceId, action) => {
-      await client.manageWorkspace(workspaceId, action);
+    return async (workspaceId, action, signal) => {
+      await client.manageWorkspace(workspaceId, action, signal);
       notifyPersonalWorkerCatalogRefresh();
       if (managedProviderStorageKey) {
         notifyManagedWorkspaceRefresh(managedProviderStorageKey);

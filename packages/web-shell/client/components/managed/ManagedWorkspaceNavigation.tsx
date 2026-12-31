@@ -299,6 +299,25 @@ export function ManagedWorkspaceNavigation({
   if (workspaceId && !groups.has(workspaceId)) {
     groups.set(workspaceId, { sessions: [] });
   }
+  const knownWorkspaceNames = useRef(new Map<string, string>());
+  useEffect(() => {
+    for (const workspace of workspaces) {
+      if (workspace.displayName) {
+        knownWorkspaceNames.current.set(
+          workspace.workspaceId,
+          workspace.displayName,
+        );
+      }
+    }
+    for (const workspace of personalWorkerCatalog.workspaces) {
+      if (workspace.displayName) {
+        knownWorkspaceNames.current.set(
+          workspace.workspaceId,
+          workspace.displayName,
+        );
+      }
+    }
+  }, [workspaces, personalWorkerCatalog.workspaces]);
   if (workspaceFilterId === '__none__') {
     return null;
   }
@@ -324,7 +343,10 @@ export function ManagedWorkspaceNavigation({
       )}
       {visibleGroups.map(([id, group]) => {
         const label =
-          group.workspace?.displayName || id || t('managed.sessions');
+          group.workspace?.displayName ||
+          (id && knownWorkspaceNames.current.get(id)) ||
+          id ||
+          t('managed.sessions');
         const workerMeta = personalWorkerCatalog.getWorkspaceMeta(id);
         const searchHaystack = `${label} ${id ?? ''} ${workerMeta?.nodeDisplayName ?? ''} ${workerMeta?.canonicalRoot ?? ''}`;
         const matchesWorkspace =

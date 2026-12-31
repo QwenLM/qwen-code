@@ -446,8 +446,7 @@ export async function handleWorkspaceGit(
       (body.operation !== 'status' && body.operation !== 'diff')
     )
       return fail(400, 'invalid_request');
-    const deadline = Math.min(req.expiresAt ?? Infinity, Date.now() + 10000);
-    if (deadline <= Date.now()) return fail(408, 'workspace_git_timeout');
+    const deadline = Date.now() + 10_000;
     const access = await evaluateDirectoryAccess(body.path, allowedRoots);
     if (!access.allowed || access.canonicalPath !== body.path)
       return fail(403, 'local_policy_denied');

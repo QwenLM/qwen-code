@@ -23,11 +23,17 @@ describe('personal worker workspace actions', () => {
       result,
     );
     expect(request.mock.calls[0]?.[1]?.signal).toBe(signal);
-    await client.manageWorkspace(id, {
-      operation: 'rename',
-      displayName: 'Project',
-    });
-    await client.manageWorkspace(id, { operation: 'remove' });
+    await client.manageWorkspace(
+      id,
+      {
+        operation: 'rename',
+        displayName: 'Project',
+      },
+      signal,
+    );
+    await client.manageWorkspace(id, { operation: 'remove' }, signal);
+    expect(request.mock.calls[1]?.[1]?.signal).toBe(signal);
+    expect(request.mock.calls[2]?.[1]?.signal).toBe(signal);
     expect(
       request.mock.calls.map(([path, init]) => [
         path,

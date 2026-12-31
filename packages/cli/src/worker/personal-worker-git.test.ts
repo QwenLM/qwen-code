@@ -225,8 +225,9 @@ describe('personal worker workspace Git', () => {
       expect((await read()).status).toBe(409);
     },
   );
-  it('bounds expired, concurrent, and oversized reads', async () => {
-    expect((await read('status', {}, Date.now() - 1)).status).toBe(408);
+  it('bounds concurrent and oversized reads without trusting cross-host clock timestamps', async () => {
+    expect((await read('status', {}, Date.now() - 60_000)).status).toBe(200);
+    expect((await read('status', {}, Date.now() + 1_000)).status).toBe(200);
     const replies = await Promise.all([read(), read(), read()]);
     expect(replies.map((r) => r.status)).toEqual([200, 200, 429]);
     await writeFile(join(root, 'large'), 'x'.repeat(300000));
