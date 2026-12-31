@@ -60,14 +60,20 @@ export const SessionRow = forwardRef<HTMLDivElement, SessionRowProps>(
 
 export function SessionTitle({
   label,
+  srPrefix,
   snippet,
 }: {
   label: string;
+  /** Text the surrounding list already shows, kept for screen readers. */
+  srPrefix?: string;
   snippet?: string;
 }) {
   return (
     <span className={styles.sessionText} data-web-shell-session-title>
-      <span className={styles.sessionTextInner}>{label}</span>
+      <span className={styles.sessionTextInner}>
+        {srPrefix && <span className="sr-only">{srPrefix}</span>}
+        {label}
+      </span>
       {snippet && (
         <span className={styles.sessionSearchSnippet}>{snippet}</span>
       )}
