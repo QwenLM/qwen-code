@@ -24,6 +24,7 @@ import { useConfig } from '../../contexts/ConfigContext.js';
 import { useShowToolCallArgs } from '../../hooks/use-show-tool-call-args.js';
 import { ICON } from '../../constants.js';
 import { theme } from '../../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../../utils/surface-color.js';
 import type { AgentResultDisplay } from '@qwen-code/qwen-code-core';
 import { ToolStatusIndicator } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
@@ -195,7 +196,7 @@ const HiddenToolDetailsSummary: React.FC<{
       ref={summaryRef}
       flexDirection="row"
       width={contentWidth}
-      backgroundColor={headerHovered ? theme.background.surface : undefined}
+      backgroundColor={headerHovered ? getInteractiveSurfaceBg() : undefined}
     >
       <ToolStatusIndicator status={status} name={activeTool.name} />
       <Box flexGrow={1}>
@@ -536,7 +537,9 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
       <Box flexDirection="column" width={contentWidth}>
         <Box
           flexDirection="row"
-          backgroundColor={headerHovered ? theme.background.surface : undefined}
+          backgroundColor={
+            headerHovered ? getInteractiveSurfaceBg() : undefined
+          }
         >
           <CompactToolGroupDisplay
             toolCalls={collapsibleTools}
