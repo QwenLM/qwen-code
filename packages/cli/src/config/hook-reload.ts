@@ -14,6 +14,7 @@ import {
   getProjectHooksForApproval,
 } from './hook-approvals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
+import { isUnattendedSession } from '../utils/interactive-mode.js';
 import { t } from '../i18n/index.js';
 
 // Resolved at throw time, not at import: the catalog is initialized after this
@@ -122,7 +123,7 @@ export async function reloadHooksFromSettings(
     ? getProjectHooksForApproval(settings)
     : undefined;
   const approvalStoreState = !bareOrSafe
-    ? getProjectHooksApprovalState(approval)
+    ? getProjectHooksApprovalState(approval, isUnattendedSession(config))
     : undefined;
   // A lazy `setDisableAllHooks(false)` builds the HookSystem from the current
   // blocks and gate. Withhold the project block and defer the hash-bound

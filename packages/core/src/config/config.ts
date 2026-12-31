@@ -1531,9 +1531,9 @@ export interface ConfigParameters {
   /**
    * The current project hooks block carries a stored approval. Unlike
    * `projectHooksPendingApproval === false`, this never doubles as "nothing
-   * to approve": callers set it only for a genuine `approved` decision, so
-   * execution authority survives the YOLO exemption (where the pending flag
-   * is undefined) without mistaking an empty workspace for an approval.
+   * to approve": callers set it only for a genuine `approved` decision, or
+   * when nobody can decide (unattended runs), so execution authority survives
+   * the YOLO exemption without mistaking an empty workspace for an approval.
    */
   projectHooksApproved?: boolean;
   /**
@@ -12332,10 +12332,10 @@ export class Config {
     // (an approved block, or no approvable object — then the block is empty),
     // or explicit folder trust. Approval is the finer grant — it authorizes
     // these hooks, not the folder's other executable settings — so the trust
-    // gate must not swallow it. Without an approval, explicit trust is
+    // gate must not swallow it. Without a cleared gate, explicit trust is
     // required in EVERY mode: a disabled folder-trust feature never
-    // authorizes repo hooks, headless included. Embedders enable the feature
-    // and record their managed directories in the trust store, or approve.
+    // authorizes repo hooks by itself. The CLI clears the gate for unattended
+    // runs, where only a rejection withholds the block; embedders approve.
     if (
       !this.isProjectHooksApprovalCleared() &&
       !this.isExplicitlyTrustedFolder()

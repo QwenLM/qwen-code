@@ -448,6 +448,52 @@ describe('hook-approvals (hash-bound approval store)', () => {
     },
   );
 
+  describe('in an unattended session', () => {
+    const edited = subject({
+      SessionStart: [{ hooks: [{ type: 'command', command: './v2.sh' }] }],
+    });
+
+    it.each([
+      [undefined, 'approved', 'approved'],
+      ['approved', 'approved', 'approved'],
+      ['rejected', 'rejected', 'rejected'],
+    ] as const)(
+      'the decision %s makes the same block %s and an edited one %s',
+      async (decision, same, changed) => {
+        if (decision) await loadHookApprovals().setState(subject(), decision);
+        expect(getProjectHooksApprovalState(subject(), true)).toBe(same);
+        expect(getProjectHooksApprovalState(edited, true)).toBe(changed);
+        expect(getProjectHooksApprovalState(undefined, true)).toBeUndefined();
+      },
+    );
+
+    it('keeps the hooks off when the decisions cannot be read', () => {
+      fs.writeFileSync(path.join(dir, HOOK_APPROVALS_FILENAME), '[1, 2');
+      expect(getProjectHooksApprovalState(subject(), true)).toBe('rejected');
+    });
+
+    it.each([
+      ['unattended', false, false, [true, true]],
+      ['interactive', true, false, [false, false]],
+      ['ACP', false, true, [false, false]],
+    ] as const)(
+      're-applies a rejection of an earlier version in a trusted folder: %s',
+      async (_label, interactive, acp, gate) => {
+        await loadHookApprovals().setState(subject(), 'rejected');
+        const config = {
+          setProjectHooksPendingApproval: vi.fn(),
+          isExplicitlyTrustedFolder: () => true,
+          isInteractive: () => interactive,
+          getExperimentalZedIntegration: () => acp,
+        };
+        applyProjectHooksApproval(config, edited);
+        expect(config.setProjectHooksPendingApproval).toHaveBeenCalledWith(
+          ...gate,
+        );
+      },
+    );
+  });
+
   it('strips spoofed display fields from projectHooksDisplayOnly', () => {
     const raw = {
       PreToolUse: [
@@ -548,6 +594,7 @@ describe('hook-approvals (hash-bound approval store)', () => {
         originalSettings: { hooks: raw, env: { A: '1' } },
       },
     });
+    expect(separated.projectRoot).toBe(repo);
     // Only the gated scope is copied; the registry tags nested configs.
     expect(separated.systemHooks).toBe(system);
     expect(separated.userHooks).toBe(user);
@@ -617,14 +664,8 @@ describe('hook-approvals (hash-bound approval store)', () => {
     ]);
   });
 
-  it('names the recovery for a rejected block and the review for a pending one', () => {
-    expect(getProjectHooksHeadlessWarning('pending')).toContain(
-      'Run qwen interactively',
-    );
-    const rejected = getProjectHooksHeadlessWarning('rejected');
-    expect(rejected).toContain('rejected');
-    expect(rejected).toContain(HOOK_APPROVALS_FILENAME);
-    expect(rejected).not.toContain('Run qwen interactively');
+  it('names the file that keeps the rejection of a withheld block', () => {
+    expect(getProjectHooksHeadlessWarning()).toContain(HOOK_APPROVALS_FILENAME);
   });
 
   it('raw-workspace fallback hashes identically to the trusted path', () => {

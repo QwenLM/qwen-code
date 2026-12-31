@@ -125,8 +125,6 @@ import { getInterruptedWorkflowRunsNotice } from './utils/interrupted-workflow-r
 import { initializeWarningHandler } from './utils/warningHandler.js';
 import { writeStderrLine, writeStderrLineSafe } from './utils/stdioHelpers.js';
 import {
-  getProjectHooksApprovalState,
-  getProjectHooksForApproval,
   getProjectHooksHeadlessWarning,
   getSeparatedHookSettings,
 } from './config/hook-approvals.js';
@@ -1833,10 +1831,12 @@ export async function main() {
       const yoloWarning = getHeadlessYoloSafetyWarning(config);
       if (yoloWarning) writeStderrLine(yoloWarning);
       if (config.isProjectHooksPendingApproval()) {
+        writeStderrLine(getProjectHooksHeadlessWarning());
+      }
+      const rejectedMcpServers = config.getMcpGating?.().pending ?? [];
+      if (rejectedMcpServers.length > 0) {
         writeStderrLine(
-          getProjectHooksHeadlessWarning(
-            getProjectHooksApprovalState(getProjectHooksForApproval(settings)),
-          ),
+          `Project MCP servers were not started: ${rejectedMcpServers.join(', ')}. They, or earlier versions of them, were rejected for this folder. Run "qwen mcp approve <name>" to allow one.`,
         );
       }
     }
@@ -1895,7 +1895,9 @@ export async function main() {
         writeStderrLine(
           `Warning: MCP server(s) failed to start: ${failedMcpServers.join(', ')}. ` +
             `Continuing with built-in tools and any servers that did connect. ` +
-            `Re-run with QWEN_CODE_DEBUG=1 to see per-server reasons.`,
+            (config.isTrustedFolder?.() === false
+              ? `MCP servers start only in a trusted folder.`
+              : `Re-run with QWEN_CODE_DEBUG=1 to see per-server reasons.`),
         );
       }
       // Finalize the non-interactive startup profile here so MCP events
@@ -1929,23 +1931,14 @@ export async function main() {
       settings,
     );
 
-    // The TUI shows a startup warning when the trust gate withholds project
-    // hooks; a headless run gets one stderr line so the failure is not silent.
-    // Mirror the TUI predicate: raw workspace hooks non-empty, trust absent,
-    // and no mode/switch that withholds hooks for a different reason. The
-    // Config accessor cannot see the feature-on case (the settings layer
-    // already dropped the workspace scope), so read the raw file like the
-    // TUI does.
+    // An untrusted folder withholds project hooks; a headless run gets one
+    // stderr line so the failure is not silent. The Config accessor cannot see
+    // them (the settings layer already dropped the workspace scope), so read
+    // the raw file like the TUI does.
     const rawWorkspaceHooks = settings.workspace?.settings?.hooks;
     if (
       !nonInteractiveConfig.isInteractive?.() &&
-      // The approval-gate warning above already covers a pending/rejected
-      // block; this line is only for the trust-withheld case it cannot see.
-      !nonInteractiveConfig.isProjectHooksPendingApproval?.() &&
-      // Same guard as the TUI warning: an approved (or trust-authorized)
-      // block the execution accessor actually serves is not "not loaded".
-      nonInteractiveConfig.getProjectHooks?.() === undefined &&
-      !nonInteractiveConfig.isExplicitlyTrustedFolder?.() &&
+      nonInteractiveConfig.isTrustedFolder?.() === false &&
       !nonInteractiveConfig.getBareMode?.() &&
       !nonInteractiveConfig.isSafeMode?.() &&
       !nonInteractiveConfig.getDisableAllHooks?.() &&
@@ -1954,7 +1947,7 @@ export async function main() {
       Object.keys(rawWorkspaceHooks).length > 0
     ) {
       writeStderrLine(
-        'Project hooks in .qwen/settings.json were not loaded: the folder is not explicitly trusted. Enable security.folderTrust.enabled and trust the folder to run them.',
+        'Project hooks in .qwen/settings.json were not loaded: the folder is not trusted. Run qwen interactively here to trust it.',
       );
     }
 

@@ -14,6 +14,7 @@ import {
   loadMcpApprovals,
   getPendingGatedMcpServers,
   getPromptableMcpServers,
+  getRejectedGatedMcpServers,
   resetMcpApprovalsForTesting,
   MCP_APPROVALS_FILENAME,
 } from './mcpApprovals.js';
@@ -566,6 +567,58 @@ describe('mcpApprovals (hash-bound approval store)', () => {
         projectRoot,
       );
       expect(pending).toEqual(['ws']);
+    });
+  });
+
+  describe('getRejectedGatedMcpServers (skip set of an unattended session)', () => {
+    const edited: MCPServerConfig = { ...server, args: ['v2.js'] };
+
+    it('keeps only rejected gated servers off, also after an edit', async () => {
+      const approvals = loadMcpApprovals();
+      await approvals.setState(projectRoot, 'no', server, 'rejected');
+      await approvals.setState(projectRoot, 'yes', server, 'approved');
+      await approvals.setState(projectRoot, 'usr', server, 'rejected');
+      resetMcpApprovalsForTesting();
+
+      const servers = { new: server, usr: { command: 'node' } };
+      expect(
+        getRejectedGatedMcpServers({ ...servers, no: server, yes: server }, [
+          projectRoot,
+        ]),
+      ).toEqual(['no']);
+      expect(
+        getRejectedGatedMcpServers({ ...servers, no: edited, yes: edited }, [
+          projectRoot,
+        ]),
+      ).toEqual(['no']);
+    });
+
+    it('starts a rejected server again once it was approved', async () => {
+      const approvals = loadMcpApprovals();
+      await approvals.setState(projectRoot, 'ws', server, 'rejected');
+      await approvals.setState(projectRoot, 'ws', edited, 'approved');
+      expect(getRejectedGatedMcpServers({ ws: server }, [projectRoot])).toEqual(
+        [],
+      );
+    });
+
+    it('honors a rejection in any of the given folders, and in no other', async () => {
+      await loadMcpApprovals().setState(projectRoot, 'ws', server, 'rejected');
+      expect(
+        getRejectedGatedMcpServers({ ws: server }, ['/work/tree', projectRoot]),
+      ).toEqual(['ws']);
+      expect(
+        getRejectedGatedMcpServers({ ws: server }, ['/work/tree']),
+      ).toEqual([]);
+    });
+
+    it('keeps every gated server off when the decisions cannot be read', () => {
+      fs.writeFileSync(path.join(dir, MCP_APPROVALS_FILENAME), '[1, 2');
+      expect(
+        getRejectedGatedMcpServers({ ws: server, usr: { command: 'node' } }, [
+          projectRoot,
+        ]),
+      ).toEqual(['ws']);
     });
   });
 

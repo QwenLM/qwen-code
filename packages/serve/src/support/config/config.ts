@@ -142,7 +142,10 @@ import {
 import * as trustedFoldersSettings from '@qwen-code/settings/config/trustedFolders.js';
 import { configureLazyMaterializationPathTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import { assembleMcpServers } from './mcpServers.js';
-import { getPendingGatedMcpServers } from './mcpApprovals.js';
+import {
+  getPendingGatedMcpServers,
+  getRejectedGatedMcpServers,
+} from './mcpApprovals.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksApprovalState,
@@ -1279,6 +1282,8 @@ export async function loadCliConfig(
    * If provided, these override settings.hooks for hook loading.
    */
   hooksConfig?: {
+    /** The folder of the project settings; differs from `cwd` in a worktree. */
+    projectRoot?: string;
     systemHooks?: Record<string, unknown>;
     userHooks?: Record<string, unknown>;
     projectHooks?: Record<string, unknown>;
@@ -2178,7 +2183,11 @@ export async function loadCliConfig(
   // repository's `.qwen/settings.json` must not run commands unreviewed. Only
   // a YOLO asked for on the command line skips it — a workspace can set
   // `tools.approvalMode` itself — and only while the session stays in YOLO.
+  // An unattended session cannot ask: folder trust is the boundary there, and
+  // only what the user rejected stays off, whatever the mode.
+  const unattended = !interactive && !isAcpMode;
   const commandLineYolo =
+    !unattended &&
     approvalMode === ApprovalMode.YOLO &&
     (argv.approvalMode !== undefined || argv.yolo === true);
   // Core loads no hooks at all under a shell execution sandbox.
@@ -2193,7 +2202,10 @@ export async function loadCliConfig(
   const projectHooksState =
     gateHooks && !commandLineYolo
       ? hooksConfig
-        ? getProjectHooksApprovalState(hooksConfig.projectHooksApproval)
+        ? getProjectHooksApprovalState(
+            hooksConfig.projectHooksApproval,
+            unattended,
+          )
         : summarizeProjectHooks(settings.hooks ?? {}).length > 0
           ? 'pending'
           : undefined
@@ -2345,9 +2357,16 @@ export async function loadCliConfig(
   // state at all, not even a read with no behavioral effect. Revisit if a
   // future gated top-tier source needs this to run under safe mode too.
   const pendingMcpServers =
-    bareMode || safeMode || approvalMode === ApprovalMode.YOLO
+    bareMode || safeMode
       ? undefined
-      : getPendingGatedMcpServers(mcpServers, cwd);
+      : unattended
+        ? getRejectedGatedMcpServers(mcpServers, [
+            cwd,
+            hooksConfig?.projectRoot ?? cwd,
+          ])
+        : approvalMode === ApprovalMode.YOLO
+          ? undefined
+          : getPendingGatedMcpServers(mcpServers, cwd);
   let checkoutDecision: string | undefined;
   if (lazyWorktreeAtStart) {
     if (

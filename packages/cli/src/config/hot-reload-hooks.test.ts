@@ -126,6 +126,23 @@ describe('registerDisableAllHooksHotReload', () => {
     );
   });
 
+  it('clears undecided project hooks in an unattended session', async () => {
+    const hooks = {
+      PreToolUse: [{ hooks: [{ type: 'command' as const, command: 'x' }] }],
+    };
+    vi.mocked(settings.getProjectHooks).mockReturnValue(hooks);
+    settings.workspace.originalSettings = { hooks } as unknown as Settings;
+    Object.assign(config, { isInteractive: () => false });
+    registerDisableAllHooksHotReload(watcher, settings, config);
+
+    await listener([]);
+
+    expect(setProjectHooksApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ hooks }),
+      'approved',
+    );
+  });
+
   it('does not re-approve a different block behind an existing or initializing registry', async () => {
     vi.mocked(settings.getProjectHooks).mockReturnValue({
       PreToolUse: [{ hooks: [{ type: 'command', command: 'echo NEW-B' }] }],

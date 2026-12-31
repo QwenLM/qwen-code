@@ -117,6 +117,7 @@ interface FakeConfigState {
   approvalMode?: ApprovalMode;
   bareMode?: boolean;
   safeMode?: boolean;
+  unattended?: boolean;
 }
 
 function makeFakeConfig(cwd: string, state: FakeConfigState) {
@@ -133,6 +134,7 @@ function makeFakeConfig(cwd: string, state: FakeConfigState) {
   });
   const config = {
     getApprovalMode: () => state.approvalMode ?? ApprovalMode.DEFAULT,
+    isInteractive: () => !state.unattended,
     getBareMode: () => state.bareMode ?? false,
     isSafeMode: () => state.safeMode ?? false,
     getTargetDir: () => cwd,
@@ -637,6 +639,32 @@ describe('registerMcpHotReload', () => {
     } finally {
       appEvents.off(AppEvent.McpPendingApprovalChanged, spy);
     }
+  });
+
+  it('unattended: starts an undecided server but not a rejected one that changed', async () => {
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: {},
+      gating: {},
+      unattended: true,
+    });
+    Object.assign(settings, {
+      workspace: { path: path.join(cwd, '.qwen', 'settings.json') },
+    });
+    await loadMcpApprovals().setState(
+      cwd,
+      'old',
+      { command: 'v1' },
+      'rejected',
+    );
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = {
+      new: { command: 'new', scope: 'workspace' },
+      old: { command: 'v2', scope: 'workspace' },
+    };
+    await listener([]);
+
+    expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['old']);
   });
 
   it('YOLO: does not compute pending or emit McpPendingApprovalChanged for gated servers', async () => {

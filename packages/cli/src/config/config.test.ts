@@ -53,7 +53,10 @@ import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
 } from '@qwen-code/settings/config/trustedFolders.js';
-import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
+import {
+  loadMcpApprovals,
+  resetMcpApprovalsForTesting,
+} from './mcpApprovals.js';
 import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
 import {
   applyProjectHooksApproval,
@@ -3760,31 +3763,55 @@ describe('loadCliConfig', () => {
     expect(config.getMcpServers()).toEqual({});
   });
 
-  it('gates unapproved workspace MCP servers in non-interactive runs', async () => {
-    process.argv = ['node', 'script.js', '-p', 'hello'];
-    const argv = await parseArguments();
-    const config = await loadCliConfig(
-      {
-        mcpServers: {
-          'workspace-server': {
-            command: 'workspace-cmd',
-            scope: 'workspace',
-          },
-          'user-server': {
-            command: 'user-cmd',
+  it.each([
+    ['a one-shot run', ['-p', 'hello'], [], ['old', 'main']],
+    ['a --yolo run', ['-p', 'hello', '--yolo'], [], ['old', 'main']],
+    [
+      'stream-JSON input',
+      ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+      [],
+      ['old', 'main'],
+    ],
+    ['ACP', ['--acp'], ['new'], ['old', 'main']],
+    ['an interactive session', ['-i', 'hello'], ['new'], ['old', 'main']],
+    ['an interactive --yolo session', ['-i', 'hello', '--yolo'], [], []],
+  ])(
+    'holds back the workspace MCP servers that %s must not start',
+    async (_label, flags, undecided, rejected) => {
+      const old = { command: 'old', scope: 'workspace' as const };
+      const main = path.join(process.cwd(), 'main-checkout');
+      await loadMcpApprovals().setState(process.cwd(), 'old', old, 'rejected');
+      // Rejected where the project settings are, running in a worktree.
+      await loadMcpApprovals().setState(main, 'main', old, 'rejected');
+      process.argv = ['node', 'script.js', ...flags];
+      const config = await loadCliConfig(
+        {
+          mcpServers: {
+            new: { command: 'new', scope: 'workspace' },
+            old: { ...old, command: 'old-v2' },
+            main: old,
+            user: { command: 'user-cmd' },
           },
         },
-      },
-      argv,
-    );
+        await parseArguments(),
+        process.cwd(),
+        undefined,
+        { projectRoot: main },
+      );
 
-    expect(config.isInteractive()).toBe(false);
-    expect(config.isMcpServerPendingApproval('workspace-server')).toBe(true);
-    expect(config.isMcpServerPendingApproval('user-server')).toBe(false);
-  });
+      expect(
+        ['new', 'old', 'main', 'user'].filter((name) =>
+          config.isMcpServerPendingApproval(name),
+        ),
+      ).toEqual([...undecided, ...rejected]);
+    },
+  );
 
   it('keeps session-injected MCP servers ungated in non-interactive runs', async () => {
     process.argv = ['node', 'script.js', '-p', 'hello'];
+    for (const name of ['workspace-server', 'ide-only']) {
+      await loadMcpApprovals().setState(process.cwd(), name, {}, 'rejected');
+    }
     const argv = await parseArguments();
     const config = await loadCliConfig(
       {
@@ -6682,9 +6709,15 @@ describe('loadCliConfig with includeDirectories', () => {
         .projectHooksPendingApproval;
 
     const lastParams = () => mockConfigConstructorParams.mock.lastCall?.[0];
+    const originalIsTTY = process.stdin.isTTY;
 
     beforeEach(() => {
+      process.stdin.isTTY = true;
       vi.mocked(getProjectHooksApprovalState).mockReturnValue('pending');
+    });
+
+    afterEach(() => {
+      process.stdin.isTTY = originalIsTTY;
     });
 
     it.each([
@@ -6733,9 +6766,48 @@ describe('loadCliConfig with includeDirectories', () => {
       });
 
       expect(vi.mocked(getProjectHooksApprovalState).mock.calls).toEqual([
-        [approval],
+        [approval, false],
       ]);
     });
+
+    it.each([
+      ['a one-shot run', ['-p', 'hello'], true],
+      ['a --yolo run', ['-p', 'hello', '--yolo'], true],
+      [
+        'stream-JSON input',
+        ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+        true,
+      ],
+      ['ACP', ['--acp'], false],
+    ])(
+      'asks the store on behalf of %s and follows a rejection in a trusted folder',
+      async (_label, flags, unattended) => {
+        process.stdin.isTTY = false;
+        vi.mocked(isWorkspaceTrusted).mockReturnValue({
+          isTrusted: true,
+          source: 'file',
+        });
+        process.argv = ['node', 'script.js', ...flags];
+        const argv = await parseArguments();
+        for (const state of ['approved', 'rejected'] as const) {
+          vi.mocked(getProjectHooksApprovalState).mockReturnValue(state);
+          const config = await loadCliConfig(
+            { security: { folderTrust: { enabled: true } } } as Settings,
+            argv,
+            cwd,
+            undefined,
+            { projectHooks, projectHooksApproval: approval },
+          );
+          expect(getProjectHooksApprovalState).toHaveBeenLastCalledWith(
+            approval,
+            unattended,
+          );
+          expect(config.getProjectHooks()).toEqual(
+            state === 'approved' ? projectHooks : undefined,
+          );
+        }
+      },
+    );
 
     it.each([
       ['pending', false],

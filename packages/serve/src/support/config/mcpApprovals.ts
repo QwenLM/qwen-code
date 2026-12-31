@@ -166,6 +166,18 @@ export class LoadedMcpApprovals {
     return record.status;
   }
 
+  /**
+   * Whether the user's last decision on this server was a rejection, also when
+   * the server changed since. A file that cannot be read may hold one.
+   */
+  isRejected(projectRoot: string, serverName: string): boolean {
+    return (
+      this.errors.length > 0 ||
+      this.file.config[normalizeProjectRoot(projectRoot)]?.[serverName]
+        ?.status === 'rejected'
+    );
+  }
+
   /** Persist an approve/reject decision bound to the current config hash. */
   async setState(
     projectRoot: string,
@@ -261,6 +273,22 @@ export function getPendingGatedMcpServers(
     }
   }
   return pending;
+}
+
+/**
+ * Names of gated servers in `mcpServers` that an unattended session must not
+ * start: those the user rejected in one of `projectRoots`.
+ */
+export function getRejectedGatedMcpServers(
+  mcpServers: Record<string, MCPServerConfig>,
+  projectRoots: readonly string[],
+): string[] {
+  const approvals = loadMcpApprovals();
+  return Object.keys(mcpServers).filter(
+    (name) =>
+      isGatedMcpScope(mcpServers[name].scope) &&
+      projectRoots.some((root) => approvals.isRejected(root, name)),
+  );
 }
 
 /**

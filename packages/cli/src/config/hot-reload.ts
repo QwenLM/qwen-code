@@ -15,11 +15,14 @@ import { assembleMcpServers } from './mcpServers.js';
 import {
   getPendingGatedMcpServers,
   getPromptableMcpServers,
+  getRejectedGatedMcpServers,
 } from './mcpApprovals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
+import { isUnattendedSession } from '../utils/interactive-mode.js';
 import {
   getProjectHooksForApproval,
   getProjectHooksApprovalState,
+  getProjectHooksRoot,
 } from './hook-approvals.js';
 import { resolveHookSettingsForConfig } from './hook-settings.js';
 
@@ -91,7 +94,7 @@ export function mcpGatingEqual(a: McpGating, b: McpGating): boolean {
  *   undefined), settings fully drive admission.
  *
  * The pending list is always recomputed per #4615 so a hot-reload never
- * connects an unapproved gated server.
+ * connects an unapproved gated server, or a rejected one when `unattended`.
  */
 export function recomputeMcpGating(
   settings: LoadedSettings,
@@ -99,6 +102,7 @@ export function recomputeMcpGating(
   cwd: string,
   bootAllowed: readonly string[] | undefined,
   isYolo: boolean,
+  unattended = false,
 ): McpGating {
   // Preserve `[]` (deny-all); only an absent key yields `undefined` (allow-all).
   const settingsAllowed = settings.merged.mcp?.allowed?.filter(Boolean);
@@ -112,7 +116,14 @@ export function recomputeMcpGating(
   return {
     allowed,
     excluded: excluded && excluded.length > 0 ? excluded : undefined,
-    pending: isYolo ? undefined : getPendingGatedMcpServers(assembled, cwd),
+    pending: unattended
+      ? getRejectedGatedMcpServers(assembled, [
+          cwd,
+          getProjectHooksRoot(settings),
+        ])
+      : isYolo
+        ? undefined
+        : getPendingGatedMcpServers(assembled, cwd),
   };
 }
 
@@ -176,7 +187,14 @@ export function registerMcpHotReload(
     const nextGating: McpGating =
       config.getBareMode() || config.isSafeMode()
         ? { allowed: bootAllowed ? [...bootAllowed] : undefined }
-        : recomputeMcpGating(settings, next, cwd, bootAllowed, isYolo);
+        : recomputeMcpGating(
+            settings,
+            next,
+            cwd,
+            bootAllowed,
+            isYolo,
+            isUnattendedSession(config),
+          );
 
     const prevServers = config.getSettingsMcpServers();
     const prevGating = config.getMcpGating();
@@ -318,7 +336,7 @@ export async function applyHooksReload(
     const subject = getProjectHooksForApproval(settings);
     config.setProjectHooksApproval?.(
       subject,
-      getProjectHooksApprovalState(subject),
+      getProjectHooksApprovalState(subject, isUnattendedSession(config)),
     );
   }
   // Partial Config doubles in older test harnesses implement only a subset

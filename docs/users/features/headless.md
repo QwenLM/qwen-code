@@ -396,6 +396,19 @@ establish compatibility with a provider's context limit.
 
 Headless / CI runs combined with `--yolo` (or `--approval-mode=yolo`) auto-approve every tool call, including `shell`, `write`, and `edit`. **`--yolo` does not enable a sandbox** — those tools run at the host process's privilege level. When Qwen Code detects this combination with no sandbox configured, it prints a one-line warning to stderr at startup. Suppress the warning with `QWEN_CODE_SUPPRESS_YOLO_WARNING=1` once you've reviewed the trade-off.
 
+### What the repository can start
+
+A `qwen -p` run, a piped prompt and stream-JSON input have nobody to ask, so in every approval mode they start what the repository brings along:
+
+- MCP servers from `.mcp.json` and `.qwen/settings.json`. Calls to their tools are decided like all others, so in Ask Permissions they need a rule such as `mcp__<server>` or the server's `trust` setting.
+- Hooks from `.qwen/settings.json`. A hook can also approve calls.
+
+Together with `tools.approvalMode`, which the repository's settings can also set, this means that a repository you cloned can run programs with your privileges on the first `qwen -p`. To prevent that:
+
+- **Enable [folder trust](../configuration/trusted-folders.md)**, which is off by default. In a folder that you have not trusted, the repository's settings and hooks are ignored and no MCP server starts.
+- Pass `--safe-mode` to ignore the repository's configuration, and your own hooks and MCP servers too, for one run.
+- Reject single items: `qwen mcp reject <name>` for a server, or the approval prompt of an interactive session for a server or the hooks. Whatever you rejected stays off in later runs, also after it changed, and the run names it on stderr. The decision counts for that folder only, not for another clone of the repository.
+
 ### Run-level budgets
 
 Qwen Code can abort an unattended run when it crosses one of the following thresholds. Each is `-1` (unlimited) by default; setting any one is enough to bound runaway behavior. They are enforced cooperatively against the same `AbortController` that already carries SIGINT, so a budget abort emits a structured `FatalBudgetExceededError` (exit code **55**) — distinct from the turn-cap exit code 53 and SIGINT's 130 so CI scripts can branch on the reason.
