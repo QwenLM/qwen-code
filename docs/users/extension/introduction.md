@@ -490,4 +490,6 @@ A host that publishes a fixed set of extensions can set `QWEN_CODE_IMMUTABLE_EXT
 
 An empty deployment needs no store files. A populated deployment must already have consistent state. Readers reject unfinished transactions and state that needs reconciliation. Store mutations such as installation and activation changes require the writable publisher.
 
+Readers resolve declared versions without adopting slots or clearing workspace bindings. Preferences and the source registry remain subject to their own filesystem permissions. Changes to those files still require writable locations.
+
 The host must enforce immutability for the lifetime of each reader. Readers do not take writer locks or create turn leases. Never enable this option on a tree shared with a live writer. This setting does not restrict other filesystem operations or sandbox extension code.

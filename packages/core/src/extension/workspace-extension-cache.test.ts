@@ -658,6 +658,33 @@ describe('workspace extension cache review regressions', () => {
     expect(cold.exportCacheSnapshot()).toBeNull();
   });
 
+  it('validates the private plugin data path for an immutable reader', async () => {
+    const pluginRoot = writePortablePlugin('mcp-immutable-data', 'v1');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: { type: 'stdio', command: 'node', args: ['s.js'] },
+        },
+      }),
+    );
+    await manager().refreshCache();
+    Storage.setRuntimeBaseDir(path.join(root, 'runtime'));
+    vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+    try {
+      const cold = manager();
+      await cold.refreshCache();
+      const snapshot = cold.exportCacheSnapshot();
+      expect(snapshot).not.toBeNull();
+      expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(true);
+      Storage.setRuntimeBaseDir(path.join(root, 'other-runtime'));
+      expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('rejects cached snapshots when the default-cwd plugin data root disappears or is retargeted', async () => {
     const pluginRoot = writePortablePlugin('mcp-default-data', 'v1');
     fs.writeFileSync(

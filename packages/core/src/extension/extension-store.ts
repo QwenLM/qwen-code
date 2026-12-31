@@ -866,7 +866,7 @@ export class ExtensionStore {
   private readonly lockPath: string;
   // Deployment contract: the entire extension tree is an immutable snapshot
   // for the lifetime of this process. This flag does not enforce OS permissions.
-  private readonly immutable =
+  readonly immutable =
     process.env['QWEN_CODE_IMMUTABLE_EXTENSION_STORE'] === '1';
 
   constructor(options: ExtensionStoreOptions = {}) {
@@ -976,12 +976,16 @@ export class ExtensionStore {
     );
   }
 
+  get pluginDataBaseDir(): string {
+    return this.immutable ? Storage.getRuntimeBaseDir() : this.storeDir;
+  }
+
   agentPluginDataRoot(extensionId: string): string {
     if (!/^[a-f0-9]{64}$/.test(extensionId)) {
       throw new Error(`Invalid extension id "${extensionId}".`);
     }
     return path.join(
-      this.immutable ? Storage.getRuntimeBaseDir() : this.storeDir,
+      this.pluginDataBaseDir,
       'plugin-data',
       'agent-plugins',
       extensionId,

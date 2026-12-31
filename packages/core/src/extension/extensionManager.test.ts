@@ -361,6 +361,16 @@ describe('extension tests', () => {
     });
   }
 
+  it('allows an immutable reader to update independent writable preferences', async () => {
+    vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
+    const manager = createExtensionManager();
+    manager.setExtensionScope('demo', 'user');
+    manager.setMcpServerDisabled('demo', 'srv', true);
+    const fresh = createExtensionManager();
+    expect(fresh.getExtensionScope('demo')).toBe('user');
+    expect(fresh.getDisabledMcpServers('demo')).toEqual(['srv']);
+  });
+
   it('rejects immutable installs before creating a directory or requesting consent', async () => {
     vi.stubEnv('QWEN_CODE_IMMUTABLE_EXTENSION_STORE', '1');
     fs.rmdirSync(userExtensionsDir);
