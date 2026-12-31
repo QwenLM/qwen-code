@@ -145,6 +145,7 @@ import { handleSessionContextUsage } from './ext/session-context-usage.js';
 import {
   buildSessionLoadReplayPayload,
   createSessionDataHandlers,
+  isCommandXmlEnvelope,
   LOAD_REPLAY_BULK_MODE,
   LOAD_REPLAY_RESPONSE_OVERHEAD_BYTES,
   SessionRuntimeStatsTracker,
@@ -3531,6 +3532,7 @@ function extractCommandNameFromUserEntry(
     }
   }
   for (const text of texts) {
+    if (!isCommandXmlEnvelope(text)) continue;
     const match = SLASH_COMMAND_NAME_TAG_RE.exec(text);
     const name = match?.[1]?.trim();
     if (name) return name;

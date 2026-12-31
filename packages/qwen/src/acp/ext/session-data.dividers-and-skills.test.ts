@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSessionLoadReplayPayload,
   handleSessionTranscript,
+  handleSessionTurnIndex,
   LOAD_REPLAY_MAX_UPDATES,
   projectRecordsToSessionUpdates,
   type SessionDataHost,
@@ -651,70 +652,66 @@ describe('session-data divider and skill metadata projection', () => {
     expect(beforeInheritedWithPrefix['hasMore']).toBe(false);
   });
 
+  const mkUserMsg = (
+    uuid: string,
+    parentUuid: string | null,
+    content: unknown,
+    extra?: Record<string, unknown>,
+  ) => ({
+    type: 'user',
+    uuid,
+    parentUuid,
+    sessionId: SESSION_ID,
+    cwd: '/repo',
+    timestamp: '2026-04-01T10:00:00.000Z',
+    message: { role: 'user', content },
+    ...extra,
+  });
+  const mkToolResMsg = (
+    uuid: string,
+    parentUuid: string,
+    id: string,
+    extra?: Record<string, unknown>,
+  ) =>
+    mkUserMsg(
+      uuid,
+      parentUuid,
+      [{ type: 'tool_result', tool_use_id: id, content: `res-${id}` }],
+      extra,
+    );
+  const mkAsstMsg = (
+    uuid: string,
+    parentUuid: string,
+    content: unknown[],
+    extra?: Record<string, unknown>,
+  ) => ({
+    type: 'assistant',
+    uuid,
+    parentUuid,
+    sessionId: SESSION_ID,
+    cwd: '/repo',
+    timestamp: '2026-04-01T10:00:01.000Z',
+    message: { id: `m-${uuid}`, role: 'assistant', model: 'model-a', content },
+    ...extra,
+  });
+
   it('never opens a trimmed bulk replay page with an orphaned tool_call_update', async () => {
     const liveMessages: Array<Record<string, unknown>> = [
-      {
-        type: 'user',
-        uuid: 'u-0',
-        parentUuid: null,
-        sessionId: SESSION_ID,
-        cwd: '/repo',
-        timestamp: '2026-04-01T10:00:00.000Z',
-        message: { role: 'user', content: 'start' },
-      },
-      {
-        type: 'assistant',
-        uuid: 'a-1',
-        parentUuid: 'u-0',
-        sessionId: SESSION_ID,
-        cwd: '/repo',
-        timestamp: '2026-04-01T10:00:01.000Z',
-        message: {
-          id: 'msg-a1',
-          role: 'assistant',
-          model: 'test-model',
-          content: [
-            { type: 'text', text: 'A'.repeat(2_000) },
-            {
-              type: 'tool_use',
-              id: 'call-1',
-              name: 'read_file',
-              input: { path: '/repo/a.ts' },
-            },
-          ],
+      mkUserMsg('u-0', null, 'start'),
+      mkAsstMsg('a-1', 'u-0', [
+        { type: 'text', text: 'A'.repeat(2_000) },
+        {
+          type: 'tool_use',
+          id: 'call-1',
+          name: 'read_file',
+          input: { path: '/repo/a.ts' },
         },
-      },
-      {
-        type: 'user',
-        uuid: 'u-1',
-        parentUuid: 'a-1',
-        sessionId: SESSION_ID,
-        cwd: '/repo',
-        timestamp: '2026-04-01T10:00:02.000Z',
-        message: {
-          role: 'user',
-          content: [
-            {
-              type: 'tool_result',
-              tool_use_id: 'call-1',
-              content: 'ok',
-            },
-          ],
-        },
-      },
-      {
-        type: 'user',
-        uuid: 'u-2',
-        parentUuid: 'u-1',
-        sessionId: SESSION_ID,
-        cwd: '/repo',
-        timestamp: '2026-04-01T10:00:03.000Z',
-        message: { role: 'user', content: 'follow up' },
-      },
+      ]),
+      mkToolResMsg('u-1', 'a-1', 'call-1'),
+      mkUserMsg('u-2', 'u-1', 'follow up'),
     ];
 
     const host = makeInMemoryHost(liveMessages);
-    // Budget fits u-1 + u-2 (~1,000 bytes) but NOT a-1 (>2,000 bytes).
     const replay = await buildSessionLoadReplayPayload(
       { sessionId: SESSION_ID, maxBytes: 1_500 },
       host,
@@ -729,41 +726,27 @@ describe('session-data divider and skill metadata projection', () => {
     expect(replay.anchorRecordId).toBe('u-2');
     expect(replay.hasMore).toBe(true);
 
-    // Continuing via handleSessionTranscript when the owning assistant is filtered out (or cut) also never emits a bare tool_call_update.
+    const forkedFrom = {
+      sessionId: '22222222-2222-4222-8222-22222222222b',
+      messageUuid: 'parent-1',
+    };
     const inheritedOwnerHost = makeInMemoryHost(
       [
-        {
-          ...liveMessages[0],
-          forkedFrom: {
-            sessionId: '22222222-2222-4222-8222-22222222222b',
-            messageUuid: 'parent-0',
-          },
-        },
-        {
-          ...liveMessages[1],
-          forkedFrom: {
-            sessionId: '22222222-2222-4222-8222-22222222222b',
-            messageUuid: 'parent-1',
-          },
-        },
+        { ...liveMessages[0], forkedFrom },
+        { ...liveMessages[1], forkedFrom },
         liveMessages[2]!,
         liveMessages[3]!,
       ],
       { shouldHideInheritedHistory: () => true },
     );
     const pagedOlder = await handleSessionTranscript(
-      {
-        sessionId: SESSION_ID,
-        beforeRecordId: 'u-2',
-        limit: 10,
-      },
+      { sessionId: SESSION_ID, beforeRecordId: 'u-2', limit: 10 },
       inheritedOwnerHost,
       randomBytes(32),
     );
     const pagedUpdates = (
       pagedOlder['events'] as Array<{ data: { sessionUpdate: string } }>
     ).map((e) => e.data.sessionUpdate);
-    expect(pagedUpdates[0]).not.toBe('tool_call_update');
     expect(pagedUpdates).toEqual([]);
   });
 
@@ -776,29 +759,8 @@ describe('session-data divider and skill metadata projection', () => {
         reasoningEffort: 'medium',
         timestamp: Date.parse('2026-04-01T10:00:00.000Z'),
       },
-      {
-        type: 'user',
-        uuid: 'u-1',
-        parentUuid: null,
-        sessionId: SESSION_ID,
-        cwd: '/repo',
-        timestamp: '2026-04-01T10:00:01.000Z',
-        message: { role: 'user', content: 'hello' },
-      },
-      {
-        type: 'assistant',
-        uuid: 'a-1',
-        parentUuid: 'u-1',
-        sessionId: SESSION_ID,
-        cwd: '/repo',
-        timestamp: '2026-04-01T10:00:02.000Z',
-        message: {
-          id: 'msg-1',
-          role: 'assistant',
-          model: 'model-a',
-          content: [{ type: 'text', text: 'hi' }],
-        },
-      },
+      mkUserMsg('u-1', null, 'hello'),
+      mkAsstMsg('a-1', 'u-1', [{ type: 'text', text: 'hi' }]),
       {
         type: 'runtime-config',
         sessionId: SESSION_ID,
@@ -806,25 +768,12 @@ describe('session-data divider and skill metadata projection', () => {
         reasoningEffort: 'medium',
         timestamp: Date.parse('2026-04-01T10:00:03.000Z'),
       },
-      {
-        type: 'user',
-        uuid: 'u-2',
-        parentUuid: 'a-1',
-        sessionId: SESSION_ID,
-        cwd: '/repo',
-        timestamp: '2026-04-01T10:00:04.000Z',
-        message: { role: 'user', content: 'after switch' },
-      },
+      mkUserMsg('u-2', 'a-1', 'after switch'),
     ];
 
     const host = makeInMemoryHost(liveMessages);
-    // Backward page of limit=2 starts directly on the session_model record (runtime-config:3).
     const page = await handleSessionTranscript(
-      {
-        sessionId: SESSION_ID,
-        direction: 'backward',
-        limit: 2,
-      },
+      { sessionId: SESSION_ID, direction: 'backward', limit: 2 },
       host,
       randomBytes(32),
     );
@@ -832,5 +781,157 @@ describe('session-data divider and skill metadata projection', () => {
       data: { _meta?: Record<string, unknown> };
     }>;
     expect(events[0]?.data._meta?.['source']).toBe('model_change');
+  });
+
+  it('preserves anchorRecordId on fully-orphaned bulk replay window, preserves forward tool completions under hide policy, filters turn_index/remaps atRecordId, and preserves backward parallel tool_results beyond pairFloor', async () => {
+    const forkedFrom = {
+      sessionId: '22222222-2222-4222-8222-22222222222b',
+      messageUuid: 'parent-leaf',
+    };
+    const secret = randomBytes(32);
+
+    // R3-1: visible page window made entirely of orphan tool_results keeps anchorRecordId while hasMore is true.
+    const orphanHost = makeInMemoryHost(
+      [
+        mkUserMsg('p-u1', null, 'parent', { forkedFrom }),
+        mkAsstMsg(
+          'p-a1',
+          'p-u1',
+          [
+            { type: 'tool_use', id: 'c1', name: 'read_file', input: {} },
+            { type: 'tool_use', id: 'c2', name: 'read_file', input: {} },
+          ],
+          { forkedFrom },
+        ),
+        mkUserMsg('c-u1', 'p-a1', 'child prompt'),
+        mkToolResMsg('tr-1', 'c-u1', 'c1'),
+        mkToolResMsg('tr-2', 'tr-1', 'c2'),
+      ],
+      { shouldHideInheritedHistory: () => true },
+    );
+    const orphanReplay = await buildSessionLoadReplayPayload(
+      { sessionId: SESSION_ID, pageSize: 2, hideInheritedHistory: true },
+      orphanHost,
+    );
+    expect(orphanReplay.hasMore).toBe(true);
+    expect(orphanReplay.anchorRecordId).toBe('tr-1');
+    expect(orphanReplay.updates).toEqual([]);
+
+    // R2-2: forward pagination under hideInheritedHistory still emits tool_call_update on page 2.
+    const forwardHost = makeInMemoryHost(
+      [
+        mkUserMsg('p-u1', null, 'parent', { forkedFrom }),
+        mkUserMsg('c-u1', 'p-u1', 'child'),
+        mkAsstMsg('c-a1', 'c-u1', [
+          { type: 'tool_use', id: 'c-fwd', name: 'read_file', input: {} },
+        ]),
+        mkToolResMsg('c-tr1', 'c-a1', 'c-fwd'),
+        mkUserMsg('c-u2', 'c-tr1', 'after'),
+      ],
+      { shouldHideInheritedHistory: () => true },
+    );
+    const fwdPage1 = await handleSessionTranscript(
+      { sessionId: SESSION_ID, limit: 2 },
+      forwardHost,
+      secret,
+    );
+    const fwdPage2 = await handleSessionTranscript(
+      {
+        sessionId: SESSION_ID,
+        cursor: fwdPage1['nextCursor'] as string,
+        limit: 2,
+      },
+      forwardHost,
+      secret,
+    );
+    expect(
+      (
+        fwdPage2['events'] as Array<{
+          data: { sessionUpdate: string; status?: string };
+        }>
+      ).map((e) => [e.data.sessionUpdate, e.data.status]),
+    ).toEqual([
+      ['tool_call_update', 'completed'],
+      ['user_message_chunk', undefined],
+    ]);
+
+    // R3-3: turn_index excludes inherited turns and atRecordId on an inherited uuid remaps to the next visible record.
+    const turnIndex = await handleSessionTurnIndex(
+      { sessionId: SESSION_ID },
+      forwardHost,
+      secret,
+    );
+    expect(turnIndex['totalTurns']).toBe(2);
+    expect(
+      (turnIndex['turns'] as Array<{ turnId: string }>).map((t) => t.turnId),
+    ).toEqual(['c-u1', 'c-u2']);
+    const atInherited = await handleSessionTranscript(
+      {
+        sessionId: SESSION_ID,
+        atRecordId: 'p-u1',
+        snapshot: turnIndex['snapshot'] as string,
+        limit: 10,
+      },
+      forwardHost,
+      secret,
+    );
+    expect(atInherited['targetRecordId']).toBe('c-u1');
+    expect(
+      (
+        atInherited['events'] as Array<{
+          data: { _meta?: Record<string, unknown> };
+        }>
+      ).map((e) => e.data._meta?.[META_KEYS.recordId])[0],
+    ).toBe('c-u1');
+
+    // R3-4: backward paging with small limit across parallel tool_results beyond pairFloor never drops any record.
+    const parallelHost = makeInMemoryHost([
+      mkUserMsg('u-0', null, 'start'),
+      mkAsstMsg('a-1', 'u-0', [
+        { type: 'tool_use', id: 'p1', name: 'read_file', input: {} },
+        { type: 'tool_use', id: 'p2', name: 'read_file', input: {} },
+        { type: 'tool_use', id: 'p3', name: 'read_file', input: {} },
+        { type: 'tool_use', id: 'p4', name: 'read_file', input: {} },
+      ]),
+      mkToolResMsg('tr-1', 'a-1', 'p1'),
+      mkToolResMsg('tr-2', 'tr-1', 'p2'),
+      mkToolResMsg('tr-3', 'tr-2', 'p3'),
+      mkToolResMsg('tr-4', 'tr-3', 'p4'),
+      mkUserMsg('u-2', 'tr-4', 'done'),
+    ]);
+    const seenIds: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page += 1) {
+      const resp = await handleSessionTranscript(
+        cursor
+          ? { sessionId: SESSION_ID, cursor, limit: 2 }
+          : { sessionId: SESSION_ID, direction: 'backward', limit: 2 },
+        parallelHost,
+        secret,
+      );
+      const ids = Array.from(
+        new Set(
+          (
+            resp['events'] as Array<{
+              data: { _meta?: Record<string, unknown> };
+            }>
+          )
+            .map((e) => e.data._meta?.[META_KEYS.recordId])
+            .filter((id): id is string => typeof id === 'string'),
+        ),
+      );
+      seenIds.unshift(...ids);
+      if (!resp['hasMore']) break;
+      cursor = resp['nextCursor'] as string;
+    }
+    expect(seenIds).toEqual([
+      'u-0',
+      'a-1',
+      'tr-1',
+      'tr-2',
+      'tr-3',
+      'tr-4',
+      'u-2',
+    ]);
   });
 });

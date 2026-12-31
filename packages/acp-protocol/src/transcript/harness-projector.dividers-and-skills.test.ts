@@ -135,7 +135,7 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
     );
   });
 
-  it('ignores runtime-config entries from rewound abandoned branches', () => {
+  it('suppresses emission of runtime-config inside a rewound branch while keeping its model state tracked', () => {
     const entries: Array<Record<string, unknown>> = [
       {
         type: 'runtime-config',
@@ -179,10 +179,129 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
     ];
 
     const projected = projectHarnessTranscript(entries);
+    expect(projected.records.map((r) => r.uuid)).toEqual([
+      'u-1',
+      'a-1',
+      'runtime-config:6',
+      'u-3',
+    ]);
     expect(
-      projected.records.filter((r) => r.subtype === 'session_model'),
-    ).toEqual([]);
-    expect(projected.records.map((r) => r.uuid)).toEqual(['u-1', 'a-1', 'u-3']);
+      projected.records
+        .filter((r) => r.subtype === 'session_model')
+        .map((r) => r.systemPayload),
+    ).toEqual([
+      {
+        modelId: 'model-a',
+        previousModelId: 'model-abandoned',
+        reasoningEffort: 'medium',
+      },
+    ]);
+
+    // When the session stays on the in-interval model after rewind, a later
+    // switch carries the real previousModelId (model-b, not model-a).
+    const stayOnSwitched: Array<Record<string, unknown>> = [
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-a',
+        timestamp: Date.parse('2026-04-01T10:00:00.000Z'),
+      },
+      makeUser('u-1', null, 'turn 1', '2026-04-01T10:00:01.000Z'),
+      makeAssistant(
+        'a-1',
+        'u-1',
+        'reply 1',
+        'model-a',
+        '2026-04-01T10:00:02.000Z',
+      ),
+      makeUser('u-2', 'a-1', 'abandoned', '2026-04-01T10:00:03.000Z'),
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-b',
+        timestamp: Date.parse('2026-04-01T10:00:04.000Z'),
+      },
+      {
+        type: 'active-leaf',
+        sessionId: SESSION_ID,
+        leafUuid: 'a-1',
+        explicit: true,
+        rewound: true,
+        timestamp: Date.parse('2026-04-01T10:00:05.000Z'),
+      },
+      makeUser('u-3', 'a-1', 'continued on b', '2026-04-01T10:00:06.000Z'),
+      makeAssistant(
+        'a-3',
+        'u-3',
+        'reply 3',
+        'model-b',
+        '2026-04-01T10:00:07.000Z',
+      ),
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-c',
+        timestamp: Date.parse('2026-04-01T10:00:08.000Z'),
+      },
+    ];
+    const stayProjected = projectHarnessTranscript(stayOnSwitched);
+    expect(stayProjected.records.map((r) => r.uuid)).toEqual([
+      'u-1',
+      'a-1',
+      'u-3',
+      'a-3',
+      'runtime-config:8',
+    ]);
+    expect(
+      stayProjected.records
+        .filter((r) => r.subtype === 'session_model')
+        .map((r) => r.systemPayload),
+    ).toEqual([{ modelId: 'model-c', previousModelId: 'model-b' }]);
+  });
+
+  it('does not let sidechain entries before a pre-abandonment config hide that config', () => {
+    const entries: Array<Record<string, unknown>> = [
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-a',
+        timestamp: Date.parse('2026-04-01T10:00:00.000Z'),
+      },
+      makeUser('u-1', null, 'turn 1', '2026-04-01T10:00:01.000Z'),
+      makeAssistant(
+        'a-1',
+        'u-1',
+        'reply 1',
+        'model-a',
+        '2026-04-01T10:00:02.000Z',
+      ),
+      makeUser('side-1', 'a-1', 'subagent', '2026-04-01T10:00:02.500Z', {
+        isSidechain: true,
+      }),
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-b',
+        timestamp: Date.parse('2026-04-01T10:00:03.000Z'),
+      },
+      makeUser('u-2', 'a-1', 'abandoned', '2026-04-01T10:00:04.000Z'),
+      {
+        type: 'active-leaf',
+        sessionId: SESSION_ID,
+        leafUuid: 'a-1',
+        explicit: true,
+        rewound: true,
+        timestamp: Date.parse('2026-04-01T10:00:05.000Z'),
+      },
+      makeUser('u-3', 'a-1', 'continued', '2026-04-01T10:00:06.000Z'),
+    ];
+    const projected = projectHarnessTranscript(entries);
+    expect(projected.records.map((r) => r.uuid)).toEqual([
+      'u-1',
+      'a-1',
+      'runtime-config:4',
+      'u-3',
+    ]);
   });
 
   it('keeps runtime-config written before an abandoned rewound prompt in effect', () => {
@@ -608,5 +727,95 @@ describe('projectHarnessTranscript dividers and skill metadata', () => {
         },
       },
     ]);
+  });
+
+  it('skips off-chain compact_boundary rolled back by a later rewind marker', () => {
+    const entries: Array<Record<string, unknown>> = [
+      makeUser('u-1', null, 'turn 1', '2026-04-01T10:00:01.000Z'),
+      makeAssistant(
+        'a-1',
+        'u-1',
+        'reply 1',
+        'model-a',
+        '2026-04-01T10:00:02.000Z',
+      ),
+      {
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'cb-rewound',
+        parentUuid: null,
+        logicalParentUuid: 'a-1',
+        isSidechain: false,
+        userType: 'external',
+        cwd: '/repo',
+        sessionId: SESSION_ID,
+        version: '1.0.0',
+        timestamp: '2026-04-01T10:00:03.000Z',
+        compactMetadata: {
+          trigger: 'auto',
+          preTokens: 10_000,
+          postTokens: 800,
+        },
+      },
+      makeUser('u-2', 'cb-rewound', 'abandoned', '2026-04-01T10:00:04.000Z'),
+      {
+        type: 'active-leaf',
+        sessionId: SESSION_ID,
+        leafUuid: 'a-1',
+        explicit: true,
+        rewound: true,
+        timestamp: Date.parse('2026-04-01T10:00:05.000Z'),
+      },
+      makeUser('u-3', 'a-1', 'continued', '2026-04-01T10:00:06.000Z'),
+    ];
+
+    const projected = projectHarnessTranscript(entries);
+    expect(projected.records.map((r) => r.uuid)).toEqual(['u-1', 'a-1', 'u-3']);
+    expect(
+      projected.records.filter((r) => r.subtype === 'chat_compression'),
+    ).toEqual([]);
+  });
+
+  it('does not seed model tracking from the file-end runtimeModel when the leading assistant lacks message.model', () => {
+    const entries: Array<Record<string, unknown>> = [
+      makeUser('u-1', null, 'turn 1', '2026-04-01T10:00:01.000Z'),
+      makeAssistant('a-1', 'u-1', 'reply 1', '', '2026-04-01T10:00:02.000Z'),
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-a',
+        timestamp: Date.parse('2026-04-01T10:00:03.000Z'),
+      },
+      makeUser('u-2', 'a-1', 'turn 2', '2026-04-01T10:00:04.000Z'),
+      makeAssistant(
+        'a-2',
+        'u-2',
+        'reply 2',
+        'model-a',
+        '2026-04-01T10:00:05.000Z',
+      ),
+      {
+        type: 'runtime-config',
+        sessionId: SESSION_ID,
+        model: 'model-b',
+        timestamp: Date.parse('2026-04-01T10:00:06.000Z'),
+      },
+    ];
+
+    const projected = projectHarnessTranscript(entries);
+    expect(projected.records.map((r) => r.uuid)).toEqual([
+      'u-1',
+      'a-1',
+      'u-2',
+      'a-2',
+      'runtime-config:5',
+    ]);
+    expect(
+      projected.records
+        .filter((r) => r.subtype === 'session_model')
+        .map((r) => r.systemPayload),
+    ).toEqual([{ modelId: 'model-b', previousModelId: 'model-a' }]);
+    // Pre-existing fallback for record.model / lastAssistantModel remains intact.
+    expect(projected.records[1]?.model).toBe('model-b');
   });
 });

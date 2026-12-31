@@ -1220,7 +1220,7 @@ const COMMAND_ENVELOPE_TAGS = new Set([
   'skill-format',
 ]);
 
-function isCommandXmlEnvelope(text: string): boolean {
+export function isCommandXmlEnvelope(text: string): boolean {
   let remaining = text.trim();
   if (!remaining.startsWith('<')) return false;
   let hasCommandName = false;
@@ -1293,6 +1293,7 @@ export function projectRecordsToSessionUpdates(
     readonly precomputedCallIds?: PrecomputedToolCallIds;
     readonly initialHasConversationContent?: boolean;
     readonly skipOrphanToolResults?: boolean;
+    readonly skipOrphanCallIds?: ReadonlySet<string>;
   },
 ): SessionUpdate[] {
   const updates: SessionUpdate[] = [];
@@ -1457,7 +1458,11 @@ export function projectRecordsToSessionUpdates(
       const callId = precomputed.resultCallIdByRecord.get(record) ?? rawCallId;
       if (!callId) continue;
       const pending = pendingTools.get(callId);
-      if (!pending && options.skipOrphanToolResults) {
+      if (
+        !pending &&
+        (options.skipOrphanToolResults ||
+          options.skipOrphanCallIds?.has(callId))
+      ) {
         continue;
       }
       const toolName = pending?.toolName ?? fnResp?.name ?? 'tool';
@@ -1913,6 +1918,24 @@ function selectBackwardSlice(
     }
     if (ownerIndex !== undefined && remainingOrphans.size === 0) {
       start = ownerIndex;
+    } else {
+      // Owner could not be reached within the pairing window or byte budget
+      // (or was filtered out): leave leading orphan tool_results for the older
+      // page without collapsing the slice to empty.
+      let advancedStart = start;
+      while (advancedStart < endExclusive) {
+        const rec = records[advancedStart];
+        if (!rec || rec.type !== 'tool_result') break;
+        const fnResp = rec.message?.parts.find(
+          (p) => p.functionResponse !== undefined,
+        )?.functionResponse;
+        const callId = rec.toolCallResult?.callId ?? fnResp?.id;
+        if (!callId || !orphanCallIds.has(callId)) break;
+        advancedStart += 1;
+      }
+      if (advancedStart < endExclusive) {
+        start = advancedStart;
+      }
     }
   }
 
@@ -2033,10 +2056,27 @@ export async function handleSessionTranscript(
       nextDirection = 'forward';
     }
   } else if (parsed.atRecordId !== undefined) {
-    const anchorIndex = records.findIndex(
+    let anchorIndex = records.findIndex(
       (record) => record.uuid === parsed.atRecordId,
     );
-    if (anchorIndex < 0) {
+    let resolvedTargetRecordId = parsed.atRecordId;
+    if (anchorIndex < 0 && hideInheritedHistory) {
+      const rawAnchorIndex = allRecords.findIndex(
+        (record) => record.uuid === parsed.atRecordId,
+      );
+      if (rawAnchorIndex < 0) {
+        throw invalidTurnAnchorError(
+          `Transcript anchor not found: ${parsed.atRecordId}`,
+        );
+      }
+      anchorIndex = 0;
+      for (let i = 0; i < rawAnchorIndex; i += 1) {
+        if (allRecords[i]?.forkedFrom === undefined) {
+          anchorIndex += 1;
+        }
+      }
+      resolvedTargetRecordId = records[anchorIndex]?.uuid ?? parsed.atRecordId;
+    } else if (anchorIndex < 0) {
       throw invalidTurnAnchorError(
         `Transcript anchor not found: ${parsed.atRecordId}`,
       );
@@ -2048,7 +2088,7 @@ export async function handleSessionTranscript(
       SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
     );
     nextDirection = 'forward';
-    targetRecordId = parsed.atRecordId;
+    targetRecordId = resolvedTargetRecordId;
     hasOlder = anchorIndex > 0;
   } else if (parsed.beforeRecordId !== undefined) {
     let anchorIndex = records.findIndex(
@@ -2126,13 +2166,51 @@ export async function handleSessionTranscript(
           (record.type === 'system' && record.subtype === 'chat_compression'),
       );
 
+  const unownedOrphanCallIds = new Set<string>();
+  const pageOwnedCallIds = new Set<string>();
+  for (let i = slice.start; i < slice.end; i += 1) {
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.type === 'assistant') {
+      const ids = precomputedCallIds.callIdsByRecord.get(rec);
+      if (ids) {
+        for (const id of ids.values()) {
+          if (id) pageOwnedCallIds.add(id);
+        }
+      }
+    } else if (rec.type === 'tool_result') {
+      const fnResp = rec.message?.parts.find(
+        (p) => p.functionResponse !== undefined,
+      )?.functionResponse;
+      const callId =
+        precomputedCallIds.resultCallIdByRecord.get(rec) ??
+        rec.toolCallResult?.callId ??
+        fnResp?.id;
+      if (callId && !pageOwnedCallIds.has(callId)) {
+        unownedOrphanCallIds.add(callId);
+      }
+    }
+  }
+  if (unownedOrphanCallIds.size > 0 && slice.start > 0) {
+    for (let i = 0; i < slice.start; i += 1) {
+      const rec = records[i];
+      if (!rec || rec.type !== 'assistant') continue;
+      const ids = precomputedCallIds.callIdsByRecord.get(rec);
+      if (ids) {
+        for (const id of ids.values()) {
+          if (id) unownedOrphanCallIds.delete(id);
+        }
+      }
+      if (unownedOrphanCallIds.size === 0) break;
+    }
+  }
+
   const updates = projectRecordsToSessionUpdates(pageRecords, {
     finalizeDangling,
     precomputedCallIds,
     initialHasConversationContent,
-    ...((nextDirection === 'backward' && slice.start > 0) ||
-    hideInheritedHistory
-      ? { skipOrphanToolResults: true }
+    ...(unownedOrphanCallIds.size > 0
+      ? { skipOrphanCallIds: unownedOrphanCallIds }
       : {}),
     ...(resolvedCallIds ? { resolvedCallIds } : {}),
   });
@@ -2378,7 +2456,14 @@ export async function handleSessionTurnIndex(
     throw snapshotUnavailableError(sessionId);
   }
 
-  const allTurns = extractTurnIndexEntries(loaded.projected.records);
+  const hideInheritedHistory =
+    host.shouldHideInheritedHistory?.(sessionId) === true;
+  const visibleRecords = hideInheritedHistory
+    ? loaded.projected.records.filter(
+        (record) => record.forkedFrom === undefined,
+      )
+    : loaded.projected.records;
+  const allTurns = extractTurnIndexEntries(visibleRecords);
   const limit =
     typeof rawLimit === 'number' ? rawLimit : SESSION_TRANSCRIPT_DEFAULT_LIMIT;
   // Match legacy SessionTranscriptReader.readTurnIndexPage: omitting `start`
@@ -3326,8 +3411,12 @@ export async function buildSessionLoadReplayPayload(
         }
       }
     }
+    if (start === 0) {
+      return candidate.payload;
+    }
     // Owner did not fit (or was filtered out): advance past leading orphan
-    // tool_result records so the anchor leaves them for the preceding page.
+    // tool_result records so the anchor leaves them for the preceding page,
+    // stopping strictly before slice.end so hasMore never drops its anchor.
     while (start < slice.end) {
       const rec = records[start];
       if (!rec || rec.type !== 'tool_result') break;
@@ -3338,7 +3427,7 @@ export async function buildSessionLoadReplayPayload(
       if (!callId || !orphanCallIds.has(callId)) break;
       start += 1;
     }
-    if (start === candidate.start) {
+    if (start === candidate.start || start >= slice.end) {
       return candidate.payload;
     }
     return buildPayloadForStart(start).payload;

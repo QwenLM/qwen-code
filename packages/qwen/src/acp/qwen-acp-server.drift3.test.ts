@@ -592,6 +592,35 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
       skillActivation: { trigger: 'manual', source: 'user' },
       promptId: 'prompt-3',
     });
+
+    // Prompt that merely quotes <command-name> in prose must NOT fabricate skillActivation.
+    messages = [
+      ...messages,
+      {
+        type: 'user',
+        uuid: 'prompt-4',
+        message: {
+          role: 'user',
+          content:
+            '/etc/hosts mentions <command-name>/My Skills:probe</command-name> — why?',
+        },
+      },
+    ];
+    promptSpy.mockResolvedValueOnce({
+      stopReason: 'end_turn',
+      userMessageId: 'prompt-4',
+    });
+    const quotedResp = await server.prompt({
+      sessionId: ID_1,
+      messageId: 'prompt-4',
+      prompt: [
+        {
+          type: 'text',
+          text: '/etc/hosts mentions <command-name>/My Skills:probe</command-name> — why?',
+        },
+      ],
+    } as PromptRequest);
+    expect(quotedResp._meta).toBeUndefined();
   });
 
   it('returns structured loadReplay envelope on daemon loadSession when loadReplayMode=bulk', async () => {
@@ -668,30 +697,34 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     });
   });
 
-  it('does not overwrite or broadcast to a sibling session local override set while async model lookup or rebuild is in flight', async () => {
-    const { server, live, manager, sessionUpdate } = setupQwenAcpServer({
-      parentCapability: 'secret',
-    });
+  function setupSiblingSyncPair(pauseOn: 'getModel' | 'listModels') {
+    const ctx = setupQwenAcpServer({ parentCapability: 'secret' });
     const session1 = makeFakeSessionConfig();
     const session2 = makeFakeSessionConfig();
-
-    // Pause the first getModel lookup on session2 (triggered by sibling sync)
-    // while allowing session2's own setSessionConfigOption lookup to resolve immediately.
-    let releaseSyncLookup!: () => void;
-    const syncLookupStarted = new Promise<void>((resolve) => {
-      const origPm = session2.config.getModelProviderManager!();
-      let callCount = 0;
+    const origPm = session2.config.getModelProviderManager!();
+    const setModelConfigSpy = vi.fn(origPm.setModelConfig!.bind(origPm));
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      let calls = 0;
+      const pauseFirst = async () => {
+        calls += 1;
+        if (calls === 1) {
+          resolve();
+          await new Promise<void>((r) => {
+            release = r;
+          });
+        }
+      };
       const wrappedPm = {
         ...origPm,
+        setModelConfig: setModelConfigSpy,
         getModel: async (key: string) => {
-          callCount += 1;
-          if (callCount === 1) {
-            resolve();
-            await new Promise<void>((r) => {
-              releaseSyncLookup = r;
-            });
-          }
+          if (pauseOn === 'getModel') await pauseFirst();
           return origPm.getModel!(key);
+        },
+        listModels: async () => {
+          if (pauseOn === 'listModels') await pauseFirst();
+          return origPm.listModels!();
         },
       };
       (
@@ -700,27 +733,42 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
         }
       ).getModelProviderManager = () => wrappedPm;
     });
-
-    live.add(ID_1);
-    live.add(ID_2);
-    manager['get'] = (id: string) =>
+    ctx.live.add(ID_1);
+    ctx.live.add(ID_2);
+    ctx.manager['get'] = (id: string) =>
       id === ID_1
         ? { requireConfig: () => session1.config }
         : id === ID_2
           ? { requireConfig: () => session2.config }
           : undefined;
-    manager['getActiveSessionIds'] = () => [ID_1, ID_2];
+    ctx.manager['getActiveSessionIds'] = () => [ID_1, ID_2];
+    const siblingUpdates = () =>
+      ctx.sessionUpdate.mock.calls.filter(
+        ([n]) => (n as { sessionId?: string }).sessionId === ID_2,
+      );
+    return {
+      ...ctx,
+      session1,
+      session2,
+      setModelConfigSpy,
+      paused,
+      release: () => release(),
+      siblingUpdates,
+    };
+  }
 
-    // Session 1 persists 'high', starting async sibling sync to Session 2.
+  it('does not overwrite or broadcast to a sibling session local override set while async model lookup or rebuild is in flight', async () => {
+    const { server, session2, paused, release, siblingUpdates } =
+      setupSiblingSyncPair('getModel');
+
     await server.setSessionConfigOption({
       sessionId: ID_1,
       configId: 'reasoning_effort',
       value: 'high',
       _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
     });
-    await syncLookupStarted;
+    await paused;
 
-    // Before Session 1's sibling sync finishes its lookup, Session 2 picks a session-local 'low'.
     const localResp = await server.setSessionConfigOption({
       sessionId: ID_2,
       configId: 'reasoning_effort',
@@ -731,71 +779,60 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
         ?.currentValue,
     ).toBe('low');
 
-    // Release the delayed sibling sync lookup and confirm it neither clobbers 'low' nor broadcasts stale config to ID_2.
-    releaseSyncLookup();
+    release();
     await new Promise((r) => setTimeout(r, 20));
     expect(session2.configs.get(MODEL_A)).toEqual({
       reasoning: { effort: 'low' },
     });
-    expect(
-      sessionUpdate.mock.calls.filter(
-        ([n]) => (n as { sessionId?: string }).sessionId === ID_2,
-      ),
-    ).toEqual([]);
+    expect(siblingUpdates()).toEqual([]);
   });
 
-  it('drops superseded sibling sync and suppresses stale broadcast when a newer persisted effort completes first', async () => {
-    const { server, live, manager, sessionUpdate } = setupQwenAcpServer({
-      parentCapability: 'secret',
-    });
-    const session1 = makeFakeSessionConfig();
-    const session2 = makeFakeSessionConfig();
+  it('drops superseded sibling sync before mutating sibling when generation advances during lookup', async () => {
+    const {
+      server,
+      session2,
+      setModelConfigSpy,
+      paused,
+      release,
+      siblingUpdates,
+    } = setupSiblingSyncPair('getModel');
 
-    // Pause during post-write buildSessionModelsData (listModels) on the first sync so we pin the post-await broadcast guard too.
-    let releaseFirstBroadcast!: () => void;
-    const firstBroadcastPaused = new Promise<void>((resolve) => {
-      const origPm = session2.config.getModelProviderManager!();
-      let listCalls = 0;
-      const wrappedPm = {
-        ...origPm,
-        listModels: async () => {
-          listCalls += 1;
-          if (listCalls === 1) {
-            resolve();
-            await new Promise<void>((r) => {
-              releaseFirstBroadcast = r;
-            });
-          }
-          return origPm.listModels!();
-        },
-      };
-      (
-        session2.config as unknown as {
-          getModelProviderManager: () => typeof wrappedPm;
-        }
-      ).getModelProviderManager = () => wrappedPm;
-    });
-
-    live.add(ID_1);
-    live.add(ID_2);
-    manager['get'] = (id: string) =>
-      id === ID_1
-        ? { requireConfig: () => session1.config }
-        : id === ID_2
-          ? { requireConfig: () => session2.config }
-          : undefined;
-    manager['getActiveSessionIds'] = () => [ID_1, ID_2];
-
-    // First persisted save ('high') pauses during sibling buildSessionModelsData.
     await server.setSessionConfigOption({
       sessionId: ID_1,
       configId: 'reasoning_effort',
       value: 'high',
       _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
     });
-    await firstBroadcastPaused;
+    await paused;
+    await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'low',
+      _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(setModelConfigSpy).toHaveBeenCalledTimes(1);
 
-    // Newer persisted save ('low') completes syncing and broadcasts 'low' to ID_2.
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(setModelConfigSpy).toHaveBeenCalledTimes(1);
+    expect(session2.configs.get(MODEL_A)).toEqual({
+      reasoning: { effort: 'low' },
+    });
+    expect(siblingUpdates()).toHaveLength(1);
+  });
+
+  it('drops superseded sibling sync and suppresses stale broadcast when a newer persisted effort completes first', async () => {
+    const { server, session2, paused, release, siblingUpdates } =
+      setupSiblingSyncPair('listModels');
+
+    await server.setSessionConfigOption({
+      sessionId: ID_1,
+      configId: 'reasoning_effort',
+      value: 'high',
+      _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+    });
+    await paused;
     await server.setSessionConfigOption({
       sessionId: ID_1,
       configId: 'reasoning_effort',
@@ -806,21 +843,14 @@ describe('QwenAcpServer Drift-3: dividers, skill metadata, and reasoning effort 
     expect(session2.configs.get(MODEL_A)).toEqual({
       reasoning: { effort: 'low' },
     });
-    const siblingUpdatesBefore = sessionUpdate.mock.calls.filter(
-      ([n]) => (n as { sessionId?: string }).sessionId === ID_2,
-    );
-    expect(siblingUpdatesBefore).toHaveLength(1);
+    expect(siblingUpdates()).toHaveLength(1);
 
-    // Releasing the superseded 'high' sync must NOT broadcast stale 'high' to ID_2.
-    releaseFirstBroadcast();
+    release();
     await new Promise((r) => setTimeout(r, 20));
     expect(session2.configs.get(MODEL_A)).toEqual({
       reasoning: { effort: 'low' },
     });
-    const siblingUpdatesAfter = sessionUpdate.mock.calls.filter(
-      ([n]) => (n as { sessionId?: string }).sessionId === ID_2,
-    );
-    expect(siblingUpdatesAfter).toHaveLength(1);
+    expect(siblingUpdates()).toHaveLength(1);
   });
 
   it('forwards LOAD_REPLAY_HIDE_INHERITED_META_KEY and pageSize, enforces hide policy on transcript paging, and only closes newly opened sessions on failure', async () => {

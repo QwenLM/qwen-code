@@ -558,9 +558,24 @@ export function projectHarnessTranscript(
     resolveActiveHarnessChainWithLeaf(entries);
 
   const rawIndexByEntry = new Map<Record<string, unknown>, number>();
+  const rawIndexByUuid = new Map<string, number>();
+  const rewindEvents: Array<{
+    readonly markerIndex: number;
+    readonly leafIndex: number;
+  }> = [];
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
-    if (entry) rawIndexByEntry.set(entry, i);
+    if (!entry) continue;
+    rawIndexByEntry.set(entry, i);
+    const id = nonEmptyString(entry['uuid']);
+    if (id) rawIndexByUuid.set(id, i);
+    if (entry['type'] === 'active-leaf' && entry['rewound'] === true) {
+      const leafUuid = nonEmptyString(entry['leafUuid']);
+      rewindEvents.push({
+        markerIndex: i,
+        leafIndex: leafUuid ? (rawIndexByUuid.get(leafUuid) ?? -1) : -1,
+      });
+    }
   }
   const activeEntrySet = new Set<Record<string, unknown>>(activeChain);
   const activeChainUuids = new Set<string>();
@@ -605,7 +620,9 @@ export function projectHarnessTranscript(
           const inner = entries[j];
           if (
             inner &&
-            (inner['type'] === 'user' || inner['type'] === 'assistant')
+            (inner['type'] === 'user' || inner['type'] === 'assistant') &&
+            inner['isSidechain'] !== true &&
+            inner['isMeta'] !== true
           ) {
             firstAbandoned = j;
             break;
@@ -626,16 +643,19 @@ export function projectHarnessTranscript(
         intervalIdx += 1;
       }
       const activeSkip = skipIntervals[intervalIdx];
-      if (activeSkip && i >= activeSkip[0] && i <= activeSkip[1]) {
-        continue;
-      }
+      const inSkipInterval = Boolean(
+        activeSkip && i >= activeSkip[0] && i <= activeSkip[1],
+      );
       const candidate = entries[i];
       if (!candidate) continue;
+      if (inSkipInterval && candidate['type'] !== 'runtime-config') {
+        continue;
+      }
 
       // Compaction with a preservedSegment re-anchors active-leaf onto the
       // preserved tail, leaving compact_boundary linked via logicalParentUuid
       // outside activeChain. Project it chronologically when its logical parent
-      // is on the active chain.
+      // is on the active chain and no later rewind rolled back past it.
       if (
         candidate['type'] === 'system' &&
         candidate['subtype'] === 'compact_boundary' &&
@@ -643,8 +663,12 @@ export function projectHarnessTranscript(
       ) {
         const logicalParent = nonEmptyString(candidate['logicalParentUuid']);
         const cbUuid = nonEmptyString(candidate['uuid']);
+        const rewoundPast = rewindEvents.some(
+          (rw) => rw.markerIndex > i && rw.leafIndex < i,
+        );
         if (
           allowEmit &&
+          !rewoundPast &&
           cbUuid &&
           logicalParent &&
           activeChainUuids.has(logicalParent)
@@ -733,6 +757,7 @@ export function projectHarnessTranscript(
 
       if (
         allowEmit &&
+        !inSkipInterval &&
         hasConversationContent &&
         (previousModelId !== undefined || nextReasoningEffort !== undefined)
       ) {
@@ -933,12 +958,13 @@ export function projectHarnessTranscript(
       );
       if (parts.length === 0) continue;
 
-      const model = nonEmptyString(message['model']) ?? runtimeModel;
+      const entryModel = nonEmptyString(message['model']);
+      const model = entryModel ?? runtimeModel;
       if (model) {
         lastAssistantModel = model;
-        if (trackedModelId === undefined) {
-          trackedModelId = model;
-        }
+      }
+      if (entryModel && trackedModelId === undefined) {
+        trackedModelId = entryModel;
       }
       const usageMetadata = mapHarnessUsage(message['usage']);
 
