@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
+  GitBranchIcon,
   GitMergeIcon,
   GitPullRequestArrowIcon,
   ShieldCheckIcon,
@@ -19,18 +20,24 @@ import {
 import { Spinner } from '../ui/spinner';
 import { DismissPrReviewDialog } from './DismissPrReviewDialog';
 import { MergePrDialog } from './MergePrDialog';
+import { RetargetPrDialog } from './RetargetPrDialog';
 import {
   canPerformSessionPrActions,
   extractPrActionErrorMessage,
   type SessionPrActionHandlers,
 } from './session-pr-actions';
+import type {
+  SessionPrStackRetargetContext,
+  StackSyncFollowUpHandler,
+} from './session-pr-stack-context';
 
 export type SessionPrCompletedAction =
   | 'update_branch'
   | 'dismiss_review'
   | 'merged'
   | 'auto_merge_enabled'
-  | 'auto_merge_disabled';
+  | 'auto_merge_disabled'
+  | 'retargeted';
 
 export interface SessionPrRowActionsProps {
   sessionId: string;
@@ -38,6 +45,8 @@ export interface SessionPrRowActionsProps {
   pr: DaemonSessionPrInfo;
   attention: PrAttentionState;
   prActions?: SessionPrActionHandlers;
+  stackContext?: SessionPrStackRetargetContext;
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
   readOnly?: boolean;
   actionTabIndex?: number;
   resetSignal?: boolean;
@@ -67,6 +76,8 @@ export function useSessionPrRowActions({
   pr,
   attention,
   prActions,
+  stackContext,
+  onSendSyncFollowUp,
   readOnly = false,
   actionTabIndex,
   resetSignal = true,
@@ -78,6 +89,7 @@ export function useSessionPrRowActions({
   const [confirmUpdateOpen, setConfirmUpdateOpen] = useState(false);
   const [dismissDialogOpen, setDismissDialogOpen] = useState(false);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
+  const [retargetDialogOpen, setRetargetDialogOpen] = useState(false);
   const [updatingBranch, setUpdatingBranch] = useState(false);
   const [feedback, setFeedback] = useState<
     { kind: 'success' | 'error'; text: string } | undefined
@@ -112,6 +124,7 @@ export function useSessionPrRowActions({
     setConfirmUpdateOpen(false);
     setDismissDialogOpen(false);
     setMergeDialogOpen(false);
+    setRetargetDialogOpen(false);
     setUpdatingBranch(false);
     setFeedback(undefined);
     setFeedbackKeepAlive(false);
@@ -128,9 +141,20 @@ export function useSessionPrRowActions({
   );
   const mergeActions = prActions?.merge;
   const hasMergeAction = Boolean(mergeActions);
+  const retargetActions = prActions?.retarget;
+  const hasRetargetCapability =
+    Boolean(retargetActions) || Boolean(sessionId && onSendSyncFollowUp);
+  const isStackedForRetarget = Boolean(
+    stackContext?.needsRetargetAfterUpstreamMerge ||
+      stackContext?.isStackedTarget,
+  );
+  const showRetarget = isStackedForRetarget && hasRetargetCapability;
   const enabled =
     !readOnly &&
-    (hasBranchUpdateAction || hasDismissReviewAction || hasMergeAction) &&
+    (hasBranchUpdateAction ||
+      hasDismissReviewAction ||
+      hasMergeAction ||
+      showRetarget) &&
     canPerformSessionPrActions(pr);
   const hasConflict = attention.hasConflict;
   const isMergeReady =
@@ -204,7 +228,7 @@ export function useSessionPrRowActions({
     void runUpdateBranch();
   }, [hasConflict, hasExistingApproval, runUpdateBranch]);
 
-  if (!enabled || !prActions) {
+  if (!enabled) {
     if (!feedback) {
       return { footer: null, overlayOpen: false };
     }
@@ -235,6 +259,7 @@ export function useSessionPrRowActions({
     confirmUpdateOpen ||
     dismissDialogOpen ||
     mergeDialogOpen ||
+    retargetDialogOpen ||
     updatingBranch ||
     feedbackKeepAlive;
 
@@ -243,11 +268,40 @@ export function useSessionPrRowActions({
 
   const footer = (
     <>
-      {(showMerge || showUpdateBranch || hasChangesRequested) && (
+      {(showRetarget ||
+        showMerge ||
+        showUpdateBranch ||
+        hasChangesRequested) && (
         <div
           className="flex flex-wrap items-center gap-1.5 pt-0.5"
           data-web-shell-session-pr-quick-actions={pr.number}
         >
+          {showRetarget && (
+            <Button
+              type="button"
+              variant={
+                stackContext?.needsRetargetAfterUpstreamMerge
+                  ? 'secondary'
+                  : 'outline'
+              }
+              size="sm"
+              tabIndex={actionTabIndex}
+              disabled={updatingBranch}
+              aria-label={t('sidebar.sessionPrRetargetFor', {
+                number: pr.number,
+              })}
+              title={t('sidebar.sessionPrRetargetFor', { number: pr.number })}
+              className="h-7 gap-1.5 px-2 text-xs max-md:min-h-11"
+              data-web-shell-session-pr-retarget={pr.url}
+              onClick={(event) => {
+                event.stopPropagation();
+                setRetargetDialogOpen(true);
+              }}
+            >
+              <GitBranchIcon className="size-3.5" aria-hidden="true" />
+              <span>{t('sidebar.sessionPrRetarget')}</span>
+            </Button>
+          )}
           {showMerge && (
             <Button
               type="button"
@@ -428,7 +482,7 @@ export function useSessionPrRowActions({
         </DialogContent>
       </Dialog>
 
-      {prActions.listBlockingReviews && prActions.dismissReview && (
+      {prActions?.listBlockingReviews && prActions?.dismissReview && (
         <DismissPrReviewDialog
           open={dismissDialogOpen}
           onOpenChange={setDismissDialogOpen}
@@ -461,6 +515,10 @@ export function useSessionPrRowActions({
           onOpenChange={setMergeDialogOpen}
           pr={pr}
           mergeActions={mergeActions}
+          stackContext={stackContext}
+          onOpenRetarget={
+            showRetarget ? () => setRetargetDialogOpen(true) : undefined
+          }
           onActionCompleted={({ action, pr: updatedPr }) => {
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
@@ -469,14 +527,61 @@ export function useSessionPrRowActions({
               prUrl: pr.url,
               ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
             });
+            const baseText =
+              action === 'merged'
+                ? t('sidebar.sessionPrMergeSucceeded')
+                : action === 'auto_merge_enabled'
+                  ? t('sidebar.sessionPrAutoMergeEnabledSucceeded')
+                  : t('sidebar.sessionPrAutoMergeDisabledSucceeded');
+            const downstreamHint =
+              action === 'merged' &&
+              stackContext &&
+              stackContext.downstreamOpenPrs.length > 0
+                ? ` ${t('sidebar.sessionPrMergeDownstreamHint', {
+                    prs: stackContext.downstreamOpenPrs
+                      .map((item) => `#${item.prNumber}`)
+                      .join(', '),
+                  })}`
+                : '';
+            showFeedback({
+              kind: 'success',
+              text: `${baseText}${downstreamHint}`,
+            });
+          }}
+        />
+      )}
+
+      {hasRetargetCapability && (
+        <RetargetPrDialog
+          open={retargetDialogOpen}
+          onOpenChange={setRetargetDialogOpen}
+          pr={pr}
+          retargetActions={retargetActions}
+          stackContext={stackContext}
+          sessionId={sessionId}
+          onSendSyncFollowUp={onSendSyncFollowUp}
+          onRetargeted={({ mode, baseBranch, pr: updatedPr }) => {
+            if (updatedPr) {
+              onPrUpdated(catalogPr, pr, updatedPr);
+            } else if (mode === 'direct' && baseBranch) {
+              onPrUpdated(catalogPr, pr, { ...pr, baseRefName: baseBranch });
+            }
+            if (mode === 'direct') {
+              onPrActionCompleted?.('retargeted', {
+                prUrl: pr.url,
+                ...(pr.activity?.headSha
+                  ? { headSha: pr.activity.headSha }
+                  : {}),
+              });
+            }
             showFeedback({
               kind: 'success',
               text:
-                action === 'merged'
-                  ? t('sidebar.sessionPrMergeSucceeded')
-                  : action === 'auto_merge_enabled'
-                    ? t('sidebar.sessionPrAutoMergeEnabledSucceeded')
-                    : t('sidebar.sessionPrAutoMergeDisabledSucceeded'),
+                mode === 'session_sync'
+                  ? t('sidebar.sessionPrRetargetSyncSent')
+                  : t('sidebar.sessionPrRetargetSucceeded', {
+                      branch: baseBranch ?? '',
+                    }),
             });
           }}
         />

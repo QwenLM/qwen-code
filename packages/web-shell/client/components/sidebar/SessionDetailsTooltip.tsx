@@ -88,6 +88,14 @@ import { parseInspectableGitHubPr } from '../pr/pr-discussion-utils';
 import { Button } from '../ui/button';
 import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
+import { SessionPrStackHint } from './SessionPrStackHint';
+import {
+  deriveSessionPrStackRetargetContext,
+  useOptionalWorkspaceCatalogSessions,
+  useStackSyncFollowUpHandler,
+  type SessionPrStackRetargetContext,
+  type StackSyncFollowUpHandler,
+} from './session-pr-stack-context';
 import type { SessionPrActionHandlers } from './session-pr-actions';
 import {
   SessionStatusIcon,
@@ -123,6 +131,10 @@ export interface SessionDetailsContentProps {
   childSessionCount?: number;
   /** Full stacked-session chain, bottom → top; hidden when omitted. */
   stack?: SessionStackDetails;
+  /** Optional catalog sessions for stack retarget derivation (defaults to passive catalog cache). */
+  stackSessions?: readonly DaemonSessionSummary[];
+  /** Optional follow-up sender for safe session-side rebase + retarget. */
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: (
@@ -220,6 +232,8 @@ function SessionPrDetailGroup({
   onOpenPrConsole,
   onRefreshPr,
   prActions,
+  stackContext,
+  onSendSyncFollowUp,
   refreshing,
   refreshError,
   actionTabIndex,
@@ -237,6 +251,8 @@ function SessionPrDetailGroup({
   onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
+  stackContext?: SessionPrStackRetargetContext;
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
   refreshing: boolean;
   refreshError?: { url: string; message: string };
   actionTabIndex?: number;
@@ -323,12 +339,14 @@ function SessionPrDetailGroup({
     pr,
     attention,
     prActions,
+    stackContext,
+    onSendSyncFollowUp,
     readOnly,
     actionTabIndex,
     resetSignal,
     onPrUpdated,
     onPrActionCompleted: (action, context) => {
-      if (action === 'auto_merge_disabled') return;
+      if (action === 'auto_merge_disabled' || action === 'retargeted') return;
       void syncSessionPrHandledInEventInbox({
         session,
         prUrl: context?.prUrl ?? pr.url,
@@ -610,6 +628,7 @@ function SessionPrDetailGroup({
           <PrAttentionSignalRow item={primaryItem} />
         </div>
       )}
+      <SessionPrStackHint stackContext={stackContext} prNumber={pr.number} />
       <PrAttentionDetailList
         described={detailDescribed}
         className={styles.sessionDetailsPrAttention}
@@ -639,6 +658,8 @@ export function SessionDetailsContent({
   parentSession,
   childSessionCount,
   stack,
+  stackSessions,
+  onSendSyncFollowUp,
   details,
   readOnly = false,
   onRefreshPr,
@@ -655,6 +676,15 @@ export function SessionDetailsContent({
   const openPrLinks = useAutofixPrOptional()?.openPrLinks;
   const openExternalLink = useExternalLinkOpener();
   const prConsoleContextOpener = usePrConsoleOpener();
+  const contextSendSyncFollowUp = useStackSyncFollowUpHandler();
+  const resolvedSendSyncFollowUp = session.isArchived
+    ? undefined
+    : (onSendSyncFollowUp ?? contextSendSyncFollowUp);
+  const cachedCatalogSessions = useOptionalWorkspaceCatalogSessions(
+    session.workspaceCwd,
+    !readOnly && stackSessions === undefined && (session.prs?.length ?? 0) > 0,
+  );
+  const effectiveStackSessions = stackSessions ?? cachedCatalogSessions;
   const openPrConsole = useMemo(() => {
     if (onOpenPrConsole) return onOpenPrConsole;
     if (!prConsoleContextOpener) return undefined;
@@ -967,6 +997,12 @@ export function SessionDetailsContent({
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
       prActions={prActions}
+      stackContext={deriveSessionPrStackRetargetContext(
+        effectiveStackSessions,
+        session,
+        pr,
+      )}
+      onSendSyncFollowUp={resolvedSendSyncFollowUp}
       refreshing={refreshingPrUrls.has(pr.url)}
       refreshError={refreshError}
       actionTabIndex={actionTabIndex}
@@ -1381,6 +1417,8 @@ interface SessionDetailsTooltipProps {
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
   stack?: SessionStackDetails;
+  stackSessions?: readonly DaemonSessionSummary[];
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -1406,6 +1444,8 @@ export function SessionDetailsTooltip({
   parentSession,
   childSessionCount,
   stack,
+  stackSessions,
+  onSendSyncFollowUp,
   details,
   readOnly = false,
   onRefreshPr,
@@ -1916,6 +1956,8 @@ export function SessionDetailsTooltip({
           parentSession={parentSession}
           childSessionCount={childSessionCount}
           stack={stack}
+          stackSessions={stackSessions}
+          onSendSyncFollowUp={onSendSyncFollowUp}
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}

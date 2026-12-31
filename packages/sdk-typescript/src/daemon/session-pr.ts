@@ -17,6 +17,9 @@ import type {
   DaemonSessionPrMergeMethod,
   DaemonSessionPrMergeOptions,
   DaemonSessionPrMergeResult,
+  DaemonSessionPrRetargetInfo,
+  DaemonSessionPrRetargetOptions,
+  DaemonSessionPrRetargetResult,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
   SessionMetadataResult,
@@ -27,6 +30,7 @@ import {
   isDaemonSessionPrInfo,
   isDaemonSessionPrMergeInfo,
   isDaemonSessionPrMergeMethod,
+  isDaemonSessionPrRetargetInfo,
   isDaemonSessionPrReviewId,
   type SessionMetadataInput,
 } from '@qwen-code/sdk-protocol/session-pr';
@@ -60,6 +64,12 @@ export type DaemonSessionPrArgs = {
     options: DaemonSessionPrEnableAutoMergeOptions,
   ];
   disableAutoMerge: [sessionId: string, prNumber: number];
+  retargetInfo: [sessionId: string, prNumber: number];
+  retarget: [
+    sessionId: string,
+    prNumber: number,
+    options: DaemonSessionPrRetargetOptions,
+  ];
 };
 
 /** Bind or rename the same session in its owning workspace. */
@@ -398,6 +408,75 @@ export async function disableWorkspaceSessionPrAutoMerge(
   );
   return {
     autoMergeDisabled: true,
+    ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
+  };
+}
+
+/** Fetch live base/head/branch metadata for retargeting a bound pull request. */
+export async function getWorkspaceSessionPrRetargetInfo(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+): Promise<DaemonSessionPrRetargetInfo> {
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/retarget-info`,
+    'GET /workspaces/:workspace/session/:id/prs/:number/retarget-info',
+    { mode: 'rest', timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS },
+  );
+  if (!isDaemonSessionPrRetargetInfo(body)) {
+    throw new Error('Daemon returned an invalid PR retarget-info response');
+  }
+  return body;
+}
+
+/** Change a bound pull request's base branch with live expected-base check. */
+export async function retargetWorkspaceSessionPr(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+  options: DaemonSessionPrRetargetOptions,
+): Promise<DaemonSessionPrRetargetResult> {
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/retarget`,
+    'POST /workspaces/:workspace/session/:id/prs/:number/retarget',
+    {
+      method: 'POST',
+      body: {
+        baseBranch: options.baseBranch,
+        expectedBaseRefName: options.expectedBaseRefName,
+      },
+      mode: 'rest',
+      timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS,
+    },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Daemon returned an invalid PR retarget response');
+  }
+  const v = body as Record<string, unknown>;
+  if (
+    v['retargeted'] !== true ||
+    typeof v['previousBaseRefName'] !== 'string' ||
+    typeof v['baseRefName'] !== 'string' ||
+    (v['headRefName'] !== undefined && typeof v['headRefName'] !== 'string')
+  ) {
+    throw new Error('Daemon returned an invalid PR retarget response');
+  }
+  const validatedPr = parseOptionalRefreshedPr(
+    v['pr'],
+    prNumber,
+    'Daemon returned an invalid PR retarget response',
+  );
+  return {
+    retargeted: true,
+    previousBaseRefName: v['previousBaseRefName'],
+    baseRefName: v['baseRefName'],
+    ...(typeof v['headRefName'] === 'string'
+      ? { headRefName: v['headRefName'] }
+      : {}),
     ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
   };
 }

@@ -26,12 +26,15 @@ import {
   extractPrActionErrorMessage,
   type SessionPrMergeHandlers,
 } from './session-pr-actions';
+import type { SessionPrStackRetargetContext } from './session-pr-stack-context';
 
 export interface MergePrDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pr: DaemonSessionPrInfo;
   mergeActions: SessionPrMergeHandlers;
+  stackContext?: SessionPrStackRetargetContext;
+  onOpenRetarget?: () => void;
   /** The panel knows the loaded files belong to another head. */
   headMismatch?: boolean;
   /** Head the panel's decision reports, to compare against merge info. */
@@ -96,6 +99,8 @@ export function MergePrDialog({
   onOpenChange,
   pr,
   mergeActions,
+  stackContext,
+  onOpenRetarget,
   headMismatch = false,
   panelHeadSha,
   onReloadHead,
@@ -559,6 +564,51 @@ export function MergePrDialog({
                 )}
               </div>
             </div>
+
+            {(stackContext?.needsRetargetAfterUpstreamMerge ||
+              stackContext?.targetsOpenUpstreamPr) &&
+              stackContext.upstreamPr &&
+              (data.baseRefName ?? stackContext.baseRefName) &&
+              (data.baseRefName ?? stackContext.baseRefName) ===
+                stackContext.upstreamPr.headRefName?.trim() && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                  data-web-shell-merge-pr-stack-warning={
+                    stackContext.needsRetargetAfterUpstreamMerge
+                      ? 'upstream-merged'
+                      : 'open-upstream'
+                  }
+                >
+                  <span className="[overflow-wrap:anywhere]">
+                    {t(
+                      stackContext.needsRetargetAfterUpstreamMerge
+                        ? 'sidebar.sessionPrMergeUpstreamMergedWarn'
+                        : 'sidebar.sessionPrMergeOpenUpstreamWarn',
+                      {
+                        number: stackContext.upstreamPr.number,
+                        base:
+                          data.baseRefName ?? stackContext.baseRefName ?? '',
+                      },
+                    )}
+                  </span>
+                  {onOpenRetarget && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 shrink-0 px-2 text-xs max-md:min-h-11"
+                      data-web-shell-merge-pr-open-retarget=""
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        onOpenChange(false);
+                        onOpenRetarget();
+                      }}
+                    >
+                      {t('sidebar.sessionPrRetarget')}
+                    </Button>
+                  )}
+                </div>
+              )}
 
             {data.autoMergeRequest && (
               <div

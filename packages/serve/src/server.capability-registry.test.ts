@@ -106,6 +106,8 @@ describe('createServeApp', () => {
           feature === 'session_message_deletion' ||
           feature === 'session_pr_actions' ||
           feature === 'session_pr_merge' ||
+          feature === 'session_pr_retarget' ||
+          feature === 'workspace_github_pr_retarget' ||
           feature === 'scheduled_task_webhooks'
         ) {
           expect(predicate({ hostedHarness: true })).toBe(false);

@@ -1,0 +1,308 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionPr } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import { getAdvertisedServeFeatures } from '../capabilities.js';
+import { sendBridgeError } from '../server/error-response.js';
+import type { RefreshBoundSessionPrResult } from '../server/session-pr-refresh.js';
+import {
+  createWorkspaceGenerationGuard,
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
+import { resolveTrustedRuntime } from '../workspace-route-runtime.js';
+import { registerSessionPrRetargetRoutes } from './session-pr-retarget-route.js';
+
+function createRuntimeWithDirs(
+  rootDir: string,
+  name: string,
+  primary: boolean,
+  trusted: boolean,
+  generationClosed = false,
+): WorkspaceRuntime {
+  const workspaceCwd = path.join(rootDir, name, 'repo');
+  const runtimeBaseDir = path.join(rootDir, name, 'runtime');
+  fs.mkdirSync(workspaceCwd, { recursive: true });
+  fs.mkdirSync(runtimeBaseDir, { recursive: true });
+  const bridge = {
+    markSessionCatalogChanged: vi.fn(),
+  } as unknown as AcpSessionBridge;
+  const generationGuard = createWorkspaceGenerationGuard();
+  if (generationClosed) {
+    generationGuard.close();
+  }
+  return {
+    workspaceId: randomUUID(),
+    workspaceCwd,
+    sessionRuntimeBaseDir: runtimeBaseDir,
+    primary,
+    trusted,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: { PATH: process.env['PATH'], CUSTOM_WS: name },
+    },
+    bridge,
+    generationGuard,
+  } as unknown as WorkspaceRuntime;
+}
+
+function seedSessionWithPrs(
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  prs: Array<Omit<SessionPr, 'createdAt'> & { createdAt?: string }>,
+): void {
+  const service = createWorkspaceRuntimeSessionService(runtime);
+  const prPath = service.getPrSessionPathForArchiveState(sessionId, 'active');
+  const chatsDir = path.dirname(prPath);
+  fs.mkdirSync(chatsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(chatsDir, `${sessionId}.jsonl`),
+    `${JSON.stringify({
+      uuid: '00000000-0000-4000-8000-000000000001',
+      parentUuid: null,
+      sessionId,
+      cwd: runtime.workspaceCwd,
+      type: 'user',
+      timestamp: '2026-12-31T00:00:00Z',
+    })}\n`,
+    'utf8',
+  );
+  const normalizedPrs: SessionPr[] = prs.map((pr) => ({
+    ...pr,
+    createdAt: pr.createdAt ?? '2026-12-31T00:00:00Z',
+  }));
+  fs.writeFileSync(prPath, JSON.stringify({ prs: normalizedPrs }), 'utf8');
+}
+
+describe('session-pr-retarget-route', () => {
+  const sessionId = '11111111-1111-4111-8111-111111111111';
+  let tmpRoot: string;
+
+  beforeEach(() => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'session-pr-retarget-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  function createApp(options: {
+    runtimes: WorkspaceRuntime[];
+    getRetargetInfo?: Parameters<
+      typeof registerSessionPrRetargetRoutes
+    >[1]['getRetargetInfo'];
+    retargetPr?: Parameters<
+      typeof registerSessionPrRetargetRoutes
+    >[1]['retargetPr'];
+    isAllowedHost?: Parameters<
+      typeof registerSessionPrRetargetRoutes
+    >[1]['isAllowedHost'];
+    sessionPrRefreshBound?: (
+      selected: WorkspaceRuntime,
+      id: string,
+      number: number,
+    ) => Promise<RefreshBoundSessionPrResult>;
+  }) {
+    const registry = createWorkspaceRegistry(options.runtimes);
+    const app = express();
+    app.use(express.json());
+    if (options.sessionPrRefreshBound) {
+      app.locals['sessionPrRefreshBound'] = options.sessionPrRefreshBound;
+    }
+    const mutateCalls: Array<{ strict?: boolean }> = [];
+    registerSessionPrRetargetRoutes(app, {
+      mutate: (opts?: { strict?: boolean }) => {
+        mutateCalls.push(opts ?? {});
+        return (_req, _res, next) => next();
+      },
+      requireTrustedRuntimeForWorkspaceRoute: (req, res) =>
+        resolveTrustedRuntime(registry, req, res),
+      sendBridgeError,
+      getRetargetInfo: options.getRetargetInfo,
+      retargetPr: options.retargetPr,
+      isAllowedHost: options.isAllowedHost ?? (async () => true),
+      refreshBootWaitMs: 0,
+    });
+    return { app, mutateCalls };
+  }
+
+  it('advertises session_pr_retarget outside hostedHarness and executionSandbox', () => {
+    expect(getAdvertisedServeFeatures()).toContain('session_pr_retarget');
+    expect(
+      getAdvertisedServeFeatures('v1', { hostedHarness: true }),
+    ).not.toContain('session_pr_retarget');
+    expect(
+      getAdvertisedServeFeatures('v1', { executionSandboxEnabled: true }),
+    ).not.toContain('session_pr_retarget');
+  });
+
+  it('serves live retarget-info for a bound open PR and rejects untrusted workspaces', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    const untrusted = createRuntimeWithDirs(tmpRoot, 'untrusted', false, false);
+    seedSessionWithPrs(primary, sessionId, [
+      {
+        number: 102,
+        url: 'https://github.com/QwenLM/qwen-code/pull/102',
+        state: 'open',
+        headRefName: 'feat/child',
+        baseRefName: 'feat/parent',
+      },
+    ]);
+    const getRetargetInfo = vi.fn(async () => ({
+      kind: 'ok' as const,
+      state: 'open' as const,
+      isDraft: false,
+      isCrossRepository: false,
+      title: 'Stacked child PR',
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+      defaultBranch: 'main',
+      branches: ['main', 'feat/parent'],
+      viewerLogin: 'wenshao',
+      viewerCanUpdate: true,
+    }));
+    const { app, mutateCalls } = createApp({
+      runtimes: [primary, untrusted],
+      getRetargetInfo,
+    });
+    expect(mutateCalls).toEqual([{ strict: true }]);
+
+    const okRes = await request(app).get(
+      `/workspaces/${encodeURIComponent(primary.workspaceCwd)}/session/${sessionId}/prs/102/retarget-info`,
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.body).toMatchObject({
+      state: 'open',
+      baseRefName: 'feat/parent',
+      defaultBranch: 'main',
+      branches: ['main', 'feat/parent'],
+    });
+
+    const untrustedRes = await request(app).get(
+      `/workspaces/${encodeURIComponent(untrusted.workspaceCwd)}/session/${sessionId}/prs/102/retarget-info`,
+    );
+    expect(untrustedRes.status).toBe(403);
+  });
+
+  it('retargets a bound PR, refreshes sidecar best-effort, and maps 409 pr_base_mismatch', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    seedSessionWithPrs(primary, sessionId, [
+      {
+        number: 102,
+        url: 'https://github.com/QwenLM/qwen-code/pull/102',
+        state: 'open',
+        headRefName: 'feat/child',
+        baseRefName: 'feat/parent',
+      },
+    ]);
+    const refreshedPr: Omit<SessionPr, 'createdAt'> = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open',
+      headRefName: 'feat/child',
+      baseRefName: 'main',
+    };
+    const retargetPr = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'ok' as const,
+        retargeted: true as const,
+        previousBaseRefName: 'feat/parent',
+        baseRefName: 'main',
+        headRefName: 'feat/child',
+      })
+      .mockResolvedValueOnce({
+        kind: 'error' as const,
+        reason: 'base_mismatch' as const,
+        message: 'Pull request base branch changed on GitHub.',
+      });
+    const sessionPrRefreshBound = vi.fn(async () => ({
+      kind: 'ok' as const,
+      pr: refreshedPr,
+    }));
+    const { app } = createApp({
+      runtimes: [primary],
+      retargetPr,
+      sessionPrRefreshBound,
+    });
+
+    const okRes = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(primary.workspaceCwd)}/session/${sessionId}/prs/102/retarget`,
+      )
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body).toEqual({
+      retargeted: true,
+      previousBaseRefName: 'feat/parent',
+      baseRefName: 'main',
+      headRefName: 'feat/child',
+      pr: refreshedPr,
+    });
+    expect(sessionPrRefreshBound).toHaveBeenCalledWith(primary, sessionId, 102);
+
+    const conflictRes = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(primary.workspaceCwd)}/session/${sessionId}/prs/102/retarget`,
+      )
+      .send({ baseBranch: 'release/2.0', expectedBaseRefName: 'feat/parent' });
+    expect(conflictRes.status).toBe(409);
+    expect(conflictRes.body.code).toBe('pr_base_mismatch');
+  });
+
+  it('rejects unknown fields, identical base, invalid branch names, and merged PRs', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    seedSessionWithPrs(primary, sessionId, [
+      {
+        number: 102,
+        url: 'https://github.com/QwenLM/qwen-code/pull/102',
+        state: 'open',
+      },
+      {
+        number: 101,
+        url: 'https://github.com/QwenLM/qwen-code/pull/101',
+        state: 'merged',
+      },
+    ]);
+    const retargetPr = vi.fn();
+    const { app } = createApp({ runtimes: [primary], retargetPr });
+    const base = `/workspaces/${encodeURIComponent(primary.workspaceCwd)}/session/${sessionId}/prs`;
+
+    const unknownField = await request(app).post(`${base}/102/retarget`).send({
+      baseBranch: 'main',
+      expectedBaseRefName: 'feat/parent',
+      extra: true,
+    });
+    expect(unknownField.status).toBe(400);
+
+    const sameBase = await request(app)
+      .post(`${base}/102/retarget`)
+      .send({ baseBranch: 'main', expectedBaseRefName: 'main' });
+    expect(sameBase.status).toBe(400);
+
+    const badRef = await request(app)
+      .post(`${base}/102/retarget`)
+      .send({ baseBranch: '--bad', expectedBaseRefName: 'feat/parent' });
+    expect(badRef.status).toBe(400);
+
+    const merged = await request(app)
+      .post(`${base}/101/retarget`)
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' });
+    expect(merged.status).toBe(409);
+    expect(merged.body.code).toBe('pr_terminal');
+    expect(retargetPr).not.toHaveBeenCalled();
+  });
+});

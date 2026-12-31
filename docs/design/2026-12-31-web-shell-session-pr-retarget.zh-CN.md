@@ -1,0 +1,100 @@
+# Web Shell 会话 PR 弹窗堆叠 PR Retarget 支持设计
+
+[English](2026-12-31-web-shell-session-pr-retarget.md) | [简体中文](2026-12-31-web-shell-session-pr-retarget.zh-CN.md)
+
+状态：提案 / 实施中（2026-12-31）
+
+## 问题陈述
+
+Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层中的 Stack 链展示、PR 详情控制台中的分层 Diff 对比，以及上游合并后挂载在上游会话顶栏的 `SessionStackSyncCard`。但在会话 PR 信息弹窗和写操作层面，仍存在三处明显断点：
+
+1. **下游视角盲区：** `SessionStackSyncCard` 锚定在**上游**会话顶栏。当用户停留在**下游**会话，或在侧栏/总览点开下游 PR 信息弹窗（`SessionDetailsContent`）时，既看不到“上游 PR 已合入”或“当前 PR 仍指向非默认堆叠分支”，也无法就地发起同步或改基。
+2. **合并防呆缺口：** `SessionPrActionControls` 与 `MergePrDialog` 未提示当前 PR 的 `baseRefName` 正指向同工作区另一个仍在 open 的上游 PR 分支（容易误把改动合进特性分支而非默认分支），也未提示上游已合入但尚未 retarget 的状态。
+3. **缺少直接改 Base 的后端原语：** Core、Daemon 与 SDK 已支持 Merge、Auto-merge、Update branch、Dismiss review、Review、Labels、Close/Reopen/Draft，但唯独缺少修改 PR 目标分支（`PATCH /pulls/{number}`）的 API。当本地已经完成 rebase（或上游采用普通 merge commit，或建 PR 时选错了 base）时，用户被迫跳去 GitHub 网页，或唤醒一轮 Agent 对话只为执行 `gh pr edit --base`。
+
+## 目标
+
+- 在会话 PR 信息浮层（`SessionDetailsContent`）中展示非默认堆叠目标分支与 `upstream-merged-retarget` 信号，同时确保指向默认分支的普通 PR **零额外视觉噪音**。
+- 在 `MergePrDialog` 中增加堆叠防呆提示（指向 open 上游 PR 分支或已合并上游分支时给出清晰警示，并在合并上游 PR 后给出非阻塞的下游受影响 PR 轻量提醒，不做自动级联）。
+- 提供统一的 `RetargetPrDialog`，显式区分两条执行路径：
+  - **路径 A — 同步并改目标分支（交由当前会话执行，上游已合并时默认推荐）：** 向当前下游会话发送安全的结构化同步指令，由 Agent 检查工作区、`fetch`、`rebase --onto` 新基线、核验后再经人工确认推送与改基，避免 Squash/Rebase 合入带来的冲突炸弹。
+  - **路径 B — 仅修改 GitHub PR 目标分支（直接调用 Daemon API）：** 经 `expectedBaseRefName` 乐观并发校验后执行 `PATCH repos/{owner}/{repo}/pulls/{number}`，完成后立即刷新绑定 PR 的 sidecar 与工作区缓存。
+- 在 `SessionPrActionControls` 中按条件露出 `Retarget…`（仅堆叠或待改基 PR 出现），并在维护者 `PrDecisionConsole` / `PrPanelView` 中为 open/draft PR 提供常驻 `Change base…` 入口。
+
+## 非目标
+
+- 不在上游 PR 合并后自动级联 retarget、自动 rebase 或自动 force-push。所有提交历史改写与远端目标分支变更均保持显式且需人工确认。
+- 不在紧凑的悬停 Popover 中内嵌复杂分支选择下拉框；全部选择与确认均在独立的 `RetargetPrDialog` 中完成。
+- 不为 Managed 模式补齐本地 Daemon 的 GitHub 写操作对等（`session_pr_retarget` 与 `workspace_github_pr_retarget` 仅限本地 Daemon，在 `hostedHarness` 与 `executionSandbox` 下均不广播）。
+
+## 架构方案
+
+### 1. Core GitHub 原语（`packages/core/src/utils/github-pr-retarget.ts`）
+
+- `isValidGitHubBaseBranchName(raw)`：严格校验分支名格式（长度 `1..255`，拒绝控制字符、空白、`~ ^ : ? * [ \`、`..`、`@{`、以 `-`/`.`/`/` 开头、以 `.`/`/`/`.lock` 结尾、`//`、`@` 与 `HEAD`）。
+- `fetchGitHubPullRequestRetargetInfo(url, cwd, options)`：单次有界 GraphQL 查询，返回 `state`、`isDraft`、`title`、`headSha`、`headRefName`、`baseRefName`、`defaultBranch`、最多 50 个仓库分支名（按字母序并将 `defaultBranch` 置顶）、`branchesTruncated`、`viewerLogin`、`viewerCanUpdate`。
+- `retargetGitHubPullRequestBase(url, cwd, options)`：
+  - 校验 URL、`cwd`、`baseBranch`、`expectedBaseRefName`，拒绝空操作（`baseBranch === expectedBaseRefName`）。
+  - 因 GitHub REST `PATCH /pulls/{number}` 不支持原子 `expected_base` 字段，在发起 `PATCH` 前先做一次实时 GraphQL 预检（`state`、`headRefName`、`baseRefName`、`isCrossRepository`）：
+    - 非 open PR 返回 `unprocessable`；
+    - 实时 `baseRefName !== expectedBaseRefName` 返回 `base_mismatch`（映射为 HTTP `409` / `pr_base_mismatch`）；
+    - 同仓 PR 且 `baseBranch === liveHeadRefName` 返回 `invalid_input`。
+  - 通过 `execFile`（无 shell 拼接）执行 `gh api --method PATCH ... repos/{owner}/{repo}/pulls/{number} -f base=<baseBranch>`，返回确认后的 `previousBaseRefName` 与 `baseRefName`。
+
+### 2. Daemon 能力位、路由与所有权归属
+
+新增两个条件能力位（`since: 'v1'`），均受 `toggles.hostedHarness !== true` 门控、加入 `EXECUTION_SANDBOX_SUPPRESSED_FEATURES`，并在 `capability-parity.ts` 中标记为 `NO_MANAGED_EQUIVALENT`：
+
+- **`session_pr_retarget`** — `selected-runtime`、受信任工作区、会话绑定 PR 作用域路由（`packages/serve/src/routes/session-pr-retarget-route.ts`）：
+  - `GET /workspaces/:workspace/session/:id/prs/:number/retarget-info`
+  - `POST /workspaces/:workspace/session/:id/prs/:number/retarget`
+  - 强制受信任工作区校验、当前会话绑定的非终态 GitHub PR 解析、host 白名单、generation guard、abort scope，并在 `POST` 上执行 `deps.mutate({ strict: true })`。改基成功后尽力调用 `refreshBoundPrBestEffort` 刷新绑定 PR sidecar 并在响应中返回最新 `pr`。
+- **`workspace_github_pr_retarget`** — `selected-runtime`、受信任工作区、工作区作用域 PR 路由（`packages/serve/src/routes/workspace-github-pr-retarget.ts`）：
+  - `GET /workspaces/:workspace/github/prs/:number/retarget-info`
+  - `POST /workspaces/:workspace/github/prs/:number/retarget`
+  - 强制受信任工作区校验、`resolveWorkspacePullRequestUrl`、选择器 host 白名单、generation guard、abort scope，并在 `POST` 上执行 `deps.mutate({ strict: true })`。改基成功后触发 `onPrMutated`（失效 decision、列表、讨论及文件 Diff 缓存）。
+
+### 3. Protocol 与 SDK（`packages/sdk-protocol`、`packages/sdk-typescript`）
+
+- 导出 `SESSION_PR_RETARGET_CAPABILITY` 与 `WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY`。
+- 在 `packages/sdk-protocol` 中新增运行期守卫 `isDaemonSessionPrRetargetInfo`。
+- 在 `WorkspaceHandle` 暴露会话级方法（`getSessionPrRetargetInfo`、`retargetSessionPr`），并新增工作区级辅助方法（`getWorkspaceGitHubPrRetargetInfo`、`retargetWorkspaceGitHubPr`）。
+
+### 4. Web Shell 界面与堆叠上下文
+
+- **`session-pr-stack-context.ts`**：
+  - 通过 `StackSyncFollowUpContext` 将 `App.tsx` 中的 `sendStackSyncFollowUp` 透传给深层会话 PR 浮层，避免逐层传参。
+  - `deriveSessionPrStackRetargetContext(sessions, session, pr)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`。
+  - 在 `SessionDetailsContent` 中通过被动读取目录缓存（`autoLoad: false`）获取当前工作区会话页，打开浮层绝不新增额外轮询。
+- **`SessionPrStackHint.tsx` 与 `SessionPrActionControls.tsx`**：
+  - 仅在活跃的堆叠 PR 上渲染紧凑的 `base: <branch>` / “上游 #N 已合入，需改目标分支”提示（普通指向默认分支的 PR 直接返回 `null`）。
+  - 仅当处于堆叠或待改基态（且具备 API 改基或会话同步任一能力）时露出 `Retarget…` 按钮。
+  - `RetargetPrDialog` 打开期间通过 `data-web-shell-session-pr-action-open="true"` 保活悬停浮层。
+- **`RetargetPrDialog.tsx`**：
+  - 当具备当前会话同步能力时提供显式双路径切换：
+    1. **同步并改目标分支（交由当前会话）**（`needsRetargetAfterUpstreamMerge` 时默认选中）：预览并向当前下游会话发送安全的 rebase + retarget 同步指令；即使面对未升级 `session_pr_retarget` 的旧版 Daemon 仍可正常降级工作。
+    2. **仅修改 GitHub PR 目标分支（直接 API）**：支持优先推荐分支选择、已拉取分支列表选择，以及在分支截断或需要其他远端分支时手动输入自定义分支名；显式提示不会 rebase 本地提交，携带 `expectedBaseRefName` 并在遇到 `409 pr_base_mismatch` 时提示重新加载最新状态。
+- **`MergePrDialog.tsx`**：
+  - 当目标分支指向同工作区 open 上游 PR 或已合入待 retarget 的上游分支时展示堆叠防呆提示（可用时附带直达 `RetargetPrDialog` 的快捷入口）。
+  - 合并完成后，若工作区目录中已知存在以该分支为 base 的开放下游 PR，在成功反馈区给出非阻塞的下游受影响 PR 轻量提示。
+- **`PrDecisionConsole.tsx` 与 `PrPanelView.tsx`**：
+  - 当 Daemon 广播 `workspace_github_pr_retarget` 且 PR 为 open/draft 时，提供 `Change base…` 按钮打开 `RetargetPrDialog`（直连 API 模式），改基完成后自动刷新决策台、文件列表与分层 Diff 链接。
+
+## 设计决策与约束
+
+- **为何先做实时预检而非盲调 `PATCH`？** GitHub REST 更新 PR 接口不提供原子 `expected_base` 字段。在 `PATCH` 前实时校验 `baseRefName` 可防止陈旧快照静默覆盖 GitHub 自动删分支触发的自动 retarget 或他人并发修改。
+- **为何在 `upstream-merged-retarget` 场景默认推荐会话同步路径？** 采用 Squash/Rebase 合入策略的仓库（包括 `QwenLM/qwen-code`）在合入后会改写提交 SHA；若不先 rebase 就直接改 GitHub base，会立刻造成冲突与重复 diff。
+- **体积与文件行数治理约束：**
+  - 全部新增文案集中在 `session-stack-lifecycle-messages.ts` 覆盖 6 种语言（`en`、`zh`、`zh-TW`、`ja`、`ru`、`ar`），该模块已在 `vite.lib.config.ts` 中配置 transcript stub，确保导出 HTML 渲染器 JS 体积增量为 `0 B`。
+  - 新增逻辑落在兄弟模块（`github-pr-retarget.ts`、`session-pr-retarget-route.ts`、`workspace-github-pr-retarget.ts`、`session-pr-stack-context.ts`、`SessionPrStackHint.tsx`、`RetargetPrDialog.tsx`），将既有大文件的净增行数压至最低。
+
+## 验证计划与验收标准
+
+1. **Core 单元测试**（`github-pr-retarget.test.ts`）：分支名合法性校验、GraphQL `retarget-info` 解析与默认分支置顶、`base_mismatch` 检出、同仓 `head === base` 拦截、终态 PR 拦截及 `PATCH` 参数安全性。
+2. **Serve 路由与契约测试**（`session-pr-retarget-route.test.ts`、`workspace-github-pr-retarget.test.ts`、`capabilities-docs-contract.test.ts`、`capability-parity.test.ts`、`server.capability-registry.test.ts`、`rest-integration-docs-contract.test.ts`、`execution-sandbox/guards.test.ts`）：受信任工作区隔离、strict mutation、host 白名单、`409 pr_base_mismatch`、sidecar 刷新与缓存失效、以及能力广播/排除不变量。
+3. **SDK 与 Web Shell 测试**（`RetargetPrDialog.test.tsx`、`session-pr-stack-context.test.ts`、`SessionPrActionControls` / `MergePrDialog` / `PrDecisionConsole` / `i18n.stack.test.ts`）：
+   - 普通指向默认分支的 PR 不出现多余堆叠提示或 `Retarget…` 按钮；
+   - 堆叠 / `upstream-merged-retarget` PR 显示基线提示与 `Retarget…`，上游已合入时默认选中安全同步路径，并支持带 `expectedBaseRefName` 与 409 恢复的直接改基；
+   - `MergePrDialog` 对指向 open/merged 上游分支给出防呆警示，合并后在存在开放下游 PR 时展示非阻塞提醒；
+   - `PrDecisionConsole` 按 `workspace_github_pr_retarget` 门控露出 `Change base…`。
+4. **全仓构建、类型检查、Lint 与真实本地 Daemon 端到端验证**：启动真实 `qwen serve` 并配合 fake `gh` shim，验证真实 HTTP `GET /retarget-info`、`POST /retarget`、`409 pr_base_mismatch` 与能力位端到端链路。

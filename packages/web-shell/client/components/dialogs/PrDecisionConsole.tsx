@@ -7,15 +7,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
+  WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY,
   changeWorkspaceGitHubPrState,
   disableWorkspaceGitHubPrAutoMerge,
   dismissWorkspaceGitHubPrReview,
   enableWorkspaceGitHubPrAutoMerge,
   fetchWorkspaceGitHubPrDecision,
   getWorkspaceGitHubPrMergeInfo,
+  getWorkspaceGitHubPrRetargetInfo,
   listWorkspaceGitHubPrBlockingReviews,
   mergeWorkspaceGitHubPr,
   rerunWorkspaceGitHubPrFailedChecks,
+  retargetWorkspaceGitHubPr,
   submitWorkspaceGitHubPrReview,
   updateWorkspaceGitHubPrBranch,
   updateWorkspaceGitHubPrLabels,
@@ -55,10 +58,12 @@ import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { DismissPrReviewDialog } from '../sidebar/DismissPrReviewDialog';
 import { MergePrDialog } from '../sidebar/MergePrDialog';
+import { RetargetPrDialog } from '../sidebar/RetargetPrDialog';
 import {
   extractPrActionErrorMessage,
   type SessionPrActionHandlers,
   type SessionPrMergeHandlers,
+  type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
 import { SubmitPrReviewDialog } from './SubmitPrReviewDialog';
 import styles from './PrDecisionConsole.module.css';
@@ -274,6 +279,10 @@ export function PrDecisionConsole({
   const actionsSupported =
     capabilities?.features?.includes(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY) ===
     true;
+  const retargetSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY,
+    ) === true;
 
   const [response, setResponse] =
     useState<DaemonGitHubPrDecisionResponse | null>(null);
@@ -288,6 +297,7 @@ export function PrDecisionConsole({
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const [dismissDialogOpen, setDismissDialogOpen] = useState(false);
+  const [retargetDialogOpen, setRetargetDialogOpen] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [labelsEditorOpen, setLabelsEditorOpen] = useState(false);
   const [newLabelInput, setNewLabelInput] = useState('');
@@ -420,6 +430,27 @@ export function PrDecisionConsole({
           client,
           workspaceCwd,
           pr.number,
+          selector,
+        ),
+    }),
+    [client, workspaceCwd, pr.number, selector],
+  );
+
+  const retargetHandlers = useMemo<SessionPrRetargetHandlers>(
+    () => ({
+      getRetargetInfo: () =>
+        getWorkspaceGitHubPrRetargetInfo(
+          client,
+          workspaceCwd,
+          pr.number,
+          selector,
+        ),
+      retarget: (_p, options) =>
+        retargetWorkspaceGitHubPr(
+          client,
+          workspaceCwd,
+          pr.number,
+          options,
           selector,
         ),
     }),
@@ -578,6 +609,7 @@ export function PrDecisionConsole({
   const canChangeState =
     actionsSupported && canWrite && decision.state !== 'merged';
   const canEditLabels = actionsSupported && canTriage;
+  const canRetarget = retargetSupported && isOpenOrDraft;
 
   const gateTone = mergeGateTone(decision.mergeStateStatus, decision.mergeable);
   const gatePillClass =
@@ -1197,257 +1229,269 @@ export function PrDecisionConsole({
           </form>
         )}
 
-        {actionsSupported &&
+        {((actionsSupported &&
           (canSubmitReview ||
             canMerge ||
             canDismiss ||
             canUpdateBranch ||
             canRerunCi ||
-            canChangeState) && (
-            <div
-              className={styles.actionBar}
-              data-testid="pr-decision-action-bar"
-            >
-              {canSubmitReview && (
-                <button
-                  type="button"
-                  className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
-                  disabled={busyAction !== null}
-                  data-testid="pr-decision-review-btn"
-                  onClick={() => setReviewDialogOpen(true)}
-                >
-                  <CheckCircle2Icon size={14} aria-hidden="true" />
-                  <span>{t('prDecision.actions.review')}</span>
-                </button>
-              )}
-              {canMerge && (
-                <button
-                  type="button"
-                  className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
-                  disabled={busyAction !== null}
-                  data-testid="pr-decision-merge-btn"
-                  onClick={() => setMergeDialogOpen(true)}
-                >
-                  <GitMergeIcon size={14} aria-hidden="true" />
-                  <span>{t('prDecision.actions.merge')}</span>
-                </button>
-              )}
-              {canDismiss && (
-                <button
-                  type="button"
-                  className={styles.actionBtn}
-                  disabled={busyAction !== null}
-                  data-testid="pr-decision-dismiss-btn"
-                  onClick={() => setDismissDialogOpen(true)}
-                >
-                  <ShieldCheckIcon size={14} aria-hidden="true" />
-                  <span>{t('prDecision.actions.dismiss')}</span>
-                </button>
-              )}
-              {canUpdateBranch && (
-                <button
-                  type="button"
-                  className={styles.actionBtn}
-                  disabled={busyAction !== null}
-                  data-testid="pr-decision-update-branch-btn"
-                  onClick={() => {
-                    if (!decision.headSha) return;
-                    const expectedHeadSha = decision.headSha;
-                    void runDirectAction('update-branch', async () => {
-                      await updateWorkspaceGitHubPrBranch(
-                        client,
-                        workspaceCwd,
-                        pr.number,
-                        { expectedHeadSha },
-                        selector,
-                      );
-                      return t('prDecision.actions.branchUpdated');
-                    });
-                  }}
-                >
-                  <GitBranchIcon size={14} aria-hidden="true" />
-                  <span>
-                    {busyAction === 'update-branch'
-                      ? t('prDecision.actions.updatingBranch')
-                      : t('prDecision.actions.updateBranch')}
-                  </span>
-                </button>
-              )}
-              {canRerunCi && (
-                <button
-                  type="button"
-                  className={styles.actionBtn}
-                  disabled={busyAction !== null}
-                  data-testid="pr-decision-rerun-ci-btn"
-                  onClick={() => {
-                    if (!decision.headSha) return;
-                    const expectedHeadSha = decision.headSha;
-                    const requestedRunIds = rerunnableFailedRunIds.slice(0, 10);
-                    const notQueuedCount =
-                      rerunnableFailedRunIds.length - requestedRunIds.length;
-                    void runDirectAction('rerun-ci', async () => {
-                      const res = await rerunWorkspaceGitHubPrFailedChecks(
-                        client,
-                        workspaceCwd,
-                        pr.number,
-                        {
-                          expectedHeadSha,
-                          runIds: requestedRunIds,
-                        },
-                        selector,
-                      );
-                      if (res.failedRuns.length > 0) {
-                        const detail = res.failedRuns[0]?.message;
-                        let text = t('prDecision.actions.rerunFailed', {
-                          count: res.failedRuns.length,
-                        });
-                        if (res.rerunRunIds.length > 0) {
-                          text += ` ${t('prDecision.actions.rerunQueued', {
-                            count: res.rerunRunIds.length,
-                          })}`;
-                        }
-                        if (notQueuedCount > 0) {
-                          text += ` ${t(
-                            'prDecision.actions.rerunMoreNotQueued',
-                            { count: notQueuedCount },
-                          )}`;
-                        }
-                        return {
-                          kind: 'error' as const,
-                          text: `${text}${detail ? ` ${detail}` : ''}`,
-                        };
-                      }
-                      if (res.rerunRunIds.length === 0) {
-                        return {
-                          kind: 'error' as const,
-                          text: t('prDecision.actions.rerunFailed', {
-                            count: res.skippedRunIds.length || 1,
-                          }),
-                        };
-                      }
-                      let text = t('prDecision.actions.rerunQueued', {
-                        count: res.rerunRunIds.length,
+            canChangeState)) ||
+          canRetarget) && (
+          <div
+            className={styles.actionBar}
+            data-testid="pr-decision-action-bar"
+          >
+            {canSubmitReview && (
+              <button
+                type="button"
+                className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-review-btn"
+                onClick={() => setReviewDialogOpen(true)}
+              >
+                <CheckCircle2Icon size={14} aria-hidden="true" />
+                <span>{t('prDecision.actions.review')}</span>
+              </button>
+            )}
+            {canMerge && (
+              <button
+                type="button"
+                className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-merge-btn"
+                onClick={() => setMergeDialogOpen(true)}
+              >
+                <GitMergeIcon size={14} aria-hidden="true" />
+                <span>{t('prDecision.actions.merge')}</span>
+              </button>
+            )}
+            {canDismiss && (
+              <button
+                type="button"
+                className={styles.actionBtn}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-dismiss-btn"
+                onClick={() => setDismissDialogOpen(true)}
+              >
+                <ShieldCheckIcon size={14} aria-hidden="true" />
+                <span>{t('prDecision.actions.dismiss')}</span>
+              </button>
+            )}
+            {canUpdateBranch && (
+              <button
+                type="button"
+                className={styles.actionBtn}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-update-branch-btn"
+                onClick={() => {
+                  if (!decision.headSha) return;
+                  const expectedHeadSha = decision.headSha;
+                  void runDirectAction('update-branch', async () => {
+                    await updateWorkspaceGitHubPrBranch(
+                      client,
+                      workspaceCwd,
+                      pr.number,
+                      { expectedHeadSha },
+                      selector,
+                    );
+                    return t('prDecision.actions.branchUpdated');
+                  });
+                }}
+              >
+                <GitBranchIcon size={14} aria-hidden="true" />
+                <span>
+                  {busyAction === 'update-branch'
+                    ? t('prDecision.actions.updatingBranch')
+                    : t('prDecision.actions.updateBranch')}
+                </span>
+              </button>
+            )}
+            {canRetarget && (
+              <button
+                type="button"
+                className={styles.actionBtn}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-retarget-btn"
+                onClick={() => setRetargetDialogOpen(true)}
+              >
+                <GitBranchIcon size={14} aria-hidden="true" />
+                <span>{t('prDecision.actions.changeBase')}</span>
+              </button>
+            )}
+            {canRerunCi && (
+              <button
+                type="button"
+                className={styles.actionBtn}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-rerun-ci-btn"
+                onClick={() => {
+                  if (!decision.headSha) return;
+                  const expectedHeadSha = decision.headSha;
+                  const requestedRunIds = rerunnableFailedRunIds.slice(0, 10);
+                  const notQueuedCount =
+                    rerunnableFailedRunIds.length - requestedRunIds.length;
+                  void runDirectAction('rerun-ci', async () => {
+                    const res = await rerunWorkspaceGitHubPrFailedChecks(
+                      client,
+                      workspaceCwd,
+                      pr.number,
+                      {
+                        expectedHeadSha,
+                        runIds: requestedRunIds,
+                      },
+                      selector,
+                    );
+                    if (res.failedRuns.length > 0) {
+                      const detail = res.failedRuns[0]?.message;
+                      let text = t('prDecision.actions.rerunFailed', {
+                        count: res.failedRuns.length,
                       });
+                      if (res.rerunRunIds.length > 0) {
+                        text += ` ${t('prDecision.actions.rerunQueued', {
+                          count: res.rerunRunIds.length,
+                        })}`;
+                      }
                       if (notQueuedCount > 0) {
                         text += ` ${t('prDecision.actions.rerunMoreNotQueued', {
                           count: notQueuedCount,
                         })}`;
                       }
-                      return text;
+                      return {
+                        kind: 'error' as const,
+                        text: `${text}${detail ? ` ${detail}` : ''}`,
+                      };
+                    }
+                    if (res.rerunRunIds.length === 0) {
+                      return {
+                        kind: 'error' as const,
+                        text: t('prDecision.actions.rerunFailed', {
+                          count: res.skippedRunIds.length || 1,
+                        }),
+                      };
+                    }
+                    let text = t('prDecision.actions.rerunQueued', {
+                      count: res.rerunRunIds.length,
                     });
-                  }}
-                >
-                  <RotateCwIcon size={14} aria-hidden="true" />
-                  <span>
-                    {busyAction === 'rerun-ci'
-                      ? t('prDecision.actions.rerunningCi')
-                      : t('prDecision.actions.rerunCi')}
-                  </span>
-                </button>
-              )}
-              {canChangeState && isOpenOrDraft && (
-                <button
-                  type="button"
-                  className={styles.actionBtn}
-                  disabled={busyAction !== null}
-                  data-testid="pr-decision-draft-toggle-btn"
-                  onClick={() => {
-                    const action = decision.isDraft ? 'ready' : 'draft';
-                    void runDirectAction(`state:${action}`, async () => {
-                      await changeWorkspaceGitHubPrState(
-                        client,
-                        workspaceCwd,
-                        pr.number,
-                        { action },
-                        selector,
-                      );
-                      return t('prDecision.actions.stateUpdated');
-                    });
-                  }}
-                >
-                  {decision.isDraft ? (
-                    <GitPullRequestIcon size={14} aria-hidden="true" />
-                  ) : (
-                    <GitPullRequestDraftIcon size={14} aria-hidden="true" />
+                    if (notQueuedCount > 0) {
+                      text += ` ${t('prDecision.actions.rerunMoreNotQueued', {
+                        count: notQueuedCount,
+                      })}`;
+                    }
+                    return text;
+                  });
+                }}
+              >
+                <RotateCwIcon size={14} aria-hidden="true" />
+                <span>
+                  {busyAction === 'rerun-ci'
+                    ? t('prDecision.actions.rerunningCi')
+                    : t('prDecision.actions.rerunCi')}
+                </span>
+              </button>
+            )}
+            {canChangeState && isOpenOrDraft && (
+              <button
+                type="button"
+                className={styles.actionBtn}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-draft-toggle-btn"
+                onClick={() => {
+                  const action = decision.isDraft ? 'ready' : 'draft';
+                  void runDirectAction(`state:${action}`, async () => {
+                    await changeWorkspaceGitHubPrState(
+                      client,
+                      workspaceCwd,
+                      pr.number,
+                      { action },
+                      selector,
+                    );
+                    return t('prDecision.actions.stateUpdated');
+                  });
+                }}
+              >
+                {decision.isDraft ? (
+                  <GitPullRequestIcon size={14} aria-hidden="true" />
+                ) : (
+                  <GitPullRequestDraftIcon size={14} aria-hidden="true" />
+                )}
+                <span>
+                  {t(
+                    decision.isDraft
+                      ? 'prDecision.actions.markReady'
+                      : 'prDecision.actions.convertDraft',
                   )}
-                  <span>
-                    {t(
-                      decision.isDraft
-                        ? 'prDecision.actions.markReady'
-                        : 'prDecision.actions.convertDraft',
-                    )}
-                  </span>
-                </button>
-              )}
-              {canChangeState && isOpenOrDraft && !confirmCloseOpen && (
+                </span>
+              </button>
+            )}
+            {canChangeState && isOpenOrDraft && !confirmCloseOpen && (
+              <button
+                type="button"
+                className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-close-btn"
+                onClick={() => setConfirmCloseOpen(true)}
+              >
+                <GitPullRequestClosedIcon size={14} aria-hidden="true" />
+                <span>{t('prDecision.actions.closePr')}</span>
+              </button>
+            )}
+            {canChangeState && isOpenOrDraft && confirmCloseOpen && (
+              <>
                 <button
                   type="button"
                   className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
                   disabled={busyAction !== null}
-                  data-testid="pr-decision-close-btn"
-                  onClick={() => setConfirmCloseOpen(true)}
-                >
-                  <GitPullRequestClosedIcon size={14} aria-hidden="true" />
-                  <span>{t('prDecision.actions.closePr')}</span>
-                </button>
-              )}
-              {canChangeState && isOpenOrDraft && confirmCloseOpen && (
-                <>
-                  <button
-                    type="button"
-                    className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
-                    disabled={busyAction !== null}
-                    data-testid="pr-decision-close-confirm-btn"
-                    onClick={() => {
-                      void runDirectAction('state:close', async () => {
-                        await changeWorkspaceGitHubPrState(
-                          client,
-                          workspaceCwd,
-                          pr.number,
-                          { action: 'close' },
-                          selector,
-                        );
-                        return t('prDecision.actions.stateUpdated');
-                      });
-                    }}
-                  >
-                    <span>{t('prDecision.actions.confirmClosePr')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.actionBtn}
-                    disabled={busyAction !== null}
-                    onClick={() => setConfirmCloseOpen(false)}
-                  >
-                    <span>{t('prDecision.actions.cancel')}</span>
-                  </button>
-                </>
-              )}
-              {canChangeState && decision.state === 'closed' && (
-                <button
-                  type="button"
-                  className={styles.actionBtn}
-                  disabled={busyAction !== null}
-                  data-testid="pr-decision-reopen-btn"
+                  data-testid="pr-decision-close-confirm-btn"
                   onClick={() => {
-                    void runDirectAction('state:reopen', async () => {
+                    void runDirectAction('state:close', async () => {
                       await changeWorkspaceGitHubPrState(
                         client,
                         workspaceCwd,
                         pr.number,
-                        { action: 'reopen' },
+                        { action: 'close' },
                         selector,
                       );
                       return t('prDecision.actions.stateUpdated');
                     });
                   }}
                 >
-                  <GitPullRequestIcon size={14} aria-hidden="true" />
-                  <span>{t('prDecision.actions.reopenPr')}</span>
+                  <span>{t('prDecision.actions.confirmClosePr')}</span>
                 </button>
-              )}
-            </div>
-          )}
+                <button
+                  type="button"
+                  className={styles.actionBtn}
+                  disabled={busyAction !== null}
+                  onClick={() => setConfirmCloseOpen(false)}
+                >
+                  <span>{t('prDecision.actions.cancel')}</span>
+                </button>
+              </>
+            )}
+            {canChangeState && decision.state === 'closed' && (
+              <button
+                type="button"
+                className={styles.actionBtn}
+                disabled={busyAction !== null}
+                data-testid="pr-decision-reopen-btn"
+                onClick={() => {
+                  void runDirectAction('state:reopen', async () => {
+                    await changeWorkspaceGitHubPrState(
+                      client,
+                      workspaceCwd,
+                      pr.number,
+                      { action: 'reopen' },
+                      selector,
+                    );
+                    return t('prDecision.actions.stateUpdated');
+                  });
+                }}
+              >
+                <GitPullRequestIcon size={14} aria-hidden="true" />
+                <span>{t('prDecision.actions.reopenPr')}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {feedback && (
           <div
@@ -1690,6 +1734,22 @@ export function PrDecisionConsole({
             handleAfterMutation(
               t('prDecision.actions.dismissCompleted', {
                 count: outcome.dismissedCount,
+              }),
+            )
+          }
+        />
+      )}
+
+      {dialogPr && canRetarget && (
+        <RetargetPrDialog
+          open={retargetDialogOpen}
+          onOpenChange={setRetargetDialogOpen}
+          pr={dialogPr}
+          retargetActions={retargetHandlers}
+          onRetargeted={(outcome) =>
+            handleAfterMutation(
+              t('prDecision.actions.baseUpdated', {
+                branch: outcome.baseBranch ?? '',
               }),
             )
           }

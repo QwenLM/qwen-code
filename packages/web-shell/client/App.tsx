@@ -449,6 +449,7 @@ import {
   PrConsoleOpenerContext,
   type PrConsoleOpenRequest,
 } from './components/SessionPrBadge';
+import { StackSyncFollowUpContext } from './components/sidebar/session-pr-stack-context';
 import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
@@ -29367,6 +29368,9 @@ export function App({
           <PrConsoleOpenerContext.Provider
             value={projectFeaturesAvailable ? openPrDecisionConsole : undefined}
           >
+          <StackSyncFollowUpContext.Provider
+            value={projectFeaturesAvailable ? sendStackSyncFollowUp : undefined}
+          >
         <div
           ref={appRootRef}
           className={appClassName}
@@ -33060,6 +33064,7 @@ export function App({
           </PromptLinkFeature>
           </GeneratedUiRuntimeProvider>
         </div>
+          </StackSyncFollowUpContext.Provider>
           </PrConsoleOpenerContext.Provider>
         <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />
         </FontScaleProvider>

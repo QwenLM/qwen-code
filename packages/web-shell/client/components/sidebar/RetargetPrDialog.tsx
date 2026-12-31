@@ -1,0 +1,739 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionPrRetargetInfo,
+} from '@qwen-code/sdk/daemon';
+import {
+  AlertCircleIcon,
+  AlertTriangleIcon,
+  GitBranchIcon,
+  RefreshCwIcon,
+  SendIcon,
+} from 'lucide-react';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../ui/dialog';
+import { Spinner } from '../ui/spinner';
+import {
+  extractPrActionErrorMessage,
+  type SessionPrRetargetHandlers,
+} from './session-pr-actions';
+import {
+  buildManualRetargetSyncPrompt,
+  isValidTargetBranchName,
+  type SessionPrStackRetargetContext,
+  type StackSyncFollowUpHandler,
+} from './session-pr-stack-context';
+
+export interface RetargetPrDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  pr: DaemonSessionPrInfo;
+  retargetActions?: SessionPrRetargetHandlers;
+  stackContext?: SessionPrStackRetargetContext;
+  sessionId?: string;
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
+  onRetargeted: (outcome: {
+    mode: 'direct' | 'session_sync';
+    baseBranch?: string;
+    pr?: DaemonSessionPrInfo;
+  }) => void;
+}
+
+type RetargetMode = 'sync' | 'direct';
+
+function isBaseMismatchError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const body = (error as { body?: unknown }).body;
+  if (!body || typeof body !== 'object') return false;
+  return (body as { code?: unknown }).code === 'pr_base_mismatch';
+}
+
+export function RetargetPrDialog({
+  open,
+  onOpenChange,
+  pr,
+  retargetActions,
+  stackContext,
+  sessionId,
+  onSendSyncFollowUp,
+  onRetargeted,
+}: RetargetPrDialogProps) {
+  const { t } = useI18n();
+  const canSessionSync = Boolean(sessionId && onSendSyncFollowUp);
+  const canDirectApi = Boolean(retargetActions);
+
+  const initialMode = useCallback((): RetargetMode => {
+    if (!canDirectApi && canSessionSync) return 'sync';
+    if (canSessionSync && stackContext?.needsRetargetAfterUpstreamMerge) {
+      return 'sync';
+    }
+    return 'direct';
+  }, [
+    canDirectApi,
+    canSessionSync,
+    stackContext?.needsRetargetAfterUpstreamMerge,
+  ]);
+
+  const [mode, setMode] = useState<RetargetMode>(initialMode);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string>();
+  const [data, setData] = useState<DaemonSessionPrRetargetInfo>();
+  const [selectedBranch, setSelectedBranch] = useState('');
+  const [useCustomBranch, setUseCustomBranch] = useState(false);
+  const [customBranch, setCustomBranch] = useState('');
+  const [busyAction, setBusyAction] = useState<'direct' | 'sync' | null>(null);
+  const [submitError, setSubmitError] = useState<string>();
+  const [baseMismatch, setBaseMismatch] = useState(false);
+
+  const requestGenRef = useRef(0);
+  const retargetActionsRef = useRef(retargetActions);
+  retargetActionsRef.current = retargetActions;
+  const prRef = useRef(pr);
+  prRef.current = pr;
+  const recommendedRef = useRef(stackContext?.recommendedBaseBranch);
+  recommendedRef.current = stackContext?.recommendedBaseBranch;
+
+  const candidateBranches = useMemo(() => {
+    const currentBase = data?.baseRefName ?? pr.baseRefName;
+    const sameRepoHead =
+      data?.isCrossRepository === false
+        ? (data.headRefName ?? pr.headRefName)
+        : undefined;
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const add = (branch: string | undefined) => {
+      const trimmed = branch?.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      if (trimmed === currentBase) return;
+      if (sameRepoHead && trimmed === sameRepoHead) return;
+      seen.add(trimmed);
+      ordered.push(trimmed);
+    };
+    add(stackContext?.recommendedBaseBranch);
+    add(data?.defaultBranch);
+    for (const branch of data?.branches ?? []) {
+      add(branch);
+    }
+    return ordered;
+  }, [
+    data?.baseRefName,
+    data?.branches,
+    data?.defaultBranch,
+    data?.headRefName,
+    data?.isCrossRepository,
+    pr.baseRefName,
+    pr.headRefName,
+    stackContext?.recommendedBaseBranch,
+  ]);
+
+  const loadRetargetInfo = useCallback(async () => {
+    const actions = retargetActionsRef.current;
+    if (!actions) return;
+    const generation = ++requestGenRef.current;
+    setLoading(true);
+    setLoadError(undefined);
+    setSubmitError(undefined);
+    setBaseMismatch(false);
+    try {
+      const result = await actions.getRetargetInfo(prRef.current);
+      if (requestGenRef.current !== generation) return;
+      setData(result);
+      const currentBase = result.baseRefName ?? prRef.current.baseRefName;
+      const sameRepoHead =
+        result.isCrossRepository === false
+          ? (result.headRefName ?? prRef.current.headRefName)
+          : undefined;
+      const preferredCandidates = [
+        recommendedRef.current,
+        result.defaultBranch,
+        ...result.branches,
+      ].filter(
+        (item): item is string =>
+          typeof item === 'string' &&
+          item.trim().length > 0 &&
+          item !== currentBase &&
+          (!sameRepoHead || item !== sameRepoHead),
+      );
+      const initialChoice = preferredCandidates[0] ?? '';
+      setSelectedBranch(initialChoice);
+      setUseCustomBranch(initialChoice === '');
+    } catch (error) {
+      if (requestGenRef.current !== generation) return;
+      setData(undefined);
+      setLoadError(extractPrActionErrorMessage(error));
+    } finally {
+      if (requestGenRef.current === generation) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      requestGenRef.current += 1;
+      setLoading(false);
+      setLoadError(undefined);
+      setSubmitError(undefined);
+      setBaseMismatch(false);
+      setBusyAction(null);
+      setCustomBranch('');
+      setUseCustomBranch(false);
+      return;
+    }
+    setMode(initialMode());
+    setData(undefined);
+    setSelectedBranch('');
+    setCustomBranch('');
+    setUseCustomBranch(false);
+    setSubmitError(undefined);
+    setBaseMismatch(false);
+    if (canDirectApi) {
+      void loadRetargetInfo();
+    }
+  }, [open, pr.number, pr.url, canDirectApi, initialMode, loadRetargetInfo]);
+
+  const currentBase = data?.baseRefName ?? pr.baseRefName;
+  const currentHead = data?.headRefName ?? pr.headRefName;
+  const targetBranch = useCustomBranch
+    ? customBranch.trim()
+    : selectedBranch.trim();
+
+  const targetBranchValid =
+    isValidTargetBranchName(targetBranch) &&
+    targetBranch !== currentBase &&
+    !(data?.isCrossRepository === false && targetBranch === currentHead);
+
+  const isTerminalPr = Boolean(data && data.state !== 'open');
+
+  const canSubmitDirect =
+    canDirectApi &&
+    busyAction === null &&
+    !loading &&
+    !loadError &&
+    !isTerminalPr &&
+    data?.state === 'open' &&
+    data.viewerCanUpdate !== false &&
+    Boolean(currentBase) &&
+    targetBranchValid;
+
+  const effectiveSyncTarget =
+    (targetBranchValid ? targetBranch : undefined) ??
+    stackContext?.recommendedBaseBranch ??
+    data?.defaultBranch;
+
+  const syncPrompt = useMemo(() => {
+    if (
+      stackContext?.syncFollowUpPrompt &&
+      (!effectiveSyncTarget ||
+        effectiveSyncTarget === stackContext.recommendedBaseBranch)
+    ) {
+      return stackContext.syncFollowUpPrompt;
+    }
+    return buildManualRetargetSyncPrompt(
+      pr,
+      effectiveSyncTarget,
+      stackContext?.needsRetargetAfterUpstreamMerge
+        ? stackContext.upstreamPr?.number
+        : undefined,
+    );
+  }, [effectiveSyncTarget, pr, stackContext]);
+
+  const handleDirectSubmit = async () => {
+    if (!canSubmitDirect || !retargetActions || !currentBase) return;
+    const generation = requestGenRef.current;
+    setBusyAction('direct');
+    setSubmitError(undefined);
+    setBaseMismatch(false);
+    try {
+      const result = await retargetActions.retarget(pr, {
+        baseBranch: targetBranch,
+        expectedBaseRefName: currentBase,
+      });
+      if (requestGenRef.current !== generation) return;
+      onRetargeted({
+        mode: 'direct',
+        baseBranch: result.baseRefName,
+        pr: result.pr,
+      });
+      onOpenChange(false);
+    } catch (error) {
+      if (requestGenRef.current !== generation) return;
+      if (isBaseMismatchError(error)) {
+        setBaseMismatch(true);
+        setSubmitError(t('sidebar.sessionPrRetargetBaseMismatch'));
+      } else {
+        setSubmitError(
+          `${t('sidebar.sessionPrRetargetFailed')} ${extractPrActionErrorMessage(error)}`,
+        );
+      }
+    } finally {
+      if (requestGenRef.current === generation) {
+        setBusyAction(null);
+      }
+    }
+  };
+
+  const handleSyncSubmit = async () => {
+    if (
+      !canSessionSync ||
+      !sessionId ||
+      !onSendSyncFollowUp ||
+      busyAction ||
+      isTerminalPr
+    ) {
+      return;
+    }
+    const generation = requestGenRef.current;
+    setBusyAction('sync');
+    setSubmitError(undefined);
+    try {
+      await onSendSyncFollowUp(sessionId, syncPrompt);
+      if (requestGenRef.current !== generation) return;
+      onRetargeted({
+        mode: 'session_sync',
+        ...(effectiveSyncTarget ? { baseBranch: effectiveSyncTarget } : {}),
+      });
+      onOpenChange(false);
+    } catch (error) {
+      if (requestGenRef.current !== generation) return;
+      setSubmitError(
+        `${t('sidebar.sessionPrRetargetSyncFailed')} ${extractPrActionErrorMessage(error)}`,
+      );
+    } finally {
+      if (requestGenRef.current === generation) {
+        setBusyAction(null);
+      }
+    }
+  };
+
+  const refSummary =
+    currentHead && currentBase
+      ? `${currentHead} → ${currentBase}`
+      : currentBase
+        ? `→ ${currentBase}`
+        : undefined;
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (busyAction !== null) return;
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent
+        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-lg"
+        overlayProps={{
+          className: 'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
+        }}
+        data-web-shell-retarget-pr-dialog={pr.number}
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <DialogHeader className="shrink-0">
+          <DialogTitle className="flex items-center gap-2">
+            <GitBranchIcon className="size-4 shrink-0" aria-hidden="true" />
+            <span>
+              {t('sidebar.sessionPrRetargetTitle', { number: pr.number })}
+            </span>
+          </DialogTitle>
+          <DialogDescription>
+            {t('sidebar.sessionPrRetargetDesc')}
+            {data?.viewerLogin ? (
+              <span className="mt-1 block text-xs text-muted-foreground">
+                {t('sidebar.sessionPrDismissReviewActor', {
+                  login: data.viewerLogin,
+                })}
+              </span>
+            ) : null}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5">
+          {(data?.title || refSummary) && (
+            <div
+              className="flex flex-col gap-1 rounded-lg border border-border/70 bg-muted/30 p-3 text-xs"
+              data-web-shell-retarget-pr-summary=""
+            >
+              {data?.title && (
+                <div className="font-medium text-foreground [overflow-wrap:anywhere]">
+                  {data.title}
+                </div>
+              )}
+              {refSummary && (
+                <div className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                  {refSummary}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isTerminalPr && (
+            <div
+              className="rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground"
+              data-web-shell-retarget-terminal=""
+            >
+              {t('sidebar.sessionPrRetargetTerminal')}
+            </div>
+          )}
+
+          {!isTerminalPr &&
+            stackContext?.needsRetargetAfterUpstreamMerge &&
+            stackContext.upstreamPr &&
+            currentBase && (
+              <div
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                data-web-shell-retarget-upstream-merged-banner=""
+              >
+                {t('sidebar.sessionPrStackUpstreamMergedHint', {
+                  number: stackContext.upstreamPr.number,
+                  base: currentBase,
+                })}
+              </div>
+            )}
+
+          {canSessionSync && canDirectApi && (
+            <fieldset
+              className="flex flex-col gap-2"
+              data-web-shell-retarget-mode-picker=""
+            >
+              <legend className="mb-1 text-xs font-medium text-foreground">
+                {t('sidebar.sessionPrRetargetModeLabel')}
+              </legend>
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border/70 p-2.5 text-xs hover:bg-muted/40">
+                <input
+                  type="radio"
+                  name={`retarget-mode-${pr.number}`}
+                  value="sync"
+                  checked={mode === 'sync'}
+                  disabled={busyAction !== null}
+                  onChange={() => {
+                    setMode('sync');
+                    setSubmitError(undefined);
+                    setBaseMismatch(false);
+                  }}
+                  className="mt-0.5"
+                  data-web-shell-retarget-mode="sync"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="font-medium text-foreground">
+                    {t('sidebar.sessionPrRetargetModeSync')}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {t('sidebar.sessionPrRetargetModeSyncDesc')}
+                  </span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border/70 p-2.5 text-xs hover:bg-muted/40">
+                <input
+                  type="radio"
+                  name={`retarget-mode-${pr.number}`}
+                  value="direct"
+                  checked={mode === 'direct'}
+                  disabled={busyAction !== null}
+                  onChange={() => {
+                    setMode('direct');
+                    setSubmitError(undefined);
+                    setBaseMismatch(false);
+                  }}
+                  className="mt-0.5"
+                  data-web-shell-retarget-mode="direct"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="font-medium text-foreground">
+                    {t('sidebar.sessionPrRetargetModeDirect')}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {t('sidebar.sessionPrRetargetModeDirectDesc')}
+                  </span>
+                </span>
+              </label>
+            </fieldset>
+          )}
+
+          {!canDirectApi && canSessionSync && (
+            <div
+              className="rounded-lg border border-border/60 bg-muted/40 p-2.5 text-xs text-muted-foreground"
+              data-web-shell-retarget-direct-unavailable=""
+            >
+              {t('sidebar.sessionPrRetargetSyncUnavailable')}
+            </div>
+          )}
+
+          {mode === 'sync' && canSessionSync && (
+            <div
+              className="flex flex-col gap-2"
+              data-web-shell-retarget-sync-panel=""
+            >
+              <div className="text-xs font-medium text-foreground">
+                {t('sidebar.sessionPrRetargetSyncPromptPreview')}
+              </div>
+              <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg border border-border/70 bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
+                {syncPrompt}
+              </pre>
+            </div>
+          )}
+
+          {mode === 'direct' && canDirectApi && (
+            <div
+              className="flex flex-col gap-3"
+              data-web-shell-retarget-direct-panel=""
+            >
+              <div
+                className="flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                data-web-shell-retarget-direct-warning=""
+              >
+                <AlertTriangleIcon
+                  className="mt-0.5 size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{t('sidebar.sessionPrRetargetDirectWarning')}</span>
+              </div>
+
+              {loading && (
+                <div
+                  className="flex items-center gap-2 py-3 text-xs text-muted-foreground"
+                  data-web-shell-retarget-loading=""
+                >
+                  <Spinner className="size-4" />
+                  <span>{t('sidebar.sessionPrRetargetLoading')}</span>
+                </div>
+              )}
+
+              {!loading && loadError && (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
+                  data-web-shell-retarget-load-error=""
+                >
+                  <div className="flex items-start gap-1.5 [overflow-wrap:anywhere]">
+                    <AlertCircleIcon
+                      className="mt-0.5 size-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {t('sidebar.sessionPrRetargetLoadFailed')} {loadError}
+                    </span>
+                  </div>
+                  <div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void loadRetargetInfo()}
+                    >
+                      <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                      {t('sidebar.sessionPrMergeRetry')}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {!loading && !loadError && data?.state === 'open' && (
+                <>
+                  {data.viewerCanUpdate === false && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive"
+                      data-web-shell-retarget-no-permission=""
+                    >
+                      {t('sidebar.sessionPrRetargetNoPermission')}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={`retarget-branch-select-${pr.number}`}
+                        className="text-xs font-medium text-foreground"
+                      >
+                        {t('sidebar.sessionPrRetargetBranchLabel')}
+                      </label>
+                      {candidateBranches.length > 0 && (
+                        <button
+                          type="button"
+                          className="text-xs text-primary underline-offset-2 hover:underline"
+                          data-web-shell-retarget-custom-toggle=""
+                          disabled={busyAction !== null}
+                          onClick={() => {
+                            setUseCustomBranch((prev) => !prev);
+                            setSubmitError(undefined);
+                          }}
+                        >
+                          {t('sidebar.sessionPrRetargetCustomToggle')}
+                        </button>
+                      )}
+                    </div>
+
+                    {!useCustomBranch && candidateBranches.length > 0 ? (
+                      <select
+                        id={`retarget-branch-select-${pr.number}`}
+                        value={selectedBranch}
+                        disabled={
+                          busyAction !== null || data.viewerCanUpdate === false
+                        }
+                        onChange={(event) => {
+                          setSelectedBranch(event.target.value);
+                          setSubmitError(undefined);
+                        }}
+                        className="h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        data-web-shell-retarget-branch-select=""
+                      >
+                        {candidateBranches.map((branch) => {
+                          const tags: string[] = [];
+                          if (branch === stackContext?.recommendedBaseBranch) {
+                            tags.push(
+                              t('sidebar.sessionPrRetargetRecommendedTag'),
+                            );
+                          }
+                          if (branch === data.defaultBranch) {
+                            tags.push(t('sidebar.sessionPrRetargetDefaultTag'));
+                          }
+                          const suffix =
+                            tags.length > 0 ? ` (${tags.join(' · ')})` : '';
+                          return (
+                            <option key={branch} value={branch}>
+                              {branch}
+                              {suffix}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    ) : (
+                      <input
+                        id={`retarget-branch-select-${pr.number}`}
+                        type="text"
+                        value={customBranch}
+                        disabled={
+                          busyAction !== null || data.viewerCanUpdate === false
+                        }
+                        placeholder={t(
+                          'sidebar.sessionPrRetargetCustomPlaceholder',
+                        )}
+                        onChange={(event) => {
+                          setCustomBranch(event.target.value);
+                          setSubmitError(undefined);
+                        }}
+                        className="h-9 rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        data-web-shell-retarget-branch-input=""
+                      />
+                    )}
+
+                    {useCustomBranch &&
+                      customBranch.trim().length > 0 &&
+                      !targetBranchValid && (
+                        <div
+                          className="text-xs text-destructive"
+                          data-web-shell-retarget-invalid-branch=""
+                        >
+                          {t('sidebar.sessionPrRetargetInvalidBranch')}
+                        </div>
+                      )}
+
+                    {data.branchesTruncated && (
+                      <div className="text-[11px] text-muted-foreground">
+                        {t('sidebar.sessionPrRetargetTruncatedHint')}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {submitError && (
+            <div
+              role="alert"
+              className="flex flex-col gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive"
+              data-web-shell-retarget-submit-error=""
+            >
+              <div className="flex items-start gap-1.5 [overflow-wrap:anywhere]">
+                <AlertCircleIcon
+                  className="mt-0.5 size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{submitError}</span>
+              </div>
+              {baseMismatch && canDirectApi && (
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-web-shell-retarget-reload-after-mismatch=""
+                    onClick={() => void loadRetargetInfo()}
+                  >
+                    <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                    {t('sidebar.sessionPrMergeRetry')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <DialogFooter className="shrink-0 gap-2 border-t border-border/60 pt-3">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busyAction !== null}
+            onClick={() => onOpenChange(false)}
+          >
+            {t('sidebar.stackSync.cancel')}
+          </Button>
+          {mode === 'sync' && canSessionSync ? (
+            <Button
+              type="button"
+              disabled={busyAction !== null || isTerminalPr}
+              data-web-shell-retarget-submit-sync=""
+              onClick={() => void handleSyncSubmit()}
+            >
+              {busyAction === 'sync' ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <SendIcon className="size-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {busyAction === 'sync'
+                  ? t('sidebar.sessionPrRetargetSyncSending')
+                  : t('sidebar.sessionPrRetargetSyncSend')}
+              </span>
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              disabled={!canSubmitDirect}
+              data-web-shell-retarget-submit-direct=""
+              onClick={() => void handleDirectSubmit()}
+            >
+              {busyAction === 'direct' ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <GitBranchIcon className="size-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {busyAction === 'direct'
+                  ? t('sidebar.sessionPrRetargetSubmitting')
+                  : t('sidebar.sessionPrRetargetConfirmDirect')}
+              </span>
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

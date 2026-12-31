@@ -6,6 +6,8 @@
 
 export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
+export const WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY =
+  'workspace_github_pr_retarget' as const;
 
 export type {
   DaemonSessionPrBlockingReview,
@@ -19,6 +21,9 @@ export type {
   DaemonSessionPrMergeMethod,
   DaemonSessionPrMergeOptions,
   DaemonSessionPrMergeResult,
+  DaemonSessionPrRetargetInfo,
+  DaemonSessionPrRetargetOptions,
+  DaemonSessionPrRetargetResult,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
 } from './session-pr-types.js';

@@ -14,6 +14,7 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerWorkspaceGitHubPrActionsRoutes } from './workspace-github-pr-actions.js';
+import { registerWorkspaceGitHubPrRetargetRoutes } from './workspace-github-pr-retarget.js';
 import {
   createWorkspacePrDecisionCache,
   registerWorkspaceGitHubPrDecisionRoutes,
@@ -314,6 +315,16 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,
     onPrMutated,
+  });
+
+  registerWorkspaceGitHubPrRetargetRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
+    onPrMutated: (workspaceCwd, prNumber) => {
+      onPrMutated(workspaceCwd, prNumber);
+      invalidatePrFiles(workspaceCwd, prNumber);
+    },
   });
 
   registerWorkspaceGitHubPrViewedRoutes(app, {

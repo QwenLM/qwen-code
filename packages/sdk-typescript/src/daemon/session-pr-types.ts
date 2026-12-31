@@ -267,3 +267,32 @@ export interface DaemonSessionPrDisableAutoMergeResult {
   /** Refreshed binding snapshot when post-action refresh succeeded. */
   pr?: DaemonSessionPrInfo;
 }
+
+export interface DaemonSessionPrRetargetInfo {
+  state: 'open' | 'merged' | 'closed';
+  isDraft: boolean;
+  isCrossRepository?: boolean;
+  title?: string;
+  headSha?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  defaultBranch?: string;
+  branches: string[];
+  branchesTruncated?: boolean;
+  viewerLogin?: string;
+  viewerCanUpdate?: boolean;
+}
+
+export interface DaemonSessionPrRetargetOptions {
+  baseBranch: string;
+  expectedBaseRefName: string;
+}
+
+export interface DaemonSessionPrRetargetResult {
+  retargeted: boolean;
+  previousBaseRefName: string;
+  baseRefName: string;
+  headRefName?: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}

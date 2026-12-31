@@ -9,6 +9,7 @@ import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+  WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY,
   WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
   changeWorkspaceGitHubPrState,
@@ -17,9 +18,11 @@ import {
   enableWorkspaceGitHubPrAutoMerge,
   fetchWorkspaceGitHubPrDecision,
   getWorkspaceGitHubPrMergeInfo,
+  getWorkspaceGitHubPrRetargetInfo,
   listWorkspaceGitHubPrBlockingReviews,
   mergeWorkspaceGitHubPr,
   rerunWorkspaceGitHubPrFailedChecks,
+  retargetWorkspaceGitHubPr,
   setWorkspaceGitHubPrFileViewed,
   submitWorkspaceGitHubPrReview,
   updateWorkspaceGitHubPrBranch,
@@ -70,10 +73,12 @@ import { syncWorkspacePrHandledInEventInbox } from '../event-inbox/event-inbox-p
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { DismissPrReviewDialog } from '../sidebar/DismissPrReviewDialog';
 import { MergePrDialog } from '../sidebar/MergePrDialog';
+import { RetargetPrDialog } from '../sidebar/RetargetPrDialog';
 import {
   extractPrActionErrorMessage,
   type SessionPrActionHandlers,
   type SessionPrMergeHandlers,
+  type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
 import {
   DropdownMenu,
@@ -342,6 +347,7 @@ function mergeCommentsById(
 function computeActionFlags(
   decision: DaemonGitHubPrDecision | undefined,
   actionsSupported: boolean,
+  retargetSupported: boolean,
   rerunnableCount: number,
   filesHeadMismatch: boolean,
 ) {
@@ -380,6 +386,7 @@ function computeActionFlags(
   const canEditLabels = actionsSupported && canTriage;
   const canConvertToDraft =
     canChangeState && isOpenOrDraft && !decision?.isDraft;
+  const canRetarget = retargetSupported && isOpenOrDraft;
   const canClosePr = canChangeState && isOpenOrDraft;
   const canReopenPr = canChangeState && decision?.state === 'closed';
   return {
@@ -403,6 +410,7 @@ function computeActionFlags(
       decision?.state !== 'merged',
     canDismiss,
     canUpdateBranch,
+    canRetarget,
     canRerunCi,
     canEditLabels,
     canConvertToDraft,
@@ -411,6 +419,7 @@ function computeActionFlags(
     hasOverflowActions:
       canDismiss ||
       canUpdateBranch ||
+      canRetarget ||
       canRerunCi ||
       canEditLabels ||
       canConvertToDraft ||
@@ -524,6 +533,10 @@ export function PrPanelView({
   const actionsSupported =
     capabilities?.features?.includes(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY) ===
     true;
+  const retargetSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY,
+    ) === true;
   const guideSupported =
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
@@ -585,6 +598,7 @@ export function PrPanelView({
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const [dismissDialogOpen, setDismissDialogOpen] = useState(false);
+  const [retargetDialogOpen, setRetargetDialogOpen] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [labelsEditorOpen, setLabelsEditorOpen] = useState(false);
   const [newLabelInput, setNewLabelInput] = useState('');
@@ -725,6 +739,7 @@ export function PrPanelView({
     setReviewDialogOpen(false);
     setMergeDialogOpen(false);
     setDismissDialogOpen(false);
+    setRetargetDialogOpen(false);
     setConfirmCloseOpen(false);
     setLabelsEditorOpen(false);
     setNewLabelInput('');
@@ -1983,6 +1998,27 @@ export function PrPanelView({
     [client, workspaceCwd, prNumber, selector],
   );
 
+  const retargetHandlers = useMemo<SessionPrRetargetHandlers>(
+    () => ({
+      getRetargetInfo: () =>
+        getWorkspaceGitHubPrRetargetInfo(
+          client,
+          workspaceCwd,
+          prNumber,
+          selector,
+        ),
+      retarget: (_p, options) =>
+        retargetWorkspaceGitHubPr(
+          client,
+          workspaceCwd,
+          prNumber,
+          options,
+          selector,
+        ),
+    }),
+    [client, workspaceCwd, prNumber, selector],
+  );
+
   const runDirectAction = async (
     actionKey: string,
     fn: () => Promise<string | { text: string; kind: 'success' | 'error' }>,
@@ -2181,6 +2217,7 @@ export function PrPanelView({
       ? decision
       : undefined,
     actionsSupported,
+    retargetSupported,
     rerunnableFailedRunIds.length,
     effectiveHeadMismatch,
   );
@@ -2432,6 +2469,15 @@ export function PrPanelView({
                     {t('prDecision.actions.updateBranch')}
                   </DropdownMenuItem>
                 )}
+                {perms.canRetarget && (
+                  <DropdownMenuItem
+                    data-testid="pr-panel-menu-retarget"
+                    onSelect={() => setRetargetDialogOpen(true)}
+                  >
+                    <GitBranchIcon size={14} aria-hidden="true" />
+                    {t('prDecision.actions.changeBase')}
+                  </DropdownMenuItem>
+                )}
                 {perms.canRerunCi && (
                   <DropdownMenuItem
                     data-testid="pr-panel-menu-rerun-ci"
@@ -2475,6 +2521,7 @@ export function PrPanelView({
                   <>
                     {(perms.canDismiss ||
                       perms.canUpdateBranch ||
+                      perms.canRetarget ||
                       perms.canRerunCi ||
                       perms.canEditLabels ||
                       perms.canConvertToDraft ||
@@ -3097,6 +3144,22 @@ export function PrPanelView({
                 count: outcome.dismissedCount,
               }),
             );
+          }}
+        />
+      )}
+      {dialogPr && perms.canRetarget && (
+        <RetargetPrDialog
+          open={retargetDialogOpen}
+          onOpenChange={setRetargetDialogOpen}
+          pr={dialogPr}
+          retargetActions={retargetHandlers}
+          onRetargeted={(outcome) => {
+            handleAfterMutation(
+              t('prDecision.actions.baseUpdated', {
+                branch: outcome.baseBranch ?? '',
+              }),
+            );
+            if (filesState.kind === 'ready') void loadFiles();
           }}
         />
       )}

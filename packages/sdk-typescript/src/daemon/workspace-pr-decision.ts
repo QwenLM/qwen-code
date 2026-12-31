@@ -8,6 +8,7 @@ import {
   isDaemonSessionPrBlockingReviewsResult,
   isDaemonSessionPrMergeInfo,
   isDaemonSessionPrMergeMethod,
+  isDaemonSessionPrRetargetInfo,
   isDaemonSessionPrReviewId,
 } from '@qwen-code/sdk-protocol/session-pr';
 import type { DaemonClient } from './DaemonClient.js';
@@ -21,6 +22,9 @@ import type {
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeOptions,
   DaemonSessionPrMergeResult,
+  DaemonSessionPrRetargetInfo,
+  DaemonSessionPrRetargetOptions,
+  DaemonSessionPrRetargetResult,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
 } from './session-pr-types.js';
@@ -454,4 +458,69 @@ export async function dismissWorkspaceGitHubPrReview(
     throw new Error('Daemon returned an invalid PR dismiss-review response');
   }
   return { dismissed: true, reviewId: v['reviewId'] };
+}
+
+export async function getWorkspaceGitHubPrRetargetInfo(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  prNumber: number,
+  selector?: DaemonWorkspacePrSelectorOptions,
+): Promise<DaemonSessionPrRetargetInfo> {
+  assertPositivePrNumber(prNumber);
+  const body = await client.workspaceJsonRequest<unknown>(
+    encodeWorkspaceSelector(workspaceSelector),
+    withSelectorParams(`/github/prs/${prNumber}/retarget-info`, selector),
+    'GET /workspaces/:workspace/github/prs/:number/retarget-info',
+    {
+      mode: 'rest',
+      timeoutMs: WORKSPACE_PR_READ_TIMEOUT_MS,
+      ...(selector?.signal ? { signal: selector.signal } : {}),
+    },
+  );
+  if (!isDaemonSessionPrRetargetInfo(body)) {
+    throw new Error('Daemon returned an invalid PR retarget-info response');
+  }
+  return body;
+}
+
+export async function retargetWorkspaceGitHubPr(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  prNumber: number,
+  options: DaemonSessionPrRetargetOptions & { repo?: string },
+  selector?: DaemonWorkspacePrSelectorOptions,
+): Promise<DaemonSessionPrRetargetResult> {
+  assertPositivePrNumber(prNumber);
+  const body = await client.workspaceJsonRequest<unknown>(
+    encodeWorkspaceSelector(workspaceSelector),
+    withSelectorParams(`/github/prs/${prNumber}/retarget`, selector),
+    'POST /workspaces/:workspace/github/prs/:number/retarget',
+    {
+      method: 'POST',
+      body: options,
+      mode: 'rest',
+      timeoutMs: WORKSPACE_PR_ACTION_TIMEOUT_MS,
+      ...(selector?.signal ? { signal: selector.signal } : {}),
+    },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Daemon returned an invalid PR retarget response');
+  }
+  const v = body as Record<string, unknown>;
+  if (
+    v['retargeted'] !== true ||
+    typeof v['previousBaseRefName'] !== 'string' ||
+    typeof v['baseRefName'] !== 'string' ||
+    (v['headRefName'] !== undefined && typeof v['headRefName'] !== 'string')
+  ) {
+    throw new Error('Daemon returned an invalid PR retarget response');
+  }
+  return {
+    retargeted: true,
+    previousBaseRefName: v['previousBaseRefName'],
+    baseRefName: v['baseRefName'],
+    ...(typeof v['headRefName'] === 'string'
+      ? { headRefName: v['headRefName'] }
+      : {}),
+  };
 }

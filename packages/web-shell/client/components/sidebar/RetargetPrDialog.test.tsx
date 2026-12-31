@@ -1,0 +1,480 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionPrMergeInfo,
+  DaemonSessionPrRetargetInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { SessionDetailsContent } from './SessionDetailsTooltip';
+import type { SessionPrActionHandlers } from './session-pr-actions';
+
+const HEAD_SHA = 'a'.repeat(40);
+
+function makePr(
+  overrides: Partial<DaemonSessionPrInfo> = {},
+): DaemonSessionPrInfo {
+  const now = new Date().toISOString();
+  return {
+    number: 102,
+    url: 'https://github.com/QwenLM/qwen-code/pull/102',
+    state: 'open',
+    headRefName: 'feat/child',
+    baseRefName: 'feat/parent',
+    activity: {
+      observedAt: now,
+      commentsObservedAt: now,
+      headSha: HEAD_SHA,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'clean',
+      checks: 'passing',
+      reviewDecision: 'approved',
+    },
+    ...overrides,
+  };
+}
+
+function makeSession(
+  id: string,
+  prs: DaemonSessionPrInfo[],
+): DaemonSessionSummary {
+  return {
+    sessionId: id,
+    workspaceCwd: '/repo',
+    displayName: `Session ${id}`,
+    prs,
+  } as DaemonSessionSummary;
+}
+
+function makeRetargetInfo(
+  overrides: Partial<DaemonSessionPrRetargetInfo> = {},
+): DaemonSessionPrRetargetInfo {
+  return {
+    state: 'open',
+    isDraft: false,
+    isCrossRepository: false,
+    title: 'feat: stacked child PR',
+    headSha: HEAD_SHA,
+    headRefName: 'feat/child',
+    baseRefName: 'feat/parent',
+    defaultBranch: 'main',
+    branches: ['main', 'feat/parent', 'release/2.0'],
+    viewerLogin: 'wenshao',
+    viewerCanUpdate: true,
+    ...overrides,
+  };
+}
+
+function makeMergeInfo(
+  overrides: Partial<DaemonSessionPrMergeInfo> = {},
+): DaemonSessionPrMergeInfo {
+  return {
+    state: 'open',
+    isDraft: false,
+    title: 'feat: stacked PR',
+    headSha: HEAD_SHA,
+    headRefName: 'feat/child',
+    baseRefName: 'feat/parent',
+    mergeable: 'mergeable',
+    mergeStateStatus: 'clean',
+    allowedMergeMethods: ['squash', 'merge'],
+    autoMergeAllowed: false,
+    autoMergeRequest: null,
+    viewerLogin: 'wenshao',
+    ...overrides,
+  };
+}
+
+describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
+  let host: HTMLDivElement;
+  let portal: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    portal = document.createElement('div');
+    document.body.appendChild(host);
+    document.body.appendChild(portal);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    portal.remove();
+    vi.restoreAllMocks();
+  });
+
+  function renderDetails(
+    props: React.ComponentProps<typeof SessionDetailsContent>,
+  ) {
+    return act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <SessionDetailsContent {...props} />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('adds zero stack hint or Retarget button for an ordinary PR targeting main', async () => {
+    const pr = makePr({
+      number: 50,
+      url: 'https://github.com/QwenLM/qwen-code/pull/50',
+      headRefName: 'feat/solo',
+      baseRefName: 'main',
+    });
+    const session = makeSession('s-solo', [pr]);
+    const prActions: SessionPrActionHandlers = {
+      retarget: {
+        getRetargetInfo: vi.fn(),
+        retarget: vi.fn(),
+      },
+    };
+    await renderDetails({
+      session,
+      label: 'Solo session',
+      stackSessions: [session],
+      prActions,
+      onSendSyncFollowUp: vi.fn(),
+    });
+    expect(
+      host.querySelector('[data-web-shell-session-pr-stack-hint]'),
+    ).toBeNull();
+    expect(
+      host.querySelector('[data-web-shell-session-pr-retarget]'),
+    ).toBeNull();
+  });
+
+  it('surfaces upstream-merged cue, defaults to safe session sync, and supports direct base change with 409 recovery', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const child = makeSession('s-child', [childPr]);
+    const sendSync = vi.fn(async () => {});
+    const getRetargetInfo = vi
+      .fn()
+      .mockResolvedValueOnce(makeRetargetInfo())
+      .mockResolvedValueOnce(
+        makeRetargetInfo({
+          baseRefName: 'release/1.0',
+          branches: ['main', 'release/1.0', 'release/2.0'],
+        }),
+      );
+    const retarget = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Conflict'), {
+          status: 409,
+          body: { code: 'pr_base_mismatch', error: 'Base changed' },
+        }),
+      )
+      .mockResolvedValueOnce({
+        retargeted: true,
+        previousBaseRefName: 'release/1.0',
+        baseRefName: 'main',
+        headRefName: 'feat/child',
+        pr: { ...childPr, baseRefName: 'main' },
+      });
+
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      prActions: { retarget: { getRetargetInfo, retarget } },
+      onSendSyncFollowUp: sendSync,
+    });
+
+    const hint = host.querySelector(
+      '[data-web-shell-session-pr-stack-hint="upstream-merged"]',
+    );
+    expect(hint?.textContent).toContain('#101');
+    expect(hint?.textContent).toContain('feat/parent');
+
+    const retargetBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+    );
+    expect(retargetBtn).not.toBeNull();
+
+    await act(async () => {
+      retargetBtn?.click();
+    });
+
+    // Upstream merged => session sync mode is recommended and selected by default.
+    const syncRadio = portal.querySelector<HTMLInputElement>(
+      '[data-web-shell-retarget-mode="sync"]',
+    );
+    expect(syncRadio?.checked).toBe(true);
+    expect(
+      portal.querySelector('[data-web-shell-retarget-sync-panel]'),
+    ).not.toBeNull();
+
+    // Switch to direct mode to verify explicit warning, 409 pr_base_mismatch, reload, and submit.
+    const directRadio = portal.querySelector<HTMLInputElement>(
+      '[data-web-shell-retarget-mode="direct"]',
+    );
+    await act(async () => {
+      directRadio?.click();
+    });
+    expect(
+      portal.querySelector('[data-web-shell-retarget-direct-warning]'),
+    ).not.toBeNull();
+
+    const submitDirect = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-direct]',
+    );
+    expect(submitDirect?.disabled).toBe(false);
+
+    await act(async () => {
+      submitDirect?.click();
+    });
+    expect(retarget).toHaveBeenCalledWith(childPr, {
+      baseBranch: 'main',
+      expectedBaseRefName: 'feat/parent',
+    });
+
+    const reloadBtn = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-reload-after-mismatch]',
+    );
+    expect(reloadBtn).not.toBeNull();
+    await act(async () => {
+      reloadBtn?.click();
+    });
+
+    const submitAfterReload = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-direct]',
+    );
+    await act(async () => {
+      submitAfterReload?.click();
+    });
+    expect(retarget).toHaveBeenLastCalledWith(childPr, {
+      baseBranch: 'main',
+      expectedBaseRefName: 'release/1.0',
+    });
+
+    // After retargeting to main, the upstream-merged hint clears immediately.
+    expect(
+      host.querySelector('[data-web-shell-session-pr-stack-hint]'),
+    ).toBeNull();
+    expect(
+      host.querySelector(
+        '[data-web-shell-session-pr-action-feedback="success"]',
+      )?.textContent,
+    ).toContain('main');
+  });
+
+  it('allows degraded session-sync retarget when daemon lacks session_pr_retarget', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const child = makeSession('s-child', [childPr]);
+    const sendSync = vi.fn(async () => {});
+
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      onSendSyncFollowUp: sendSync,
+    });
+
+    const retargetBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+    );
+    expect(retargetBtn).not.toBeNull();
+    await act(async () => {
+      retargetBtn?.click();
+    });
+
+    expect(
+      portal.querySelector('[data-web-shell-retarget-direct-unavailable]'),
+    ).not.toBeNull();
+    const sendBtn = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-retarget-submit-sync]',
+    );
+    await act(async () => {
+      sendBtn?.click();
+    });
+    expect(sendSync).toHaveBeenCalledTimes(1);
+    expect(sendSync.mock.calls[0]?.[0]).toBe('s-child');
+    expect(sendSync.mock.calls[0]?.[1]).toContain('git status');
+  });
+
+  it('omits session-sync retarget for archived sessions and blocks sync when live info reports merged', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const archivedChild = {
+      ...makeSession('s-archived', [childPr]),
+      isArchived: true,
+    } as DaemonSessionSummary;
+
+    await renderDetails({
+      session: archivedChild,
+      label: 'Archived child',
+      stackSessions: [parent, archivedChild],
+      onSendSyncFollowUp: vi.fn(),
+    });
+    expect(
+      host.querySelector('[data-web-shell-session-pr-retarget]'),
+    ).toBeNull();
+
+    const activeChild = makeSession('s-active', [childPr]);
+    await renderDetails({
+      session: activeChild,
+      label: 'Active child',
+      stackSessions: [parent, activeChild],
+      prActions: {
+        retarget: {
+          getRetargetInfo: vi.fn(async () =>
+            makeRetargetInfo({ state: 'merged' }),
+          ),
+          retarget: vi.fn(),
+        },
+      },
+      onSendSyncFollowUp: vi.fn(),
+    });
+    const btn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
+    );
+    await act(async () => {
+      btn?.click();
+    });
+    expect(
+      portal.querySelector('[data-web-shell-retarget-terminal]'),
+    ).not.toBeNull();
+    expect(
+      portal.querySelector<HTMLButtonElement>(
+        '[data-web-shell-retarget-submit-sync]',
+      )?.disabled,
+    ).toBe(true);
+  });
+
+  it('warns in MergePrDialog when targeting an open upstream PR and alerts about downstream PRs after merging upstream', async () => {
+    const parentPr = makePr({
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'open',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const childPr = makePr();
+    const parent = makeSession('s-parent', [parentPr]);
+    const child = makeSession('s-child', [childPr]);
+
+    // 1) Child PR merge dialog warns about targeting open upstream PR #101.
+    await renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      prActions: {
+        merge: {
+          getMergeInfo: vi.fn(async () => makeMergeInfo()),
+          merge: vi.fn(),
+          enableAutoMerge: vi.fn(),
+          disableAutoMerge: vi.fn(),
+        },
+        retarget: {
+          getRetargetInfo: vi.fn(async () => makeRetargetInfo()),
+          retarget: vi.fn(),
+        },
+      },
+    });
+    const childMergeBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-merge="${childPr.url}"]`,
+    );
+    await act(async () => {
+      childMergeBtn?.click();
+    });
+    const stackWarn = portal.querySelector(
+      '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
+    );
+    expect(stackWarn?.textContent).toContain('#101');
+    expect(stackWarn?.textContent).toContain('feat/parent');
+
+    // Clicking the shortcut inside MergePrDialog switches to RetargetPrDialog.
+    const openRetargetShortcut = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-merge-pr-open-retarget]',
+    );
+    await act(async () => {
+      openRetargetShortcut?.click();
+    });
+    expect(
+      portal.querySelector('[data-web-shell-retarget-pr-dialog="102"]'),
+    ).not.toBeNull();
+
+    // 2) Merging parent PR #101 surfaces a non-blocking downstream reminder for #102.
+    const mergeParent = vi.fn(async () => ({
+      merged: true,
+      method: 'squash' as const,
+      message: 'Merged',
+      pr: { ...parentPr, state: 'merged' as const },
+    }));
+    await renderDetails({
+      session: parent,
+      label: 'Parent session',
+      stackSessions: [parent, child],
+      prActions: {
+        merge: {
+          getMergeInfo: vi.fn(async () =>
+            makeMergeInfo({
+              headRefName: 'feat/parent',
+              baseRefName: 'main',
+            }),
+          ),
+          merge: mergeParent,
+          enableAutoMerge: vi.fn(),
+          disableAutoMerge: vi.fn(),
+        },
+      },
+    });
+    const parentMergeBtn = host.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-merge="${parentPr.url}"]`,
+    );
+    await act(async () => {
+      parentMergeBtn?.click();
+    });
+    const confirmMerge = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-merge-pr-submit]',
+    );
+    await act(async () => {
+      confirmMerge?.click();
+    });
+    expect(
+      host.querySelector(
+        '[data-web-shell-session-pr-action-feedback="success"]',
+      )?.textContent,
+    ).toContain('#102');
+  });
+});
