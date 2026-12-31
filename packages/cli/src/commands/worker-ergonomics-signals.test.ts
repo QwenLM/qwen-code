@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  ExecFileException,
+  ExecFileOptionsWithStringEncoding,
+} from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,9 +16,34 @@ import yargs from 'yargs';
 import { savePersonalWorkerConfig } from '../worker/personal-worker-policy.js';
 import { workerCommand } from './worker.js';
 
+// Redirect only the executable. Keep the real async child, callback and
+// signal delivery without ever falling back to the host's user manager.
+const manager = vi.hoisted(() => ({ path: '' }));
+vi.mock('node:child_process', async (original) => {
+  const child = await original<typeof import('node:child_process')>();
+  return {
+    ...child,
+    execFile(
+      command: string,
+      args: readonly string[],
+      options: ExecFileOptionsWithStringEncoding,
+      done: (
+        error: ExecFileException | null,
+        stdout: string,
+        stderr: string,
+      ) => void,
+    ) {
+      expect(command).toBe('systemctl');
+      expect(options.env?.['PATH']).toBe('/usr/bin:/bin');
+      return child.execFile(manager.path, args, options, done);
+    },
+  };
+});
+
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  manager.path = '';
   process.exitCode = undefined;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -68,14 +97,12 @@ async function setupSlowManager(): Promise<{
   vi.stubEnv('XDG_CONFIG_HOME', path.join(base, 'xdg'));
   vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', '');
   vi.stubEnv('QWEN_CODE_CLI', '');
+  manager.path = systemctl;
   vi.stubEnv('PATH', bin);
-  // Never fall through to the host's systemctl, even on a noexec mount.
-  expect(process.env['PATH']?.split(path.delimiter)).toEqual([bin]);
   return { configPath, marker: `${systemctl}.log` };
 }
 
-// Linux-only: the fake manager binary is `systemctl`; on macOS the real
-// /bin/launchctl would be invoked against the host's launchd domain.
+// The fixture exercises the Linux systemd installation sequence.
 describe('worker service install real signal delivery', () => {
   it.skipIf(process.platform !== 'linux').each([
     ['SIGINT', 130],
@@ -111,6 +138,9 @@ describe('worker service install real signal delivery', () => {
           .finally(() => {
             inFlight = false;
           });
+        // The install may reject while the test is still polling the marker.
+        // The await below reports the original failure.
+        void pending.catch(() => {});
         const deadline = Date.now() + 10_000;
         let calls = '';
         for (;;) {

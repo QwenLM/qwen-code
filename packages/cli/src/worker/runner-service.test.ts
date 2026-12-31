@@ -503,18 +503,22 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(config);
   });
 
-  it('recognizes all override options written by enable', async () => {
-    await manageRunnerService('enable', [
-      ...args,
-      '--repo=org/name',
-      '--slots=3',
-      '--labels=linux,x64',
-    ]);
-    await assertRunnerDisconnected('/tmp/other.json');
-    await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
-      /runner disable/,
-    );
-  });
+  it.each(['/bin/node', '/usr/bin/nodejs'])(
+    'recognizes all override options written by enable with %s',
+    async (node) => {
+      await manageRunnerService('enable', [
+        node,
+        ...args.slice(1),
+        '--repo=org/name',
+        '--slots=3',
+        '--labels=linux,x64',
+      ]);
+      await assertRunnerDisconnected('/tmp/other.json');
+      await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
+        /runner disable/,
+      );
+    },
+  );
 
   it.each([
     ['/bin/sh', '-c', '/opt/runner'],
