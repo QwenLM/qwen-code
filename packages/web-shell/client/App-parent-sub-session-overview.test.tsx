@@ -151,10 +151,7 @@ describe('useParentSubSessionOverview', () => {
     expect(latest?.open).toBeTypeOf('function');
     act(() => latest!.open!(trigger));
     expect(currentTabs).toHaveLength(1);
-    expect(latest?.focusRequest).toEqual({
-      tabId: 'sub-sessions:parent-1',
-      seq: 1,
-    });
+    expect(latest?.focusRequestRef.current).toBe(currentTabs[0]);
 
     mocks.connection = { ...mocks.connection, status: 'disconnected' };
     act(() => root.render(<Probe />));
@@ -172,10 +169,7 @@ describe('useParentSubSessionOverview', () => {
     const reopened = document.createElement('button');
     act(() => latest!.open!(reopened));
     expect(currentTabs).toHaveLength(1);
-    expect(latest?.focusRequest).toEqual({
-      tabId: 'sub-sessions:parent-1',
-      seq: 2,
-    });
+    expect(latest?.focusRequestRef.current).toBe(currentTabs[0]);
 
     // During a session swap before App's tab-swap effect commits, do not prune.
     mocks.connection = { ...mocks.connection, sessionId: 'parent-2' };
@@ -422,7 +416,7 @@ describe('SubSessionsOverviewTabHost', () => {
               refresh: vi.fn(),
               onOpenSession: vi.fn(),
               onOpenSessionInPanel,
-              focusRequest: { tabId: tab.id, seq: 1 },
+              focusRequestRef: { current: tab },
             }}
           />
         </I18nProvider>,
@@ -449,6 +443,52 @@ describe('SubSessionsOverviewTabHost', () => {
 
     mocks.ownerCurrent = false;
     expect(options.isCurrent()).toBe(false);
+  });
+
+  it('invalidates pending child opens on a newer selection, tab switch or unmount', () => {
+    const tab = createSubSessionsOverviewTab(
+      'parent-1',
+      '/ws/a',
+      'Sub-sessions',
+    );
+    const onOpenSessionInPanel = vi.fn();
+    const render = (active: boolean) =>
+      act(() =>
+        root.render(
+          <SubSessionsOverviewTabHost
+            tab={tab}
+            active={active}
+            onCloseTab={vi.fn()}
+            context={{
+              tasks: [],
+              refresh: vi.fn(),
+              onOpenSession: vi.fn(),
+              onOpenSessionInPanel,
+            }}
+          />,
+        ),
+      );
+    const open = () => {
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="mock-open-panel"]')!
+          .click(),
+      );
+      return onOpenSessionInPanel.mock.lastCall![1].isCurrent as () => boolean;
+    };
+    render(true);
+    const first = open();
+    expect(first()).toBe(true);
+    const second = open();
+    expect(first()).toBe(false);
+    expect(second()).toBe(true);
+    render(false);
+    render(true);
+    expect(second()).toBe(false);
+    const third = open();
+    expect(third()).toBe(true);
+    act(() => root.render(null));
+    expect(third()).toBe(false);
   });
 
   it('hands focus to the newly selected panel tab after opening a child', () => {
@@ -519,7 +559,13 @@ describe('SubSessionsOverviewTabHost', () => {
               tasks: [],
               refresh: vi.fn(),
               onOpenSession: vi.fn(),
-              focusRequest: { tabId: 'sub-sessions:parent-2', seq: 2 },
+              focusRequestRef: {
+                current: createSubSessionsOverviewTab(
+                  'parent-2',
+                  '/ws/a',
+                  'Sub-sessions',
+                ),
+              },
             }}
           />
         </I18nProvider>,

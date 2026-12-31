@@ -28659,7 +28659,7 @@ export function App({
       managedMode,
       onOpenSession: handleOpenSessionFromOverview,
       onOpenSessionInPanel: openSubSessionInPanel,
-      focusRequest: parentOverview.focusRequest,
+      focusRequestRef: parentOverview.focusRequestRef,
     },
     onImageIngestionNotice: pushToast,
     deferSubagentMount,

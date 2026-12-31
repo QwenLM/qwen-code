@@ -38,8 +38,8 @@
 - `packages/web-shell/client/components/overview/SubSessionsOverviewTabHost.tsx`（及 `.module.css`）：
   - 导出 `SubSessionsOverviewTabIcon`（`GitForkIcon`）与 `SubSessionsOverviewTabHost`。
   - 提供占满高度的纵向 Flex 容器（带 `container-type: inline-size`），内包 `<PageBoundary onBack={() => onCloseTab(tab.id)}>` 与 `<SessionOverviewPanel parentScope={...} pollingPaused={!active} />`。
-  - 点击打开子会话时向 `onOpenSessionInPanel` 传入 `{ isCurrent }`（结合组件挂载状态与 `useDaemonSessionOwnerGuard`），**不再传入 `onOpened: close`**，从而保留总览 Tab。
-  - 在显式打开或重复触发时将焦点移入总览搜索框（不可用时回退到宿主容器）；焦点请求 `{ tabId, seq }` 与该 Tab 绑定。
+  - 在 `ArtifactPanel` 中打开子会话时保留总览 Tab。重新选择行、离开总览、卸载宿主或切换会话所有者都会使尚未完成的远程查询失效。
+  - 在显式打开或重复触发时将焦点移入总览搜索框（不可用时回退到宿主容器）。
 
 ### 2. `ArtifactPanel` 保活渲染
 
@@ -55,7 +55,7 @@
   - 短暂断连（`status === 'disconnected'`）时 `open` 变为 `undefined`，已打开的 `sub_sessions` Tab 保持开启。
   - 当前会话发生 `managedMode` 切换、`workspaceCwd` 变更、`lockedWorkspaceCwd` 不匹配或 `owner.isCurrent() === false` 时关闭失效的 `sub_sessions` Tab；`utils/composerTasks.ts` 的 `lockedWorkspaceTabs` 同步过滤不匹配的 `sub_sessions` Tab。
   - 切换会话时继续交由 `App.tsx` 按会话保存/切换 `ArtifactPanel` 状态，不误删原会话已保存的 Tab。
-  - 焦点请求携带 `{ tabId, seq }` 且只由匹配的 Tab 消费，避免会话切换后重新挂载的宿主误消费其他会话的请求。
+  - App 为每次显式打开时创建的 Tab 对象保存一次性焦点请求。请求消费后，停靠面板切换为抽屉或恢复会话时不会再次触发聚焦。
 - 持久化遵循 `team` / `swarm` / `artifacts` 模式：`localStorage` 仅记录 `{ id, kind: 'sub_sessions', title, sessionId, workspaceCwd }`，恢复时校验 `!managedMode`、与当前会话 `sessionId`/`workspaceCwd` 一致且符合工作区锁定约束。
 
 ### 4. 容器宽度自适应布局
@@ -78,4 +78,5 @@
 4. 批量追派 `<Dialog>` 与批量停止 `<AlertDialog>` 在停靠、抽屉与全屏状态下均正常叠在面板上方，无弹窗套弹窗。
 5. 短暂断连保持 Tab 打开；工作区锁定不匹配、会话所有权失效或切入 `managedMode` 时自动清理；懒加载失败隔离在 `PageBoundary` 内且点击返回可关闭该 Tab。
 6. 关闭由触发按钮打开的 `ArtifactPanel` 时，触发按钮仍在 DOM 中则焦点回到触发按钮，已卸载则回退至父会话输入框。
-7. 总览在子会话标签页背后隐藏时，除应用自身基线外不产生任何会话列表或状态轮询（由父会话总览 E2E 固定）。
+7. 总览在子会话标签页背后隐藏时，定时器、错误重试、页面恢复和网络重连均不会触发额外的会话列表或状态请求，包括独立会话及无实时状态覆盖的其他工作区。
+8. 延迟返回的远程查询不会覆盖用户随后选中的本地子会话。在父会话输入时缩窄窗口使停靠面板变为抽屉，输入框仍保持焦点。

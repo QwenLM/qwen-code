@@ -12,6 +12,7 @@ import {
   useMemo,
   useRef,
   type ComponentProps,
+  type MutableRefObject,
   type UIEvent,
 } from 'react';
 import { GitForkIcon } from 'lucide-react';
@@ -39,7 +40,7 @@ export interface SubSessionsOverviewTabContext {
   managedMode?: boolean;
   onOpenSession: OverviewPanelProps['onOpenSession'];
   onOpenSessionInPanel?: OverviewPanelProps['onOpenSessionInPanel'];
-  focusRequest?: { tabId: string; seq: number };
+  focusRequestRef?: MutableRefObject<SubSessionsOverviewPanelTabData | null>;
 }
 
 export function SubSessionsOverviewTabIcon({
@@ -70,7 +71,7 @@ function useStableOverviewContext(
   const managedMode = context?.managedMode;
   const onOpenSession = context?.onOpenSession;
   const onOpenSessionInPanel = context?.onOpenSessionInPanel;
-  const focusRequest = context?.focusRequest;
+  const focusRequestRef = context?.focusRequestRef;
   return useMemo(
     () =>
       hasContext && tasks && onOpenSession
@@ -81,11 +82,11 @@ function useStableOverviewContext(
             managedMode,
             onOpenSession,
             onOpenSessionInPanel,
-            focusRequest,
+            focusRequestRef,
           }
         : undefined,
     [
-      focusRequest,
+      focusRequestRef,
       hasContext,
       managedMode,
       onOpenSession,
@@ -111,25 +112,17 @@ function SubSessionsOverviewTabHostImpl({
   const { sessionId, workspaceCwd } = useConnection();
   const guard = useDaemonSessionOwnerGuard();
   const hostRef = useRef<HTMLDivElement>(null);
-  const mountedRef = useRef(true);
+  const openRequestRef = useRef(0);
   const savedScrollTopRef = useRef(0);
-  const lastFocusRequestRef = useRef(0);
   const pendingTabFocusRef = useRef(false);
-  const ownerKey = `${tab.sessionId}\0${tab.workspaceCwd}`;
-  const ownerRef = useRef<{
-    key: string;
-    guard: ReturnType<typeof guard.capture>;
-  } | null>(null);
-  if (!ownerRef.current || ownerRef.current.key !== ownerKey) {
-    ownerRef.current = { key: ownerKey, guard: guard.capture() };
-  }
 
-  useEffect(() => {
-    mountedRef.current = true;
+  // Leaving the overview must invalidate pending lookups even if we return
+  // to the same mounted tab before the remote daemon replies.
+  useLayoutEffect(() => {
     return () => {
-      mountedRef.current = false;
+      openRequestRef.current += 1;
     };
-  }, []);
+  }, [active]);
 
   // Re-apply scrollTop after leaving `hidden` (`display: none`), which resets
   // scroll offsets on descendant overflow containers in browsers.
@@ -154,16 +147,18 @@ function SubSessionsOverviewTabHostImpl({
       ?.focus({ preventScroll: true });
   }, [active]);
 
-  // Only a request bound to this tab may pull focus; a counter alone would let
-  // a remounted host for session A consume a request made in session B.
-  const requested =
-    context.focusRequest?.tabId === tab.id ? context.focusRequest.seq : 0;
+  // Each explicit open upserts a fresh tab object. Consume its request in
+  // the App-owned ref so a dock-to-drawer remount cannot replay it.
+  const { focusRequestRef } = context;
   useEffect(() => {
-    if (!active || requested <= 0) return;
-    if (lastFocusRequestRef.current === requested) return;
-    lastFocusRequestRef.current = requested;
     const host = hostRef.current;
-    if (!host) return;
+    if (!active || !host) return;
+    const root = host.getRootNode() as Document | ShadowRoot;
+    if (focusRequestRef?.current === tab) {
+      focusRequestRef.current = null;
+    } else if (root.activeElement !== host) {
+      return;
+    }
     const coarsePointer =
       typeof window !== 'undefined' &&
       Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
@@ -183,7 +178,6 @@ function SubSessionsOverviewTabHostImpl({
     host.focus({ preventScroll: true });
     if (typeof MutationObserver === 'undefined') return;
     const observer = new MutationObserver(() => {
-      const root = host.getRootNode() as Document | ShadowRoot;
       if (root.activeElement !== host) {
         observer.disconnect();
         return;
@@ -194,7 +188,7 @@ function SubSessionsOverviewTabHostImpl({
     });
     observer.observe(host, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [active, requested]);
+  }, [active, focusRequestRef, tab]);
 
   const valid = isSubSessionsOverviewTabValid(tab, {
     managedMode: Boolean(context.managedMode),
@@ -238,10 +232,11 @@ function SubSessionsOverviewTabHostImpl({
           onOpenSessionInPanel={
             context.onOpenSessionInPanel &&
             ((target) => {
-              const owner = ownerRef.current?.guard;
+              const owner = guard.capture();
+              const request = ++openRequestRef.current;
               context.onOpenSessionInPanel?.(target, {
                 isCurrent: () =>
-                  mountedRef.current && (owner ? owner.isCurrent() : true),
+                  request === openRequestRef.current && owner.isCurrent(),
                 onOpened: () => {
                   pendingTabFocusRef.current = true;
                 },

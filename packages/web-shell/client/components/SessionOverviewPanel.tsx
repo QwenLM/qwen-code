@@ -538,7 +538,7 @@ function SessionOverviewPanelInner({
     truncated,
     liveMergeFailed,
   } = useScopedSessions(workspaceCwd, {
-    autoLoad: true,
+    autoLoad: !pollingPaused,
     pollIntervalMs:
       scopedCoveredByLiveState || pollingPaused ? undefined : LIST_POLL_MS,
     pageSize: SESSION_LIST_PAGE_SIZE,
@@ -562,7 +562,7 @@ function SessionOverviewPanelInner({
     stale: otherWorkspaceStale,
     reload: reloadOther,
   } = useOtherWorkspaceSessions(
-    includeOtherWorkspaces && !workspaceCwd,
+    includeOtherWorkspaces && !workspaceCwd && !pollingPaused,
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
   );
@@ -572,7 +572,7 @@ function SessionOverviewPanelInner({
     useStandaloneOverviewSessions({
       workspaceCwd,
       features: connection.capabilities?.features,
-      available,
+      available: available && !pollingPaused,
       availability,
       client: workspace.client,
       activePollMs: LIST_POLL_MS,
@@ -622,7 +622,7 @@ function SessionOverviewPanelInner({
     visibleWorkspaces,
   ]);
   const status = useStatusReport({
-    autoLoad: needsFullStatusReport,
+    autoLoad: needsFullStatusReport && !pollingPaused,
     detail: 'full',
   });
   const statusReload = status.reload;
@@ -1288,7 +1288,10 @@ function SessionOverviewPanelInner({
     return true;
   }, [managedEnabled, refreshing, reloadData, reloadManaged]);
 
-  useOverviewResumeRefresh({ enabled: available, onResume: refresh });
+  useOverviewResumeRefresh({
+    enabled: available && !pollingPaused,
+    onResume: refresh,
+  });
 
   // Route each batch through its owning client: workspace-qualified routes
   // per secondary workspace, the standalone client routes for no-workspace

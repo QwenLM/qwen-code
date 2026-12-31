@@ -38,8 +38,8 @@ To respect the production file-size ratchet on `App.tsx` and `ArtifactPanel.tsx`
 - `packages/web-shell/client/components/overview/SubSessionsOverviewTabHost.tsx` (+ `.module.css`):
   - Exports `SubSessionsOverviewTabIcon` (`GitForkIcon`) and `SubSessionsOverviewTabHost`.
   - Renders a full-height flex column (`container-type: inline-size`) wrapping `<PageBoundary onBack={() => onCloseTab(tab.id)}>` and `<SessionOverviewPanel parentScope={...} pollingPaused={!active} />`.
-  - Keeps the tab open when a child row opens in `ArtifactPanel`: passes `onOpenSessionInPanel(target, { isCurrent })` **without** `onOpened: close`, guarding stale async probes with both mount state and `useDaemonSessionOwnerGuard`.
-  - Moves focus to the overview search input (falling back to the host container) when explicitly opened or re-triggered; the `{ tabId, seq }` request is bound to this tab.
+  - Keeps the tab open when a child row opens in `ArtifactPanel`. A newer row selection, leaving the overview, unmounting the host, or changing the session owner invalidates pending remote lookups.
+  - Moves focus to the overview search input (falling back to the host container) when explicitly opened or re-triggered.
 
 ### 2. Keep-Alive Rendering in `ArtifactPanel`
 
@@ -55,7 +55,7 @@ To respect the production file-size ratchet on `App.tsx` and `ArtifactPanel.tsx`
   - During a transient disconnect (`status === 'disconnected'`), `open` becomes `undefined`, while an already-open `sub_sessions` tab remains open.
   - On invalidation for the active session (`managedMode`, `workspaceCwd` change, `lockedWorkspaceCwd` mismatch, or `owner.isCurrent() === false`), the stale `sub_sessions` tab is closed; `lockedWorkspaceTabs` in `utils/composerTasks.ts` also filters mismatched `sub_sessions` tabs immediately.
   - Session switching continues to rely on `App.tsx`'s per-session `ArtifactPanel` state swap without prematurely deleting another session's saved tab.
-  - The focus request carries `{ tabId, seq }` and is consumed only by the matching tab, so a host remounted after a session switch cannot consume a request issued for another session's tab.
+  - The App keeps a one-shot focus request for the exact tab object created on each explicit open. Once consumed, it cannot replay when the dock switches to a drawer or a session is restored.
 - Tab persistence follows `team` / `swarm` / `artifacts`: `localStorage` stores `{ id, kind: 'sub_sessions', title, sessionId, workspaceCwd }` and restores it only when `!managedMode`, `sessionId` and `workspaceCwd` match the active session, and workspace lock permits it.
 
 ### 4. Container-Responsive Layout
@@ -78,4 +78,5 @@ To respect the production file-size ratchet on `App.tsx` and `ArtifactPanel.tsx`
 4. Batch follow-up `<Dialog>` and batch stop `<AlertDialog>` open cleanly above docked, drawer, and fullscreen `ArtifactPanel` states without nested dialog stacking.
 5. Transient disconnects keep an open `sub_sessions` tab open; workspace lock mismatch, owner invalidation, or `managedMode` removes it; lazy-load failures stay contained in `PageBoundary` with a working Back action.
 6. Closing the `ArtifactPanel` after opening from a trigger restores focus to the trigger when connected, or falls back to the composer editor if the trigger was removed.
-7. While the overview is hidden behind a child tab, the app issues no session-list or status polling beyond its own baseline (pinned by the parent-overview e2e).
+7. While the overview is hidden behind a child tab, it makes no extra session-list or status requests on timers, error retries, page resume or network reconnection. This includes standalone sessions and secondary workspaces without live-state coverage.
+8. A delayed remote lookup cannot override a newer local selection. Resizing the dock into a drawer while typing keeps the parent editor focused.

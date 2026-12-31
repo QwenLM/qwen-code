@@ -95,10 +95,7 @@ export function useParentSubSessionOverview(
     owner: ReturnType<typeof guard.capture>;
     tabId: string;
   }>();
-  const [focusRequest, setFocusRequest] = useState<{
-    tabId: string;
-    seq: number;
-  }>();
+  const focusRequestRef = useRef<SubSessionsOverviewPanelTabData | null>(null);
   const {
     tabs,
     open: panelOpen,
@@ -169,7 +166,7 @@ export function useParentSubSessionOverview(
   ]);
 
   return {
-    focusRequest,
+    focusRequestRef,
     open:
       enabled && sessionId && workspaceCwd
         ? (trigger: HTMLButtonElement) => {
@@ -185,10 +182,7 @@ export function useParentSubSessionOverview(
               owner: guard.capture(),
               tabId: tab.id,
             });
-            setFocusRequest((previous) => ({
-              tabId: tab.id,
-              seq: (previous?.seq ?? 0) + 1,
-            }));
+            focusRequestRef.current = tab;
             openTab(tab);
           }
         : undefined,

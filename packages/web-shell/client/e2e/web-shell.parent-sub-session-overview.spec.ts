@@ -535,6 +535,22 @@ for (const mobile of [false, true]) {
       await expect(
         panel.locator('[data-web-shell-subsession-row]'),
       ).toHaveCount(1);
+
+      if (!mobile) {
+        await expect(search).toBeFocused();
+        const editor = page.locator(
+          '[data-web-shell-composer-editor] .cm-content',
+        );
+        await editor.click();
+        await page.keyboard.insertText('draft');
+        await page.setViewportSize({ width: 990, height: 820 });
+        await expect(
+          page.getByRole('dialog').filter({ has: panel }),
+        ).toBeVisible();
+        await expect(panel.getByRole('searchbox')).toBeVisible();
+        await page.keyboard.press('x');
+        await expect(editor).toHaveText('draftx');
+      }
     });
 
     test('restores the overview tab after a reload and prunes a foreign persisted tab', async ({
