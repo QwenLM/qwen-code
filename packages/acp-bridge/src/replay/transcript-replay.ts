@@ -117,8 +117,13 @@ export interface PendingTranscriptToolCall {
   readonly toolLifecycleExecutionId?: string;
 }
 
+const MAX_AMBIGUOUS_IDS = 32;
+const MAX_AMBIGUOUS_ID_LENGTH = 128;
+
 export interface TranscriptReplayStateV1 {
   readonly v: 1;
+  /** Forward cursor only. On overflow, do not bind any unmatched timing by ID. */
+  readonly ambiguousTimingIds?: readonly string[] | true;
   readonly pendingToolCalls: readonly PendingTranscriptToolCall[];
   readonly cumulativeUsage: TranscriptReplayUsageState;
   readonly goalState?: GoalSnapshotV2;
@@ -1342,7 +1347,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     PendingTranscriptToolCall
   >();
   private readonly usedToolCallIds = new Set<string>();
-  private readonly rewrittenToolCallIds = new Set<string>();
+  private ambiguousTimingIds: Set<string> | true = new Set();
   private readonly gapByChild = new Map<string, TranscriptReplayGapInput>();
   private readonly usage: {
     promptTokens: number;
@@ -1364,6 +1369,10 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       options.initialState,
       options.onDiagnostic,
     );
+    const ambiguous = initialState.ambiguousTimingIds;
+    if (ambiguous) {
+      this.ambiguousTimingIds = ambiguous === true ? true : new Set(ambiguous);
+    }
     this.usage = { ...initialState.cumulativeUsage };
     this.goalState = initialState.goalState;
     this.goalCause = initialState.goalCause;
@@ -1544,6 +1553,11 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   snapshot(): TranscriptReplayStateV1 {
     return {
       v: 1,
+      ...(this.ambiguousTimingIds === true
+        ? { ambiguousTimingIds: true as const }
+        : this.ambiguousTimingIds.size
+          ? { ambiguousTimingIds: [...this.ambiguousTimingIds] }
+          : {}),
       pendingToolCalls: [...this.pendingToolCalls.values()].map((pending) => ({
         ...pending,
       })),
@@ -1937,8 +1951,18 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       ? (pending?.callId ?? this.allocateToolCallId(explicitCallId))
       : this.correlateResultCallId(toolName, record.uuid);
     const closed = this.pendingToolCalls.get(callId);
-    if (this.options.includeTiming && closed?.rawCallId) {
-      this.rewrittenToolCallIds.add(closed.rawCallId);
+    if (
+      this.options.includeTiming &&
+      closed?.rawCallId &&
+      this.ambiguousTimingIds !== true
+    ) {
+      this.ambiguousTimingIds.add(closed.rawCallId);
+      if (
+        closed.rawCallId.length > MAX_AMBIGUOUS_ID_LENGTH ||
+        this.ambiguousTimingIds.size > MAX_AMBIGUOUS_IDS
+      ) {
+        this.ambiguousTimingIds = true;
+      }
     }
     this.pendingToolCalls.delete(callId);
 
@@ -2567,7 +2591,11 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     const pending = this.findPendingCall(timing.callId, timing.toolName, true);
     if (!pending) {
       // After a reused id closes, a late sample cannot safely name the first call.
-      if (!this.rewrittenToolCallIds.has(timing.callId)) return timing;
+      if (
+        this.ambiguousTimingIds !== true &&
+        !this.ambiguousTimingIds.has(timing.callId)
+      )
+        return timing;
       const { callId: _callId, ...unpaired } = timing;
       return unpaired;
     }
@@ -2940,8 +2968,22 @@ function parseInitialState(
       affectsCompleteness: true,
     });
   }
+  const ids = value['ambiguousTimingIds'];
   return {
     v: 1,
+    ...(ids !== undefined
+      ? {
+          ambiguousTimingIds:
+            Array.isArray(ids) &&
+            ids.length <= MAX_AMBIGUOUS_IDS &&
+            ids.every(
+              (id) =>
+                typeof id === 'string' && id.length <= MAX_AMBIGUOUS_ID_LENGTH,
+            )
+              ? ids
+              : (true as const),
+        }
+      : {}),
     pendingToolCalls,
     cumulativeUsage: validUsage
       ? {

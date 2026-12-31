@@ -53,6 +53,7 @@ function replay(includeTiming = false) {
       });
     },
     diagnostics,
+    snapshot: () => machine.snapshot(),
     nextPage() {
       machine = createTranscriptReplayMachine({
         ...options,
@@ -254,6 +255,44 @@ describe('recorded call id reuse', () => {
     expect(frame).toMatchObject({ _meta: { timing: { durationMs: 33 } } });
     expect(frame).not.toHaveProperty('_meta.timing.callId');
   });
+
+  it.each(
+    [['X'.repeat(129)], Array.from({ length: 33 }, (_, i) => `id${i}`)].map(
+      (ids) => ({ ids }),
+    ),
+  )(
+    'bounds ambiguous IDs without losing pending matches ($ids.length IDs)',
+    ({ ids }) => {
+      const page = replay(true);
+      for (const id of ids) {
+        page.start(id);
+        page.result(id);
+        page.start(id);
+        page.result(id);
+      }
+      expect(page.snapshot().ambiguousTimingIds).toBe(true);
+      page.nextPage();
+      const timing = {
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': EVENT_TOOL_CALL,
+            call_id: 'Y',
+            function_name: 'skill',
+            duration_ms: 8,
+          },
+        },
+      };
+      expect(page.project(timing)).toMatchObject({
+        _meta: { timing: { durationMs: 8 } },
+      });
+      expect(page.project(timing)).not.toHaveProperty('_meta.timing.callId');
+      page.start('Y');
+      expect(page.project(timing)).toMatchObject({
+        _meta: { timing: { callId: 'Y' } },
+      });
+    },
+  );
 
   it('does not let an explicitly identified subagent claim main tool timing', () => {
     const page = replay(true);
