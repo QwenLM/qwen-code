@@ -7,6 +7,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A, WS_B } from './internal/testUtils.js';
 import { SESSION_EXECUTION_ENGINE_META_KEY } from './bridgeOptions.js';
@@ -47,6 +48,11 @@ describe('ACP bridge file capabilities', () => {
       readTextFile: true,
       writeTextFile: true,
     });
+    expect(
+      handle.agent.initializeCalls[0]!.clientCapabilities!._meta?.[
+        META_KEYS.videoArtifacts
+      ],
+    ).toBe(true);
   });
 
   it('keeps private child files off the host even for unsolicited requests', async () => {
@@ -74,6 +80,7 @@ describe('ACP bridge file capabilities', () => {
       expect(
         capabilities._meta?.[SAME_HOST_STAGING_CAPABILITY_META_KEY],
       ).toBeUndefined();
+      expect(capabilities._meta?.[META_KEYS.videoArtifacts]).toBeUndefined();
       const params = { sessionId, path: hostFile };
       const denied = {
         data: { details: 'Host filesystem is unavailable to private children' },

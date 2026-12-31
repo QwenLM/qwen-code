@@ -444,7 +444,9 @@ describe('live session timeline authority', () => {
     git('commit', '-qm', 'init');
     const head = git('rev-parse', 'HEAD');
 
-    expect(resolvePlainSessionStartCommit(repo, undefined, false)).toBe(head);
+    expect(resolvePlainSessionStartCommit(repo, undefined, false, true)).toBe(
+      head,
+    );
     expect(
       resolvePlainSessionStartCommit(repo, undefined, false, false),
     ).toBeUndefined();

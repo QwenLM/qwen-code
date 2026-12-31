@@ -85,7 +85,9 @@ export function createChannelInitializeRequest(
         [META_KEYS.goalProposals]: true,
         [META_KEYS.asyncQuestions]: true,
         [QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY]: true,
-        [META_KEYS.videoArtifacts]: true,
+        ...(fileCapabilities.writeTextFile
+          ? { [META_KEYS.videoArtifacts]: true }
+          : {}),
         [META_KEYS.mcpAppHost]: true,
         ...(desktopProject ? { [DESKTOP_PROJECT_CAPABILITY]: true } : {}),
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
