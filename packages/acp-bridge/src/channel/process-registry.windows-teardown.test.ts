@@ -155,15 +155,17 @@ describe('Windows process tree teardown', () => {
   );
 
   it.each([
-    [true, 0, 'before'],
-    [false, 0, 'before'],
-    [true, 1, 'before'],
-    [false, 1, 'before'],
-    [true, 1, 'after'],
-    [false, 1, 'after'],
+    [true, 0, 'before', undefined],
+    [false, 0, 'before', undefined],
+    [true, 1, 'before', undefined],
+    [false, 1, 'before', undefined],
+    [true, 1, 'after', false],
+    [false, 1, 'after', false],
+    // Bun can return true from kill() before delivering a queued natural exit.
+    [true, 1, 'after', true],
   ] as const)(
-    'handles a root exit (report=%s, code=%i) delivered %s taskkill reports 128',
-    async (reportUnverifiedWindowsTree, exitCode, timing) => {
+    'handles a root exit (report=%s, code=%i) %s taskkill 128 (kill=%s)',
+    async (reportUnverifiedWindowsTree, exitCode, timing, killResult) => {
       setPlatform('win32');
       const child = fakeChild(1234);
       const tracked = new ProcessRegistry().reserve().attach(child, {
@@ -172,10 +174,10 @@ describe('Windows process tree teardown', () => {
       });
       const finish = deferTaskkill();
       const pending = tracked.terminate();
-      if (timing === 'before') {
+      if (killResult === undefined) {
         child.emit('exit', exitCode, null);
       } else {
-        vi.mocked(child.kill).mockReturnValue(false);
+        vi.mocked(child.kill).mockReturnValue(killResult);
         setImmediate(() => child.emit('exit', exitCode, null));
       }
       finish(Object.assign(new Error('not found'), { code: 128 }));
@@ -212,11 +214,10 @@ describe('Windows process tree teardown', () => {
     const finish = deferTaskkill();
     const pending = tracked.terminate();
     finish(Object.assign(new Error('not found'), { code: 128 }));
-    const failure = expect(pending).rejects.toThrow(
-      'did not exit within 10000ms; not found',
-    );
-    await vi.advanceTimersByTimeAsync(10_000);
-    await failure;
+    await Promise.all([
+      expect(pending).rejects.toThrow('did not exit within 10000ms; not found'),
+      vi.advanceTimersByTimeAsync(10_000),
+    ]);
     child.emit('exit', 1, null);
     await tracked.registryReleased;
   });
