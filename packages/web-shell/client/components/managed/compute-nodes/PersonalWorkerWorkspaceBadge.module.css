@@ -9,8 +9,8 @@
 
 .headerHost {
   min-width: 0;
-  /* Yield space before the Busy/status suffix; keep suffix shrink > 0 as ellipsis fallback. */
-  flex-shrink: 100;
+  /* Yield space before the status suffix without starving host down to zero on long suffixes. */
+  flex-shrink: 3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
