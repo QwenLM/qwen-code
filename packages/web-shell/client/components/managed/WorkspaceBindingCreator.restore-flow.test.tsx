@@ -217,6 +217,44 @@ describe('WorkspaceBindingCreator restore and fallback flows', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it('refreshes a removed selection with a fallback notice without remounting the composer', async () => {
+    const remote = {
+      ...workspace,
+      workspaceId: 'ws-remote',
+      displayName: 'Remote',
+    };
+    const createSession = provider.workspaceBinding!.createSession!;
+    sessionStorage.setItem(
+      `qwen-managed-workspace-selection:${provider.storageKey}`,
+      'ws-remote',
+    );
+    list.mockResolvedValue({
+      data: [workspace, remote],
+      defaultWorkspace: workspace,
+      supported: true,
+      canCreateWorkspace: true,
+    });
+    get.mockImplementation(async (id: string) =>
+      id === 'ws-remote' ? remote : workspace,
+    );
+    await render();
+    expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-remote');
+    const editor = container.querySelector('[data-testid="shared-editor"]');
+    expect(editor).not.toBeNull();
+    get.mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(404, 'workspace_not_found', 'Not found'),
+    );
+    await render({ workspaceRevision: 1 });
+    expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-a');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'ws-remote',
+    );
+    expect(container.querySelector('[data-testid="shared-editor"]')).toBe(
+      editor,
+    );
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
   it('does not show a fallback notice when the removed selection already is the default workspace', async () => {
     sessionStorage.setItem(
       `qwen-managed-workspace-selection:${provider.storageKey}`,
