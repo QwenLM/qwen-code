@@ -31,11 +31,13 @@ qwen serve --managed --open
 ```
 
 Before creating application data or starting services, Qwen checks Java 21 and
-downloads `qwen-managed-agent-server-<cli-version>.jar` plus its checksum from
-the official Aliyun OSS release mirror, with the same GitHub Release as fallback.
-It verifies the checksum and installs a complete runtime atomically under
-`<Qwen home>/managed-runtime/<cli-version>/<platform>-<arch>/`. Later launches
-reuse that cache without networking. Ordinary Qwen commands do not download it.
+downloads `qwen-managed-agent-server-<runtime-version>.jar` plus its checksum
+from the official Aliyun OSS release mirror, with the same GitHub Release as
+fallback. It verifies the checksum and installs a complete runtime atomically
+under `<Qwen home>/managed-runtime/<runtime-version>/<platform>-<arch>/`; the
+runtime version comes from the release-pinned manifest (it defaults to the CLI
+version and can be reused across CLI releases). Later launches reuse that cache
+without networking. Ordinary Qwen commands do not download it.
 Only the service JAR is downloaded; Qwen does not install Java or run Maven.
 If the matching release is unavailable or a download fails, no application data
 or service children are created. Retry later or preinstall a matching runtime.
@@ -52,8 +54,9 @@ qwen serve --managed --open
 ```
 
 The archive installs under
-`<Qwen home>/managed-runtime/<cli-version>/<platform>-<arch>/`. Qwen discovers
-the directory for its exact version and platform automatically. The runtime
+`<Qwen home>/managed-runtime/<runtime-version>/<platform>-<arch>/`. Qwen
+discovers the directory for its pinned runtime version and platform
+automatically. The runtime
 does not include another Node, CLI, Harness, worker or WebShell installation.
 
 For a smaller offline payload, choose `qwen-code-managed-runtime-lite-<platform>-<arch>.tar.gz`
@@ -256,16 +259,18 @@ and standard standalone CLI installations:
   sidecar, and MySQL credentials while stripping one-shot flags such as
   `--open` and `--reset-local-storage`).
 - When the new version starts, it resolves/downloads the matching server JAR via
-  `managed-runtime-manifest.json` (falling back to a compatible cached runtime
-  if unpublished or offline), takes a pre-upgrade H2 snapshot, and runs Flyway
-  migrations before Web Shell reloads automatically.
-- Colocated complete bundles (`qwen-code-managed-local-<target>.tar.gz`, native
-  macOS/Linux, with a bundled JRE in `managed-runtime/`), explicit
-  `QWEN_MANAGED_LOCAL_RUNTIME_DIR` overrides, and installed runtimes that rely
-  on a bundled JRE still report update availability in Web Shell, but show
-  manual instructions instead of overwriting the installation automatically
-  (install Java 21 or preinstall the matching runtime before updating so the
-  service does not fail to start without a system Java 21).
+  `managed-runtime-manifest.json`; builds without a pinned server checksum can
+  fall back to a compatible cached runtime if unpublished or offline (this still
+  requires local Java 21), while
+  pinned releases fail closed. It then takes a pre-upgrade H2 snapshot and runs
+  Flyway migrations before Web Shell reloads automatically.
+- Supported Managed bundles and installations with bundled Java can prepare
+  updates without system Java. If no complete archive is listed, Qwen copies
+  the current Java 21 runtime and verifies the matching server JAR before activation.
+- With an eligible `QWEN_MANAGED_LOCAL_RUNTIME_DIR`, confirm adoption in the
+  update menu to use a versioned Qwen cache for this path. The original directory
+  is not overwritten. Confirm restart separately. Fixed launchers and unsupported
+  paths still require manual updates.
 - External `--managed-web-config` gateways never expose local self-update
   endpoints or controls.
 
@@ -547,8 +552,8 @@ npm run package:standalone -- \
 Use the complete extracted runtime home containing `bin/java`, `lib/modules`,
 `release`, and `legal/`. A macOS JRE may place this under `Contents/Home`.
 The builder checks Java major version, OS and architecture, includes its
-licenses, and records the server SHA-256 and matching CLI version in
-the payload manifest. The complete standalone uses `lib/managed-runtime/` and
+licenses, and records the server SHA-256, CLI version, and pinned runtime
+version in the payload manifest. The complete standalone uses `lib/managed-runtime/` and
 emits `SHA256SUMS`. Verify publisher checksums of runtime inputs before building.
 Windows and Bun managed execution is refused; the launcher requires Node 22+.
 
@@ -559,10 +564,12 @@ CLI directly at a directory containing `manifest.json` and `server.jar`
 It takes precedence over the colocated payload and versioned Qwen-home install.
 An existing colocated payload takes precedence over the Qwen-home install.
 A selected invalid or incomplete payload is never replaced by a different one.
-A missing explicitly selected payload, wrong CLI version, target,
-Java major version or server checksum fails before children start. Only a missing
-default cache triggers JAR installation; existing damaged payloads are not replaced.
-Maven is never run during application startup.
+A missing explicitly selected payload, mismatched runtime target version or
+platform, wrong Java major version, or server checksum mismatch fails before
+children start, except that an explicitly adopted path can cold-start from its
+bound versioned cache even when the original operator directory is unavailable.
+Only a missing default cache triggers JAR installation; existing damaged
+payloads are not replaced. Maven is never run during application startup.
 
 ## Publish the first-use JAR
 
@@ -593,9 +600,10 @@ does not gate runtime delivery.
 
 The CLI downloads from OSS/GitHub, not Maven Central. It does not resolve the
 SDK as a separate user dependency: the executable server JAR includes its Java
-dependencies. Runtime assets must exist for the exact CLI release before the
-first-use download succeeds. This PR's local validation does not publish those
-assets or bypass the production release environment.
+dependencies. Runtime assets must exist for the release-pinned runtime version
+before the first-use download succeeds; later CLI releases can reuse that
+version and its published assets. This PR's local validation does not publish
+those assets or bypass the production release environment.
 
 See the bilingual [design](../design/2026-10-20-managed-local-serve.md), the
 [pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md),

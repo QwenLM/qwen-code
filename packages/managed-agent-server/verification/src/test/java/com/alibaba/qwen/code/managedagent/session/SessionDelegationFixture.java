@@ -91,6 +91,7 @@ abstract class SessionDelegationFixture {
         properties.getRuntimeBroker().setWorkspaceMounts(List.of(
                 new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(tenant, "storage", "/tmp")));
         harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
         when(harness.supportsApprovalSelection()).thenReturn(true);
         when(harness.supportsPlanMode()).thenReturn(true);
@@ -158,10 +159,15 @@ abstract class SessionDelegationFixture {
                 + " ORDER BY id DESC LIMIT 1", String.class, tenant, session);
     }
 
-    /** Another Turn of {@code session}, submitted by {@code person}. */
-    String turnBy(String session, String person) {
+    /** Ends the Turns of {@code session}, so that it takes another one. */
+    void idle(String session) {
         jdbc.update("UPDATE ma_turn SET status = 'COMPLETED', completed_at = 1 WHERE tenant_id = ? AND session_id = ?",
                 tenant, session);
+    }
+
+    /** Another Turn of {@code session}, submitted by {@code person}. */
+    String turnBy(String session, String person) {
+        idle(session);
         List<Map<String, Object>> input = List.of(Map.of("type", "text", "text", "Go on"));
         return store.insertTurnCommand(tenant, "SUBMIT_TURN", UUID.randomUUID().toString(), "digest", session, input,
                 "digest", person).turnId();
@@ -175,9 +181,24 @@ abstract class SessionDelegationFixture {
     }
 
     void delegate(String session, String run, String target, String completion, String prompt) {
-        CommitResource envelope = resource("managed-input", json.createObjectNode().put("schemaVersion", 1)
-                .put("sourcePromptId", prompt).put("targetWorkspaceId", target).put("name", "Check the API")
-                .put("prompt", "Look at the API of this Workspace.").toString());
+        delegate(session, run, target, completion, launch(target, prompt).put("name", "Check the API")
+                .put("prompt", "Look at the API of this Workspace."));
+    }
+
+    /** A committed delegation of the last Turn that continues {@code targetSession} of {@code target}. */
+    void followUp(String session, String run, String target, String targetSession) {
+        ObjectNode launch = launch(target, promptOf(session));
+        launch.putObject("followUp").put("targetSessionId", targetSession).put("prompt", "And the second route?");
+        delegate(session, run, target, "sent", launch);
+    }
+
+    private ObjectNode launch(String target, String prompt) {
+        return json.createObjectNode().put("schemaVersion", 1).put("sourcePromptId", prompt)
+                .put("targetWorkspaceId", target);
+    }
+
+    private void delegate(String session, String run, String target, String completion, ObjectNode launch) {
+        CommitResource envelope = resource("managed-input", launch.toString());
         ObjectNode body = json.createObjectNode().put("kind", "session_delegation").put("childRunId", run)
                 .put("ownerScopeId", session).put("completion", completion).put("targetWorkspaceId", target);
         body.set("inputRef", ref(envelope));
@@ -291,6 +312,11 @@ abstract class SessionDelegationFixture {
 
     long databaseNow() {
         return jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+    }
+
+    List<String> turnsOf(String session) {
+        return jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ? ORDER BY id",
+                String.class, tenant, session);
     }
 
     List<String> sessionsOf(String workspace) {

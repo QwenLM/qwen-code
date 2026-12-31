@@ -5,14 +5,14 @@
  */
 
 import type React from 'react';
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, measureElement, type DOMElement } from 'ink';
+import { theme } from '../semantic-colors.js';
 import { MainContent } from '../components/MainContent.js';
 import {
   ScrollContext,
   type ScrollActions,
 } from '../contexts/ScrollContext.js';
-import { UpdateNotification } from '../components/UpdateNotification.js';
 import { DialogManager } from '../components/DialogManager.js';
 import { Composer } from '../components/Composer.js';
 import { ExitWarning } from '../components/ExitWarning.js';
@@ -36,7 +36,6 @@ import {
   getDialogMaxHeight,
   getBtwAnswerMaxRows,
 } from '../utils/layoutUtils.js';
-import { theme } from '../semantic-colors.js';
 import { DialogSizeProvider } from '../contexts/DialogSizeContext.js';
 
 export const DefaultAppLayout: React.FC = () => {
@@ -47,6 +46,7 @@ export const DefaultAppLayout: React.FC = () => {
     !isAgentTab && isStatusLineDialogActive(uiState);
   const footerRef = useRef<DOMElement>(null);
   const composerRef = useRef<DOMElement>(null);
+  const [suggestionsOverlayOpen, setSuggestionsOverlayOpen] = useState(false);
   const previewHeight = useStatusLinePreviewHeight(showStatusLinePreview);
   useLayoutEffect(() => {
     if (showStatusLinePreview && composerRef.current) {
@@ -91,7 +91,6 @@ export const DefaultAppLayout: React.FC = () => {
     constrainDialogHeight &&
     uiState.useTerminalBuffer &&
     uiState.dialogsVisible &&
-    !showStatusLinePreview &&
     !uiState.auth.isAuthDialogOpen &&
     !uiState.auth.authError &&
     !uiState.auth.isAuthenticating;
@@ -106,6 +105,26 @@ export const DefaultAppLayout: React.FC = () => {
     Math.min(uiState.mainAreaWidth, terminalWidth - 4),
   );
   const controlsHeightBeforeDialog = useRef(5);
+  const inactiveComposerHeight = Math.min(
+    controlsHeightBeforeDialog.current,
+    Math.max(1, uiState.terminalHeight - 2),
+  );
+  const bottomDockRows = showStatusLinePreview
+    ? previewHeight.reservedRows
+    : inactiveComposerHeight;
+  const floatingOverlayHeight = Math.max(
+    1,
+    uiState.terminalHeight - bottomDockRows,
+  );
+  const effectiveFloatingDialogMaxHeight = showStatusLinePreview
+    ? Math.max(
+        1,
+        Math.min(
+          dialogHeight ?? floatingDialogMaxHeight,
+          floatingOverlayHeight,
+        ),
+      )
+    : Math.max(1, Math.min(floatingDialogMaxHeight, floatingOverlayHeight));
   useLayoutEffect(() => {
     if (!uiState.dialogsVisible && uiState.mainControlsRef.current) {
       controlsHeightBeforeDialog.current = measureElement(
@@ -140,10 +159,7 @@ export const DefaultAppLayout: React.FC = () => {
 
   const inactiveComposer = (
     <Box
-      height={Math.min(
-        controlsHeightBeforeDialog.current,
-        Math.max(1, uiState.terminalHeight - 2),
-      )}
+      height={inactiveComposerHeight}
       flexDirection="column"
       justifyContent="flex-end"
       paddingX={2}
@@ -154,8 +170,8 @@ export const DefaultAppLayout: React.FC = () => {
         borderRight={false}
         borderColor={theme.border.default}
       >
-        <Text color={theme.text.secondary} wrap="truncate-end">
-          ❯ {!isAgentTab && (uiState.buffer?.lines.at(-1) ?? '')}
+        <Text color={theme.ui.comment} dimColor wrap="truncate-end">
+          › {!isAgentTab && (uiState.buffer?.lines.at(-1) ?? '')}
         </Text>
       </Box>
     </Box>
@@ -166,6 +182,7 @@ export const DefaultAppLayout: React.FC = () => {
       flexDirection="column"
       width={terminalWidth}
       height={fillViewport ? uiState.terminalHeight : undefined}
+      overflow={fillViewport ? 'hidden' : undefined}
     >
       {isAgentTab ? (
         <>
@@ -177,9 +194,6 @@ export const DefaultAppLayout: React.FC = () => {
             flexShrink={0}
             ref={uiState.mainControlsRef}
           >
-            {!uiState.dialogsVisible && uiState.updateInfo && (
-              <UpdateNotification message={uiState.updateInfo.message} />
-            )}
             <AgentComposer
               key={activeView}
               agentId={activeView}
@@ -210,6 +224,10 @@ export const DefaultAppLayout: React.FC = () => {
           <MainContent
             footerRef={footerRef}
             scrollActionsRef={scrollActionsRef}
+            freezeViewport={
+              floatingDialog && !uiState.confirmationRequest?.allowHistoryScroll
+            }
+            suggestionsOverlayOpen={suggestionsOverlayOpen}
           />
           {uiState.useTerminalBuffer && <Box flexGrow={1} />}
           <Box
@@ -217,12 +235,7 @@ export const DefaultAppLayout: React.FC = () => {
             flexShrink={0}
             ref={uiState.mainControlsRef}
           >
-            {!uiState.dialogsVisible && uiState.updateInfo && (
-              <UpdateNotification message={uiState.updateInfo.message} />
-            )}
-            {floatingDialog ? (
-              inactiveComposer
-            ) : uiState.dialogsVisible ? (
+            {floatingDialog ? null : uiState.dialogsVisible ? (
               <Box
                 marginX={2}
                 flexDirection="column"
@@ -256,9 +269,15 @@ export const DefaultAppLayout: React.FC = () => {
                 )}
               </>
             )}
-            {(!uiState.dialogsVisible || showStatusLinePreview) && (
+            {(!uiState.dialogsVisible ||
+              floatingDialog ||
+              showStatusLinePreview) && (
               <Box flexDirection="column" flexShrink={0} ref={composerRef}>
-                <Composer footerRef={footerRef} />
+                <Composer
+                  footerRef={footerRef}
+                  isBackgrounded={floatingDialog && !showStatusLinePreview}
+                  onSuggestionsOverlayChange={setSuggestionsOverlayOpen}
+                />
               </Box>
             )}
             <ExitWarning />
@@ -310,25 +329,29 @@ export const DefaultAppLayout: React.FC = () => {
           top={0}
           left={0}
           width={terminalWidth}
-          height={uiState.terminalHeight}
+          height={floatingOverlayHeight}
+          flexDirection="column"
           alignItems="center"
           justifyContent="center"
         >
+          {/* Paint an opaque native-background fill ONLY on the modal box
+              itself so surrounding header/transcript/footer remain visible. */}
           <Box
             flexDirection="column"
             width={dialogWidth}
-            maxHeight={floatingDialogMaxHeight}
+            maxHeight={effectiveFloatingDialogMaxHeight}
             overflow="hidden"
-            // Ink fills the box with unstyled spaces for the default color,
-            // keeping the overlay opaque in NO_COLOR and native themes too.
-            backgroundColor={theme.background.surface ?? 'default'}
+            backgroundColor="default"
           >
             <DialogSizeProvider
-              value={{ columns: dialogWidth, rows: floatingDialogMaxHeight }}
+              value={{
+                columns: dialogWidth,
+                rows: effectiveFloatingDialogMaxHeight,
+              }}
             >
               <DialogManager
                 terminalWidth={dialogWidth}
-                availableTerminalHeight={floatingDialogMaxHeight}
+                availableTerminalHeight={effectiveFloatingDialogMaxHeight}
                 statusLineReservedRows={0}
                 addItem={uiState.historyManager.addItem}
               />

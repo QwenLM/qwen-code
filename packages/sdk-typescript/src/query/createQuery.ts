@@ -99,17 +99,6 @@ export function query({
   const queryInstance = new Query(transport, queryOptions, isSingleTurn);
 
   if (isSingleTurn) {
-    const stringPrompt = prompt as string;
-    const message: SDKUserMessage = {
-      type: 'user',
-      session_id: queryInstance.getSessionId(),
-      message: {
-        role: 'user',
-        content: stringPrompt,
-      },
-      parent_tool_use_id: null,
-    };
-
     (async () => {
       try {
         await queryInstance.initialized;
@@ -117,6 +106,15 @@ export function query({
         if (transport.exitError) {
           return;
         }
+        const message: SDKUserMessage = {
+          type: 'user',
+          session_id: queryInstance.getSessionId(),
+          message: {
+            role: 'user',
+            content: prompt,
+          },
+          parent_tool_use_id: null,
+        };
         transport.write(serializeJsonLine(message));
       } catch (err) {
         // Only log error if it's not due to transport already being closed

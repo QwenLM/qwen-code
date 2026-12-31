@@ -77,6 +77,7 @@ describe('step hand-over of a running Turn', () => {
     state.model.mockImplementation(async ({ toolTurn, signal, ...input }) => {
       settings.push({
         text: input.hostInstructions,
+        skills: input.skills?.entries().map(({ name }) => name),
         ...(toolTurn as unknown as { turnSettings: ManagedTurnSettings })
           .turnSettings,
       });
@@ -110,6 +111,11 @@ describe('step hand-over of a running Turn', () => {
   });
 
   const shellEnvironment = { PROJECT_ID: 'alpha', REGION: null };
+  const agentDefinition = {
+    agentId: `agent_${'a'.repeat(32)}`,
+    revision: '1',
+    digest: 'b'.repeat(64),
+  };
   let hostInstructionsRef: ManagedSessionDurableRef;
   const settings: unknown[] = [];
   const placed = (placementEpoch: number) => ({
@@ -118,24 +124,41 @@ describe('step hand-over of a running Turn', () => {
   });
 
   async function startTurn(server: Server, ingest = true): Promise<string> {
-    const created = await headers(supertest(server).post('/session'))
-      .send({
-        sessionId: SESSION_ID,
-        sessionScope: 'thread',
-        toolProfile: FILE_PROFILE,
-        approvalMode: 'yolo',
-        ...placed(1),
-      })
-      .expect(200);
-    const clientId = created.body.clientId as string;
-    hostInstructionsRef = await LocalManagedSessionResourceStore.create({
+    const resources = LocalManagedSessionResourceStore.create({
       runtimeBaseDir: state.root,
       sessionKey: {
         tenantId: 'tenant',
         workspaceId: 'workspace',
         sessionId: SESSION_ID,
       },
-    }).publish('managed-host-instructions', Buffer.from('ALPHA_RULES'));
+    });
+    const skillsRef = await resources.publish(
+      'managed-agent-skills',
+      Buffer.from(
+        JSON.stringify(
+          ['review', 'export'].map((name) => ({
+            name,
+            description: name,
+            body: name,
+          })),
+        ),
+      ),
+    );
+    const created = await headers(supertest(server).post('/session'))
+      .send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        toolProfile: FILE_PROFILE,
+        approvalMode: 'yolo',
+        agentDefinition: { ...agentDefinition, skillsRef },
+        ...placed(1),
+      })
+      .expect(200);
+    const clientId = created.body.clientId as string;
+    hostInstructionsRef = await resources.publish(
+      'managed-host-instructions',
+      Buffer.from('ALPHA_RULES'),
+    );
     const prompt = [{ type: 'text', text: 'write notes' }];
     await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
       .set('X-Qwen-Client-Id', clientId)
@@ -144,6 +167,7 @@ describe('step hand-over of a running Turn', () => {
         promptId: PROMPT_ID,
         shellEnvironment,
         hostInstructionsRef,
+        disabledSkills: ['export'],
         payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
         ...(ingest
           ? { eventDelivery: { mode: 'ingest', turnId: TURN_ID } }
@@ -196,6 +220,7 @@ describe('step hand-over of a running Turn', () => {
     )
       .send({
         toolProfile: FILE_PROFILE,
+        agentDefinition,
         driveRuntimeRecovery: true,
         ...placed(2),
       })
@@ -230,7 +255,13 @@ describe('step hand-over of a running Turn', () => {
     await expectReleased(second, nextClientId);
     expect(continued).not.toHaveBeenCalled();
     expect(state.ownershipTransitions).toEqual(handedOver);
-    const own = { text: 'ALPHA_RULES', shellEnvironment, hostInstructionsRef };
+    const own = {
+      text: 'ALPHA_RULES',
+      skills: ['review'],
+      shellEnvironment,
+      hostInstructionsRef,
+      disabledSkills: ['export'],
+    };
     expect(settings).toEqual([own, own]);
   });
 
