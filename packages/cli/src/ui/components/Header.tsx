@@ -13,6 +13,7 @@ import {
   tildeifyPath,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { theme } from '../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../utils/surface-color.js';
 import { shortAsciiLogo } from './AsciiArt.js';
 import {
   getAsciiArtWidth,
@@ -201,7 +202,7 @@ export const Header: React.FC<HeaderProps> = ({
           {({ hovered }) => (
             <Text
               wrap="truncate-end"
-              backgroundColor={hovered ? theme.background.surface : undefined}
+              backgroundColor={hovered ? getInteractiveSurfaceBg() : undefined}
             >
               <Text
                 color={hovered ? theme.text.accent : theme.text.primary}
@@ -245,7 +246,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <Text
                   wrap="truncate-end"
                   backgroundColor={
-                    hovered ? theme.background.surface : undefined
+                    hovered ? getInteractiveSurfaceBg() : undefined
                   }
                 >
                   <Text

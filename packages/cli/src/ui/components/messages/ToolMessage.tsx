@@ -47,6 +47,7 @@ import { t, localizeToolDisplayName } from '../../../i18n/index.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { formatDuration, formatTokenCount } from '../../utils/formatters.js';
 import { theme } from '../../semantic-colors.js';
+import { getInteractiveSurfaceBg } from '../../utils/surface-color.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 
@@ -1001,7 +1002,7 @@ export const ToolMessage: React.FC<ToolMessageProps> = ({
     <Box paddingY={0} flexDirection="column">
       <Box
         minHeight={1}
-        backgroundColor={headerHovered ? theme.background.surface : undefined}
+        backgroundColor={headerHovered ? getInteractiveSurfaceBg() : undefined}
       >
         <ToolStatusIndicator status={status} name={name} />
         <ToolInfo
