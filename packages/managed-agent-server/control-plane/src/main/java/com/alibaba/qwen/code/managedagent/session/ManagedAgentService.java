@@ -2712,10 +2712,10 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     /**
-     * The human terminal lane ({@code admitTerminalSession} and the local-hint candidates) keys on the immutable
-     * initial policy: a human terminal is not a model tool call, so withdrawing the approval capability must not
-     * strand the operator of an asking-created Session. Session readback passes the live selection instead, because
-     * {@code capabilities.foregroundShell} gates fresh Turn dispatch.
+     * Server-side terminal admission and local terminal hint candidates use the Session's initial approval mode
+     * because a human terminal is independent of model tool approvals. Web Shell readback also checks the live
+     * selection for fresh Turns, so it can report both {@code foregroundShell} and {@code terminal} as false
+     * even when {@code admitTerminalSession} succeeds.
      */
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
         return foregroundShell(session, worktree, null);
