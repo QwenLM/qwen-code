@@ -6,7 +6,7 @@
 
 import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
-import { managedShellLaunch } from './managed-shell-launch.js';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type {
   ShellRawCaptureSink,
   ShellExecutionResult,
@@ -28,15 +28,14 @@ export async function runManagedExtensionShell(
   },
 ): Promise<ToolResult> {
   input.signal.throwIfAborted();
+  const shell = getShellConfiguration();
   const { child, ownerId, preread, detachPreread } = await owners.start({
     sessionId: input.sessionId,
     configRevision: input.configRevision,
-    ...managedShellLaunch(
-      input.command,
-      input.cwd,
-      input.environment,
-      input.cwd,
-    ),
+    executable: shell.executable,
+    args: [...shell.argsPrefix, input.command],
+    cwd: input.cwd,
+    env: input.environment,
     prereadOutput: true,
   });
   const streamsClosed = new Promise<void>((resolve) => {
