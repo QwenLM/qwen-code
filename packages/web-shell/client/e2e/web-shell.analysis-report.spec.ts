@@ -176,6 +176,7 @@ test('reviews a saved report before explicit public publication and retains the 
     height: 900,
     theme: 'light',
     trusted: true,
+    reportPublication: true,
   });
   const revision = 3;
   const publicationId = randomUUID();

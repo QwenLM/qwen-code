@@ -310,7 +310,9 @@ it('keeps a saved download available when publication is disabled', async () => 
   await click('Preview saved version');
   prepare.mockRejectedValueOnce({ status: 403 });
   await click(review);
-  expect(h.portal.textContent).toContain('Publication is not enabled');
+  expect(h.portal.textContent).toContain(
+    'Publication is unavailable right now',
+  );
   expect(h.portal.textContent).toContain('Download HTML');
   expect(h.portal.textContent).not.toContain(confirm);
 });

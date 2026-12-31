@@ -217,23 +217,37 @@ async function readDraft(file: string): Promise<Draft> {
   }
 }
 
+export function reportReplacementRequired(revision: number) {
+  return {
+    status: 422,
+    body: {
+      code: 'report_replacement_required',
+      error: 'Saved report requires replacement',
+      revision,
+    },
+  };
+}
+
 export async function withSavedReport<T extends object>(
   service: SessionService,
   id: string,
-  handoff: (document: ReportDocumentV1) => T,
+  handoff: (document: ReportDocumentV1 | undefined, revision: number) => T,
+  onDiscard?: (result: T) => void,
 ) {
   const file = draftPath(service, id);
   if (!reportDirectory(file)) return;
   const lock = await lockDraft(file);
   let result: T | undefined;
   try {
-    const { document } = await readDraft(file);
+    const { document, revision } = await readDraft(file);
     lock.assertHeld();
-    if (document) result = handoff(document);
+    if (document !== null) result = handoff(document, revision);
   } finally {
     await lock.release().catch(() => {
-      if (!result || !('delivery' in result))
+      if (!result || !('delivery' in result)) {
+        if (result) onDiscard?.(result);
         throw new Error('Draft lock release failed');
+      }
       createDebugLogger('REPORT').warn(
         'Draft lock release failed after publication handoff',
       );
@@ -275,14 +289,7 @@ export async function sessionReport(
       await import('@qwen-code/web-templates');
     const current = await readDraft(file);
     assertCurrent();
-    const replacementRequired = {
-      status: 422,
-      body: {
-        code: 'report_replacement_required',
-        error: 'Saved report requires replacement',
-        revision: current.revision,
-      },
-    };
+    const replacementRequired = reportReplacementRequired(current.revision);
     if (method === 'GET')
       return current.document === undefined
         ? replacementRequired

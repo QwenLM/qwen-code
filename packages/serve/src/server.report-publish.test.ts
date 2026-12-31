@@ -4,15 +4,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Request, Response } from 'express';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import * as storage from '@qwen-code/qwen-code-core/services/session-report-storage.js';
 import { ReportValidationError } from '@qwen-code/web-templates';
 import { ReportPublicationPreflight } from './server/report-publication.js';
+import {
+  handlePublication,
+  type AuthorizeReportPublication,
+} from './server/report-publish.js';
+import { SessionNotFoundError } from './acp-session-bridge.js';
+import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';
 import {
   baseOpts,
   createServeApp,
@@ -20,15 +37,17 @@ import {
   makeWorkspaceRuntimeForTest,
   request,
   WS_BOUND,
+  WS_DIFFERENT,
 } from './__tests__/server-test-fixture.js';
 import {
   createWorkspaceRegistry,
   createWorkspaceGenerationGuard,
 } from './workspace-registry.js';
+import type { SessionArchiveCoordinator } from './server/session-archive.js';
 import * as csrf from './remote-oauth/csrf.js';
-import type { AuthorizeReportPublication } from './server/report-publish.js';
 
 const id = '22222222-2222-4222-a222-222222222222';
+const secondaryId = '33333333-3333-4333-a333-333333333333';
 const url = `/session/${id}/report`;
 const headers = {
   Host: `127.0.0.1:${baseOpts.port}`,
@@ -67,22 +86,41 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function setup() {
+async function setup(
+  options: { authorize?: boolean; secondary?: boolean } = {},
+) {
   const auth = vi
     .spyOn(csrf, 'getRequestOAuthSession')
     .mockReturnValue(browser);
   const bridge = fakeBridge({
-    summaryImpl: (sessionId) => ({
-      sessionId,
-      workspaceCwd: WS_BOUND,
-      createdAt: time,
-      clientCount: 1,
-      hasActivePrompt: false,
-    }),
+    summaryImpl: (sessionId) => {
+      if (sessionId !== id) throw new SessionNotFoundError(sessionId);
+      return {
+        sessionId,
+        workspaceCwd: WS_BOUND,
+        createdAt: time,
+        clientCount: 1,
+        hasActivePrompt: false,
+      };
+    },
   });
-  const register = vi.fn(async (_url: string, _title: string) => 'trusted-id');
-  const owner = { generation: 'live', register };
-  bridge.reportArtifactOwner = () => owner;
+  let ownerGeneration = 'live';
+  const register = vi.fn(
+    async (_url: string, _title: string, _clientId?: string) => 'trusted-id',
+  );
+  const owner = {
+    register,
+    get generation() {
+      return ownerGeneration;
+    },
+    set generation(value: string) {
+      ownerGeneration = value;
+    },
+  };
+  bridge.reportArtifactOwner = () => ({
+    generation: ownerGeneration,
+    register,
+  });
   const guard = createWorkspaceGenerationGuard();
   const runtime = makeWorkspaceRuntimeForTest({
     workspaceId: 'primary',
@@ -93,6 +131,37 @@ async function setup() {
     generationGuard: guard,
   });
   runtime.routeFileSystemFactory.assertCanWrite = vi.fn();
+  const runtimes = [runtime];
+  let secondary: ReturnType<typeof makeWorkspaceRuntimeForTest> | undefined;
+  if (options.secondary) {
+    const secondaryBridge = fakeBridge({
+      summaryImpl: (sessionId) => {
+        if (sessionId !== secondaryId)
+          throw new SessionNotFoundError(sessionId);
+        return {
+          sessionId,
+          workspaceCwd: WS_DIFFERENT,
+          createdAt: time,
+          clientCount: 1,
+          hasActivePrompt: false,
+        };
+      },
+    });
+    secondaryBridge.reportArtifactOwner = () => ({
+      generation: ownerGeneration,
+      register,
+    });
+    secondary = makeWorkspaceRuntimeForTest({
+      workspaceId: 'secondary',
+      workspaceCwd: WS_DIFFERENT,
+      primary: false,
+      sessionRuntimeBaseDir: path.join(root, 'secondary'),
+      bridge: secondaryBridge,
+      generationGuard: createWorkspaceGenerationGuard(),
+    });
+    secondary.routeFileSystemFactory.assertCanWrite = vi.fn();
+    runtimes.push(secondary);
+  }
   const authorize = vi.fn<AuthorizeReportPublication>(() => ({
     target: 'local',
     writable: true,
@@ -101,8 +170,10 @@ async function setup() {
     { ...baseOpts, workspace: WS_BOUND, token: 'test-report' },
     undefined,
     {
-      workspaceRegistry: createWorkspaceRegistry([runtime]),
-      authorizeReportPublication: authorize,
+      workspaceRegistry: createWorkspaceRegistry(runtimes),
+      ...(options.authorize === false
+        ? {}
+        : { authorizeReportPublication: authorize }),
     },
   );
   const api = request(app);
@@ -111,6 +182,13 @@ async function setup() {
     .set(headers)
     .send({ expectedRevision: 0, document })
     .expect(200);
+  if (secondary) {
+    await api
+      .put(`/session/${secondaryId}/report`)
+      .set(headers)
+      .send({ expectedRevision: 0, document })
+      .expect(200);
+  }
   const post = (action: string, body: object) =>
     api.post(`${url}/${action}`).set(headers).send(body);
   const prepare = () => post('prepare', { expectedRevision: 1 });
@@ -120,19 +198,32 @@ async function setup() {
     new Storage(WS_BOUND, root).getProjectDir(),
     'report-artifacts',
   );
+  const draftFile = path.join(
+    path.dirname(artifacts),
+    'report-drafts',
+    `${id}.json`,
+  );
+  const coordinator = app.locals[
+    'sessionArchiveCoordinator'
+  ] as SessionArchiveCoordinator;
   return {
     api,
+    app,
     auth,
     authorize,
     bridge,
     guard,
     runtime,
+    secondary,
     register,
     owner,
     post,
     prepare,
     confirm,
     artifacts,
+    draftFile,
+    coordinator,
+    secondaryUrl: `/session/${secondaryId}/report`,
   };
 }
 
@@ -442,4 +533,279 @@ it('binds the host OSS ACL, never retries uncertainty and preserves a partial su
       headers: expect.objectContaining({ 'x-oss-object-acl': 'public-read' }),
     }),
   );
+});
+
+const ossGrant = {
+  target: 'oss',
+  writable: true,
+  trustedHost: true,
+  bucket: 'fixture',
+  endpoint: 'oss-cn-hangzhou.aliyuncs.com',
+  acl: 'private',
+} as const;
+
+it('answers a definite destination error before an OSS upload without credentials', async () => {
+  const { authorize, prepare, confirm, register } = await setup();
+  authorize.mockReturnValue(ossGrant);
+  for (const name of [
+    'OSS_ACCESS_KEY_ID',
+    'OSS_ACCESS_KEY_SECRET',
+    'OSS_SESSION_TOKEN',
+    'ALIBABA_CLOUD_ACCESS_KEY_ID',
+    'ALIBABA_CLOUD_ACCESS_KEY_SECRET',
+  ])
+    vi.stubEnv(name, '');
+  const put = vi.fn<typeof fetch>();
+  vi.stubGlobal('fetch', put);
+  const { body } = await prepare().expect(200);
+  await confirm(body.publicationId).expect(500, {
+    code: 'report_destination_unavailable',
+    error: 'report_destination_unavailable',
+  });
+  expect(put).not.toHaveBeenCalled();
+  expect(register).not.toHaveBeenCalled();
+});
+
+it('returns the replacement envelope for a saved legacy draft', async () => {
+  const { draftFile, post } = await setup();
+  await writeFile(
+    draftFile,
+    JSON.stringify({
+      revision: 7,
+      document: { ...document, revision: 7, title: '\u200b' },
+    }),
+  );
+  await post('prepare', { expectedRevision: 7 }).expect(422, {
+    code: 'report_replacement_required',
+    error: 'Saved report requires replacement',
+    revision: 7,
+  });
+});
+
+it('rejects an unusable local destination during prepare without creating it', async () => {
+  const { artifacts, prepare } = await setup();
+  await mkdir(artifacts, { recursive: true });
+  await chmod(artifacts, 0o755);
+  await prepare().expect(422, {
+    code: 'report_destination_unavailable',
+    error: 'report_destination_unavailable',
+  });
+  await expect(stat(artifacts)).resolves.toBeDefined();
+});
+
+it('re-checks the local destination mode before publish', async () => {
+  const { artifacts, prepare, confirm, register } = await setup();
+  const { body } = await prepare().expect(200);
+  await mkdir(artifacts, { recursive: true });
+  await chmod(artifacts, 0o755);
+  await confirm(body.publicationId).expect(403);
+  expect(register).not.toHaveBeenCalled();
+});
+
+it('maps credential rejection to 422 and stale revisions to 409', async () => {
+  const { api, post } = await setup();
+  await post('prepare', { expectedRevision: 0 }).expect(409, {
+    code: 'report_revision_conflict',
+    error: 'report_revision_conflict',
+  });
+  await api
+    .put(url)
+    .set(headers)
+    .send({
+      expectedRevision: 1,
+      document: {
+        ...document,
+        blocks: [{ ...document.blocks[0], text: 'password=fixture' }],
+      },
+    })
+    .expect(200);
+  await post('prepare', { expectedRevision: 2 }).expect(422, {
+    code: 'report_credential',
+    error: 'report_credential',
+  });
+});
+
+it('rejects expired OAuth sessions before preparing a publication', async () => {
+  const { auth, prepare } = await setup();
+  auth.mockReturnValue({ ...browser, expiresAt: Date.now() - 1 });
+  await prepare().expect(403);
+  auth.mockReturnValue({ ...browser, idleExpiresAt: Date.now() - 1 });
+  await prepare().expect(403);
+});
+
+it('omits the publication capability and fails closed without the host hook', async () => {
+  const disabled = await setup({ authorize: false });
+  const disabledCaps = await disabled.api
+    .get('/capabilities')
+    .set(headers)
+    .expect(200);
+  expect(disabledCaps.body.features).not.toContain('report_publication');
+  await disabled.prepare().expect(403, {
+    code: 'report_publication_forbidden',
+    error: 'Publication unavailable',
+  });
+  disabled.auth.mockRestore();
+  await rm(root, { recursive: true, force: true });
+  root = await mkdtemp(path.join(os.tmpdir(), 'report-publish-'));
+  const enabled = await setup();
+  const enabledCaps = await enabled.api
+    .get('/capabilities')
+    .set(headers)
+    .expect(200);
+  expect(enabledCaps.body.features).toContain('report_publication');
+});
+
+it('reports registration failure when the owner changes during upload', async () => {
+  const { authorize, prepare, confirm, register, owner } = await setup();
+  authorize.mockReturnValue(ossGrant);
+  vi.stubEnv('OSS_ACCESS_KEY_ID', 'fixture');
+  vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
+  const pendingPut = Promise.withResolvers<Response>();
+  const put = vi.fn<typeof fetch>(() => pendingPut.promise);
+  vi.stubGlobal('fetch', put);
+  const { body } = await prepare().expect(200);
+  const pending = confirm(body.publicationId).then((response) => response);
+  await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  owner.generation = 'replacement';
+  pendingPut.resolve(new Response(null));
+  const response = await pending;
+  expect(response.status).toBe(200);
+  expect(response.body).toMatchObject({
+    status: 'published',
+    registration: 'failed',
+  });
+  expect(register).not.toHaveBeenCalled();
+});
+
+it('threads the publishing client id into report registration', async () => {
+  const { api, prepare, register } = await setup();
+  const { body } = await prepare().expect(200);
+  const result = await api
+    .post(`${url}/publish`)
+    .set(headers)
+    .set('X-Qwen-Client-Id', 'client-a')
+    .send({
+      publicationId: body.publicationId,
+      revision: 1,
+      confirmed: true,
+    })
+    .expect(200);
+  expect(register).toHaveBeenCalledWith(
+    result.body.url,
+    document.title,
+    'client-a',
+  );
+});
+
+it('releases the shared archive guard before uploading a publication', async () => {
+  const { authorize, prepare, confirm, coordinator } = await setup();
+  authorize.mockReturnValue(ossGrant);
+  vi.stubEnv('OSS_ACCESS_KEY_ID', 'fixture');
+  vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
+  const pendingPut = Promise.withResolvers<Response>();
+  const put = vi.fn<typeof fetch>(() => pendingPut.promise);
+  vi.stubGlobal('fetch', put);
+  const { body } = await prepare().expect(200);
+  const pending = confirm(body.publicationId).then((response) => response);
+  await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  await expect(
+    coordinator.runExclusiveMany([id], async () => 'ok'),
+  ).resolves.toBe('ok');
+  pendingPut.resolve(new Response(null));
+  await expect(pending).resolves.toMatchObject({ status: 200 });
+});
+
+it('keeps publication preflight budgets separate per workspace runtime', async () => {
+  const { api, post, secondaryUrl } = await setup({ secondary: true });
+  vi.spyOn(storage, 'lockDraft').mockImplementation(async () => ({
+    assertHeld() {},
+    async release() {},
+  }));
+  for (let i = 0; i < 256; i++)
+    await post('prepare', { expectedRevision: 1 }).expect(200);
+  await post('prepare', { expectedRevision: 1 }).expect(429, {
+    code: 'report_publication_busy',
+    error: 'report_publication_busy',
+  });
+  await api
+    .post(`${secondaryUrl}/prepare`)
+    .set(headers)
+    .send({ expectedRevision: 1 })
+    .expect(200);
+});
+
+it('releases the preflight entry when a prepare handoff is discarded', async () => {
+  const { prepare } = await setup();
+  const lockDraft = vi.spyOn(storage, 'lockDraft');
+  const failing = async () => ({
+    assertHeld() {},
+    async release() {
+      throw new Error('private draft path');
+    },
+  });
+  for (let i = 0; i < 256; i++) {
+    lockDraft.mockImplementationOnce(failing);
+    await prepare().expect(500);
+  }
+  await prepare().expect(200);
+});
+
+it('aborts an in-flight upload when the response closes', async () => {
+  const { authorize, runtime, guard } = await setup();
+  authorize.mockReturnValue(ossGrant);
+  vi.stubEnv('OSS_ACCESS_KEY_ID', 'fixture');
+  vi.stubEnv('OSS_ACCESS_KEY_SECRET', 'fixture');
+  const put = vi.fn<typeof fetch>(
+    (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const abort = () => reject(new Error('aborted'));
+        if (init?.signal?.aborted) abort();
+        else init?.signal?.addEventListener('abort', abort, { once: true });
+      }),
+  );
+  vi.stubGlobal('fetch', put);
+  const preflight = new ReportPublicationPreflight();
+  const service = createWorkspaceRuntimeSessionService(runtime);
+  const res = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    writableEnded: false,
+  }) as unknown as Response;
+  const common = {
+    res,
+    id,
+    service,
+    runtime,
+    workspaceGeneration: '1',
+    runtimeGeneration: guard.id ?? 'guard',
+    guard,
+    authorize,
+    preflight,
+    assertCurrent() {},
+  };
+  const prepared = await handlePublication({
+    ...common,
+    req: { body: { expectedRevision: 1 } } as unknown as Request,
+    action: 'prepare',
+  });
+  expect(prepared.status).toBe(200);
+  const publicationId = (prepared.body as { publicationId: string })
+    .publicationId;
+  const pending = handlePublication({
+    ...common,
+    req: {
+      body: { publicationId, revision: 1, confirmed: true },
+    } as unknown as Request,
+    action: 'publish',
+  });
+  await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  (res as unknown as EventEmitter).emit('close');
+  await vi.waitFor(
+    () => expect(put.mock.calls[0]?.[1]?.signal?.aborted).toBe(true),
+    { timeout: 200 },
+  );
+  const result = await pending;
+  expect(result).toMatchObject({
+    status: 200,
+    body: { publicationId, status: 'unknown' },
+  });
 });

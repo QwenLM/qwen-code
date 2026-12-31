@@ -2649,7 +2649,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   reportArtifactOwner?(sessionId: string): {
     generation: string;
-    register(url: string, title: string): Promise<string>;
+    register(url: string, title: string, clientId?: string): Promise<string>;
   };
 
   /**

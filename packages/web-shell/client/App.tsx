@@ -28332,6 +28332,9 @@ export function App({
           sessionId: connection.sessionId,
           cwd: panelWorkspaceCwd,
           isCurrent: sessionOwnerGuard.capture().isCurrent,
+          publishEnabled:
+            workspace.capabilities?.features?.includes('report_publication') ===
+            true,
         }
       : undefined,
     !connected || !!connection.catchingUp,

@@ -1392,6 +1392,7 @@ export function createServeApp(
       boundWorkspace,
       executionSandboxEnabled: sandboxed,
       sessionTransferDisabled: !!deps.sessionPortabilityPolicy,
+      reportPublicationEnabled: !!deps.authorizeReportPublication,
       persistSettingAvailable: deps.persistSetting !== undefined,
       modelPreferencesAvailable:
         deps.persistSettings !== undefined &&

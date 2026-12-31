@@ -1090,6 +1090,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_automatic_memory_opt_out',
   'session_external_records',
   'scheduled_task_webhooks',
+  'report_publication',
 ] as const;
 
 interface FakeBridgeOpts {

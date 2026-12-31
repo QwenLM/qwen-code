@@ -59,9 +59,10 @@ export function registerReportDraftRoutes(
   },
 ) {
   const { workspaceRegistry, mutate } = deps;
-  let preflight:
-    | import('../../server/report-publication.js').ReportPublicationPreflight
-    | undefined;
+  const preflights = new WeakMap<
+    WorkspaceRuntime,
+    import('../../server/report-publication.js').ReportPublicationPreflight
+  >();
   const handler =
     (
       method: 'GET' | 'PUT' | 'DELETE' | 'POST',
@@ -69,7 +70,9 @@ export function registerReportDraftRoutes(
     ): RequestHandler =>
     async (req, res) => {
       const id = requireSessionId(req, res);
-      if (!id || parseClientIdHeader(req, res) === null) return;
+      if (!id) return;
+      const clientId = parseClientIdHeader(req, res);
+      if (clientId === null) return;
       if (!isValidSessionId(id)) {
         res
           .status(400)
@@ -79,7 +82,7 @@ export function registerReportDraftRoutes(
       const route = `${method} /session/:id/report${method === 'POST' ? `/${action ?? 'preview'}` : ''}`;
       res.set('Cache-Control', 'no-store');
       try {
-        await deps.archiveCoordinator.runSharedMany([id], async () => {
+        const run = async () => {
           const runtime = await deps.resolveSessionAnyStateRuntime(
             res,
             route,
@@ -138,18 +141,31 @@ export function registerReportDraftRoutes(
                 });
               const { handlePublication, ReportPublicationPreflight } =
                 await import('../../server/report-publish.js');
+              let preflight = preflights.get(runtime);
+              if (!preflight) {
+                preflight = new ReportPublicationPreflight();
+                preflights.set(runtime, preflight);
+                const created = preflight;
+                generation.guard.onClose?.(() => {
+                  if (preflights.get(runtime) === created)
+                    preflights.delete(runtime);
+                });
+              }
               const result = await handlePublication({
                 req,
                 res,
                 action,
                 service,
                 id,
+                clientId,
                 runtime,
                 workspaceGeneration: String(generation.generationId),
                 guard: generation.guard,
                 runtimeGeneration: generation.guard.id,
                 authorize: deps.authorizeReportPublication,
-                preflight: (preflight ??= new ReportPublicationPreflight()),
+                preflight,
+                runShared: (operation) =>
+                  deps.archiveCoordinator.runSharedMany([id], operation),
                 assertCurrent() {
                   assertCurrent();
                   generation.guard.assertOpen();
@@ -187,7 +203,9 @@ export function registerReportDraftRoutes(
             assertCurrent();
             res.status(result.status).json(result.body);
           });
-        });
+        };
+        if (action) await run();
+        else await deps.archiveCoordinator.runSharedMany([id], run);
       } catch (err) {
         if (err instanceof WorkspaceGenerationClosedError)
           return sendWorkspaceRuntimeUnavailable(res);

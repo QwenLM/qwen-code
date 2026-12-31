@@ -8,13 +8,17 @@ import { lstatSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { LocalPublisher } from '@qwen-code/qwen-code-core/tools/artifact/local-publisher.js';
-import { OssPublisher } from '@qwen-code/qwen-code-core/tools/artifact/oss-publisher.js';
+import {
+  OssPublisher,
+  ossCredentialsFromEnv,
+} from '@qwen-code/qwen-code-core/tools/artifact/oss-publisher.js';
 import type { ArtifactPublisher } from '@qwen-code/qwen-code-core/tools/artifact/publisher.js';
 import { ReportValidationError } from '@qwen-code/web-templates';
 import { getRequestOAuthSession } from '../remote-oauth/csrf.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
-import { withSavedReport } from './report-draft.js';
+import { reportReplacementRequired, withSavedReport } from './report-draft.js';
 import {
   ReportPublicationPreflight,
   type ReportPublicationContext,
@@ -43,15 +47,41 @@ function failure(status: number, code: string) {
   return { status, body: { code, error: code } };
 }
 const forbidden = failure(403, 'report_publication_forbidden');
+const destinationUnavailable = failure(500, 'report_destination_unavailable');
 const prepareSchema = z.strictObject({
   expectedRevision: z.int().nonnegative(),
 });
+
+function identityShared<T>(operation: () => Promise<T>): Promise<T> {
+  return operation();
+}
+
+function localDestinationRoot(service: Parameters<typeof withSavedReport>[0]) {
+  return path.join(
+    service.getChatsDirForArchiveState('active'),
+    '..',
+    'report-artifacts',
+  );
+}
+
+function localDestinationStatus(root: string) {
+  try {
+    const stat = lstatSync(root, { throwIfNoEntry: false });
+    if (!stat) return 'missing';
+    return stat.isDirectory() && (stat.mode & 0o077) === 0
+      ? 'ready'
+      : 'unusable';
+  } catch {
+    return 'unusable';
+  }
+}
 
 export async function handlePublication(options: {
   req: Request;
   res: Response;
   action: 'prepare' | 'publish';
   id: string;
+  clientId?: string;
   service: Parameters<typeof withSavedReport>[0];
   runtime: WorkspaceRuntime;
   workspaceGeneration: string;
@@ -60,18 +90,21 @@ export async function handlePublication(options: {
   authorize: AuthorizeReportPublication;
   preflight: ReportPublicationPreflight;
   assertCurrent: () => void;
+  runShared?: <T>(operation: () => Promise<T>) => Promise<T>;
 }) {
   const {
     req,
     res,
     action,
     id,
+    clientId,
     service,
     runtime,
     authorize,
     preflight,
     assertCurrent,
   } = options;
+  const runShared = options.runShared ?? identityShared;
   const user = getRequestOAuthSession(req);
   if (!user?.subject || !user.providerId || !user.id) return forbidden;
   const scope = {
@@ -95,115 +128,172 @@ export async function handlePublication(options: {
         res.writableEnded ||
         controller.signal.aborted ||
         !(Date.now() < Math.min(user.expiresAt, user.idleExpiresAt)) ||
-        runtime.bridge.reportArtifactOwner?.(id).generation !== owner.generation
+        runtime.bridge.reportArtifactOwner?.(id)?.generation !==
+          owner.generation
       )
         return;
       const result = grantSchema.safeParse(authorize({ ...scope }));
       return result.success ? result.data : undefined;
     };
     if (!permission()) return forbidden;
-    const result = await withSavedReport(service, id, (report) => {
-      const grant = permission();
-      if (!grant) return forbidden;
-      const destination: ReportPublicationContext['destination'] =
-        grant.target === 'local'
-          ? { target: 'local', id: 'report-artifacts', visibility: 'local' }
-          : {
-              target: 'oss',
-              id: `https://${grant.bucket}.${grant.endpoint}/reports`,
-              visibility: grant.acl,
-              trustedHost: grant.trustedHost,
-            };
-      const context: ReportPublicationContext = {
-        principalId: JSON.stringify([user.providerId, user.subject, user.id]),
-        workspaceId: runtime.workspaceId,
-        workspaceGeneration: options.workspaceGeneration,
-        runtimeGeneration: JSON.stringify([
-          options.runtimeGeneration,
-          owner.generation,
-        ]),
-        sessionId: id,
-        authorized: grant.writable,
-        destination,
-      };
-      if (action === 'prepare') {
-        const body = prepareSchema.safeParse(req.body);
-        if (!body.success) return failure(400, 'invalid_report_request');
-        if (body.data.expectedRevision !== report.revision)
-          return failure(409, 'report_revision_conflict');
-        return { status: 200, body: preflight.prepare(context, report) };
-      }
-      const { publicationId, html } = preflight.confirm(
-        context,
-        report,
-        req.body,
-      );
-      let publisher: ArtifactPublisher;
-      if (grant.target === 'local') {
-        const root = path.join(
-          service.getChatsDirForArchiveState('active'),
-          '..',
-          'report-artifacts',
-        );
-        mkdirSync(root, { recursive: true, mode: 0o700 });
-        const stat = lstatSync(root);
-        if (!stat.isDirectory() || (stat.mode & 0o077) !== 0) return forbidden;
-        mkdirSync(path.join(root, publicationId), { mode: 0o700 });
-        publisher = new LocalPublisher(root);
-      } else {
-        publisher = new OssPublisher(
-          {
-            bucket: grant.bucket,
-            endpoint: grant.endpoint,
-            acl: grant.acl,
-            keyPrefix: 'reports',
-          },
-          {
-            async httpPut(url, headers, body) {
-              const response = await fetch(url, {
-                method: 'PUT',
-                redirect: 'error',
-                headers,
-                body,
-                signal: AbortSignal.any([
-                  controller.signal,
-                  AbortSignal.timeout(60_000),
-                ]),
-              });
-              await response.body?.cancel().catch(() => {});
-              if (!response.ok) throw new Error('Report upload failed');
-            },
-          },
-        );
-      }
-      const title = report.title.trim().slice(0, 200) || 'Report';
-      if (JSON.stringify(permission()) !== JSON.stringify(grant))
-        return forbidden;
-      const delivery = publisher
-        .publish({ id: publicationId, html, title }, controller.signal)
-        .then(
-          async ({ url }) => {
-            const published = { publicationId, status: 'published', url };
+    const result = await runShared(() =>
+      withSavedReport(
+        service,
+        id,
+        (report, revision) => {
+          const grant = permission();
+          if (!grant) return forbidden;
+          if (!report) return reportReplacementRequired(revision);
+          const destination: ReportPublicationContext['destination'] =
+            grant.target === 'local'
+              ? {
+                  target: 'local',
+                  id: 'report-artifacts',
+                  visibility: 'local',
+                }
+              : {
+                  target: 'oss',
+                  id: `https://${grant.bucket}.${grant.endpoint}/reports`,
+                  visibility: grant.acl,
+                  trustedHost: grant.trustedHost,
+                };
+          const context: ReportPublicationContext = {
+            principalId: JSON.stringify([
+              user.providerId,
+              user.subject,
+              user.id,
+            ]),
+            workspaceId: runtime.workspaceId,
+            workspaceGeneration: options.workspaceGeneration,
+            runtimeGeneration: JSON.stringify([
+              options.runtimeGeneration,
+              owner.generation,
+            ]),
+            sessionId: id,
+            authorized: grant.writable,
+            destination,
+          };
+          if (action === 'prepare') {
+            const body = prepareSchema.safeParse(req.body);
+            if (!body.success) return failure(400, 'invalid_report_request');
+            if (body.data.expectedRevision !== report.revision)
+              return failure(409, 'report_revision_conflict');
+            if (
+              grant.target === 'local' &&
+              localDestinationStatus(localDestinationRoot(service)) ===
+                'unusable'
+            )
+              return failure(422, 'report_destination_unavailable');
+            return { status: 200, body: preflight.prepare(context, report) };
+          }
+          if (grant.target === 'oss' && !ossCredentialsFromEnv())
+            return destinationUnavailable;
+          const { publicationId, html } = preflight.confirm(
+            context,
+            report,
+            req.body,
+          );
+          let publisher: ArtifactPublisher;
+          if (grant.target === 'local') {
+            const root = localDestinationRoot(service);
             try {
-              if (JSON.stringify(permission()) !== JSON.stringify(grant))
-                return { ...published, registration: 'failed' };
-              const artifactId = await owner.register(url, title);
-              return {
-                ...published,
-                artifactId,
-                registration: 'ephemeral',
-              };
+              const existing = lstatSync(root, { throwIfNoEntry: false });
+              if (existing && !existing.isDirectory()) return forbidden;
+              mkdirSync(root, { recursive: true, mode: 0o700 });
+              const stat = lstatSync(root);
+              if (!stat.isDirectory() || (stat.mode & 0o077) !== 0)
+                return forbidden;
+              mkdirSync(path.join(root, publicationId), { mode: 0o700 });
             } catch {
-              return { ...published, registration: 'failed' };
+              return destinationUnavailable;
             }
-          },
-          () => ({ publicationId, status: 'unknown' }),
-        );
-      return { delivery };
-    });
+            publisher = new LocalPublisher(root);
+          } else {
+            publisher = new OssPublisher(
+              {
+                bucket: grant.bucket,
+                endpoint: grant.endpoint,
+                acl: grant.acl,
+                keyPrefix: 'reports',
+              },
+              {
+                async httpPut(url, headers, body) {
+                  const response = await fetch(url, {
+                    method: 'PUT',
+                    redirect: 'error',
+                    headers,
+                    body,
+                    signal: AbortSignal.any([
+                      controller.signal,
+                      AbortSignal.timeout(60_000),
+                    ]),
+                  });
+                  await response.body?.cancel().catch(() => {});
+                  if (!response.ok) throw new Error('Report upload failed');
+                },
+              },
+            );
+          }
+          const title = report.title.trim().slice(0, 200) || 'Report';
+          if (JSON.stringify(permission()) !== JSON.stringify(grant))
+            return forbidden;
+          return {
+            delivery: async () =>
+              publisher
+                .publish({ id: publicationId, html, title }, controller.signal)
+                .then(
+                  async ({ url }) => {
+                    const published = {
+                      publicationId,
+                      status: 'published' as const,
+                      url,
+                    };
+                    try {
+                      if (
+                        JSON.stringify(permission()) !== JSON.stringify(grant)
+                      )
+                        return {
+                          ...published,
+                          registration: 'failed' as const,
+                        };
+                      const artifactId =
+                        clientId === undefined
+                          ? await owner.register(url, title)
+                          : await owner.register(url, title, clientId);
+                      return {
+                        ...published,
+                        artifactId,
+                        registration: 'ephemeral' as const,
+                      };
+                    } catch (error) {
+                      createDebugLogger('REPORT').warn(
+                        `Report artifact registration failed: ${error instanceof Error ? error.message : String(error)}`,
+                      );
+                      return { ...published, registration: 'failed' as const };
+                    }
+                  },
+                  () => ({ publicationId, status: 'unknown' as const }),
+                ),
+          };
+        },
+        (discarded) => {
+          const body = (discarded as unknown as { body?: unknown }).body;
+          if (
+            body &&
+            typeof body === 'object' &&
+            'publicationId' in body &&
+            typeof (body as { publicationId?: unknown }).publicationId ===
+              'string'
+          )
+            preflight.release(
+              (body as { publicationId: string }).publicationId,
+            );
+        },
+      ),
+    );
     if (!result) return failure(404, 'report_not_found');
     if ('delivery' in result)
-      return { status: 200, body: await result.delivery };
+      return { status: 200, body: await result.delivery() };
     return result;
   } catch (error) {
     if (error instanceof ReportValidationError) {

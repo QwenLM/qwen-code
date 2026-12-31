@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { ArrowDownIcon, ArrowUpIcon, Trash2Icon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { randomUUID } from '../../utils/random-uuid';
@@ -23,8 +29,10 @@ import {
   ReportPublicationResult,
 } from './ReportPublication';
 import {
+  filterPublicationRecords,
   reportLabels,
   type Block,
+  type PublicationDropFilter,
   type PublishedReport,
   type ReportDocumentV1,
   type ReportTarget,
@@ -111,15 +119,17 @@ export default function SessionReport({
   target,
   additions,
   paused = false,
-  publication,
+  publications,
   onPublished,
+  onDropPublications,
   close,
 }: {
   paused?: boolean;
   target: ReportTarget;
   additions: Block[];
-  publication?: PublishedReport;
+  publications?: Record<number, PublishedReport>;
   onPublished?: (publication: PublishedReport) => void;
+  onDropPublications?: (filter: PublicationDropFilter) => void;
   close: () => void;
 }) {
   const { language, t } = useI18n();
@@ -140,8 +150,40 @@ export default function SessionReport({
   const [html, setHtml] = useState('');
   const [automatic, setAutomatic] = useState(false);
   const [due, setDue] = useState(0);
-  const [localPublication, setLocalPublication] = useState(publication);
-  const currentPublication = publication ?? localPublication;
+  const [localPublications, setLocalPublications] = useState<
+    Record<number, PublishedReport>
+  >({});
+  const dropPublicationsRef = useRef(onDropPublications);
+  useEffect(() => {
+    dropPublicationsRef.current = onDropPublications;
+  }, [onDropPublications]);
+  const dropPublications = useCallback((filter: PublicationDropFilter) => {
+    setLocalPublications((previous) =>
+      filterPublicationRecords(previous, filter),
+    );
+    dropPublicationsRef.current?.(filter);
+  }, []);
+  const records = { ...(publications ?? {}), ...localPublications };
+  const recordList = Object.values(records).sort(
+    (a, b) => a.revision - b.revision,
+  );
+  const currentRecord = saved?.document ? records[saved.revision] : undefined;
+  const currentPublication =
+    currentRecord && saved?.document && currentRecord.id === saved.document.id
+      ? currentRecord
+      : undefined;
+  const hasCurrentPublication =
+    currentPublication?.outcome.status === 'published';
+  const currentDocumentId = saved?.document?.id;
+  const unknownPublication = currentDocumentId
+    ? recordList
+        .filter(
+          (record) =>
+            record.id === currentDocumentId &&
+            record.outcome.status === 'unknown',
+        )
+        .sort((a, b) => b.revision - a.revision)[0]
+    : undefined;
   const legacy = saved && 'incoming' in saved;
   const dirty = draft !== saved?.document && !!draft;
   const current = useCallback(
@@ -183,6 +225,7 @@ export default function SessionReport({
               ? { ...doc, blocks: [...doc.blocks, ...incoming] }
               : doc,
         );
+        dropPublications(doc ? { keepDocumentId: doc.id } : {});
         setAutomatic(!!next.document && !incoming.length);
         setBusy(undefined);
         setError(undefined);
@@ -190,6 +233,7 @@ export default function SessionReport({
         if (!current()) return;
         const revision = replacementRevision(err);
         if (revision !== undefined) {
+          dropPublications({});
           setSaved({ revision, document: undefined, incoming });
           setDraft(undefined);
           setAutomatic(false);
@@ -202,7 +246,7 @@ export default function SessionReport({
         } else failure(err);
       }
     },
-    [current, api, sessionId, signal, initialTitle, failure],
+    [current, api, sessionId, signal, initialTitle, failure, dropPublications],
   );
   useLayoutEffect(() => {
     if (signal.aborted) setController(new AbortController());
@@ -240,6 +284,8 @@ export default function SessionReport({
           { signal },
         );
         if (!current()) return;
+        if (saved?.document && result.document.id !== saved.document.id)
+          dropPublications({ keepDocumentId: result.document.id });
         setSaved({ revision: result.revision, document: result.document });
         setDraft((latest) => (latest === doc ? result.document : latest));
         setAutomatic(true);
@@ -248,7 +294,17 @@ export default function SessionReport({
         failure(err);
       }
     },
-    [current, api, sessionId, signal, failure, legacy, m.replace],
+    [
+      current,
+      api,
+      sessionId,
+      signal,
+      failure,
+      legacy,
+      m.replace,
+      saved,
+      dropPublications,
+    ],
   );
   useEffect(() => {
     if (paused || !automatic || !dirty || !draft || !saved || busy || error)
@@ -281,7 +337,12 @@ export default function SessionReport({
     try {
       if (kind === 'delete') {
         await api.delete(sessionId, saved.revision, { signal });
-        if (current()) close();
+        if (current()) {
+          if (saved.document)
+            dropPublications({ documentId: saved.document.id });
+          else dropPublications({});
+          close();
+        }
       } else {
         const result = await api.preview(sessionId, saved.revision, { signal });
         if (!current()) return;
@@ -347,6 +408,7 @@ export default function SessionReport({
                   disabled={paused || !!busy}
                   onClick={() => {
                     setError(undefined);
+                    dropPublications({});
                     setDraft(
                       newDocument(saved.revision, initialTitle, saved.incoming),
                     );
@@ -440,33 +502,37 @@ export default function SessionReport({
                 className="h-[50dvh] w-full rounded-md border"
               />
             )}
-            {currentPublication && (
-              <ReportPublicationResult
-                target={target}
-                publication={currentPublication}
-              />
-            )}
-            {saved.document && !dirty && (
+            {saved.document && !dirty && target.publishEnabled !== false && (
               <ReportPublication
                 key={saved.revision}
                 target={target}
+                documentId={saved.document.id}
                 revision={saved.revision}
                 blocks={draft.blocks}
                 signal={signal}
-                paused={paused || !!error}
+                paused={paused}
                 disabled={!!busy && busy !== 'prepare' && busy !== 'publish'}
                 busy={
                   busy === 'prepare' || busy === 'publish' ? busy : undefined
                 }
-                hasCurrentPublication={
-                  currentPublication?.revision === saved.revision
-                }
+                hasCurrentPublication={hasCurrentPublication}
+                unknownPublication={unknownPublication}
                 setBusy={setBusy}
                 showPreview={setHtml}
                 onFailure={failure}
                 onPublished={(next) => {
-                  setLocalPublication(next);
+                  setLocalPublications((previous) => ({
+                    ...previous,
+                    [next.revision]: next,
+                  }));
                   onPublished?.(next);
+                }}
+                onDismissUnknown={() => {
+                  if (saved.document)
+                    dropPublications({
+                      documentId: saved.document.id,
+                      unknownOnly: true,
+                    });
                 }}
               />
             )}
@@ -646,6 +712,16 @@ export default function SessionReport({
             </fieldset>
           </>
         )}
+        {recordList
+          .filter((record) => record.outcome.status === 'published')
+          .map((record) => (
+            <div key={`${record.id}-${record.revision}`} className="grid gap-1">
+              <span className="text-xs text-muted-foreground">
+                v{record.revision}
+              </span>
+              <ReportPublicationResult target={target} publication={record} />
+            </div>
+          ))}
       </DialogContent>
     </Dialog>
   );

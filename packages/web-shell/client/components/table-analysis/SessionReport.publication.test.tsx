@@ -158,6 +158,9 @@ it('does not dismiss the dialog while publication is pending', async () => {
   publish.mockReturnValueOnce(pending.promise);
   await click(review);
   await click(confirm);
+  expect(h.portal.textContent).toContain(
+    'Publishing… Keep this dialog open until it finishes.',
+  );
   const closeButton = h.portal.querySelector<HTMLButtonElement>(
     '[data-slot="dialog-close"]',
   )!;
@@ -285,6 +288,7 @@ it('does not render a late direct publish result after ownership is lost', async
   await h.render(
     <ReportPublication
       target={owner}
+      documentId="one"
       revision={3}
       blocks={[]}
       signal={new AbortController().signal}
@@ -435,6 +439,7 @@ it('keeps a published link through edits and updates it on a new publication', a
   expect(h.portal.textContent).not.toContain(confirm);
   await tick(500);
   expect(h.portal.textContent).toContain(published.url);
+  expect(h.portal.textContent).toContain('v3');
   expect(put).toHaveBeenCalledTimes(1);
   expect(
     [...h.portal.querySelectorAll('button')].some(
@@ -457,7 +462,8 @@ it('keeps a published link through edits and updates it on a new publication', a
   expect(h.portal.textContent).toContain(
     `${destination.id}/${nextPublicationId}/index.html`,
   );
-  expect(h.portal.textContent).not.toContain(published.url);
+  expect(h.portal.textContent).toContain(published.url);
+  expect(h.portal.textContent).toContain('v4');
 });
 
 it('keeps a published link after closing and reopening the dialog', async () => {
@@ -542,4 +548,211 @@ it('routes a rejected forced re-prepare to the conflict alert', async () => {
   expect(h.portal.textContent).toContain('The server version changed');
   expect(h.portal.textContent).not.toContain('Confirmation expired or invalid');
   expect(h.portal.textContent).not.toContain(confirm);
+});
+
+it('keeps the unknown outcome after autosave remounts the publication control', async () => {
+  await mount();
+  vi.useFakeTimers();
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce({ publicationId: 'pub', status: 'unknown' });
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain('Publication outcome unknown');
+  input('Changed title');
+  await tick(500);
+  expect(h.portal.textContent).toContain('Publication outcome unknown');
+  expect(h.portal.textContent).toContain(destination.id);
+});
+
+it('keeps the unknown outcome after closing and reopening the dialog', async () => {
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce({ publicationId: 'pub', status: 'unknown' });
+  function Host() {
+    const report = useSessionReport({ ...target, cwd: '/test' }, false);
+    return (
+      <>
+        <button onClick={report.openFromHeader}>Open report</button>
+        {report.editor}
+      </>
+    );
+  }
+  await h.render(<Host />);
+  await act(async () => {
+    h.host.querySelector('button')!.click();
+    await import('./SessionReport');
+  });
+  await vi.waitFor(() =>
+    expect(h.portal.querySelector('input')).not.toBeNull(),
+  );
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain('Publication outcome unknown');
+  const closeButton = h.portal.querySelector<HTMLButtonElement>(
+    '[data-slot="dialog-close"]',
+  )!;
+  await act(async () => closeButton.click());
+  expect(h.portal.querySelector('[data-web-shell-session-report]')).toBeNull();
+  await act(async () => h.host.querySelector('button')!.click());
+  await vi.waitFor(() =>
+    expect(h.portal.querySelector('input')).not.toBeNull(),
+  );
+  expect(h.portal.textContent).toContain('Publication outcome unknown');
+  expect(h.portal.textContent).toContain(destination.id);
+});
+
+it('keeps the destination visible when a forced re-prepare fails', async () => {
+  await mount();
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce({ publicationId: 'pub', status: 'unknown' });
+  await click(review);
+  await click(confirm);
+  prepare.mockRejectedValueOnce(new Error('offline'));
+  await click(review);
+  expect(h.portal.textContent).toContain(
+    'Could not check publication. Try again.',
+  );
+  expect(h.portal.textContent).toContain(destination.id);
+});
+
+it('focuses the review content and then the published result', async () => {
+  await mount();
+  prepare.mockResolvedValueOnce({
+    ...prepared(),
+    destination: { ...destination, visibility: 'public-read' },
+  });
+  await click(review);
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement?.textContent).toContain(destination.id);
+  expect(document.activeElement?.textContent).toContain(
+    'Public: anyone with the link can read this report.',
+  );
+  publish.mockResolvedValueOnce(published);
+  await click('Publish publicly');
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement?.textContent).toContain(published.url);
+});
+
+const renderPaused = (paused: boolean) =>
+  h.render(
+    <SessionReport
+      target={target}
+      additions={[]}
+      close={close}
+      paused={paused}
+    />,
+  );
+
+it('announces an expired review when the stream pauses', async () => {
+  await renderPaused(false);
+  prepare.mockResolvedValueOnce(prepared());
+  await click(review);
+  expect(h.portal.textContent).toContain('Check the scope and data');
+  await renderPaused(true);
+  expect(h.portal.textContent).toContain(
+    'Confirmation expired or invalid. Review again.',
+  );
+});
+
+it('keeps an unknown publication destination across a stream pause', async () => {
+  await renderPaused(false);
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce({ publicationId: 'pub', status: 'unknown' });
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain('Publication outcome unknown');
+  await renderPaused(true);
+  expect(h.portal.textContent).toContain('Publication outcome unknown');
+  expect(h.portal.textContent).toContain(destination.id);
+});
+
+it('hides publication controls when the capability is off', async () => {
+  await h.render(
+    <SessionReport
+      target={{ ...target, publishEnabled: false }}
+      additions={[]}
+      close={close}
+    />,
+  );
+  expect(h.portal.querySelector('input')).not.toBeNull();
+  expect(
+    [...h.portal.querySelectorAll('button')].some(
+      (b) => b.textContent === review,
+    ),
+  ).toBe(false);
+});
+
+it('keeps a review retry after a forbidden response', async () => {
+  await mount();
+  prepare
+    .mockRejectedValueOnce({ status: 403 })
+    .mockResolvedValueOnce(prepared());
+  await click(review);
+  expect(h.portal.textContent).toContain(
+    'Publication is unavailable right now',
+  );
+  const button = [...h.portal.querySelectorAll('button')].find(
+    (b) => b.textContent === review,
+  )!;
+  expect(button.disabled).toBe(false);
+  await click(review);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(h.portal.textContent).toContain(confirm);
+});
+
+it.each([400, 413])(
+  'reports prepare %i without the draft limit alert',
+  async (status) => {
+    await mount();
+    prepare.mockRejectedValueOnce({ status }).mockResolvedValueOnce(prepared());
+    await click(review);
+    expect(h.portal.textContent).toContain(
+      'Publication rejected: the report is too large or invalid.',
+    );
+    expect(h.portal.textContent).not.toContain('Check titles and limits');
+    const button = [...h.portal.querySelectorAll('button')].find(
+      (b) => b.textContent === review,
+    )!;
+    expect(button.disabled).toBe(false);
+    await click(review);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(h.portal.textContent).toContain(confirm);
+  },
+);
+
+it('keeps the published link when reopening after a failed draft reload', async () => {
+  prepare.mockResolvedValueOnce(prepared());
+  publish.mockResolvedValueOnce(published);
+  function Host() {
+    const report = useSessionReport({ ...target, cwd: '/test' }, false);
+    return (
+      <>
+        <button onClick={report.openFromHeader}>Open report</button>
+        {report.editor}
+      </>
+    );
+  }
+  await h.render(<Host />);
+  await act(async () => {
+    h.host.querySelector('button')!.click();
+    await import('./SessionReport');
+  });
+  await vi.waitFor(() =>
+    expect(h.portal.querySelector('input')).not.toBeNull(),
+  );
+  await click(review);
+  await click(confirm);
+  expect(h.portal.textContent).toContain(published.url);
+  const closeButton = h.portal.querySelector<HTMLButtonElement>(
+    '[data-slot="dialog-close"]',
+  )!;
+  await act(async () => closeButton.click());
+  expect(h.portal.querySelector('[data-web-shell-session-report]')).toBeNull();
+  get.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => h.host.querySelector('button')!.click());
+  await vi.waitFor(() =>
+    expect(
+      h.portal.querySelector('[data-web-shell-session-report]'),
+    ).not.toBeNull(),
+  );
+  await vi.waitFor(() => expect(h.portal.textContent).toContain(published.url));
 });

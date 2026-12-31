@@ -14994,12 +14994,14 @@ export function createSessionControlPlane(
       reportGenerations.set(entry, generation);
       return {
         generation,
-        async register(url, title) {
+        async register(url: string, title: string, clientId?: string) {
           if (byId.get(sessionId) !== entry)
             throw new SessionNotFoundError(sessionId);
+          const trustedClientId = resolveTrustedClientId(entry, clientId);
           const { changes } = await entry.artifacts.registerPublishedReport(
             url,
             title,
+            trustedClientId,
           );
           if (byId.get(sessionId) !== entry)
             throw new SessionNotFoundError(sessionId);

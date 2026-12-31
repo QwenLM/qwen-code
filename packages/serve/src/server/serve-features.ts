@@ -84,6 +84,7 @@ interface CreateServeFeaturesDeps {
   isPrimaryWorkspaceTrusted?: () => boolean;
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
+  reportPublicationEnabled?: boolean;
   executionSandboxEnabled?: boolean;
   sessionTransferDisabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
@@ -165,6 +166,7 @@ export function createServeFeatures(
       return getAdvertisedServeFeatures(undefined, {
         executionSandboxEnabled: sandboxed,
         sessionTransferDisabled: deps.sessionTransferDisabled,
+        reportPublicationEnabled: deps.reportPublicationEnabled,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,

@@ -49,6 +49,7 @@ export interface ReportTarget {
   api: DaemonClient['sessionReport'];
   sessionId: string;
   isCurrent: () => boolean;
+  publishEnabled?: boolean;
 }
 export type ReportPublicationReview = Awaited<
   ReturnType<ReportTarget['api']['prepare']>
@@ -57,9 +58,31 @@ export type ReportPublicationOutcome = Awaited<
   ReturnType<ReportTarget['api']['publish']>
 >;
 export interface PublishedReport {
+  id: string;
   revision: number;
   destination: ReportPublicationReview['destination'];
   outcome: ReportPublicationOutcome;
+}
+export interface PublicationDropFilter {
+  documentId?: string;
+  keepDocumentId?: string;
+  unknownOnly?: boolean;
+}
+export function filterPublicationRecords(
+  records: Record<number, PublishedReport>,
+  filter: PublicationDropFilter,
+) {
+  return Object.fromEntries(
+    Object.entries(records).filter(([, record]) => {
+      if (filter.keepDocumentId !== undefined)
+        return record.id === filter.keepDocumentId;
+      if (filter.documentId !== undefined && record.id !== filter.documentId)
+        return true;
+      if (filter.unknownOnly && record.outcome.status !== 'unknown')
+        return true;
+      return false;
+    }),
+  ) as Record<number, PublishedReport>;
 }
 export const reportLabels = {
   en: ['Session report', 'Add to session report', 'Text'],

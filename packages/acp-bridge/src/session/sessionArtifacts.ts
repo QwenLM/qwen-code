@@ -284,6 +284,7 @@ export class SessionArtifactAuthorizationError extends Error {
 
 const VIDEO_OUTPUT_PATH =
   /^generated-videos\/vid_[0-9a-f]{32}(?:-[0-9a-f]{8})?(?:\.mp4|\.mov|-last-frame\.jpg)$/;
+export const REPORT_PUBLICATION_OWNER_ID = 'server:report-publication';
 
 interface SessionArtifactStoreOptions {
   videoOutputCwd?: () => string;
@@ -668,7 +669,7 @@ export class SessionArtifactStore {
     return { artifactId: id, changes: result.changes };
   }
 
-  registerPublishedReport(url: string, title: string) {
+  registerPublishedReport(url: string, title: string, clientId?: string) {
     if (!['file:', 'https:'].includes(new URL(url).protocol))
       throw new SessionArtifactValidationError('Invalid publication URL');
     return this.upsertMany(
@@ -682,6 +683,7 @@ export class SessionArtifactStore {
           mimeType: 'text/html',
           // Durable artifact events are copied into forked transcripts.
           retention: 'ephemeral',
+          clientId: clientId || REPORT_PUBLICATION_OWNER_ID,
         },
       ],
       { strict: true, trustedPublisher: true, createOnly: true },
@@ -803,12 +805,14 @@ export class SessionArtifactStore {
               snapshotLinkedWorkspacePaths,
             ) ??
             this.findPublishedWorkspaceTarget(artifact);
-          if (
-            options.createOnly &&
-            (existing || this.artifacts.size >= this.maxArtifacts)
-          )
+          if (options.createOnly && existing)
             throw new SessionArtifactValidationError(
               'Cannot register without replacing another artifact',
+            );
+          if (options.createOnly && this.artifacts.size >= this.maxArtifacts)
+            throw new SessionArtifactValidationError(
+              'Artifact store is full',
+              'artifactId',
             );
           if (!existing) {
             for (const prior of this.findSameTurnSupersededSnapshots(
