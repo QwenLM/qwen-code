@@ -154,6 +154,38 @@ class CloneRestartFenceTest {
         assertThat(revoked.get()).isEqualTo(1);
     }
 
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void retriesFailedRevokeAndClosesWatchWhenRevokeThrowsError() {
+        var source = source();
+        var drain = new CloneColdDrain(new ManagedSchemaJdbcTemplate(source), new DataSourceTransactionManager(source));
+        var inventory = inventory(4, "next-instance");
+        var closed = new AtomicInteger();
+        var attempts = new AtomicInteger();
+        var transientFence = new CloneRestartFence((i, nonce, lost) -> {
+            try {
+                lost.run();
+            } catch (RuntimeException expected) {
+                // The first revoke attempt fails; cleanup retries it.
+            }
+            return new Watch(nonce, null, closed::incrementAndGet);
+        }, drain);
+        assertThat(transientFence.acquireAfterReconciliation(inventory, () -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new IllegalStateException("transient");
+            }
+        })).isNull();
+        assertThat(attempts.get()).isEqualTo(2);
+        assertThat(closed.get()).isEqualTo(1);
+
+        assertThatThrownBy(() -> new CloneRestartFence((i, nonce, lost) -> new Watch(nonce, null, closed::incrementAndGet), drain)
+                .acquireAfterReconciliation(inventory, () -> {
+                    throw new AssertionError("revoke-error");
+                })).isInstanceOf(IllegalStateException.class).hasMessage("Clone revoke failed")
+                .hasCauseInstanceOf(AssertionError.class);
+        assertThat(closed.get()).isEqualTo(2);
+    }
+
     private static DriverManagerDataSource source() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:fence-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");

@@ -35,14 +35,20 @@ final class CloneRestartFence implements RestartFence {
         var successor = new Claim(binding.generation(), binding.instanceId(), CloneInventoryDigest.of(inventory));
         UUID challenge = UUID.randomUUID();
         var lost = new AtomicBoolean();
+        var revoked = new AtomicBoolean();
+        Object revokeLock = new Object();
         Runnable invalidate = () -> {
-            if (lost.compareAndSet(false, true)) {
-                revoke.run();
+            synchronized (revokeLock) {
+                lost.set(true);
+                if (!revoked.get()) {
+                    revoke.run();
+                    revoked.set(true);
+                }
             }
         };
         Watch watch = null;
         boolean acquired = false;
-        RuntimeException pending = null;
+        Throwable pending = null;
         try {
             watch = witness.afterOfflineDrain(inventory, challenge, invalidate);
             if (watch == null || watch.subscription() == null || !challenge.equals(watch.challenge())) {
@@ -53,36 +59,37 @@ final class CloneRestartFence implements RestartFence {
                     && binding.tenant().equals(clearance.tenant()) && binding.actor().equals(clearance.actor())
                     && !lost.get() && drain.acquire(clearance) && !lost.get();
             return acquired ? watch.subscription() : null;
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | Error failure) {
             pending = failure;
             throw failure;
         } finally {
             if (!acquired) {
-                RuntimeException revokeFailure = null;
+                Throwable revokeFailure = null;
                 try {
                     invalidate.run();
-                } catch (RuntimeException failure) {
+                } catch (RuntimeException | Error failure) {
                     revokeFailure = failure;
                 }
+                Throwable closeFailure = null;
                 try {
                     if (watch != null && watch.subscription() != null) {
                         watch.subscription().close();
                     }
-                } catch (Exception closeFailure) {
-                    var failure = new IllegalStateException("Clone watch closure unconfirmed", closeFailure);
+                } catch (Exception | Error failure) {
+                    closeFailure = failure;
+                }
+                if (revokeFailure != null || closeFailure != null) {
+                    boolean closeFailed = closeFailure != null;
+                    Throwable cause = closeFailed ? closeFailure : revokeFailure;
+                    var failure = new IllegalStateException(
+                            closeFailed ? "Clone watch closure unconfirmed" : "Clone revoke failed", cause);
+                    if (revokeFailure != null && closeFailed) {
+                        failure.addSuppressed(revokeFailure);
+                    }
                     if (pending != null) {
                         failure.addSuppressed(pending);
                     }
-                    if (revokeFailure != null) {
-                        failure.addSuppressed(revokeFailure);
-                    }
                     throw failure;
-                }
-                if (revokeFailure != null) {
-                    if (pending != null) {
-                        revokeFailure.addSuppressed(pending);
-                    }
-                    throw revokeFailure;
                 }
             }
         }
