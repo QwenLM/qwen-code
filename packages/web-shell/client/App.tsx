@@ -661,6 +661,7 @@ import {
   artifactDisplayName,
   createProviderArtifactDownloader,
   getArtifactPanelTabStops,
+  publishedPreviewUrl,
   resolvePendingArtifactJumpOpen,
   runArtifactLibrarySessionJump,
   type PendingArtifactJumpOpenRequest,
@@ -9415,23 +9416,16 @@ export function App({
         activateTab(id);
         return;
       }
-      const previewUrl =
-        webPreviewAvailable &&
-        request.artifact.metadata?.['artifactType'] !==
-          'web_preview_snapshot' &&
-        request.artifact.storage === 'published' &&
-        request.artifact.source === 'tool' &&
-        request.artifact.toolName?.toLowerCase() === 'artifact' &&
-        request.artifact.status === 'available' &&
-        (request.artifact.kind === 'html' ||
-          request.artifact.kind === 'link') &&
-        request.artifact.url
-          ? parseWebPreviewUrl(
-              request.artifact.url,
-              window.location.href,
-              workspace.baseUrl,
-            )
-          : undefined;
+      const previewTarget = webPreviewAvailable
+        ? publishedPreviewUrl(request.artifact)
+        : undefined;
+      const previewUrl = previewTarget
+        ? parseWebPreviewUrl(
+            previewTarget,
+            window.location.href,
+            workspace.baseUrl,
+          )
+        : undefined;
       if (previewUrl) {
         const tab = livePreviewTab(
           artifactPanelTabsRef.current,
