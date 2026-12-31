@@ -745,6 +745,32 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.querySelector('pre')?.textContent).toBe('review');
   });
 
+  it('restores a native Skill identifier with an unrelated generic preview', () => {
+    const { container } = render(
+      <WebShellTranscript
+        renderMode="document"
+        documentExpanded
+        blocks={[
+          block({
+            id: 'skill-native-generic',
+            kind: 'tool',
+            toolCallId: 'call',
+            toolName: 'skill',
+            title: 'Skill',
+            status: 'completed',
+            rawInput: { skill: 'review', args: 'PRIVATE_ARGUMENT' },
+            preview: { kind: 'generic', summary: 'Deferred tool call' },
+            resultPreview: { kind: 'text', text: 'PRIVATE_SKILL_BODY' },
+          }),
+        ]}
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(
+      /PRIVATE_ARGUMENT|PRIVATE_SKILL_BODY/,
+    );
+    expect(container.querySelector('pre')?.textContent).toBe('review');
+  });
+
   it.each([
     { label: 'no preview', preview: undefined },
     {

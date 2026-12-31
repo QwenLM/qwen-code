@@ -2258,18 +2258,7 @@ function skillPreviewArgs(block: DaemonToolTranscriptBlock) {
       return PROJECTED_SKILL_QUERY;
     const skill = preview.rows.find((row) => row.label === 'skill')?.value;
     if (skill) return { skill };
-    const deferredName = preview.rows.find(
-      (row) => row.label === 'name',
-    )?.value;
-    if (!isSkillLabel(deferredName) && !isSkillLabel(input?.['name'])) {
-      return undefined;
-    }
-  } else if (
-    preview &&
-    !(preview.kind === 'generic' && isSkillLabel(preview.summary)) &&
-    !isSkillLabel(input?.['name'])
-  ) {
-    return undefined;
+    if (preview.rows.some((row) => row.label === 'Query')) return undefined;
   }
   const inner = getRecord(input?.['arguments']);
   const deferredSkill = inner?.['skill'] ?? input?.['skill'];
