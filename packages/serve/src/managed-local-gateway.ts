@@ -98,7 +98,11 @@ export interface ManagedLocalGatewayOptions {
   qwenCodeVersion?: string;
   /** Original process start time inherited across an in-place `execve` update. */
   processStartedAt?: string;
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
   ) => readonly string[];
@@ -488,6 +492,7 @@ export async function startManagedLocalGateway(
     // Team requests already passed the owner gate; the runtime token is not a team credential.
     runtimeToken: teamAuth ? undefined : token,
     restartForUpdate: options.restartForUpdate,
+    managedUpdate: options.managedUpdate,
     manualOnlyInstructions: options.daemonUpdateManualOnlyInstructions,
     isolated: true,
     mutate: createMutationGate({

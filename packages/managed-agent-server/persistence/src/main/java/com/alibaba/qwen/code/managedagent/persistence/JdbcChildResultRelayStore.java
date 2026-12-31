@@ -98,7 +98,7 @@ public class JdbcChildResultRelayStore
                 result.getString("tenant_id"), result.getString("session_id"),
                 result.getString("record_id"), result.getLong("revision"),
                 result.getString("delivery_state"),
-                result.getString("record_resource_id")), workerId, limit,
+                result.getString("record_resource_id")), workerId, limit, limit,
                 workerId, limit, limit);
     }
 

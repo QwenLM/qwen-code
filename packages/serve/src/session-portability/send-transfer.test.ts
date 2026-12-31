@@ -32,6 +32,7 @@ import {
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { GoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { reportDraftPath } from '@qwen-code/qwen-code-core/services/session-report-storage.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
   sessionTitleSidecarPath,
@@ -68,6 +69,7 @@ import {
   removeDaemonLink,
   sessionTransferLinksPath,
 } from '../daemon-links.js';
+import { sessionReport } from '../server/report-draft.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { registerTransferRoutes } from './transfer-routes.js';
@@ -130,7 +132,8 @@ async function setup(
     | 'replace-link'
     | 'remove-link'
     | 'failed-receipt'
-    | 'partial-receipt',
+    | 'partial-receipt'
+    | 'report-after-check',
 ) {
   const source = await workspace(
     root,
@@ -199,6 +202,15 @@ async function setup(
         const storage = target.sessionRuntimeBaseDir;
         await rename(storage, storage + '-original');
         await mkdir(storage);
+      }
+      if (disconnect === 'report-after-check') {
+        const service = createWorkspaceRuntimeSessionService(target);
+        const draft = reportDraftPath(
+          path.dirname(service.getChatsDirForArchiveState('active')),
+          sessionId,
+        );
+        await mkdir(path.dirname(draft), { recursive: true });
+        await writeFile(draft, JSON.stringify({ revision: 2, document: null }));
       }
     }
     next();
@@ -385,6 +397,35 @@ describe('session transfer sender', () => {
     await expect(send()).rejects.toMatchObject({ code: 'transfer_rejected' });
     expect(traffic).toEqual({ checks: 1, uploads: 0 });
     expect(await readFile(targetHistory, 'utf8')).toBe(existing);
+    await checkSource();
+  });
+
+  it('reports report-state conflicts before uploading and preserves the state', async () => {
+    const { send, targetHistory, traffic, checkSource } = await setup(false);
+    const draft = reportDraftPath(
+      path.dirname(path.dirname(targetHistory)),
+      sessionId,
+    );
+    const saved = JSON.stringify({ revision: 2, document: null });
+    await mkdir(path.dirname(draft), { recursive: true });
+    await writeFile(draft, saved);
+    await expect(send()).rejects.toMatchObject({
+      code: 'session_artifact_snapshot',
+    });
+    expect(traffic).toEqual({ checks: 1, uploads: 0 });
+    expect(await readFile(draft, 'utf8')).toBe(saved);
+    await checkSource();
+  });
+
+  it('reports the destination conflict if report state appears after preflight', async () => {
+    const { send, traffic, checkSource } = await setup(
+      false,
+      'report-after-check',
+    );
+    await expect(send()).rejects.toMatchObject({
+      code: 'session_artifact_snapshot',
+    });
+    expect(traffic).toEqual({ checks: 1, uploads: 1 });
     await checkSource();
   });
 
@@ -607,6 +648,143 @@ async function setupMove(
 }
 
 describe('cross-daemon moves', () => {
+  it('refuses to move a session with a saved report draft', async () => {
+    const { move, source, transcript, traffic } = await setupMove(false);
+    const service = createWorkspaceRuntimeSessionService(source);
+    const draft = reportDraftPath(
+      path.dirname(service.getChatsDirForArchiveState('active')),
+      sessionId,
+    );
+    await mkdir(path.dirname(draft), { recursive: true });
+    const saved = JSON.stringify({
+      revision: 1,
+      document: {
+        schemaVersion: 1,
+        id: 'doc',
+        revision: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        title: 'Saved report',
+        description: '',
+        blocks: [
+          {
+            id: 'a',
+            type: 'text',
+            title: 'Text',
+            text: 'saved draft',
+          },
+        ],
+      },
+    });
+    const historyBefore = await readFile(transcript, 'utf8');
+    for (const draftBody of [
+      saved,
+      JSON.stringify({ revision: 2, document: null }),
+    ]) {
+      await writeFile(draft, draftBody);
+      const response = await move().expect(409);
+      expect(response.body.code).toBe('session_artifact_snapshot');
+      expect(traffic.uploads).toBe(0);
+      expect(await readFile(transcript, 'utf8')).toBe(historyBefore);
+      expect(await readFile(draft, 'utf8')).toBe(draftBody);
+    }
+  });
+
+  it('retains a draft written after the final portable move preflight', async () => {
+    const { move, source, transcript } = await setupMove(false);
+    const writer = createWorkspaceRuntimeSessionService(source);
+    const remove = SessionService.prototype.removeTransferredSession;
+    const removal = vi
+      .spyOn(SessionService.prototype, 'removeTransferredSession')
+      .mockImplementationOnce(async function (this: SessionService, ...args) {
+        const time = '2026-12-01T00:00:00Z';
+        const saved = await sessionReport(
+          writer,
+          sessionId,
+          'PUT',
+          {
+            expectedRevision: 0,
+            document: {
+              schemaVersion: 1,
+              id: 'doc',
+              revision: 0,
+              title: 'First draft',
+              description: '',
+              createdAt: time,
+              updatedAt: time,
+              blocks: [],
+            },
+          },
+          () => {},
+        );
+        expect(saved.status).toBe(200);
+        return remove.call(this, ...args);
+      });
+    const original = await readFile(transcript, 'utf8');
+    try {
+      const response = await move().expect(409);
+      expect(response.body.code).toBe('session_artifact_snapshot');
+      expect(removal).toHaveBeenCalledOnce();
+      expect(await readFile(transcript, 'utf8')).toBe(original);
+      expect(
+        await sessionReport(writer, sessionId, 'GET', {}, () => {}),
+      ).toMatchObject({
+        status: 200,
+        body: { revision: 1, document: { title: 'First draft' } },
+      });
+    } finally {
+      removal.mockRestore();
+    }
+  });
+
+  it('reports a draft saved during upload instead of waiting for cleanup', async () => {
+    const { deps, move, source, target, transcript } = await setupMove(false);
+    const service = createWorkspaceRuntimeSessionService(source);
+    const draft = reportDraftPath(
+      path.dirname(service.getChatsDirForArchiveState('active')),
+      sessionId,
+    );
+    deps.policy = {
+      async redactHistory({ jsonl }) {
+        await mkdir(path.dirname(draft), { recursive: true });
+        await writeFile(
+          draft,
+          JSON.stringify({
+            revision: 1,
+            document: {
+              schemaVersion: 1,
+              id: 'doc',
+              revision: 1,
+              createdAt: '2026-12-01T00:00:00Z',
+              updatedAt: '2026-12-01T00:00:00Z',
+              title: 'Saved during transfer',
+              description: '',
+              blocks: [
+                {
+                  id: 'a',
+                  type: 'text',
+                  title: 'Text',
+                  text: 'saved',
+                },
+              ],
+            },
+          }),
+        );
+        return jsonl;
+      },
+    };
+    const response = await move().expect(409);
+    expect(response.body.code).toBe('session_artifact_snapshot');
+    expect(existsSync(transcript)).toBe(true);
+    expect(
+      existsSync(
+        createWorkspaceRuntimeSessionService(target).getSessionTranscriptPath(
+          sessionId,
+        ),
+      ),
+    ).toBe(true);
+  });
+
   it.each([
     [false, false, false, false],
     [true, false, false, false],

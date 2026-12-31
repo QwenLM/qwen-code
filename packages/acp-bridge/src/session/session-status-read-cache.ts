@@ -7,6 +7,7 @@
 import { RequestError } from '@agentclientprotocol/sdk';
 import { SessionSourceError } from '@qwen-code/qwen-code-core';
 import { SessionBusyError, SessionNotFoundError } from '../bridgeErrors.js';
+import { requestChild } from '../channel/request-child.js';
 import type { BridgeEvent } from '../eventBus.js';
 import { raceLongLived } from '../utils/race-long-lived.js';
 import {
@@ -368,12 +369,15 @@ export function createSessionStatusReadCoordinator<
     const call = () =>
       raceLongLived(
         withTimeout(
-          entry.connection.extMethod(method, { ...params, sessionId }),
+          requestChild(entry.connection, method, {
+            ...params,
+            sessionId,
+          } as ParamsOf<DaemonToChildRequests, M>),
           timeoutMs,
           method,
         ),
         deps.getTransportClosedReject(entry),
-      ) as Promise<ResultOf<DaemonToChildRequests, M>>;
+      );
     const kinds = sessionStatusMutationKindsForControlMethod(method);
     try {
       const result = await (kinds

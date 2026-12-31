@@ -16,6 +16,103 @@ export type {
   DaemonGitWorktreeTerminalPrState,
 };
 
+/** Response from previewing artifact release for one worktree. */
+export interface DaemonGitWorktreeArtifactReleasePreviewResult {
+  v: 1;
+  path: string;
+  planId: string;
+  releasableBytes: number;
+  paths: string[];
+  skipped: Array<{ path: string; reason: string }>;
+  blocked: boolean;
+  blockReason?: string;
+  beforeBytes: number;
+  afterBytes: number;
+}
+
+/** Response from executing artifact release for one worktree. */
+export interface DaemonGitWorktreeArtifactReleaseResult {
+  v: 1;
+  path: string;
+  planId: string;
+  releasableBytes: number;
+  paths: string[];
+  skipped: Array<{ path: string; reason: string }>;
+  blocked: boolean;
+  blockReason?: string;
+  beforeBytes: number;
+  afterBytes: number;
+  releasedBytes: number;
+}
+
+/** Root filesystem entry kind for a worktree's `node_modules` directory. */
+export type DaemonGitWorktreeHibernateDependencyRootKind =
+  | 'directory'
+  | 'symlink'
+  | 'missing'
+  | 'unsupported';
+
+/** Read-only dependency diagnostics for a worktree hibernate preview. */
+export interface DaemonGitWorktreeHibernateDependencies {
+  present: boolean;
+  rootKind: DaemonGitWorktreeHibernateDependencyRootKind;
+  packageManagerDeclared?: string;
+  packageManagerInstalled?: string;
+  lockfileMatchesInstalled: boolean | null;
+  /**
+   * Bounded single-link byte estimate under `node_modules`. `null` when
+   * unknown, unsafe, or truncated by budget; never guaranteed reclaimable
+   * physical disk space.
+   */
+  estimatedBytes: number | null;
+}
+
+/** Read-only build-output diagnostics for a worktree hibernate preview. */
+export interface DaemonGitWorktreeHibernateBuildOutputs {
+  /**
+   * Bounded single-link byte estimate for ignored untracked build outputs.
+   * `null` when unknown, unsafe, or truncated by budget.
+   */
+  estimatedBytes: number | null;
+}
+
+/** Read-only snapshot eligibility diagnostics for a worktree hibernate preview. */
+export interface DaemonGitWorktreeHibernateSnapshot {
+  required: boolean;
+  dirty: boolean | null;
+  eligible: boolean | null;
+  /**
+   * Bounded source byte estimate for files a delta snapshot would capture.
+   * `0` when no snapshot is required; `null` when unknown or truncated.
+   */
+  estimatedSourceBytes: number | null;
+}
+
+/** Declarative restore metadata for a worktree hibernate preview (never executed). */
+export interface DaemonGitWorktreeHibernateRestoreRequirements {
+  commands: string[];
+  packageManager?: string;
+  lockfileDigest?: string;
+  nodeVersion?: string;
+  /**
+   * Bounded estimate of space needed to restore dependencies, build outputs,
+   * and any snapshotted work. `null` when inputs are unknown or truncated;
+   * not guaranteed reclaimable physical space.
+   */
+  estimatedRestoreFreeBytes: number | null;
+}
+
+/** Response from `POST /workspaces/:workspace/git/worktrees/hibernate/preview`. */
+export interface DaemonGitWorktreeHibernatePreviewResult {
+  v: 1;
+  path: string;
+  eligible: boolean;
+  reasons: string[];
+  dependencies: DaemonGitWorktreeHibernateDependencies;
+  buildOutputs: DaemonGitWorktreeHibernateBuildOutputs;
+  snapshot: DaemonGitWorktreeHibernateSnapshot;
+  restoreRequirements: DaemonGitWorktreeHibernateRestoreRequirements;
+}
 /** One worktree of the workspace's repository. */
 export interface DaemonGitWorktree extends DaemonGitWorktreeArtifacts {
   /** Absolute path as git records it. */

@@ -34,6 +34,7 @@ import {
   handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
+  MANAGED_BACKGROUND_WORK_HEADER,
 } from './managed-runtime-attestation-contract.js';
 import {
   checkManagedContextAttestation,
@@ -94,6 +95,7 @@ import type {
   ManagedMcpManifest,
   ManagedMcpRuntime,
 } from './managed-mcp-runtime.js';
+import { ManagedProcessGroupSupervisor } from './managed-process-group-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
 import { ManagedShellRuntime } from './managed-shell-runtime.js';
 import { registerManagedShellRoutes } from './managed-shell-routes.js';
@@ -460,6 +462,7 @@ function isHostAbsolute(mountRoot: string): boolean {
 export function selectShellCapturePublisher(
   remotePublishers: ManagedShellPublisherRegistry,
   remotePublisher: RemoteShellResultPublisher,
+  brokerPullsBackground = false,
 ): ManagedShellCapturePublisher {
   return {
     // The retirement gate reads this flag — the selector owns both funnels'
@@ -475,8 +478,12 @@ export function selectShellCapturePublisher(
         // The detached handle carries no result manifest, so an
         // unregistered Session funnel is the one place the record could
         // never settle — admission refuses it instead of silently parking
-        // the capture on the publication.
-        if (!remotePublishers.hasSession(request.reference.sessionId))
+        // the capture on the publication. An external worker has no such
+        // funnel: the Broker pulls the run.
+        if (
+          !brokerPullsBackground &&
+          !remotePublishers.hasSession(request.reference.sessionId)
+        )
           throw new Error(
             'Background captures require their Session publisher.',
           );
@@ -701,6 +708,20 @@ export function registerManagedContextRoutes(
     capturePublisher: capturePublisher !== undefined,
     remotePublishers: remotePublishers !== undefined,
   });
+  // Without a cgroup, a restarted worker must be able to prove from the ledger
+  // that the background commands of this one are gone.
+  const processGroups =
+    restartable &&
+    !foregroundOnly &&
+    extensionConfiguration?.mode === 'developer-process-group' &&
+    ledger?.accountable &&
+    remotePublishers?.ownsBackgroundCaptures
+      ? new ManagedProcessGroupSupervisor(ledger)
+      : undefined;
+  const declareBackgroundWork: express.RequestHandler = (_req, res, next) => {
+    if (processGroups) res.setHeader(MANAGED_BACKGROUND_WORK_HEADER, '1');
+    next();
+  };
   const resident = publisherMode.resident;
   if (resident && boot.isolationClass !== 'workspace')
     throw new Error('Resident Workspace requires Workspace isolation.');
@@ -713,7 +734,11 @@ export function registerManagedContextRoutes(
   const basePublisher: ManagedShellCapturePublisher | undefined =
     capturePublisher ??
     (remotePublishers && remotePublisher
-      ? selectShellCapturePublisher(remotePublishers, remotePublisher)
+      ? selectShellCapturePublisher(
+          remotePublishers,
+          remotePublisher,
+          processGroups !== undefined,
+        )
       : (remotePublishers ?? remotePublisher));
   const publisher: ManagedShellCapturePublisher | undefined =
     externalPublication && basePublisher !== externalPublication
@@ -736,6 +761,7 @@ export function registerManagedContextRoutes(
     attestRoute.path,
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
+    declareBackgroundWork,
     managedRuntimeJsonBody(attestRoute.requestBodyLimitBytes),
     async (req: express.Request, res: express.Response) => {
       const outcome = checkManagedContextAttestation(req.body, boot);
@@ -764,6 +790,7 @@ export function registerManagedContextRoutes(
     contextRoute.path,
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
+    declareBackgroundWork,
     managedRuntimeJsonBody(contextRoute.requestBodyLimitBytes),
     async (req: express.Request, res: express.Response) => {
       if (
@@ -938,7 +965,7 @@ export function registerManagedContextRoutes(
   const backgroundSupervisor =
     !foregroundOnly && cgroupRoot
       ? ManagedChildRunSupervisor.create({ cgroupRoot })
-      : undefined;
+      : processGroups;
   const backgroundRegistry = new ManagedBackgroundShellRegistry();
   // One monitor registry shared by executor and maintenance routes: a
   // private second instance could only ever answer unknown.

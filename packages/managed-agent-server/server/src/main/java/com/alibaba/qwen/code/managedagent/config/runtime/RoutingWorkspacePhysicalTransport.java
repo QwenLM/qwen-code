@@ -153,6 +153,11 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public boolean supportsBackgroundWork(RuntimeLease lease) {
+        return delegate(lease).supportsBackgroundWork(lease);
+    }
+
+    @Override
     public CompletionStage<String> fence(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference) {
         return delegate(lease).fence(lease, session, reference);
