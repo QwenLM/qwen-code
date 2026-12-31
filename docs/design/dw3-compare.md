@@ -8,7 +8,7 @@ History shows individual runs and can include other chats in the project. Compar
 
 ## Design and risks
 
-`WorkflowRunsPage.tsx` mounts `WorkflowRunComparison.tsx` in History only for a matching session snapshot. Require matching `parentSessionId` for restored records; session-local tasks may omit it. Keep only distinct run IDs in the picker and resolve both from the current snapshot. Reset on session change or removal, never pair by position or retain old metrics.
+`WorkflowRunsPage.tsx` mounts `WorkflowRunComparison.tsx` in History only for a matching session snapshot. Require matching `parentSessionId` for restored records; session-local tasks may omit it. Only caller UUIDs ignore case. Hide comparison when no eligible runs remain. Keep only distinct run IDs in the picker and resolve both from the current snapshot. Reset on session change or removal, never pair by position or retain old metrics.
 
 Show status, `runtimeMs`, output `tokensSpent`, dispatched and finished agents (including failures and cache hits), and explicitly failed dispatches and nested calls by label or ID. Recorded failures need not explain the entire run. Never infer failure from cancellation or missing entries. Show unknown for unavailable values; compute B − A only for known numeric pairs, preserving zero. For an interrupted run whose checkpoint recovery synthesized `tokensSpent` as zero and fell back to zero agent counts without a journal, keep the recorded duration but show tokens and zero counts as unknown. Numeric cells carry `dir="ltr"` so signs stay before the digits in RTL layouts.
 

@@ -49,14 +49,13 @@ import {
 import { WorkflowJournal } from './runtime/workflow-journal.js';
 import type { WorkflowMeta } from './runtime/workflow-sandbox.js';
 import { isSymlinkedRoot, isWorkflowRunId } from './runtime/workflow-saved.js';
+import { INTERRUPTED_WORKFLOW_ERROR } from './workflow-constants.js';
+
+export { INTERRUPTED_WORKFLOW_ERROR };
 
 const debugLogger = createDebugLogger('WORKFLOW_CHECKPOINT');
 
 const CHECKPOINT_FILE = 'checkpoint.json';
-
-/** The error a claimed run's snapshot carries. */
-export const INTERRUPTED_WORKFLOW_ERROR =
-  'interrupted: the process running this workflow exited before it finished';
 
 /** One run, as its checkpoint records it. */
 export interface WorkflowCheckpoint {

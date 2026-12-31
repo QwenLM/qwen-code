@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
+import { INTERRUPTED_WORKFLOW_ERROR } from '@qwen-code/qwen-code-core/agents/workflow-constants.js';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -53,11 +54,14 @@ const b: Run = {
   agentsDispatched: 2,
 };
 function render(...tasks: Run[]) {
+  renderSession('one', tasks);
+}
+function renderSession(sessionId: string, tasks: Run[]) {
   act(() =>
     root.render(
       <I18nProvider language="en">
         <WorkflowRunComparison
-          snapshot={{ v: 1, sessionId: 'one', now: 2000, tasks }}
+          snapshot={{ v: 1, sessionId, now: 2000, tasks }}
         />
       </I18nProvider>,
     ),
@@ -77,6 +81,19 @@ function rows() {
     Array.from(row.children, (cell) => cell.textContent),
   );
 }
+it('skips the comparison hint when there is no history', () => {
+  render();
+  expect(host.textContent).toBe('');
+});
+
+it('matches retained UUID owners regardless of case, keeping legacy IDs distinct', () => {
+  const id = 'a5aa07cb-19b0-4d66-aa05-3153ce68066b';
+  renderSession(id, [a, { ...b, parentSessionId: id.toUpperCase() }]);
+  expect(host.querySelector('select')).not.toBeNull();
+  render(a, { ...b, parentSessionId: 'ONE' });
+  expect(host.querySelector('select')).toBeNull();
+});
+
 it('only offers distinct terminal runs owned by this session', () => {
   render(
     a,
@@ -169,8 +186,6 @@ it('does not turn absent counters or synthetic checkpoint zeros into measurement
   choose('B', 'b');
   for (const i of [1, 2, 4])
     expect(rows()[i].slice(2)).toEqual(['Unknown', 'Unknown']);
-  const interrupted =
-    'interrupted: the process running this workflow exited before it finished';
   render(a, {
     ...b,
     tokensSpent: 0,
@@ -178,7 +193,7 @@ it('does not turn absent counters or synthetic checkpoint zeros into measurement
     runtimeMs: 150,
     agentsDispatched: 2,
     agentsCompleted: 1,
-    error: interrupted,
+    error: INTERRUPTED_WORKFLOW_ERROR,
   });
   expect(rows().slice(1)).toEqual([
     ['Duration (ms)', '200', '150', '-50'],
@@ -193,7 +208,7 @@ it('does not turn absent counters or synthetic checkpoint zeros into measurement
     runtimeMs: 0,
     agentsDispatched: 0,
     agentsCompleted: 0,
-    error: interrupted,
+    error: INTERRUPTED_WORKFLOW_ERROR,
   });
   expect(rows().slice(1)).toEqual([
     ['Duration (ms)', '200', 'Unknown', 'Unknown'],

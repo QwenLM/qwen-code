@@ -47,7 +47,7 @@ it.each(['bootstrap', 'session'])(
           }),
         ).resolves.toMatchObject({
           workflowsEnabled: true,
-          workflowToolFeatures: { captureRun: false },
+          workflowToolFeatures: { captureRun: false, saveCopy: false },
         });
         Object.assign(host, { [getter]: () => undefined });
       }
@@ -84,6 +84,23 @@ it('checks workflow controls before reading the owning session run', async () =>
     await expect(request('save-run')).resolves.toEqual({ changed: false });
     expect(get).not.toHaveBeenCalled();
     config.isWorkflowsEnabled.mockReturnValue(true);
+    config.isTrustedFolder.mockReturnValue(false);
+    lastSessionMock!.buildAvailableCommandsSnapshot.mockResolvedValue({
+      availableCommands: [],
+      availableSkills: [],
+    });
+    await expect(
+      agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionSupportedCommands, {
+        sessionId,
+      }),
+    ).resolves.toMatchObject({
+      workflowsEnabled: true,
+      workflowToolFeatures: { captureRun: false, saveCopy: false },
+    });
+    await expect(request('preview-run')).resolves.toEqual({ changed: false });
+    await expect(request('save-run')).resolves.toEqual({ changed: false });
+    expect(get).not.toHaveBeenCalled();
+    config.isTrustedFolder.mockReturnValue(true);
     const key = getWorkflowTaskMutationKey(
       config as unknown as Config,
       'wf_abc',

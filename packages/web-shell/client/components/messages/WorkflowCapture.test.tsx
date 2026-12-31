@@ -24,6 +24,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 async function render() {
@@ -52,7 +53,7 @@ function pathNode() {
   );
 }
 
-it('only announces the saved confirmation as a status', async () => {
+async function previewAndName() {
   captureWorkflow.mockResolvedValueOnce({
     changed: false,
     preview: { script: 'return 1', digest: 'd' },
@@ -72,11 +73,18 @@ it('only announces the saved confirmation as a status', async () => {
   expect(pathNode()?.textContent).toContain('.qwen/workflows/my-report.js');
   expect(pathNode()?.closest('[role=status]')).toBeNull();
 
-  captureWorkflow.mockResolvedValueOnce({ changed: true });
   const save = Array.from(dialog.querySelectorAll('button')).find(
     (button) => button.textContent?.trim().toLowerCase() === 'save',
   )!;
+  return { dialog, save };
+}
+
+it('only announces the saved confirmation as a status', async () => {
+  const { dialog, save } = await previewAndName();
+  captureWorkflow.mockResolvedValueOnce({ changed: true });
+  refreshCommands.mockResolvedValueOnce(undefined);
   await act(async () => save.click());
+  expect(refreshCommands).toHaveBeenCalledOnce();
   await act(async () => {
     await Promise.resolve();
   });
@@ -84,3 +92,21 @@ it('only announces the saved confirmation as a status', async () => {
     'Saved .qwen/workflows/my-report.js',
   );
 });
+
+it.each([
+  [{ changed: false, exists: true }, 'Name already exists. Choose another.'],
+  [{ changed: false }, 'Workflow state changed before the action.'],
+  [null, 'Cannot confirm save. Check Saved before trying again.'],
+] as const)(
+  'retains the preview and name without refreshing on %j',
+  async (result, message) => {
+    const { dialog, save } = await previewAndName();
+    if (result) captureWorkflow.mockResolvedValueOnce(result);
+    else captureWorkflow.mockRejectedValueOnce(new Error('disconnected'));
+    await act(async () => save.click());
+    expect(dialog.querySelector('[role=alert]')?.textContent).toBe(message);
+    expect(dialog.querySelector('input')?.value).toBe('my-report');
+    expect(dialog.querySelector('pre')?.textContent).toBe('return 1');
+    expect(refreshCommands).not.toHaveBeenCalled();
+  },
+);

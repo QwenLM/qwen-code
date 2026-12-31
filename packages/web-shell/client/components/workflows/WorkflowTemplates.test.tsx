@@ -18,6 +18,7 @@ const actions = vi.hoisted(() => ({
   runSavedWorkflow: vi.fn(),
 }));
 let connection: {
+  status: 'connected';
   sessionId: string;
   supportedCommands?: {
     sessionId: string;
@@ -56,6 +57,7 @@ async function render(
   commandsId = sessionId,
 ) {
   connection = {
+    status: 'connected',
     sessionId,
     supportedCommands:
       saveCopy === undefined
@@ -101,11 +103,11 @@ it('previews locally and reports the outcome of explicit copies only', async () 
     workflowTemplates.review,
   );
   expect(status()).toBe('Copied!');
-  await click('Understand code');
-  expect(status()).toBe('');
   vi.mocked(writeClipboardText).mockRejectedValueOnce(new Error('denied'));
   await click('Copy');
   expect(status()).toBe('Failed to copy to the clipboard');
+  await click('Understand code');
+  expect(status()).toBe('');
   expect(source()).toBe(workflowTemplates.understand);
   expect(actions.saveWorkflowCopy).not.toHaveBeenCalled();
 });
@@ -154,11 +156,7 @@ it('focuses the requested draft and saves only an explicit new project copy', as
   expect(writeClipboardText).not.toHaveBeenCalled();
 });
 
-it('returns focus on Escape and reopens in preview without saving', async () => {
-  await render('s', true);
-  await click('Templates');
-  await click('Edit a copy');
-  await fill('input', 'unsaved');
+async function dismiss() {
   await act(async () => {
     draft()!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -167,7 +165,55 @@ it('returns focus on Escape and reopens in preview without saving', async () => 
   await vi.waitFor(() =>
     expect(document.activeElement).toBe(button('Templates')),
   );
+}
+
+it.each([
+  { changed: true, editAgain: false },
+  { changed: false, editAgain: false },
+  { changed: true, editAgain: true },
+])(
+  'only clears the submitted draft after dismissal %j',
+  async ({ changed, editAgain }) => {
+    await render('s', true);
+    await click('Templates');
+    await click('Edit a copy');
+    await fill('input', 'first');
+    await fill('textarea', 'return 11');
+    const save = Promise.withResolvers<{ changed: boolean }>();
+    actions.saveWorkflowCopy.mockReturnValueOnce(save.promise);
+    await click('Save a copy');
+    await dismiss();
+    if (editAgain) {
+      await click('Templates');
+      await fill('textarea', 'return 22');
+      await dismiss();
+    }
+    await act(async () => save.resolve({ changed }));
+    await click('Templates');
+    if (changed && !editAgain) {
+      expect(draft()).toBeNull();
+      expect(source()).toBe(workflowTemplates.understand);
+    } else {
+      expect(draft()?.value).toBe(editAgain ? 'return 22' : 'return 11');
+    }
+  },
+);
+
+it('returns focus on Escape and preserves drafts until explicit discard', async () => {
+  await render('s', true);
   await click('Templates');
+  await click('Edit a copy');
+  await fill('input', 'unsaved');
+  await fill('textarea', 'return 77');
+  await dismiss();
+  await click('Templates');
+  expect(draft()?.value).toBe('return 77');
+  await click('Review and verify');
+  expect(draft()).toBeNull();
+  await click('Understand code');
+  expect(document.querySelector('input')?.value).toBe('unsaved');
+  expect(draft()?.value).toBe('return 77');
+  await click('Discard draft');
   expect(draft()).toBeNull();
   expect(source()).toBe(workflowTemplates.understand);
   expect(actions.saveWorkflowCopy).not.toHaveBeenCalled();
@@ -198,7 +244,7 @@ it('resets on template, session and capability changes, ignoring late saves', as
   expect(button('Edit a copy')).toBeUndefined();
   await click('Copy');
   expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith(
-    workflowTemplates.review,
+    workflowTemplates.understand,
   );
   await render('next', true, 's');
   expect(button('Edit a copy')).toBeUndefined();

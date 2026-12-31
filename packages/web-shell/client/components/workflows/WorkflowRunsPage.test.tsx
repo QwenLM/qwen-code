@@ -40,6 +40,7 @@ const {
     runSavedWorkflowMock: runSavedWorkflow,
     readSavedWorkflowMock: readSavedWorkflow,
     actionsMock: {
+      saveWorkflowCopy: vi.fn(),
       getTasks,
       getWorkflowTasks,
       refreshCommands,
@@ -49,6 +50,7 @@ const {
       controlWorkflowTask: vi.fn(),
     },
     connectionMock: {
+      status: 'connected',
       sessionId: 'session-1' as string | undefined,
       supportedCommands: {
         v: 1 as const,
@@ -94,6 +96,7 @@ afterEach(() => {
   getWorkflowTasksMock.mockReset();
   actionsMock.controlWorkflowTask.mockReset();
   actionsMock.cancelTask.mockReset();
+  actionsMock.saveWorkflowCopy.mockReset();
   refreshCommandsMock.mockReset();
   runSavedWorkflowMock.mockReset();
   readSavedWorkflowMock.mockReset();
@@ -572,7 +575,7 @@ describe('WorkflowRunsPage', () => {
     ).toBe('return 42');
   });
 
-  it('keeps drafts isolated per session and restores them on return', async () => {
+  async function editSavedWorkflow() {
     connectionMock.supportedCommands.savedWorkflows = [
       { name: 'deep-review', source: 'project' },
     ];
@@ -596,19 +599,54 @@ describe('WorkflowRunsPage', () => {
       container.querySelector<HTMLButtonElement>(
         'button[aria-label="Show details for deep-review"]',
       )!;
-    const editButton = () =>
+    const button = (label: string) =>
       Array.from(container.querySelectorAll('button')).find(
-        (button) => button.textContent === 'Edit a copy',
+        (button) => button.textContent === label,
       );
     await act(async () => toggle().click());
-    await act(async () => editButton()!.click());
+    await act(async () => button('Edit a copy')!.click());
     await fill(
       container.querySelector<HTMLTextAreaElement>(
         '[data-workflow-detail] textarea',
       )!,
       'return 42',
     );
+    return { container, detail, toggle, button };
+  }
 
+  it('checks the original path after collapse and retires a saved draft', async () => {
+    const { container, detail, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    await act(async () => toggle().click());
+    readSavedWorkflowMock.mockResolvedValue({
+      ...detail,
+      scriptPath: '/other/.qwen/workflows/deep-review.js',
+    });
+    await act(async () => toggle().click());
+    await act(async () => button('Save a copy')!.click());
+    expect(actionsMock.saveWorkflowCopy).not.toHaveBeenCalled();
+    actionsMock.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+    await act(async () => button('Create copy anyway')!.click());
+    expect(actionsMock.saveWorkflowCopy).toHaveBeenCalledExactlyOnceWith(
+      'copy',
+      'return 42',
+      'session-1',
+    );
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    expect(button('Edit a copy')).toBeDefined();
+    expect(
+      container.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
+  });
+
+  it('keeps drafts isolated per session and restores them on return', async () => {
+    const { container, detail, toggle, button } = await editSavedWorkflow();
     const rerender = () =>
       mounted.at(-1)!.root.render(
         <I18nProvider language="en">
@@ -638,7 +676,7 @@ describe('WorkflowRunsPage', () => {
     expect(
       container.querySelector('[data-workflow-detail] textarea'),
     ).toBeNull();
-    expect(editButton()).toBeDefined();
+    expect(button('Edit a copy')).toBeDefined();
 
     connectionMock.sessionId = 'session-1';
     connectionMock.supportedCommands.sessionId = 'session-1';

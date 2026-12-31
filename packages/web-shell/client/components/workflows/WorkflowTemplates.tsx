@@ -6,7 +6,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
-import { WorkflowScriptEditor } from './WorkflowScriptEditor';
+import {
+  useWorkflowDrafts,
+  WorkflowScriptEditor,
+  type WorkflowScriptDraft,
+} from './WorkflowScriptEditor';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -78,8 +82,6 @@ export function WorkflowTemplates() {
       ? sessionId
       : undefined;
   const text = messages[language];
-  const [selected, setSelected] =
-    useState<keyof typeof workflowTemplates>('understand');
   return (
     <Dialog>
       <DialogTrigger asChild>
@@ -87,31 +89,43 @@ export function WorkflowTemplates() {
           {text.title}
         </Button>
       </DialogTrigger>
-      <DialogContent className="grid-cols-1 sm:max-w-2xl">
-        <DialogTitle className="pe-8">{text.title}</DialogTitle>
-        <DialogDescription>{text.hint}</DialogDescription>
-        <div className="flex flex-wrap gap-2">
-          {(['understand', 'review'] as const).map((id) => (
-            <Button
-              key={id}
-              type="button"
-              size="sm"
-              variant={id === selected ? 'default' : 'outline'}
-              aria-pressed={id === selected}
-              onClick={() => setSelected(id)}
-            >
-              {text[id]}
-            </Button>
-          ))}
-        </div>
-        <TemplateSource
-          key={`${selected}:${editableSession ?? ''}`}
-          sessionId={editableSession}
-          source={workflowTemplates[selected]}
-          label={text[selected]}
-        />
-      </DialogContent>
+      <TemplateDialog key={editableSession} editableSession={editableSession} />
     </Dialog>
+  );
+}
+
+function TemplateDialog({ editableSession }: { editableSession?: string }) {
+  const { language } = useI18n();
+  const text = messages[language];
+  type Template = keyof typeof workflowTemplates;
+  const [selected, setSelected] = useState<Template>('understand');
+  const draftProps = useWorkflowDrafts();
+  return (
+    <DialogContent className="grid-cols-1 sm:max-w-2xl">
+      <DialogTitle className="pe-8">{text.title}</DialogTitle>
+      <DialogDescription>{text.hint}</DialogDescription>
+      <div className="flex flex-wrap gap-2">
+        {(['understand', 'review'] as const).map((id) => (
+          <Button
+            key={id}
+            type="button"
+            size="sm"
+            variant={id === selected ? 'default' : 'outline'}
+            aria-pressed={id === selected}
+            onClick={() => setSelected(id)}
+          >
+            {text[id]}
+          </Button>
+        ))}
+      </div>
+      <TemplateSource
+        key={selected}
+        {...draftProps(selected)}
+        sessionId={editableSession}
+        source={workflowTemplates[selected]}
+        label={text[selected]}
+      />
+    </DialogContent>
   );
 }
 
@@ -119,14 +133,18 @@ function TemplateSource({
   source,
   label,
   sessionId,
+  draft,
+  onDraftChange,
 }: {
   source: string;
   label: string;
   sessionId?: string;
+  draft?: WorkflowScriptDraft;
+  onDraftChange: (draft: WorkflowScriptDraft | undefined) => void;
 }) {
   const { language } = useI18n();
   const [edit, discard] = editLabels[language];
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(!!draft);
   const editor = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (editing) editor.current?.querySelector('textarea')?.focus();
@@ -134,8 +152,13 @@ function TemplateSource({
   return (
     <>
       {editing && sessionId ? (
-        <div ref={editor} className="min-w-0 [&_textarea]:max-h-[38dvh]">
-          <WorkflowScriptEditor sessionId={sessionId} initialScript={source} />
+        <div ref={editor} className="min-w-0">
+          <WorkflowScriptEditor
+            sessionId={sessionId}
+            initialScript={source}
+            draft={draft}
+            onDraftChange={onDraftChange}
+          />
         </div>
       ) : (
         <pre
@@ -154,7 +177,10 @@ function TemplateSource({
             size="sm"
             variant="outline"
             aria-expanded={editing}
-            onClick={() => setEditing(!editing)}
+            onClick={() => {
+              if (editing) onDraftChange(undefined);
+              setEditing(!editing);
+            }}
           >
             {editing ? discard : edit}
           </Button>
@@ -167,19 +193,15 @@ function TemplateSource({
 
 function CopyTemplate({ source }: { source: string }) {
   const { t } = useI18n();
-  const [copied, flashCopied] = useCopiedFlash();
+  const [showResult, flash] = useCopiedFlash();
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(false);
-  useEffect(() => {
-    if (!failed) return;
-    const timer = window.setTimeout(() => setFailed(false), 2000);
-    return () => window.clearTimeout(timer);
-  }, [failed]);
   return (
     <>
       <span role="status">
-        {failed && t('copy.failedFallback')}
-        {copied && t('code.copied')}
+        {showResult &&
+          !pending &&
+          t(failed ? 'copy.failedFallback' : 'code.copied')}
       </span>
       <Button
         type="button"
@@ -190,10 +212,10 @@ function CopyTemplate({ source }: { source: string }) {
           setFailed(false);
           try {
             await writeClipboardText(source);
-            flashCopied();
           } catch {
             setFailed(true);
           } finally {
+            flash();
             setPending(false);
           }
         }}

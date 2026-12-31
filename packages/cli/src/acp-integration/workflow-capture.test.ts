@@ -39,6 +39,7 @@ const run = {
 let root: string;
 let live: unknown;
 const config = {
+  isTrustedFolder: () => true,
   getTargetDir: () => root,
   getSessionId: () => 'owner',
   getWorkflowRunRegistry: () => ({ get: () => live }),
@@ -70,6 +71,16 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it('accepts the same UUID owner on preview and save after resume', async () => {
+  const id = '550e8400-e29b-41d4-a716-446655440000';
+  vi.spyOn(config, 'getSessionId').mockReturnValue(id);
+  live = { ...run, parentSessionId: id.toUpperCase() };
+  const digest = (await preview()).preview!.digest;
+  await expect(save({ name: 'report', digest })).resolves.toEqual({
+    changed: true,
+  });
+});
+
 it('does not shadow a visible user workflow', async () => {
   await mkdir(join(root, 'user'));
   await writeFile(join(root, 'user/report.js'), 'return 2;');
@@ -94,6 +105,9 @@ it('uses pending session history only while not persisted or deleted', async () 
 });
 
 it('projects availability without publishing the script or inputs', () => {
+  expect(
+    serializeWorkflowSnapshot({ ...run, parentSessionId: undefined }),
+  ).not.toHaveProperty('captureAvailable');
   const task = serializeWorkflowSnapshot(run);
   expect(task.captureAvailable).toBe(true);
   expect(task).not.toHaveProperty('script');

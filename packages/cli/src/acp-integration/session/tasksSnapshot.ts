@@ -22,7 +22,10 @@ import {
   readAgentMetaAsync,
   sanitizeFilenameComponent,
 } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
-import { serializeWorkflowSnapshot } from '@qwen-code/acp-bridge/workflowHistory';
+import {
+  scopeWorkflowCapture,
+  serializeWorkflowSnapshot,
+} from '@qwen-code/acp-bridge/workflowHistory';
 import {
   nextCronJobFireMs,
   type CronJob,
@@ -358,12 +361,19 @@ export function buildSessionTasksStatus(
       .getAll()
       .map((entry) => serializeMonitorTask(entry, now, includeMonitorEvents)),
     ...(includeWorkflows
-      ? workflowTasks.map((entry) => serializeWorkflowTask(entry, now))
+      ? workflowTasks.map((entry) =>
+          scopeWorkflowCapture(serializeWorkflowTask(entry, now), sessionId),
+        )
       : []),
     ...(includeWorkflows
       ? workflowHistory
           .filter((snapshot) => !inMemoryWorkflowIds.has(snapshot.runId))
-          .map(serializeWorkflowSnapshot)
+          .map((snapshot) =>
+            scopeWorkflowCapture(
+              serializeWorkflowSnapshot(snapshot),
+              sessionId,
+            ),
+          )
       : []),
   ].sort((a, b) => a.startTime - b.startTime);
 

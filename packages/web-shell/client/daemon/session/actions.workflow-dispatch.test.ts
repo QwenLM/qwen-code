@@ -41,10 +41,12 @@ it('only sends script copies to the advertising session', async () => {
     connection: current,
   });
   const save = (id: string) => actions.saveWorkflowCopy('copy', 'return 2', id);
-  await expect(save('a')).resolves.toEqual({ changed: false });
+  await expect(save('a')).resolves.toEqual({ changed: false, notSent: true });
   current.supportedCommands!.workflowToolFeatures!.saveCopy = true;
+  replaceConnection({ ...current, status: 'disconnected' });
+  await expect(save('a')).resolves.toEqual({ changed: false, notSent: true });
   replaceConnection(current);
-  await expect(save('b')).resolves.toEqual({ changed: false });
+  await expect(save('b')).resolves.toEqual({ changed: false, notSent: true });
   expect(session.controlWorkflowTask).not.toHaveBeenCalled();
   session.controlWorkflowTask.mockResolvedValueOnce({
     changed: false,

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { RequestError } from '@agentclientprotocol/sdk';
 import { expect, it } from 'vitest';
 import { AcpDispatcher } from './acp-http/dispatch.js';
 import { ConnectionRegistry } from './acp-http/connection-registry.js';
@@ -59,6 +60,35 @@ it('binds ACP HTTP/WS capture to the connection and strips start inputs', async 
     registry.dispose();
   }
 });
+
+it.each(['preview-run', 'save-run'])(
+  'maps a missing client id for %s to 403',
+  async (action) => {
+    const bridge = fakeBridge({
+      controlSessionWorkflowTaskImpl: async () => {
+        throw RequestError.invalidParams(
+          { errorKind: 'client_id_required' },
+          'A session-bound client id is required',
+        );
+      },
+    });
+    const app = createServeApp(
+      { ...baseOpts, workspace: WS_BOUND, token: 'secret' },
+      undefined,
+      { bridge, primaryWorkspaceTrusted: true },
+    );
+    const { body } = await request(app)
+      .post('/session/s-1/tasks/wf_abc/workflow-action')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .set('Authorization', 'Bearer secret')
+      .send({ action })
+      .expect(403);
+    expect(body).toMatchObject({
+      code: 'client_id_required',
+      errorKind: 'client_id_required',
+    });
+  },
+);
 
 it.each([true, false])(
   'gates run capture on workspace trust (%s)',

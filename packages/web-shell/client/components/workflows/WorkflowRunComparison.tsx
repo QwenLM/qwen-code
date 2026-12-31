@@ -3,6 +3,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { INTERRUPTED_WORKFLOW_ERROR } from '@qwen-code/qwen-code-core/agents/workflow-constants.js';
+import { sameSessionId } from '@qwen-code/qwen-code-core/utils/session-id.js';
 import { useState } from 'react';
 import type {
   DaemonSessionWorkflowTaskStatus as Run,
@@ -110,9 +112,7 @@ function recorded(run: Run) {
   // counts fall back to 0 when the journal is gone; duration still comes from
   // the checkpoint's own end time.
   const interrupted =
-    run.isHistorical &&
-    run.error ===
-      'interrupted: the process running this workflow exited before it finished';
+    run.isHistorical && run.error === INTERRUPTED_WORKFLOW_ERROR;
   return (
     interrupted
       ? [
@@ -152,11 +152,12 @@ export function WorkflowRunComparison({
       (task.status === 'completed' ||
         task.status === 'failed' ||
         task.status === 'cancelled') &&
-      (task.parentSessionId === snapshot.sessionId ||
+      (sameSessionId(task.parentSessionId, snapshot.sessionId) ||
         (!task.isHistorical && task.parentSessionId === undefined)),
   );
   const [a, b] = ids.map((id) => runs.find((run) => run.id === id));
   if ((ids[0] && !a) || (ids[1] && !b)) setIds(['', '']);
+  if (runs.length === 0) return null;
   if (runs.length < 2)
     return <p className="mb-2 text-sm text-muted-foreground">{text.needTwo}</p>;
   const left = a && recorded(a);

@@ -3712,12 +3712,13 @@ not be written.
 
 `workflowToolFeatures` in `GET /session/:id/supported-commands` advertises
 `runSavedArgs`, `runSavedBudget`, `saveCopy`, `captureRun`, `retryHistorical`
-and `runScript`; a daemon without them accepts neither the
-corresponding start input nor the associated actions. `saveCopy` is withheld
-(and `save-copy` refused) in an untrusted workspace; `captureRun` is false for
-execution-sandbox and SSH hosts, and `captureAvailable` on a task appears only
-for completed, unnamed runs with a script owned by the session. It also carries
-`nameOnly`, true when the
+and `runScript`. Clients should offer each action or start input only when
+the session advertises the corresponding feature. Untrusted folders, SSH
+hosts and execution sandboxes disable both `saveCopy` and `captureRun`.
+`preview-run` and `save-run` require a bound client. A missing client ID
+returns HTTP 403 (`client_id_required`). Only completed, unnamed runs with a
+script owned by the session can have `captureAvailable` on the task.
+`workflowToolFeatures` also carries `nameOnly`, true when the
 session's model may run named workflows only (`tools.workflowNameOnly`): the
 model's own `script` and `scriptPath` calls are refused, while every action
 above, `run-script` included, still starts runs. `retryHistorical` is true when

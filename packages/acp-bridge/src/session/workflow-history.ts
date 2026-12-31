@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sameSessionId } from '@qwen-code/qwen-code-core/utils/session-id.js';
 import {
   MAX_RETAINED_SNAPSHOTS,
   snapshotArgsUnavailable,
@@ -138,7 +139,8 @@ export function mergeLocalWorkflowHistoryTasks(
   const retainedHistory = [...byRunId.values()]
     .sort((a, b) => b.startTime - a.startTime)
     .slice(0, MAX_RETAINED_SNAPSHOTS)
-    .filter((snapshot) => !liveWorkflowIds.has(snapshot.id));
+    .filter((snapshot) => !liveWorkflowIds.has(snapshot.id))
+    .map((task) => scopeWorkflowCapture(task, status.sessionId));
   const mergedTasks = [...nonHistoricalTasks, ...retainedHistory].sort(
     (a, b) => a.startTime - b.startTime,
   );
@@ -166,6 +168,17 @@ function plannedPhasesFromMeta(
   );
 }
 
+// Serve shares serialized history by directory. Never mutate a cached row.
+export function scopeWorkflowCapture(
+  task: ServeSessionWorkflowTaskStatus,
+  sessionId: string,
+): ServeSessionWorkflowTaskStatus {
+  if (!task.captureAvailable || sameSessionId(task.parentSessionId, sessionId))
+    return task;
+  const { captureAvailable: _omitted, ...rest } = task;
+  return rest;
+}
+
 export function serializeWorkflowSnapshot(
   snapshot: WorkflowSnapshot,
 ): ServeSessionWorkflowTaskStatus {
@@ -174,6 +187,7 @@ export function serializeWorkflowSnapshot(
     kind: 'workflow',
     id: snapshot.runId,
     ...(snapshot.status === 'completed' &&
+    snapshot.parentSessionId &&
     !snapshot.workflowName &&
     snapshot.script?.trim()
       ? { captureAvailable: true as const }

@@ -925,6 +925,21 @@ describe('TasksStatusMessage workflow details', () => {
     );
   });
 
+  it('allows capture when only the UUID owner casing differs', () => {
+    const sessionId = 'a5aa07cb-19b0-4d66-aa05-3153ce68066b';
+    Object.assign(connectionState, { sessionId, commandsSessionId: sessionId });
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: sessionId.toUpperCase(),
+      workflowName: undefined,
+      captureAvailable: true,
+    });
+    const container = renderPanel([task], { embedded: true, sessionId });
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent).toContain('Save as workflow');
+  });
+
   it.each([
     [{}, true],
     [{ workflowName: 'named' }, false],

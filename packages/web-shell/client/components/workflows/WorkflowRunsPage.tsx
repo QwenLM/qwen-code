@@ -34,6 +34,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { WorkflowRunComparison } from './WorkflowRunComparison';
 import { WorkflowRunPreview } from './WorkflowRunPreview';
 import {
+  useWorkflowDrafts,
   WorkflowScriptEditor,
   type WorkflowScriptDraft,
 } from './WorkflowScriptEditor';
@@ -89,9 +90,7 @@ export function WorkflowRunsPage({
   const [detailState, setDetailState] =
     useState<SavedWorkflowDetailState | null>(null);
   const [showSource, setShowSource] = useState(false);
-  const [scriptDrafts, setScriptDrafts] = useState<
-    Record<string, WorkflowScriptDraft>
-  >({});
+  const draftProps = useWorkflowDrafts();
   const activeSessionIdRef = useRef(connection.sessionId);
   const reloadGenerationRef = useRef(0);
   const detailGenerationRef = useRef(0);
@@ -479,13 +478,7 @@ export function WorkflowRunsPage({
                                 recentRunsByName.get(workflow.name) ?? []
                               }
                               showSource={showSource}
-                              draft={scriptDrafts[draftKey]}
-                              onDraftChange={(draft) =>
-                                setScriptDrafts((current) => ({
-                                  ...current,
-                                  [draftKey]: draft,
-                                }))
-                              }
+                              {...draftProps(draftKey)}
                               onToggleSource={() =>
                                 setShowSource((visible) => !visible)
                               }
@@ -571,7 +564,7 @@ function SavedWorkflowDetail({
   recentRuns: readonly DaemonSessionTaskWithWorkflowStatus[];
   showSource: boolean;
   draft?: WorkflowScriptDraft;
-  onDraftChange?: (draft: WorkflowScriptDraft) => void;
+  onDraftChange?: (draft: WorkflowScriptDraft | undefined) => void;
   onToggleSource: () => void;
   onRetry: () => void;
   onViewHistory: () => void;

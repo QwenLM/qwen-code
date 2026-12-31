@@ -58,7 +58,7 @@ export function createWorkflowSaveActions(
         !commands.workflowsEnabled ||
         commands.workflowToolFeatures?.saveCopy !== true
       )
-        return { changed: false };
+        return { changed: false, notSent: true };
       const result = await withActionTimeout(
         session.controlWorkflowTask(name, 'save-copy', { script }),
         'Save workflow copy timed out',

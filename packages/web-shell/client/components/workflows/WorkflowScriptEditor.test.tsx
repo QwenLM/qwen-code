@@ -15,6 +15,7 @@ const actions = vi.hoisted(() => ({
   saveWorkflowCopy: vi.fn(),
 }));
 const connection = {
+  status: 'connected',
   sessionId: 's',
   supportedCommands: {
     sessionId: 's',
@@ -39,6 +40,7 @@ let root: ReturnType<typeof createRoot>;
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  connection.status = 'connected';
   connection.supportedCommands.workflowToolFeatures.saveCopy = true;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -98,6 +100,7 @@ it.each([
       's',
     );
     expect(host.textContent).toContain('.qwen/workflows/copy.js');
+    expect(document.activeElement).toBe(host.querySelector('[role=status]'));
   },
 );
 
@@ -105,19 +108,50 @@ it.each([true, false])(
   'preserves a rejected draft (template: %s)',
   async (template) => {
     await render(template);
+    await fill('textarea', 'return 44');
     actions.readSavedWorkflow.mockResolvedValue(original);
     actions.saveWorkflowCopy.mockResolvedValueOnce({ changed: false });
     await act(async () => submit().click());
     expect(actions.readSavedWorkflow).toHaveBeenCalledTimes(template ? 0 : 1);
     expect(actions.saveWorkflowCopy).toHaveBeenCalledWith(
       'copy',
-      original.script,
+      'return 44',
       's',
     );
-    expect(host.querySelector('textarea')?.value).toBe(original.script);
+    expect(host.querySelector('textarea')?.value).toBe('return 44');
     expect(host.querySelector('[role=alert]')).not.toBeNull();
   },
 );
+
+it('prevents saving while disconnected, even with cached capabilities', async () => {
+  connection.status = 'disconnected';
+  await render();
+  expect(submit().disabled).toBe(true);
+  expect(host.querySelector('[role=status]')).not.toBeNull();
+  expect(actions.readSavedWorkflow).not.toHaveBeenCalled();
+});
+
+it('distinguishes a blocked dispatch from a possibly completed write', async () => {
+  await render(true);
+  actions.saveWorkflowCopy.mockResolvedValueOnce({
+    changed: false,
+    notSent: true,
+  });
+  await act(async () => submit().click());
+  expect(host.textContent).toContain('Saving copies is unavailable');
+  expect(host.querySelector('[role=alert]')).toBeNull();
+  expect(host.querySelector('input')?.value).toBe('copy');
+});
+
+it('skips large diffs without truncating the draft', async () => {
+  await render();
+  const script = 'return 1;\n'.repeat(1001);
+  await fill('textarea', script);
+  expect(host.querySelector('textarea')?.value).toBe(script);
+  expect(host.textContent).toContain('Diff omitted');
+  expect(host.querySelector('[aria-label="diff.fileDiff"]')).toBeNull();
+  expect(submit().disabled).toBe(false);
+});
 
 it('shows the name-taken hint when save-copy reports a collision', async () => {
   await render();
@@ -174,7 +208,7 @@ it('keeps the draft baseline across a remount and flags a stale original', async
         initialScript="return 1"
         original={{ ...original, script: 'return 1' }}
         draft={{
-          open: true,
+          basePath: original.scriptPath,
           script: 'return 2',
           name: 'copy',
           baseScript: 'return 0',
@@ -182,6 +216,9 @@ it('keeps the draft baseline across a remount and flags a stale original', async
       />,
     ),
   );
+  const diff = host.querySelector('[aria-label="diff.fileDiff"]');
+  expect(diff?.textContent).toContain('return 0');
+  expect(diff?.textContent).not.toContain('return 1');
   actions.readSavedWorkflow.mockResolvedValueOnce({
     ...original,
     script: 'return 1',

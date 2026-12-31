@@ -5,7 +5,16 @@
  */
 
 import { useRef, useState } from 'react';
-import { useActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  WORKFLOW_NAME_MAX_LENGTH,
+  WORKFLOW_NAME_PATTERN,
+} from '@qwen-code/qwen-code-core/agents/workflow-constants.js';
+import { sameSessionId } from '@qwen-code/qwen-code-core/utils/session-id.js';
+import type { DaemonSessionWorkflowTaskStatus } from '@qwen-code/sdk/daemon';
+import {
+  useActions,
+  type useConnection,
+} from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import {
   AlertDialog,
@@ -59,7 +68,7 @@ const messages = {
     'Новое имя (начните с a–z)',
     'Имя занято. Выберите другое.',
     'Сохранено',
-    'Проверьте список сохранённых перед повтором.',
+    'Сохранение не подтверждено. Проверьте список сохранённых перед повтором.',
   ],
   ar: [
     'حفظ بصفته سير عمل',
@@ -67,9 +76,27 @@ const messages = {
     'اسم جديد (ابدأ بحرف من a إلى z)',
     'الاسم مستخدم. اختر اسمًا آخر.',
     'تم الحفظ',
-    'تحقق من قائمة المحفوظات قبل إعادة المحاولة.',
+    'لم يتأكد الحفظ. تحقق من قائمة المحفوظات قبل إعادة المحاولة.',
   ],
 };
+
+export function canCaptureWorkflow(
+  task: DaemonSessionWorkflowTaskStatus,
+  sessionId: string,
+  connection: ReturnType<typeof useConnection>,
+) {
+  return (
+    task.status === 'completed' &&
+    !task.workflowName &&
+    task.captureAvailable &&
+    sameSessionId(task.parentSessionId, sessionId) &&
+    connection.status === 'connected' &&
+    connection.sessionId === sessionId &&
+    connection.supportedCommands?.sessionId === sessionId &&
+    connection.supportedCommands.workflowsEnabled &&
+    connection.supportedCommands.workflowToolFeatures?.captureRun
+  );
+}
 
 export function WorkflowCapture({
   sessionId,
@@ -165,13 +192,14 @@ export function WorkflowCapture({
             </pre>
             <label className="grid gap-2 text-sm">
               <span>
-                {label} · <bdi dir="ltr">a–z, 0–9, - (1–41)</bdi>
+                {label} ·{' '}
+                <bdi dir="ltr">a–z, 0–9, - (1–{WORKFLOW_NAME_MAX_LENGTH})</bdi>
               </span>
               <Input
                 dir="ltr"
                 value={name}
                 disabled={saving}
-                maxLength={41}
+                maxLength={WORKFLOW_NAME_MAX_LENGTH}
                 placeholder="my-workflow"
                 onChange={(event) => {
                   setName(event.target.value);
@@ -206,7 +234,7 @@ export function WorkflowCapture({
           {preview && (
             <Button
               type="button"
-              disabled={saving || busy || !/^[a-z][a-z0-9-]{0,40}$/.test(name)}
+              disabled={saving || busy || !WORKFLOW_NAME_PATTERN.test(name)}
               onClick={save}
             >
               {t(saving ? 'common.loading' : 'common.save')}

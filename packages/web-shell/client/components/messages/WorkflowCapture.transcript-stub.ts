@@ -4,4 +4,5 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export const canCaptureWorkflow = () => false;
 export const WorkflowCapture = () => null;

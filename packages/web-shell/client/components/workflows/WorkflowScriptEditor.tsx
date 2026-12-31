@@ -3,7 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import {
+  WORKFLOW_NAME_PATTERN,
+  WORKFLOW_NAME_MAX_LENGTH,
+} from '@qwen-code/qwen-code-core/agents/workflow-constants.js';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { DaemonSessionSavedWorkflowDetail } from '@qwen-code/sdk/daemon';
 import {
   useActions,
@@ -17,10 +21,26 @@ import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 
 export interface WorkflowScriptDraft {
-  open: boolean;
   script: string;
   name: string;
   baseScript: string;
+  basePath?: string;
+}
+
+export function useWorkflowDrafts() {
+  const [drafts, setDrafts] = useState<Record<string, WorkflowScriptDraft>>({});
+  return (key: string) => ({
+    draft: drafts[key],
+    onDraftChange(next: WorkflowScriptDraft | undefined) {
+      setDrafts((current) => {
+        if (next) return { ...current, [key]: next };
+        // A save may finish after the editor closed and another draft opened.
+        if (current[key] !== drafts[key]) return current;
+        const { [key]: _removed, ...remaining } = current;
+        return remaining;
+      });
+    },
+  });
 }
 
 const messages = {
@@ -31,7 +51,8 @@ const messages = {
     changed: 'Changed range (− original / + draft)',
     name: 'Project copy name',
     taken: 'Name taken. Choose another.',
-    rule: 'Start with a lowercase letter. Use a–z, digits and hyphens, up to 41 characters.',
+    rule: `Start with a lowercase letter. Use a–z, digits and hyphens, up to ${WORKFLOW_NAME_MAX_LENGTH} characters.`,
+    omitted: 'Diff omitted for large scripts.',
     newOnly: 'Creates a new file only.',
     unsupported: 'Saving copies is unavailable in this session.',
     stale:
@@ -50,7 +71,8 @@ const messages = {
     changed: '变化区间（− 原稿 / + 草稿）',
     name: '项目副本名称',
     taken: '名称已存在，请换一个。',
-    rule: '以小写字母开头，仅限小写字母、数字和短横线，最多 41 字符。',
+    rule: `以小写字母开头，仅限小写字母、数字和短横线，最多 ${WORKFLOW_NAME_MAX_LENGTH} 字符。`,
+    omitted: '脚本过大，已省略差异。',
     newOnly: '只新建，不覆盖。',
     unsupported: '此会话不支持保存副本。',
     stale: '原件已变化或无法核对。仍要从当前草稿新建副本吗？',
@@ -67,7 +89,8 @@ const messages = {
     changed: '變更範圍（− 原稿 / + 草稿）',
     name: '專案副本名稱',
     taken: '名稱已存在，請換一個。',
-    rule: '以小寫字母開頭，僅限小寫字母、數字和連字號，最多 41 個字元。',
+    rule: `以小寫字母開頭，僅限小寫字母、數字和連字號，最多 ${WORKFLOW_NAME_MAX_LENGTH} 個字元。`,
+    omitted: '腳本過大，已省略差異。',
     newOnly: '只新增，不覆蓋。',
     unsupported: '此工作階段不支援儲存副本。',
     stale: '原件已變更或無法核對。仍要從目前草稿新增副本嗎？',
@@ -84,7 +107,8 @@ const messages = {
     changed: '変更範囲（− 元 / + 下書き）',
     name: 'プロジェクトコピー名',
     taken: '名前が既に使われています。別の名前を選んでください。',
-    rule: '小文字で始め、小文字・数字・ハイフンが使えます（最大 41 文字）。',
+    rule: `小文字で始め、小文字・数字・ハイフンが使えます（最大 ${WORKFLOW_NAME_MAX_LENGTH} 文字）。`,
+    omitted: 'スクリプトが大きいため差分を省略しました。',
     newOnly: '新規ファイルのみ作成します。',
     unsupported: 'このセッションではコピーを保存できません。',
     stale:
@@ -103,7 +127,8 @@ const messages = {
     changed: 'Изменённый фрагмент (− исходный / + черновик)',
     name: 'Имя копии в проекте',
     taken: 'Имя занято. Выберите другое.',
-    rule: 'Начните со строчной буквы. Используйте a–z, цифры и дефис, до 41 символа.',
+    rule: `Начните со строчной буквы. Используйте a–z, цифры и дефис, до ${WORKFLOW_NAME_MAX_LENGTH} символа.`,
+    omitted: 'Скрипт слишком большой для показа изменений.',
     newOnly: 'Создаётся только новый файл.',
     unsupported: 'Сохранение копий недоступно в этой сессии.',
     stale:
@@ -122,7 +147,8 @@ const messages = {
     changed: 'النطاق المُعدَّل (− الأصل / + المسودة)',
     name: 'اسم نسخة المشروع',
     taken: 'الاسم مستخدم. اختر اسمًا آخر.',
-    rule: 'ابدأ بحرف لاتيني صغير. استخدم a–z والأرقام والشرطات، حتى 41 حرفًا.',
+    rule: `ابدأ بحرف لاتيني صغير. استخدم a–z والأرقام والشرطات، حتى ${WORKFLOW_NAME_MAX_LENGTH} حرفًا.`,
+    omitted: 'النص البرمجي كبير جدًا لعرض الفروقات.',
     newOnly: 'ينشئ ملفًا جديدًا فقط.',
     unsupported: 'حفظ النسخ غير متاح في هذه الجلسة.',
     stale:
@@ -147,9 +173,9 @@ export function WorkflowScriptEditor({
   initialScript: string;
   original?: DaemonSessionSavedWorkflowDetail;
   draft?: WorkflowScriptDraft;
-  onDraftChange?: (draft: WorkflowScriptDraft) => void;
+  onDraftChange?: (draft: WorkflowScriptDraft | undefined) => void;
 }) {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
   const text = messages[language];
   const actions = useActions();
   const connection = useConnection();
@@ -158,14 +184,29 @@ export function WorkflowScriptEditor({
     connection.sessionId === sessionId &&
     commands?.sessionId === sessionId &&
     commands.workflowToolFeatures?.saveCopy === true;
-  const [open, setOpen] = useState(draft?.open ?? !original);
-  const [script, setScript] = useState(draft?.script ?? initialScript);
-  const [name, setName] = useState(draft?.name ?? '');
-  const [baseScript, setBaseScript] = useState(
-    draft?.baseScript ?? initialScript,
+  const connected = connection.status === 'connected';
+  const initial = {
+    script: initialScript,
+    name: '',
+    baseScript: initialScript,
+    basePath: original?.scriptPath,
+  };
+  const [editing, setEditing] = useState<WorkflowScriptDraft | undefined>(
+    draft ?? (original ? undefined : initial),
   );
+  const open = !!editing;
+  const { script, name, baseScript, basePath } = editing ?? initial;
+  const diff = useMemo(() => {
+    if (script === baseScript) return null;
+    if (
+      script.length + baseScript.length > 100_000 ||
+      script.split('\n').length + baseScript.split('\n').length > 1_000
+    )
+      return undefined;
+    return buildUnifiedDiff(baseScript, script);
+  }, [baseScript, script]);
   const [state, setState] = useState<
-    'idle' | 'pending' | 'stale' | 'failed' | 'saved' | 'taken'
+    'idle' | 'pending' | 'stale' | 'failed' | 'saved' | 'taken' | 'unavailable'
   >('idle');
   const hintId = useId();
   const pending = state === 'pending';
@@ -174,8 +215,11 @@ export function WorkflowScriptEditor({
     (state !== 'saved' &&
       (name === original?.name ||
         commands?.savedWorkflows?.some((item) => item.name === name)));
-  const valid =
-    /^[a-z][a-z0-9-]{0,40}$/.test(name) && !taken && !!script.trim();
+  const valid = WORKFLOW_NAME_PATTERN.test(name) && !taken && !!script.trim();
+  const savedStatus = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (state === 'saved') savedStatus.current?.focus();
+  }, [state]);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -184,17 +228,14 @@ export function WorkflowScriptEditor({
     };
   }, []);
 
-  function updateDraft(next: Partial<WorkflowScriptDraft>) {
-    const value = { open, script, name, baseScript, ...next };
-    setOpen(value.open);
-    setScript(value.script);
-    setName(value.name);
-    setBaseScript(value.baseScript);
+  function updateDraft(value: WorkflowScriptDraft | undefined) {
+    setEditing(value);
+    setState('idle');
     onDraftChange?.(value);
   }
 
   async function save() {
-    if (!supported || pending || !valid) return;
+    if (!connected || !supported || pending || !valid) return;
     setState('pending');
     try {
       if (original && state !== 'stale') {
@@ -206,7 +247,7 @@ export function WorkflowScriptEditor({
           current?.sessionId !== sessionId ||
           current.name !== original.name ||
           current.source !== original.source ||
-          current.scriptPath !== original.scriptPath ||
+          current.scriptPath !== basePath ||
           current.script !== baseScript
         ) {
           setState('stale');
@@ -214,7 +255,14 @@ export function WorkflowScriptEditor({
         }
       }
       const result = await actions.saveWorkflowCopy(name, script, sessionId);
-      setState(result.changed ? 'saved' : result.exists ? 'taken' : 'failed');
+      if (result.changed) {
+        onDraftChange?.(undefined);
+        setState('saved');
+      } else {
+        setState(
+          result.exists ? 'taken' : result.notSent ? 'unavailable' : 'failed',
+        );
+      }
     } catch {
       setState('failed');
     }
@@ -229,39 +277,31 @@ export function WorkflowScriptEditor({
           variant="outline"
           disabled={pending}
           aria-expanded={open}
-          onClick={() => {
-            updateDraft({
-              open: !open,
-              script: initialScript,
-              name: '',
-              baseScript: initialScript,
-            });
-            setState('idle');
-          }}
+          onClick={() => updateDraft(open ? undefined : initial)}
         >
           {open ? text.discard : text.edit}
         </Button>
       )}
-      {open && (
+      {editing && (
         <>
           <label>
             {text.draft}
             <Textarea
               dir="ltr"
-              className="min-h-36 font-mono"
+              className="min-h-36 max-h-[38dvh] font-mono"
               disabled={pending}
               spellCheck={false}
               value={script}
-              onChange={(event) => {
-                updateDraft({ script: event.target.value });
-                setState('idle');
-              }}
+              onChange={(event) =>
+                updateDraft({ ...editing, script: event.target.value })
+              }
             />
           </label>
-          {script !== initialScript && (
+          {diff === undefined && <div>{text.omitted}</div>}
+          {diff && (
             <div>
               {text.changed}
-              <DiffView diff={buildUnifiedDiff(initialScript, script)} />
+              <DiffView diff={diff} />
             </div>
           )}
           <label>
@@ -272,10 +312,9 @@ export function WorkflowScriptEditor({
               aria-describedby={hintId}
               value={name}
               disabled={pending}
-              onChange={(event) => {
-                updateDraft({ name: event.target.value });
-                setState('idle');
-              }}
+              onChange={(event) =>
+                updateDraft({ ...editing, name: event.target.value })
+              }
             />
           </label>
           <div
@@ -285,18 +324,29 @@ export function WorkflowScriptEditor({
           >
             {taken ? text.taken : text.rule} {text.newOnly}
           </div>
-          {!supported && <div role="status">{text.unsupported}</div>}
+          {!connected ? (
+            <div role="status">{t('status.disconnected')}</div>
+          ) : (
+            (!supported || state === 'unavailable') && (
+              <div role="status">{text.unsupported}</div>
+            )
+          )}
           {state === 'stale' && <div role="alert">{text.stale}</div>}
           {state === 'failed' && <div role="alert">{text.failed}</div>}
           {state === 'saved' ? (
-            <div role="status" className="break-all">
+            <div
+              ref={savedStatus}
+              tabIndex={-1}
+              role="status"
+              className="break-all"
+            >
               {text.created} .qwen/workflows/{name}.js
             </div>
           ) : (
             <Button
               className="justify-self-start"
               size="sm"
-              disabled={!supported || pending || !valid}
+              disabled={!connected || !supported || pending || !valid}
               onClick={() => void save()}
             >
               {pending

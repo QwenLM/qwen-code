@@ -667,6 +667,45 @@ describe('buildSessionTasksStatus workflow graph', () => {
     expect(listStartingBackgroundRunIds).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [{}, true],
+    [{ parentSessionId: 'other' }, false],
+    [{ parentSessionId: undefined }, false],
+    [{ status: 'failed' }, false],
+    [{ workflowName: 'saved' }, false],
+    [{ script: '  ' }, false],
+  ] as const)(
+    'scopes live and persisted capture availability %j',
+    (patch, available) => {
+      const sessionId = '550e8400-e29b-41d4-a716-446655440000';
+      const run = workflowSnapshot({
+        status: 'completed',
+        parentSessionId: sessionId.toUpperCase(),
+        ...patch,
+      });
+      const live = {
+        ...run,
+        runId: 'wf_live',
+        pendingApprovals: [],
+      } as unknown as WorkflowTask;
+      const { tasks } = buildSessionTasksStatus(
+        sessionId,
+        configWith([], [live]),
+        2000,
+        [run],
+        { includeWorkflows: true },
+      );
+      expect(tasks.map((task) => task.id).sort()).toEqual([
+        'wf_live',
+        'wf_saved',
+      ]);
+      for (const task of tasks) {
+        if (available) expect(task).toHaveProperty('captureAvailable', true);
+        else expect(task).not.toHaveProperty('captureAvailable');
+      }
+    },
+  );
+
   it('preserves the owner of project history viewed from another chat', () => {
     const source = { ...workflowSnapshot(), parentSessionId: 'original-chat' };
     const result = buildSessionTasksStatus(

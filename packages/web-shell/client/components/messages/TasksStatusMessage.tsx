@@ -44,7 +44,7 @@ import {
 import { PlanExecutionView } from './PlanExecutionView';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
-import { WorkflowCapture } from './WorkflowCapture';
+import { canCaptureWorkflow, WorkflowCapture } from './WorkflowCapture';
 import { WorkflowRecoveryAction } from './WorkflowRecoveryAction';
 import {
   localizeAgentTypeName,
@@ -1465,16 +1465,7 @@ function TaskDetail({
   const promptLines =
     task.kind === 'agent' && task.prompt ? task.prompt.split('\n') : [];
   const canCapture =
-    task.kind === 'workflow' &&
-    task.status === 'completed' &&
-    !task.workflowName &&
-    task.captureAvailable &&
-    task.parentSessionId === sessionId &&
-    connection.status === 'connected' &&
-    connection.sessionId === sessionId &&
-    connection.supportedCommands?.sessionId === sessionId &&
-    connection.supportedCommands.workflowsEnabled &&
-    connection.supportedCommands.workflowToolFeatures?.captureRun;
+    task.kind === 'workflow' && canCaptureWorkflow(task, sessionId, connection);
   const actionControls =
     !documentMode &&
     ((canCancel && onCancel) ||

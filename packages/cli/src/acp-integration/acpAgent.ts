@@ -10548,6 +10548,13 @@ class QwenAgent implements Agent {
     const { availableCommands, availableSkills } =
       await session.buildAvailableCommandsSnapshot();
     const workflowsEnabled = this.canUseWorkflowControls(config);
+    const canSaveWorkflow =
+      workflowsEnabled &&
+      config.isTrustedFolder() &&
+      !this.config.getExecutionEnvironment?.() &&
+      !config.getExecutionEnvironment?.() &&
+      !this.config.getShellExecutionSandbox?.() &&
+      !config.getShellExecutionSandbox?.();
     const savedWorkflows = workflowsEnabled
       ? (
           await listSavedWorkflows(config).catch((error: unknown) => {
@@ -10577,13 +10584,8 @@ class QwenAgent implements Agent {
         workflowStepId: true,
         runSavedArgs: true,
         runSavedBudget: true,
-        saveCopy: workflowsEnabled && config.isTrustedFolder(),
-        captureRun:
-          workflowsEnabled &&
-          !this.config.getExecutionEnvironment?.() &&
-          !config.getExecutionEnvironment?.() &&
-          !this.config.getShellExecutionSandbox?.() &&
-          !config.getShellExecutionSandbox?.(),
+        saveCopy: canSaveWorkflow,
+        captureRun: canSaveWorkflow,
         runScript: true,
         nameOnly: config.isWorkflowNameOnly?.() === true,
         retryHistorical: true,

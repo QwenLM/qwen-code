@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sameSessionId } from '@qwen-code/qwen-code-core/utils/session-id.js';
 import type { SessionWorkflowTaskActionResult } from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
@@ -68,7 +69,7 @@ export async function captureWorkflow(
   unpersisted: () => readonly WorkflowSnapshot[],
 ): Promise<SessionWorkflowTaskActionResult> {
   const unavailable = { changed: false };
-  if (!isWorkflowRunId(runId)) return unavailable;
+  if (!config.isTrustedFolder() || !isWorkflowRunId(runId)) return unavailable;
   const run =
     config.getWorkflowRunRegistry().get(runId) ??
     (await readWorkflowSnapshot(config, runId)) ??
@@ -76,8 +77,7 @@ export async function captureWorkflow(
   if (
     !run ||
     run.runId !== runId ||
-    !run.parentSessionId ||
-    run.parentSessionId !== config.getSessionId() ||
+    !sameSessionId(run.parentSessionId, config.getSessionId()) ||
     run.status !== 'completed' ||
     run.workflowName ||
     !run.script?.trim()
