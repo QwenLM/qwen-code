@@ -1011,14 +1011,17 @@ describe('SessionAgentOrchestrator', () => {
       systemPayload: { runId, displayText: 'hello' },
     });
   });
-
-  it.each([false, true])(
-    'restores a child for an agent record without attaching a user (personInitiated=%s)',
-    async (personInitiated) => {
+  it.each(['restoreSession', 'model', 'person'])(
+    'restores a missing session for an agent record via %s',
+    async (mode) => {
       const parent = {
         parentSessionId: 'parent',
-        ...(personInitiated ? { personInitiated: true as const } : {}),
+        ...(mode === 'person' ? { personInitiated: true as const } : {}),
       };
+      const restoreSession = vi.fn(async (_sessionId: string) => {});
+      const { orchestrator, bridge } = harness(
+        mode === 'restoreSession' ? { extra: { restoreSession } } : {},
+      );
       const lookup = vi
         .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
         .mockResolvedValue(SESSION);
@@ -1026,7 +1029,6 @@ describe('SessionAgentOrchestrator', () => {
         .spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
         .mockResolvedValue(parent);
       try {
-        const { orchestrator, bridge } = harness();
         bridge.appendExternalRecord.mockRejectedValueOnce(
           new SessionNotFoundError(SESSION),
         );
@@ -1034,6 +1036,12 @@ describe('SessionAgentOrchestrator', () => {
           text: '@alice hi',
           clientMessageId: 'm1',
         });
+        expect(bridge.records[0]).toMatchObject({ subtype: 'agent_mention' });
+        if (mode === 'restoreSession') {
+          expect(restoreSession).toHaveBeenCalledWith(SESSION);
+          expect(bridge.resumeSession).not.toHaveBeenCalled();
+          return;
+        }
         expect(bridge.resumeSession).toHaveBeenCalledWith({
           sessionId: SESSION,
           workspaceCwd: projectRoot,
@@ -1047,21 +1055,6 @@ describe('SessionAgentOrchestrator', () => {
       }
     },
   );
-
-  it('restores a chat session that is not live through restoreSession', async () => {
-    const restoreSession = vi.fn(async (_sessionId: string) => {});
-    const { orchestrator, bridge } = harness({ extra: { restoreSession } });
-    bridge.appendExternalRecord.mockRejectedValueOnce(
-      new SessionNotFoundError(SESSION),
-    );
-    await orchestrator.mention(SESSION, {
-      text: '@alice hi',
-      clientMessageId: 'm1',
-    });
-    expect(restoreSession).toHaveBeenCalledWith(SESSION);
-    expect(bridge.resumeSession).not.toHaveBeenCalled();
-    expect(bridge.records[0]).toMatchObject({ subtype: 'agent_mention' });
-  });
 
   it('adopts runs after a restart and retries an interrupted one', async () => {
     await updateSessionAgents(projectRoot, SESSION, (file) => {
