@@ -43,6 +43,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 @Configuration
@@ -78,7 +79,9 @@ public class RuntimeBrokerConfiguration {
         var bindings = new JdbcRuntimeBindingRepository(dataSource, secretProtector,
                 sessionResourceSettings == null ? null
                         : new JdbcJournalPacks(
-                                jdbc, objects.getIfAvailable(), sessionResourceSettings));
+                                jdbc, objects.getIfAvailable(), sessionResourceSettings),
+                () -> UUID.randomUUID().toString(),
+                sessionResourceSettings == null ? "local-user" : sessionResourceSettings.localOperatorActorId());
         bindings.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
         return bindings;
     }

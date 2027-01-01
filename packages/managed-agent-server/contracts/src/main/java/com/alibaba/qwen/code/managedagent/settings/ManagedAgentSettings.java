@@ -15,6 +15,10 @@ public interface ManagedAgentSettings {
         return false;
     }
 
+    public default String localOperatorActorId() {
+        return "local-user";
+    }
+
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();

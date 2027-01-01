@@ -26,7 +26,7 @@ final class IdleBindingCheck {
               AND w.state = 'ACTIVE' AND s.status = 'ACTIVE' AND s.session_kind = 'PUBLIC'
               AND s.parent_session_id IS NULL AND s.deleted_at IS NULL AND s.retired_at IS NULL
               AND s.retirement_operation_id IS NULL AND s.is_recovery_protected = 0
-              AND (s.owner_only = 0 OR s.owner_actor_key = 'local-user')
+              AND (s.owner_only = 0 OR s.owner_actor_key = ?)
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_binding other WHERE other.binding_id <> b.binding_id
                   AND other.provisioner_kind = b.provisioner_kind AND other.binding_state <> 'RELEASED'
                   AND other.runtime_instance_id = b.runtime_instance_id)
@@ -49,12 +49,12 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
             """;
 
-    static boolean preview(DataSource dataSource, RuntimeBindingRecord binding) {
+    static boolean preview(DataSource dataSource, RuntimeBindingRecord binding, String actorId) {
         return RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(binding.getRequest().getProvisionerKind())
                 ? JdbcRepositorySupport.transaction(dataSource, connection ->
                         !binding.hasLiveOperationAt(JdbcRepositorySupport.databaseNowPrecise(connection))
-                                && allowed(connection, binding))
-                : JdbcRepositorySupport.read(dataSource, connection -> allowed(connection, binding));
+                                && allowed(connection, binding, actorId))
+                : JdbcRepositorySupport.read(dataSource, connection -> allowed(connection, binding, actorId));
     }
 
     static boolean stoppedExternalFileBinding(RuntimeBindingRecord binding) {
@@ -87,7 +87,7 @@ final class IdleBindingCheck {
         }
     }
 
-    static boolean allowed(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+    static boolean allowed(Connection connection, RuntimeBindingRecord binding, String actorId) throws SQLException {
         var request = binding.getRequest();
         boolean resume = WorkspaceExecutionProfile.isSessionFilesRequest(request)
                 && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested();
@@ -109,7 +109,8 @@ final class IdleBindingCheck {
             statement.setLong(4, binding.getVersion());
             statement.setString(5, resume ? "DRAINING" : "READY");
             statement.setBoolean(6, resume);
-            JdbcRepositorySupport.setIdentity(statement, 7, binding.getBindingId());
+            statement.setString(7, actorId);
+            JdbcRepositorySupport.setIdentity(statement, 8, binding.getBindingId());
             try (var rows = statement.executeQuery()) {
                 return rows.next() && request.getScope().getWorkspaceGeneration().equals(rows.getString(1))
                         && (RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind()) || personalHolder(connection, binding));

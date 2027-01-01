@@ -140,6 +140,11 @@ class ManagedLocalWorkspaceMembersTest {
         creation.remove("tenant", "admin", workspace);
         assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
         assertThat(sessions.requireSession("tenant", session).ownerOnly()).isTrue();
+        assertThat(creation.restore("tenant", "admin", workspace, null).state()).isEqualTo("ACTIVE");
+        assertThat(sessions.listSessions("tenant", "member", null, null, 10).sessions()).isEmpty();
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        assertThat(create(sessions, "member", new WorkspaceSelection(workspace, "."))).isEqualTo(session);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
     }
 
     @Test
@@ -160,6 +165,11 @@ class ManagedLocalWorkspaceMembersTest {
         assertBlocked(creation, workspace);
         assertThat(sessions.requireSession("tenant", empty).status()).isEqualTo("ACTIVE");
         jdbc.update("DELETE FROM ma_session_record WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES ('tenant', ?, 'm', 1, 1, 'member', '[]', 'queued')", session);
+        assertBlocked(creation, workspace);
+        assertThat(sessions.requireSession("tenant", empty).status()).isEqualTo("ACTIVE");
+        jdbc.update("DELETE FROM ma_user_message WHERE tenant_id = 'tenant' AND session_id = ?", session);
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
                 + " gmt_create, gmt_modified) VALUES ('tenant', ?, 'turn', 'prompt', '[]', ?, 'COMPLETED', 1, 1)",
                 session, "d".repeat(71));

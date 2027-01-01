@@ -16,6 +16,14 @@ Members can query their authorized workspaces, not the administrator's workspace
 
 Disabled members can only have existing grants revoked. New team workspace sessions are private to the creator, even from the administrator. Within a signed-in workspace panel, retry an uncertain creation with the same key for that workspace. Clear the key on success or explicit rejection.
 
+Workspace requests use the same default fetch mode as sign-in so WebKit retains the request origin under `no-referrer`. For empty sessions the gateway reads the selected workspace's default directory as the caller. Clients cannot choose a directory.
+
+Revocation alone keeps private sessions intact. When the owner removes a workspace, the same transaction closes only untouched private sessions of revoked members. If any session still has an access grant, conversation history or ongoing work that blocks removal, the transaction rolls back.
+
+Resource inventory and idle runtime release use the team administrator ID supplied by the launcher. Member sessions remain private. Personal mode continues to use `local-user`.
+
 ## Acceptance
 
 Check startup and existing account regression, authenticated browser connections and revocation, independent accounts, reader/operator changes and removal, persistence, denied cross-workspace selection and personal-mode compatibility. Validate Java changes against H2 and MySQL 8.4 and inspect desktop and narrow views.
+
+Check WebKit discovery after login, creation and retries in a subdirectory, removal and restoration after revocation, nonempty sessions blocking removal, and inventory and idle release for the administrator’s own private sessions only.
