@@ -10,7 +10,9 @@ The Web Shell groups the model picker with permissions, Plan and Workflow. Toggl
 
 - In `ChatEditor`, render one trigger after the secondary toolbar actions (including context usage) and before voice and submit. Keep the DOM and visual order identical. Search the current toolbar, or the dedicated mobile row, when handing off focus from a disappearing control.
 - In `toolbarDropdown`, account for expanded labels across both groups. Subtracting all expansion from the leading group alone double-counts a wide model on the right. Keep the existing resize hysteresis and mobile Live Voice budget.
-- In the desktop toolbar, prefer the combined label, then the model name with ellipsis, then the icon as a last resort. Keep the full accessible name and title. Reserve the primary action footprint when neither Send nor Live Voice occupies it so typing does not move the picker.
+- In the desktop toolbar, prefer the combined label, then the model name with ellipsis, then the icon as a last resort. Keep the full accessible name and title.
+- Reserve space for Send while it is hidden unless an inactive inline Live Voice button takes its place. During a call, Live Voice stays visible alongside Send, so each needs its own space.
+- Open a hover preview only after the pointer moves and settles over the trigger. After Escape, wait for the pointer to leave and return before previewing again. Clicking and keyboard activation remain available immediately.
 
 ## Acceptance
 

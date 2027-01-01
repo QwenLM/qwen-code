@@ -23,6 +23,7 @@ export function useComposerHover(
   const [preview, setPreview] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const passive = useRef(false);
+  const hoverDismissed = useRef(false);
   const cancel = useCallback(() => {
     window.clearTimeout(timer.current);
     timer.current = undefined;
@@ -35,6 +36,7 @@ export function useComposerHover(
     (open: boolean) => {
       cancel();
       if (open) passive.current = false;
+      hoverDismissed.current = !open;
       setPreview(false);
       setPinned(open);
     },
@@ -49,7 +51,10 @@ export function useComposerHover(
     dismiss();
     if (blocked || pinned) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') cancel();
+      if (event.key === 'Escape' && timer.current !== undefined) {
+        hoverDismissed.current = true;
+        cancel();
+      }
     };
     window.addEventListener('keydown', escape, true);
     window.addEventListener('blur', dismiss);
@@ -82,10 +87,14 @@ export function useComposerHover(
     active,
     open: active || pinned,
     trigger: {
+      onPointerEnter() {
+        hoverDismissed.current = false;
+      },
       onPointerMove(event: PointerEvent<HTMLButtonElement>) {
         if (
           blocked ||
           pinned ||
+          hoverDismissed.current ||
           event.pointerType !== 'mouse' ||
           event.buttons ||
           !window.matchMedia('(hover: hover) and (pointer: fine)').matches

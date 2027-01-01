@@ -1946,7 +1946,7 @@
   margin-inline-end: -5px;
 }
 
-/* Keep the hidden submit button's footprint unless Live Voice fills it. */
+/* Only idle Live Voice gives up its slot when Send appears. */
 .sendSlot {
   display: none;
 }
@@ -1959,7 +1959,7 @@
 }
 
 .toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden]):has(
-    [data-web-shell-live-inline-trigger]
+    [data-web-shell-live-inline-trigger][data-active='false']
   )
   .sendSlot {
   display: none;

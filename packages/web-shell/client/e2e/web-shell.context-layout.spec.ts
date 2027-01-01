@@ -8,6 +8,7 @@ import {
 
 for (const theme of ['light', 'dark']) {
   test(`context details stay readable and keyboard accessible in ${theme}`, async ({
+    browserName,
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -237,15 +238,19 @@ for (const theme of ['light', 'dark']) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(percentage).toBeVisible();
     const tooltip = page.locator('[data-web-shell-context-popover]');
+    const tab =
+      browserName === 'webkit' && process.platform === 'darwin'
+        ? 'Alt+Tab'
+        : 'Tab';
     await page.getByRole('button', { name: 'Ultra wide', exact: true }).focus();
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(tab);
     await expect(usage).toBeFocused();
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText('60,000 tokens');
     expect(contextRequests).toEqual([]);
     await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0);
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(tab);
     await expect(
       surface.locator('[data-web-shell-model-button]'),
     ).toBeFocused();
