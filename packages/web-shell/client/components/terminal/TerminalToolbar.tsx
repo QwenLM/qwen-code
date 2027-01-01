@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { writeClipboardText } from '../../utils/clipboard';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { TerminalMobileKeys } from './TerminalMobileKeys';
@@ -39,6 +40,7 @@ interface Props {
   active: boolean;
   touch: boolean;
   status: string;
+  scopeRef?: React.RefObject<HTMLElement | null>;
   children: ReactNode;
 }
 
@@ -49,6 +51,7 @@ export function TerminalToolbar({
   active,
   touch,
   status,
+  scopeRef,
   children,
 }: Props) {
   const { t } = useI18n();
@@ -110,11 +113,12 @@ export function TerminalToolbar({
   async function copy(text: string) {
     if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboardText(text);
       setFeedback('terminal.surface.copied');
     } catch {
       setFeedback('terminal.surface.clipboard');
     }
+    term.focus();
   }
 
   function paste(text: string) {
@@ -154,25 +158,23 @@ export function TerminalToolbar({
   useLayoutEffect(() => {
     const element = term.element;
     if (!element || !active) return;
+    const scope = scopeRef?.current ?? element;
     function key(event: KeyboardEvent) {
       if (
         event.isComposing ||
         event.altKey ||
-        !(event.metaKey || (event.ctrlKey && event.shiftKey))
+        !(event.metaKey || (event.ctrlKey && event.shiftKey)) ||
+        (event.target instanceof Element &&
+          event.target.closest('[data-terminal-ai]'))
       )
         return;
-      switch (event.key.toLowerCase()) {
-        case 'f':
-          openSearch();
-          break;
-        case 'c':
-          void copy(term.getSelection());
-          break;
-        case 'v':
-          void readClipboard();
-          break;
-        default:
-          return;
+      const letter = event.key.toLowerCase();
+      if (letter === 'f' || event.code === 'KeyF') {
+        openSearch();
+      } else if (letter === 'c' || event.code === 'KeyC') {
+        void copy(term.getSelection());
+      } else {
+        return;
       }
       event.preventDefault();
       event.stopPropagation();
@@ -183,10 +185,10 @@ export function TerminalToolbar({
       generation.current++;
       paste(event.clipboardData?.getData('text/plain') ?? '');
     }
-    element.addEventListener('keydown', key, true);
+    scope.addEventListener('keydown', key, true);
     element.addEventListener('paste', clipboard, true);
     return () => {
-      element.removeEventListener('keydown', key, true);
+      scope.removeEventListener('keydown', key, true);
       element.removeEventListener('paste', clipboard, true);
     };
   });
@@ -202,19 +204,19 @@ export function TerminalToolbar({
     focusSearch.current = false;
   }, [preview, searching, active, term, touch]);
 
+  function closeSearch() {
+    setSearching(false);
+    if (!preview) term.focus();
+  }
+
   function close() {
     if (preview) {
       setPreview('');
       if (searching) focusSearch.current = true;
+      term.focus();
     } else {
-      setSearching(false);
+      closeSearch();
     }
-    term.focus();
-  }
-
-  function closeSearch() {
-    setSearching(false);
-    if (!preview) term.focus();
   }
 
   return (
@@ -255,7 +257,7 @@ export function TerminalToolbar({
             title={t('terminal.surface.search')}
             aria-label={t('terminal.surface.search')}
             aria-expanded={searching}
-            onClick={openSearch}
+            onClick={() => (searching ? closeSearch() : openSearch())}
           >
             <Find />
           </Button>

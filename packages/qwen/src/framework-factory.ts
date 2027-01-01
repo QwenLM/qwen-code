@@ -5,6 +5,7 @@
  */
 
 import type { AppPlugin, CliFrameworkFactory } from '@qwen-code/cli';
+import { withHistoryOwners } from './legacy-transcript/history-owner.js';
 
 export const createQwenFramework: CliFrameworkFactory = async (
   signal,
@@ -13,6 +14,13 @@ export const createQwenFramework: CliFrameworkFactory = async (
   input,
 ) => {
   const frameworkModule = await import('@qwen-code/cli/framework');
+  if (mode !== 'command' && mode !== 'acp') {
+    const startup =
+      mode === 'headless' || mode === 'tui'
+        ? (input.workspaceRoot ?? process.cwd())
+        : undefined;
+    input = withHistoryOwners(input, startup);
+  }
   switch (mode) {
     case 'tui': {
       const { LegacyResumeAppPlugin } = await import(

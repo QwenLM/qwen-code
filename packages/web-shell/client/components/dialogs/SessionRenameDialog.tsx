@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type RefObject } from 'react';
 import { Loader2Icon, SparklesIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
@@ -18,6 +18,7 @@ interface SessionRenameDialogProps {
   onSubmit: (displayName: string) => void;
   onClose: () => void;
   onSuggestTitle?: SessionTitleSuggestionHandler;
+  modalRestoreFocusRef?: RefObject<HTMLElement | null>;
 }
 
 export function SessionRenameDialog({
@@ -29,6 +30,7 @@ export function SessionRenameDialog({
   onSubmit,
   onClose,
   onSuggestTitle,
+  modalRestoreFocusRef,
 }: SessionRenameDialogProps) {
   const { t } = useI18n();
   const [suggestError, setSuggestError] = useState<string | null>(null);
@@ -55,6 +57,7 @@ export function SessionRenameDialog({
     <DialogShell
       title={title ?? t('sidebar.rename')}
       size="sm"
+      modalRestoreFocusRef={modalRestoreFocusRef}
       onClose={handleClose}
     >
       <form

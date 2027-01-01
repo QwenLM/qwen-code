@@ -19,6 +19,7 @@ import {
   type MouseEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from 'react';
 import { languageDirection, useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
@@ -97,6 +98,7 @@ export interface RightPanelShellProps {
   addButtonRef?: React.Ref<HTMLButtonElement>;
   onAddMenuCloseAutoFocus?: (event: Event) => void;
   menuEntries?: readonly RightPanelMenuEntry[];
+  menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   emptyActions?: readonly RightPanelEmptyAction[];
   headerLeading?: ReactNode;
   /** Rendered only in fullscreen or drawer variant, matching the daemon panel. */
@@ -149,6 +151,7 @@ export function RightPanelShell({
   addButtonRef,
   onAddMenuCloseAutoFocus,
   menuEntries = [],
+  menuTriggerRef,
   emptyActions = [],
   headerLeading,
   banner,
@@ -197,6 +200,12 @@ export function RightPanelShell({
     tabpanelAccessibility && activeTab
       ? `${idPrefix}-tab-${activeIndex}`
       : undefined;
+
+  const setAddButtonNode = (node: HTMLButtonElement | null) => {
+    if (typeof addButtonRef === 'function') addButtonRef(node);
+    else if (addButtonRef) addButtonRef.current = node;
+    if (menuTriggerRef) menuTriggerRef.current = node;
+  };
 
   const handleTabKeyDown = (
     event: React.KeyboardEvent<HTMLButtonElement>,
@@ -322,9 +331,9 @@ export function RightPanelShell({
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <button
+                  ref={setAddButtonNode}
                   type="button"
                   className={`${styles.iconButton} ${styles.addButton}`}
-                  ref={addButtonRef}
                   aria-label={t('rightPanel.add')}
                   title={t('rightPanel.add')}
                 >

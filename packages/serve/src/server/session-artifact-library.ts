@@ -3,6 +3,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { getHarnessSessionFilePath } from '@qwen-code/qwen-code-core/services/harness-transcript-io.js';
 import {
   SessionArtifactStore,
   type SessionArtifactMutationResult,
@@ -24,7 +27,10 @@ import {
   type SessionTranscriptLimitDimension,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
-import type { PersistedWorkspaceHistory } from '../persisted-workspace-history.js';
+import type {
+  HistorySessionFile,
+  PersistedWorkspaceHistory,
+} from '../persisted-workspace-history.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { tryReadRuntimeWorktreeRoot } from './worktree-root.js';
 
@@ -198,26 +204,57 @@ function isLive(runtime: WorkspaceRuntime, sessionId: string) {
 export async function readPersistedWorkspaceArtifactLibrary(
   runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
+  resolved?: HistorySessionFile,
 ): Promise<WorkspaceSessionArtifactsEnvelope> {
   const service = createWorkspaceRuntimeSessionService(runtime);
   const location = await service.getMaintainableSessionLocation(sessionId);
   if (!location) throw new SessionNotFoundError(sessionId);
   if (location === 'conflict') throw new SessionConflictError(sessionId);
   const snapshot = await service.readSessionArtifactSnapshot(sessionId);
-  if (!snapshot) throw new SessionNotFoundError(sessionId);
+  if (!snapshot && !('bridge' in runtime)) {
+    const selected = resolved ?? (await runtime.assertCurrent(sessionId));
+    if (
+      selected?.root !== runtime.harness ||
+      selected.shadowed ||
+      selected.state !== location
+    )
+      throw new SessionNotFoundError(sessionId);
+  }
   const metadata =
     'bridge' in runtime
       ? await service.getSessionListItem(sessionId, location)
       : await service.getSessionListItem(sessionId, location, false);
   if (!metadata) throw new SessionNotFoundError(sessionId);
-  const envelope = await new SessionArtifactStore({
+  if (!snapshot) {
+    // Only a Harness-only transcript can omit the legacy artifact snapshot.
+    const native = getHarnessSessionFilePath(
+      runtime.sessionRuntimeBaseDir,
+      runtime.workspaceCwd,
+      sessionId,
+      location,
+    );
+    const legacy = path.join(
+      service.getChatsDirForArchiveState(location),
+      sessionId + '.jsonl',
+    );
+    if (
+      metadata.sessionId !== sessionId ||
+      metadata.filePath !== native ||
+      fs.lstatSync(legacy, { throwIfNoEntry: false })
+    )
+      throw new SessionNotFoundError(sessionId);
+  }
+  const store = new SessionArtifactStore({
     sessionId,
     workspaceCwd: runtime.workspaceCwd,
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
     ...('bridge' in runtime
       ? { worktreeRoot: () => tryReadRuntimeWorktreeRoot(runtime)?.normalized }
       : {}),
-  }).readPersistedLibrary(snapshot);
+  });
+  const envelope = snapshot
+    ? await store.readPersistedLibrary(snapshot)
+    : await store.list();
   const displayName = metadata.customTitle || metadata.prompt;
   return {
     ...envelope,

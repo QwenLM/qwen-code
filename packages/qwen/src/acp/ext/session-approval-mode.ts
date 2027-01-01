@@ -5,7 +5,13 @@
  */
 
 import { RequestError, type SessionModeState } from '@agentclientprotocol/sdk';
+import type {
+  ApprovalModeValue,
+  SessionApprovalModeParams,
+  SessionApprovalModeResult,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type { Config } from '@qwen-code/core';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 // The daemon's name for each kernel permission mode. `plan` is missing: the
@@ -45,7 +51,9 @@ const DAEMON_AVAILABLE_MODES = [
   },
 ] as const;
 
-export function isDaemonApprovalMode(modeId: string): boolean {
+export function isDaemonApprovalMode(
+  modeId: string,
+): modeId is ApprovalModeValue {
   return DAEMON_AVAILABLE_MODES.some((entry) => entry.id === modeId);
 }
 
@@ -60,21 +68,22 @@ export interface SessionApprovalModeHost {
 }
 
 export async function handleSessionApprovalMode(
-  params: Record<string, unknown>,
+  params: SessionApprovalModeParams,
   host: SessionApprovalModeHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<SessionApprovalModeResult> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
-  const requested = MODES.find(({ name }) => name === params['mode']);
-  if (!requested && params['mode'] !== 'plan') {
+  const requested = MODES.find(({ name }) => name === raw['mode']);
+  if (!requested && raw['mode'] !== 'plan') {
     throw RequestError.invalidParams(
       undefined,
       `Invalid approval mode; allowed: plan, ${MODES.map(({ name }) => name).join(', ')}`,
     );
   }
-  const planMode = params['planMode'];
+  const planMode = raw['planMode'];
   if (planMode !== undefined && (typeof planMode !== 'boolean' || !requested)) {
     throw RequestError.invalidParams(
       undefined,
@@ -126,8 +135,8 @@ export async function handleSessionApprovalMode(
 
 /** The session's mode in the daemon's terms. */
 export function describeApprovalMode(config: ModeConfig): {
-  mode: string;
-  planExecutionMode?: string;
+  mode: ApprovalModeValue;
+  planExecutionMode?: ApprovalModeValue;
 } {
   const mode = normalizeKernelModeIdToDaemon(config.getPermissionMode());
   return config.isPlanMode()
@@ -136,7 +145,9 @@ export function describeApprovalMode(config: ModeConfig): {
 }
 
 /** Maps a kernel permission mode ID into the daemon's approval-mode vocabulary. */
-export function normalizeKernelModeIdToDaemon(modeId: string): string {
+export function normalizeKernelModeIdToDaemon(
+  modeId: string,
+): ApprovalModeValue {
   if (modeId === 'plan') return 'plan';
   // The daemon has no name for `dontAsk`, which only settings or a direct
   // client can select.

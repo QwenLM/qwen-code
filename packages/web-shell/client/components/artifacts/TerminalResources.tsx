@@ -235,6 +235,9 @@ export function createTerminalJump() {
     cancel() {
       pending = undefined;
     },
+    isPending() {
+      return pending !== undefined;
+    },
     take(key: string, tabs: ArtifactPanelTab[], superseded = false) {
       const jump = pending;
       if (!jump || jump.key !== key) return;
@@ -474,9 +477,7 @@ export function createTerminalJumpScope(
   {
     enabled,
     cwd,
-    sessionId,
-    workspace,
-    sidebarEnabled,
+    runtime: { workspace, connection, sidebarOptions },
     addButtonRef,
     panels,
     keyFor,
@@ -488,12 +489,14 @@ export function createTerminalJumpScope(
   }: {
     enabled: boolean;
     cwd?: string;
-    sessionId?: string;
-    workspace: {
-      client: DaemonClient;
-      capabilities?: SessionCatalogRouteCapabilities;
+    runtime: {
+      workspace: {
+        client: DaemonClient;
+        capabilities?: SessionCatalogRouteCapabilities;
+      };
+      connection: { sessionId?: string };
+      sidebarOptions: { enabled: boolean };
     };
-    sidebarEnabled: boolean;
     addButtonRef?: RefObject<HTMLButtonElement | null>;
     panels: { current: Record<string, { tabs: readonly Tab[] }> };
     keyFor: (id: string, cwd: string) => string | undefined;
@@ -507,13 +510,13 @@ export function createTerminalJumpScope(
   const scope = jump.scope({
     enabled,
     cwd,
-    sessionId,
+    sessionId: connection.sessionId,
     routeKind: resolveSessionCatalogRouteKind(
       workspace.client,
       workspace.capabilities,
       cwd,
     ),
-    client: sidebarEnabled ? workspace.client : undefined,
+    client: sidebarOptions.enabled ? workspace.client : undefined,
     panels,
     keyFor,
     load,

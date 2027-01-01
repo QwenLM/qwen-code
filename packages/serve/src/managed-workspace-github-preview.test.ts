@@ -35,6 +35,13 @@ import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 import { runManagedRuntimeBootstrap } from './managed-runtime-bootstrap.js';
 import { fetchManagedGitHubGraphQL } from './managed-workspace-github-preview.js';
 
+vi.mock('./routes/workspace-github-prs.js', () => {
+  throw new Error('Verified reads must not load HTTP routes');
+});
+vi.mock('./server/pr-watch-observation.js', () => {
+  throw new Error('Host selection must not load PR watch observation');
+});
+
 const ghState = vi.hoisted(() => ({
   fn: vi.fn(),
   realGhPath: null as string | null,

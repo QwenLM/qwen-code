@@ -7,7 +7,7 @@
 import { render } from 'ink-testing-library';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ThemeDialog } from './ThemeDialog.js';
-import { LoadedSettings } from '../../config/settings.js';
+import { LoadedSettings, SettingScope } from '../../config/settings.js';
 import { KeypressProvider } from '../contexts/KeypressContext.js';
 import { SettingsContext } from '../contexts/SettingsContext.js';
 import { DEFAULT_THEME, themeManager } from '../themes/theme-manager.js';
@@ -125,5 +125,27 @@ describe('ThemeDialog Snapshots', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     expect(lastFrame()).toMatchSnapshot();
+  });
+
+  it('defaults to Workspace scope when workspace settings already override ui.theme', async () => {
+    const onSelect = vi.fn();
+    const settings = createMockSettings(
+      { ui: { theme: 'GitHub' } },
+      { ui: { theme: 'Qwen Dark' } },
+    );
+    const { stdin } = render(
+      <SettingsContext.Provider value={settings}>
+        <KeypressProvider kittyProtocolEnabled={false}>
+          <ThemeDialog {...baseProps} onSelect={onSelect} settings={settings} />
+        </KeypressProvider>
+      </SettingsContext.Provider>,
+    );
+
+    act(() => {
+      stdin.write('\r');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(onSelect).toHaveBeenCalledWith('Qwen Dark', SettingScope.Workspace);
   });
 });

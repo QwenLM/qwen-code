@@ -10,7 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
-import { ArtifactPanel } from './ArtifactPanel';
+import { ArtifactPanel, type ArtifactPanelTab } from './ArtifactPanel';
 
 vi.mock('../terminal/TerminalPanel', () => ({
   TerminalPanel: ({
@@ -46,36 +46,53 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderMenu(openMenu = true, empty = false) {
+function renderMenu(
+  options:
+    | {
+        openMenu?: boolean;
+        empty?: boolean;
+        tabs?: ArtifactPanelTab[];
+        activeTabId?: string;
+        rename?: boolean;
+        terminalScope?: { cwd: string } | undefined;
+      }
+    | boolean = {},
+  empty = false,
+) {
+  const resolved =
+    typeof options === 'boolean' ? { openMenu: options, empty } : options;
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const create = vi.fn();
   const rename = vi.fn();
   document.body.appendChild(container);
   root = createRoot(container);
+  const tabs = resolved.empty
+    ? []
+    : (resolved.tabs ?? [
+        {
+          id: 'term',
+          kind: 'terminal',
+          title: 'Shell',
+          workspaceCwd: '/workspace',
+        },
+      ]);
   act(() =>
     root.render(
       <I18nProvider language="en">
         <ArtifactPanel
           artifacts={[]}
-          tabs={
-            empty
-              ? []
-              : [
-                  {
-                    id: 'term',
-                    kind: 'terminal',
-                    title: 'Shell',
-                    workspaceCwd: '/workspace',
-                  },
-                ]
-          }
-          terminalScope={{ cwd: '/workspace' }}
+          tabs={tabs}
+          terminalScope={resolved.terminalScope ?? { cwd: '/workspace' }}
           workspaceCwd="/workspace"
-          activeTabId={empty ? null : 'term'}
+          activeTabId={
+            resolved.empty
+              ? null
+              : (resolved.activeTabId ?? tabs[0]?.id ?? 'term')
+          }
           reviewChanges={[]}
           selectedReviewPath={null}
           onCreateTerminal={create}
-          onRenameTerminal={rename}
+          onRenameTerminal={resolved.rename === false ? undefined : rename}
           onSelectTab={vi.fn()}
           onCloseTab={vi.fn()}
           onOpenFilePreview={vi.fn()}
@@ -84,16 +101,24 @@ function renderMenu(openMenu = true, empty = false) {
       </I18nProvider>,
     ),
   );
-  if (openMenu) {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Add panel"]',
+  );
+  if (resolved.openMenu !== false && trigger) {
+    trigger.focus();
     act(() => {
-      container
-        .querySelector('button[aria-label="Add panel"]')!
-        .dispatchEvent(
-          new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-        );
+      trigger.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
     });
   }
   return { create, rename };
+}
+
+function menuLabels(): string[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).map((node) => node.textContent ?? '');
 }
 
 function click(label: string) {
@@ -438,4 +463,52 @@ it('cancels without renaming', () => {
   click('cancel');
   expect(rename).not.toHaveBeenCalled();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(
+    document.querySelector('button[aria-label="Add panel"]'),
+  );
+});
+
+it('offers no rename action when the active tab is not a terminal', () => {
+  renderMenu({
+    tabs: [
+      { id: 'term', kind: 'terminal', title: 'Shell' },
+      { id: 'files', kind: 'files', title: 'Files', workspaceCwd: '/tmp' },
+    ],
+    activeTabId: 'files',
+  });
+  expect(menuLabels()).toContain('New terminal');
+  expect(menuLabels()).not.toContain('Rename terminal');
+});
+
+it('offers no rename action when the rename handler is omitted', () => {
+  renderMenu({ rename: false });
+  expect(menuLabels()).toContain('New terminal');
+  expect(menuLabels()).not.toContain('Rename terminal');
+});
+
+it('keeps the dialog open and reports a refused rename', () => {
+  const { rename } = renderMenu();
+  rename.mockReturnValue(false);
+  click('Rename terminal');
+  const input = document.querySelector<HTMLInputElement>(
+    '[role="dialog"] input',
+  )!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, 'Build');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  act(() =>
+    input
+      .form!.querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click(),
+  );
+  expect(rename).toHaveBeenCalledExactlyOnceWith('term', 'Build');
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog).not.toBeNull();
+  expect(dialog?.querySelector('[role="alert"]')?.textContent).toBe(
+    'A terminal with this title already exists.',
+  );
 });

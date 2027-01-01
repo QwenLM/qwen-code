@@ -41,6 +41,7 @@ import { fileDigest, operationKey, withStaging } from './input.js';
 import { portableContext, type PortabilityDeps } from './routes.js';
 import {
   confirm,
+  destinationReportStateConflict,
   preflight,
   upload,
   type TransferSnapshot,
@@ -217,9 +218,21 @@ async function query(
   try {
     const { item, move } = record;
     if (move) assertMoveLinkVersion(item.linkName, move.link);
-    status = await confirm(item, move ? 'move' : 'copy');
+    const confirmation = await confirm(item, move ? 'move' : 'copy');
     if (move) assertMoveLinkVersion(item.linkName, move.link);
+    if (confirmation === 'report_state_conflict') {
+      if (record.status !== 'confirmed' && !move?.phase)
+        throw destinationReportStateConflict();
+      status = 'target_changed';
+    } else {
+      status = confirmation;
+    }
   } catch (error) {
+    if (
+      error instanceof PortabilityError &&
+      error.code === 'session_artifact_snapshot'
+    )
+      throw error;
     if (
       error instanceof PortabilityError &&
       (error.code === 'target_changed' ||
@@ -303,7 +316,15 @@ export async function sendTransfer(
         'The transfer selection changed.',
         409,
       );
-      const result = await query(ctx, journal, previous);
+      const result = await query(ctx, journal, previous).catch(
+        (error: unknown) => {
+          if (
+            !(error instanceof PortabilityError) ||
+            error.code !== 'session_artifact_snapshot'
+          )
+            throw error;
+        },
+      );
       if (result && result.status !== 'failed') return finish(result);
       check(
         previous.item.targetIdentity ||

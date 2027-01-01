@@ -49,8 +49,8 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     rows: 24,
     loadAddon: vi.fn(),
     onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
-    getSelection: vi.fn(() => ''),
-    getSelectionPosition: vi.fn(() => undefined),
+    getSelection: vi.fn(() => 'selected\r\nonly'),
+    getSelectionPosition: vi.fn(() => ({ end: { y: 1 } })),
     hasSelection: vi.fn(() => false),
     clearSelection: vi.fn(),
     buffer: { active: { viewportY: 0 } },
@@ -126,11 +126,12 @@ vi.mock('../../i18n', () => {
       return (locale === 'zh-CN' ? zh : en)[key] ?? en[key] ?? key;
     };
   return {
-    useI18n: () => ({ t: makeT(uiMock.locale), language: uiMock.locale }),
+    useI18n: () => ({ language: uiMock.locale, t: makeT(uiMock.locale) }),
   };
 });
 
 import { Terminal } from '@xterm/xterm';
+import type { TerminalBridge } from './TerminalAi';
 import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
@@ -189,7 +190,7 @@ describe('TerminalPanel', () => {
     availabilityMock.resumes.clear();
     availabilityMock.listeners.clear();
     terminalInstances.length = 0;
-    terminal.getSelection.mockReturnValue('');
+    terminal.getSelection.mockReturnValue('selected\r\nonly');
     workspace.baseUrl = 'http://localhost';
     uiMock.locale = 'en';
     uiMock.theme = 'light';
@@ -370,7 +371,12 @@ describe('TerminalPanel', () => {
     expect(alert?.querySelector('button')).toBeNull();
   });
 
-  async function render(active = true): Promise<FakeWebSocket> {
+  const onLive = vi.fn();
+
+  async function render(
+    active = true,
+    bridge?: TerminalBridge,
+  ): Promise<FakeWebSocket> {
     act(() => {
       root.render(
         <TerminalPanel
@@ -378,11 +384,42 @@ describe('TerminalPanel', () => {
           cwd="/workspace"
           active={active}
           onUnavailable={onUnavailable}
+          onLive={onLive}
+          bridge={bridge}
         />,
       );
     });
     await act(async () => vi.dynamicImportSettled());
     return FakeWebSocket.instances[0]!;
+  }
+
+  function renderWithBridge(bridge: TerminalBridge): Promise<FakeWebSocket> {
+    return render(true, bridge);
+  }
+
+  function connectLiveTerminal(ws: FakeWebSocket): void {
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+  }
+
+  function stageBridge(command: string, dismiss = vi.fn()): TerminalBridge {
+    return {
+      composer: {
+        scope: 'session:one',
+        enabled: true,
+        isCurrent: () => true,
+        editor: { current: null },
+      } as unknown as TerminalBridge['composer'],
+      cwd: '/workspace',
+      command,
+      dismiss,
+    };
   }
 
   it('shows link-only selection actions and keeps toolbar and card out of drawer drag', async () => {
@@ -413,8 +450,12 @@ describe('TerminalPanel', () => {
         .querySelector('[data-terminal-status]')
         ?.closest('[data-vaul-no-drag]'),
     ).not.toBeNull();
-    expect(container.textContent).not.toContain('terminal.ai.add');
-    expect(container.textContent).not.toContain('terminal.ai.ask');
+    expect(container.textContent).not.toContain('Add to chat');
+    expect(container.textContent).not.toContain('Ask AI');
+    expect(container.textContent).not.toContain('Check for secrets');
+    const section = container.querySelector('section');
+    expect(section?.closest('[data-terminal-viewport]')).not.toBeNull();
+    expect(section?.closest('[data-terminal-ai]')).not.toBeNull();
     const copy = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent === 'code.copy',
     );
@@ -763,7 +804,9 @@ describe('TerminalPanel', () => {
       ws.closeWith(4000);
       terminalInstances[1]!.write.mock.calls[0]![1]!();
     });
-    const button = container.querySelector<HTMLButtonElement>('button')!;
+    const button = container.querySelector<HTMLButtonElement>(
+      '[aria-label="terminal.surface.restart"]',
+    )!;
     expect(button.classList.contains('h-[44px]')).toBe(true);
     expect(button.classList.contains('min-w-[44px]')).toBe(true);
   });
@@ -904,7 +947,7 @@ describe('TerminalPanel', () => {
       );
     });
     expect(FakeWebSocket.instances).toHaveLength(1);
-    const pane = container.querySelector('[data-web-terminal] > div')!;
+    const pane = container.querySelector('[data-terminal-container]')!;
     expect(pane.children).toHaveLength(1);
     expect(pane.firstElementChild?.getAttribute('role')).toBe('status');
     expect(container.textContent).toContain(
@@ -914,60 +957,135 @@ describe('TerminalPanel', () => {
 
   it('keeps a reconnect eligible and restores it without reporting unavailable', async () => {
     const ws = await render();
-    ws.open();
-    ws.closeWith(1006);
+    act(() => ws.open());
+    act(() => ws.closeWith(1006));
     await act(async () => vi.advanceTimersByTimeAsync(500));
     const next = FakeWebSocket.instances[1]!;
-    next.open();
-    next.message(
-      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
-    );
-    next.message(new ArrayBuffer(0));
-    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    act(() => {
+      next.open();
+      next.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      next.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
     expect(terminalInstances[0]!.dispose).toHaveBeenCalledOnce();
     expect(onUnavailable).not.toHaveBeenCalled();
   });
 
   it('keeps a transient error close retryable', async () => {
     const ws = await render();
-    ws.open();
-    ws.message(
-      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
-    );
-    ws.message(new ArrayBuffer(0));
-    terminalInstances[1]!.write.mock.calls[0]![1]!();
-    ws.message('\x00{"type":"error","message":"Terminal input backpressure"}');
-    ws.closeWith(1013);
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+      ws.message(
+        '\x00{"type":"error","message":"Terminal input backpressure"}',
+      );
+      ws.closeWith(1013);
+    });
     expect(onUnavailable).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
+  it('clears live registration on disconnect and on unmount', async () => {
+    const disconnect = vi.fn();
+    const unmount = vi.fn();
+    onLive.mockReturnValueOnce(disconnect).mockReturnValueOnce(unmount);
+    const ws = await render();
+    const snapshot =
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}';
+    act(() => ws.open());
+    act(() => ws.message(snapshot));
+    expect(disconnect).not.toHaveBeenCalled();
+    act(() => ws.closeWith(1006));
+    expect(disconnect).toHaveBeenCalledOnce();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const next = FakeWebSocket.instances[1]!;
+    act(() => {
+      next.open();
+      next.message(snapshot);
+      ws.closeWith(1006);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(unmount).not.toHaveBeenCalled();
+    act(() => root.render(null));
+    expect(unmount).toHaveBeenCalledOnce();
+    act(() => next.closeWith(1006));
+    expect(unmount).toHaveBeenCalledOnce();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
   it('reports exit before close and ignores late restore', async () => {
     const ws = await render();
-    ws.open();
-    ws.message(
-      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":true}',
+      );
+      ws.message(new ArrayBuffer(0));
+      ws.message('\x00{"type":"exit","exitCode":0}');
+    });
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(
+      'terminal:one',
+      true,
+      true,
     );
-    ws.message(new ArrayBuffer(0));
-    ws.message('\x00{"type":"exit","exitCode":0}');
-    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
-    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    expect(onLive).not.toHaveBeenCalled();
+    act(() => terminalInstances[1]!.write.mock.calls[0]![1]!());
     expect(onUnavailable).toHaveBeenCalledOnce();
+  });
+
+  it('does not flag a live exit after user input as a replayed exit', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    act(() => terminalInstances[1]!.onData.mock.calls[0]![0]('exit\r'));
+    act(() => ws.message('\x00{"type":"exit","exitCode":0}'));
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    expect(onLive).toHaveBeenCalledExactlyOnceWith('terminal:one');
+  });
+
+  it('does not flag an exit after reconnecting to a live shell as a replayed exit', async () => {
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false,"exited":false}',
+      );
+      ws.message(new TextEncoder().encode('REVIEW_DONE\r\n').buffer);
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    act(() => ws.message('\x00{"type":"exit","exitCode":7}'));
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
+    expect(onLive).toHaveBeenCalledExactlyOnceWith('terminal:one');
   });
 
   it('reports a non-retryable failure on close and ignores late restore', async () => {
     const ws = await render();
-    ws.open();
-    ws.message(
-      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
-    );
-    ws.message(new ArrayBuffer(0));
-    ws.message('\x00{"type":"error","message":"resource limit reached"}');
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      ws.message('\x00{"type":"error","message":"resource limit reached"}');
+    });
     expect(onUnavailable).not.toHaveBeenCalled();
-    ws.closeWith(4001);
+    act(() => ws.closeWith(4001));
     expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
-    terminalInstances[1]!.write.mock.calls[0]![1]!();
+    act(() => terminalInstances[1]!.write.mock.calls[0]![1]!());
     expect(onUnavailable).toHaveBeenCalledOnce();
   });
 
@@ -1103,6 +1221,7 @@ describe('TerminalPanel', () => {
     );
     expect(ws.close).toHaveBeenCalledWith(4002, 'Terminal protocol mismatch');
     act(() => ws.closeWith(4002));
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('terminal:one', true);
     // The localized restart notice is a named deliverable; without pinning it
     // the mock's `?? key` fallback would silently render the raw key instead.
     expect(terminal.writeln).toHaveBeenCalledWith(
@@ -1279,18 +1398,14 @@ describe('TerminalPanel', () => {
   it('keeps a replayed exit visible and offers explicit restart', async () => {
     const ws = await render();
     const restart = vi.fn();
-    const unavailable = vi.fn();
     act(() => {
       root.render(
         <TerminalPanel
           terminalId="terminal:one"
           cwd="/workspace"
           onRestart={restart}
-          onUnavailable={unavailable}
         />,
       );
-    });
-    act(() => {
       ws.open();
       ws.message(
         '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":true}',
@@ -1303,10 +1418,38 @@ describe('TerminalPanel', () => {
     expect(
       container.querySelector('[data-terminal-status="exited"]')?.textContent,
     ).toContain('code 7');
-    expect(unavailable).toHaveBeenLastCalledWith('terminal:one', true);
     expect(restart).not.toHaveBeenCalled();
-    act(() => container.querySelector('button')!.click());
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="terminal.surface.restart"]',
+        )!
+        .click(),
+    );
     expect(restart).toHaveBeenCalledExactlyOnceWith('terminal:one');
+  });
+
+  it('offers restart when mounting unavailable without opening a socket', async () => {
+    const restart = vi.fn();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          unavailable
+          onRestart={restart}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="terminal.surface.restart"]',
+    );
+    expect(button).not.toBeNull();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    act(() => button!.click());
+    expect(restart).toHaveBeenCalledExactlyOnceWith('terminal:one');
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
   it('does not reconnect after an exit control frame', async () => {
@@ -1540,5 +1683,106 @@ describe('TerminalPanel', () => {
       availabilityMock.resumes.clear();
     });
     expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it('positions terminal selection actions inside the terminal viewport below the toolbar', async () => {
+    const bridge = stageBridge('');
+    bridge.command = undefined;
+    await render(true, bridge);
+    const section = container.querySelector('section');
+    const viewport = container.querySelector('[data-terminal-viewport]');
+    const rootElement = container.querySelector('[data-web-terminal]');
+    expect(section).not.toBeNull();
+    expect(section?.closest('[data-terminal-viewport]')).toBe(viewport);
+    expect(viewport).not.toBe(rootElement);
+    expect(
+      viewport?.contains(container.querySelector('[data-terminal-status]')),
+    ).toBe(false);
+    expect((viewport as HTMLElement).style.position).toBe('relative');
+    expect((rootElement as HTMLElement).style.position).not.toBe('relative');
+  });
+
+  it('keeps focus on the staged preview when the terminal connects', async () => {
+    const bridge = stageBridge('echo test');
+    const ws = await renderWithBridge(bridge);
+    const textarea = container.querySelector('textarea');
+    expect(document.activeElement).toBe(textarea);
+    terminal.focus.mockClear();
+    connectLiveTerminal(ws);
+    expect(document.activeElement).toBe(textarea);
+    expect(terminal.focus).not.toHaveBeenCalled();
+    expect(terminalInstances[1]!.focus).not.toHaveBeenCalled();
+  });
+
+  it('fills a staged command into the live PTY as UTF-8 bytes without Enter', async () => {
+    const dismiss = vi.fn();
+    const bridge = stageBridge('echo 测试', dismiss);
+    const ws = await renderWithBridge(bridge);
+    connectLiveTerminal(ws);
+    ws.send.mockClear();
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    expect(fill).toBeDefined();
+    act(() => fill!.click());
+    expect(ws.send).toHaveBeenCalledOnce();
+    const payload = ws.send.mock.calls[0]![0] as Uint8Array;
+    expect(ArrayBuffer.isView(payload)).toBe(true);
+    expect(new TextDecoder().decode(payload)).toBe('echo 测试');
+    expect(new TextDecoder().decode(payload)).not.toMatch(/[\r\n]/);
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  it('does not fill or dismiss when the terminal socket is closed', async () => {
+    const dismiss = vi.fn();
+    const ws = await renderWithBridge(stageBridge('echo test', dismiss));
+    connectLiveTerminal(ws);
+    ws.send.mockClear();
+    ws.readyState = FakeWebSocket.CLOSED;
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    act(() => fill!.click());
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it('does not fill or dismiss after the terminal exits', async () => {
+    const dismiss = vi.fn();
+    const ws = await renderWithBridge(stageBridge('echo test', dismiss));
+    connectLiveTerminal(ws);
+    ws.send.mockClear();
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    act(() => {
+      ws.message('\x00{"type":"exit","exitCode":0}');
+      fill!.click();
+    });
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it('leaves terminal copy and search shortcuts to the staged preview field', async () => {
+    await renderWithBridge(stageBridge('echo test'));
+    const textarea = container.querySelector('textarea')!;
+    expect(document.activeElement).toBe(textarea);
+    terminal.focus.mockClear();
+    for (const init of [
+      { key: 'c', metaKey: true, code: 'KeyC' },
+      { key: 'f', metaKey: true, code: 'KeyF' },
+      { key: 'C', ctrlKey: true, shiftKey: true, code: 'KeyC' },
+      { key: 'F', ctrlKey: true, shiftKey: true, code: 'KeyF' },
+    ]) {
+      const event = new KeyboardEvent('keydown', {
+        ...init,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => textarea.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(terminal.focus).not.toHaveBeenCalled();
+    expect(container.querySelector('input')).toBeNull();
   });
 });
