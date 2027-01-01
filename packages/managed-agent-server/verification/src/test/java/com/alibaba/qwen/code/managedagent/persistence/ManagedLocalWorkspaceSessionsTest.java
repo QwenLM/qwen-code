@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellContentPart;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellExportPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellItem;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
@@ -51,6 +52,8 @@ class ManagedLocalWorkspaceSessionsTest {
     private final ManagedAgentService service = mock(ManagedAgentService.class);
     private final BrokerSecurity security = mock(BrokerSecurity.class);
     private JdbcTemplate jdbc;
+    private DataSource source;
+    private ManagedAgentStore store;
     private ManagedLocalWorkspaceSessions sessions;
     private ManagedLocalWorkspaceSessionsController controller;
     private ManagedAgentService agent;
@@ -65,13 +68,13 @@ class ManagedLocalWorkspaceSessionsTest {
 
     @BeforeEach
     void setup() {
-        var source = dataSource();
+        source = dataSource();
         jdbc = new ManagedSchemaJdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
         var mapper = new ObjectMapper();
         var registry = new JdbcManagedWorkspaceRegistry(jdbc);
         var rules = new SdkHarnessRules();
-        var store = new ManagedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {},
+        store = new ManagedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {},
                 registry, new ManagedAgentProperties(), rules);
         agent = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class),
                 mock(HarnessConnector.class), registry, rules);
@@ -181,8 +184,8 @@ class ManagedLocalWorkspaceSessionsTest {
         hidden(() -> controller.chatContext(ADMIN, CHAT));
         hidden(() -> controller.chatCommit(ADMIN, body));
         controller.share(CREATOR, SHARE);
-        hidden(() -> controller.chatContext(CREATOR, CHAT));
-        hidden(() -> controller.chatCommit(CREATOR, body));
+        notChattable(() -> controller.chatContext(CREATOR, CHAT));
+        notChattable(() -> controller.chatCommit(CREATOR, body));
         controller.share(CREATOR, Map.of("workspaceId", "w", "sessionId", "a", "shared", false));
         rejects(409, () -> controller.chatCommit(CREATOR, body));
         var current = commit(chatVersion(), "q", "a");
@@ -194,8 +197,8 @@ class ManagedLocalWorkspaceSessionsTest {
         members.set(ADMIN, "w", "author", "OPERATOR");
         rejects(409, () -> controller.chatCommit(CREATOR, current));
         jdbc.update("UPDATE ma_session SET status = 'DELETING'");
-        hidden(() -> controller.chatContext(CREATOR, CHAT));
-        hidden(() -> controller.chatCommit(CREATOR, current));
+        notChattable(() -> controller.chatContext(CREATOR, CHAT));
+        notChattable(() -> controller.chatCommit(CREATOR, current));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event", Integer.class)).isZero();
     }
 
@@ -226,7 +229,73 @@ class ManagedLocalWorkspaceSessionsTest {
         rejects(400, () -> controller.chatCommit(CREATOR, commit(version, input, reply + "x")));
         rejects(400, () -> controller.chatCommit(CREATOR, commit(version, " ", reply)));
         rejects(400, () -> controller.chatCommit(CREATOR, commit(version, input, "\ud800")));
+        rejects(400, () -> controller.chatCommit(CREATOR, commit(version, "\u001c", reply)));
+        rejects(400, () -> controller.chatCommit(CREATOR, commit(version, input, "\u001c")));
         assertThat(controller.chatCommit(CREATOR, commit(version, input, reply))).containsEntry("saved", true);
+    }
+
+    @Test
+    void excludesForeignTurnsFromChatContext() {
+        createStream();
+        store.appendPublicEventIfAbsent("tenant", "a", "turn-agent", "item.input.added",
+                AgentEventJournal.acceptedData("turn-agent", List.of(Map.of("type", "text", "text", "foreign"))),
+                false, "turn-agent:user");
+        String version = chatVersion();
+        assertThat(controller.chatContext(CREATOR, CHAT)).isEqualTo(Map.of("version", version, "messages", List.of()));
+        assertThat(controller.chatCommit(CREATOR, commit(version, "你好", "回答"))).isEqualTo(Map.of("saved", true));
+        assertThat(controller.chatContext(CREATOR, CHAT).get("messages")).isEqualTo(List.of(
+                Map.of("role", "user", "content", "你好"), Map.of("role", "assistant", "content", "回答")));
+    }
+
+    @Test
+    void catchesUpProjectionBacklogBeforeCommittingChat() {
+        createStream();
+        for (int i = 0; i < 70; i++) {
+            store.appendPublicEventIfAbsent("tenant", "a", "busy", "item.usage.updated",
+                    Map.of("seq", i), false, "busy:" + i);
+        }
+        assertThat(lastSequence()).isEqualTo(70L);
+        String version = chatVersion();
+        assertThat(controller.chatCommit(CREATOR, commit(version, "q", "a"))).isEqualTo(Map.of("saved", true));
+        assertThat(coveredSequence()).isEqualTo(73L);
+    }
+
+    @Test
+    void rollsBackChatCommitWhenProjectionStalls() {
+        createStream();
+        var stalledStore = new ManagedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(), ignored -> {},
+                new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules()) {
+            @Override
+            public MaterializationResult materializeNextBatch(String tenantId, String sessionId, int limit) {
+                return new MaterializationResult(false, 0);
+            }
+        };
+        var stalled = new ManagedLocalWorkspaceSessions(jdbc, new DataSourceTransactionManager(source),
+                stalledStore, new ObjectMapper());
+        var stalledController = new ManagedLocalWorkspaceSessionsController(
+                stalled, service, security, "tenant", "true");
+        String version = (String) stalledController.chatContext(CREATOR, CHAT).get("version");
+        long versionBefore = jdbc.queryForObject("SELECT version FROM ma_session", Long.class);
+        assertThatThrownBy(() -> stalledController.chatCommit(CREATOR, commit(version, "q", "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("message_projection_pending");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_message", Integer.class)).isZero();
+        assertThat(lastSequence()).isZero();
+        assertThat(coveredSequence()).isZero();
+        assertThat(jdbc.queryForObject("SELECT version FROM ma_session", Long.class)).isEqualTo(versionBefore);
+    }
+
+    private long lastSequence() {
+        return jdbc.queryForObject("SELECT last_sequence FROM ma_event_stream WHERE tenant_id = 'tenant'"
+                + " AND session_id = 'a' AND stream_kind = 'SESSION' AND stream_id = ''", Long.class);
+    }
+
+    private long coveredSequence() {
+        return jdbc.queryForObject("SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = 'tenant'"
+                + " AND session_id = 'a' AND stream_kind = 'SESSION' AND stream_id = ''", Long.class);
     }
 
     @Test
@@ -345,7 +414,8 @@ class ManagedLocalWorkspaceSessionsTest {
         api.share(CREATOR, SHARE);
         assertThat(api.share(CREATOR, Map.of("workspaceId", "w", "sessionId", "a", "shared", false)))
                 .isEqualTo(Map.of("shared", false, "canChat", false));
-        hidden(() -> api.chatContext(CREATOR, CHAT));
+        notChattable(() -> api.chatContext(CREATOR, CHAT));
+        notChattable(() -> api.chatCommit(CREATOR, commit("0".repeat(64), "q", "a")));
     }
 
     @Test
@@ -389,6 +459,13 @@ class ManagedLocalWorkspaceSessionsTest {
 
     private static void hidden(Runnable call) {
         rejects(404, call);
+    }
+
+    private static void notChattable(Runnable call) {
+        assertThatThrownBy(call::run).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo("session_not_chattable");
+        });
     }
 
     private static void forbidden(Runnable call) {

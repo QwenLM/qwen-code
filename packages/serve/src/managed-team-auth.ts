@@ -183,7 +183,9 @@ export function createTeamAuth(
     }
     const length = Number(req.headers['content-length'] ?? 0);
     const parser =
-      chat && req.path === '/workspaces/sessions/chat' ? chatJson : json;
+      chat && /^\/workspaces\/sessions\/chat\/?$/iu.test(req.path)
+        ? chatJson
+        : json;
     if (
       length > (parser === chatJson ? 32768 : 8192) ||
       ((length || req.headers['transfer-encoding']) &&

@@ -241,11 +241,13 @@ it('limits plain text by UTF-16 units and reads the transcript only after saved:
   sendMessage(text + 'a');
   expect(request).toHaveBeenCalledTimes(3);
   reply({ saved: false, message: 'sensitive' });
+  reply({ items: [] });
   sendMessage(text);
   await screen.findByRole('alert');
   expect(screen.queryByText(/sensitive/)).toBeNull();
   expect(input.value).toBe(text);
-  expect(request).toHaveBeenCalledTimes(4);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(5));
+  expect(request.mock.calls[4]?.[0]).toBe('/team/workspaces/sessions/read');
   reply({ saved: true });
   reply({
     items: [
@@ -260,7 +262,7 @@ it('limits plain text by UTF-16 units and reads the transcript only after saved:
   fireEvent.click(screen.getByText('Send'));
   await screen.findByText('Saved answer');
   expect(input.value).toBe('');
-  const [path, init] = request.mock.calls[4]!;
+  const [path, init] = request.mock.calls[5]!;
   expect(path).toBe('/team/workspaces/sessions/chat');
   expect(init?.method).toBe('POST');
   expect(JSON.parse(String(init?.body))).toEqual({
@@ -269,7 +271,7 @@ it('limits plain text by UTF-16 units and reads the transcript only after saved:
     requestId: expect.stringMatching(/^[\da-f-]{36}$/),
     text,
   });
-  expect(request.mock.calls[5]?.[0]).toBe('/team/workspaces/sessions/read');
+  expect(request.mock.calls[6]?.[0]).toBe('/team/workspaces/sessions/read');
 });
 
 it.each([200, 409, 404])(
@@ -346,7 +348,7 @@ it.each([401, 403, 404])(
   },
 );
 
-it('aborts on back and unmount, ignoring late replies and clearing drafts', async () => {
+it('aborts on back and unmount, ignoring late replies and preserving session drafts', async () => {
   const view = await openReader();
   const chat = deferred<Response>();
   request.mockReturnValueOnce(chat.promise);
@@ -357,13 +359,299 @@ it('aborts on back and unmount, ignoring late replies and clearing drafts', asyn
   reply({ items: [] });
   fireEvent.click(await screen.findByText('Read'));
   await screen.findByText('No text messages');
-  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Hello');
   await act(async () => chat.resolve(new Response(null, { status: 401 })));
   expect(unauthorized).not.toHaveBeenCalled();
   request.mockReturnValueOnce(deferred<Response>().promise);
   sendMessage();
   view.unmount();
   expect(request.mock.calls[6]?.[1]?.signal?.aborted).toBe(true);
+});
+
+it('sends chat with a v4 request id when crypto.randomUUID is unavailable', async () => {
+  const getRandomValues = globalThis.crypto.getRandomValues.bind(
+    globalThis.crypto,
+  );
+  vi.stubGlobal('crypto', { getRandomValues });
+  await openReader();
+  const chat = deferred<Response>();
+  request.mockReturnValueOnce(chat.promise);
+  sendMessage('Hello');
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+  const [path, init] = request.mock.calls[3]!;
+  expect(path).toBe('/team/workspaces/sessions/chat');
+  expect(JSON.parse(String(init?.body)).requestId).toMatch(
+    /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/u,
+  );
+  expect(screen.getByText('Cancel')).toBeTruthy();
+});
+
+it('creates empty sessions with a fallback v4 key when crypto.randomUUID is unavailable', async () => {
+  const getRandomValues = globalThis.crypto.getRandomValues.bind(
+    globalThis.crypto,
+  );
+  vi.stubGlobal('crypto', { getRandomValues });
+  reply({ data: [first] });
+  render(panel(false));
+  reply({ sessionId: 'created' });
+  reply({ data: [{ sessionId: 'created', mine: true, title: 'New' }] });
+  fireEvent.click(await screen.findByText('Create empty session'));
+  await screen.findByText('New');
+  expect(
+    JSON.parse(String(request.mock.calls[1]?.[1]?.body)).idempotencyKey,
+  ).toMatch(
+    /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/u,
+  );
+});
+
+it('replaces Send with a keyed Cancel control so repeated activation cannot cancel', async () => {
+  await openReader();
+  const chat = deferred<Response>();
+  request.mockReturnValueOnce(chat.promise);
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Hello' } });
+  const send = screen.getByText('Send');
+  fireEvent.click(send);
+  await screen.findByText('Cancel');
+  expect(send.isConnected).toBe(false);
+  fireEvent.click(send);
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    '/team/workspaces/query',
+    '/team/workspaces/sessions/query',
+    '/team/workspaces/sessions/read',
+    '/team/workspaces/sessions/chat',
+  ]);
+  reply({ items: [] });
+  await act(async () => chat.resolve(Response.json({ saved: true })));
+});
+
+it('preserves the transcript when conflict refresh fails and clears the committed draft on success', async () => {
+  reply({ data: [first] });
+  reply({ data: [privateSession] });
+  reply({
+    items: [
+      {
+        itemId: 'old',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Old question' }],
+      },
+    ],
+  });
+  render(panel(false));
+  fireEvent.click(
+    await screen.findByRole('button', { name: /View sessions:/ }),
+  );
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('Old question');
+  const chat = deferred<Response>();
+  request.mockReturnValueOnce(chat.promise);
+  sendMessage('Committed later');
+  request.mockResolvedValueOnce(
+    Response.json({ cancelled: true }, { status: 404 }),
+  );
+  fireEvent.click(screen.getByText('Cancel'));
+  await screen.findByText(/Not cancelled/);
+  request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  fireEvent.click(screen.getByText('Refresh session'));
+  await screen.findByRole('alert');
+  expect(screen.getByText('Old question')).toBeTruthy();
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+    'Committed later',
+  );
+  request.mockResolvedValueOnce(
+    Response.json({
+      items: [
+        {
+          itemId: 'old',
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Old question' }],
+        },
+        {
+          itemId: 'u2',
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Committed later' }],
+        },
+        {
+          itemId: 'a2',
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Stored reply' }],
+        },
+      ],
+    }),
+  );
+  fireEvent.click(screen.getByText('Refresh session'));
+  await screen.findByText('Stored reply');
+  expect(screen.getByText('Old question')).toBeTruthy();
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
+  expect(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled,
+  ).toBe(true);
+  await act(async () => chat.resolve(new Response(null, { status: 401 })));
+});
+
+it('refreshes after send without moving focus to the heading or dropping paging controls', async () => {
+  reply({ data: [first] });
+  reply({ data: [privateSession] });
+  reply({
+    items: [
+      {
+        itemId: 'old',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Old question' }],
+      },
+    ],
+    hasMore: true,
+    nextCursor: 'older',
+  });
+  render(panel(false));
+  fireEvent.click(
+    await screen.findByRole('button', { name: /View sessions:/ }),
+  );
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('Old question');
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  input.focus();
+  reply({ saved: true });
+  reply({
+    items: [
+      {
+        itemId: 'old',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Old question' }],
+      },
+      {
+        itemId: 'u1',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'New question' }],
+      },
+      {
+        itemId: 'a1',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'New answer' }],
+      },
+    ],
+    hasMore: true,
+    nextCursor: 'older',
+  });
+  fireEvent.change(input, { target: { value: 'New question' } });
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByText('New answer');
+  expect(screen.getByText('Load earlier messages')).toBeTruthy();
+  expect(document.activeElement).not.toBe(
+    screen.getByRole('heading', { level: 3 }),
+  );
+});
+
+it('allows typing during inference and preserves per-session drafts across Back', async () => {
+  await openReader();
+  const chat = deferred<Response>();
+  request.mockReturnValueOnce(chat.promise);
+  sendMessage('Sent first');
+  expect(
+    screen.getByRole<HTMLTextAreaElement>('textbox').hasAttribute('readOnly'),
+  ).toBe(false);
+  fireEvent.change(screen.getByRole('textbox'), {
+    target: { value: 'Draft next' },
+  });
+  expect(screen.getByText('10 / 4000')).toBeTruthy();
+  reply({
+    items: [
+      {
+        itemId: 'a',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Reply' }],
+      },
+    ],
+  });
+  await act(async () => chat.resolve(Response.json({ saved: true })));
+  await screen.findByText('Reply');
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+    'Draft next',
+  );
+  reply({ data: [privateSession] });
+  fireEvent.click(screen.getByText('Back to sessions'));
+  await screen.findByText('Notes');
+  reply({ items: [] });
+  fireEvent.click(screen.getByText('Read'));
+  await screen.findByText('No text messages');
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+    'Draft next',
+  );
+});
+
+it('associates the text-only hint and counter with the message textarea', async () => {
+  await openReader();
+  const textarea = screen.getByRole('textbox', { name: 'Message' });
+  const hint = screen.getByText(
+    'Text only. The local model cannot read files or run tools.',
+  );
+  const counter = screen.getByText('0 / 4000');
+  expect(hint.id).toBeTruthy();
+  expect(counter.id).toBeTruthy();
+  expect(textarea.getAttribute('aria-describedby')?.split(' ')).toEqual([
+    hint.id,
+    counter.id,
+  ]);
+});
+
+it('reconciles a timed-out commit failure by refreshing and clearing a landed draft', async () => {
+  await openReader();
+  request.mockResolvedValueOnce(
+    Response.json({ error: 'chat_failed' }, { status: 502 }),
+  );
+  reply({
+    items: [
+      {
+        itemId: 'u1',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Hello' }],
+      },
+      {
+        itemId: 'a1',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Landed reply' }],
+      },
+    ],
+  });
+  sendMessage('Hello');
+  await screen.findByText('Landed reply');
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled,
+  ).toBe(true);
+});
+
+it('keeps the session open and refreshes the transcript after chat status 409', async () => {
+  await openReader();
+  request.mockResolvedValueOnce(
+    Response.json({ error: 'workspace_request_failed' }, { status: 409 }),
+  );
+  reply({ items: [] });
+  sendMessage('Not chattable');
+  await screen.findByRole('alert');
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(5));
+  expect(request.mock.calls[4]?.[0]).toBe('/team/workspaces/sessions/read');
+  expect(request.mock.calls.slice(3).map(([path]) => path)).not.toContain(
+    '/team/workspaces/query',
+  );
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+    'Not chattable',
+  );
+  expect(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled,
+  ).toBe(false);
 });
 
 it('drops stale capabilities and pagination before reloading after a denied read', async () => {
@@ -583,6 +871,7 @@ it('reuses uncertain creates per workspace until success or explicit rejection',
   expect(await create(0, new Response('{'))).toBe(a);
   request.mockImplementation(async () => Response.json({ data: [] }));
   expect(await create(0, success)).toBe(a);
+  await screen.findByText('No sessions');
   const beforeConflict = request.mock.calls.length;
   expect(await create(1, new Response(null, { status: 409 }))).toBe(b);
   expect(request).toHaveBeenCalledTimes(beforeConflict + 1);

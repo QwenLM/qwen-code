@@ -7,21 +7,49 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { signedManagedHeaders } from './managed-local-signed-headers.js';
-import type { TeamTextModel } from './managed-team-text-model.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import {
+  isWellFormedText,
+  type TeamTextModel,
+} from './managed-team-text-model.js';
 import type { TeamUser } from './managed-team-users.js';
 import type { TeamWorkspaceConfig } from './managed-team-workspaces.js';
 
 const maxConcurrent = 8;
+const maxConcurrentPerActor = 2;
+
+function isJavaWhitespace(code: number) {
+  return (
+    (code >= 0x09 && code <= 0x0d) ||
+    (code >= 0x1c && code <= 0x1f) ||
+    code === 0x20 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x2006) ||
+    (code >= 0x2008 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function validText(text: string, limit: number) {
+  return (
+    text.length > 0 &&
+    text.length <= limit &&
+    isWellFormedText(text) &&
+    text.trim().length > 0 &&
+    Array.from(text).some((char) => !isJavaWhitespace(char.codePointAt(0) ?? 0))
+  );
+}
+
 const cancel = z.strictObject({
   workspaceId: z.string().trim().min(1).max(256),
   sessionId: z.uuid().toLowerCase(),
   requestId: z.uuid(),
 });
 const chat = cancel.extend({
-  text: z
-    .string()
-    .min(1)
-    .refine((text) => text.length <= 4000 && text.trim().length > 0),
+  text: z.string().refine((text) => validText(text, 4000)),
 });
 const context = z.object({
   version: z.string(),
@@ -34,6 +62,8 @@ const context = z.object({
 });
 const saved = z.object({ saved: z.literal(true) });
 
+type AbortReason = 'cancel' | 'disconnect' | 'logout' | 'revoke' | 'close';
+type Stage = 'context' | 'model' | 'commit' | 'parse';
 type Job = {
   token: string;
   actorId: string;
@@ -41,6 +71,8 @@ type Job = {
   requestId: string;
   controller: AbortController;
   committing: boolean;
+  abortedBy?: AbortReason;
+  finished: Promise<void>;
 };
 
 export function createTeamChat(
@@ -52,8 +84,10 @@ export function createTeamChat(
   const jobs = new Map<string, Job>();
   let closed = false;
 
-  function abort(job: Job) {
-    if (!job.committing) job.controller.abort();
+  function abort(job: Job, reason: AbortReason) {
+    if (job.committing) return;
+    if (!job.abortedBy) job.abortedBy = reason;
+    job.controller.abort();
   }
 
   function handler(schema: typeof chat | typeof cancel): RequestHandler {
@@ -97,7 +131,7 @@ export function createTeamChat(
           res.status(409).json({ error: 'conflict' });
           return;
         }
-        abort(active);
+        abort(active, 'cancel');
         res.json({ cancelled: true });
         return;
       }
@@ -109,6 +143,13 @@ export function createTeamChat(
         res.status(409).json({ error: 'conflict' });
         return;
       }
+      if (
+        [...jobs.values()].filter((job) => job.actorId === actorId).length >=
+        maxConcurrentPerActor
+      ) {
+        res.status(429).json({ error: 'rate_limited' });
+        return;
+      }
       if (jobs.size >= maxConcurrent) {
         res.status(429).json({ error: 'rate_limited' });
         return;
@@ -116,6 +157,10 @@ export function createTeamChat(
       if (res.destroyed) return;
       const controller = new AbortController();
       const { signal } = controller;
+      let settle!: () => void;
+      const finished = new Promise<void>((resolveJob) => {
+        settle = resolveJob;
+      });
       const job: Job = {
         token,
         actorId,
@@ -123,9 +168,10 @@ export function createTeamChat(
         requestId,
         controller,
         committing: false,
+        finished,
       };
       jobs.set(sessionId, job);
-      const disconnect = () => abort(job);
+      const disconnect = () => abort(job, 'disconnect');
       res.once('close', disconnect);
 
       async function post(action: 'context' | 'commit', payload: object) {
@@ -166,38 +212,58 @@ export function createTeamChat(
           current.actorId === actorId
         );
       };
+      let stage: Stage = 'context';
       try {
         const history = await post('context', { workspaceId, sessionId });
         if (!history) return;
+        stage = 'parse';
         const { version, messages } = context.parse(await history.json());
         signal.throwIfAborted();
         if (!stillMember()) {
           res.status(401).json({ error: 'invalid_credentials' });
           return;
         }
+        stage = 'model';
         const prompt = { role: 'user' as const, content: text };
-        // Reserve 1 KiB for the fixed model and envelope, and keep complete recent pairs.
-        let remaining = 127 * 1024 - Buffer.byteLength(JSON.stringify(prompt));
+        const remainingBudget =
+          127 * 1024 - Buffer.byteLength(JSON.stringify(prompt));
+        let remaining = remainingBudget;
         let start = messages.length;
         while (
           start >= 2 &&
           messages[start - 1].role === 'assistant' &&
           messages[start - 2].role === 'user'
         ) {
-          remaining -=
+          const pairBytes =
             Buffer.byteLength(JSON.stringify(messages[start - 1])) +
             Buffer.byteLength(JSON.stringify(messages[start - 2])) +
             2;
-          if (remaining < 0) break;
+          if (pairBytes > remaining) break;
+          remaining -= pairBytes;
           start -= 2;
         }
+        if (start === messages.length && messages.length > 0) {
+          for (let i = messages.length - 1; i >= 0; i--) {
+            const bytes = Buffer.byteLength(JSON.stringify(messages[i])) + 1;
+            if (bytes > remaining) break;
+            remaining -= bytes;
+            start = i;
+          }
+          if (start === messages.length) {
+            throw new Error('Team chat history exceeds context budget');
+          }
+        }
         const reply = await model([...messages.slice(start), prompt], signal);
+        if (!validText(reply, 16_000)) {
+          throw new Error('Invalid team chat reply');
+        }
         signal.throwIfAborted();
         if (!stillMember()) {
           res.status(401).json({ error: 'invalid_credentials' });
           return;
         }
         job.committing = true;
+        stage = 'commit';
         const result = await post('commit', {
           workspaceId,
           sessionId,
@@ -205,15 +271,35 @@ export function createTeamChat(
           input: text,
           reply,
         });
-        if (result) res.json(saved.parse(await result.json()));
-      } catch {
+        if (result) {
+          stage = 'parse';
+          res.json(saved.parse(await result.json()));
+        }
+      } catch (error) {
         if (!res.destroyed) {
-          if (signal.aborted) res.status(409).json({ error: 'cancelled' });
-          else res.status(502).json({ error: 'chat_failed' });
+          const abortedBy = job.abortedBy;
+          if (abortedBy === 'logout' || abortedBy === 'revoke') {
+            res.status(401).json({ error: 'invalid_credentials' });
+          } else if (abortedBy === 'close') {
+            res.status(503).json({ error: 'unavailable' });
+          } else if (abortedBy || signal.aborted) {
+            res.status(409).json({ error: 'cancelled' });
+          } else {
+            const code =
+              typeof error === 'object' && error !== null && 'code' in error
+                ? String((error as { code?: unknown }).code ?? '')
+                : '';
+            const name = error instanceof Error ? error.name : typeof error;
+            writeStderrLine(
+              `[team-chat] request failed stage=${stage} error=${code || name}`,
+            );
+            res.status(502).json({ error: 'chat_failed' });
+          }
         }
       } finally {
         res.off('close', disconnect);
         jobs.delete(sessionId);
+        settle();
       }
     };
   }
@@ -223,7 +309,8 @@ export function createTeamChat(
   return {
     router,
     logout(token: string) {
-      for (const job of jobs.values()) if (job.token === token) abort(job);
+      for (const job of jobs.values())
+        if (job.token === token) abort(job, 'logout');
     },
     revoke(actorId: string, workspaceId?: string) {
       for (const job of jobs.values()) {
@@ -231,12 +318,17 @@ export function createTeamChat(
           job.actorId === actorId &&
           (workspaceId === undefined || workspaceId === job.workspaceId)
         )
-          abort(job);
+          abort(job, 'revoke');
       }
     },
-    close() {
+    async close() {
       closed = true;
-      for (const job of jobs.values()) abort(job);
+      const committing: Array<Promise<void>> = [];
+      for (const job of jobs.values()) {
+        if (job.committing) committing.push(job.finished);
+        else abort(job, 'close');
+      }
+      await Promise.all(committing);
     },
   };
 }

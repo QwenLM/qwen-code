@@ -321,7 +321,54 @@ it.each(['READER', 'NONE'])(
     );
     expect(model.mock.calls[0][1].aborted).toBe(false);
     await post('members/set', admin, { ...grant, role }).expect(200);
-    expect(await running).toBe(409);
+    expect(await running).toBe(401);
     expect(model.mock.calls[0][1].aborted).toBe(true);
   },
 );
+
+it('enforces the 32KB chat body parser only on accepted chat route spellings', async () => {
+  const model = vi.fn<TeamTextModel>().mockResolvedValue('reply');
+  const { api, login } = setup(model);
+  const alice = await login('alice');
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) =>
+      Response.json(
+        String(url).endsWith('chat-context')
+          ? { version: 'v1', messages: [] }
+          : { saved: true },
+      ),
+    );
+  onTestFinished(() => {
+    fetch.mockRestore();
+  });
+  const text = '汉'.repeat(3500);
+  for (const route of ['sessions/chat', 'sessions/chat/', 'SESSIONS/CHAT']) {
+    const res = await api
+      .post(`/team/workspaces/${route}`)
+      .auth(alice, { type: 'bearer' })
+      .send({
+        workspaceId: 'w',
+        sessionId: randomUUID(),
+        requestId: randomUUID(),
+        text,
+      });
+    expect(res.status).toBe(200);
+  }
+  const before = fetch.mock.calls.length;
+  await api
+    .post('/team/workspaces/sessions/chat')
+    .auth(alice, { type: 'bearer' })
+    .send({
+      workspaceId: 'w',
+      sessionId: randomUUID(),
+      requestId: randomUUID(),
+      text: 'a'.repeat(33_000),
+    })
+    .expect(400, { error: 'invalid_input' });
+  await api
+    .post('/team/auth/login')
+    .send({ username: 'alice', password: 'x'.repeat(9000) })
+    .expect(400, { error: 'invalid_input' });
+  expect(fetch).toHaveBeenCalledTimes(before);
+});

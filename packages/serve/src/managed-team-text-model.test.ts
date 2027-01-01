@@ -127,6 +127,28 @@ it.each([
   await expect(model(prompt, signal)).rejects.toEqual(failure);
 });
 
+it('rejects invalid UTF-8 bytes and lone surrogates in model responses', async () => {
+  const truncated = await localModel((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      Buffer.concat([
+        Buffer.from('{"choices":[{"message":{"role":"assistant","content":"'),
+        Buffer.from([0xe4, 0xbd]),
+        Buffer.from('"}}]}'),
+      ]),
+    );
+  });
+  await expect(truncated(prompt, signal)).rejects.toEqual(failure);
+  const surrogate = await localModel((_, res) => {
+    res.end(
+      JSON.stringify({
+        choices: [{ message: { ...assistant, content: '\ud800' } }],
+      }),
+    );
+  });
+  await expect(surrogate(prompt, signal)).rejects.toEqual(failure);
+});
+
 it('counts UTF-16 units separately from streamed response bytes', async () => {
   const limit = '😀'.repeat(8000);
   let content = limit;

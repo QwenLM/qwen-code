@@ -145,22 +145,37 @@ public class ManagedLocalWorkspaceSessions {
             // The terminal event settles the assistant projection and bumps the session version without a ma_turn.
             events.appendPublicEventIfAbsent(tenant, session, pair, "turn.completed",
                     Map.of("turnId", pair), true, pair + ":end");
-            if (events.materializeNextBatch(tenant, session, 64).coveredSequence() != state.tail() + 3) {
-                throw new ManagedAgentException(409, "message_projection_pending", "Transcript is not current.");
+            long target = state.tail() + 3;
+            while (true) {
+                var batch = events.materializeNextBatch(tenant, session, 64);
+                if (batch.coveredSequence() >= target) {
+                    break;
+                }
+                if (!batch.advanced()) {
+                    throw new ManagedAgentException(409, "message_projection_pending",
+                            "Transcript is not current.");
+                }
             }
         });
     }
 
     private ChatState requireChat(TenantContext caller, String workspace, String session) {
         Binding binding = requireWorkspace(caller, workspace);
-        List<String> rows = validSessionId(session)
-                ? jdbc.query(VISIBLE + " AND session_id = ? AND owner_only = 1 AND status = 'ACTIVE' FOR UPDATE",
-                        (row, index) -> caller.actorId().equals(row.getString("creator_actor_key"))
-                                ? row.getLong("id") + ":" + row.getLong("version") : null,
+        List<ChatSession> rows = validSessionId(session)
+                ? jdbc.query(VISIBLE + " AND session_id = ? FOR UPDATE",
+                        (row, index) -> new ChatSession(
+                                caller.actorId().equals(row.getString("creator_actor_key")),
+                                !row.getBoolean("owner_only"),
+                                "ACTIVE".equals(row.getString("status")),
+                                row.getLong("id"), row.getLong("version")),
                         caller.tenantId(), workspace, binding.generation(), binding.storage(), caller.actorId(), session)
                 : List.of();
-        if (rows.isEmpty() || rows.getFirst() == null) {
+        if (rows.isEmpty()) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
+        }
+        ChatSession current = rows.getFirst();
+        if (!current.mine() || current.shared() || !current.active()) {
+            throw new ManagedAgentException(409, "session_not_chattable", "Session is not available for chat.");
         }
         if (!binding.access().atLeast(WorkspaceAccess.OPERATOR)) {
             throw new ManagedAgentException(403, "chat_forbidden", "Session chat is not permitted.");
@@ -168,10 +183,14 @@ public class ManagedLocalWorkspaceSessions {
         long tail = jdbc.queryForObject("SELECT last_sequence FROM ma_event_stream WHERE tenant_id = ?"
                 + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE",
                 Long.class, caller.tenantId(), session);
-        return new ChatState(DigestUtils.sha256Hex(rows.getFirst() + ":" + binding.grantId() + ":" + tail), tail);
+        return new ChatState(DigestUtils.sha256Hex(
+                current.id() + ":" + current.version() + ":" + binding.grantId() + ":" + tail), tail);
     }
 
     private record ChatState(String version, long tail) {
+    }
+
+    private record ChatSession(boolean mine, boolean shared, boolean active, long id, long version) {
     }
 
     private record SessionState(String creator, boolean active) {
