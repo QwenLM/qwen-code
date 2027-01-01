@@ -91,6 +91,7 @@ export const DefaultAppLayout: React.FC = () => {
     constrainDialogHeight &&
     uiState.useTerminalBuffer &&
     uiState.dialogsVisible &&
+    !uiState.isFolderTrustDialogOpen &&
     !uiState.auth.isAuthDialogOpen &&
     !uiState.auth.authError &&
     !uiState.auth.isAuthenticating;
