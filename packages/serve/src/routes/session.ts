@@ -92,6 +92,10 @@ import {
 } from '../create-sub-session.js';
 import { DaemonLinkError } from '../daemon-link-client.js';
 import {
+  ManagedLocalSubSessionClientError,
+  pickManagedTaskFields,
+} from '../managed-local-sub-session.js';
+import {
   normalizeSessionArtifactListFilter,
   type SessionArtifactInput,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
@@ -5188,6 +5192,12 @@ export function registerSessionRoutes(
               : {}),
           });
         } catch (error) {
+          if (error instanceof ManagedLocalSubSessionClientError) {
+            res
+              .status(error.status ?? 502)
+              .json({ code: error.code, error: error.message });
+            return;
+          }
           if (
             !(error instanceof DaemonLinkError) &&
             !(error instanceof SubSessionLaunchRefusal) &&
@@ -5210,6 +5220,7 @@ export function registerSessionRoutes(
                 workspaceGeneration: result.workspaceGeneration,
               }
             : {}),
+          ...pickManagedTaskFields(result),
           ...(result.workspaceCwd !== undefined
             ? { workspaceCwd: result.workspaceCwd }
             : {}),
@@ -5643,10 +5654,16 @@ export function registerSessionRoutes(
         // A client that cannot tell a session on a linked daemon from one
         // here would open the wrong session, so those rows are opt-in.
         const includeRemote = req.query['includeRemoteSubSessions'] === 'true';
+        const includeManaged =
+          req.query['includeManagedSubSessions'] === 'true';
         sendSessionTasksConditional(req, res, {
           ...status,
           subSessions: (launcher?.listOutgoing(sessionId) ?? [])
-            .filter((task) => includeRemote || task.daemonLink === undefined)
+            .filter(
+              (task) =>
+                (includeRemote || task.daemonLink === undefined) &&
+                (includeManaged || task.managedWorkspaceId === undefined),
+            )
             .map((task) => ({
               kind: 'session',
               ...task,

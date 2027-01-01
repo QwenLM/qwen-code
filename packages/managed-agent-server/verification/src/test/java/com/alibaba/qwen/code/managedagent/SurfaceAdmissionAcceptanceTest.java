@@ -420,6 +420,10 @@ public class SurfaceAdmissionAcceptanceTest {
                 expect(entry, null, 403, "import_credential_invalid");
                 expect(entry, WRONG_TOKEN, 403, "import_credential_invalid");
             }
+            case SESSION_IMPORT_ACTOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 409, "session_import_disabled");
+            }
             case CLIENT_FILES_OPERATOR -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 404, "session_not_found");
@@ -2152,6 +2156,27 @@ public class SurfaceAdmissionAcceptanceTest {
                         : path.endsWith(":fail")
                                 ? ",\"failureCode\":\"probe\",\"retryable\":false" : "") + "}";
             }
+            case SESSION_IMPORT_CREATE -> {
+                String path = entry.template();
+                if (path.endsWith("/upload-urls")) {
+                    yield publicSurface
+                            ? "{\"part_numbers\":[1]}"
+                            : "{\"importId\":\"imp_0000000000000000\",\"partNumbers\":[1]}";
+                }
+                if (path.endsWith("/start")) {
+                    yield publicSurface
+                            ? "{}"
+                            : "{\"importId\":\"imp_0000000000000000\"}";
+                }
+                yield publicSurface
+                        ? "{\"agent_id\":\"qwen-code\",\"source_format\":\"qwen-chat-record-jsonl/1\","
+                                + "\"expected_bytes\":16}"
+                        : "{\"idempotencyKey\":\"" + nextKey()
+                                + "\",\"agentId\":\"qwen-code\",\"sourceFormat\":\"qwen-chat-record-jsonl/1\","
+                                + "\"expectedBytes\":16}";
+            }
+            case SESSION_IMPORT_GET, SESSION_IMPORT_CANCEL ->
+                    publicSurface ? "{}" : "{\"importId\":\"imp_0000000000000000\"}";
             case MEMORY_STORE_CREATE, MEMORY_STORE_LIST, WORKSPACE_ORDER_GET -> "{}";
             case WORKSPACE_ORDER_SET -> "{\"workspaceIds\":[]}";
             case WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_SET, DEFAULT_USER_INSTRUCTIONS_SET ->
