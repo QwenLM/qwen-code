@@ -40,7 +40,7 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | `child-relay.scan-delay` | — | 时长 | `2s` | 子结果中继两次运行之间的间隔；每次运行推进尚未完成创建或尚未将结果回传父 Session 的子 agent 与 workflow 运行。仅在 `qwen.managed-agent.runtime-broker.enabled` 为 true 时生效。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
 | `child-workspace.scan-delay` | — | 时长 | `2s` | 子 Workspace 任务两次运行之间的间隔；每次运行继续未完成的子 Workspace Git 步骤（准备、合并、应用、丢弃）。仅在 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 为 true 时生效。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
 | `definition-models` | `QWEN_MANAGED_AGENT_DEFINITION_MODELS` | 列表 | *（空）* | 存储的 AgentDefinition 可在 `model.id` 中指定的模型 ID，以逗号分隔；定义中指定其他模型的 Session 会在准入时被拒绝。每个 ID 应对应 Harness 中配置的一个模型提供方路由。为空时只接受未指定模型的定义。 |
-| `definition-tool-profiles` | `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` | 列表 | `hosted-workspace-files/1` | 存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 以外的 Shell 配置，以及审批模式为 `yolo` 的 Shell 配置始终被拒绝。预检会确认 Harness 支持所列的每个配置。 |
+| `definition-tool-profiles` | `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` | 列表 | `hosted-workspace-files/1` | 存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 与 `hosted-workspace-external-shell/1` 以外的 Shell 配置，以及审批模式为 `yolo` 的本地 Shell 配置始终被拒绝。`hosted-workspace-external-shell/1` 上的存储定义必须保持询问式初始策略：定义本身可发布，但以编译出的 `yolo` 模式创建 Session 会被拒绝；Harness 声明 `external-shell-approval-selection/1` 后，会话所有者可在之后选用完全访问。预检会确认 Harness 支持所列的每个配置。 |
 | `enabled` | `QWEN_MANAGED_AGENT_ENABLED` | 布尔 | `false` | 官方 Spring Boot Starter 是否导入嵌入式控制面，默认 false。独立应用和显式导入 ManagedAgentConfiguration 不读取此属性；Starter 两种方式下都不会挂载公共或内部 Controller。 |
 | `host-instructions-enabled` | `QWEN_MANAGED_AGENT_HOST_INSTRUCTIONS_ENABLED` | 布尔 | `false` | 允许宿主为 Session 或单个 Turn 设置 `additional_instructions`：一段最多 65,536 个 UTF-8 字节的文本，由 Harness 作为主对话系统提示词的最后一层加入。凡是能向 Session 发送消息的调用方都能设置或替换该文本，因此终端用户若直接调用 API，也能修改它。文本不加密存储，能读取该 Session 的调用方可以读到它，模型也可能复述它，请勿用于密钥。一个 Session 的每份不同文本都会保留到该 Session 被删除，而且每次修改都会使提供商的提示词缓存失效一次，因此不要在其中写入时间戳或计数器。关闭后，之后受理的 Turn 不再带有文本，已存储的文本保留。要求 Harness 能力 `host-instructions/1`。参见 [宿主指令设计](../design/2026-12-30-managed-host-instructions.zh-CN.md)。 |
 | `message-relay.scan-delay` | — | 时长 | `2s` | Session 消息中继两次运行之间的间隔；每次运行推进 Session 之间待投递的消息（移交、回执、接受），并结算无法投递的消息。没有可用 Hosted Harness 的节点会跳过。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
@@ -104,7 +104,10 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | `lookback` | `QWEN_MANAGED_AGENT_AUTOMATION_LOOKBACK` | 时长 | `24h` | 扫描器为定义推导到期槽位时最多回看的时长；早于该窗口（或早于定义启用时刻）的槽位既不触发也不记录，从而限定所有补跑的范围。开启自动化时，非正值启动时拒绝。不带单位的数字按毫秒计。 |
 | `max-slots-per-tick` | — | 整数 | `1000` | 单个扫描轮次中每个定义最多保留的到期槽位数；回看窗口内超出时，最旧的槽位被截去并记录一条警告。该上限不会缩短扫描本身：扫描器仍会从该定义上一轮扫描停下的位置起逐分钟检查，最多覆盖整个回看窗口。`qwen.managed-agent.automation.enabled` 为 true 时，小于 1 的值启动时拒绝。 |
 | `scan-delay` | `QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY` | 时长 | `10s` | 自动化扫描器从一轮扫描结束到下一轮开始之间等待的时长。开启自动化时，非正值启动时拒绝。不带单位的数字按毫秒计。 |
-| `scanner-threads` | — | 整数 | `4` | 单个扫描轮次并行处理的定义行数；该轮会等待所有行处理完毕，下一轮才开始。由于租约不是从本轮开始时起算（见 `qwen.managed-agent.automation.lease`），扫描轮次再长也不会发放已经过期的租约。`qwen.managed-agent.automation.enabled` 为 true 时，小于 1 的值启动时拒绝。 |
+| `scanner-pages-per-scan` | — | 整数 | `1` | 每轮定时扫描最多读取的候选页数，每页最多 100 条定义。扫描队列满时停止翻页。开启自动化时必须为正数。 |
+| `scanner-queue-capacity` | — | 整数 | `100` | 扫描池和投递池各自的最大排队任务数。被拒绝的工作留待后续扫描。开启自动化时必须为正数。 |
+| `scanner-threads` | — | 整数 | `4` | 扫描池和投递池各自的工作线程数。定时扫描提交后即返回，不等待投递完成。租约从认领时开始计算。开启自动化时必须为正数。 |
+| `sharding-enabled` | `QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED` | 布尔 | `false` | 在活跃扫描器间分配 256 个虚拟分片。扫描器成功完成候选发现后按数据库时钟续约。同时开启自动化和分片时，`lease` 必须大于 `scan-delay`，并应为扫描本身留出时间。迁移前停止旧版写入进程，迁移后统一开启所有副本的分片。规则租约和 Occurrence 唯一性仍是正确性依据。 |
 
 ## `qwen.managed-agent.channels`
 
@@ -247,6 +250,7 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 | `external-workspace-shell-enabled` | `QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED` | 布尔 | `false` | 外部 workspace Runtime 上的 Session 是否可以使用 `hosted-workspace-external-shell/1` profile 创建：已注册的外部文件工具，加上前台 Shell，其输出经工具发布通道传输。默认关闭。该开关选择外部前台 Shell profile。扩展执行 profile 使用 `qwen.managed-agent.harness.workspace-shell-enabled` 及其配套配置。启动要求外部 workspace 文件配置合格、`qwen.managed-agent.tool-publication.enabled`、`qwen.managed-agent.runtime-broker.bound-session-isolation-class=session`，且审批模式为 `default` 或 `auto-edit`；该 profile 永不包含后台命令与 monitor。未开启时，请求该 profile 的新 Session 会被拒绝。 |
 | `load-timeout` | `QWEN_MANAGED_AGENT_HARNESS_LOAD_TIMEOUT` | 时长 | `120s` | Harness Session 接管加载允许的最长时长（接管加载可能需要了结挂起的 Runtime 执行）；普通挂接加载使用 `qwen.managed-agent.harness.request-timeout`。`qwen.managed-agent.harness.enabled` 为 true 时必须为正值；不带单位的数字按秒解析。 |
 | `request-timeout` | — | 时长 | `30s` | 对 Hosted Harness 的单次普通调用（包括非接管的挂接加载）允许的最长时长。任务取消尝试的时限至少为该值的四倍，且不少于 5 分钟。必须为正值；不带单位的数字按秒解析。 |
+| `same-workspace-worktree-delegation-enabled` | `QWEN_MANAGED_AGENT_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED` | 布尔 | `false` | 允许符合条件的 LOCAL 根会话显式使用 worktree 隔离，从已提交 HEAD 创建新会话。要求开启会话工作树并支持 same-workspace-worktree-delegation/1。 |
 | `token` | `QWEN_MANAGED_AGENT_HARNESS_TOKEN` | 字符串 | *（空）* | Hosted Harness 调用 `/internal/managed-harness-work/v1/*` 时提供的 bearer token，须与 Harness 的 `QWEN_SERVER_TOKEN` 相同；属于机密。`qwen.managed-agent.harness.enabled` 为 true 时必填，除非由 `qwen.managed-agent.harness.credentials-file` 提供；两者同时设置时启动时拒绝。预检会对仍以模板占位符 `replace-` 开头的值报失败。 |
 | `turn-deadline` | `QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE` | 时长 | `30m` | 已受理的 Turn 在被 Harness 以超时失败结束之前允许运行的时长，避免停滞的模型流永久占用 Session。随每个 Turn 发送。`qwen.managed-agent.harness.enabled` 为 true 时，取值不在 `1ms` 到约 24.8 天之间会被拒绝；不带单位的数字按秒解析。 |
 | `workspace-child-agents-enabled` | `QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED` | 布尔 | `true` | 是否允许在其开启期间创建的、符合条件的 Workspace Shell Session 将工作委派给公共子 agent：内置 `qwen-code` Session，以及开启托管扩展执行时的 AgentDefinition Session。仅在启用 `qwen.managed-agent.harness.workspace-shell-enabled`、`qwen.managed-agent.runtime-broker.bound-session-isolation-class=session`、持久 `local-process` Broker（`qwen.managed-agent.runtime-broker.durable-local-process`）或 SSH Broker（`qwen.managed-agent.runtime-broker.provisioner=ssh-process`、已配置节点且 `session` 隔离），且单个或池化 Harness 广告该能力时生效，否则不报错、保持关闭。常驻/CSI Workspace 始终不符合条件。设为 false 会停止后续的子 agent 启动。 |
@@ -400,6 +404,30 @@ Managed 专用数据库 catalog 的准入，包括嵌入场景是否允许初始
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `profile` | — | 字符串 | — | 未设时保留原检查。仅在无外部转发的单一可信主机和信任域上为 `qwen serve --managed` 设置 `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local`。要求兼容的启动器和服务端、`127.0.0.1` 或 `::1`、签名认证且无额外监听、Channels 或 Worker Gateway。空值、未知值、`enterprise` 和 `untrusted-saas` 均拒启。 |
+
+## `qwen.managed-agent.session-import`
+
+云端原生 JSONL 会话导入（最高支持 1 GiB）：功能开关、直传 OSS 上传分片与有效期、私有热日志边界、解析器上限、单租户并发、工作节点租约以及暂存对象垃圾回收。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `enabled` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_ENABLED` | 布尔 | `false` | 是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true`、`qwen.managed-agent.session-resources.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。 |
+| `hot-journal-max-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_BYTES` | 整数 | `16777216` | 导入时写入私有 Managed Session Journal 的活跃热上下文最大序列化字节预算，上限 32 MiB。 |
+| `hot-journal-max-turns` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_HOT_JOURNAL_MAX_TURNS` | 整数 | `200` | 导入时写入私有 Managed Session Journal 的尾部活跃轮次上限，最高 2000 轮。 |
+| `lease-duration` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_LEASE_DURATION` | 时长 | `60s` | 每次认领授予 Hosted Harness 导入工作节点并通过心跳续约的持久化 SQL 租约时长。 |
+| `max-attempts` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_ATTEMPTS` | 整数 | `3` | 会话导入任务在可重试失败转为终态 `FAILED` 之前允许的最大认领与重试次数。 |
+| `max-concurrent-per-tenant` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_CONCURRENT_PER_TENANT` | 整数 | `2` | 单个租户同时允许处于活跃状态（`PENDING` 或 `RUNNING`）的会话导入任务并发上限。 |
+| `max-import-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_BYTES` | 整数 | `1073741824` | 单次会话导入允许的源 JSONL 文件最大字节数，最高 1 GiB（`1073741824`）。 |
+| `max-line-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_LINE_BYTES` | 整数 | `16777216` | 单行 JSONL 字节数硬上限；超长行会被流式跳过而不缓冲并计入诊断报告。默认 16 MiB（`16777216`）。 |
+| `max-records` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_MAX_RECORDS` | 整数 | `500000` | 单次会话导入扫描的 JSONL 总记录数硬上限，最高 500000 条。 |
+| `oss-key-prefix` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_OSS_KEY_PREFIX` | 字符串 | `session-imports/` | 临时存放会话导入原始 JSONL 暂存文件的对象存储键前缀。默认 `session-imports/`。 |
+| `part-size-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_PART_SIZE_BYTES` | 整数 | `16777216` | 超过 `single-put-max-bytes` 的会话导入所使用的分片上传单片大小。默认 16 MiB（`16777216`）。 |
+| `presign-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_PRESIGN_TTL` | 时长 | `15m` | 签发给客户端用于单次 PUT 或分片上传的 OSS 预签名 URL 有效期（不超过导入任务的上传截止时间）。 |
+| `retry-delay` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_RETRY_DELAY` | 时长 | `5s` | 会话导入发生可重试失败后再次允许被认领前的退避延迟时间。 |
+| `single-put-max-bytes` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_SINGLE_PUT_MAX_BYTES` | 整数 | `67108864` | 会话导入上传采用单次预签名 PUT（而非分片上传）的大小阈值。默认 64 MiB（`67108864`）。 |
+| `source-presign-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_SOURCE_PRESIGN_TTL` | 时长 | `5m` | 下发给 Hosted Harness 导入工作节点用于读取源文件的短期 OSS 预签名 GET URL 有效期。 |
+| `staging-gc-interval` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_STAGING_GC_INTERVAL` | 时长 | `5m` | `SessionImportStagingGc` 定时扫描过期未完成上传并物理清理终态任务 OSS 暂存对象的执行间隔。 |
+| `upload-ttl` | `QWEN_MANAGED_AGENT_SESSION_IMPORT_UPLOAD_TTL` | 时长 | `1h` | 发起会话导入后允许处于 `AWAITING_UPLOAD` 状态等待上传的最长时间，超时后自动过期并进入暂存对象清理。 |
 
 ## `qwen.managed-agent.session-resource-gc`
 

@@ -901,6 +901,49 @@ function renderPanel(onOpenSession = vi.fn()): ReturnType<typeof vi.fn> {
 }
 
 describe('SessionOverviewPanel < 768px mobile list integration', () => {
+  it.each([false, undefined, true])(
+    'shows background work with hasActivePrompt=%s in details',
+    async (hasActivePrompt) => {
+      matchMediaController = installMatchMediaMock(true);
+      sessionsState = {
+        loading: false,
+        sessions: [
+          makeSession('sess-bg-only', {
+            displayName: 'Background Only Session',
+            hasActivePrompt,
+            hasRunningBackgroundTasks: true,
+            activeWorkState: 'active',
+            lastUserPromptAt: '2026-12-17T09:00:00.000Z',
+            clientCount: 1,
+          }),
+        ],
+      };
+
+      renderPanel();
+      await flushAsync();
+
+      const row = mobileRows().find((candidate) =>
+        candidate.textContent?.includes('Background Only Session'),
+      )!;
+      expect(row).toBeDefined();
+      act(() => click(q(row, '[data-web-shell-overview-row-actions]')!));
+      const sheet = actionSheet()!;
+      expect(q(sheet, '[data-web-shell-session-details]')).not.toBeNull();
+      act(() => click(q(sheet, '[data-web-shell-session-details]')!));
+      await flushTimers();
+
+      const drawer = detailsDrawer()!;
+      expect(drawer).not.toBeNull();
+      expect(drawer.textContent).toContain('Background tasks running');
+      expect(drawer.textContent?.includes('Main chat idle')).toBe(
+        hasActivePrompt === false,
+      );
+      expect(drawer.textContent?.includes('Main chat running')).toBe(
+        hasActivePrompt === true,
+      );
+    },
+  );
+
   it('switches between OverviewMobileList (< 768px) and DataTable (>= 768px), exiting mobile selection mode on resize without losing actions', async () => {
     matchMediaController = installMatchMediaMock(true);
     sessionsState = {

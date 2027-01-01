@@ -37,6 +37,7 @@ function jsonResponse(body: unknown): Response {
 interface Offer {
   readonly shellEnvironment?: boolean;
   readonly turnSettings?: boolean;
+  readonly wakeModelSelection?: boolean;
 }
 
 async function openStores(offer: Offer, answer?: unknown, renewed = offer) {
@@ -72,8 +73,9 @@ async function openStores(offer: Offer, answer?: unknown, renewed = offer) {
 describe('HTTP Managed Session store Turn settings', () => {
   const environment = { PROJECT_ID: 'alpha', REGION: null };
   const both = { shellEnvironment: true, turnSettings: true };
+  const modelSelection = { modelId: 'session-model', revision: 3 };
 
-  it.each([
+  it.each<[string, Offer, string, unknown, object, object?]>([
     [
       'every setting through the shared query',
       both,
@@ -111,7 +113,31 @@ describe('HTTP Managed Session store Turn settings', () => {
       null,
       {},
     ],
-  ])('reads %s', async (_name, offer, route, answer, expected) => {
+    [
+      'the model with every setting',
+      { ...both, wakeModelSelection: true },
+      SHARED,
+      { shellEnvironment: environment, modelSelection },
+      { shellEnvironment: environment, modelSelection },
+      { modelSelection: true },
+    ],
+    [
+      'the model of a server without any host setting',
+      { wakeModelSelection: true },
+      SHARED,
+      { modelSelection },
+      { modelSelection },
+      { modelSelection: true },
+    ],
+    [
+      'that the model is not available',
+      { shellEnvironment: true, wakeModelSelection: true },
+      SHARED,
+      { modelUnavailable: true },
+      { modelUnavailable: true },
+      { modelSelection: true },
+    ],
+  ])('reads %s', async (_name, offer, route, answer, expected, asked) => {
     const { stores, queries } = await openStores(offer, answer);
     try {
       await expect(stores.turnSettings('loop:1')).resolves.toEqual(expected);
@@ -123,6 +149,7 @@ describe('HTTP Managed Session store Turn settings', () => {
             writerId: 'harness-a',
             writerGeneration: 1,
             inputId: 'loop:1',
+            ...asked,
           },
         },
       ]);
@@ -181,6 +208,16 @@ describe('HTTP Managed Session store Turn settings', () => {
       expect(queries.map(({ route }) => route)).toEqual([SHARED]);
     } finally {
       await stores.stopLocal();
+    }
+    const model = await openStores({}, {}, { wakeModelSelection: true });
+    try {
+      await model.stores.assertWritable();
+      await model.stores.turnSettings('loop:1');
+      expect(model.queries).toMatchObject([
+        { route: SHARED, body: { modelSelection: true } },
+      ]);
+    } finally {
+      await model.stores.stopLocal();
     }
     const dropped = await openStores({ turnSettings: true }, {}, {});
     try {

@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -19,7 +20,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { copyFile, open } from 'node:fs/promises';
+import { copyFile, mkdtemp, open } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -84,6 +85,72 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+it('escapes literal path markers without changing patch text or relaxing Worker UTF-8 checks', async () => {
+  const name = 'literal-~xe9';
+  const path = 'literal-~x7exe9';
+  write(name, 'before\n');
+  commit();
+  write(name, '~xe9\n');
+  const preview = () =>
+    readWorkspaceGit(root, { operation: 'diffFile', path }, undefined, {
+      verifyHeadAndIndex: true,
+    });
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    files: [{ path }],
+  });
+  expect(await preview()).toMatchObject({
+    data: { hunks: [{ lines: ['-before', '+~xe9'] }] },
+  });
+  writeFileSync(join(root, name), Buffer.from([0xe9, 0x0a]));
+  await expect(preview()).rejects.toMatchObject({
+    code: 'workspace_git_unavailable',
+  });
+});
+
+it.skipIf(process.platform !== 'linux')(
+  'keeps raw names distinct from UTF-8 names and preserves rename endpoints',
+  async () => {
+    const raw = Buffer.concat([
+      Buffer.from(root + '/file-'),
+      Buffer.from([0xff]),
+    ]);
+    writeFileSync(raw, 'one\ntwo\nthree\n');
+    write('file-�', 'before\n');
+    commit();
+    renameSync(raw, join(root, 'new'));
+    write('new', 'one\ntwo\nfour\n');
+    write('file-�', 'after\n');
+    git('add', '-A');
+    const query = (q: Query) =>
+      readWorkspaceGit(root, q, undefined, { verifyHeadAndIndex: true });
+    expect(await query({ operation: 'diff' })).toMatchObject({
+      data: {
+        filesCount: 2,
+        hiddenCount: 0,
+        files: [{ path: 'file-�' }, { path: 'new', oldPath: 'file-~xff' }],
+      },
+    });
+    expect(await query({ operation: 'diffFile', path: 'new' })).toMatchObject({
+      data: { hunks: [{ lines: [' one', ' two', '-three', '+four'] }] },
+    });
+  },
+);
+
+it('discards a file preview if the tracked file changes during inspection', async () => {
+  write('a.txt', 'first\n');
+  commit();
+  write('a.txt', 'second\n');
+  vi.mocked(mkdtemp).mockImplementationOnce(async () => {
+    write('a.txt', 'third version\n');
+    return mkdtempSync(join(tmpdir(), 'git-read-test-'));
+  });
+  await expect(
+    read({ operation: 'diffFile', path: 'a.txt' }),
+  ).rejects.toMatchObject({
+    code: 'workspace_git_unavailable',
+  });
+});
+
 it('matches daemon counts, numstat, deletions, renames and hunks without refreshing the index or refs', async () => {
   write('a', 'base\n');
   write('old', 'rename\n');
@@ -104,7 +171,7 @@ it('matches daemon counts, numstat, deletions, renames and hunks without refresh
   expect(status).toEqual({
     v: 2,
     ...(await getGitWorkingTreeStatus(root, { lightweight: true })),
-    stashCount: undefined,
+    stashCount: 0,
   });
   const core = await fetchGitDiff(root);
   expect(core).not.toBeNull();
@@ -963,3 +1030,13 @@ it('never converts a broken index into clean status or echoes diagnostics', asyn
     cause: 'git_exit',
   });
 });
+it.skipIf(process.platform === 'win32')(
+  'still summarizes repositories tracking backslash or control names',
+  async () => {
+    write('back\\slash.txt', 'one\n');
+    write('ctrl\x01name.txt', 'one\n');
+    commit();
+    expect(await read({ operation: 'status' })).toBeTruthy();
+    expect(await read({ operation: 'diff' })).toBeTruthy();
+  },
+);

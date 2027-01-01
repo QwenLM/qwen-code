@@ -2,7 +2,7 @@
 
 [English](2026-12-23-one-shot-headless-runs.md) | [简体中文](2026-12-23-one-shot-headless-runs.zh-CN.md)
 
-状态：提案。文中内容均未实现。
+[交付步骤](#交付步骤)中的第 1 至 8 项、第 11 项和第 12 项已实现。第 9、10 项尚未实现。文中的“现在”指相应改动之前的行为。
 
 ## 问题
 
@@ -29,14 +29,14 @@
 
 ## 从哪种模式开始
 
-没有终端会话的运行如果没有指明审批模式，就从 Ask Permissions 开始，不再从 Auto 开始。只有选了 Auto 才使用它：`--approval-mode auto`，或者设置文件里的 `tools.approvalMode`。
+单次运行如果没有指明审批模式，就从 Ask Permissions 开始，不再从 Auto 开始。只有选了 Auto 才使用它：`--approval-mode auto`，或者设置文件里的 `tools.approvalMode`。
 
 这适用于：
 
 - 以文本输入的运行，不论提示词来自 `-p`、位置参数还是管道；
-- stream-JSON 输入，各 SDK 使用的就是它。需要批准的调用会交给宿主。程序没有注册审批回调时，TypeScript 和 Python SDK 会立即拒绝；宿主一直不回应，每次调用默认要等 60 秒，与现在相同。TypeScript SDK 的文档已经把 Ask Permissions 写成默认值，但它不传模式，所以现在它的程序是从 Auto 开始的。
+- TypeScript 和 Python SDK 的会话，它们在连接时提出这个要求。需要批准的调用会交给宿主。程序没有注册审批回调时，这两个 SDK 会立即拒绝；宿主一直不回应，每次调用默认要等 60 秒，与现在相同。TypeScript SDK 的文档已经把 Ask Permissions 写成默认值，但它不传模式，所以现在它的程序是从 Auto 开始的。
 
-交互会话仍默认使用 Auto，ACP 不变。`--bare`、安全模式和不受信任的文件夹本来就从 Ask Permissions 开始。
+其他使用 stream-JSON 输入的程序，如 Java SDK 和旧版本的 SDK，仍从 Auto 开始。交互会话也仍默认使用 Auto，ACP 不变。`--bare`、安全模式和不受信任的文件夹本来就从 Ask Permissions 开始。
 
 既没有指明模式也没有规则的单次运行，变化如下：
 
@@ -58,11 +58,13 @@
 
 ## 仓库自带的内容
 
+Docker 和 Podman 的整进程沙箱沿用现有项目审批规则。沙箱内的 CLI 使用容器里的系统设置和工作区路径。
+
 - **审批模式。** 仓库 `.qwen/settings.json` 里的 `tools.approvalMode` 有效，不论取什么值，并且会覆盖用户自己的设置；只有管理员的系统设置和命令行能覆盖它。这一点保持现状。
 - **MCP 服务器。** 仓库在 `.mcp.json` 或 `.qwen/settings.json` 里定义的服务器，在单次运行和 stream-JSON 输入中无需事先批准就会启动。现在它们在有人批准之前不启动，而且运行不会说明：脚本只是缺了它以为会有的工具，运行期间也没有人能批准。用户拒绝过的服务器仍不启动，即使它的配置后来改过。交互会话和 ACP 照常询问。
 - **钩子。** 仓库 `.qwen/settings.json` 里的钩子在同样两种情况下运行，条件也相同。现在它们不运行，并给出提示，除非用户明确信任了该文件夹。仓库的服务器都能启动，却单独拦下钩子，起不到保护作用。用户拒绝过的钩子仍不运行，即使内容后来改过。交互会话和 ACP 照常询问；在明确信任的文件夹里，也照常直接运行钩子。
 
-现在，拒绝的决定只对应当时的内容，所以服务器或钩子改动之后，看起来就像从未见过。第 12 项必须区分这两种情况：无人值守的运行不启用改动后的内容，交互会话则与现在一样重新询问。
+现在，拒绝的决定只对应当时的内容，所以服务器或钩子改动之后，看起来就像从未见过。第 12 项必须区分这两种情况：无人值守的运行不启用改动后的内容，交互会话则与现在一样重新询问。如果无法读取已保存的决定，无人值守的运行就全部不启用。
 
 对这些服务器的工具的调用，判断方式与其他调用相同，所以在 Ask Permissions 下需要允许规则，或者服务器带有 `trust` 设置。
 
@@ -70,7 +72,7 @@
 
 ## 哪些调用会执行
 
-在 Ask Permissions、Auto-Edit 和 Plan 下，Shell 和 Monitor 不再整个被拒绝，而是加入"无人值守时需要允许规则"的工具列表（`permissionsAllowOnly`），与文件编辑现在在 Ask Permissions 和 Plan 下的做法一致。在 Auto 下这个列表是空的。与现在一样，该列表里只有文件工具同时约束命令内部的写操作；Shell 和 Monitor 必须排除在外，否则所有命令都会被拒绝。
+Shell 和 Monitor 不再整个被拒绝。每条命令的判断方式与其他工具的调用相同：需要询问的会被拒绝，因为没有人能回答。"无人值守时需要允许规则"的工具列表（`permissionsAllowOnly`）在 Ask Permissions 和 Plan 下仍只包含文件工具，并继续约束命令内部的写操作。在 Auto 下这个列表会变为空。
 
 | 模式                                     | 免批准的读取           | 匹配允许规则             | 其他命令               |
 | ---------------------------------------- | ---------------------- | ------------------------ | ---------------------- |
@@ -282,8 +284,8 @@ shell 包装里的脚本，只有在包装是普通形式时才按命令检查�
 8. 单次运行从 Ask Permissions 开始，并显示 Shell。
 9. 在 Auto 模式的单次运行中，允许文件编辑，把工作区外的读写交给分类器，每次调用单独判断，并询问 `PermissionRequest` 钩子。
 10. 显示 Monitor（包括 YOLO），并等待它。
-11. stream-JSON 输入从 Ask Permissions 开始。
-12. 无人值守的运行启动仓库的 MCP 服务器，并运行它的钩子。
+11. TypeScript 和 Python SDK 的会话从 Ask Permissions 开始。
+12. 在 Docker 和 Podman 整进程沙箱之外，无人值守的运行会启动仓库的 MCP 服务器和钩子。
 
 先后要求：
 
@@ -301,7 +303,7 @@ shell 包装里的脚本，只有在包装是普通形式时才按命令检查�
 
 ## 验收标准
 
-- 不指明模式的 `qwen -p` 报告的模式是 Ask Permissions，`web_fetch` 被拒绝。加上 `--approval-mode auto`，或把 `tools.approvalMode` 设为 `auto` 时，报告的是 Auto。不指明模式的 stream-JSON 输入报告的也是 Ask Permissions；没有审批回调的 SDK 程序，`web_fetch` 会被立即拒绝。不指明模式的交互会话仍从 Auto 开始，ACP 的起始模式不变。
+- 不指明模式的 `qwen -p` 报告的模式是 Ask Permissions，`web_fetch` 被拒绝。加上 `--approval-mode auto`，或把 `tools.approvalMode` 设为 `auto` 时，报告的是 Auto。不指明模式的 TypeScript 或 Python SDK 程序报告的也是 Ask Permissions；没有审批回调时，`web_fetch` 会被立即拒绝。不指明模式的交互会话仍从 Auto 开始，ACP 的起始模式不变。
 - 仓库设置里的 `tools.approvalMode` 决定 `qwen -p` 的模式，并覆盖用户设置。系统设置里的 `tools.approvalMode` 能覆盖它，`--approval-mode` 也能。
 - 在受信任的文件夹里，`qwen -p` 会启动仓库 `.mcp.json` 或 `.qwen/settings.json` 中没有人批准过的服务器；在 Ask Permissions 下没有规则时，它的工具会被拒绝。被拒绝过的服务器不启动，配置改过之后也一样。在不受信任的文件夹里一个都不启动，交互会话仍会先询问，对改动过的、曾被拒绝的服务器也一样。仓库的钩子也是如此，只有一点不同：在用户明确信任的文件夹里，交互会话不询问就运行没有人决定过的钩子，与现在相同；文件夹信任关闭时会询问。
 - 在受信任的文件夹里，工具执行沙箱关闭时，没有规则的 `qwen -p` 在每种模式下都能执行 `pwd`、`git status` 和 `cat README.md`；除 Auto 和 YOLO 外都拒绝 `node -p 42` 和 `cat ../secret.txt`，之后模型可以继续工作。

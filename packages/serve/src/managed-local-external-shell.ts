@@ -29,7 +29,7 @@ export function assertExternalWorkspaceShellApprovalMode(
   const normalized = approvalMode?.trim().toLowerCase() ?? '';
   if (!EXTERNAL_SHELL_APPROVAL_MODES.has(normalized)) {
     throw new Error(
-      `External workspace Shell (${MANAGED_LOCAL_EXTERNAL_SHELL_ENV_KEY}=true) cannot be enabled with approval mode "${approvalMode ?? ''}". Every remote Shell command requires approval ("default" or "auto-edit", never "yolo").`,
+      `External workspace Shell (${MANAGED_LOCAL_EXTERNAL_SHELL_ENV_KEY}=true) cannot be enabled with approval mode "${approvalMode ?? ''}". The deployment default must be "default" or "auto-edit"; a Session owner may later select classifier auto or Full Access only when the Harness advertises external-shell-approval-selection/1.`,
     );
   }
   return normalized as 'default' | 'auto-edit';

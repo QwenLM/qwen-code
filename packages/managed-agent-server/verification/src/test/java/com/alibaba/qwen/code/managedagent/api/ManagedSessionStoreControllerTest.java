@@ -138,7 +138,9 @@ class ManagedSessionStoreControllerTest {
         when(shellEnvironments.enabled()).thenReturn(true);
         assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).shellEnvironment()).isTrue();
         ReflectionTestUtils.setField(controller, "turnSettings", turnSettings);
-        assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).turnSettings()).isFalse();
+        var withoutHostSettings = controller.renew(tenant, "session", "token", null, new HttpHeaders());
+        assertThat(withoutHostSettings.turnSettings()).isFalse();
+        assertThat(withoutHostSettings.wakeModelSelection()).isTrue();
         when(turnSettings.enabled()).thenReturn(true);
         assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).turnSettings()).isTrue();
     }
@@ -181,11 +183,11 @@ class ManagedSessionStoreControllerTest {
                         .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, "token")
                         .contentType(MediaType.APPLICATION_JSON).content(content);
         String body = "{\"workspaceId\":\"ws\",\"writerId\":\"writer\",\"writerGeneration\":3,\"inputId\":\"loop:1\"}";
-        when(turnSettings.bindWake(eq("tenant"), eq("session"), eq("loop:1"), any())).thenAnswer(call -> {
-            call.<Runnable>getArgument(3).run();
-            return new TurnSettings(Collections.singletonMap("REGION", null), null, List.of("export"));
+        when(turnSettings.bindWake(eq("tenant"), eq("session"), eq("loop:1"), eq(false), any())).thenAnswer(call -> {
+            call.<Runnable>getArgument(4).run();
+            return new TurnSettings(Collections.singletonMap("REGION", null), null, List.of("export"), null, null);
         }).thenReturn(new TurnSettings(null, new ToolResultResourceRef("host-instructions-a",
-                "managed-host-instructions", 1, 5, "a".repeat(64)), null));
+                "managed-host-instructions", 1, 5, "a".repeat(64)), null, null, null));
         // A null value removes the variable from the child, so it must reach the Harness.
         mvc.perform(query.apply(body)).andExpect(status().isOk())
                 .andExpect(content().json("{\"shellEnvironment\":{\"REGION\":null},\"disabledSkills\":[\"export\"]}", true));
@@ -197,6 +199,14 @@ class ManagedSessionStoreControllerTest {
                 .andExpect(content().json("{\"hostInstructionsRef\":{\"resourceId\":\"host-instructions-a\","
                         + "\"kind\":\"managed-host-instructions\",\"schemaVersion\":1,\"byteLength\":5,"
                         + "\"digest\":\"" + "a".repeat(64) + "\"}}", true));
+        when(turnSettings.bindWake(eq("tenant"), eq("session"), eq("loop:1"), eq(true), any())).thenReturn(
+                new TurnSettings(null, null, null, Map.of("modelId", "model-b", "revision", 2), null),
+                new TurnSettings(null, null, null, null, true));
+        String withModel = body.replace("}", ",\"modelSelection\":true}");
+        mvc.perform(query.apply(withModel)).andExpect(status().isOk())
+                .andExpect(content().json("{\"modelSelection\":{\"modelId\":\"model-b\",\"revision\":2}}", true));
+        mvc.perform(query.apply(withModel)).andExpect(status().isOk())
+                .andExpect(content().json("{\"modelUnavailable\":true}", true));
 
         for (String invalid : List.of(body.replace("loop:1", ""), body.replace(":3", ":0"))) {
             mvc.perform(query.apply(invalid)).andExpect(status().isBadRequest());

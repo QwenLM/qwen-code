@@ -28,13 +28,32 @@ function refuse(code = 'unavailable'): never {
   throw new WorkspaceFileError(`ssh_runtime_file_${code}`);
 }
 
-export function isPrivateWorkspaceSegment(segment: string): boolean {
+// Win32 strips trailing dots/spaces per component, resolves 8.3 aliases such
+// as GIT~1 and splits ADS suffixes at the colon, so those names reach .git too.
+function windowsBase(lower: string): string {
+  return lower.split(':', 1)[0]?.replace(/[. ]+$/, '') ?? '';
+}
+
+export function isGitDirectorySegment(
+  segment: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   const lower = segment.toLowerCase();
-  return (
-    lower === '.git' ||
-    lower === '.qwen-child-workspaces' ||
-    lower.startsWith('.qwen-managed-')
-  );
+  if (lower === '.git') return true;
+  if (platform !== 'win32') return false;
+  const base = windowsBase(lower);
+  return base === '.git' || /^git~\d+$/.test(base);
+}
+
+export function isPrivateWorkspaceSegment(
+  segment: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (isGitDirectorySegment(segment, platform)) return true;
+  const own = (name: string) =>
+    name === '.qwen-child-workspaces' || name.startsWith('.qwen-managed-');
+  const lower = segment.toLowerCase();
+  return own(lower) || (platform === 'win32' && own(windowsBase(lower)));
 }
 
 export function isWorkspaceFilePath(value: unknown): value is string {
@@ -234,7 +253,7 @@ function isInsidePublicBase(base: string, real: string): boolean {
   return !path
     .relative(base, real)
     .split(path.sep)
-    .some(isPrivateWorkspaceSegment);
+    .some((segment) => isPrivateWorkspaceSegment(segment));
 }
 
 function instructionDir(rel: string): string {

@@ -7,9 +7,11 @@
 import type { Part, PartListUnion } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
+import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
 import type { ShellToolParams } from './shell.js';
 import { getToolCallRepeatKey } from './tool-call-repeat-key.js';
 import { ToolNames } from './tool-names.js';
+import type { ToolResult } from './tools.js';
 import {
   DEFAULT_IMAGE_TOKEN_ESTIMATE,
   estimatePartChars,
@@ -46,6 +48,8 @@ export interface ToolOutputProvenance {
   /** The scheduler needed confirmation but had no way to ask. */
   approvalRequired?: true;
   shellFailure?: ShellFailure;
+  /** Executed read-only command and complete output, without renderer metadata. */
+  shellReadKey?: string;
 }
 
 const provenanceKey = Symbol('tool-output-provenance');
@@ -148,6 +152,49 @@ export function recordShellFailure(
     }),
     exitCode: display.exitCode,
   };
+}
+
+// Classify the command after hook rewrites. The model-facing text includes a
+// different process group ID on each run, so fingerprint the process output.
+// The classifier needs the directory the command ran in, which is also the
+// field the fingerprint below uses: a local `diff.external` or `core.fsmonitor`
+// makes `git diff`/`git status` run an external program.
+export async function getShellReadKey(
+  params: object,
+  result: Pick<ToolResult, 'returnDisplay' | 'persistedOutputFiles'>,
+): Promise<string | undefined> {
+  const display = result.returnDisplay;
+  const {
+    command,
+    timeout,
+    is_background: background,
+  } = params as Partial<ShellToolParams>;
+  if (
+    background ||
+    typeof command !== 'string' ||
+    !isShellResultDisplay(display) ||
+    display.outcome !== 'completed' ||
+    display.exitCode !== 0 ||
+    display.signal ||
+    display.error !== null ||
+    display.truncated ||
+    // Even an empty file list means the producer cut the body but could not save it.
+    result.persistedOutputFiles !== undefined ||
+    display.outputFiles.length > 0 ||
+    display.output.length > 256_000 ||
+    (await classifyShellCommandSafetyInDirectory(
+      command,
+      display.directory,
+    )) !== 'read-only'
+  ) {
+    return undefined;
+  }
+  return getToolCallRepeatKey(ToolNames.SHELL, {
+    command: command.trim(),
+    directory: display.directory,
+    timeout,
+    output: display.output,
+  });
 }
 
 export function isToolOutputTruncated(parts: Part[]): boolean {

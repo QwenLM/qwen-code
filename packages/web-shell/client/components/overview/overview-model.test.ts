@@ -185,10 +185,14 @@ describe('overview-model status & priority derivation', () => {
       undefined,
       [makeStatus('status-backed', { pendingPromptCount: 2 })],
     );
-    expect(
-      cards.find((c) => c.sessionId === 'status-backed')?.pendingPromptCount,
-    ).toBe(2);
-    expect(cards.find((c) => c.sessionId === 'cold')?.isLive).toBe(false);
+    expect(cards.find((c) => c.sessionId === 'status-backed')).toMatchObject({
+      pendingPromptCount: 2,
+      hasActivePrompt: false,
+    });
+    expect(cards.find((c) => c.sessionId === 'cold')).toMatchObject({
+      isLive: false,
+      hasActivePrompt: undefined,
+    });
     expect(cards.find((c) => c.sessionId === 'detached')?.isLive).toBe(true);
   });
 });

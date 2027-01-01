@@ -657,6 +657,12 @@ export type {
   DaemonGitWorktreeArtifacts,
   DaemonGitWorktreeArtifactReleasePreviewResult,
   DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernateBuildOutputs,
+  DaemonGitWorktreeHibernateDependencies,
+  DaemonGitWorktreeHibernateDependencyRootKind,
+  DaemonGitWorktreeHibernatePreviewResult,
+  DaemonGitWorktreeHibernateRestoreRequirements,
+  DaemonGitWorktreeHibernateSnapshot,
   DaemonGitWorktreeRemoveResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
@@ -4848,6 +4854,19 @@ export interface DaemonSkillMutationResult {
   archiveSha256?: string;
   activationWarning?: string;
 }
+
+export type {
+  DaemonSkillSourceMetadata,
+  DaemonSkillFileEntry,
+  DaemonSkillFilesResult,
+  DaemonSkillFileContent,
+  DaemonSkillCreateRequest,
+  DaemonSkillFileWriteRequest,
+  DaemonSkillFileWriteResult,
+  DaemonSkillFileDeleteResult,
+  DaemonSkillRefreshSummary,
+  DaemonSkillSourceRefreshResult,
+} from './skill-files-types.js';
 
 export type {
   DaemonSettingDescriptor,

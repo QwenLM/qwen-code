@@ -40,12 +40,13 @@ id=$(docker create -i --pull=never --network none --read-only \
       *) exit 1 ;;
     esac
     cargo run --frozen
-    rc=0; ./target/debug/d62-process --fixture </dev/null 3>&- 2>/dev/null || rc=$?
+    printf Q | ./target/debug/d62-process --fixture 3>/dev/null
+    rc=0; printf Q | ./target/debug/d62-process --fixture 3>&- 2>/dev/null || rc=$?
     [ "$rc" = 1 ]
   ') || exit 1
 [[ $id =~ ^[0-9a-f]{64}$ ]] || exit 1
 test "$(docker inspect -f '{{.Id}} {{.Image}} {{.State.Status}}' "$id")" = "$id $image created" || exit 1
-output=$(COPYFILE_DISABLE=1 tar -cf - Cargo.toml Cargo.lock src/main.rs | docker start -ai "$id") || { rc=$?; printf '%s\n' "$output" >&2; exit "$rc"; }
+output=$(COPYFILE_DISABLE=1 tar -cf - Cargo.toml Cargo.lock src/main.rs src/lib.rs | docker start -ai "$id") || { rc=$?; printf '%s\n' "$output" >&2; exit "$rc"; }
 printf '%s\n' "$output"
 [[ $'\n'$output$'\n' == *$'\nlistener=closed accepted=retained pidfd=exited peer=live-at-exit restart=distinct domain=unconfirmed\n'* ]] || exit 1
 [[ "$output" != *domain=exited* ]] || exit 1
@@ -56,7 +57,7 @@ cleanup
 )
 ```
 
-The host checks exit explicitly because Bash 3.2 can ignore a failed `[[ ... ]]` under `set -e` and conditional callers can suppress `errexit`. In the container, `--fixture` with fd 3 closed must exit cleanly with code 1. The `cargo test` summary must match exactly `4 passed; 0 failed; 1 ignored` (the single ignored test is the libtest child entry), so marking a negative test `#[ignore]` fails the run. `cargo test` exercises the `supervise` lifecycle plus rejection of wrong/already-dead/too-slow handles, aliased or still-open listeners and non-zero exits. Keep the outer container timeout: `cargo test`/`cargo run` run without per-I/O deadlines and would block on a desynchronized fixture. Expect `domain=unconfirmed`, never Java authorization. This script does not force numeric PID reuse.
+The host checks exit explicitly because Bash 3.2 can ignore a failed `[[ ... ]]` under `set -e` and conditional callers can suppress `errexit`. Both `--fixture` probes send the valid quit command `Q`. Expect exit 0 with fd 3 open and exit 1 with it closed. Empty stdin would also produce exit 1 with a valid descriptor. The `cargo test` summary must match exactly `4 passed; 0 failed; 1 ignored` (the single ignored test is the libtest child entry), so marking a negative test `#[ignore]` fails the run. `cargo test` exercises the `supervise` lifecycle plus rejection of wrong/already-dead/too-slow handles, aliased or still-open listeners and non-zero exits. Keep the outer container timeout: `cargo test`/`cargo run` run without per-I/O deadlines and would block on a desynchronized fixture. Expect `domain=unconfirmed`, never Java authorization. This script does not force numeric PID reuse.
 
 ## Local record
 

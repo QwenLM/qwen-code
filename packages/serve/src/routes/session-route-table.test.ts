@@ -611,6 +611,10 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
     'default',
     'middleware|ownerMutableHandler',
   ],
+  ['GET', '/session/:id/report', 2, 'strict', 'middleware|<anon>'],
+  ['PUT', '/session/:id/report', 2, 'strict', 'middleware|<anon>'],
+  ['DELETE', '/session/:id/report', 2, 'strict', 'middleware|<anon>'],
+  ['POST', '/session/:id/report/preview', 2, 'strict', 'middleware|<anon>'],
   [
     'POST',
     '/session/:id/recap',

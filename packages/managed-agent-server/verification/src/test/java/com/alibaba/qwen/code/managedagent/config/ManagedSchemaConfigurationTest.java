@@ -41,8 +41,8 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         ManagedSchema.initialize(source);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(27);
-        assertThat(sessionListColumns(source)).containsExactly("tenant_id", "gmt_create", "session_id");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertScanIndexes(source);
         assertThat(jdbc.queryForMap("SELECT " + ManagedSchemaProjection.SESSION.columns() + " FROM ma_session"))
                 .isEqualTo(session)
                 .containsEntry("model_id", null)
@@ -59,7 +59,7 @@ class ManagedSchemaConfigurationTest {
         assertThat(jdbc.queryForList("SELECT * FROM \"flyway_schema_history\" ORDER BY \"installed_rank\""))
                 .isEqualTo(history);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27");
+                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28", "29", "30", "31");
     }
 
     @Test
@@ -75,9 +75,9 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         strategy.migrate(flyway);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("27");
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(27);
-        assertThat(sessionListColumns(source)).containsExactly("tenant_id", "gmt_create", "session_id");
+                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("31");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
+        assertScanIndexes(source);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session", Integer.class)).isEqualTo(1);
     }
 
@@ -110,15 +110,34 @@ class ManagedSchemaConfigurationTest {
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
-    private static List<String> sessionListColumns(DataSource source) throws SQLException {
+    private static void assertScanIndexes(DataSource source) throws SQLException {
+        assertThat(indexColumns(source, "ma_session", "idx_ma_session_list"))
+                .containsExactly("tenant_id", "gmt_create", "session_id");
+        assertThat(indexColumns(source, "ma_schedule", "idx_ma_schedule_scan_due"))
+                .containsExactly("state", "is_enabled", "next_fire_at", "schedule_id", "tenant_id", "lease_until");
+        assertThat(indexColumns(source, "ma_schedule", "idx_ma_schedule_scan_init"))
+                .containsExactly("state", "is_enabled", "next_fire_at", "gmt_modified", "schedule_id", "tenant_id");
+        assertThat(indexColumns(source, "ma_schedule_occurrence", "idx_ma_occurrence_backlog"))
+                .containsExactly("outcome", "tenant_id", "gmt_create", "next_retry_at");
+        assertThat(indexColumns(source, "ma_schedule", "idx_ma_schedule_scan_shard"))
+                .containsExactly("state", "is_enabled", "shard_id", "next_fire_at", "schedule_id", "tenant_id", "lease_until");
+        assertThat(indexColumns(source, "ma_schedule_occurrence", "idx_ma_occurrence_shard_ready"))
+                .containsExactly("outcome", "shard_id", "next_retry_at", "tenant_id", "schedule_id");
+        assertThat(indexColumns(source, "ma_schedule_occurrence", "idx_ma_occurrence_shard_backlog"))
+                .containsExactly("outcome", "shard_id", "tenant_id", "gmt_create", "next_retry_at");
+        assertThat(indexColumns(source, "ma_automation_scheduler", "idx_ma_automation_scheduler_expiry"))
+                .containsExactly("lease_until");
+    }
+
+    private static List<String> indexColumns(DataSource source, String table, String index) throws SQLException {
         try (var connection = source.getConnection();
                 var rows =
                         connection
                                 .getMetaData()
-                                .getIndexInfo(null, null, "ma_session", false, false)) {
+                                .getIndexInfo(null, null, table, false, false)) {
             var columns = new ArrayList<String>();
             while (rows.next()) {
-                if ("idx_ma_session_list".equalsIgnoreCase(rows.getString("INDEX_NAME"))) {
+                if (index.equalsIgnoreCase(rows.getString("INDEX_NAME"))) {
                     columns.add(rows.getString("COLUMN_NAME").toLowerCase(java.util.Locale.ROOT));
                 }
             }
@@ -197,7 +216,7 @@ class ManagedSchemaConfigurationTest {
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flywayLatest);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(27);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
         String expected = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
                 "external-storage-alias-path/1", "/aliases/legacy-v2");
         assertThat(jdbc.queryForObject(

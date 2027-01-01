@@ -22,15 +22,15 @@ Broker 在查询和释放时都复用本地提供方的进程登记存储，每�
 
 ### 释放围栏与重建
 
-只有 `idle` 条目提供释放操作。Serve 前门接受 1 至 1,024 个互不重复的精确绑定标识，将请求体限制在 128 KiB 内，并对畸形 JSON（400）或超限请求体（413）返回结构化 JSON 错误。其后的 loopback Java 路由依赖经过鉴权的代理，不单独设置请求体大小上限。界面逐项反馈已完成的结果，并将缺失结果视为未知。
+本地 `idle` 条目提供释放操作并可进入批量批次。`external: true` 的 external-workspace 条目在 Broker 绑定通过 `isIdleBinding` 校验时携带 `state: 'unknown'`、`canReleaseExternal: true` 且无 `pid`/`rssBytes`；界面用 `resources.remoteIdle` 标签（英文为 `Idle (remote)`，六种语言均已提供）将其标记为空闲，同时与本地 `Release all matching idle` 计数覆盖的行明确区分。不带 `canReleaseExternal` 的非空闲远程条目只读显示为 `Unknown`，不提供释放按钮，也绝不进入工作区或全局批量批次。释放远程条目会打开独立的 `resources.remoteRelease` 确认预览，不显示内存估算；确认后客户端只发送单元素请求 `ids: ["external/<binding>:<generation>"]`（服务端拒绝任何含 `external/` id 的多元素批量并返回 400），结果行按请求 wire id 精确查找回执，但使用目标自身的 `item.id`（去掉 `external/` 前缀）显示，方便与列表行和搜索对应。Serve 前门接受 1 至 1,024 个互不重复的精确绑定标识，将请求体限制在 128 KiB 内，并对畸形 JSON（400）或超限请求体（413）返回结构化 JSON 错误。其后的 loopback Java 路由依赖经过鉴权的代理，不单独设置请求体大小上限。界面逐项反馈已完成的结果，并将缺失结果视为未知。
 
-服务端要求绑定处于 READY、未排空、Session 隔离、提供方为 `local-process`，且本机 PID 与 Lease 校验一致。在 Session 根锁和绑定锁下，数据库再次确认工作区与会话仍活跃、已有的 Session head 全部处于 OPEN 且无需唤醒，并且不存在活跃 Turn、未结束的工具执行或终端持有、待完成操作、排队或已认领消息、暂存工作以及未释放的 Runtime Session。确认后原子标记为 DRAINING，再走现有持久化 Drain 协议停止。会话历史和工作区文件保留，下一轮对话会重新分配绑定。
+本地条目的服务端释放要求绑定处于 READY、未排空、Session 隔离、提供方为 `local-process`，且本机 PID 与 Lease 校验一致；外部空闲释放走 `RuntimeHarnessLifecycle.releaseIdleBinding`，它会剥离 `external/` 前缀、重新核对外部工作区绑定的 `isIdleBinding`，并拒绝带该前缀的非外部目标。在 Session 根锁和绑定锁下，数据库再次确认工作区与会话仍活跃、已有的 Session head 全部处于 OPEN 且无需唤醒，并且不存在活跃 Turn、未结束的工具执行或终端持有、待完成操作、排队或已认领消息、暂存工作以及未释放的 Runtime Session。确认后原子标记为 DRAINING，再走现有持久化 Drain 协议停止。会话历史和工作区文件保留，下一轮对话会重新分配绑定。
 
 物理 Worker 进程池中多个绑定共享进程时，只注销当前绑定的上下文。只有进程池记录剩余占用数为零后才回收物理进程；仍有活跃兄弟绑定则保持进程存活。恢复出的离线 Worker 使用带 `closeIfEmpty` 的注销协议。客户端输入不直接指定 PID。
 
 ## 风险与限制
 
-清单中的空闲状态只是提示，权威复查在 Drain 事务中完成。未知、忙碌以及工作区级共享资源会被跳过。内存估算使用采样 RSS，并在进程仍被其他绑定占用时排除该进程。服务端顺序处理整个批次，共用 50 秒等待时间，以便在前门 60 秒超时前返回部分结果。时间耗尽后停止提交新任务，已受理的 Drain 仍可能完成。同步检查可能延迟响应。自动回收和跨提供方释放不在本次范围内。
+清单中的空闲状态只是提示，权威复查在 Drain 事务中完成。本地未知、忙碌以及工作区级共享资源会被跳过；external-workspace 条目的清单 `state` 保持 `unknown`，空闲性由 Broker 的 `isIdleBinding` 检查给出（`canReleaseExternal`），非空闲远程条目保持只读。内存估算使用采样 RSS，并在进程仍被其他绑定占用时排除该进程。服务端顺序处理整个批次，共用 50 秒等待时间，以便在前门 60 秒超时前返回部分结果。时间耗尽后停止提交新任务，已受理的 Drain 仍可能完成。同步检查可能延迟响应。自动回收和跨提供方释放不在本次范围内。
 
 ## 验证与验收
 

@@ -179,7 +179,7 @@ public final class WorkspaceRuntimeResolver {
                     executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                             : externalDigest(session.toolProfile()),
                     externalIsolationClass(registered))
-                    .withLifecycleAuthority(lifecycle));
+                    .withLifecycleAuthority(lifecycle), registered.allowsGrep());
         }
         if (lifecycle == null && hook && "CLOSING".equals(session.status())) {
             authority.authorizeLegacyClose(session);
@@ -733,7 +733,10 @@ public final class WorkspaceRuntimeResolver {
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
     }
 
-    public record Resolved(ContextBinding binding, RuntimeScope scope) {
+    public record Resolved(ContextBinding binding, RuntimeScope scope, boolean grepSupported) {
+        public Resolved(ContextBinding binding, RuntimeScope scope) {
+            this(binding, scope, false);
+        }
     }
 
     private record Storage(String tenantId, String storageId) {

@@ -6,6 +6,7 @@
 
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ManagedWakeTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   AuthType,
@@ -34,6 +35,7 @@ import {
   clearReasoningRequestOverrides,
   isReasoningSelectionSupported,
 } from './support/acp-integration/model-configuration.js';
+import { HostedModelUnavailableError } from './hosted-agent-definition.js';
 
 export const HOSTED_DEEPSEEK_OFFICIAL_REASONING_EFFORTS: readonly ReasoningEffort[] =
   ['low', 'high', 'max'];
@@ -418,16 +420,28 @@ export function parseHostedModelSelection(
   };
 }
 
+/**
+ * The model a Turn was admitted with. A Turn this Harness started itself asks
+ * the Store, as {@link readHostedTurnSettings} does.
+ */
 export async function readHostedTurnModelSelection(
   session: ManagedSession,
   promptId: string,
+  readWakeSettings?: () => Promise<ManagedWakeTurnSettings>,
 ): Promise<HostedModelSelection | undefined> {
   const accepted = session.authority.findLastEvent(
     (event) =>
       event.kind === 'input.accepted' && event.payload['inputId'] === promptId,
   );
-  if (accepted?.payload['source'] !== 'hosted-harness') return undefined;
-  const rawRef = accepted?.payload['admissionRef'];
+  if (!accepted) return undefined;
+  if (accepted.payload['source'] !== 'hosted-harness') {
+    const settings = await readWakeSettings?.();
+    if (settings?.modelUnavailable) throw new HostedModelUnavailableError();
+    return settings?.modelSelection === undefined
+      ? undefined
+      : parseHostedModelSelection(settings.modelSelection);
+  }
+  const rawRef = accepted.payload['admissionRef'];
   if (rawRef === undefined) return undefined;
   const ref = assertManagedSessionDurableRef(
     rawRef,

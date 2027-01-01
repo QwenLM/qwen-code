@@ -55,6 +55,11 @@ export class ManagedLocalPersonalWorker {
     directory: string,
     private readonly cliEntry: string,
     launcherEnv: NodeJS.ProcessEnv,
+    private readonly broker?: {
+      internalUrl: string;
+      harnessToken: string;
+      isAlive: () => boolean;
+    },
   ) {
     this.home = path.join(directory, 'personal-worker');
     this.config = path.join(this.home, 'config.json');
@@ -176,6 +181,8 @@ export class ManagedLocalPersonalWorker {
           QWEN_HOME: this.home,
           QWEN_MANAGED_WORKER_IPC: args[0] === 'start' ? '1' : undefined,
         },
+        // The launcher drains the worker before forwarding termination.
+        detached: args[0] === 'start' && process.platform !== 'win32',
         stdio:
           args[0] === 'start'
             ? ['ignore', 'ignore', 'ignore', 'ipc']
@@ -306,7 +313,18 @@ export class ManagedLocalPersonalWorker {
     const closed = new Promise<void>((resolve) =>
       child.once('close', () => resolve()),
     );
-    const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
+    const timer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      if (process.platform !== 'win32' && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+          return;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+        }
+      }
+      child.kill('SIGKILL');
+    }, 5_000);
     try {
       child.kill('SIGTERM');
       await closed;
@@ -315,12 +333,20 @@ export class ManagedLocalPersonalWorker {
     }
   }
 
+  private async drainAndTerminate() {
+    try {
+      await this.drainFiles();
+    } finally {
+      await this.terminate();
+    }
+  }
+
   private async disable() {
     try {
       this.checkDirectory();
       rmSync(this.enabled, { force: true });
     } finally {
-      await this.terminate();
+      await this.drainAndTerminate();
     }
   }
 
@@ -333,17 +359,108 @@ export class ManagedLocalPersonalWorker {
 
   disconnect(): Promise<WorkerStatus> {
     return this.serialize(async () => {
-      await this.disable();
-      rmSync(this.config, { force: true });
+      try {
+        await this.disable();
+      } finally {
+        this.checkDirectory();
+        rmSync(this.config, { force: true });
+      }
       return this.status();
     });
+  }
+
+  private async drainFiles() {
+    const child = this.child;
+    const broker = this.broker;
+    if (!broker || !child?.connected) return;
+    const deadline = AbortSignal.timeout(50_000);
+    const requestSignal = () =>
+      AbortSignal.any([deadline, AbortSignal.timeout(10_000)]);
+    const leases = await new Promise<unknown[]>((resolve) => {
+      const finish = (items: unknown[]) => {
+        clearTimeout(timer);
+        child.off('message', receive);
+        resolve(items);
+      };
+      const receive = (message: unknown) => {
+        if (
+          message &&
+          typeof message === 'object' &&
+          'type' in message &&
+          message.type === 'worker.files' &&
+          'leases' in message &&
+          Array.isArray(message.leases)
+        )
+          finish(message.leases);
+      };
+      const timer = setTimeout(() => finish([]), 1000);
+      child.on('message', receive);
+      child.send('worker.listFiles', (error) => {
+        if (error) finish([]);
+      });
+    });
+    if (!leases.length || !child.connected || !broker.isAlive()) return;
+    const ops = `${broker.internalUrl}/internal/managed-ops/v1`;
+    const authorization = `Bearer ${broker.harnessToken}`;
+    const status = await fetch(`${ops}/status`, {
+      headers: { Authorization: authorization },
+      redirect: 'error',
+      cache: 'no-store',
+      signal: requestSignal(),
+    });
+    await status.body?.cancel();
+    if (!status.ok) {
+      throw new Error(
+        `Personal worker capability check failed (HTTP ${status.status}).`,
+      );
+    }
+    if (status.headers.get('X-Qwen-Personal-Files-Drain') !== '1') return;
+    let failure: Error | undefined;
+    for (const lease of leases) {
+      if (!lease || typeof lease !== 'object') continue;
+      const { storageId, leaseId, runtimeInstanceId } = lease as Record<
+        string,
+        unknown
+      >;
+      if (
+        ![storageId, leaseId, runtimeInstanceId].every(
+          (id) =>
+            typeof id === 'string' && id.length <= 2048 && id.trim() !== '',
+        )
+      )
+        continue;
+      if (deadline.aborted || !child.connected || !broker.isAlive()) {
+        failure ??= new Error('Personal worker drain was interrupted.');
+        break;
+      }
+      try {
+        const response = await fetch(`${ops}/resources/drain-personal-files`, {
+          method: 'POST',
+          redirect: 'error',
+          signal: requestSignal(),
+          headers: {
+            Authorization: authorization,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ storageId, leaseId, runtimeInstanceId }),
+        });
+        if (!response.ok)
+          failure ??= new Error(
+            `Personal worker drain failed (HTTP ${response.status}).`,
+          );
+        await response.body?.cancel();
+      } catch (error) {
+        failure ??= error instanceof Error ? error : new Error(String(error));
+      }
+    }
+    if (failure) throw failure;
   }
 
   close(): Promise<void> {
     if (!this.closed) {
       this.closed = true;
       this.pairing?.kill('SIGKILL');
-      this.queue = this.queue.then(() => this.terminate());
+      this.queue = this.queue.then(() => this.drainAndTerminate());
     }
     return this.queue;
   }

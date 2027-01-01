@@ -341,17 +341,13 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.drainHarnessReceipts(tenantId, harnessSessionId);
     }
 
-    public boolean supportsDrainedStop() {
-        return harnessLifecycle.supportsDrainedStop();
-    }
+    public boolean supportsDrainedStop() { return harnessLifecycle.supportsDrainedStop(); }
 
     public boolean supportsDrainedStopKind(String kind) {
         return harnessLifecycle.supportsDrainedStopKind(kind);
     }
 
-    public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
-        return harnessLifecycle.supportsDrainedStop(binding);
-    }
+    public boolean supportsDrainedStop(RuntimeBindingRecord binding) { return harnessLifecycle.supportsDrainedStop(binding); }
 
     public void requestHarnessDrain(String tenantId, String harnessSessionId) {
         harnessLifecycle.requestHarnessDrain(tenantId, harnessSessionId);
@@ -381,6 +377,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public boolean isIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.idleBinding(tenantId, bindingId, generation) != null; }
 
     public CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.releaseIdleBinding(tenantId, bindingId, generation); }
+
+    public CompletionStage<Boolean> drainPersonalFiles(String tenant, String storage, String lease, String runtime) {
+        return harnessLifecycle.drainPersonalFiles(tenant, storage, lease, runtime);
+    }
 
     public CompletionStage<RuntimeBindingRecord> warm(String harnessSessionId) {
         return warm(harnessSessionId, null);

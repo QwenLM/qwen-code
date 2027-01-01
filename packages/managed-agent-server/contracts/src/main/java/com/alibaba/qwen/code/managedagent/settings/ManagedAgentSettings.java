@@ -11,6 +11,10 @@ public interface ManagedAgentSettings {
         return false;
     }
 
+    public default boolean defaultWorkspaceSessionsToPrivate() {
+        return false;
+    }
+
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();
@@ -67,6 +71,8 @@ public interface ManagedAgentSettings {
     public ToolPublication getToolPublication();
     /** Null means session-resource OSS externalization and journal compaction are disabled. */
     public default SessionResources getSessionResources() { return null; }
+    /** Null means cloud-native JSONL Session import is disabled. */
+    public default SessionImport getSessionImport() { return null; }
     public Artifacts getArtifacts();
     /** Null means default deliverable settings apply. */
     public default Deliverables getDeliverables() { return null; }
@@ -104,6 +110,7 @@ public interface ManagedAgentSettings {
         public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
         /** Lets a Session hand a task to a Session of another Workspace. */
         public default boolean isCrossWorkspaceDelegationEnabled() { return false; }
+        public default boolean isSameWorkspaceWorktreeDelegationEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
          * Explicit switch for the external foreground-Shell profile. The full
@@ -170,6 +177,31 @@ public interface ManagedAgentSettings {
         public long getPackTargetBytes();
         public int getPackMaxTransactions();
         public Duration getDeletionGrace();
+    }
+    public interface SessionImport {
+        public static final long MAX_IMPORT_BYTES_CAP = 1024L * 1024L * 1024L;
+        public static final int MAX_HOT_JOURNAL_BYTES_CAP = 32 * 1024 * 1024;
+        public static final int MAX_HOT_JOURNAL_TURNS_CAP = 2_000;
+        public static final int MAX_RECORDS_CAP = 500_000;
+        public static final int MAX_LINE_BYTES_CAP = 16 * 1024 * 1024;
+
+        public boolean isEnabled();
+        public long getMaxImportBytes();
+        public long getSinglePutMaxBytes();
+        public Duration getUploadTtl();
+        public Duration getPresignTtl();
+        public Duration getSourcePresignTtl();
+        public int getPartSizeBytes();
+        public int getHotJournalMaxBytes();
+        public int getHotJournalMaxTurns();
+        public int getMaxRecords();
+        public int getMaxLineBytes();
+        public int getMaxConcurrentPerTenant();
+        public int getMaxAttempts();
+        public Duration getLeaseDuration();
+        public Duration getRetryDelay();
+        public Duration getStagingGcInterval();
+        public String getOssKeyPrefix();
     }
     public interface ManagedExtensions {
         public boolean isEnabled();
@@ -356,6 +388,9 @@ public interface ManagedAgentSettings {
         public int getMaxSlotsPerTick();
         public int getConcurrency();
         public int getScannerThreads();
+        public int getScannerQueueCapacity();
+        public int getScannerPagesPerScan();
+        public boolean isShardingEnabled();
     }
     public interface Channels {
         public boolean isEnabled();

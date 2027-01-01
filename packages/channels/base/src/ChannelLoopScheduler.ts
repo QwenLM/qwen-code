@@ -3,6 +3,7 @@ import type {
   ChannelLoopPatch,
   ChannelLoopStore,
 } from './ChannelLoopStore.js';
+import { sanitizeLogText } from './sanitize.js';
 
 const MAX_RESULT_PREVIEW_LENGTH = 500;
 const MAX_CONCURRENT_LOOP_FIRES = 5;
@@ -129,29 +130,42 @@ export class ChannelLoopScheduler {
     if (this.generation !== generation) {
       return;
     }
-    const dueJobs = jobs.filter(
-      (job) =>
-        job.enabled &&
-        this.channels.has(job.channelName) &&
-        !this.inFlightJobs.has(job.id) &&
-        this.isDue(job, now),
-    );
-    const availableSlots = MAX_CONCURRENT_LOOP_FIRES - this.inFlightJobs.size;
-    if (availableSlots <= 0) return;
-    for (const job of dueJobs.slice(0, availableSlots)) {
-      void this.fireOnce(job, now, generation);
-    }
-  }
+    const dueJobs: Array<{ job: ChannelLoop; dueAt: number }> = [];
+    for (const job of jobs) {
+      if (
+        !job.enabled ||
+        !this.channels.has(job.channelName) ||
+        this.inFlightJobs.has(job.id)
+      ) {
+        continue;
+      }
 
-  private isDue(job: ChannelLoop, now: Date): boolean {
-    try {
-      const after = new Date(lastAnchor(job));
-      return this.nextFireTime(job.cron, after).getTime() <= now.getTime();
-    } catch (err) {
+      try {
+        const after = new Date(lastAnchor(job));
+        const dueAt = this.nextFireTime(job.cron, after).getTime();
+        if (dueAt <= now.getTime()) {
+          dueJobs.push({ job, dueAt });
+        }
+      } catch (err) {
+        process.stderr.write(
+          `[scheduler] invalid cron for loop ${job.id}: ${err}\n`,
+        );
+      }
+    }
+
+    const availableSlots = MAX_CONCURRENT_LOOP_FIRES - this.inFlightJobs.size;
+    if (dueJobs.length > availableSlots) {
+      if (availableSlots > 0) {
+        dueJobs.sort((a, b) => a.dueAt - b.dueAt);
+      }
+      const deferred = dueJobs.slice(availableSlots);
+      const ids = deferred.map(({ job }) => sanitizeLogText(job.id, 128));
       process.stderr.write(
-        `[scheduler] invalid cron for loop ${job.id}: ${err}\n`,
+        `[scheduler] deferring ${deferred.length} of ${dueJobs.length} due loops (free slots ${availableSlots}/${MAX_CONCURRENT_LOOP_FIRES}): ${ids.join(', ')}\n`,
       );
-      return false;
+    }
+    for (const { job } of dueJobs.slice(0, availableSlots)) {
+      void this.fireOnce(job, now, generation);
     }
   }
 

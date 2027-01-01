@@ -107,6 +107,7 @@ import {
   cleanupRemovedSessionFiles,
   createSessionDeleteBatchContext,
   PROMPT_LEDGER_SUFFIX,
+  ReportDraftCleanupError,
   unlinkFileIfPresent,
   type SessionDeleteBatchContext,
 } from './session-delete-cleanup.js';
@@ -4942,10 +4943,17 @@ export class SessionService {
     sessionId: string,
     options: RemoveSessionOptions = {},
   ): Promise<boolean> {
-    const removed = await this.removeSessionTranscripts(sessionId, options);
+    const removed = await this.removeSessionTranscripts(
+      sessionId,
+      options,
+    ).catch((error: unknown) => {
+      if (error instanceof ReportDraftCleanupError) return error;
+      throw error;
+    });
     if (removed) {
       await this.cleanupRemovedSessionMetadata(sessionId, options, false);
     }
+    if (removed instanceof ReportDraftCleanupError) throw removed;
     return removed;
   }
 
@@ -5043,8 +5051,15 @@ export class SessionService {
     sessionId: string,
     options: RemoveSessionOptions = {},
   ): Promise<void> {
-    await this.cleanupRemovedSessionFiles(sessionId, options);
+    const reportError = await this.cleanupRemovedSessionFiles(
+      sessionId,
+      options,
+    ).catch((error: unknown) => {
+      if (error instanceof ReportDraftCleanupError) return error;
+      throw error;
+    });
     await this.cleanupRemovedSessionMetadata(sessionId, options, true);
+    if (reportError) throw reportError;
   }
 
   async cleanupRemovedSessionStateForLifecycle(
@@ -5065,12 +5080,18 @@ export class SessionService {
       for (const parent of parents) {
         await assertDurableDirectoryHandle(parent);
       }
-      await this.cleanupRemovedSessionFiles(sessionId, options);
-      await this.cleanupRemovedSessionMetadata(sessionId, options, true);
+      const reportError = await this.cleanupRemovedSessionState(
+        sessionId,
+        options,
+      ).catch((error: unknown) => {
+        if (error instanceof ReportDraftCleanupError) return error;
+        throw error;
+      });
       (options.assertCleanupOwned ?? options.assertCanMutate)?.();
       for (const parent of parents) {
         await syncDurableDirectory(parent);
       }
+      if (reportError) throw reportError;
     } finally {
       await Promise.all(
         parents.map((parent) => parent.handle.close().catch(() => undefined)),
@@ -6338,9 +6359,15 @@ export class SessionService {
       if (outcome.ok) (outcome.value ? removed : notFound).push(sessionId);
       else errors.push({ sessionId, error: outcome.error });
     }
-    if (removed.length > 0) {
-      await this.archiveMeta.delMany(removed);
-      await this.removeSessionOrganizations(removed);
+    const committed = uniqueSessionIds.filter((_id, index) => {
+      const outcome = outcomes[index]!;
+      return outcome.ok
+        ? outcome.value
+        : outcome.error instanceof ReportDraftCleanupError;
+    });
+    if (committed.length > 0) {
+      await this.archiveMeta.delMany(committed);
+      await this.removeSessionOrganizations(committed);
     }
     return { removed, notFound, errors };
   }

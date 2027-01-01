@@ -26,6 +26,17 @@ export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
 }
 
+export function selectStackMemberDeliveryPr(
+  prs: readonly DaemonSessionPrInfo[] | undefined,
+): DaemonSessionPrInfo | undefined {
+  if (!Array.isArray(prs)) return undefined;
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i];
+    if (pr && isDelivery(pr)) return pr;
+  }
+  return undefined;
+}
+
 function isSessionRow(value: unknown): value is DaemonSessionSummary {
   return Boolean(
     value &&

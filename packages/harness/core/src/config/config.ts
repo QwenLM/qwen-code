@@ -4536,6 +4536,9 @@ export class Config implements AgentLoopContext {
     signal: AbortSignal,
   ) => Promise<void>;
 
+  /** Host hook of this session; subagents share it through this Config. */
+  beforeInterTurnDrain?: import('../core/query-params.js').BeforeInterTurnDrain;
+
   // ── Pull-mode model policy（SDK headless 会话） ──
   // 独立辅助请求仍读取回调；query 通过 manager 内绑定的策略执行。
   private _getModelPolicy?: import('@qwen-code/core').GetModelPolicyCallback;
@@ -8338,6 +8341,7 @@ export class Config implements AgentLoopContext {
     this.skillSettingsUnsubscribe = undefined;
     this.modelSelectionController?.abort();
     this.prepareMainModelRequest = undefined;
+    this.beforeInterTurnDrain = undefined;
     this.preparePendingSessionTools = undefined;
     this.disposeToolExecution();
     try {

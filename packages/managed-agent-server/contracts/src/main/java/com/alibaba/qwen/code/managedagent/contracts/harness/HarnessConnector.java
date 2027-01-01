@@ -49,11 +49,15 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsCrossWorkspaceDelegation() { return false; }
 
+    public default boolean supportsSameWorkspaceWorktreeDelegation() { return false; }
+
     public default boolean supportsAutoApproval() { return false; }
 
     public default boolean supportsPermissionRules() { return false; }
 
     public default boolean supportsAgentDefinitionApprovalSelection() { return false; }
+
+    public default boolean supportsExternalShellApprovalSelection() { return false; }
 
     public default boolean supportsModelSelection() { return false; }
 

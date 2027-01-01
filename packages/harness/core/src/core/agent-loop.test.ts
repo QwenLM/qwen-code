@@ -97,6 +97,7 @@ import { CustomModelSelector } from '../provider/impl/customModelSelector.js';
 import { CustomProviderConfig } from '../provider/impl/customProviderConfig.js';
 import { OPENAI_CHAT_COMPLETIONS } from '../provider/transport/modelProtocol.js';
 import { ModelNotFoundError } from '../utils/httpErrors.js';
+import { createUserAbortError } from '../utils/errors.js';
 import type { CompressOptions } from '../compression-v2/pipeline.js';
 import type { ModelStreamRequest } from '../provider/modelStreamRequest.js';
 import type { ModelSelectContext } from '../provider/model/modelSelectContext.js';
@@ -235,6 +236,7 @@ vi.mock('./query-turn.js', async (importOriginal) => {
 // ---------------------------------------------------------------------------
 
 import { createQueryEventBus, query, type QueryParams } from './agent-loop.js';
+import type { BeforeInterTurnDrain } from './query-params.js';
 import { runForkedAgent } from './forkedAgent.js';
 import {
   READ_FILE_TOOL_NAME,
@@ -12120,6 +12122,210 @@ Break the remaining work into smaller pieces and continue until the original tas
         );
         expect(request.match(/# Environment\\n/g)).toHaveLength(1);
       });
+    });
+  });
+
+  describe('beforeInterTurnDrain', () => {
+    const marker = 'PULLED_MESSAGE_MARKER';
+
+    function runTools(
+      beforeInterTurnDrain: BeforeInterTurnDrain | undefined,
+      options: {
+        batches?: string[][];
+        denied?: boolean;
+        query?: Partial<QueryTestOptions>;
+      } = {},
+    ) {
+      for (const ids of options.batches ?? [['tool-1']]) {
+        mockStreamTurns.push(
+          makeParallelToolUseStreamEvents(
+            ids.map((id) => ({
+              id,
+              name: READ_FILE_TOOL_NAME,
+              input: { file_path: `/workspace/${id}.ts` },
+            })),
+          ),
+        );
+      }
+      mockStreamTurns.push(makeTextStreamEvents('Done'));
+      mockFetch.mockResolvedValue(mockOkResponse());
+      const toolBridge = createMockToolBridge(async (blocks) => ({
+        toolResults: blocks.map((block) => ({
+          type: 'tool_result' as const,
+          tool_use_id: block.id,
+          content: options.denied ? REJECT_MESSAGE : 'File read.',
+          is_error: options.denied === true,
+        })),
+        allMessages: [],
+        ...(options.denied
+          ? {
+              permissionDenials: blocks.map((block) => ({
+                tool_name: block.name,
+                tool_use_id: block.id,
+                tool_input: block.input,
+                message: REJECT_MESSAGE,
+              })),
+            }
+          : {}),
+      }));
+      return drain(
+        queryT({
+          prompt: 'Read the files',
+          model: 'test-model',
+          promptId: 'before-inter-turn-drain',
+          toolBridge,
+          attachmentCtx: createAttachmentContext('/workspace'),
+          config: Object.assign(
+            makeFakeConfig(),
+            testRequestConfig(),
+            { beforeInterTurnDrain },
+          ),
+          ...options.query,
+        }),
+      );
+    }
+
+    const requestTexts = () =>
+      mockInferenceRequests.map((request) =>
+        JSON.stringify((request as ModelStreamRequest).prompt.messages),
+      );
+
+    it('delivers a message queued by the hook once, in the very next request', async () => {
+      let pulled = false;
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {
+        if (pulled) return;
+        pulled = true;
+        await Promise.resolve();
+        enqueue({
+          prompt: marker,
+          commandMode: 'prompt',
+          priority: 'next',
+          sessionId: 'test-session',
+          uuid: 'pulled-message',
+        });
+      });
+
+      const { events, terminal } = await runTools(hook, {
+        batches: [['first'], ['second']],
+      });
+
+      expect(terminal.reason).toBe('end_turn');
+      const requests = requestTexts();
+      expect(requests).toHaveLength(3);
+      expect(requests[0]).not.toContain(marker);
+      expect(requests[1].split(marker)).toHaveLength(2);
+      // Still in history, but not injected a second time.
+      expect(requests[2].split(marker)).toHaveLength(2);
+      expect(hook).toHaveBeenCalledTimes(2);
+      expect(getCommandQueue()).toHaveLength(0);
+      expect(
+        events.filter(
+          (event) =>
+            event.type === 'command_lifecycle' &&
+            event.uuid === 'pulled-message',
+        ),
+      ).toMatchObject([{ state: 'started' }, { state: 'completed' }]);
+    });
+
+    it('runs once for a parallel tool batch and never before the first request', async () => {
+      const requestsBefore: number[] = [];
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {
+        requestsBefore.push(mockInferenceRequests.length);
+      });
+
+      await runTools(hook, { batches: [['a', 'b', 'c']] });
+
+      expect(requestsBefore).toEqual([1]);
+      expect(hook).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'test-session',
+        isSubagent: false,
+        signal: expect.any(AbortSignal),
+      });
+    });
+
+    it('does not run in a turn without tools', async () => {
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {});
+
+      await runTools(hook, { batches: [] });
+
+      expect(mockInferenceRequests).toHaveLength(1);
+      expect(hook).not.toHaveBeenCalled();
+    });
+
+    it('still runs when every tool of the batch was denied', async () => {
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {});
+
+      const { events, terminal } = await runTools(hook, {
+        batches: [['a', 'b']],
+        denied: true,
+      });
+
+      expect(events.filter(isPermissionDeniedEvent)).toHaveLength(2);
+      expect(terminal.reason).toBe('end_turn');
+      expect(hook).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells a subagent apart from the session it shares an id with', async () => {
+      const hook = vi.fn<BeforeInterTurnDrain>(async () => {});
+
+      await runTools(hook, { query: { isSubagent: true, agentId: 'agent-1' } });
+
+      expect(hook).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'test-session',
+        isSubagent: true,
+        agentId: 'agent-1',
+        signal: expect.any(AbortSignal),
+      });
+    });
+
+    it.each([
+      ['rejects', async () => Promise.reject(new Error('pull failed'))],
+      [
+        'throws synchronously',
+        () => {
+          throw new Error('pull failed');
+        },
+      ],
+    ] satisfies Array<[string, BeforeInterTurnDrain]>)(
+      'finishes the turn normally when the hook %s',
+      async (_name, hook) => {
+        const { terminal } = await runTools(hook);
+
+        expect(terminal.reason).toBe('end_turn');
+        expect(terminal.error).toBeUndefined();
+        expect(mockInferenceRequests).toHaveLength(2);
+      },
+    );
+
+    it('stops waiting and ends as aborted when the turn is cancelled', async () => {
+      const controller = new AbortController();
+      let scopeSignal: AbortSignal | undefined;
+      const hook: BeforeInterTurnDrain = ({ signal }) => {
+        scopeSignal = signal;
+        // Queued before the cancel: it must stay queued, not be consumed.
+        enqueue({
+          prompt: marker,
+          commandMode: 'prompt',
+          priority: 'next',
+          sessionId: 'test-session',
+          uuid: 'pulled-message',
+        });
+        queueMicrotask(() => controller.abort(createUserAbortError()));
+        return new Promise<void>(() => {});
+      };
+
+      const { events, terminal } = await runTools(hook, {
+        query: { signal: controller.signal },
+      });
+
+      expect(terminal).toMatchObject({
+        reason: 'abort',
+        abortKind: 'aborted_streaming',
+      });
+      expect(scopeSignal?.aborted).toBe(true);
+      expect(mockInferenceRequests).toHaveLength(1);
+      expect(getCommandQueue()).toHaveLength(1);
+      expect(JSON.stringify(events)).not.toContain(marker);
     });
   });
 

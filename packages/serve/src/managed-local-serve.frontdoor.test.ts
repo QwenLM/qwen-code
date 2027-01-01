@@ -375,12 +375,23 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
       baseEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
     ).toBeUndefined();
     expect(
+      baseEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+    ).toBeUndefined();
+    expect(
       JSON.parse(baseEnv['SPRING_APPLICATION_JSON']!) as Record<
         string,
         unknown
       >,
     ).not.toHaveProperty(
       'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled',
+    );
+    expect(
+      JSON.parse(baseEnv['SPRING_APPLICATION_JSON']!) as Record<
+        string,
+        unknown
+      >,
+    ).not.toHaveProperty(
+      'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled',
     );
 
     const companionEnv = managedLocalJavaEnvironment(
@@ -401,12 +412,16 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
       companionEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
     ).toBe('true');
     expect(
+      companionEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+    ).toBe('true');
+    expect(
       JSON.parse(companionEnv['SPRING_APPLICATION_JSON']!) as Record<
         string,
         unknown
       >,
     ).toMatchObject({
       'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+      'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
     });
   });
 });
@@ -636,6 +651,12 @@ describe('runManagedLocalServe front-door parity', () => {
             );
           expect(instructions[0]).toContain('qwen serve --managed --team');
           expect(instructions[0]).toContain('--managed-data-dir');
+          expect(mocks.startWeb.mock.calls[0]![0].teamAuth).toEqual(
+            expect.objectContaining({
+              resolve: expect.any(Function),
+              router: expect.anything(),
+            }),
+          );
         }
         expect(mocks.startWeb.mock.calls[0]?.[0]).toMatchObject({
           team,
@@ -1586,6 +1607,9 @@ describe('runManagedLocalServe front-door parity', () => {
       expect(
         javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
       ).toBe('true');
+      expect(
+        javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+      ).toBe('true');
       expect(javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL']).toBe(
         'http://127.0.0.1:18881',
       );
@@ -1596,6 +1620,7 @@ describe('runManagedLocalServe front-door parity', () => {
         >,
       ).toMatchObject({
         'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+        'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
       });
 
       const managedLocalWeb = mocks.startWeb.mock.calls[0]?.[1] as {
@@ -1701,6 +1726,8 @@ describe('runManagedLocalServe front-door parity', () => {
       ) as Record<string, unknown>;
       expect(springJson).toMatchObject({
         'qwen.managed-agent.harness.external-workspace-shell-enabled': true,
+        'qwen.managed-agent.runtime-broker.external-user-shell': false,
+        'qwen.managed-agent.runtime-broker.external-web-terminal': false,
         'qwen.managed-agent.tool-publication.enabled': true,
         'qwen.managed-agent.object-storage.enabled': false,
       });
@@ -2079,6 +2106,9 @@ describe('runManagedLocalServe front-door parity', () => {
       expect(
         javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
       ).toBe('true');
+      expect(
+        javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+      ).toBe('true');
       expect(javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL']).toBe(
         'http://127.0.0.1:18781',
       );
@@ -2089,6 +2119,7 @@ describe('runManagedLocalServe front-door parity', () => {
         >,
       ).toMatchObject({
         'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+        'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
       });
       for (const call of mocks.spawn.mock.calls) {
         const childEnv = (call[2] as { env?: NodeJS.ProcessEnv } | undefined)
@@ -2124,7 +2155,13 @@ describe('runManagedLocalServe front-door parity', () => {
         (call) => call[2].env.WORKER_GATEWAY_PUBLIC_PORT,
       )!;
       const web = mocks.startWeb.mock.calls[0]![1].managedLocalWeb;
+      const broker = web.personalWorker.controller['broker'];
       if (isOfficial) {
+        expect(broker).toMatchObject({
+          internalUrl: 'http://127.0.0.1:5011',
+          harnessToken: sampleState().harnessToken,
+        });
+        expect(broker.isAlive()).toBe(true);
         expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBe(
           'http://127.0.0.1:5011',
         );
@@ -2171,6 +2208,7 @@ describe('runManagedLocalServe front-door parity', () => {
           'same-origin Worker management is disabled',
         );
       } else {
+        expect(broker).toBeUndefined();
         expect(
           gateway[2].env.WORKER_GATEWAY_JAVA_OPERATOR_TOKEN,
         ).toBeUndefined();
@@ -2192,6 +2230,7 @@ describe('runManagedLocalServe front-door parity', () => {
       const workerGatewayChild = getWorkerGatewayChild();
       expect(workerGatewayChild).toBeDefined();
       await handle.close();
+      if (isOfficial) expect(broker.isAlive()).toBe(false);
       expect(
         workerGatewayChild!.kill as unknown as ReturnType<typeof vi.fn>,
       ).toHaveBeenCalled();

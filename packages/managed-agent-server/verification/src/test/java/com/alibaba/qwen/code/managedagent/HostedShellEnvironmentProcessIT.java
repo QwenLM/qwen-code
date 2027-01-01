@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -52,7 +53,7 @@ import static org.awaitility.Awaitility.await;
  * The Session and Turn settings of a host across the real Managed Agent
  * Server, the packaged Hosted Harness and its Runtime Worker: each command
  * prints the environment its own process received, and the model requests show
- * the additional instructions and the Skills.
+ * the additional instructions, the Skills and the Workspace rules.
  */
 class HostedShellEnvironmentProcessIT {
     private static final String TOKEN = "hosted-shell-environment";
@@ -244,6 +245,86 @@ class HostedShellEnvironmentProcessIT {
         assertThat(childRequests.toString()).contains(REFUSED).doesNotContain("LISTED_", "LOADED_");
     }
 
+    @Test
+    @Timeout(180)
+    void eachSessionFollowsTheWorkspaceRulesItStartedWith() throws Exception {
+        boot(false);
+        Files.writeString(child.resolve("README.md"), "readme\n".repeat(2000));
+        Path queries = Files.createDirectory(child.resolve("queries"));
+        Files.writeString(queries.resolve("report.sql"), "select 1");
+        Files.writeString(queries.resolve("other.sql"), "select 2");
+
+        syncRules(null, "ONE");
+        String first = create("first", Map.of(), "HOST_TEXT");
+        assertRules(first, "FILES_FIRST", null, List.of("BASE_ONE", "BASE_ONE", "BASE_ONE SQL_ONE", "BASE_ONE SQL_ONE"));
+        String second = create("second", Map.of(), "");
+        assertRules(second, "FILES_README", null, List.of("BASE_ONE", "BASE_ONE"));
+
+        // A sync reaches only the Sessions that start after it.
+        syncRules(1L, "TWO");
+        compact(first);
+        assertRules(first, "FILES_LATER", "TURN_TEXT", List.of("BASE_ONE SQL_ONE", "BASE_ONE SQL_ONE"));
+        assertThat(modelRequests.getLast().toString()).contains("SUMMARY").doesNotContain("report.sql");
+        String third = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", WORKSPACE, "cwd_relative", "child/queries")), "third", 202)
+                .path("id").asText();
+        assertRules(third, "FILES_NESTED", null, List.of("BASE_TWO", "BASE_TWO SQL_TWO"));
+
+        // Another Harness has the rules that were active, and activates more for the Session that had none.
+        stopHarness();
+        startHarness("environment-harness-2");
+        assertRules(first, "FILES_MOVED", "", List.of("BASE_ONE SQL_ONE", "BASE_ONE SQL_ONE"));
+        assertRules(second, "FILES_FIRST", null, List.of("BASE_ONE", "BASE_ONE", "BASE_ONE SQL_ONE", "BASE_ONE SQL_ONE"));
+
+        // Without rules there is no text about them.
+        syncRules(2L, null);
+        assertRules(create("fourth", Map.of(), ""), "FILES_NONE", null, List.of("", "", "", ""));
+        assertThat(modelRequests.getLast().toString()).doesNotContain("Rule from", "Rules not");
+    }
+
+    private void syncRules(Long expectedRevision, String version) throws Exception {
+        Map<String, Object> body = new HashMap<>(Map.of("ruleFiles", version == null ? List.of() : List.of(
+                Map.of("name", ".qwen/rules/data/sql.md",
+                        "text", "---\npaths: ['child/queries/**/*.sql']\n---\nMARK_SQL_" + version),
+                Map.of("name", ".qwen/rules/base.md", "text", "MARK_BASE_" + version))));
+        body.put("expectedRevision", expectedRevision);
+        HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/internal/managed-workspaces/v1/workspaces/" + WORKSPACE + "/rules"))
+                .header("X-Qwen-Tenant-Id", tenant).header("Authorization", "Bearer " + TOKEN)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+    }
+
+    /** Runs one Turn; each of its model requests has exactly these rules, in this order and before the host's text. */
+    private void assertRules(String session, String marker, String instructions, List<String> expected)
+            throws Exception {
+        int before = modelRequests.size();
+        awaitCompleted(session, submit(session, marker + session, marker, null, instructions));
+        assertThat(rules(before)).as(marker).isEqualTo(expected);
+        assertThat(modelRequests.subList(before, modelRequests.size()).toString())
+                .doesNotContainPattern("(HOST|TURN)_TEXT[^\"]*MARK_");
+    }
+
+    /** The rules in each model request from this one on. */
+    private List<String> rules(int from) {
+        return modelRequests.subList(from, modelRequests.size()).stream()
+                .map(request -> Pattern.compile("(?<=MARK_)[A-Z]+_[A-Z]+").matcher(request.toString()).results()
+                        .map(MatchResult::group).collect(Collectors.joining(" "))).toList();
+    }
+
+    /** Replaces the whole conversation, with its tool calls, by a summary. */
+    private void compact(String session) throws Exception {
+        String route = "/v1/agents/sessions/" + session;
+        String operation = request("POST", route + "/compress", Map.of("expected_compaction_revision", 0), "compact", 202)
+                .path("id").asText();
+        JsonNode done = await().atMost(Duration.ofSeconds(60)).until(
+                () -> request("GET", route + "/operations/" + operation, null, null, 200),
+                state -> "completed".equals(state.path("status").asText()));
+        assertThat(done.path("outcome").asText()).isEqualTo("compressed");
+    }
+
     private void assertSkills(String session, String marker, List<String> disabled, List<String> expected)
             throws Exception {
         awaitCompleted(session, submitSkills(session, marker, disabled));
@@ -398,7 +479,8 @@ class HostedShellEnvironmentProcessIT {
                 String text = message.path("content").toString();
                 for (String marker : List.of("A1", "A2", "A3", "A4", "A6", "A8", "B1", "B2", BACKGROUND, HELD, MOVED,
                         "SKILLS_OFF", "SKILLS_ON", "SKILLS_WAIT", "SKILLS_BACK", "SKILLS_ONE", "SKILLS_NEXT",
-                        "SKILLS_PARENT", "SKILLS_CHILD")) {
+                        "SKILLS_PARENT", "SKILLS_CHILD", "FILES_FIRST", "FILES_README", "FILES_LATER", "FILES_NESTED",
+                        "FILES_MOVED", "FILES_NONE")) {
                     if (text.contains(marker)) {
                         found = marker;
                     }
@@ -428,9 +510,18 @@ class HostedShellEnvironmentProcessIT {
                     Map.<String, Object>of("description", "use the Skills", "prompt", "SKILLS_CHILD",
                             "run_in_background", false)));
             case "SKILLS_CHILD" -> List.of(review);
+            case "FILES_README" -> List.of(read("README.md"));
+            case "FILES_LATER", "FILES_MOVED" -> List.of(read("queries/other.sql"));
+            case "FILES_NESTED" -> List.of(read("report.sql"));
+            case "FILES_FIRST", "FILES_NONE" ->
+                    List.of(read("README.md"), read("queries/report.sql"), read("queries/other.sql"));
             default -> marker.startsWith("SKILLS_") ? List.of(review, export) : List.of(shell);
         };
         return round < rounds.size() ? rounds.get(round) : null;
+    }
+
+    private static Map.Entry<String, Map<String, Object>> read(String path) {
+        return Map.entry("read_file", Map.of("file_path", path));
     }
 
     private void respondToModel(HttpExchange exchange) throws IOException {
@@ -438,7 +529,8 @@ class HostedShellEnvironmentProcessIT {
             JsonNode body = json.readTree(exchange.getRequestBody());
             modelRequests.add(body);
             JsonNode messages = body.path("messages");
-            var call = call(messages);
+            boolean compaction = messages.path(messages.size() - 1).path("content").toString().contains("state_snapshot");
+            var call = compaction ? null : call(messages);
             var chunk = json.createObjectNode().put("id", "environment").put("object", "chat.completion.chunk")
                     .put("created", 0).put("model", "environment-model");
             var choice = chunk.putArray("choices").addObject().put("index", 0);
@@ -448,7 +540,7 @@ class HostedShellEnvironmentProcessIT {
                         .put("type", "function").putObject("function").put("name", call.getKey())
                         .put("arguments", json.writeValueAsString(call.getValue()));
             } else {
-                delta.put("content", "done");
+                delta.put("content", compaction ? "<state_snapshot>SUMMARY</state_snapshot>" : "done");
             }
             choice.putNull("finish_reason");
             String start = "data: " + json.writeValueAsString(chunk) + "\n\n";
@@ -566,6 +658,8 @@ class HostedShellEnvironmentProcessIT {
     private void startHarness(String instance) throws Exception {
         Path home = Files.createDirectories(temporary.resolve("home-" + instance));
         Path config = Files.createDirectories(home.resolve(".qwen"));
+        // The rules on the disk of a Harness belong to no tenant.
+        Files.writeString(Files.createDirectories(config.resolve("rules")).resolve("own.md"), "MARK_HARNESS_OWN");
         Path runtime = temporary.resolve("runtime-" + instance);
         Path healthFile = runtime.resolve("hosted-harness-health.json");
         Files.writeString(config.resolve("settings.json"), json.writeValueAsString(Map.of(

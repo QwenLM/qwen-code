@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  isPrivateWorkspaceSegment,
   readWorkspaceFiles,
   sessionWorkspaceFileScope,
   type SessionWorkspaceFileScope,
@@ -409,9 +410,9 @@ describe('Managed Workspace file snapshots', () => {
       await fs.mkdir(dir, { recursive: true });
       await fs.writeFile(path.join(dir, 'QWEN.md'), `rule-${i}`);
     }
-    const capped = (await request('instructions', {
-      recursive: true,
-    })) as { truncated: boolean };
+    const capped = (await request('instructions', { recursive: true })) as {
+      truncated: boolean;
+    };
     expect(capped.truncated).toBe(true);
   });
 
@@ -771,5 +772,19 @@ describe('Managed Workspace file snapshots', () => {
         spy.mockRestore();
       }
     }
+  });
+});
+
+describe('private segment rules', () => {
+  it('rejects win32-normalized aliases of private segments', () => {
+    const aliases =
+      '.git|.GIT|.git.|.git |.git:stream|.git.:stream|.git :stream|.qwen-child-workspaces.:stream|GIT~1|git~7|.qwen-child-workspaces.|.qwen-managed-x:y';
+    for (const segment of aliases.split('|'))
+      expect(isPrivateWorkspaceSegment(segment, 'win32')).toBe(true);
+    for (const segment of ['file.txt', 'git~1.txt', '.gitignore'])
+      expect(isPrivateWorkspaceSegment(segment, 'win32')).toBe(false);
+    expect(isPrivateWorkspaceSegment('.git', 'darwin')).toBe(true);
+    expect(isPrivateWorkspaceSegment('.git.', 'darwin')).toBe(false);
+    expect(isPrivateWorkspaceSegment('.qwen-managed-x', 'linux')).toBe(true);
   });
 });

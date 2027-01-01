@@ -170,7 +170,11 @@ export interface EventInboxPanelProps {
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
-  ) => void;
+    options?: {
+      historyMode?: 'replace';
+      onRestoreAccepted?: () => void;
+    },
+  ) => Promise<void> | void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
   ) => Promise<boolean | void> | boolean | void;
@@ -183,6 +187,7 @@ export interface EventInboxPanelProps {
   sideSessionHost?: EventInboxSideSessionHost;
   initialFocusRef?: Ref<HTMLHeadingElement>;
   onSettingsDirtyChange?: (dirty: boolean) => void;
+  onOpenModelSettings?: () => void;
 }
 
 function isInboxRoute(basePath: string | undefined) {
@@ -206,6 +211,7 @@ export function EventInboxPanel({
   sideSessionHost,
   initialFocusRef,
   onSettingsDirtyChange,
+  onOpenModelSettings,
 }: EventInboxPanelProps) {
   const { t } = useI18n();
   const portalRoot = useWebShellPortalRoot();
@@ -1565,6 +1571,7 @@ export function EventInboxPanel({
             onViewContextChange={handleViewContextChange}
             onStatusChange={setSchedulerStatus}
             onSettingsDirtyChange={setSettingsDirty}
+            onOpenModelSettings={onOpenModelSettings}
             settingsResetToken={settingsResetToken}
             manualTrigger={manualTrigger}
             manualHandoff={manualHandoff}
@@ -1605,7 +1612,8 @@ export function EventInboxPanel({
                       onClick={() => {
                         if (watches?.openPrLinks)
                           watches.openPrLinks(entry.watch.url);
-                        else void watches?.openWatch(entry);
+                        else
+                          void watches?.openWatch(entry).catch(() => undefined);
                       }}
                     >
                       {t('eventInbox.home.watches')} · {entry.needsHumanCount} ·{' '}

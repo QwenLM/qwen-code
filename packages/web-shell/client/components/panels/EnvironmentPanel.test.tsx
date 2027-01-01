@@ -1997,4 +1997,19 @@ describe('EnvironmentPanel sub-sessions', () => {
 
     expect(subSessionRows(view)[0]?.disabled).toBe(true);
   });
+
+  it('exposes the Session Overview shortcut in the sub-sessions header when available', () => {
+    const onOpenSubSessionsOverview = vi.fn();
+    const view = mount({
+      subSessions: [launch()],
+      onOpenSubSessionsOverview,
+    });
+
+    const button = view.querySelector<HTMLButtonElement>(
+      '[data-testid="environment-sub-sessions-open-overview"]',
+    );
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onOpenSubSessionsOverview).toHaveBeenCalledWith(button);
+  });
 });

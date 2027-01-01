@@ -1460,11 +1460,17 @@ button.livePendingSession:hover {
   --more-indent: 44px;
 }
 
+.compactTreeRow + .showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 30px;
+}
+
 .selectionRow + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 60px;
 }
 
 .sessionRow {
+  /* A portaled switcher can be narrower than the expanded sidebar. */
+  --pr-spacing: clamp(0px, var(--expanded-sidebar-width, 320px) - 320px, 2px);
   position: relative;
   flex: 0 0 auto;
   display: flex;
@@ -1860,10 +1866,11 @@ button.livePendingSession:hover {
   --sidebar-row-surface: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
-  width: min(
+  --expanded-sidebar-width: min(
     var(--collapsed-session-popover-width, 260px),
     var(--radix-popover-content-available-width, 420px)
   );
+  width: var(--expanded-sidebar-width);
   max-width: var(--radix-popover-content-available-width, 420px);
   max-height: min(70vh, var(--radix-popover-content-available-height, 70vh));
   display: flex;
@@ -2086,6 +2093,37 @@ button.livePendingSession:hover {
 /* Let sidebarPulse's 18px box-shadow halo fade round past the 14px icon slot. */
 .sessionDetailsRow .sessionDetailsStatusDot {
   overflow: visible;
+}
+
+.sessionDetailsRow .sessionDetailsStackMember {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.sessionDetailsRow .sessionDetailsStackMember svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
+.sessionDetailsRow .sessionDetailsStackSignalDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+  overflow: visible;
+}
+
+.sessionDetailsStackSignalDanger {
+  background: var(--destructive, #ef4444);
+}
+
+.sessionDetailsStackSignalWarning {
+  background: var(--warning-color, #f59e0b);
 }
 
 /* Match the session-row badge text: neutral muted tone, not the global link
@@ -2448,10 +2486,6 @@ button.livePendingSession:hover {
   );
 }
 
-.sessionStatusDotRunning svg {
-  animation: sidebarSpin 1.15s linear infinite;
-}
-
 /* Backoff waits stay static so concurrent retrying rows do not compete with
    the running spinner for motion attention. */
 .sessionStatusDotRetrying {
@@ -2767,7 +2801,8 @@ button.livePendingSession:hover {
     animation: none;
   }
 
-  .sessionRow .sessionStatusShape svg {
+  .sessionRow .sessionStatusShape svg,
+  .sessionStatusDotRunning svg {
     animation: none;
   }
 }
@@ -4715,8 +4750,27 @@ button.livePendingSession:hover {
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
-  color: var(--warning-color);
-  background: color-mix(in srgb, var(--warning-color) 15%, transparent);
+  color: color-mix(
+    in srgb,
+    var(--session-background-color) 45%,
+    var(--sidebar-foreground)
+  );
+  background: color-mix(
+    in srgb,
+    var(--session-background-color) 10%,
+    transparent
+  );
+}
+
+.sessionRow > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {
+  margin-inline-end: var(--pr-spacing);
+}
+
+.sessionRow
+  > .sessionBackgroundTag
+  + [data-web-shell-pr-badge]
+  [data-web-shell-pr-attention] {
+  padding-inline-start: calc(3px + var(--pr-spacing));
 }
 
 .sessionBackgroundTagConcurrent {
@@ -4724,10 +4778,11 @@ button.livePendingSession:hover {
   background: var(--sidebar-accent);
 }
 
-/* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on
-   the background dot must not hide the always-visible row actions. */
+/* Keep the focus guard at zero specificity so the drawer's always-visible
+   actions still win on narrow desktops with a mouse. */
 @media (hover: hover) and (pointer: fine) {
-  .sessionRow:has(.sessionBackgroundRunning:hover) .sessionActions {
+  .sessionRow:has(.sessionBackgroundRunning:hover)
+    .sessionActions:where(:not(:focus-within)) {
     opacity: 0;
     pointer-events: none;
   }
@@ -5487,10 +5542,11 @@ button.livePendingSession:hover {
 
 .homePopover {
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
-  width: min(
+  --expanded-sidebar-width: min(
     var(--collapsed-session-popover-width, 300px),
     var(--radix-popover-content-available-width)
   );
+  width: var(--expanded-sidebar-width);
   min-width: 0;
   height: var(--radix-popover-content-available-height);
   gap: 0;

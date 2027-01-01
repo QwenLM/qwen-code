@@ -110,7 +110,7 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
             if (settings.getHarness().isExternalWorkspaceShellEnabled()) {
                 checks.add(new Check("external-shell-prerequisite", Status.WARN,
                         settings.isExternalWorkspaceShellConfigured()
-                                ? "External foreground Shell is enabled: every command reaches approval,"
+                                ? "External foreground Shell is enabled: the deployment default keeps asking approval,"
                                         + " captured bytes travel through the publication service, and"
                                         + " Session close waits for a drained-stop proof"
                                 : "external-workspace Shell is enabled but incompletely configured;"

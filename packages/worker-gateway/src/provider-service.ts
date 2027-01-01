@@ -13,6 +13,7 @@ import {
 } from './http-utils.js';
 import { translateBootForWorker } from './path-mapping.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
+import { FILES_DIGEST } from './drain-receipt.js';
 import type { GatewayStore } from './store.js';
 import type { WorkerStreamRegistry } from './stream-registry.js';
 import type { PersonalWorkspaceRecord, RuntimeLeaseRecord } from './types.js';
@@ -409,10 +410,28 @@ export class ExternalProviderService {
         'Provision handle is already bound to a different runtime lease or workspace.',
       );
     }
+    const provisionRequestId =
+      asNonEmptyString(body['provisionRequestId']) ??
+      translated.provisionRequestId;
+    const identity = asNonEmptyString(body['identity']);
+
     const existingByLeaseId = this.#store.findLeaseById(translated.leaseId);
     if (
       existingByLeaseId &&
       (existingByLeaseId.tenantId !== workspace.tenantId ||
+        existingByLeaseId.identity !== identity ||
+        existingByLeaseId.leaseEpoch !== translated.leaseEpoch ||
+        existingByLeaseId.runtimeIncarnation !==
+          translated.runtimeIncarnation ||
+        existingByLeaseId.runtimeInstanceId !== translated.runtimeInstanceId ||
+        existingByLeaseId.leaseTokenHash !== sha256Hex(translated.leaseToken) ||
+        existingByLeaseId.provisionRequestId !== provisionRequestId ||
+        existingByLeaseId.storageRef !== workspace.storageRef ||
+        existingByLeaseId.registrationRevision !==
+          workspace.registrationRevision ||
+        existingByLeaseId.nodeId !== workspace.nodeId ||
+        existingByLeaseId.actorId !== workspace.actorId ||
+        existingByLeaseId.state === 'STOPPED' ||
         existingByLeaseId.workspaceId !== workspace.workspaceId ||
         normalizeStoredHandleKey(existingByLeaseId.handle) !== handleKey)
     ) {
@@ -422,11 +441,6 @@ export class ExternalProviderService {
         'Lease ID is already bound to a different workspace or provision handle.',
       );
     }
-    const provisionRequestId =
-      asNonEmptyString(body['provisionRequestId']) ??
-      translated.provisionRequestId;
-    const identity = asNonEmptyString(body['identity']);
-
     const reply = await this.#relay.send(node.tenantId, node.nodeId, {
       kind: 'PROVISION',
       method: 'POST',
@@ -469,6 +483,12 @@ export class ExternalProviderService {
 
     const now = this.#now();
     const leaseRecord: RuntimeLeaseRecord = {
+      filesDrain:
+        requestedCapabilityDigest === FILES_DIGEST &&
+        workspace.isolationClass === 'session' &&
+        scope?.['isolationClass'] === 'session' &&
+        (scope?.['capabilityDigest'] === undefined ||
+          scope['capabilityDigest'] === FILES_DIGEST),
       leaseId: translated.leaseId,
       leaseTokenHash: sha256Hex(translated.leaseToken),
       leaseEpoch: translated.leaseEpoch,
@@ -491,7 +511,34 @@ export class ExternalProviderService {
       createdAt: now,
       updatedAt: now,
     };
-    this.#store.upsertLease(leaseRecord);
+    let bindingCurrent = false;
+    this.#store.runInTransaction(() => {
+      bindingCurrent = this.#bindingIsCurrent(leaseRecord);
+      if (bindingCurrent) {
+        this.#store.upsertLease(leaseRecord);
+      }
+    });
+    if (!bindingCurrent) {
+      try {
+        await this.#relay.send(node.tenantId, node.nodeId, {
+          kind: 'STOP',
+          method: 'POST',
+          path: '/stop',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            runtimeInstanceId: translated.runtimeInstanceId,
+          }),
+          timeoutMs: this.#controlTimeoutMs,
+        });
+      } catch {
+        // Best-effort stop compensation; the lease was never persisted.
+      }
+      throw new GatewayError(
+        409,
+        'workspace_changed',
+        'Workspace binding changed during provision.',
+      );
+    }
 
     return {
       protocolVersion: 1,
@@ -601,6 +648,17 @@ export class ExternalProviderService {
     return this.#observeLease(lease);
   }
 
+  #bindingIsCurrent(lease: RuntimeLeaseRecord): boolean {
+    const workspace = this.#store.findWorkspaceById(
+      lease.tenantId,
+      lease.workspaceId,
+    );
+    return (
+      workspace?.registrationRevision === lease.registrationRevision &&
+      workspace.storageRef === lease.storageRef
+    );
+  }
+
   async #observeLease(
     lease: RuntimeLeaseRecord,
   ): Promise<ExternalProviderResponse> {
@@ -613,13 +671,9 @@ export class ExternalProviderService {
       };
     }
 
-    const workspace = this.#store.findWorkspaceById(
-      lease.tenantId,
-      lease.workspaceId,
-    );
     const node = this.#store.findNodeById(lease.tenantId, lease.nodeId);
     if (
-      !workspace ||
+      !this.#bindingIsCurrent(lease) ||
       !node ||
       node.status !== 'ACTIVE' ||
       node.actorId !== lease.actorId
@@ -710,6 +764,7 @@ export class ExternalProviderService {
 
     if (workerState === 'alive') {
       if (
+        !this.#bindingIsCurrent(lease) ||
         observedRuntimeId !== lease.runtimeInstanceId ||
         observedIncarnation !== lease.runtimeIncarnation
       ) {
@@ -969,10 +1024,7 @@ export class ExternalProviderService {
     physicalKey: string | null,
   ): PersonalWorkspaceRecord | null {
     if (workspaceId) {
-      const byId = this.#store.findWorkspaceById(tenantId, workspaceId);
-      if (byId) {
-        return byId;
-      }
+      return this.#store.findWorkspaceById(tenantId, workspaceId);
     }
     if (physicalKey) {
       return this.#store.findWorkspaceByPhysicalKey(tenantId, physicalKey);

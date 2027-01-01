@@ -14,6 +14,7 @@ enum HarnessFeature {
     AUTO_APPROVAL("auto-approval/1", APPROVAL_SELECTION),
     PERMISSION_RULES("permission-rules/1", APPROVAL_SELECTION),
     AGENT_DEFINITION_APPROVAL_SELECTION("agent-definition-approval-selection/1", APPROVAL_SELECTION),
+    EXTERNAL_SHELL_APPROVAL_SELECTION("external-shell-approval-selection/1", APPROVAL_SELECTION),
     PUBLIC_CHILD_AGENTS("public-child-agents/1", APPROVAL_SELECTION),
     EXTERNAL_PACKAGE_CHILDREN("external-workspace-package-children/1", PUBLIC_CHILD_AGENTS),
     PLAN_MODE("plan-mode/1", null),
@@ -32,6 +33,7 @@ enum HarnessFeature {
     INPUT_ATTACHMENTS("input-attachments/1", null),
     SESSION_SKILLS("session-skills/2", null),
     MANAGED_INSTRUCTIONS("managed-instructions/1", null),
+    WORKSPACE_RULES("workspace-rules/1", MANAGED_INSTRUCTIONS),
     MCP_MANAGEMENT("session-mcp-management/1", null),
     CLIENT_FILES("client-files/1", null),
     SESSION_EXTENSIONS("session-extension-packages/1", null),
@@ -43,7 +45,8 @@ enum HarnessFeature {
     RUNTIME_SKILL_IMPORT("managed-runtime-skill-import/1", null),
     SIDE_QUERY("side-query/1", null),
     EVENT_INGEST("event-ingest/1", null),
-    CROSS_WORKSPACE_DELEGATION("cross-workspace-delegation/1", null);
+    CROSS_WORKSPACE_DELEGATION("cross-workspace-delegation/1", null),
+    SAME_WORKSPACE_WORKTREE_DELEGATION("same-workspace-worktree-delegation/1", null);
 
     private final String token;
     private final HarnessFeature requires;

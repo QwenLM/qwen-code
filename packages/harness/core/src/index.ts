@@ -517,6 +517,10 @@ export type {
 } from './core/turn-hooks.js';
 export type { QueryBusinessContext } from './core/query-business-context.js';
 export type {
+  BeforeInterTurnDrain,
+  InterTurnDrainScope,
+} from './core/query-params.js';
+export type {
   GetModelPolicyCallback,
   GetModelPolicyResult,
   ModelPolicyLabels,

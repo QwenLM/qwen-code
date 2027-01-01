@@ -16,7 +16,7 @@ Baseline `9b53944f256`: no cutoff crate. No CLI path. From this directory in Bas
       cargo run --frozen')
   [[ $id =~ ^[0-9a-f]{64}$ ]]
   trap 'd rm -f "$id" && left=$(d ps -aq --no-trunc --filter "id=$id") && test -z "$left" && printf "absent\n" || exit 1' EXIT
-  COPYFILE_DISABLE=1 tar cf - Cargo.toml Cargo.lock src/main.rs | d start -ai "$id"
+  COPYFILE_DISABLE=1 tar cf - Cargo.toml Cargo.lock src/main.rs src/lib.rs | d start -ai "$id"
   test "$(d inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = '0 false'
 )
 ```

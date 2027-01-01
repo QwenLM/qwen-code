@@ -18,6 +18,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:net';
@@ -175,11 +176,20 @@ function parseGitRefEntries(stdout: string): GitRefEntry[] {
   return entries;
 }
 
+export const localUsername = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
+
 const localUser = z.strictObject({
   actorId: z.uuidv4(),
-  username: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u),
+  username: localUsername,
   role: z.enum(['ADMIN', 'MEMBER']),
   enabled: z.boolean(),
+  passwordDigest: z
+    .strictObject({
+      algorithm: z.literal('scrypt-v1'),
+      salt: z.string().regex(/^[0-9a-f]{32}$/u),
+      hash: z.string().regex(/^[0-9a-f]{64}$/u),
+    })
+    .optional(),
 });
 
 const localTeam = z
@@ -962,6 +972,54 @@ async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
   }
 }
 
+const MAX_STATE_BYTES = 16 * 1024;
+
+async function writeState(directory: string, state: ManagedLocalState) {
+  const data = `${JSON.stringify(state, null, 2)}\n`;
+  if (Buffer.byteLength(data) > MAX_STATE_BYTES) throw new Error('state_full');
+  const temporary = path.join(directory, `state-${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, data, { mode: 0o600, flag: 'wx' });
+    await rename(temporary, path.join(directory, 'state.json'));
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+const teamLocks = new WeakMap<
+  ManagedLocalState,
+  { directory: string; pending: Promise<void> }
+>();
+
+export async function updateTeamUsers<T>(
+  directory: string,
+  state: ManagedLocalState,
+  mutate: (users: Array<z.infer<typeof localUser>>) => Promise<T>,
+): Promise<T> {
+  const lock = teamLocks.get(state);
+  const team = state.team;
+  if (!team || lock?.directory !== directory) throw new Error('forbidden');
+  const result = lock.pending.then(async () => {
+    const users = team.users.map((user) => ({ ...user }));
+    const value = await mutate(users);
+    const current = await readValidatedManagedLocalStateFile(directory);
+    if (!isDeepStrictEqual(current, state)) throw new Error('conflict');
+    const next = validateManagedLocalState({
+      ...state,
+      team: { ...team, users },
+    });
+    await writeState(directory, next);
+    team.users = users;
+    return value;
+  });
+  lock.pending = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+
 async function readValidatedManagedLocalStateFile(
   canonical: string,
 ): Promise<ManagedLocalState> {
@@ -970,7 +1028,7 @@ async function readValidatedManagedLocalStateFile(
   if (
     !metadata.isFile() ||
     metadata.isSymbolicLink() ||
-    metadata.size > 16 * 1024 ||
+    metadata.size > MAX_STATE_BYTES ||
     (metadata.mode & 0o077) !== 0
   ) {
     throw new Error(
@@ -1108,7 +1166,6 @@ export async function openManagedLocalState(
       );
     });
   try {
-    const file = path.join(canonical, 'state.json');
     let state: ManagedLocalState;
     const entries = await readdir(canonical);
     if (entries.includes('state.json')) {
@@ -1123,17 +1180,7 @@ export async function openManagedLocalState(
           internalPort = await freePort();
         }
         state = { ...state, internalPort };
-        const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
-        try {
-          await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-            mode: 0o600,
-            flag: 'wx',
-          });
-          await rename(temporary, file);
-        } catch (error) {
-          await rm(temporary, { force: true }).catch(() => {});
-          throw error;
-        }
+        await writeState(canonical, state);
       }
     } else {
       if (entries.some((name) => name !== '.launcher.lock')) {
@@ -1164,17 +1211,7 @@ export async function openManagedLocalState(
         harnessPort,
         ...(internalPort !== undefined ? { internalPort } : {}),
       };
-      const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
-      try {
-        await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-          mode: 0o600,
-          flag: 'wx',
-        });
-        await rename(temporary, file);
-      } catch (error) {
-        await rm(temporary, { force: true }).catch(() => {});
-        throw error;
-      }
+      await writeState(canonical, state);
     }
     if (ambientGitAncestors.length > 0) {
       await ensureManagedLocalGitignore(canonical);
@@ -1220,6 +1257,13 @@ export async function openManagedLocalState(
       }
       await chmod(target, 0o700);
     }
+    if (state.team) {
+      teamLocks.set(state, {
+        directory: canonical,
+        pending: Promise.resolve(),
+      });
+    }
+    let closing: Promise<void> | undefined;
     return {
       directory: canonical,
       state,
@@ -1253,7 +1297,13 @@ export async function openManagedLocalState(
           databaseTarget,
           redactedSecrets: options?.redactedSecrets,
         }),
-      release,
+      release() {
+        if (closing) return closing;
+        const lock = teamLocks.get(state);
+        teamLocks.delete(state);
+        closing = lock ? lock.pending.then(() => release()) : release();
+        return closing;
+      },
     };
   } catch (error) {
     await release();
