@@ -369,6 +369,35 @@ it('hands focus from the target menu to the staged preview', async () => {
   });
   expect(document.activeElement?.tagName).toBe('TEXTAREA');
 });
+it('reclaims preview focus from a closing dropdown menu', () => {
+  let frame: FrameRequestCallback | undefined;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback;
+    return 1;
+  });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  const menuContent = document.createElement('div');
+  menuContent.dataset.slot = 'dropdown-menu-content';
+  menuContent.tabIndex = -1;
+  document.body.append(menuContent);
+  try {
+    render(
+      <TerminalPreview
+        bridge={{ composer, cwd: '/a', command: 'ls', dismiss: vi.fn() }}
+        term={null}
+        fill={vi.fn()}
+      />,
+    );
+    const textarea = host.querySelector('textarea')!;
+    expect(document.activeElement).toBe(textarea);
+    act(() => menuContent.focus());
+    expect(frame).toBeDefined();
+    act(() => frame!(0));
+    expect(document.activeElement).toBe(textarea);
+  } finally {
+    menuContent.remove();
+  }
+});
 it('offers cmd and bat fences through the terminal menu', () => {
   render(
     <TerminalTargets.Provider value={{ tabs: [], stage: vi.fn() }}>

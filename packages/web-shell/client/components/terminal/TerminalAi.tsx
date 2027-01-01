@@ -196,9 +196,18 @@ export function TerminalPreview({
   const m = terminalAi[language];
   const [text, setText] = useState(bridge.command ?? '');
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const refocusFrame = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     inputRef.current?.focus();
   }, []);
+  const refocus = () => {
+    if (refocusFrame.current !== undefined)
+      cancelAnimationFrame(refocusFrame.current);
+    refocusFrame.current = requestAnimationFrame(() => {
+      refocusFrame.current = undefined;
+      inputRef.current?.focus();
+    });
+  };
   const dismiss = () => {
     bridge.dismiss();
     if (focusTerminal) focusTerminal();
@@ -208,6 +217,15 @@ export function TerminalPreview({
   return (
     <section
       className="flex max-h-[45%] flex-col gap-1 overflow-auto bg-background p-2 text-xs text-foreground"
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (
+          next instanceof Element &&
+          next.closest('[data-slot="dropdown-menu-content"]')
+        ) {
+          refocus();
+        }
+      }}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
