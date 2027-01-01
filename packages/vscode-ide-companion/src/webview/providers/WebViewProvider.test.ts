@@ -1264,9 +1264,12 @@ describe('WebViewProvider settings sync', () => {
       childError: 'ACP child not running',
       runtimeEnvironmentApplied: true,
     });
+    const sendToWebView = vi.fn();
     (
       provider as unknown as {
         subscriptionRuntime: unknown;
+        authState: boolean;
+        sendMessageToWebView: (message: unknown) => void;
       }
     ).subscriptionRuntime = {
       workspaceCwd: '/workspace-root',
@@ -1274,6 +1277,10 @@ describe('WebViewProvider settings sync', () => {
         workspaceByCwd: vi.fn(() => ({ reload })),
       },
     };
+    (provider as unknown as { authState: boolean }).authState = true;
+    (
+      provider as unknown as { sendMessageToWebView: (m: unknown) => void }
+    ).sendMessageToWebView = sendToWebView;
 
     // syncVSCodeSettingsToQwenConfig returns false because apiKey is empty
     vi.spyOn(
@@ -1300,6 +1307,14 @@ describe('WebViewProvider settings sync', () => {
 
     expect(mockClearPersistedAuth).toHaveBeenCalledTimes(1);
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith();
+    expect((provider as unknown as { authState: boolean }).authState).toBe(
+      false,
+    );
+    expect(sendToWebView).toHaveBeenCalledWith({
+      type: 'authState',
+      data: { authenticated: false },
+    });
 
     const agentManager = mockQwenAgentManagerInstances.at(-1);
     expect(agentManager?.disconnect).not.toHaveBeenCalled();
@@ -1917,13 +1932,14 @@ describe('WebViewProvider.handleAuthInteractive credential rollback', () => {
     const { minimaxProvider, resolveBaseUrl } = await import(
       '@qwen-code/qwen-code-core'
     );
-    const { provider, workspaceProviders } = makeProvider();
+    const { provider, reload, workspaceProviders } = makeProvider();
     await provider['handleAuthInteractive'](minimaxProvider, {
       baseUrl: resolveBaseUrl(minimaxProvider),
       apiKey: 'test-image',
       modelIds: ['image-01'],
     });
     expect(mockApplyProviderInstallPlanToFile).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledExactlyOnceWith();
     expect(workspaceProviders).not.toHaveBeenCalled();
     expect(mockRestoreSettingsSnapshot).not.toHaveBeenCalled();
     expect(

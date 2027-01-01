@@ -42,6 +42,7 @@ import {
   parseInsightMessage,
   type ModelProvidersConfig,
 } from '@qwen-code/qwen-code-core';
+import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { isLogLevel, logger } from '../../utils/logger.js';
 import {
   QwenDaemonProcess,
@@ -136,12 +137,35 @@ function webShellSessionStateKey(workspaceCwd: string): string {
   return `${WEB_SHELL_SESSION_STATE_PREFIX}${workspaceCwd}`;
 }
 
+function isPublicAccountBaseUrlPath(pathname: string): boolean {
+  let decoded = pathname;
+  for (let pass = 0; pass < 16; pass += 1) {
+    if (/:\/\//.test(decoded) || decoded.includes('\\')) return false;
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return false;
+    }
+    if (next === decoded) {
+      return !/(?:^|\/)[^/]*:[^/]*@/.test(decoded);
+    }
+    decoded = next;
+  }
+  return false;
+}
+
 function sanitizeAccountBaseUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed || !/^https?:\/\//i.test(trimmed) || trimmed.includes('\\')) {
+    return null;
+  }
   try {
     const parsed = new URL(trimmed);
+    if (!isPublicAccountBaseUrlPath(parsed.pathname)) {
+      return null;
+    }
     parsed.username = '';
     parsed.password = '';
     parsed.search = '';
@@ -153,6 +177,35 @@ function sanitizeAccountBaseUrl(raw: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+function resolveAuthEnvFallback(
+  authType: string | null,
+  settingsEnv?: Record<string, unknown>,
+): { envKey: string | null; baseUrl: string | null } {
+  if (!authType || !(authType in AUTH_ENV_MAPPINGS)) {
+    return { envKey: null, baseUrl: null };
+  }
+  const mapping = AUTH_ENV_MAPPINGS[authType as keyof typeof AUTH_ENV_MAPPINGS];
+  const readEnv = (key: string): string | undefined => {
+    const fromSettings = settingsEnv?.[key];
+    if (typeof fromSettings === 'string' && fromSettings.trim()) {
+      return fromSettings.trim();
+    }
+    const fromProcess = process.env[key];
+    return typeof fromProcess === 'string' && fromProcess.trim()
+      ? fromProcess.trim()
+      : undefined;
+  };
+  const envKey =
+    mapping.apiKey.find((key) => readEnv(key) !== undefined) ?? null;
+  const rawBaseUrl = mapping.baseUrl
+    .map((key) => readEnv(key))
+    .find((value) => value !== undefined);
+  return {
+    envKey,
+    baseUrl: sanitizeAccountBaseUrl(rawBaseUrl),
+  };
 }
 
 export class WebViewProvider {
@@ -177,6 +230,7 @@ export class WebViewProvider {
   private readonly subscriptionRuntimeWaiters = new Set<
     (error?: Error) => void
   >();
+  private subscriptionRuntimeFailure: Error | null = null;
   /** Daemon subscriptions held by the most recent successful bootstrap. */
   private daemonListenerHandles: QwenDaemonListenerHandle[] = [];
   /**
@@ -655,6 +709,7 @@ export class WebViewProvider {
 
     // Store reference so sendMessageToWebView can reach it
     this.attachedWebview = webview;
+    this.subscriptionRuntimeFailure = null;
     // Mark this provider as a view host.
     this.isViewHost = true;
 
@@ -783,6 +838,7 @@ export class WebViewProvider {
 
     // Create new panel — reset stale dot state from a previous sidebar interaction.
     this.dotState = null;
+    this.subscriptionRuntimeFailure = null;
 
     // Create new panel
     const isNewPanel = await this.panelManager.createPanel();
@@ -977,8 +1033,10 @@ export class WebViewProvider {
   }
 
   private settleSubscriptionRuntime(error?: Error): void {
-    for (const complete of [...this.subscriptionRuntimeWaiters])
+    this.subscriptionRuntimeFailure = error ?? null;
+    for (const complete of [...this.subscriptionRuntimeWaiters]) {
       complete(error);
+    }
   }
 
   private async waitForSubscriptionRuntime(): Promise<
@@ -986,6 +1044,9 @@ export class WebViewProvider {
   > {
     if (this.subscriptionRuntime) {
       return this.subscriptionRuntime;
+    }
+    if (this.subscriptionRuntimeFailure) {
+      throw this.subscriptionRuntimeFailure;
     }
     await new Promise<void>((resolve, reject) => {
       const complete = (error?: Error) => {
@@ -1034,7 +1095,7 @@ export class WebViewProvider {
   ): Promise<void> {
     const result = await owner.client
       .workspaceByCwd(owner.workspaceCwd)
-      .reload({ clientId: this.daemonClientId });
+      .reload();
     if (result.runtimeEnvironmentApplied === false) {
       throw new Error('Daemon failed to apply updated environment settings.');
     }
@@ -1138,15 +1199,20 @@ export class WebViewProvider {
         models[0];
     }
 
+    const envFallback = resolveAuthEnvFallback(
+      authType,
+      resolved['env'] as Record<string, unknown> | undefined,
+    );
+
     return {
       authType,
-      baseUrl: sanitizeAccountBaseUrl(
-        matchedModel?.baseUrl ?? persistedBaseUrl,
-      ),
+      baseUrl:
+        sanitizeAccountBaseUrl(matchedModel?.baseUrl ?? persistedBaseUrl) ??
+        envFallback.baseUrl,
       envKey:
-        typeof matchedModel?.envKey === 'string' && matchedModel.envKey.trim()
+        (typeof matchedModel?.envKey === 'string' && matchedModel.envKey.trim()
           ? matchedModel.envKey.trim()
-          : null,
+          : null) ?? envFallback.envKey,
       modelId,
     };
   }
@@ -1298,6 +1364,12 @@ export class WebViewProvider {
           envKey ??= fallback.envKey;
         }
       }
+    }
+
+    if (authType && (!baseUrl || !envKey)) {
+      const envFallback = resolveAuthEnvFallback(authType);
+      baseUrl ??= envFallback.baseUrl;
+      envKey ??= envFallback.envKey;
     }
 
     return { authType, baseUrl, envKey, modelId };
@@ -1716,22 +1788,32 @@ export class WebViewProvider {
         writeStarted = true;
         await applyProviderInstallPlanToFile(plan);
         planApplied = true;
+        let reloadFailed = false;
         const currentOwner = this.subscriptionRuntime;
         if (currentOwner) {
-          await this.reloadDaemonWorkspace(currentOwner).catch((reloadErr) => {
+          try {
+            await this.reloadDaemonWorkspace(currentOwner);
+          } catch (reloadErr) {
+            reloadFailed = true;
             logger.warn(
               '[WebViewProvider] Daemon reload after service model save failed:',
               reloadErr,
             );
-          });
+          }
         }
         this.sendMessageToWebView({
           type: 'authState',
           data: { authenticated: false },
         });
-        void vscode.window.showInformationMessage(
-          'Service models saved. Configure a conversation model to start chatting.',
-        );
+        if (reloadFailed) {
+          void vscode.window.showWarningMessage(
+            'Service models were saved to disk, but the Qwen Code daemon failed to reload them. Reload the window to apply them.',
+          );
+        } else {
+          void vscode.window.showInformationMessage(
+            'Service models saved. Configure a conversation model to start chatting.',
+          );
+        }
         return;
       }
 
@@ -1782,7 +1864,7 @@ export class WebViewProvider {
           type: 'authError',
           data: {
             message:
-              'Configuration saved, but daemon did not detect valid authentication. Please check your credentials.',
+              'Configuration was rolled back: the daemon did not report a valid authentication after the reload. Please check your credentials and try again.',
           },
         });
         if (previousAuthState === true) {
@@ -2446,6 +2528,7 @@ export class WebViewProvider {
           : undefined) ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       this.subscriptionAuth?.abort();
       this.subscriptionRuntime = undefined;
+      this.subscriptionRuntimeFailure = null;
       if (!workspaceCwd) {
         this.settleSubscriptionRuntime(
           new Error('Open a folder to use Qwen Code.'),
@@ -3045,6 +3128,7 @@ export class WebViewProvider {
 
     // Ensure restored tab starts from default label and icon
     this.dotState = null;
+    this.subscriptionRuntimeFailure = null;
     try {
       panel.title = 'Qwen Code';
       panel.iconPath = vscode.Uri.joinPath(

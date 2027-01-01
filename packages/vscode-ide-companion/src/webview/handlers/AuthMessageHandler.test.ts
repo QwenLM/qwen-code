@@ -16,6 +16,15 @@ vi.mock('vscode', () => ({
     showQuickPick: mockShowQuickPick,
     showInputBox: mockShowInputBox,
   },
+  workspace: {
+    workspaceFolders: [],
+    createFileSystemWatcher: vi.fn(() => ({
+      onDidCreate: vi.fn(),
+      onDidChange: vi.fn(),
+      onDidDelete: vi.fn(),
+      dispose: vi.fn(),
+    })),
+  },
   QuickPickItemKind: {
     Separator: -1,
     Default: 0,
@@ -23,6 +32,7 @@ vi.mock('vscode', () => ({
 }));
 
 import { AuthMessageHandler } from './AuthMessageHandler.js';
+import { MessageHandler } from '../providers/MessageHandler.js';
 
 describe('AuthMessageHandler', () => {
   beforeEach(() => {
@@ -601,6 +611,38 @@ describe('AuthMessageHandler', () => {
       expect(sendToWebView).toHaveBeenCalledWith({
         type: 'accountInfo',
         data: { error: 'daemon unavailable' },
+      });
+    });
+
+    it('forwards setAccountInfoHandler through real MessageHandler and MessageRouter', async () => {
+      const sendToWebView = vi.fn();
+      const agentGetAccountInfo = vi.fn();
+      const messageHandler = new MessageHandler(
+        { getAccountInfo: agentGetAccountInfo } as never,
+        {} as never,
+        null,
+        sendToWebView,
+      );
+      const accountInfoHandler = vi.fn().mockResolvedValue({
+        authType: 'openai',
+        baseUrl: 'https://api.deepseek.com',
+        envKey: 'DEEPSEEK_API_KEY',
+        modelId: 'deepseek-v4-flash',
+      });
+      messageHandler.setAccountInfoHandler(accountInfoHandler);
+
+      await messageHandler.route({ type: 'getAccountInfo' });
+
+      expect(accountInfoHandler).toHaveBeenCalledOnce();
+      expect(agentGetAccountInfo).not.toHaveBeenCalled();
+      expect(sendToWebView).toHaveBeenCalledWith({
+        type: 'accountInfo',
+        data: {
+          authType: 'openai',
+          baseUrl: 'https://api.deepseek.com',
+          envKey: 'DEEPSEEK_API_KEY',
+          modelId: 'deepseek-v4-flash',
+        },
       });
     });
   });

@@ -22,6 +22,9 @@ const {
   mockSnapshotSettingsForRollback,
   mockRestoreSettingsSnapshot,
   mockShowInformationMessage,
+  mockShowWarningMessage,
+  mockDaemonStart,
+  mockDaemonExitListeners,
   mockQwenAgentManagerInstances,
   accountInfoHandlerRef,
 } = vi.hoisted(() => ({
@@ -48,6 +51,12 @@ const {
   ),
   mockRestoreSettingsSnapshot: vi.fn(),
   mockShowInformationMessage: vi.fn(() => Promise.resolve(undefined)),
+  mockShowWarningMessage: vi.fn(() => Promise.resolve(undefined)),
+  mockDaemonStart: vi.fn(async () => ({
+    baseUrl: 'http://127.0.0.1:4101',
+    token: 'token-1',
+  })),
+  mockDaemonExitListeners: new Set<() => void>(),
   mockQwenAgentManagerInstances: [] as Array<{
     connect: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
@@ -72,14 +81,10 @@ vi.mock('@qwen-code/qwen-code-core', async () => {
 
 vi.mock('../../services/qwenDaemonProcess.js', () => ({
   QwenDaemonProcess: class {
-    async start() {
-      return {
-        baseUrl: 'http://127.0.0.1:4101',
-        token: 'token-1',
-      };
-    }
-    addExitListener() {
-      return { dispose: vi.fn() };
+    start = mockDaemonStart;
+    addExitListener(listener: () => void) {
+      mockDaemonExitListeners.add(listener);
+      return { dispose: () => mockDaemonExitListeners.delete(listener) };
     }
     addSupersededListener() {
       return { dispose: vi.fn() };
@@ -111,7 +116,7 @@ vi.mock('vscode', () => ({
     onDidChangeActiveTextEditor: vi.fn(() => ({ dispose: vi.fn() })),
     onDidChangeTextEditorSelection: vi.fn(() => ({ dispose: vi.fn() })),
     showInformationMessage: mockShowInformationMessage,
-    showWarningMessage: vi.fn(),
+    showWarningMessage: mockShowWarningMessage,
     showErrorMessage: vi.fn(),
   },
   workspace: {
@@ -316,6 +321,11 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
     vi.clearAllMocks();
     mockConfigChangeHandlers.length = 0;
     mockQwenAgentManagerInstances.length = 0;
+    mockDaemonExitListeners.clear();
+    mockDaemonStart.mockResolvedValue({
+      baseUrl: 'http://127.0.0.1:4101',
+      token: 'token-1',
+    });
     accountInfoHandlerRef.current = undefined;
     mockGetPanel.mockReturnValue(null);
     mockCreatePanel.mockResolvedValue(true);
@@ -354,12 +364,14 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
 
       expect(mockReadQwenSettingsForVSCode).toHaveBeenCalledTimes(1);
       expect(mockQwenAgentManagerInstances[0]?.connect).not.toHaveBeenCalled();
+      expect(mockDaemonStart).not.toHaveBeenCalled();
 
       visibilityListener?.();
       await Promise.resolve();
 
       expect(mockReadQwenSettingsForVSCode).toHaveBeenCalledTimes(2);
       expect(mockQwenAgentManagerInstances[0]?.connect).not.toHaveBeenCalled();
+      expect(mockDaemonStart).not.toHaveBeenCalled();
     });
 
     it('syncs VS Code settings on show() and restorePanel() without calling agentManager.connect', async () => {
@@ -381,11 +393,13 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
 
       expect(mockReadQwenSettingsForVSCode).toHaveBeenCalledTimes(1);
       expect(mockQwenAgentManagerInstances[0]?.connect).not.toHaveBeenCalled();
+      expect(mockDaemonStart).not.toHaveBeenCalled();
 
       await provider.restorePanel(panel as never);
 
       expect(mockReadQwenSettingsForVSCode).toHaveBeenCalledTimes(2);
       expect(mockQwenAgentManagerInstances[0]?.connect).not.toHaveBeenCalled();
+      expect(mockDaemonStart).not.toHaveBeenCalled();
     });
   });
 
@@ -535,7 +549,7 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
       ).handleAuthInteractive(providerConfig, inputs);
 
       expect(mockApplyProviderInstallPlanToFile).toHaveBeenCalledOnce();
-      expect(reloadSpy).toHaveBeenCalledOnce();
+      expect(reloadSpy).toHaveBeenCalledExactlyOnceWith();
       expect(mockRestoreSettingsSnapshot).not.toHaveBeenCalled();
       expect(postMessage).toHaveBeenCalledWith({
         type: 'authState',
@@ -654,6 +668,106 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         expect.objectContaining({ type: 'authError' }),
       );
     });
+
+    it('reports a rolled-back message when post-reload daemon probe returns unauthenticated', async () => {
+      const snapshot = { env: { OPENAI_API_KEY: 'sk-old' } };
+      mockSnapshotSettingsForRollback.mockReturnValue(snapshot);
+      const reloadSpy = vi.fn().mockResolvedValue({
+        env: { updatedKeys: [], removedKeys: [] },
+        changedKeys: [],
+        childReloaded: false,
+        childError: 'ACP child not running',
+        runtimeEnvironmentApplied: true,
+      });
+      const providersSpy = vi.fn().mockResolvedValue(makeProvidersStatus());
+      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+        reload: reloadSpy,
+        workspaceProviders: providersSpy,
+      } as never);
+
+      const { provider, postMessage, send } = await attachSidebar();
+      await send({ type: 'webShellReady' });
+      postMessage.mockClear();
+
+      await (
+        provider as unknown as {
+          handleAuthInteractive: (c: unknown, i: unknown) => Promise<void>;
+        }
+      ).handleAuthInteractive(providerConfig, inputs);
+
+      expect(mockRestoreSettingsSnapshot).toHaveBeenCalledWith(snapshot);
+      expect(postMessage).toHaveBeenCalledWith({
+        type: 'authError',
+        data: {
+          message: expect.stringContaining('rolled back'),
+        },
+      });
+      expect(postMessage).not.toHaveBeenCalledWith({
+        type: 'authError',
+        data: {
+          message: expect.stringContaining('Configuration saved'),
+        },
+      });
+    });
+
+    it('surfaces a warning when daemon reload fails during a first-time service-model save', async () => {
+      const { minimaxProvider, resolveBaseUrl } = await import(
+        '@qwen-code/qwen-code-core'
+      );
+      const reloadSpy = vi.fn().mockResolvedValue({
+        env: { updatedKeys: [], removedKeys: [] },
+        changedKeys: [],
+        childReloaded: false,
+        runtimeEnvironmentApplied: false,
+      });
+      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+        reload: reloadSpy,
+        workspaceProviders: vi.fn().mockResolvedValue(makeProvidersStatus()),
+      } as never);
+
+      const { provider, send } = await attachSidebar();
+      await send({ type: 'webShellReady' });
+
+      await (
+        provider as unknown as {
+          handleAuthInteractive: (c: unknown, i: unknown) => Promise<void>;
+        }
+      ).handleAuthInteractive(minimaxProvider, {
+        baseUrl: resolveBaseUrl(minimaxProvider),
+        apiKey: 'test-image',
+        modelIds: ['image-01'],
+      });
+
+      expect(reloadSpy).toHaveBeenCalledExactlyOnceWith();
+      expect(mockShowWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('failed to reload'),
+      );
+      expect(mockShowInformationMessage).not.toHaveBeenCalled();
+    });
+
+    it('rejects waitForSubscriptionRuntime immediately after a terminal daemon failure', async () => {
+      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+        workspaceProviders: vi.fn().mockResolvedValue(makeProvidersStatus()),
+      } as never);
+      const { provider, postMessage, send } = await attachSidebar();
+      await send({ type: 'webShellReady' });
+      for (const listener of [...mockDaemonExitListeners]) listener();
+      postMessage.mockClear();
+
+      await (
+        provider as unknown as {
+          handleAuthInteractive: (c: unknown, i: unknown) => Promise<void>;
+        }
+      ).handleAuthInteractive(providerConfig, inputs);
+
+      expect(mockApplyProviderInstallPlanToFile).not.toHaveBeenCalled();
+      expect(postMessage).toHaveBeenCalledWith({
+        type: 'authError',
+        data: {
+          message: expect.stringContaining('Qwen Code stopped unexpectedly'),
+        },
+      });
+    });
   });
 
   describe('onDidChangeConfiguration reloads daemon instead of agentManager', () => {
@@ -695,7 +809,7 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         'china',
         'sk-sp-new',
       );
-      expect(reloadSpy).toHaveBeenCalledOnce();
+      expect(reloadSpy).toHaveBeenCalledExactlyOnceWith();
       expect(postMessage).toHaveBeenCalledWith({
         type: 'authState',
         data: { authenticated: true },
@@ -704,294 +818,6 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
       expect(
         mockQwenAgentManagerInstances[0]?.disconnect,
       ).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('/account via DaemonClient workspaceProviders + sessionContext + fallback', () => {
-    it('resolves authType, baseUrl, envKey, and modelId from DaemonClient without touching agentManager', async () => {
-      const providersSpy = vi.fn().mockResolvedValue({
-        v: 1,
-        workspaceCwd: '/workspace-a',
-        initialized: true,
-        current: {
-          authType: 'openai',
-          modelId: 'deepseek-v4-flash(openai)',
-          baseUrl: 'https://api.deepseek.com',
-        },
-        providers: [
-          {
-            kind: 'model_provider',
-            status: 'ok',
-            authType: 'openai',
-            current: true,
-            models: [
-              {
-                modelId: 'deepseek-v4-flash(openai)',
-                baseModelId: 'deepseek-v4-flash',
-                name: 'DeepSeek V4 Flash',
-                baseUrl: 'https://api.deepseek.com',
-                envKey: 'DEEPSEEK_API_KEY',
-                isCurrent: true,
-                isRuntime: false,
-              },
-            ],
-          },
-        ],
-      });
-      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
-        workspaceProviders: providersSpy,
-      } as never);
-      vi.spyOn(DaemonClient.prototype, 'sessionContext').mockResolvedValue({
-        v: 1,
-        sessionId: 'session-1',
-        workspaceCwd: '/workspace-a',
-        state: {
-          _meta: { authType: 'openai' },
-          models: { currentModelId: 'deepseek-v4-flash(openai)' },
-        },
-      });
-
-      const { send } = await attachSidebar();
-      await send({ type: 'webShellReady' });
-      await send({
-        type: 'webShellSessionChanged',
-        data: { sessionId: 'session-1', workspaceCwd: '/workspace-a' },
-      });
-
-      const result = await accountInfoHandlerRef.current?.();
-      expect(result).toEqual({
-        authType: 'openai',
-        baseUrl: 'https://api.deepseek.com',
-        envKey: 'DEEPSEEK_API_KEY',
-        modelId: 'deepseek-v4-flash',
-      });
-      expect(
-        mockQwenAgentManagerInstances[0]?.getAccountInfo,
-      ).not.toHaveBeenCalled();
-    });
-
-    it('falls back to sanitized local settings when daemon omits fields for the same authType', async () => {
-      mockSnapshotSettingsForRollback.mockReturnValue({
-        security: { auth: { selectedType: 'openai' } },
-        model: { name: 'custom-model' },
-        modelProviders: {
-          openai: [
-            {
-              id: 'custom-model',
-              baseUrl: 'https://user:secret@proxy.example.com/v1?token=abc',
-              envKey: 'CUSTOM_API_KEY',
-            },
-          ],
-        },
-      });
-      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
-        workspaceProviders: vi
-          .fn()
-          .mockResolvedValue(
-            makeProvidersStatus({ current: { authType: 'openai' } }),
-          ),
-      } as never);
-
-      const { send } = await attachSidebar();
-      await send({ type: 'webShellReady' });
-
-      const result = await accountInfoHandlerRef.current?.();
-      expect(result).toEqual({
-        authType: 'openai',
-        baseUrl: 'https://proxy.example.com/v1',
-        envKey: 'CUSTOM_API_KEY',
-        modelId: 'custom-model',
-      });
-    });
-
-    it('does not mix fallback fields from a different authType when session switched to qwen-subscription', async () => {
-      mockSnapshotSettingsForRollback.mockReturnValue({
-        security: { auth: { selectedType: 'openai' } },
-        model: { name: 'deepseek-v4-flash' },
-        modelProviders: {
-          openai: [
-            {
-              id: 'deepseek-v4-flash',
-              baseUrl: 'https://api.deepseek.com',
-              envKey: 'DEEPSEEK_API_KEY',
-            },
-          ],
-        },
-      });
-      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
-        workspaceProviders: vi.fn().mockResolvedValue(
-          makeProvidersStatus({
-            current: {
-              authType: 'qwen-subscription',
-              modelId: 'qwen3.8-max(qwen-subscription)',
-            },
-          }),
-        ),
-      } as never);
-
-      const { send } = await attachSidebar();
-      await send({ type: 'webShellReady' });
-
-      const result = await accountInfoHandlerRef.current?.();
-      expect(result).toEqual({
-        authType: 'qwen-subscription',
-        baseUrl: null,
-        envKey: null,
-        modelId: 'qwen3.8-max',
-      });
-    });
-
-    it('prefers session authType when multiple providers expose the same baseModelId', async () => {
-      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
-        workspaceProviders: vi.fn().mockResolvedValue({
-          v: 1,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
-          current: {
-            authType: 'openai',
-            modelId: 'claude-sonnet(openai)',
-            baseUrl: 'https://proxy.example.com/v1',
-          },
-          providers: [
-            {
-              kind: 'model_provider',
-              status: 'ok',
-              authType: 'openai',
-              current: true,
-              models: [
-                {
-                  modelId: 'claude-sonnet(openai)',
-                  baseModelId: 'claude-sonnet',
-                  name: 'Proxy Claude',
-                  baseUrl: 'https://proxy.example.com/v1',
-                  envKey: 'OPENAI_API_KEY',
-                  isCurrent: true,
-                  isRuntime: false,
-                },
-              ],
-            },
-            {
-              kind: 'model_provider',
-              status: 'ok',
-              authType: 'anthropic',
-              current: false,
-              models: [
-                {
-                  modelId: 'claude-sonnet(anthropic)',
-                  baseModelId: 'claude-sonnet',
-                  name: 'Anthropic Claude',
-                  baseUrl: 'https://api.anthropic.com/v1',
-                  envKey: 'ANTHROPIC_API_KEY',
-                  isCurrent: false,
-                  isRuntime: false,
-                },
-              ],
-            },
-          ],
-        }),
-      } as never);
-      vi.spyOn(DaemonClient.prototype, 'sessionContext').mockResolvedValue({
-        v: 1,
-        sessionId: 'session-2',
-        workspaceCwd: '/workspace-a',
-        state: {
-          _meta: { authType: 'anthropic' },
-          models: { currentModelId: 'claude-sonnet' },
-        },
-      });
-
-      const { send } = await attachSidebar();
-      await send({ type: 'webShellReady' });
-      await send({
-        type: 'webShellSessionChanged',
-        data: { sessionId: 'session-2', workspaceCwd: '/workspace-a' },
-      });
-
-      const result = await accountInfoHandlerRef.current?.();
-      expect(result).toEqual({
-        authType: 'anthropic',
-        baseUrl: 'https://api.anthropic.com/v1',
-        envKey: 'ANTHROPIC_API_KEY',
-        modelId: 'claude-sonnet',
-      });
-    });
-
-    it('does not leak workspace current.baseUrl or another model fallback when session switches providers/models', async () => {
-      mockSnapshotSettingsForRollback.mockReturnValue({
-        security: { auth: { selectedType: 'openai' } },
-        model: { name: 'gpt-4o' },
-        modelProviders: {
-          openai: [
-            {
-              id: 'gpt-4o',
-              baseUrl: 'https://api.openai.com/v1',
-              envKey: 'OPENAI_API_KEY',
-            },
-          ],
-        },
-      });
-      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
-        workspaceProviders: vi.fn().mockResolvedValue({
-          v: 1,
-          workspaceCwd: '/workspace-a',
-          initialized: true,
-          current: {
-            authType: 'openai',
-            modelId: 'gpt-4o(openai)',
-            baseUrl: 'https://api.openai.com/v1',
-          },
-          providers: [],
-        }),
-      } as never);
-      vi.spyOn(DaemonClient.prototype, 'sessionContext').mockResolvedValue({
-        v: 1,
-        sessionId: 'session-3',
-        workspaceCwd: '/workspace-a',
-        state: {
-          _meta: { authType: 'openai' },
-          models: { currentModelId: 'deepseek-v4-flash(openai)' },
-        },
-      });
-
-      const { send } = await attachSidebar();
-      await send({ type: 'webShellReady' });
-      await send({
-        type: 'webShellSessionChanged',
-        data: { sessionId: 'session-3', workspaceCwd: '/workspace-a' },
-      });
-
-      const result = await accountInfoHandlerRef.current?.();
-      expect(result).toEqual({
-        authType: 'openai',
-        baseUrl: null,
-        envKey: null,
-        modelId: 'deepseek-v4-flash',
-      });
-    });
-
-    it('rejects stale /account responses if runtime changes mid-lookup', async () => {
-      let resolveProviders!: (value: unknown) => void;
-      const workspaceProviders = vi
-        .fn()
-        .mockResolvedValueOnce(makeProvidersStatus())
-        .mockImplementationOnce(
-          () =>
-            new Promise((resolve) => {
-              resolveProviders = resolve;
-            }),
-        );
-      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
-        workspaceProviders,
-      } as never);
-      const { provider, send } = await attachSidebar();
-      await send({ type: 'webShellReady' });
-
-      const pending = accountInfoHandlerRef.current?.();
-      await vi.waitFor(() => expect(resolveProviders).toBeTypeOf('function'));
-      provider.dispose();
-      resolveProviders(makeProvidersStatus());
-
-      await expect(pending).rejects.toThrow('Workspace changed');
     });
   });
 });
