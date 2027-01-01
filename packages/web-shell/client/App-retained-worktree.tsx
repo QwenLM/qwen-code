@@ -198,29 +198,40 @@ export function RetainedWorktreeBanner({
   const { t } = useI18n();
   if (!retainedWorktree) return null;
   const { busy, canRestore, manualOnly } = retainedWorktree;
-  if (canRestore && !busy && !manualOnly) return null;
+  const idle = canRestore && !busy && !manualOnly;
   return (
-    <div
-      className={styles.composerActionTip}
-      role="status"
-      data-testid="retained-worktree"
-    >
-      <span className={styles.composerActionTipText}>
-        {busy
-          ? t('sessionsOverview.restoringWorktree')
-          : canRestore
-            ? retainedWorktreeHint[language]
-            : t('sessionsOverview.restoreWorktreeUnavailable')}
+    <>
+      <span
+        className={styles.srOnly}
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="retained-worktree-status"
+      >
+        {busy ? t('sessionsOverview.restoringWorktree') : ''}
       </span>
-      {canRestore && !busy && (
-        <button
-          type="button"
-          className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
-          onClick={() => void retainedWorktree.restore()}
+      {!idle && (
+        <div
+          className={styles.composerActionTip}
+          data-testid="retained-worktree"
         >
-          {t('sessionsOverview.restoreWorktree')}
-        </button>
+          <span className={styles.composerActionTipText}>
+            {busy
+              ? t('sessionsOverview.restoringWorktree')
+              : canRestore
+                ? retainedWorktreeHint[language]
+                : t('sessionsOverview.restoreWorktreeUnavailable')}
+          </span>
+          {canRestore && !busy && (
+            <button
+              type="button"
+              className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
+              onClick={() => void retainedWorktree.restore()}
+            >
+              {t('sessionsOverview.restoreWorktree')}
+            </button>
+          )}
+        </div>
       )}
-    </div>
+    </>
   );
 }

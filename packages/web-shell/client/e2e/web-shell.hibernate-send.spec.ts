@@ -189,6 +189,9 @@ for (const outcome of [
     await editor.press('Enter');
     await expect.poll(() => restores, { timeout: 5000 }).toBe(1);
     await expect(banner).toContainText('Restoring');
+    await expect(page.getByTestId('retained-worktree-status')).toHaveText(
+      'Restoring…',
+    );
     await expect(banner.getByRole('button')).toHaveCount(0);
     expect(uploads).toHaveLength(0);
     expect(daemon.promptRequests()).toHaveLength(0);

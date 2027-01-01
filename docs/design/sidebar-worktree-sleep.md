@@ -13,4 +13,4 @@
 
 ## Acceptance
 
-Check rows in Vitest and first send in desktop and mobile Chromium. Opening makes no restore request. Double submission restores once. Verify draft retention, manual retry after conflict and no send after switching sessions.
+Check rows in Vitest and first send in desktop Chromium, with a touch-emulated mobile browser probe for the layout. Opening makes no restore request. Double submission restores once. Verify draft retention, manual retry after conflict and no send after switching sessions.

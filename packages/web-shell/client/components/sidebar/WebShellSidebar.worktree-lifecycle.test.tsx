@@ -175,27 +175,30 @@ describe('sidebar worktree sleep', () => {
     active.data = active.sessions;
   });
 
-  it('opens history in a normal row without a restore shortcut', async () => {
+  it('opens history in a normal row without a restore warning', async () => {
     renderSidebar();
     await flushSidebar();
     const row = sessionRow('Sleeping');
     expect(row.className).not.toContain('sessionRowTwoLine');
-    expect(row.textContent).not.toContain('Worktree asleep');
-    expect(row.textContent).not.toContain('Restore via overview');
+    expect(row.textContent).not.toContain('Worktree: restore blocked');
+    expect(row.textContent).not.toContain('Worktree: restore status unknown');
     await act(async () => click(row));
     expect(loadSession).toHaveBeenCalledTimes(1);
     expect(openSessions).not.toHaveBeenCalled();
   });
 
-  it('hides sleeping status while live-starting and omits the shortcut on untrusted rows', async () => {
+  it('hides restore warnings while live-starting and keeps them on untrusted rows', async () => {
+    active.sessions[0].worktree = { ...removed, canRestore: false };
     mockLivePresence = {
       state: 'starting',
       coordinator: { sessionId: 'sleep', workspaceCwd: '/tmp/project' },
     };
     renderSidebar();
     await flushSidebar();
-    expect(container.textContent).not.toContain('Worktree asleep');
-    expect(container.textContent).not.toContain('Restore via overview');
+    expect(container.textContent).not.toContain('Worktree: restore blocked');
+    expect(container.textContent).not.toContain(
+      'Worktree: restore status unknown',
+    );
 
     mockLivePresence = null;
     connection.capabilities = {
@@ -216,19 +219,19 @@ describe('sidebar worktree sleep', () => {
       makeSidebarSession('sleep', {
         displayName: 'Sleeping',
         workspaceCwd: '/tmp/untrusted',
-        worktree: removed,
+        worktree: { ...removed, canRestore: false },
       }),
     ];
     active.data = active.sessions;
     renderSidebar();
     await flushSidebar();
-    const row = sessionRow('Sleeping');
-    expect(row.textContent).not.toContain('Worktree asleep');
-    expect(row.textContent).not.toContain('Restore via overview');
+    expect(sessionRow('Sleeping').textContent).toContain(
+      'Worktree: restore blocked',
+    );
   });
 
   it.each([false, undefined])(
-    'does not offer recovery for canRestore=%s',
+    'shows the matching restore warning for canRestore=%s',
     async (canRestore) => {
       active.sessions[0].worktree = { ...removed, canRestore };
       renderSidebar();
@@ -237,7 +240,6 @@ describe('sidebar worktree sleep', () => {
       expect(row.textContent).toContain(
         canRestore === false ? 'restore blocked' : 'restore status unknown',
       );
-      expect(row.textContent).not.toContain('Restore via overview');
     },
   );
 
@@ -253,7 +255,7 @@ describe('sidebar worktree sleep', () => {
     renderSidebar();
     await flushSidebar();
     expect(container.textContent).not.toContain('restore blocked');
-    expect(container.textContent).not.toContain('Restore via overview');
+    expect(container.textContent).not.toContain('restore status unknown');
   });
 
   it.each(['overview', 'capability'])(
@@ -263,8 +265,9 @@ describe('sidebar worktree sleep', () => {
       renderSidebar(missing !== 'overview');
       await flushSidebar();
       const row = sessionRow('Sleeping');
-      expect(row.textContent).not.toContain('Worktree asleep');
-      expect(row.textContent).not.toContain('Restore via overview');
+      expect(row.className).not.toContain('sessionRowTwoLine');
+      expect(row.textContent).not.toContain('restore blocked');
+      expect(row.textContent).not.toContain('restore status unknown');
     },
   );
 });
