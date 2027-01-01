@@ -2,9 +2,12 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceGit;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
+import com.alibaba.qwen.code.managedagent.session.ManagedUserMessagePolicy;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -19,6 +22,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.sql.DataSource;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -205,6 +209,109 @@ class ExternalWorkspaceGitTest {
         assertManagedError(query, 503, "workspace_file_unavailable");
         assertManagedError(query, 409, "workspace_file_scope_changed");
         assertManagedError(query, 404, "session_not_found");
+    }
+
+    private static Map<String, Object> textFrame(String text, String mime) {
+        return Map.of("files", Map.of("protocolVersion", 1, "path", "dir/a.txt", "name", "a.txt",
+                "mimeType", mime, "text", text, "byteLength", text.getBytes(StandardCharsets.UTF_8).length,
+                "sha256", DigestUtils.sha256Hex(text)));
+    }
+
+    private Map<String, String> reference(String text) {
+        var locator = privateSession();
+        String revision = files.readScope("tenant", "actor", locator).revision();
+        return Map.of("path", "dir/a.txt", "scopeRevision", revision, "sha256", DigestUtils.sha256Hex(text));
+    }
+
+    @Test
+    void retriesFrozenTextOnlyForTheOriginalAuthorizedScope() {
+        String text = "文".repeat(8192);
+        var reference = reference(text);
+        var calls = new AtomicInteger();
+        files.configureExternalFiles((binding, storage, request) -> {
+            assertThat(request).isEqualTo(Map.of("operation", "read", "protocolVersion", 1, "path", "dir/a.txt"));
+            return textFrame(calls.incrementAndGet() == 1 ? text : "changed", "text/plain");
+        });
+        var policy = mock(UserMessagePolicy.class);
+        var resolver = new ExternalTextReferences(files, policy);
+        var snapshot = resolver.resolve("tenant", "actor", "sess-1", reference);
+        assertThat(snapshot.file().byteLength()).isEqualTo(24576);
+        assertThat(resolver.retry("tenant", "actor", "sess-1", snapshot).file().text()).isEqualTo(text);
+        assertManagedError(() -> resolver.retry("tenant", "other", "sess-1", snapshot), 409, "workspace_file_unavailable");
+        assertManagedError(() -> resolver.retry("tenant", "actor", "sess-2", snapshot), 409, "workspace_file_unavailable");
+        assertManagedError(() -> resolver.retry("other", "actor", "sess-1", snapshot), 409, "workspace_file_unavailable");
+        assertThat(calls).hasValue(1);
+        assertManagedError(() -> resolver.resolve("tenant", "actor", "sess-1", reference), 409, "workspace_file_scope_changed");
+        jdbc.update("UPDATE ma_session SET context_revision = 2 WHERE session_id = ?", "sess-1");
+        assertManagedError(() -> resolver.retry("tenant", "actor", "sess-1", snapshot), 409, "workspace_file_scope_changed");
+        assertManagedError(() -> resolver.resolve("tenant", "actor", "sess-1", reference), 409, "workspace_file_scope_changed");
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void refusesUntrustedFieldsPathsAndOrdinaryInputBeforeDispatch() {
+        var policy = mock(UserMessagePolicy.class);
+        var resolver = new ExternalTextReferences(files, policy);
+        var input = new HashMap<>(reference("text"));
+        Runnable resolve = () -> resolver.resolve("tenant", "actor", "sess-1", input);
+        for (String key : List.of("nodeId", "root", "text", "data", "sessionId", "workspaceId")) {
+            input.put(key, "client");
+            assertManagedError(resolve, 400, "invalid_input");
+            input.remove(key);
+        }
+        for (String path : List.of("../a", "C:/a", "/a", "a\\b", ".git/config", "a//b")) {
+            input.put("path", path);
+            assertManagedError(resolve, 400, "invalid_input");
+        }
+        input.put("path", "a");
+        input.put("sha256", "bad");
+        assertManagedError(resolve, 400, "invalid_input");
+        input.remove("scopeRevision");
+        assertManagedError(resolve, 400, "invalid_input");
+        verify(policy, never()).authorizeUserMessages(any(), any(), any());
+        var ordinary = new ManagedUserMessagePolicy(null, null, null, registry);
+        assertManagedError(() -> ordinary.userMessageInput(List.of(new InputBlock("external_text_reference", "text"))),
+                400, "unsupported_input");
+    }
+
+    @Test
+    void rejectsOfflineInvalidTextAndBindingChangesDuringRead() {
+        var reference = reference("ok");
+        var resolver = new ExternalTextReferences(files, mock(UserMessagePolicy.class));
+        Runnable resolve = () -> resolver.resolve("tenant", "actor", "sess-1", reference);
+        for (String text : List.of("", "a\0b", "\ud800", "文".repeat(8192) + "a")) {
+            files.configureExternalFiles((binding, storage, request) -> textFrame(text, "text/plain"));
+            assertManagedError(resolve, 409, "workspace_file_unavailable");
+        }
+        files.configureExternalFiles((binding, storage, request) -> textFrame("ok", "application/octet-stream"));
+        assertManagedError(resolve, 409, "workspace_file_unavailable");
+        files.configureExternalFiles((binding, storage, request) -> {
+            throw new RuntimeBrokerException(503, "runtime_external_provider_failed", "offline", true);
+        });
+        assertManagedError(resolve, 503, "workspace_file_unavailable");
+        files.configureExternalFiles((binding, storage, request) -> {
+            jdbc.update("UPDATE ma_session SET context_revision = 2 WHERE session_id = ?", "sess-1");
+            return textFrame("ok", "text/plain");
+        });
+        assertManagedError(resolve, 409, "workspace_file_scope_changed");
+    }
+
+    @Test
+    void rechecksSubmissionAuthorityAfterReadAndBeforeRetry() {
+        var reference = reference("ok");
+        var policy = mock(UserMessagePolicy.class);
+        var resolver = new ExternalTextReferences(files, policy);
+        var calls = new AtomicInteger();
+        files.configureExternalFiles((binding, storage, request) ->
+                textFrame(calls.incrementAndGet() == 1 ? "ok" : "changed", "text/plain"));
+        var snapshot = resolver.resolve("tenant", "actor", "sess-1", reference);
+        when(policy.authorizeUserMessages("tenant", "actor", "sess-1")).thenReturn(null)
+                .thenThrow(new ManagedAgentException(403, "session_operation_forbidden", "denied"));
+        Runnable resolve = () -> resolver.resolve("tenant", "actor", "sess-1", reference);
+        assertManagedError(resolve, 403, "session_operation_forbidden");
+        assertManagedError(resolve, 403, "session_operation_forbidden");
+        assertManagedError(() -> resolver.retry("tenant", "actor", "sess-1", snapshot), 403, "session_operation_forbidden");
+        assertThat(calls).hasValue(2);
     }
 
     private static Map<String, Object> validStatus() {
