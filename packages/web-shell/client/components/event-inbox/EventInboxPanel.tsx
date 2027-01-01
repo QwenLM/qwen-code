@@ -446,6 +446,9 @@ export function EventInboxPanel({
   );
   const hasLockedPrWorkspace =
     !workspaceCwd || prWorkspaces.some((w) => w.cwd === workspaceCwd);
+  const prTasksAvailable =
+    (connection.capabilities?.inboxPrTasksAvailable ??
+      workspace.capabilities?.inboxPrTasksAvailable) !== false;
   const lockedWorkspaceIds = useMemo(() => {
     if (!workspaceCwd) return undefined;
     return [
@@ -1368,25 +1371,26 @@ export function EventInboxPanel({
     workspace.baseUrl,
     scopedWorkspaceCwd,
     scopedPrWorkspace?.workspaceGeneration,
-    prSettingsRefresh,
   ]);
   const prClient = workspace.client;
-  const taskWorkspaces = disambiguateWorkspaceLabels(
-    (visibleWorkspaces ?? [])
-      .filter(
-        (entry) =>
-          entry.trusted &&
-          !entry.ssh &&
-          entry.kind !== 'live' &&
-          entry.inboxPrEligible !== false &&
-          (entry.cwd === scopedWorkspaceCwd || includeOtherWorkspaces),
-      )
-      .map((entry) => ({
-        entry,
-        cwd: entry.cwd,
-        label: workspaceLabelOf(entry.cwd),
-      })),
-  );
+  const taskWorkspaces = !prTasksAvailable
+    ? []
+    : disambiguateWorkspaceLabels(
+        (visibleWorkspaces ?? [])
+          .filter(
+            (entry) =>
+              entry.trusted &&
+              !entry.ssh &&
+              entry.kind !== 'live' &&
+              entry.inboxPrEligible !== false &&
+              (entry.cwd === scopedWorkspaceCwd || includeOtherWorkspaces),
+          )
+          .map((entry) => ({
+            entry,
+            cwd: entry.cwd,
+            label: workspaceLabelOf(entry.cwd),
+          })),
+      );
   const hasVisiblePrTasks =
     prPanelsVisible &&
     taskWorkspaces.some(
@@ -2019,6 +2023,7 @@ export function EventInboxPanel({
                 <GitHubPrSettings
                   key={prSettingsKey}
                   client={prClient}
+                  revision={prSettingsRefresh}
                   lockedCwd={workspaceCwd}
                   workspaces={prWorkspaces}
                 />

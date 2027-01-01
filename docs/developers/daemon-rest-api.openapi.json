@@ -4022,6 +4022,10 @@
           "mode": {
             "type": "string"
           },
+          "inboxPrTasksAvailable": {
+            "type": "boolean",
+            "description": "Whether Event Inbox GitHub PR task routes are mounted on this daemon. Older daemons may omit it."
+          },
           "features": {
             "type": "array",
             "items": {

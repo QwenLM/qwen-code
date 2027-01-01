@@ -1035,12 +1035,14 @@ describe('createServeApp', () => {
       const eligible = await getCapabilities(makeApp(baseOpts));
       expect(eligible.status).toBe(200);
       expect(eligible.body.workspaces[0].inboxPrEligible).toBeUndefined();
+      expect(eligible.body.inboxPrTasksAvailable).toBe(true);
 
       const disabled = await getCapabilities(
         makeApp(baseOpts, { disableChannels: true }),
       );
       expect(disabled.status).toBe(200);
       expect(disabled.body.workspaces[0].inboxPrEligible).toBe(false);
+      expect(disabled.body.inboxPrTasksAvailable).toBe(false);
 
       const hostedOpts = {
         ...baseOpts,
@@ -1055,6 +1057,33 @@ describe('createServeApp', () => {
       );
       expect(hosted.status).toBe(200);
       expect(hosted.body.workspaces[0].inboxPrEligible).toBe(false);
+      expect(hosted.body.inboxPrTasksAvailable).toBe(false);
+    });
+
+    it('keeps workspace PR eligibility when PR task routes are absent', async () => {
+      const bridge = fakeBridge();
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+          generationGuard: createWorkspaceGenerationGuard(),
+        }),
+      ]);
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        daemonEnv: { QWEN_SERVE_ACP_HTTP: '0' },
+        deviceFlowRegistry: { dispose: vi.fn() } as never,
+        serveAppLifecycle: new ServeAppLifecycleController(),
+      });
+      const res = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(res.status).toBe(200);
+      expect(res.body.workspaces[0].inboxPrEligible).toBeUndefined();
+      expect(res.body.inboxPrTasksAvailable).toBe(false);
     });
 
     it('does not reuse cached capabilities across codex diagnostics eligibility', async () => {

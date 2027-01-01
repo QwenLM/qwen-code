@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -24,10 +24,12 @@ function validRepository(repo: string) {
 
 export function GitHubPrSettings({
   client,
+  revision,
   workspaces,
   lockedCwd,
 }: {
   client: Pick<DaemonClient, 'inboxPrSettings'>;
+  revision?: number;
   workspaces: Workspaces;
   lockedCwd?: string;
 }) {
@@ -36,11 +38,10 @@ export function GitHubPrSettings({
     client: typeof client;
     value: Settings;
   }>();
-  const [failed, setFailed] = useState(false);
+  const [failedClient, setFailedClient] = useState<typeof client | null>(null);
   useEffect(() => {
     let live = true;
-    setResult(undefined);
-    setFailed(false);
+    setFailedClient(null);
     if (client.inboxPrSettings)
       void client.inboxPrSettings().then(
         (value) => {
@@ -51,25 +52,32 @@ export function GitHubPrSettings({
             live &&
             (error as { status?: unknown } | undefined)?.status !== 404
           ) {
-            setFailed(true);
+            setFailedClient(client);
           }
         },
       );
     return () => {
       live = false;
     };
-  }, [client]);
-  if (failed) {
-    return <p role="status">{t('eventInbox.prSettings.loadError')}</p>;
-  }
-  return result?.client === client ? (
-    <ReviewForm
-      client={client}
-      initial={result.value}
-      workspaces={workspaces}
-      lockedCwd={lockedCwd}
-    />
+  }, [client, revision]);
+  const failed = failedClient === client;
+  const error = failed ? (
+    <p role="status">{t('eventInbox.prSettings.loadError')}</p>
   ) : null;
+  if (result?.client === client) {
+    return (
+      <>
+        {error}
+        <ReviewForm
+          client={client}
+          initial={result.value}
+          workspaces={workspaces}
+          lockedCwd={lockedCwd}
+        />
+      </>
+    );
+  }
+  return error;
 }
 
 function ReviewForm({
@@ -77,7 +85,10 @@ function ReviewForm({
   initial,
   workspaces,
   lockedCwd,
-}: Parameters<typeof GitHubPrSettings>[0] & { initial: Settings }) {
+}: Pick<
+  Parameters<typeof GitHubPrSettings>[0],
+  'client' | 'workspaces' | 'lockedCwd'
+> & { initial: Settings }) {
   const { t } = useI18n();
   const helpId = useId();
   const modelsHelpId = useId();
@@ -99,26 +110,38 @@ function ReviewForm({
     Object.entries(value.repositories).map(([repo, workspace]) =>
       makeRow(repo, workspace, !lockedCwd || canEdit(workspace)),
     );
-  const reconcileRows = (value: Settings, previousRows: Row[]) => {
-    const remaining = [...previousRows];
-    return Object.entries(value.repositories).map(([repo, workspace]) => {
-      const matchIndex = remaining.findIndex(
-        (row) =>
-          row.workspace === workspace &&
-          row.repo.trim().toLowerCase() === repo.trim().toLowerCase(),
-      );
-      const editable = !lockedCwd || canEdit(workspace);
-      if (matchIndex >= 0) {
-        const [match] = remaining.splice(matchIndex, 1);
-        return { ...match, repo, workspace, editable };
-      }
-      return makeRow(repo, workspace, editable);
-    });
-  };
+  const reconcileRows = useCallback(
+    (value: Settings, previousRows: Row[]) => {
+      const remaining = [...previousRows];
+      return Object.entries(value.repositories).map(([repo, workspace]) => {
+        const matchIndex = remaining.findIndex(
+          (row) =>
+            row.workspace === workspace &&
+            row.repo.trim().toLowerCase() === repo.trim().toLowerCase(),
+        );
+        const editable =
+          !lockedCwd ||
+          workspaces.some((w) => w.cwd === lockedCwd && w.id === workspace);
+        if (matchIndex >= 0) {
+          const [match] = remaining.splice(matchIndex, 1);
+          return { ...match, repo, workspace, editable };
+        }
+        return {
+          key: ++nextRowKey.current,
+          repo,
+          workspace,
+          editable,
+        };
+      });
+    },
+    [lockedCwd, workspaces],
+  );
   const [draft, setDraft] = useState(initial);
   const [rows, setRows] = useState<Row[]>(() => rowsFrom(initial));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const dirty = useRef(false);
+  const lastInitial = useRef(initial);
   const focusTargets = useRef(new Map<string, HTMLElement>());
   const pendingFocus = useRef<string | null>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
@@ -235,7 +258,22 @@ function ReviewForm({
       formRef.current.focus();
   }, [busy]);
 
+  useEffect(() => {
+    if (lastInitial.current === initial) return;
+    lastInitial.current = initial;
+    if (dirty.current) return;
+    setDraft(initial);
+    setRows((previous) => reconcileRows(initial, previous));
+    setStatus('');
+  }, [initial, reconcileRows]);
+
+  function editDraft(next: Settings) {
+    dirty.current = true;
+    setDraft(next);
+    setStatus('');
+  }
   function editRows(next: Row[]) {
+    dirty.current = true;
     setRows(next);
     setStatus('');
   }
@@ -281,6 +319,7 @@ function ReviewForm({
             });
             setDraft(value);
             setRows(reconcileRows(value, rows));
+            dirty.current = false;
             setStatus(t('eventInbox.prSettings.saved'));
           } catch {
             setStatus(t('eventInbox.prSettings.error'));
@@ -295,8 +334,7 @@ function ReviewForm({
               checked={draft.enabled}
               disabled={busy}
               onCheckedChange={(checked) => {
-                setDraft({ ...draft, enabled: checked === true });
-                setStatus('');
+                editDraft({ ...draft, enabled: checked === true });
               }}
             />
             <span className="min-w-0 break-all">
@@ -311,8 +349,7 @@ function ReviewForm({
               value={draft.modelServiceId}
               disabled={busy}
               onChange={(e) => {
-                setDraft({ ...draft, modelServiceId: e.target.value });
-                setStatus('');
+                editDraft({ ...draft, modelServiceId: e.target.value });
               }}
             >
               <option value="">—</option>
@@ -340,12 +377,11 @@ function ReviewForm({
                   : draft.maxConcurrentTasks
               }
               onChange={(e) => {
-                setDraft({
+                editDraft({
                   ...draft,
                   maxConcurrentTasks:
                     e.target.value === '' ? Number.NaN : Number(e.target.value),
                 });
-                setStatus('');
               }}
             />
           </label>

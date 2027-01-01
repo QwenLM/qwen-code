@@ -73,7 +73,8 @@ interface RegisterCapabilitiesRoutesDeps {
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
   generatedUiRoutesMounted?: boolean;
   prSettingsDisabled?: boolean;
-  prRoutesMounted?: boolean;
+  prSettingsMounted?: boolean;
+  inboxPrTasksAvailable?: boolean;
   agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
     forPass?: () => (workspaceCwd: string) => boolean;
   };
@@ -184,7 +185,7 @@ export function registerCapabilitiesRoutes(
       );
       const inboxPrEligible = Boolean(
         !deps.prSettingsDisabled &&
-          deps.prRoutesMounted !== false &&
+          deps.prSettingsMounted !== false &&
           !deps.executionSandboxEnabled &&
           activeRuntime &&
           trusted &&
@@ -259,6 +260,7 @@ export function registerCapabilitiesRoutes(
       deps.workspaceRegistry.revision ?? null,
       features,
       standbyOnly,
+      deps.inboxPrTasksAvailable === true,
       permissionPolicy ?? null,
       shell,
       workspaceSnapshots.map((snapshot) => [
@@ -303,6 +305,7 @@ export function registerCapabilitiesRoutes(
           : features,
         sessionLiveStatePollIntervalMs,
         sessionCloseRequireIdle: true,
+        inboxPrTasksAvailable: deps.inboxPrTasksAvailable === true,
         modelServices: [],
         // Surface the primary workspace so clients can omit `cwd` on
         // `POST /session`; multi-workspace clients use `workspaces[]`.

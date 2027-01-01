@@ -126,7 +126,8 @@ async function createCapabilitiesApp(options?: {
   features?: () => string[];
   generatedUiRoutesMounted?: boolean;
   prSettingsDisabled?: boolean;
-  prRoutesMounted?: boolean;
+  prSettingsMounted?: boolean;
+  inboxPrTasksAvailable?: boolean;
   executionSandboxEnabled?: boolean;
   agentCollaborationEnabledFor?: ((cwd: string) => boolean) & {
     forPass?: () => (cwd: string) => boolean;
@@ -168,7 +169,8 @@ async function createCapabilitiesApp(options?: {
     daemonEnv: {},
     generatedUiRoutesMounted: options?.generatedUiRoutesMounted,
     prSettingsDisabled: options?.prSettingsDisabled,
-    prRoutesMounted: options?.prRoutesMounted,
+    prSettingsMounted: options?.prSettingsMounted,
+    inboxPrTasksAvailable: options?.inboxPrTasksAvailable,
     executionSandboxEnabled: options?.executionSandboxEnabled,
     agentCollaborationEnabledFor: options?.agentCollaborationEnabledFor,
   });
@@ -378,13 +380,35 @@ describe('GET /capabilities caching and ETag / 304', () => {
     ).toEqual([false, false]);
   });
 
-  it('marks workspaces ineligible when PR task routes are not mounted', async () => {
+  it('marks workspaces ineligible when PR settings routes are not mounted', async () => {
     const { app } = await createCapabilitiesApp({
       workspaceCount: 1,
-      prRoutesMounted: false,
+      prSettingsMounted: false,
     });
     const res = await request(app).get('/capabilities').expect(200);
     expect(res.body.workspaces[0].inboxPrEligible).toBe(false);
+  });
+
+  it('advertises task-route availability separately from workspace eligibility', async () => {
+    const unavailable = await createCapabilitiesApp({
+      workspaceCount: 1,
+      inboxPrTasksAvailable: false,
+    });
+    const unavailableRes = await request(unavailable.app)
+      .get('/capabilities')
+      .expect(200);
+    expect(unavailableRes.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    expect(unavailableRes.body.inboxPrTasksAvailable).toBe(false);
+
+    const available = await createCapabilitiesApp({
+      workspaceCount: 1,
+      inboxPrTasksAvailable: true,
+    });
+    const availableRes = await request(available.app)
+      .get('/capabilities')
+      .expect(200);
+    expect(availableRes.body.workspaces[0].inboxPrEligible).toBeUndefined();
+    expect(availableRes.body.inboxPrTasksAvailable).toBe(true);
   });
 
   it('marks workspaces ineligible when execution sandbox is enabled', async () => {

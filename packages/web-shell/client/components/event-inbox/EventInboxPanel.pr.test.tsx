@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
         { id: 'ws-a', cwd: '/repo/alpha', primary: true, trusted: true },
         { id: 'ws-b', cwd: '/repo/beta', primary: false, trusted: true },
       ],
+      inboxPrTasksAvailable: true,
       features: ['session_live_state'],
     },
   },
@@ -239,6 +240,7 @@ describe('EventInboxPanel PR settings and tasks', () => {
     mocks.basePath = '';
     mocks.containerWidth = 1280;
     mocks.availability = 'available';
+    mocks.outerConnection.capabilities.inboxPrTasksAvailable = true;
     mockScopedSessionsResult.sessions = [];
     setWorkspaces(defaultWorkspaces);
     mockClient.inboxPrSettings.mockReset().mockRejectedValue(new Error());
@@ -402,7 +404,7 @@ describe('EventInboxPanel PR settings and tasks', () => {
     await screen.findByText(/Could not save/);
     fireEvent.click(screen.getByTestId('event-inbox-refresh'));
     fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
-    expect(screen.getByDisplayValue('4')).toBeTruthy();
+    await waitFor(() => expect(screen.getByDisplayValue('4')).toBeTruthy());
     fireEvent.change(screen.getByLabelText(/Maximum concurrent tasks/), {
       target: { value: '5' },
     });
@@ -410,6 +412,62 @@ describe('EventInboxPanel PR settings and tasks', () => {
     await screen.findByText(/Saved. Restart/);
     expect(mockClient.inboxPrSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({ revision: 'two', maxConcurrentTasks: 5 }),
+    );
+  });
+
+  it('keeps an unsaved settings draft and open disclosure across Inbox refresh', async () => {
+    let finishRefresh!: (value: typeof settings) => void;
+    mockClient.inboxPrSettings
+      .mockResolvedValueOnce(settings)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishRefresh = resolve;
+        }),
+      );
+    renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    const summary = await screen.findByText('Automated GitHub PR settings');
+    fireEvent.click(summary);
+    const details = summary.closest('details')!;
+    expect(details.open).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Maximum concurrent tasks/), {
+      target: { value: '5' },
+    });
+    fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    await waitFor(() =>
+      expect(mockClient.inboxPrSettings).toHaveBeenCalledTimes(2),
+    );
+    await act(async () => {
+      finishRefresh({ ...settings, revision: 'two', maxConcurrentTasks: 6 });
+    });
+    expect(screen.getByDisplayValue('5')).toBeTruthy();
+    expect(screen.queryByDisplayValue('6')).toBeNull();
+    expect(
+      screen.getByText('Automated GitHub PR settings').closest('details'),
+    ).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
+  it('hides task sections but keeps settings when task routes are unavailable', async () => {
+    mocks.outerConnection.capabilities.inboxPrTasksAvailable = false;
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    mockClient.getInboxPrTasks.mockResolvedValue([
+      prTask('ws-a', 42, 'task-a'),
+    ]);
+    renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+    expect(screen.getByLabelText('GitHub repository')).toBeTruthy();
+    expect(
+      screen.queryByRole('heading', { name: /Automated GitHub PR tasks/ }),
+    ).toBeNull();
+    expect(mockClient.getInboxPrTasks).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByTestId('event-inbox-empty')).toBeTruthy(),
     );
   });
 
@@ -966,5 +1024,86 @@ describe('EventInboxPanel PR settings and tasks', () => {
         .getByText('Automated GitHub PR settings')
         .closest('[data-inbox-pr]'),
     ).not.toBeNull();
+  });
+
+  it('restores the empty placeholder when the workspace filter selects one without PR tasks', async () => {
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    mockScopedSessionsResult.sessions = [
+      makeSession({
+        sessionId: 'sess-a',
+        workspaceCwd: '/repo/alpha',
+        hasActivePrompt: true,
+      }),
+      makeSession({
+        sessionId: 'sess-b',
+        workspaceCwd: '/repo/beta',
+        hasActivePrompt: true,
+      }),
+    ];
+    mockClient.getInboxPrTasks.mockImplementation(
+      async (workspaceId: string) =>
+        workspaceId === 'ws-a' ? [prTask('ws-a', 42, 'task-a')] : [],
+    );
+    renderPanel({ includeOtherWorkspaces: true });
+    expect(await screen.findByText('acme/tools #42')).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-empty')).toBeNull(),
+    );
+    fireEvent.change(screen.getByTestId('event-inbox-workspace-filter'), {
+      target: { value: '/repo/beta' },
+    });
+    expect(screen.getByTestId('event-inbox-empty')).toBeTruthy();
+    expect(
+      screen.getByText('acme/tools #42').closest('[hidden]'),
+    ).not.toBeNull();
+    fireEvent.change(screen.getByTestId('event-inbox-workspace-filter'), {
+      target: { value: '/repo/alpha' },
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-empty')).toBeNull(),
+    );
+  });
+
+  it('restores the empty placeholder when a later refresh returns no PR tasks', async () => {
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    mockClient.getInboxPrTasks
+      .mockResolvedValueOnce([prTask('ws-a', 42, 'task-a')])
+      .mockResolvedValue([]);
+    renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    expect(await screen.findByText('acme/tools #42')).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-empty')).toBeNull(),
+    );
+    fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    await waitFor(() =>
+      expect(screen.queryByText('acme/tools #42')).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('event-inbox-empty')).toBeTruthy(),
+    );
+  });
+
+  it('restores the empty placeholder in hidden-panel views while PR tasks exist', async () => {
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    mockClient.getInboxPrTasks.mockResolvedValue([
+      prTask('ws-a', 42, 'task-a'),
+    ]);
+    renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    expect(await screen.findByText('acme/tools #42')).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-empty')).toBeNull(),
+    );
+    fireEvent.click(screen.getByTestId('event-inbox-tab-resolved'));
+    expect(screen.getByTestId('event-inbox-empty')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('event-inbox-tab-inbox'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-empty')).toBeNull(),
+    );
   });
 });

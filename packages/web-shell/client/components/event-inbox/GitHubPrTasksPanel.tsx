@@ -62,10 +62,9 @@ export function WorkspacePrTasks({
     result.workspaceId === workspaceId &&
     result.tasks.length > 0;
   useEffect(() => {
-    onTasksChange?.(workspaceId, hasTasks);
-    return () => {
-      if (hasTasks) onTasksChange?.(workspaceId, false);
-    };
+    if (!hasTasks) return;
+    onTasksChange?.(workspaceId, true);
+    return () => onTasksChange?.(workspaceId, false);
   }, [hasTasks, onTasksChange, workspaceId]);
   if (
     result?.client !== client ||

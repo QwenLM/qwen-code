@@ -3510,7 +3510,12 @@ export function createServeApp(
     hostedHarness,
     generatedUiRoutesMounted,
     prSettingsDisabled: disablePrSettings,
-    prRoutesMounted: Boolean(inbox) && deps.githubPrTasks?.query !== undefined,
+    prSettingsMounted: Boolean(inbox),
+    inboxPrTasksAvailable:
+      Boolean(inbox) &&
+      deps.githubPrTasks?.query !== undefined &&
+      !disablePrSettings &&
+      !sandboxed,
     executionSandboxEnabled: sandboxed,
     ...standby.capabilitiesRouteOptions,
     qwenCodeVersion: deps.qwenCodeVersion,

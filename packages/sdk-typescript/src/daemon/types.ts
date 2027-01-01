@@ -900,6 +900,11 @@ export interface DaemonCapabilities {
   sessionLiveStatePollIntervalMs?: number;
   /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
   sessionCloseRequireIdle?: boolean;
+  /**
+   * Whether Event Inbox GitHub PR task routes are mounted on this daemon.
+   * Older daemons omit it; clients treat absence as unknown/allowed.
+   */
+  inboxPrTasksAvailable?: boolean;
   mode: DaemonMode;
   /**
    * Feature tags the client should gate UI off (e.g. `permission_vote`,
