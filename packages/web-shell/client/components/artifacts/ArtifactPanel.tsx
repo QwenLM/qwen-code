@@ -12,7 +12,6 @@ import type {
   SessionSource,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
-  DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
 } from '@qwen-code/sdk/daemon';
@@ -194,7 +193,10 @@ import { SideTaskPanel } from './SideTaskPanel';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { useSideTaskStatus } from './use-side-task-status';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
-import { useSubSessionStop } from './use-sub-session-stop';
+import {
+  useSubSessionStop,
+  type SubSessionStopProps,
+} from './use-sub-session-stop';
 import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
@@ -562,7 +564,7 @@ const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
   'changeOverview',
 ];
 
-interface ArtifactPanelProps {
+interface ArtifactPanelProps extends SubSessionStopProps {
   contextUsageControls?: Readonly<Record<string, ContextUsageControls>>;
   artifacts: readonly DaemonSessionArtifact[];
   /**
@@ -679,11 +681,6 @@ interface ArtifactPanelProps {
     workspaceCwd?: string,
   ) => void;
   agentTasks?: readonly EnvironmentAgentTask[];
-  subSessionTasks?: readonly DaemonSessionSubSessionTaskStatus[];
-  onCancelSubSession?: (
-    task: DaemonSessionSubSessionTaskStatus,
-  ) => Promise<void> | void;
-  cancellingSubSessionIds?: ReadonlySet<string>;
   /** The background task shown in the active tab, when it can be explained. */
   explainTask?: DaemonSessionTaskWithWorkflowStatus | null;
   onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;

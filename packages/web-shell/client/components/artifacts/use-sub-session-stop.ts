@@ -1,5 +1,13 @@
 import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
 
+export interface SubSessionStopProps {
+  subSessionTasks?: readonly DaemonSessionSubSessionTaskStatus[];
+  onCancelSubSession?: (
+    task: DaemonSessionSubSessionTaskStatus,
+  ) => Promise<void> | void;
+  cancellingSubSessionIds?: ReadonlySet<string>;
+}
+
 interface SubSessionTab {
   kind: string;
   sessionId?: unknown;
