@@ -228,9 +228,9 @@ export function deriveSessionPrStackRetargetContext(
   const headRefName = displayedPr.headRefName?.trim() || undefined;
   const normalizedDefaultBranch = resolveDefaultBranch(trunkOptions);
   const isTrunkBranch = (value: string | undefined) =>
-    isStackTrunkBranch(value) ||
-    (normalizedDefaultBranch !== undefined &&
-      normalizedStackBranch(value) === normalizedDefaultBranch);
+    normalizedDefaultBranch !== undefined
+      ? normalizedStackBranch(value) === normalizedDefaultBranch
+      : isStackTrunkBranch(value);
   const isTerminal =
     displayedPr.state === 'merged' || displayedPr.state === 'closed';
   const baseIsResolvedTrunk =
@@ -369,10 +369,9 @@ export function deriveSessionPrStackRetargetContext(
   const isStackedTarget =
     needsRetargetAfterUpstreamMerge || targetsOpenUpstreamPr;
 
-  const recommendedBaseBranch =
-    needsRetargetAfterUpstreamMerge && upstreamPr?.baseRefName?.trim()
-      ? upstreamPr.baseRefName.trim()
-      : undefined;
+  const recommendedBaseBranch = needsRetargetAfterUpstreamMerge
+    ? normalizedStackBranch(upstreamPr?.baseRefName)
+    : undefined;
 
   let syncFollowUpPrompt: string | undefined;
   if (
@@ -422,10 +421,8 @@ function promptBranchToken(raw: string | undefined): string | undefined {
 }
 
 function promptOriginBranchToken(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!isValidTargetBranchName(trimmed)) return undefined;
-  return promptBranchToken(`origin/${trimmed}`);
+  const short = normalizedStackBranch(raw);
+  return short ? promptBranchToken(`origin/${short}`) : undefined;
 }
 
 /**
@@ -439,8 +436,8 @@ export function buildManualRetargetSyncPrompt(
   targetBaseBranch?: string,
   mergedUpstreamPrNumber?: number,
 ): string {
-  const currentBase = pr.baseRefName?.trim();
-  const targetBase = targetBaseBranch?.trim();
+  const currentBase = normalizedStackBranch(pr.baseRefName);
+  const targetBase = normalizedStackBranch(targetBaseBranch);
   const currentToken = promptBranchToken(currentBase);
   const targetToken = promptBranchToken(targetBase);
   const originTargetToken = promptOriginBranchToken(targetBase);
@@ -492,6 +489,34 @@ export interface StackRetargetDisplayPr {
   state?: 'open' | 'draft' | 'merged' | 'closed';
 }
 
+const MAX_REMEMBERED_SESSIONS_PER_WORKSPACE = 100;
+const rememberedSessionsByWorkspace = new Map<
+  string,
+  Map<string, DaemonSessionSummary>
+>();
+
+function mergeRememberedSessions(
+  sessions: readonly DaemonSessionSummary[],
+): readonly DaemonSessionSummary[] {
+  const workspaceCwd = sessions[0]?.workspaceCwd;
+  if (!workspaceCwd) return sessions;
+  let remembered = rememberedSessionsByWorkspace.get(workspaceCwd);
+  if (!remembered) {
+    remembered = new Map();
+    rememberedSessionsByWorkspace.set(workspaceCwd, remembered);
+  }
+  for (const session of sessions) {
+    remembered.delete(session.sessionId);
+    remembered.set(session.sessionId, session);
+  }
+  while (remembered.size > MAX_REMEMBERED_SESSIONS_PER_WORKSPACE) {
+    const oldest = remembered.keys().next().value;
+    if (oldest === undefined) break;
+    remembered.delete(oldest);
+  }
+  return [...remembered.values()];
+}
+
 /**
  * Derives stack retargeting signals for a PR shown outside a session summary
  * (decision console / PR side panel) by finding the session binding that owns
@@ -503,12 +528,13 @@ export function deriveSessionPrStackRetargetContextForPr(
   trunkOptions?: StackTrunkOptions,
 ): SessionPrStackRetargetContext | undefined {
   if (!sessions?.length) return undefined;
+  const knownSessions = mergeRememberedSessions(sessions);
   const normalizedState: DaemonSessionPrInfo['state'] | undefined =
     pr.state === 'draft' ? 'open' : pr.state;
   let matched:
     | { session: DaemonSessionSummary; pr: DaemonSessionPrInfo }
     | undefined;
-  for (const session of sessions) {
+  for (const session of knownSessions) {
     for (const candidate of session.prs ?? []) {
       const samePr =
         candidate.url === pr.url ||
@@ -524,12 +550,12 @@ export function deriveSessionPrStackRetargetContextForPr(
       if (better) matched = { session, pr: candidate };
     }
   }
-  if (!matched && sessions.length === 0) return undefined;
+  if (!matched && knownSessions.length === 0) return undefined;
   const ownerSession: DaemonSessionSummary =
     matched?.session ??
     ({
       sessionId: '__displayed_pr__',
-      workspaceCwd: sessions[0]!.workspaceCwd,
+      workspaceCwd: knownSessions[0]!.workspaceCwd,
       prs: [],
     } as DaemonSessionSummary);
   const displayedPr: DaemonSessionPrInfo = {
@@ -540,7 +566,7 @@ export function deriveSessionPrStackRetargetContextForPr(
     ...(normalizedState ? { state: normalizedState } : {}),
   };
   return deriveSessionPrStackRetargetContext(
-    sessions,
+    knownSessions,
     ownerSession,
     displayedPr,
     trunkOptions,

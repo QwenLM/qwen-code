@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import type {
   DaemonSessionPrInfo,
@@ -15,7 +14,6 @@ import {
   deriveSessionPrStackRetargetContextForPr,
   isValidTargetBranchName,
 } from './session-pr-stack-context';
-
 function pr(
   number: number,
   overrides: Partial<DaemonSessionPrInfo> = {},
@@ -27,7 +25,6 @@ function pr(
     ...overrides,
   };
 }
-
 function makeSession(
   id: string,
   prs: DaemonSessionPrInfo[],
@@ -39,7 +36,6 @@ function makeSession(
     prs,
   } as DaemonSessionSummary;
 }
-
 function stackPair(upstreamState: 'open' | 'merged' = 'open') {
   const upstreamPr = pr(101, {
     state: upstreamState,
@@ -54,7 +50,6 @@ function stackPair(upstreamState: 'open' | 'merged' = 'open') {
   const child = makeSession('s-child', [downstreamPr]);
   return { upstreamPr, downstreamPr, parent, child };
 }
-
 describe('session-pr-stack-context', () => {
   it('returns non-stacked context for ordinary trunk PRs with no downstream', () => {
     const solo = pr(10, { headRefName: 'feat/solo', baseRefName: 'main' });
@@ -65,7 +60,6 @@ describe('session-pr-stack-context', () => {
     expect(ctx.targetsOpenUpstreamPr).toBe(false);
     expect(ctx.downstreamOpenPrs).toEqual([]);
   });
-
   it('detects upstream-merged-retarget on downstream PR and recommends upstream base branch', () => {
     const { downstreamPr, parent, child } = stackPair('merged');
     const ctx = deriveSessionPrStackRetargetContext(
@@ -80,7 +74,6 @@ describe('session-pr-stack-context', () => {
     expect(ctx.recommendedBaseBranch).toBe('main');
     expect(ctx.syncFollowUpPrompt).toContain('git status');
   });
-
   it('detects open upstream target and lists open downstream PRs', () => {
     const { upstreamPr, downstreamPr, parent, child } = stackPair('open');
     const childCtx = deriveSessionPrStackRetargetContext(
@@ -92,7 +85,6 @@ describe('session-pr-stack-context', () => {
     expect(childCtx.targetsOpenUpstreamPr).toBe(true);
     expect(childCtx.needsRetargetAfterUpstreamMerge).toBe(false);
     expect(childCtx.upstreamPr?.number).toBe(101);
-
     const parentCtx = deriveSessionPrStackRetargetContext(
       [parent, child],
       parent,
@@ -108,7 +100,6 @@ describe('session-pr-stack-context', () => {
       },
     ]);
   });
-
   it('does not flag ordinary PRs on non-main default branches or refreshed bases', () => {
     const stablePr = pr(205, {
       headRefName: 'feat/layer-2',
@@ -122,7 +113,6 @@ describe('session-pr-stack-context', () => {
     );
     expect(stableCtx.isStackedTarget).toBe(false);
     expect(stableCtx.targetsOpenUpstreamPr).toBe(false);
-
     const { downstreamPr, parent, child } = stackPair('merged');
     const refreshed = { ...downstreamPr, baseRefName: 'main' };
     const ctx = deriveSessionPrStackRetargetContext(
@@ -133,7 +123,6 @@ describe('session-pr-stack-context', () => {
     expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
     expect(ctx.isStackedTarget).toBe(false);
   });
-
   it('validates branches and builds an ordered manual sync prompt', () => {
     for (const valid of ['main', 'release/2.0']) {
       expect({ valid, ok: isValidTargetBranchName(valid) }).toEqual({
@@ -147,7 +136,6 @@ describe('session-pr-stack-context', () => {
         ok: false,
       });
     }
-
     const prompt = buildManualRetargetSyncPrompt(
       pr(102, { headRefName: 'feat/child', baseRefName: 'feat/parent' }),
       'main',
@@ -168,7 +156,6 @@ describe('session-pr-stack-context', () => {
       'Do not force-push without explicit human approval',
     );
   });
-
   it('keeps prompt-safe branch names and drops unsafe shell refs', () => {
     const target = pr(102, {
       headRefName: 'feat/child',
@@ -191,8 +178,16 @@ describe('session-pr-stack-context', () => {
       expect(prompt).not.toContain(invalid);
       expect(prompt).toContain('repository default branch');
     }
+    const originPrompt = buildManualRetargetSyncPrompt(
+      pr(5, {
+        headRefName: 'feat/x',
+        baseRefName: 'origin/feat/parent',
+        state: 'open',
+      }),
+      'origin/main',
+    );
+    expect(originPrompt).not.toContain('origin/origin/');
   });
-
   it('treats the resolved repository default branch as trunk when provided', () => {
     const promotionPr = pr(950, {
       state: 'merged',
@@ -235,8 +230,28 @@ describe('session-pr-stack-context', () => {
       { defaultBranch: 'stable' },
     );
     expect(viaPr?.isStackedTarget).toBe(false);
+    expect(
+      deriveSessionPrStackRetargetContext(sessions, displayed, displayedPr)
+        .isStackedTarget,
+    ).toBe(false);
+    const stagingPr = pr(954, {
+      state: 'merged',
+      headRefName: 'staging',
+      baseRefName: 'main',
+    });
+    const stagingDisplayedPr = pr(955, {
+      headRefName: 'feat/child',
+      baseRefName: 'staging',
+    });
+    const stagingDisplayed = makeSession('s-stage', [stagingDisplayedPr]);
+    const stagingCtx = deriveSessionPrStackRetargetContext(
+      [makeSession('s-staging', [stagingPr]), stagingDisplayed],
+      stagingDisplayed,
+      stagingDisplayedPr,
+      { defaultBranch: 'main' },
+    );
+    expect(stagingCtx.needsRetargetAfterUpstreamMerge).toBe(true);
   });
-
   it('does not match a trunk-base PR against merged promotion or fork PRs', () => {
     for (const promotion of [
       pr(900, {
@@ -269,7 +284,6 @@ describe('session-pr-stack-context', () => {
       expect(ctx.recommendedBaseBranch).toBeUndefined();
     }
   });
-
   it('picks the lowest session id deterministically for an inferred upstream match', () => {
     const displayedPr = pr(910, {
       headRefName: 'feat/child',
@@ -295,7 +309,6 @@ describe('session-pr-stack-context', () => {
     expect(run([z, a, displayed])).toBe('production');
     expect(run([displayed, a, z])).toBe('production');
   });
-
   it('derives stack context for a PR outside popovers preferring delivery bindings', () => {
     const { downstreamPr, parent } = stackPair('merged');
     const review = makeSession('a-review', [
@@ -324,8 +337,20 @@ describe('session-pr-stack-context', () => {
       state: 'open',
     });
     expect(unbound?.needsRetargetAfterUpstreamMerge).toBe(true);
+    const absentCtx = deriveSessionPrStackRetargetContextForPr(
+      [makeSession('s-only-child', [pr(110, { baseRefName: 'feat/parent' })])],
+      {
+        number: 110,
+        url: 'https://github.com/QwenLM/qwen-code/pull/110',
+        headRefName: 'feat/child',
+        baseRefName: 'feat/parent',
+        state: 'open',
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(absentCtx?.needsRetargetAfterUpstreamMerge).toBe(true);
+    expect(absentCtx?.upstreamPr?.number).toBe(101);
   });
-
   it('keeps a cleared dependency declaration from reviving branch-name inference', () => {
     const { parent } = stackPair('merged');
     const cleared = {

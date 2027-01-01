@@ -49,10 +49,12 @@ export function makeStackedPrSessions(): DaemonSessionSummary[] {
   );
 }
 
-export function makePromotionPrSessions(): DaemonSessionSummary[] {
+export function makePromotionPrSessions(
+  branch = 'stable',
+): DaemonSessionSummary[] {
   const rows = [
-    ['s-promotion', 101, 'merged', 'stable', 'production'],
-    ['s-displayed', 108, 'open', 'feat/child', 'stable'],
+    ['s-promotion', 101, 'merged', branch, 'production'],
+    ['s-displayed', 108, 'open', 'feat/child', branch],
   ] as const;
   return rows.map(
     ([sessionId, number, state, headRefName, baseRefName]) =>

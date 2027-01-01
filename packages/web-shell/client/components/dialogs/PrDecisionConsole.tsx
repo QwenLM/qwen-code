@@ -399,7 +399,7 @@ export function PrDecisionConsole({
     [pr, decision],
   );
   const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
-  const probeStackContext = useMemo(
+  const rawStackContext = useMemo(
     () =>
       dialogPr
         ? deriveSessionPrStackRetargetContextForPr(stackSessions, {
@@ -409,6 +409,23 @@ export function PrDecisionConsole({
             baseRefName: dialogPr.baseRefName,
             state: dialogPr.state,
           })
+        : undefined,
+    [dialogPr, stackSessions],
+  );
+  const probeStackContext = useMemo(
+    () =>
+      dialogPr
+        ? deriveSessionPrStackRetargetContextForPr(
+            stackSessions,
+            {
+              number: dialogPr.number,
+              url: dialogPr.url,
+              headRefName: dialogPr.headRefName,
+              baseRefName: dialogPr.baseRefName,
+              state: dialogPr.state,
+            },
+            { defaultBranch: '__qwen_unresolved_default__' },
+          )
         : undefined,
     [dialogPr, stackSessions],
   );
@@ -427,7 +444,7 @@ export function PrDecisionConsole({
           },
           { defaultBranch },
         )
-      : probeStackContext;
+      : rawStackContext;
     if (defaultBranch || !context?.needsRetargetAfterUpstreamMerge) {
       return context;
     }
@@ -441,7 +458,7 @@ export function PrDecisionConsole({
   }, [
     defaultBranch,
     dialogPr,
-    probeStackContext,
+    rawStackContext,
     retargetSupported,
     stackSessions,
   ]);

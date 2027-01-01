@@ -60,11 +60,29 @@ const flush = () =>
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);
+const qd = (sel: string) => document.body.querySelector(sel);
+const qdBtn = (sel: string) =>
+  document.body.querySelector<HTMLButtonElement>(sel);
 
 const filesPayloadWith = (filePath: string) =>
   makeSampleFilesPayload({
     files: [{ path: filePath, additions: 1, deletions: 0 }],
   });
+
+const retargetInfoResponse = (
+  defaultBranch = 'main',
+  baseRefName = 'feat/parent',
+) => ({
+  state: 'open',
+  isCrossRepository: false,
+  title: 'feat(web-shell): retarget files',
+  headRefName: 'feat/child',
+  baseRefName,
+  defaultBranch,
+  branches: [defaultBranch, baseRefName],
+  viewerLogin: 'wenshao',
+  viewerCanUpdate: true,
+});
 
 function mount(stackSessions?: readonly DaemonSessionSummary[]) {
   container = document.createElement('div');
@@ -112,7 +130,11 @@ async function openOverflowMenu() {
 }
 
 function stubRetargetRoutes(
-  options: { baseRefName?: string; defaultBranch?: string } = {},
+  options: {
+    baseRefName?: string;
+    defaultBranch?: string;
+    retargetInfo?: () => Promise<unknown>;
+  } = {},
 ) {
   const baseRefName = options.baseRefName ?? 'feat/parent';
   const defaultBranch = options.defaultBranch ?? 'main';
@@ -124,17 +146,10 @@ function stubRetargetRoutes(
       init?: { method?: string },
     ) => {
       if (path.includes('/retarget-info')) {
-        return Promise.resolve({
-          state: 'open',
-          isCrossRepository: false,
-          title: 'feat(web-shell): retarget files',
-          headRefName: 'feat/child',
-          baseRefName,
-          defaultBranch,
-          branches: [defaultBranch, baseRefName],
-          viewerLogin: 'wenshao',
-          viewerCanUpdate: true,
-        });
+        if (options.retargetInfo) return options.retargetInfo();
+        return Promise.resolve(
+          retargetInfoResponse(defaultBranch, baseRefName),
+        );
       }
       if (path.includes('/merge-info')) {
         return Promise.resolve({
@@ -201,7 +216,7 @@ describe('PrPanelView retarget support', () => {
 
     await act(async () => byId('pr-panel-merge-btn')!.click());
     await flush();
-    const warning = document.body.querySelector(
+    const warning = qd(
       '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
     );
     expect(warning?.textContent).toContain('#101');
@@ -218,9 +233,7 @@ describe('PrPanelView retarget support', () => {
 
   it('reports the open downstream PR after merging', async () => {
     await openStackedMerge();
-    const submit = document.body.querySelector<HTMLButtonElement>(
-      '[data-web-shell-merge-pr-submit]',
-    );
+    const submit = qdBtn('[data-web-shell-merge-pr-submit]');
     expect(submit!.disabled).toBe(false);
     await act(async () => submit!.click());
     expect(container.textContent).toContain('PR merged.');
@@ -229,15 +242,11 @@ describe('PrPanelView retarget support', () => {
 
   it('opens retarget from the upstream warning', async () => {
     await openStackedMerge();
-    const shortcut = document.body.querySelector<HTMLButtonElement>(
-      '[data-web-shell-merge-pr-open-retarget]',
-    );
+    const shortcut = qdBtn('[data-web-shell-merge-pr-open-retarget]');
     expect(shortcut).not.toBeNull();
     await act(async () => shortcut?.click());
     await flush();
-    expect(
-      document.body.querySelector('[data-web-shell-retarget-pr-dialog="108"]'),
-    ).not.toBeNull();
+    expect(qd('[data-web-shell-retarget-pr-dialog="108"]')).not.toBeNull();
   });
 
   it('hides all overflow actions including Change base for read-only viewers', async () => {
@@ -259,9 +268,7 @@ describe('PrPanelView retarget support', () => {
     mount();
     await flush();
     await openOverflowMenu();
-    expect(
-      document.body.querySelector('[data-testid="pr-panel-menu-retarget"]'),
-    ).toBeNull();
+    expect(qd('[data-testid="pr-panel-menu-retarget"]')).toBeNull();
   });
 
   it('reloads loaded files after a successful retarget', async () => {
@@ -287,9 +294,7 @@ describe('PrPanelView retarget support', () => {
         .click(),
     );
     await flush();
-    const submit = document.body.querySelector<HTMLButtonElement>(
-      '[data-web-shell-retarget-submit-direct]',
-    );
+    const submit = qdBtn('[data-web-shell-retarget-submit-direct]');
     expect(submit?.disabled).toBe(false);
     await act(async () => submit?.click());
     await flush();
@@ -329,9 +334,7 @@ describe('PrPanelView retarget support', () => {
         .click(),
     );
     await flush();
-    const submit = document.body.querySelector<HTMLButtonElement>(
-      '[data-web-shell-retarget-submit-direct]',
-    );
+    const submit = qdBtn('[data-web-shell-retarget-submit-direct]');
     await act(async () => submit?.click());
     await flush();
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
@@ -356,8 +359,40 @@ describe('PrPanelView retarget support', () => {
     await flush();
     await act(async () => byId('pr-panel-merge-btn')!.click());
     await flush();
+    expect(qd('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
+  });
+
+  it('hides the open-upstream warning until fallback retarget-info resolves', async () => {
+    let resolveInfo!: (value: unknown) => void;
+    stubRetargetRoutes({
+      retargetInfo: () =>
+        new Promise((resolve) => {
+          resolveInfo = resolve;
+        }),
+    });
+    mount(makeStackedPrSessions());
+    await flush();
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    expect(qd('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
+    await act(async () => resolveInfo(retargetInfoResponse()));
+    await flush();
     expect(
-      document.body.querySelector('[data-web-shell-merge-pr-stack-warning]'),
-    ).toBeNull();
+      qd('[data-web-shell-merge-pr-stack-warning="open-upstream"]')
+        ?.textContent,
+    ).toContain('#101');
+  });
+
+  it('masks unknown-default merged stack warnings on old daemons', async () => {
+    workspaceMockState.features = [
+      'workspace_github_pr_decision',
+      'workspace_github_pr_actions',
+    ];
+    stubRetargetRoutes({ baseRefName: 'release/2.0' });
+    mount(makePromotionPrSessions('release/2.0'));
+    await flush();
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    expect(qd('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
   });
 });

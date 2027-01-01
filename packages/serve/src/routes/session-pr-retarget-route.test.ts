@@ -229,6 +229,8 @@ describe('session-pr-retarget-route', () => {
       retargetPr,
       sessionPrRefreshBound,
     });
+    const invalidate = vi.fn();
+    app.locals['invalidateWorkspacePr'] = invalidate;
 
     const okRes = await request(app)
       .post(
@@ -252,6 +254,8 @@ describe('session-pr-retarget-route', () => {
       .send({ baseBranch: 'release/2.0', expectedBaseRefName: 'feat/parent' });
     expect(conflictRes.status).toBe(409);
     expect(conflictRes.body.code).toBe('pr_base_mismatch');
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    expect(invalidate).toHaveBeenLastCalledWith(primary.workspaceCwd, 102);
   });
 
   it('invalidates the workspace diff for an unchanged head even without a sidecar refresh', async () => {

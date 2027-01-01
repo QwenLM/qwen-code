@@ -123,6 +123,12 @@ export function RetargetPrDialog({
   canDirectApiRef.current = canDirectApi;
   const initialModeRef = useRef(initialMode);
   initialModeRef.current = initialMode;
+  const hadStackedTargetRef = useRef(
+    Boolean(stackContextProp?.isStackedTarget),
+  );
+  if (stackContextProp?.isStackedTarget) {
+    hadStackedTargetRef.current = true;
+  }
 
   const candidateBranches = useMemo(() => {
     const currentBase = data?.baseRefName ?? pr.baseRefName;
@@ -212,6 +218,7 @@ export function RetargetPrDialog({
   useEffect(() => {
     if (!open) {
       requestGenRef.current += 1;
+      hadStackedTargetRef.current = false;
       actionGenRef.current += 1;
       setData(undefined);
       setLoading(false);
@@ -289,10 +296,12 @@ export function RetargetPrDialog({
     liveBaseKey !== undefined &&
     liveBaseKey !== upstreamHeadKey;
 
+  const syncApplicable = stackContext?.needsRetargetAfterUpstreamMerge === true;
+  const stackDiscoveryFailed =
+    hadStackedTargetRef.current && !stackContextProp?.isStackedTarget;
   const syncTargetMissing =
-    !stackContext?.needsRetargetAfterUpstreamMerge ||
-    !stackContext.upstreamPr ||
-    !syncTargetBranch;
+    stackDiscoveryFailed ||
+    (syncApplicable && (!stackContext.upstreamPr || !syncTargetBranch));
   const syncReady =
     canSessionSync &&
     (!canDirectApi ||
@@ -301,7 +310,8 @@ export function RetargetPrDialog({
         data !== undefined &&
         !isTerminalPr &&
         !syncNoLongerNeeded));
-  const canSubmitSync = syncReady && !syncTargetMissing && !syncDeliveryUnknown;
+  const canSubmitSync =
+    syncReady && syncApplicable && !syncTargetMissing && !syncDeliveryUnknown;
 
   const canSubmitDirect =
     canDirectApi &&
@@ -315,9 +325,9 @@ export function RetargetPrDialog({
     targetBranchValid;
 
   const syncPrompt = useMemo(() => {
-    if (syncTargetMissing) return undefined;
+    if (syncTargetMissing || !syncApplicable) return undefined;
     if (
-      stackContext.syncFollowUpPrompt &&
+      stackContext?.syncFollowUpPrompt &&
       syncTargetBranch === stackContext.recommendedBaseBranch
     ) {
       return stackContext.syncFollowUpPrompt;
@@ -325,11 +335,11 @@ export function RetargetPrDialog({
     return buildManualRetargetSyncPrompt(
       pr,
       syncTargetBranch,
-      stackContext.needsRetargetAfterUpstreamMerge
+      stackContext?.needsRetargetAfterUpstreamMerge
         ? stackContext.upstreamPr?.number
         : undefined,
     );
-  }, [syncTargetMissing, syncTargetBranch, pr, stackContext]);
+  }, [syncApplicable, syncTargetMissing, syncTargetBranch, pr, stackContext]);
 
   const handleDirectSubmit = async () => {
     if (!canSubmitDirect || !retargetActions || !currentBase) return;

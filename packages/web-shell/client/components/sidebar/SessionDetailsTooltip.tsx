@@ -696,8 +696,7 @@ export function SessionDetailsContent({
       SESSION_PR_RETARGET_FEATURE,
     ) === true;
   const waitsForResolvedDefaultBranch =
-    Boolean(prActions?.retarget?.getRetargetInfo) ||
-    workspaceRuntime !== undefined;
+    Boolean(prActions?.retarget?.getRetargetInfo) || workspaceRetargetAvailable;
   const [stackDefaultBranchByPrUrl, setStackDefaultBranchByPrUrl] = useState<
     Record<string, string>
   >({});
@@ -784,6 +783,7 @@ export function SessionDetailsContent({
         effectiveStackSessions,
         session,
         candidate,
+        { defaultBranch: '__qwen_unresolved_default__' },
       );
       if (!context.isStackedTarget) continue;
       let promise: Promise<DaemonSessionPrRetargetInfo> | undefined;

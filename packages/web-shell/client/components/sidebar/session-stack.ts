@@ -231,6 +231,7 @@ const TRUNK_BRANCH_NAMES = new Set([
   'development',
   'trunk',
   'staging',
+  'stable',
   'HEAD',
   'origin/main',
   'origin/master',
@@ -238,6 +239,7 @@ const TRUNK_BRANCH_NAMES = new Set([
   'origin/development',
   'origin/trunk',
   'origin/staging',
+  'origin/stable',
 ]);
 
 /** True when `value` names the repository trunk rather than a stack branch. */

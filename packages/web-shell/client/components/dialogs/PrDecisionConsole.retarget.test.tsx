@@ -62,6 +62,7 @@ function samplePr(): DaemonGitHubPullRequest {
 
 function sampleDecisionResponse(
   baseRefName = 'feat/parent',
+  defaultBranch?: string,
 ): DaemonGitHubPrDecisionResponse {
   return {
     v: 1,
@@ -107,6 +108,7 @@ function sampleDecisionResponse(
       },
       labels: [],
       updatedAt: '2026-12-31T00:00:00Z',
+      ...(defaultBranch ? { defaultBranch } : {}),
     },
     automationReports: [],
   };
@@ -143,6 +145,11 @@ describe('PrDecisionConsole retarget support', () => {
   let host: HTMLDivElement;
   let portal: HTMLDivElement;
   let root: Root;
+
+  const q = (sel: string) => portal.querySelector(sel);
+  const qBtn = (sel: string) => portal.querySelector<HTMLButtonElement>(sel);
+  const qh = (sel: string) => host.querySelector(sel);
+  const qhBtn = (sel: string) => host.querySelector<HTMLButtonElement>(sel);
 
   afterEach(async () => {
     if (root) {
@@ -194,9 +201,7 @@ describe('PrDecisionConsole retarget support', () => {
     ];
     workspaceJsonRequest.mockResolvedValueOnce(sampleDecisionResponse());
     await renderConsole();
-    expect(
-      host.querySelector('[data-testid="pr-decision-retarget-btn"]'),
-    ).toBeNull();
+    expect(qh('[data-testid="pr-decision-retarget-btn"]')).toBeNull();
   });
 
   it('hides Change base button for read-only viewers', async () => {
@@ -204,9 +209,7 @@ describe('PrDecisionConsole retarget support', () => {
     response.decision.viewerPermission = 'read';
     workspaceJsonRequest.mockResolvedValueOnce(response);
     await renderConsole();
-    expect(
-      host.querySelector('[data-testid="pr-decision-retarget-btn"]'),
-    ).toBeNull();
+    expect(qh('[data-testid="pr-decision-retarget-btn"]')).toBeNull();
   });
 
   async function openStackedMerge() {
@@ -229,12 +232,10 @@ describe('PrDecisionConsole retarget support', () => {
     );
 
     await renderConsole(vi.fn(), makeStackedPrSessions());
-    const mergeBtn = host.querySelector<HTMLButtonElement>(
-      '[data-testid="pr-decision-merge-btn"]',
-    );
+    const mergeBtn = qhBtn('[data-testid="pr-decision-merge-btn"]');
     expect(mergeBtn).not.toBeNull();
     await act(async () => mergeBtn?.click());
-    const warning = portal.querySelector(
+    const warning = q(
       '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
     );
     expect(warning?.textContent).toContain('#101');
@@ -243,9 +244,7 @@ describe('PrDecisionConsole retarget support', () => {
 
   it('reports the open downstream PR after merging', async () => {
     await openStackedMerge();
-    const submit = portal.querySelector<HTMLButtonElement>(
-      '[data-web-shell-merge-pr-submit]',
-    );
+    const submit = qBtn('[data-web-shell-merge-pr-submit]');
     expect(submit!.disabled).toBe(false);
     await act(async () => submit!.click());
     expect(host.textContent).toContain('PR merged.');
@@ -254,14 +253,10 @@ describe('PrDecisionConsole retarget support', () => {
 
   it('opens retarget from the upstream warning', async () => {
     await openStackedMerge();
-    const shortcut = portal.querySelector<HTMLButtonElement>(
-      '[data-web-shell-merge-pr-open-retarget]',
-    );
+    const shortcut = qBtn('[data-web-shell-merge-pr-open-retarget]');
     expect(shortcut).not.toBeNull();
     await act(async () => shortcut?.click());
-    expect(
-      portal.querySelector('[data-web-shell-retarget-pr-dialog="108"]'),
-    ).not.toBeNull();
+    expect(q('[data-web-shell-retarget-pr-dialog="108"]')).not.toBeNull();
   });
 
   it('uses decision defaultBranch to suppress a non-main default branch stack warning', async () => {
@@ -279,14 +274,10 @@ describe('PrDecisionConsole retarget support', () => {
       },
     );
     await renderConsole(vi.fn(), makePromotionPrSessions());
-    const mergeBtn = host.querySelector<HTMLButtonElement>(
-      '[data-testid="pr-decision-merge-btn"]',
-    );
+    const mergeBtn = qhBtn('[data-testid="pr-decision-merge-btn"]');
     expect(mergeBtn).not.toBeNull();
     await act(async () => mergeBtn?.click());
-    expect(
-      portal.querySelector('[data-web-shell-merge-pr-stack-warning]'),
-    ).toBeNull();
+    expect(q('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
     expect(retargetInfo).not.toHaveBeenCalled();
   });
 
@@ -314,15 +305,11 @@ describe('PrDecisionConsole retarget support', () => {
     );
 
     const onMutated = await renderConsole();
-    const btn = host.querySelector<HTMLButtonElement>(
-      '[data-testid="pr-decision-retarget-btn"]',
-    );
+    const btn = qhBtn('[data-testid="pr-decision-retarget-btn"]');
     expect(btn).not.toBeNull();
 
     await act(async () => btn?.click());
-    const submitBtn = portal.querySelector<HTMLButtonElement>(
-      '[data-web-shell-retarget-submit-direct]',
-    );
+    const submitBtn = qBtn('[data-web-shell-retarget-submit-direct]');
     expect(submitBtn).not.toBeNull();
     expect(submitBtn?.disabled).toBe(false);
 
@@ -343,5 +330,76 @@ describe('PrDecisionConsole retarget support', () => {
       baseBranch: 'main',
       expectedBaseRefName: 'feat/parent',
     });
+  });
+
+  it('renders a real stack warning from decision defaultBranch without retarget-info', async () => {
+    const retargetInfo = vi.fn(async () => retargetInfoResponse());
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision')) {
+        return sampleDecisionResponse('feat/parent', 'main');
+      }
+      if (path.includes('/retarget-info')) return retargetInfo();
+      if (path.includes('/merge-info')) return mergeInfoResponse('feat/parent');
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), makeStackedPrSessions());
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-merge-btn"]')?.click(),
+    );
+    expect(
+      q('[data-web-shell-merge-pr-stack-warning="open-upstream"]')?.textContent,
+    ).toContain('#101');
+    expect(retargetInfo).not.toHaveBeenCalled();
+  });
+
+  it('hides the open-upstream warning until fallback retarget-info resolves', async () => {
+    let resolveInfo!: (value: unknown) => void;
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision'))
+        return sampleDecisionResponse('feat/parent');
+      if (path.includes('/retarget-info')) {
+        return new Promise((resolve) => {
+          resolveInfo = resolve;
+        });
+      }
+      if (path.includes('/merge-info')) return mergeInfoResponse('feat/parent');
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), makeStackedPrSessions());
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-merge-btn"]')?.click(),
+    );
+    expect(q('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
+    await act(async () => {
+      resolveInfo(retargetInfoResponse());
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(
+        q('[data-web-shell-merge-pr-stack-warning="open-upstream"]')
+          ?.textContent,
+      ).toContain('#101'),
+    );
+  });
+
+  it('masks unknown-default merged stack warnings on old daemons', async () => {
+    workspaceMockState.features = [
+      'workspace_github_pr_decision',
+      'workspace_github_pr_actions',
+    ];
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision'))
+        return sampleDecisionResponse('release/2.0');
+      if (path.includes('/merge-info')) {
+        return mergeInfoResponse('release/2.0');
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), makePromotionPrSessions('release/2.0'));
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-merge-btn"]')?.click(),
+    );
+    expect(q('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
   });
 });

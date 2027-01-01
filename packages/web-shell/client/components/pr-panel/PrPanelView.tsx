@@ -1930,7 +1930,7 @@ export function PrPanelView({
     [effectivePrUrl, decision],
   );
   const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
-  const probeStackContext = useMemo(
+  const rawStackContext = useMemo(
     () =>
       dialogPr
         ? deriveSessionPrStackRetargetContextForPr(catalogSessions, {
@@ -1942,6 +1942,23 @@ export function PrPanelView({
           })
         : undefined,
     [catalogSessions, dialogPr],
+  );
+  const probeStackContext = useMemo(
+    () =>
+      dialogPr
+        ? deriveSessionPrStackRetargetContextForPr(
+            catalogSessions,
+            {
+              number: dialogPr.number,
+              url: dialogPr.url,
+              headRefName: dialogPr.headRefName,
+              baseRefName: dialogPr.baseRefName,
+              state: dialogPr.state,
+            },
+            { defaultBranch: '__qwen_unresolved_default__' },
+          )
+        : undefined,
+    [dialogPr, catalogSessions],
   );
   const stackContext = useMemo(() => {
     if (!dialogPr) return undefined;
@@ -1959,12 +1976,12 @@ export function PrPanelView({
       );
     }
     if (retargetSupported) return undefined;
-    if (!probeStackContext?.needsRetargetAfterUpstreamMerge) {
-      return probeStackContext;
+    if (!rawStackContext?.needsRetargetAfterUpstreamMerge) {
+      return rawStackContext;
     }
     return {
-      ...probeStackContext,
-      isStackedTarget: probeStackContext.targetsOpenUpstreamPr,
+      ...rawStackContext,
+      isStackedTarget: rawStackContext.targetsOpenUpstreamPr,
       needsRetargetAfterUpstreamMerge: false,
       recommendedBaseBranch: undefined,
       syncFollowUpPrompt: undefined,
@@ -1973,7 +1990,7 @@ export function PrPanelView({
     catalogSessions,
     defaultBranch,
     dialogPr,
-    probeStackContext,
+    rawStackContext,
     retargetSupported,
   ]);
 
