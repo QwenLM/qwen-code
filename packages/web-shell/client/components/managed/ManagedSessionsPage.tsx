@@ -195,7 +195,7 @@ import {
 import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { validWorkerEnvironment } from './ManagedWorkerEnvironment';
-import { useManagedTasks } from './use-managed-tasks';
+import { useManagedTaskPanel } from './use-managed-task-panel';
 import { ManagedChildSessionView } from './ManagedChildSessionView';
 import { ManagedDiagnosticsPanel } from './ManagedDiagnosticsPanel';
 import { managedDiagnosticStatsToUsageSnapshot } from './managed-usage-stats';
@@ -591,6 +591,18 @@ function ManagedSessionsContent({
     recoveryRequestClock,
   );
   const summary = detail.summary;
+  const currentSummary = summary?.sessionId === sessionId ? summary : undefined;
+  // 面板关闭或隐藏保活时不再 3s 轮询任务列表；未结算的取消意图仍需后台对账
+  const [cancelPending, setCancelPending] = useState(false);
+  const { tasks, tasksEnabled, taskPanelOpen, setTaskPanelSession } =
+    useManagedTaskPanel(provider, clientId, sessionId, currentSummary, {
+      denied: !!(
+        detail.signals?.session?.final || detail.signals?.session?.authFailure
+      ),
+      interactive,
+      hostSessionOnly,
+      cancelPending,
+    });
   const deliverablesState = useManagedDeliverables({
     sessionId,
     clientId,
@@ -615,7 +627,7 @@ function ManagedSessionsContent({
         deliverablePanelOpen ? undefined : { sessionId: targetSessionId },
       );
     },
-    [deliverablePanelOpen],
+    [deliverablePanelOpen, setTaskPanelSession],
   );
   const handleTurnOutputOpen = useCallback(
     (request: TurnOutputOpenRequest) => {
@@ -635,7 +647,7 @@ function ManagedSessionsContent({
         });
       }
     },
-    [onRightPanelOpen, sessionId],
+    [onRightPanelOpen, sessionId, setTaskPanelSession],
   );
   useEffect(() => {
     const selectedId = deliverablePanelState?.selectedArtifactId;
@@ -775,25 +787,13 @@ function ManagedSessionsContent({
     if (detail.signals?.session) setDiagnosticsOwner(undefined);
   }, [detail.signals?.session]);
   const [wideTasks, setWideTasks] = useState(false);
-  const [taskPanelSession, setTaskPanelSession] = useState<string>();
-  const currentSummary = summary?.sessionId === sessionId ? summary : undefined;
   const workerEnvironment = validWorkerEnvironment(
     currentSummary?.workerEnvironment,
   );
-  const tasksEnabled = currentSummary?.capabilities.tasks === true;
-  const taskPanelOpen = !!sessionId && taskPanelSession === sessionId;
   const contentGridRef = useRef<HTMLDivElement>(null);
   const { terminalId, ensureTerminalId, clearTerminalId } =
     useManagedTerminalRegistry(provider.storageKey, sessionId);
   const publicChildren = detail.summary?.capabilities.childAgents === true;
-  // 面板关闭或隐藏保活时不再 3s 轮询任务列表；未结算的取消意图仍需后台对账
-  const [cancelPending, setCancelPending] = useState(false);
-  const tasks = useManagedTasks(
-    provider,
-    clientId,
-    sessionId,
-    interactive && ((taskPanelOpen && tasksEnabled) || cancelPending),
-  );
   const [childView, setChildView] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -816,7 +816,7 @@ function ManagedSessionsContent({
   );
   const cancelOutstanding = taskCancel.pendingTaskIds.length > 0;
   const tasksAvailable = Boolean(
-    provider.tasks && (tasksEnabled || cancelOutstanding),
+    provider.tasks && (tasksEnabled || (currentSummary && cancelOutstanding)),
   );
   const environmentAvailable =
     tasksAvailable || !!workerEnvironment || taskPanelOpen;
@@ -842,7 +842,6 @@ function ManagedSessionsContent({
     // instance; without re-running here the observer never attaches. The
     // Worker page hides the pane, so re-measure when it opens or closes.
   }, [sessionId, hostSessionOnly, workersNav.open]);
-  useEffect(() => setTaskPanelSession(undefined), [provider, sessionId]);
   useEffect(() => setDeliverablePanelState(undefined), [provider, sessionId]);
   const [sessions, setSessions] = useState<ManagedAgentSessionSummary[]>([]);
   const [unfilteredSessions, setUnfilteredSessions] = useState<
@@ -5171,7 +5170,18 @@ function ManagedSessionsContent({
           <ManagedTaskPanel
             workerEnvironment={workerEnvironment}
             tasksAvailable={tasksAvailable}
-            key={`${provider.storageKey}:${sessionId}`}
+            key={JSON.stringify([
+              provider.storageKey,
+              clientId,
+              activeManagedWorkspaceId,
+              sessionId,
+            ])}
+            targetProvider={
+              hostSessionOnly || !tasksEnabled || listError
+                ? undefined
+                : provider
+            }
+            catalogRevision={listRevision}
             wide={wideTasks}
             tasks={tasks}
             waitingSessions={childApprovalSessions}
