@@ -1,0 +1,566 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../../i18n';
+import {
+  flushMicrotasks,
+  makePersonalWorkspace,
+  setInputValue,
+} from './personal-worker-test-fixtures';
+import { PersonalWorkerWorktreeCreateDialog } from './PersonalWorkerWorktreeCreateDialog';
+import { WorkerGatewayClientError } from './worker-gateway-client';
+import type {
+  WorktreeCreateResult,
+  WorktreeInspectResult,
+} from './worker-worktree-client';
+
+function makeInspect(
+  overrides: Partial<WorktreeInspectResult> = {},
+): WorktreeInspectResult {
+  return {
+    isGitRepo: true,
+    isLinkedWorktree: false,
+    mainRepoRoot: '/srv/git/qwen-code',
+    currentBranch: 'main',
+    branches: ['main', 'release/0.35', 'feat/existing'],
+    defaultTargetParent: '/srv/git',
+    canCreate: true,
+    suggestedParents: ['/srv/git'],
+    ...overrides,
+  };
+}
+
+function setSelectValue(select: HTMLSelectElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(
+    HTMLSelectElement.prototype,
+    'value',
+  );
+  descriptor?.set?.call(select, value);
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+describe('PersonalWorkerWorktreeCreateDialog', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  function dialog() {
+    return document.querySelector<HTMLElement>('[role="dialog"]')!;
+  }
+
+  function buttonByText(label: string): HTMLButtonElement | undefined {
+    return Array.from(
+      dialog().querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.includes(label));
+  }
+
+  it('inspects on open, previews target path, creates a worktree, and invokes onCreated', async () => {
+    const inspectWorktree = vi.fn().mockResolvedValue(makeInspect());
+    const createdResult: WorktreeCreateResult = {
+      workspace: makePersonalWorkspace({
+        workspaceId: 'pw_aaaaaaaaaaaaaaaa',
+        canonicalRoot: '/srv/git/.qwen-worker-worktrees/qwen-code/feat-dw5',
+        displayName: 'DW5 UI',
+        sourceWorkspaceId: 'pw_0123456789abcdef',
+      }),
+      branch: 'feat/dw5',
+      baseCommit: 'b'.repeat(40),
+      sourceWorkspaceId: 'pw_0123456789abcdef',
+    };
+    const createWorktree = vi.fn().mockResolvedValue(createdResult);
+    const onCreated = vi.fn();
+    const onOpenChange = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            canonicalRoot="/srv/git/qwen-code"
+            inspectWorktree={inspectWorktree}
+            createWorktree={createWorktree}
+            onCreated={onCreated}
+            onOpenChange={onOpenChange}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(inspectWorktree).toHaveBeenCalledWith(
+      'pw_0123456789abcdef',
+      expect.any(AbortSignal),
+    );
+    expect(dialog().textContent).toContain('/srv/git/qwen-code');
+    expect(dialog().textContent).toContain('main');
+
+    const submit = buttonByText('Create worktree')!;
+    expect(submit.disabled).toBe(true);
+
+    const inputs = Array.from(
+      dialog().querySelectorAll<HTMLInputElement>('input'),
+    );
+    const baseRefInput = inputs[0]!;
+    const branchInput = inputs[1]!;
+    const displayNameInput = inputs[2]!;
+
+    expect(baseRefInput.value).toBe('main');
+    await act(async () => {
+      setInputValue(baseRefInput, 'release/0.35');
+      setInputValue(branchInput, 'feat/dw5');
+      setInputValue(displayNameInput, 'DW5 UI');
+    });
+
+    expect(
+      dialog().querySelector('[data-testid="worktree-target-path-preview"]')
+        ?.textContent,
+    ).toBe('/srv/git/.qwen-worker-worktrees/qwen-code/feat-dw5');
+    expect(submit.disabled).toBe(false);
+
+    await act(async () => {
+      submit.click();
+    });
+    await flushMicrotasks();
+
+    expect(createWorktree).toHaveBeenCalledWith(
+      'pw_0123456789abcdef',
+      expect.objectContaining({
+        branchName: 'feat/dw5',
+        baseRef: 'release/0.35',
+        displayName: 'DW5 UI',
+        idempotencyKey: expect.stringMatching(/^wt-/),
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(onCreated).toHaveBeenCalledWith(createdResult);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('supports switching to existing local branch mode', async () => {
+    const inspectWorktree = vi.fn().mockResolvedValue(makeInspect());
+    const createWorktree = vi.fn().mockResolvedValue({
+      workspace: makePersonalWorkspace({
+        workspaceId: 'pw_bbbbbbbbbbbbbbbb',
+        sourceWorkspaceId: 'pw_0123456789abcdef',
+      }),
+      branch: 'feat/existing',
+      baseCommit: 'c'.repeat(40),
+      sourceWorkspaceId: 'pw_0123456789abcdef',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={inspectWorktree}
+            createWorktree={createWorktree}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      buttonByText('Existing branch')!.click();
+    });
+
+    const select = dialog().querySelector<HTMLSelectElement>('select')!;
+    await act(async () => {
+      setSelectValue(select, 'feat/existing');
+    });
+
+    const submit = buttonByText('Create worktree')!;
+    expect(submit.disabled).toBe(false);
+    await act(async () => {
+      submit.click();
+    });
+    await flushMicrotasks();
+
+    expect(createWorktree).toHaveBeenCalledWith(
+      'pw_0123456789abcdef',
+      expect.objectContaining({
+        branchName: 'feat/existing',
+        existingBranch: true,
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(createWorktree.mock.calls[0]?.[1]).not.toHaveProperty('baseRef');
+  });
+
+  it('shows D1 CLI guidance and disables submit on inspect 200 worktree_parent_outside_allowed_roots, enabling when a suggested parent is selected', async () => {
+    const inspectWorktree = vi.fn().mockResolvedValue(
+      makeInspect({
+        defaultTargetParent: null,
+        canCreate: false,
+        createBlocker: 'worktree_parent_outside_allowed_roots',
+        parentDir: '/srv/git',
+        hint: 'qwen worker roots add "/srv/git"',
+        suggestedParents: ['/srv/alt-root'],
+      }),
+    );
+    const createWorktree = vi.fn().mockResolvedValue({
+      workspace: makePersonalWorkspace({ workspaceId: 'pw_cccccccccccccccc' }),
+      branch: 'feat/alt',
+      baseCommit: 'd'.repeat(40),
+      sourceWorkspaceId: 'pw_0123456789abcdef',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={inspectWorktree}
+            createWorktree={createWorktree}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(dialog().textContent).toContain(
+      'Parent directory is outside allowed roots',
+    );
+    expect(dialog().querySelector('pre')?.textContent).toBe(
+      'qwen worker roots add "/srv/git"',
+    );
+
+    const inputs = Array.from(
+      dialog().querySelectorAll<HTMLInputElement>('input'),
+    );
+    await act(async () => {
+      setInputValue(inputs[1]!, 'feat/alt');
+    });
+
+    const submit = buttonByText('Create worktree')!;
+    expect(submit.disabled).toBe(true);
+
+    const parentSelect = dialog().querySelector<HTMLSelectElement>('select')!;
+    await act(async () => {
+      setSelectValue(parentSelect, '/srv/alt-root');
+    });
+    expect(submit.disabled).toBe(false);
+    expect(
+      dialog().querySelector('[data-testid="worktree-target-path-preview"]')
+        ?.textContent,
+    ).toBe('/srv/alt-root/.qwen-worker-worktrees/qwen-code/feat-alt');
+
+    await act(async () => {
+      submit.click();
+    });
+    await flushMicrotasks();
+
+    expect(createWorktree).toHaveBeenCalledWith(
+      'pw_0123456789abcdef',
+      expect.objectContaining({
+        branchName: 'feat/alt',
+        parentPath: '/srv/alt-root',
+      }),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('shows D1 CLI guidance and disables submit on HTTP 409 worktree_parent_outside_allowed_roots from create', async () => {
+    const inspectWorktree = vi.fn().mockResolvedValue(makeInspect());
+    const createWorktree = vi.fn().mockRejectedValue(
+      new WorkerGatewayClientError(
+        409,
+        'worktree_parent_outside_allowed_roots',
+        'outside roots',
+        {
+          parentDir: '/srv/locked',
+          hint: 'qwen worker roots add "/srv/locked"',
+          suggestedParents: [],
+        },
+      ),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={inspectWorktree}
+            createWorktree={createWorktree}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const inputs = Array.from(
+      dialog().querySelectorAll<HTMLInputElement>('input'),
+    );
+    await act(async () => {
+      setInputValue(inputs[1]!, 'feat/d1');
+    });
+    const submit = buttonByText('Create worktree')!;
+    await act(async () => {
+      submit.click();
+    });
+    await flushMicrotasks();
+
+    expect(dialog().querySelector('pre')?.textContent).toBe(
+      'qwen worker roots add "/srv/locked"',
+    );
+    expect(submit.disabled).toBe(true);
+  });
+
+  it('shows Worker upgrade notice and disables submit on 501 worktree_unsupported', async () => {
+    const inspectWorktree = vi
+      .fn()
+      .mockRejectedValue(
+        new WorkerGatewayClientError(
+          501,
+          'worktree_unsupported',
+          'Worker does not advertise workspace/worktree/1',
+        ),
+      );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={inspectWorktree}
+            createWorktree={vi.fn()}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(dialog().textContent).toContain(
+      'This remote Worker does not support worktree operations yet',
+    );
+    expect(buttonByText('Create worktree')!.disabled).toBe(true);
+  });
+
+  it('surfaces invalid branch feedback and registration rollback status clearly', async () => {
+    const inspectWorktree = vi.fn().mockResolvedValue(makeInspect());
+    const createWorktree = vi
+      .fn()
+      .mockRejectedValue(
+        new WorkerGatewayClientError(
+          502,
+          'worktree_registration_failed',
+          'registration failed',
+          { compensation: 'cleaned' },
+        ),
+      );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={inspectWorktree}
+            createWorktree={createWorktree}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const inputs = Array.from(
+      dialog().querySelectorAll<HTMLInputElement>('input'),
+    );
+    await act(async () => {
+      setInputValue(inputs[1]!, 'bad..branch');
+    });
+    expect(dialog().textContent).toContain('Enter a valid Git branch name.');
+    expect(buttonByText('Create worktree')!.disabled).toBe(true);
+
+    await act(async () => {
+      setInputValue(inputs[1]!, 'feat/good');
+    });
+    await act(async () => {
+      buttonByText('Create worktree')!.click();
+    });
+    await flushMicrotasks();
+
+    expect(dialog().textContent).toContain('cleaned up automatically');
+  });
+
+  it.each([
+    {
+      code: 'capability_sync_failed',
+      details: { workspaceBound: true, compensation: 'failed' },
+      expected: 'Workspace already bound',
+      bound: true,
+    },
+    {
+      code: 'java_workspace_materialization_failed',
+      details: { compensation: 'cleaned' },
+      expected: 'cleaned up automatically',
+      bound: false,
+    },
+    {
+      code: 'java_workspace_materialization_failed',
+      details: { workspaceBound: 'true', compensation: 'failed' },
+      expected: 'automatic cleanup did not complete',
+      bound: false,
+    },
+    {
+      code: 'worktree_registration_failed',
+      details: {},
+      expected: 'Registration error',
+      bound: false,
+    },
+  ])(
+    'handles $code as $expected without replaying creation',
+    async ({ code, details, expected, bound }) => {
+      const createWorktree = vi
+        .fn()
+        .mockRejectedValue(
+          new WorkerGatewayClientError(
+            502,
+            code,
+            'Registration error',
+            details,
+          ),
+        );
+      const onWorkspaceBound = vi.fn();
+      const onCreated = vi.fn();
+      const onOpenChange = vi.fn();
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <PersonalWorkerWorktreeCreateDialog
+              open
+              workspaceId="pw_0123456789abcdef"
+              label="qwen-code"
+              inspectWorktree={vi.fn().mockResolvedValue(makeInspect())}
+              createWorktree={createWorktree}
+              onCreated={onCreated}
+              onWorkspaceBound={onWorkspaceBound}
+              onOpenChange={onOpenChange}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        setInputValue(dialog().querySelectorAll('input')[1]!, 'feat/task');
+      });
+      await act(async () => {
+        buttonByText('Create worktree')!.click();
+      });
+      await flushMicrotasks();
+      expect(
+        dialog().querySelector(bound ? '[role="status"]' : '[role="alert"]')
+          ?.textContent,
+      ).toContain(expected);
+      expect(createWorktree).toHaveBeenCalledTimes(1);
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(onWorkspaceBound).toHaveBeenCalledTimes(bound ? 1 : 0);
+      expect(onOpenChange).not.toHaveBeenCalled();
+      if (bound) {
+        expect(
+          dialog().querySelector('form, [type="submit"], [role="alert"]'),
+        ).toBeNull();
+        expect(buttonByText('Create worktree')).toBeUndefined();
+        await act(async () => {
+          buttonByText('Close')!.click();
+        });
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+      }
+    },
+  );
+
+  it('shows D1 CLI guidance on HTTP 409 from inspect and restores focus on close', async () => {
+    const trigger = document.createElement('button');
+    trigger.textContent = 'Open menu';
+    document.body.appendChild(trigger);
+    const returnFocusRef = { current: trigger };
+    const inspectWorktree = vi.fn().mockRejectedValue(
+      new WorkerGatewayClientError(
+        409,
+        'worktree_parent_outside_allowed_roots',
+        'outside roots',
+        {
+          parentDir: '/srv/forbidden',
+          hint: 'qwen worker roots add "/srv/forbidden"',
+        },
+      ),
+    );
+    let open = true;
+    const render = async () => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <PersonalWorkerWorktreeCreateDialog
+              open={open}
+              workspaceId="pw_0123456789abcdef"
+              label="qwen-code"
+              inspectWorktree={inspectWorktree}
+              createWorktree={vi.fn()}
+              onCreated={vi.fn()}
+              onOpenChange={(next) => {
+                open = next;
+              }}
+              returnFocusRef={returnFocusRef}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+    };
+    try {
+      await render();
+      expect(dialog().querySelector('pre')?.textContent).toBe(
+        'qwen worker roots add "/srv/forbidden"',
+      );
+      expect(buttonByText('Create worktree')!.disabled).toBe(true);
+
+      await act(async () => {
+        buttonByText('Cancel')!.click();
+      });
+      expect(open).toBe(false);
+      await render();
+      expect(dialog()).toBeNull();
+      await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    } finally {
+      trigger.remove();
+    }
+  });
+});

@@ -34,6 +34,7 @@ export interface PersonalWorkerWorkspaceMeta {
   readonly nodeDisplayName?: string;
   readonly nodeState?: PersonalWorkerNodeState;
   readonly canonicalRoot?: string;
+  readonly sourceWorkspaceId?: string;
   readonly capacity?: PersonalWorkerNodeCapacity;
 }
 
@@ -124,6 +125,9 @@ export function resolvePersonalWorkerWorkspaceMeta(
       nodeDisplayName,
       ...(node ? { nodeState: resolvePersonalWorkerNodeState(node) } : {}),
       canonicalRoot: record.canonicalRoot,
+      ...(record.sourceWorkspaceId
+        ? { sourceWorkspaceId: record.sourceWorkspaceId }
+        : {}),
       ...(capacity ? { capacity } : {}),
     };
   }

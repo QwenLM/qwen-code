@@ -10,6 +10,7 @@ import {
   EllipsisIcon,
   FileDiffIcon,
   GitBranchIcon,
+  GitBranchPlusIcon,
   PencilIcon,
   RefreshCwIcon,
   Trash2Icon,
@@ -42,10 +43,18 @@ import {
   type PersonalWorkerGitResult,
 } from './PersonalWorkerDiffDialog';
 import { type PersonalWorkerWorkspaceMeta } from './personal-worker-workspace-meta';
+import { PersonalWorkerWorktreeCreateDialog } from './PersonalWorkerWorktreeCreateDialog';
+import { PersonalWorkerWorktreeRemoveDialog } from './PersonalWorkerWorktreeRemoveDialog';
 import { isWorkerGatewayClientError } from './worker-gateway-client';
+import { WORKTREE_CAPABILITY } from './worker-worktree-client';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
-type Panel = 'rename' | 'remove' | 'diff';
+type Panel =
+  | 'rename'
+  | 'remove'
+  | 'diff'
+  | 'worktree-create'
+  | 'worktree-remove';
 
 type GitResult = PersonalWorkerGitResult;
 
@@ -70,15 +79,28 @@ export function PersonalWorkerWorkspaceMenu({
   meta,
   label,
   legacyBinding,
+  onSelectWorkspace,
 }: {
   meta: PersonalWorkerWorkspaceMeta;
   label: string;
   legacyBinding: boolean;
+  onSelectWorkspace?: (workspaceId: string) => void;
 }) {
   const { t } = useI18n();
   const copy = useWorkerWorkspaceMessages();
-  const { readWorkspaceGit, manageWorkspace, supported } =
-    usePersonalWorkerCatalog();
+  const {
+    readWorkspaceGit,
+    manageWorkspace,
+    inspectWorktree,
+    createWorktree,
+    preflightRemoveWorktree,
+    removeWorktree,
+    nodes,
+    workspaces,
+    supported,
+    notifyWorkspaceBound,
+    notifyWorkspaceRemoved,
+  } = usePersonalWorkerCatalog();
   const { canonicalRoot, workspaceId, nodeState } = meta;
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useManagedGitMenu();
@@ -133,7 +155,16 @@ export function PersonalWorkerWorkspaceMenu({
           git(workspaceId, operation, signal),
         );
         if (controller.signal.aborted) return;
-        setStatus({ branch: result.branch, changed: result.changed });
+        setStatus((previous) => ({
+          branch: result.branch,
+          changed: result.changed,
+          ...(typeof result.isWorktree === 'boolean'
+            ? { isWorktree: result.isWorktree }
+            : typeof previous === 'object' &&
+                typeof previous.isWorktree === 'boolean'
+              ? { isWorktree: previous.isWorktree }
+              : {}),
+        }));
         if (operation === 'diff') setDiff(result);
       } catch (failure) {
         if (controller.signal.aborted) return;
@@ -168,13 +199,43 @@ export function PersonalWorkerWorkspaceMenu({
     };
   }, [git, operation, workspaceId, retryNonce, diffRetry]);
   const upgrade = legacyBinding || status === 'upgrade';
+  const probePending = Boolean(git && status === undefined && !failed);
   const manage =
-    supported &&
-    canonicalRoot &&
-    !upgrade &&
-    !(git && status === undefined && !failed)
+    supported && canonicalRoot && !upgrade && !probePending
       ? manageWorkspace
       : undefined;
+  const node = meta.nodeId
+    ? nodes.find((item) => item.nodeId === meta.nodeId)
+    : undefined;
+  const workspaceRecord = workspaces.find(
+    (item) => item.workspaceId === workspaceId,
+  );
+  const nodeSupportsWorktree =
+    node?.capabilities.includes(WORKTREE_CAPABILITY) === true;
+  const isGitRepo = typeof status === 'object';
+  const statusIsWorktree =
+    typeof status === 'object' ? status.isWorktree : undefined;
+  const isLinkedWorktree =
+    statusIsWorktree === true ||
+    (statusIsWorktree !== false &&
+      Boolean(meta.sourceWorkspaceId ?? workspaceRecord?.sourceWorkspaceId));
+  const showCreateWorktree = Boolean(
+    git &&
+      !upgrade &&
+      nodeSupportsWorktree &&
+      inspectWorktree &&
+      createWorktree &&
+      isGitRepo,
+  );
+  const showRemoveWorktree = Boolean(
+    git &&
+      !upgrade &&
+      !probePending &&
+      nodeSupportsWorktree &&
+      preflightRemoveWorktree &&
+      removeWorktree &&
+      isLinkedWorktree,
+  );
   const unavailable = formatPersonalWorkerGitUnavailable(
     nodeState,
     copy,
@@ -199,7 +260,7 @@ export function PersonalWorkerWorkspaceMenu({
   }
 
   async function submit() {
-    if (!manage || busy || !panel || panel === 'diff') return;
+    if (!manage || busy || (panel !== 'rename' && panel !== 'remove')) return;
     const displayName = name.trim();
     if (
       !removing &&
@@ -313,6 +374,12 @@ export function PersonalWorkerWorkspaceMenu({
             <FileDiffIcon />
             {diffTitle}
           </DropdownMenuItem>
+          {showCreateWorktree && (
+            <DropdownMenuItem onSelect={() => show('worktree-create')}>
+              <GitBranchPlusIcon />
+              {copy.createWorktreeAction}
+            </DropdownMenuItem>
+          )}
           {failed && git && !upgrade && (
             <DropdownMenuItem
               onSelect={(event) => {
@@ -326,21 +393,34 @@ export function PersonalWorkerWorkspaceMenu({
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
-          {manage ? (
+          {manage || showRemoveWorktree ? (
             <>
-              <DropdownMenuItem onSelect={() => show('rename')}>
-                <PencilIcon />
-                {t('sidebar.renameWorkspace')}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={() => show('remove')}
-              >
-                <Trash2Icon />
-                {t('sidebar.removeWorkspace')}
-              </DropdownMenuItem>
+              {manage && (
+                <DropdownMenuItem onSelect={() => show('rename')}>
+                  <PencilIcon />
+                  {t('sidebar.renameWorkspace')}
+                </DropdownMenuItem>
+              )}
+              {manage && (
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => show('remove')}
+                >
+                  <Trash2Icon />
+                  {t('sidebar.removeWorkspace')}
+                </DropdownMenuItem>
+              )}
+              {showRemoveWorktree && (
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => show('worktree-remove')}
+                >
+                  <Trash2Icon />
+                  {copy.removeWorktreeAction}
+                </DropdownMenuItem>
+              )}
             </>
-          ) : git && status === undefined && !failed ? (
+          ) : probePending ? (
             <div className="px-1.5 py-1 text-xs text-muted-foreground">
               {t('managed.loading')}
             </div>
@@ -379,7 +459,7 @@ export function PersonalWorkerWorkspaceMenu({
           )}
         </button>
       </div>
-      {panel && (
+      {(panel === 'diff' || panel === 'rename' || panel === 'remove') && (
         <Dialog
           open
           onOpenChange={(next) => {
@@ -470,6 +550,52 @@ export function PersonalWorkerWorkspaceMenu({
           </DialogContent>
         </Dialog>
       )}
+      {panel === 'worktree-create' && inspectWorktree && createWorktree && (
+        <PersonalWorkerWorktreeCreateDialog
+          open
+          workspaceId={workspaceId}
+          label={label}
+          canonicalRoot={canonicalRoot}
+          inspectWorktree={inspectWorktree}
+          createWorktree={createWorktree}
+          returnFocusRef={trigger}
+          onWorkspaceBound={() => notifyWorkspaceBound()}
+          onCreated={(result) => {
+            notifyWorkspaceBound(result.workspace);
+            onSelectWorkspace?.(result.workspace.workspaceId);
+          }}
+          onOpenChange={(next) => {
+            if (!next) setPanel(undefined);
+          }}
+        />
+      )}
+      {panel === 'worktree-remove' &&
+        preflightRemoveWorktree &&
+        removeWorktree && (
+          <PersonalWorkerWorktreeRemoveDialog
+            open
+            workspaceId={workspaceId}
+            label={label}
+            canonicalRoot={canonicalRoot}
+            preflightRemoveWorktree={preflightRemoveWorktree}
+            removeWorktree={removeWorktree}
+            returnFocusRef={trigger}
+            onRemoved={(result) => {
+              setPanel(undefined);
+              notifyWorkspaceRemoved?.(
+                result.workspaceUnbound === true ? workspaceId : undefined,
+              );
+            }}
+            onUnbindOnly={manage ? () => setPanel('remove') : undefined}
+            onPartialFailureClose={() => {
+              setPanel(undefined);
+              notifyWorkspaceRemoved?.(undefined);
+            }}
+            onOpenChange={(next) => {
+              if (!next) setPanel(undefined);
+            }}
+          />
+        )}
     </>
   );
 }

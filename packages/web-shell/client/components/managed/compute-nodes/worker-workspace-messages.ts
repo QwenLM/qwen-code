@@ -79,6 +79,84 @@ export interface WorkerWorkspaceMessages {
   readonly executionEnvironment: string;
   readonly modelShell: string;
   readonly approvalRequired: string;
+  // Worktree menu actions & dialogs
+  readonly createWorktreeAction: string;
+  readonly removeWorktreeAction: string;
+  readonly createWorktreeTitle: string;
+  readonly createWorktreeDescription: string;
+  readonly worktreeMainRepoLabel: string;
+  readonly worktreeCurrentBranchLabel: string;
+  readonly worktreeBranchModeLabel: string;
+  readonly worktreeModeNewBranch: string;
+  readonly worktreeModeExistingBranch: string;
+  readonly worktreeBranchNameLabel: string;
+  readonly worktreeExistingBranchLabel: string;
+  readonly worktreeBranchPlaceholder: string;
+  readonly worktreeBaseRefLabel: string;
+  readonly worktreeBaseRefPlaceholder: string;
+  readonly worktreeDisplayNameLabel: string;
+  readonly worktreeTargetParentLabel: string;
+  readonly worktreeTargetParentPlaceholder: string;
+  readonly worktreeTargetPathLabel: string;
+  readonly worktreeInspectLoading: string;
+  readonly worktreeInspectFailed: string;
+  readonly worktreeNotGitRepo: string;
+  readonly worktreeUnsupported: string;
+  readonly worktreeParentOutsideRootsTitle: string;
+  readonly worktreeParentOutsideRootsBody: (
+    parentDir: string | undefined,
+  ) => string;
+  readonly worktreeCopyCommand: string;
+  readonly worktreeCommandCopied: string;
+  readonly worktreeInvalidBranchName: string;
+  readonly worktreeInvalidBaseRef: string;
+  readonly worktreeNoExistingBranches: string;
+  readonly worktreeCreateSubmit: string;
+  readonly worktreeCreating: string;
+  readonly worktreeCreateFailed: string;
+  readonly worktreeBranchConflict: string;
+  readonly worktreePathConflict: string;
+  readonly worktreeInvalidRef: string;
+  readonly worktreeBusy: string;
+  readonly worktreeWorkerOffline: string;
+  readonly worktreeRegistrationRollbackCleaned: string;
+  readonly worktreeRegistrationRollbackFailed: string;
+  readonly removeWorktreeTitle: string;
+  readonly removeWorktreeDescription: string;
+  readonly removeWorktreePreflightLoading: string;
+  readonly removeWorktreePreflightFailed: string;
+  readonly removeWorktreePathLabel: string;
+  readonly removeWorktreeBranchLabel: string;
+  readonly removeWorktreeCleanNotice: string;
+  readonly removeWorktreeAlreadyRemovedNotice: string;
+  readonly removeWorktreeBlockedTitle: string;
+  readonly removeWorktreeForceWarningTitle: string;
+  readonly removeWorktreeCountsSummary: (
+    dirty: number | undefined,
+    untracked: number | undefined,
+    unpushed: number | undefined,
+    ignored: number | undefined,
+  ) => string;
+  readonly removeWorktreeForceConfirm: string;
+  readonly removeWorktreeDeleteBranchLabel: (branch: string) => string;
+  readonly removeWorktreeForceDeleteBranchLabel: (branch: string) => string;
+  readonly removeWorktreeSubmit: string;
+  readonly removeWorktreeForceSubmit: string;
+  readonly removeWorktreeRemoving: string;
+  readonly removeWorktreeUnbindOnly: string;
+  readonly worktreeWorkspaceBound: string;
+  readonly removeWorktreeScanIncomplete: string;
+  readonly removeWorktreeScanUnknown: string;
+  readonly removeWorktreeAbsent: string;
+  readonly removeWorktreeUnbound: string;
+  readonly removeWorktreeChanged: string;
+  readonly removeWorktreeRecheck: string;
+  readonly removeWorktreeClose: string;
+  readonly removeWorktreeBranchKeptTitle: string;
+  readonly removeWorktreeBranchNotMerged: (branch: string) => string;
+  readonly removeWorktreeBranchDeleteFailed: (branch: string) => string;
+  readonly removeWorktreeFailed: string;
+  readonly worktreeBlockerMessage: (code: string, fallback: string) => string;
 }
 
 const EN_MESSAGES: WorkerWorkspaceMessages = {
@@ -154,6 +232,129 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   executionEnvironment: 'Execution environment',
   modelShell: 'Model Shell',
   approvalRequired: 'Approval required',
+  createWorktreeAction: 'Create isolated worktree…',
+  removeWorktreeAction: 'Delete worktree & unbind…',
+  createWorktreeTitle: 'Create isolated worktree',
+  createWorktreeDescription:
+    'Create a linked Git worktree on the remote worker and bind it as a separate workspace for parallel sessions.',
+  worktreeMainRepoLabel: 'Main repository',
+  worktreeCurrentBranchLabel: 'Current branch',
+  worktreeBranchModeLabel: 'Branch mode',
+  worktreeModeNewBranch: 'New branch',
+  worktreeModeExistingBranch: 'Existing branch',
+  worktreeBranchNameLabel: 'New branch name',
+  worktreeExistingBranchLabel: 'Local branch',
+  worktreeBranchPlaceholder: 'e.g. feat/my-task',
+  worktreeBaseRefLabel: 'Base ref',
+  worktreeBaseRefPlaceholder: 'HEAD or branch name',
+  worktreeDisplayNameLabel: 'Workspace display name (optional)',
+  worktreeTargetParentLabel: 'Allowed target root',
+  worktreeTargetParentPlaceholder: 'Select an allowed root…',
+  worktreeTargetPathLabel: 'Target path preview',
+  worktreeInspectLoading: 'Inspecting remote repository…',
+  worktreeInspectFailed: 'Failed to inspect the remote repository.',
+  worktreeNotGitRepo:
+    'This workspace is not a Git repository, so an isolated worktree cannot be created.',
+  worktreeUnsupported:
+    'This remote Worker does not support worktree operations yet. Upgrade the Worker and reconnect.',
+  worktreeParentOutsideRootsTitle: 'Parent directory is outside allowed roots',
+  worktreeParentOutsideRootsBody: (parentDir) =>
+    parentDir
+      ? `Worktrees are created outside the main repository to avoid polluting Git status. Add ${parentDir} to this worker's allowed roots and retry:`
+      : "Worktrees are created outside the main repository to avoid polluting Git status. Add the repository's parent directory to this worker's allowed roots and retry:",
+  worktreeCopyCommand: 'Copy command',
+  worktreeCommandCopied: 'Command copied',
+  worktreeInvalidBranchName: 'Enter a valid Git branch name.',
+  worktreeInvalidBaseRef: 'Enter a valid Git base ref.',
+  worktreeNoExistingBranches: 'No local branches found to check out.',
+  worktreeCreateSubmit: 'Create worktree',
+  worktreeCreating: 'Creating worktree…',
+  worktreeCreateFailed: 'Failed to create worktree.',
+  worktreeBranchConflict:
+    'That branch already exists or is already checked out in another worktree.',
+  worktreePathConflict:
+    'The target worktree directory already exists on the remote worker.',
+  worktreeInvalidRef: 'The branch name or base ref is invalid.',
+  worktreeBusy:
+    'Another worktree operation is already running on this repository. Try again shortly.',
+  worktreeWorkerOffline: 'The remote Worker node is offline.',
+  worktreeRegistrationRollbackCleaned:
+    'Workspace registration failed; the newly created worktree directory was cleaned up automatically.',
+  worktreeRegistrationRollbackFailed:
+    'Workspace registration failed and automatic cleanup did not complete. Check the remote worktree directory before retrying.',
+  removeWorktreeTitle: 'Delete worktree & unbind workspace',
+  removeWorktreeDescription:
+    'Unbind this workspace and delete the linked Git worktree directory on the remote worker.',
+  removeWorktreePreflightLoading: 'Checking worktree status…',
+  removeWorktreePreflightFailed:
+    'Failed to check worktree status before deletion.',
+  removeWorktreePathLabel: 'Worktree path',
+  removeWorktreeBranchLabel: 'Branch',
+  removeWorktreeCleanNotice:
+    'This worktree is clean and safe to delete. The local branch in the main repository is kept by default.',
+  removeWorktreeAlreadyRemovedNotice:
+    'The remote worktree directory is already gone. Confirming will prune stale Git metadata and unbind this workspace.',
+  removeWorktreeBlockedTitle: 'Cannot delete this worktree',
+  removeWorktreeForceWarningTitle: 'Force deletion may cause data loss',
+  removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
+    [
+      `${dirty ?? '?'} modified ${dirty === 1 ? 'file' : 'files'}`,
+      `${untracked ?? '?'} untracked ${untracked === 1 ? 'file' : 'files'}`,
+      `${unpushed ?? '?'} unpushed ${unpushed === 1 ? 'commit' : 'commits'}`,
+      `${ignored ?? '?'} ignored ${ignored === 1 ? 'file' : 'files'}`,
+    ].join(' · '),
+  removeWorktreeForceConfirm:
+    'I understand this will permanently discard uncommitted changes and untracked or ignored files, if any. Unpushed commits may also be lost.',
+  removeWorktreeDeleteBranchLabel: (branch) =>
+    `Also delete local branch "${branch}" (only if merged)`,
+  removeWorktreeForceDeleteBranchLabel: (branch) =>
+    `Force-delete local branch "${branch}" even if unmerged`,
+  removeWorktreeSubmit: 'Delete worktree & unbind',
+  removeWorktreeForceSubmit: 'Force delete worktree & unbind',
+  removeWorktreeRemoving: 'Deleting worktree…',
+  removeWorktreeUnbindOnly: 'Unbind only (keep files)',
+  worktreeWorkspaceBound:
+    'Workspace already bound. Refresh the workspace list instead of creating it again.',
+  removeWorktreeScanIncomplete: 'Scan incomplete. Counts may be partial.',
+  removeWorktreeScanUnknown: 'Scan completeness unknown.',
+  removeWorktreeAbsent: 'Directory deletion not confirmed.',
+  removeWorktreeUnbound: 'Workspace unbound.',
+  removeWorktreeChanged:
+    'Worktree status changed. Review the branch and confirm again.',
+  removeWorktreeRecheck: 'Recheck worktree',
+  removeWorktreeClose: 'Close',
+  removeWorktreeBranchKeptTitle: 'Worktree deleted; local branch kept',
+  removeWorktreeBranchNotMerged: (branch) =>
+    `Local branch "${branch}" has unmerged commits and was kept safely in the main repository.`,
+  removeWorktreeBranchDeleteFailed: (branch) =>
+    `The worktree was deleted, but local branch "${branch}" could not be deleted.`,
+  removeWorktreeFailed: 'Failed to delete worktree.',
+  worktreeBlockerMessage: (code, fallback) => {
+    switch (code) {
+      case 'worktree_not_linked':
+        return 'Main repositories cannot be deleted here; only linked Git worktrees can be removed.';
+      case 'worktree_scope_invalid':
+        return 'Worktree path or Git metadata failed allowed-root safety validation.';
+      case 'worktree_active_lease':
+        return 'This workspace currently has an active runtime lease. Stop active runs before deleting.';
+      case 'workspace_conflict':
+        return 'This workspace has an active session, running tool, or schedule. Stop it before deleting.';
+      case 'worktree_git_busy':
+        return 'A Git operation (merge, rebase, cherry-pick, or lock) is in progress in this worktree.';
+      case 'worktree_nested_repository':
+        return 'A nested Git repository was found inside this worktree.';
+      case 'worktree_submodule_unsupported':
+        return 'This worktree contains Git submodules and cannot be deleted automatically.';
+      case 'worktree_dirty':
+        return 'Check for local changes and untracked or ignored files before deleting.';
+      case 'worktree_unpushed_commits':
+        return 'This branch has commits that have not been pushed to its upstream.';
+      case 'worktree_unretained_commit':
+        return 'HEAD has commits that are not reachable from any other branch, tag, or remote.';
+      default:
+        return fallback;
+    }
+  },
 };
 
 const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
@@ -226,6 +427,122 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   executionEnvironment: '执行环境',
   modelShell: '模型 Shell',
   approvalRequired: '需要审批',
+  createWorktreeAction: '创建隔离 Worktree…',
+  removeWorktreeAction: '删除 Worktree 并解绑…',
+  createWorktreeTitle: '创建隔离 Worktree',
+  createWorktreeDescription:
+    '在远程 Worker 上创建独立的 Git linked worktree，并自动绑定为新工作区以支持多任务并行会话。',
+  worktreeMainRepoLabel: '主仓库',
+  worktreeCurrentBranchLabel: '当前分支',
+  worktreeBranchModeLabel: '分支方式',
+  worktreeModeNewBranch: '新建分支',
+  worktreeModeExistingBranch: '已有分支',
+  worktreeBranchNameLabel: '新分支名',
+  worktreeExistingBranchLabel: '本地分支',
+  worktreeBranchPlaceholder: '例如 feat/my-task',
+  worktreeBaseRefLabel: '基准引用',
+  worktreeBaseRefPlaceholder: 'HEAD 或分支名',
+  worktreeDisplayNameLabel: '工作区显示名（可选）',
+  worktreeTargetParentLabel: '目标授权根目录',
+  worktreeTargetParentPlaceholder: '请选择已授权根目录…',
+  worktreeTargetPathLabel: '目标路径预览',
+  worktreeInspectLoading: '正在检查远程 Git 仓库…',
+  worktreeInspectFailed: '检查远程仓库失败。',
+  worktreeNotGitRepo: '此工作区不是 Git 仓库，无法创建隔离 Worktree。',
+  worktreeUnsupported:
+    '当前远程 Worker 版本不支持 Worktree 操作。请升级 Worker 并重新连接。',
+  worktreeParentOutsideRootsTitle: '父目录不在允许的根目录范围内',
+  worktreeParentOutsideRootsBody: (parentDir) =>
+    parentDir
+      ? `为避免污染主仓 Git 状态，Worktree 需创建在主仓目录之外。请在远程 Worker 上将父目录 ${parentDir} 加入允许根目录后重试：`
+      : '为避免污染主仓 Git 状态，Worktree 需创建在主仓目录之外。请在远程 Worker 上将主仓父目录加入允许根目录后重试：',
+  worktreeCopyCommand: '复制命令',
+  worktreeCommandCopied: '命令已复制',
+  worktreeInvalidBranchName: '请输入有效的 Git 分支名。',
+  worktreeInvalidBaseRef: '请输入有效的 Git 基准引用。',
+  worktreeNoExistingBranches: '未找到可检出的本地分支。',
+  worktreeCreateSubmit: '创建 Worktree',
+  worktreeCreating: '正在创建 Worktree…',
+  worktreeCreateFailed: '创建 Worktree 失败。',
+  worktreeBranchConflict: '该分支已存在，或已在其他 Worktree 中检出。',
+  worktreePathConflict: '远程 Worker 上目标 Worktree 目录已存在。',
+  worktreeInvalidRef: '分支名或基准引用无效。',
+  worktreeBusy: '该仓库已有另一项 Worktree 操作正在执行，请稍后重试。',
+  worktreeWorkerOffline: '远程 Worker 节点已离线。',
+  worktreeRegistrationRollbackCleaned:
+    '工作区注册失败，已自动清理刚创建的 Worktree 目录。',
+  worktreeRegistrationRollbackFailed:
+    '工作区注册失败，且自动回滚清理未完全成功。请在重试前检查远端 Worktree 目录。',
+  removeWorktreeTitle: '删除 Worktree 并解绑工作区',
+  removeWorktreeDescription:
+    '解绑此工作区并删除远程 Worker 上的 Git linked worktree 目录。',
+  removeWorktreePreflightLoading: '正在检查 Worktree 状态…',
+  removeWorktreePreflightFailed: '删除前检查 Worktree 状态失败。',
+  removeWorktreePathLabel: 'Worktree 路径',
+  removeWorktreeBranchLabel: '当前分支',
+  removeWorktreeCleanNotice:
+    '当前 Worktree 工作树干净，可安全删除。默认保留主仓中的本地分支。',
+  removeWorktreeAlreadyRemovedNotice:
+    '远端 Worktree 目录已不存在。确认后将清理残留 Git 元数据并解绑此工作区。',
+  removeWorktreeBlockedTitle: '无法删除此 Worktree',
+  removeWorktreeForceWarningTitle: '强制删除可能导致数据丢失',
+  removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
+    [
+      `${dirty ?? '?'} 个已修改文件`,
+      `${untracked ?? '?'} 个未跟踪文件`,
+      `${unpushed ?? '?'} 个未推送提交`,
+      `${ignored ?? '?'} 个已忽略文件`,
+    ].join(' · '),
+  removeWorktreeForceConfirm:
+    '我了解此操作可能永久丢弃未提交的修改、未跟踪或已忽略的文件及未推送的提交。',
+  removeWorktreeDeleteBranchLabel: (branch) =>
+    `同时删除本地分支 “${branch}”（仅当已合并）`,
+  removeWorktreeForceDeleteBranchLabel: (branch) =>
+    `即使未合并也强制删除本地分支 “${branch}”`,
+  removeWorktreeSubmit: '删除 Worktree 并解绑',
+  removeWorktreeForceSubmit: '强制删除 Worktree 并解绑',
+  removeWorktreeRemoving: '正在删除 Worktree…',
+  removeWorktreeUnbindOnly: '仅解绑（保留远端文件）',
+  worktreeWorkspaceBound: '工作区已绑定。请刷新工作区列表，不要重复创建。',
+  removeWorktreeScanIncomplete: '扫描未完成，计数可能不全。',
+  removeWorktreeScanUnknown: '扫描完整性未知。',
+  removeWorktreeAbsent: '无法确认目录是否已删除。',
+  removeWorktreeUnbound: '工作区已解绑。',
+  removeWorktreeChanged: 'Worktree 状态已变化，请核对分支并重新确认。',
+  removeWorktreeRecheck: '重新检查 Worktree',
+  removeWorktreeClose: '关闭',
+  removeWorktreeBranchKeptTitle: 'Worktree 已删除，本地分支已保留',
+  removeWorktreeBranchNotMerged: (branch) =>
+    `本地分支 “${branch}” 包含未合并提交，已安全保留在主仓库中。`,
+  removeWorktreeBranchDeleteFailed: (branch) =>
+    `Worktree 目录已删除，但无法删除本地分支 “${branch}”。`,
+  removeWorktreeFailed: '删除 Worktree 失败。',
+  worktreeBlockerMessage: (code, fallback) => {
+    switch (code) {
+      case 'worktree_not_linked':
+        return '主仓库不可在此删除，仅支持删除独立的 Git linked worktree。';
+      case 'worktree_scope_invalid':
+        return 'Worktree 路径或 Git 元数据未通过安全边界校验。';
+      case 'worktree_active_lease':
+        return '此工作区当前存在活跃运行态租约，请先停止运行中的任务后再删除。';
+      case 'workspace_conflict':
+        return '此工作区存在活跃会话、运行中的工具或定时任务，请先停止后再删除。';
+      case 'worktree_git_busy':
+        return '此 Worktree 正在执行 Git 操作（合并、变基、拣选或存在锁文件）。';
+      case 'worktree_nested_repository':
+        return '检测到此 Worktree 内包含嵌套的 Git 仓库。';
+      case 'worktree_submodule_unsupported':
+        return '此 Worktree 包含 Git 子模块，暂不支持自动删除。';
+      case 'worktree_dirty':
+        return '删除前，请检查本地修改以及未跟踪或已忽略的文件。';
+      case 'worktree_unpushed_commits':
+        return '当前分支存在尚未推送到上游的提交。';
+      case 'worktree_unretained_commit':
+        return '当前 HEAD 存在未被其他分支、标签或远端引用的提交。';
+      default:
+        return fallback;
+    }
+  },
 };
 
 const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
@@ -298,6 +615,122 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   executionEnvironment: '執行環境',
   modelShell: '模型 Shell',
   approvalRequired: '需要核准',
+  createWorktreeAction: '建立隔離 Worktree…',
+  removeWorktreeAction: '刪除 Worktree 並解除繫結…',
+  createWorktreeTitle: '建立隔離 Worktree',
+  createWorktreeDescription:
+    '在遠端 Worker 上建立獨立的 Git linked worktree，並自動繫結為新工作區以支援多工平行工作階段。',
+  worktreeMainRepoLabel: '主儲存庫',
+  worktreeCurrentBranchLabel: '目前分支',
+  worktreeBranchModeLabel: '分支方式',
+  worktreeModeNewBranch: '新建分支',
+  worktreeModeExistingBranch: '現有分支',
+  worktreeBranchNameLabel: '新分支名稱',
+  worktreeExistingBranchLabel: '本機分支',
+  worktreeBranchPlaceholder: '例如 feat/my-task',
+  worktreeBaseRefLabel: '基準參照',
+  worktreeBaseRefPlaceholder: 'HEAD 或分支名稱',
+  worktreeDisplayNameLabel: '工作區顯示名稱（選填）',
+  worktreeTargetParentLabel: '目標授權根目錄',
+  worktreeTargetParentPlaceholder: '請選擇已授權根目錄…',
+  worktreeTargetPathLabel: '目標路徑預覽',
+  worktreeInspectLoading: '正在檢查遠端 Git 儲存庫…',
+  worktreeInspectFailed: '檢查遠端儲存庫失敗。',
+  worktreeNotGitRepo: '此工作區不是 Git 儲存庫，無法建立隔離 Worktree。',
+  worktreeUnsupported:
+    '目前遠端 Worker 版本不支援 Worktree 操作。請升級 Worker 並重新連線。',
+  worktreeParentOutsideRootsTitle: '上層目錄不在允許的根目錄範圍內',
+  worktreeParentOutsideRootsBody: (parentDir) =>
+    parentDir
+      ? `為避免污染主儲存庫 Git 狀態，Worktree 需建立在主儲存庫目錄之外。請在遠端 Worker 上將上層目錄 ${parentDir} 加入允許根目錄後重試：`
+      : '為避免污染主儲存庫 Git 狀態，Worktree 需建立在主儲存庫目錄之外。請在遠端 Worker 上將主儲存庫上層目錄加入允許根目錄後重試：',
+  worktreeCopyCommand: '複製指令',
+  worktreeCommandCopied: '指令已複製',
+  worktreeInvalidBranchName: '請輸入有效的 Git 分支名稱。',
+  worktreeInvalidBaseRef: '請輸入有效的 Git 基準參照。',
+  worktreeNoExistingBranches: '找不到可檢出的本機分支。',
+  worktreeCreateSubmit: '建立 Worktree',
+  worktreeCreating: '正在建立 Worktree…',
+  worktreeCreateFailed: '建立 Worktree 失敗。',
+  worktreeBranchConflict: '該分支已存在，或已在其他 Worktree 中檢出。',
+  worktreePathConflict: '遠端 Worker 上目標 Worktree 目錄已存在。',
+  worktreeInvalidRef: '分支名稱或基準參照無效。',
+  worktreeBusy: '該儲存庫已有另一項 Worktree 操作正在執行，請稍後重試。',
+  worktreeWorkerOffline: '遠端 Worker 節點已離線。',
+  worktreeRegistrationRollbackCleaned:
+    '工作區註冊失敗，已自動清理剛建立的 Worktree 目錄。',
+  worktreeRegistrationRollbackFailed:
+    '工作區註冊失敗，且自動回滾清理未完全成功。請在重試前檢查遠端 Worktree 目錄。',
+  removeWorktreeTitle: '刪除 Worktree 並解除工作區繫結',
+  removeWorktreeDescription:
+    '解除此工作區繫結並刪除遠端 Worker 上的 Git linked worktree 目錄。',
+  removeWorktreePreflightLoading: '正在檢查 Worktree 狀態…',
+  removeWorktreePreflightFailed: '刪除前檢查 Worktree 狀態失敗。',
+  removeWorktreePathLabel: 'Worktree 路徑',
+  removeWorktreeBranchLabel: '目前分支',
+  removeWorktreeCleanNotice:
+    '目前 Worktree 工作樹乾淨，可安全刪除。預設會保留主儲存庫中的本機分支。',
+  removeWorktreeAlreadyRemovedNotice:
+    '遠端 Worktree 目錄已不存在。確認後將清理殘留 Git 中繼資料並解除此工作區繫結。',
+  removeWorktreeBlockedTitle: '無法刪除此 Worktree',
+  removeWorktreeForceWarningTitle: '強制刪除可能導致資料遺失',
+  removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
+    [
+      `${dirty ?? '?'} 個已修改檔案`,
+      `${untracked ?? '?'} 個未追蹤檔案`,
+      `${unpushed ?? '?'} 個未推送提交`,
+      `${ignored ?? '?'} 個已忽略檔案`,
+    ].join(' · '),
+  removeWorktreeForceConfirm:
+    '我了解此操作可能永久捨棄未提交的變更、未追蹤或已忽略的檔案及未推送的提交。',
+  removeWorktreeDeleteBranchLabel: (branch) =>
+    `同時刪除本機分支「${branch}」（僅限已合併）`,
+  removeWorktreeForceDeleteBranchLabel: (branch) =>
+    `即使未合併也強制刪除本機分支「${branch}」`,
+  removeWorktreeSubmit: '刪除 Worktree 並解除繫結',
+  removeWorktreeForceSubmit: '強制刪除 Worktree 並解除繫結',
+  removeWorktreeRemoving: '正在刪除 Worktree…',
+  removeWorktreeUnbindOnly: '僅解除繫結（保留遠端檔案）',
+  worktreeWorkspaceBound: '工作區已繫結。請重新整理工作區清單，不要重複建立。',
+  removeWorktreeScanIncomplete: '掃描未完成，計數可能不完整。',
+  removeWorktreeScanUnknown: '掃描完整性未知。',
+  removeWorktreeAbsent: '無法確認目錄是否已刪除。',
+  removeWorktreeUnbound: '工作區已解除繫結。',
+  removeWorktreeChanged: 'Worktree 狀態已變更，請核對分支並重新確認。',
+  removeWorktreeRecheck: '重新檢查 Worktree',
+  removeWorktreeClose: '關閉',
+  removeWorktreeBranchKeptTitle: 'Worktree 已刪除，本機分支已保留',
+  removeWorktreeBranchNotMerged: (branch) =>
+    `本機分支「${branch}」包含未合併提交，已安全保留在主儲存庫中。`,
+  removeWorktreeBranchDeleteFailed: (branch) =>
+    `Worktree 目錄已刪除，但無法刪除本機分支「${branch}」。`,
+  removeWorktreeFailed: '刪除 Worktree 失敗。',
+  worktreeBlockerMessage: (code, fallback) => {
+    switch (code) {
+      case 'worktree_not_linked':
+        return '主儲存庫不可在此刪除，僅支援刪除獨立的 Git linked worktree。';
+      case 'worktree_scope_invalid':
+        return 'Worktree 路徑或 Git 中繼資料未通過安全邊界驗證。';
+      case 'worktree_active_lease':
+        return '此工作區目前存在活躍執行期租約，請先停止執行中的工作後再刪除。';
+      case 'workspace_conflict':
+        return '此工作區存在活躍工作階段、執行中的工具或排程，請先停止後再刪除。';
+      case 'worktree_git_busy':
+        return '此 Worktree 正在執行 Git 操作（合併、變基、揀選或存在鎖定檔案）。';
+      case 'worktree_nested_repository':
+        return '偵測到此 Worktree 內包含巢狀 Git 儲存庫。';
+      case 'worktree_submodule_unsupported':
+        return '此 Worktree 包含 Git 子模組，暫不支援自動刪除。';
+      case 'worktree_dirty':
+        return '刪除前，請檢查本機變更以及未追蹤或已忽略的檔案。';
+      case 'worktree_unpushed_commits':
+        return '目前分支存在尚未推送到上游的提交。';
+      case 'worktree_unretained_commit':
+        return '目前 HEAD 存在未被其他分支、標籤或遠端參照的提交。';
+      default:
+        return fallback;
+    }
+  },
 };
 
 const JA_MESSAGES: WorkerWorkspaceMessages = {
@@ -372,6 +805,131 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   executionEnvironment: '実行環境',
   modelShell: 'モデルの Shell',
   approvalRequired: '承認が必要',
+  createWorktreeAction: '分離ワークツリーを作成…',
+  removeWorktreeAction: 'ワークツリーを削除して紐付け解除…',
+  createWorktreeTitle: '分離ワークツリーを作成',
+  createWorktreeDescription:
+    'リモート Worker 上に独立した Git linked worktree を作成し、並列セッション用の別ワークスペースとして紐付けます。',
+  worktreeMainRepoLabel: 'メインリポジトリ',
+  worktreeCurrentBranchLabel: '現在のブランチ',
+  worktreeBranchModeLabel: 'ブランチ方式',
+  worktreeModeNewBranch: '新規ブランチ',
+  worktreeModeExistingBranch: '既存ブランチ',
+  worktreeBranchNameLabel: '新しいブランチ名',
+  worktreeExistingBranchLabel: 'ローカルブランチ',
+  worktreeBranchPlaceholder: '例: feat/my-task',
+  worktreeBaseRefLabel: 'ベース ref',
+  worktreeBaseRefPlaceholder: 'HEAD またはブランチ名',
+  worktreeDisplayNameLabel: 'ワークスペース表示名（任意）',
+  worktreeTargetParentLabel: '許可された作成先ルート',
+  worktreeTargetParentPlaceholder: '許可されたルートを選択…',
+  worktreeTargetPathLabel: '作成先パスプレビュー',
+  worktreeInspectLoading: 'リモート Git リポジトリを確認中…',
+  worktreeInspectFailed: 'リモートリポジトリの確認に失敗しました。',
+  worktreeNotGitRepo:
+    'このワークスペースは Git リポジトリではないため、分離ワークツリーを作成できません。',
+  worktreeUnsupported:
+    'このリモート Worker はワークツリー操作に未対応です。Worker を更新して再接続してください。',
+  worktreeParentOutsideRootsTitle: '親ディレクトリが許可ルート外です',
+  worktreeParentOutsideRootsBody: (parentDir) =>
+    parentDir
+      ? `メインリポジトリの Git 状態を汚さないため、ワークツリーはリポジトリ外に作成されます。リモート Worker で親ディレクトリ ${parentDir} を許可ルートに追加して再試行してください:`
+      : 'メインリポジトリの Git 状態を汚さないため、ワークツリーはリポジトリ外に作成されます。リモート Worker で親ディレクトリを許可ルートに追加して再試行してください:',
+  worktreeCopyCommand: 'コマンドをコピー',
+  worktreeCommandCopied: 'コマンドをコピーしました',
+  worktreeInvalidBranchName: '有効な Git ブランチ名を入力してください。',
+  worktreeInvalidBaseRef: '有効な Git ベース ref を入力してください。',
+  worktreeNoExistingBranches:
+    'チェックアウト可能なローカルブランチが見つかりません。',
+  worktreeCreateSubmit: 'ワークツリーを作成',
+  worktreeCreating: 'ワークツリーを作成中…',
+  worktreeCreateFailed: 'ワークツリーの作成に失敗しました。',
+  worktreeBranchConflict:
+    'そのブランチは既に存在するか、別のワークツリーでチェックアウトされています。',
+  worktreePathConflict:
+    'リモート Worker 上に同じワークツリーディレクトリが既に存在します。',
+  worktreeInvalidRef: 'ブランチ名またはベース ref が無効です。',
+  worktreeBusy:
+    'このリポジトリで別のワークツリー操作が実行中です。しばらくしてから再試行してください。',
+  worktreeWorkerOffline: 'リモート Worker ノードがオフラインです。',
+  worktreeRegistrationRollbackCleaned:
+    'ワークスペース登録に失敗したため、新しく作成したワークツリーディレクトリを自動的にロールバックしました。',
+  worktreeRegistrationRollbackFailed:
+    'ワークスペース登録に失敗し、自動ロールバックも完了しませんでした。再試行前にリモートディレクトリを確認してください。',
+  removeWorktreeTitle: 'ワークツリーを削除して紐付け解除',
+  removeWorktreeDescription:
+    'このワークスペースの紐付けを解除し、リモート Worker 上の Git linked worktree ディレクトリを削除します。',
+  removeWorktreePreflightLoading: 'ワークツリーの状態を確認中…',
+  removeWorktreePreflightFailed: '削除前のワークツリー状態確認に失敗しました。',
+  removeWorktreePathLabel: 'ワークツリーパス',
+  removeWorktreeBranchLabel: 'ブランチ',
+  removeWorktreeCleanNotice:
+    'ワークツリーはクリーンな状態のため安全に削除できます。メインリポジトリのローカルブランチは既定で保持されます。',
+  removeWorktreeAlreadyRemovedNotice:
+    'リモートのワークツリーディレクトリは既に存在しません。確認すると古い Git メタデータを整理し、ワークスペースの紐付けを解除します。',
+  removeWorktreeBlockedTitle: 'このワークツリーは削除できません',
+  removeWorktreeForceWarningTitle: '強制削除するとデータを失う可能性があります',
+  removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
+    [
+      `変更ファイル ${dirty ?? '?'} 件`,
+      `未追跡ファイル ${untracked ?? '?'} 件`,
+      `未プッシュコミット ${unpushed ?? '?'} 件`,
+      `無視対象のファイル ${ignored ?? '?'} 件`,
+    ].join(' · '),
+  removeWorktreeForceConfirm:
+    '未コミットの変更、未追跡または無視対象のファイル、未プッシュのコミットが完全に失われる可能性を理解しました。',
+  removeWorktreeDeleteBranchLabel: (branch) =>
+    `ローカルブランチ「${branch}」も削除する（マージ済みのみ）`,
+  removeWorktreeForceDeleteBranchLabel: (branch) =>
+    `未マージでもローカルブランチ「${branch}」を強制削除する`,
+  removeWorktreeSubmit: 'ワークツリーを削除して紐付け解除',
+  removeWorktreeForceSubmit: 'ワークツリーを強制削除して紐付け解除',
+  removeWorktreeRemoving: 'ワークツリーを削除中…',
+  removeWorktreeUnbindOnly: '紐付けのみ解除（ファイルを保持）',
+  worktreeWorkspaceBound:
+    'ワークスペースは既に紐付けられています。再作成せずにワークスペース一覧を更新してください。',
+  removeWorktreeScanIncomplete:
+    'スキャン未完了のため、件数は一部のみの可能性があります。',
+  removeWorktreeScanUnknown: 'スキャンが完了したかどうかは不明です。',
+  removeWorktreeAbsent: 'ディレクトリが削除されたかどうかは確認できません。',
+  removeWorktreeUnbound: 'ワークスペースの紐付けを解除しました。',
+  removeWorktreeChanged:
+    'ワークツリーの状態が変わりました。ブランチを確認し、再度承認してください。',
+  removeWorktreeRecheck: 'ワークツリーを再確認',
+  removeWorktreeClose: '閉じる',
+  removeWorktreeBranchKeptTitle:
+    'ワークツリーを削除しました（ローカルブランチは保持）',
+  removeWorktreeBranchNotMerged: (branch) =>
+    `ローカルブランチ「${branch}」には未マージのコミットがあるため、メインリポジトリに安全に保持されました。`,
+  removeWorktreeBranchDeleteFailed: (branch) =>
+    `ワークツリーは削除されましたが、ローカルブランチ「${branch}」を削除できませんでした。`,
+  removeWorktreeFailed: 'ワークツリーの削除に失敗しました。',
+  worktreeBlockerMessage: (code, fallback) => {
+    switch (code) {
+      case 'worktree_not_linked':
+        return 'メインリポジトリはここでは削除できません。独立した Git linked worktree のみ削除できます。';
+      case 'worktree_scope_invalid':
+        return 'ワークツリーパスまたは Git メタデータが許可ルート安全検証に失敗しました。';
+      case 'worktree_active_lease':
+        return 'このワークスペースには実行中のランタイムリースがあります。停止してから削除してください。';
+      case 'workspace_conflict':
+        return 'このワークスペースにはアクティブなセッション、実行中のツール、またはスケジュールがあります。停止してから削除してください。';
+      case 'worktree_git_busy':
+        return 'このワークツリーでは Git 操作（マージ、リベース、チェリーピック、またはロック）が進行中です。';
+      case 'worktree_nested_repository':
+        return 'このワークツリー内にネストされた Git リポジトリが見つかりました。';
+      case 'worktree_submodule_unsupported':
+        return 'このワークツリーには Git サブモジュールが含まれているため自動削除できません。';
+      case 'worktree_dirty':
+        return '削除前にローカルの変更や未追跡・無視対象のファイルを確認してください。';
+      case 'worktree_unpushed_commits':
+        return '現在のブランチにはアップストリームへ未プッシュのコミットがあります。';
+      case 'worktree_unretained_commit':
+        return '現在の HEAD には他のブランチ・タグ・リモートから参照されないコミットがあります。';
+      default:
+        return fallback;
+    }
+  },
 };
 
 const RU_MESSAGES: WorkerWorkspaceMessages = {
@@ -448,6 +1006,132 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   executionEnvironment: 'Среда выполнения',
   modelShell: 'Shell модели',
   approvalRequired: 'Требуется одобрение',
+  createWorktreeAction: 'Создать изолированный worktree…',
+  removeWorktreeAction: 'Удалить worktree и отвязать…',
+  createWorktreeTitle: 'Создать изолированный worktree',
+  createWorktreeDescription:
+    'Создать связанный Git worktree на удалённом узле Worker и привязать его как отдельную рабочую область для параллельных сеансов.',
+  worktreeMainRepoLabel: 'Основной репозиторий',
+  worktreeCurrentBranchLabel: 'Текущая ветка',
+  worktreeBranchModeLabel: 'Режим ветки',
+  worktreeModeNewBranch: 'Новая ветка',
+  worktreeModeExistingBranch: 'Существующая ветка',
+  worktreeBranchNameLabel: 'Имя новой ветки',
+  worktreeExistingBranchLabel: 'Локальная ветка',
+  worktreeBranchPlaceholder: 'например, feat/my-task',
+  worktreeBaseRefLabel: 'Базовая ссылка',
+  worktreeBaseRefPlaceholder: 'HEAD или имя ветки',
+  worktreeDisplayNameLabel: 'Отображаемое имя рабочей области (необязательно)',
+  worktreeTargetParentLabel: 'Разрешённый корневой каталог',
+  worktreeTargetParentPlaceholder: 'Выберите разрешённый каталог…',
+  worktreeTargetPathLabel: 'Предпросмотр целевого пути',
+  worktreeInspectLoading: 'Проверка удалённого репозитория Git…',
+  worktreeInspectFailed: 'Не удалось проверить удалённый репозиторий.',
+  worktreeNotGitRepo:
+    'Эта рабочая область не является репозиторием Git, поэтому создать изолированный worktree нельзя.',
+  worktreeUnsupported:
+    'Эта версия удалённого Worker ещё не поддерживает операции worktree. Обновите Worker и переподключитесь.',
+  worktreeParentOutsideRootsTitle:
+    'Родительский каталог вне разрешённых корней',
+  worktreeParentOutsideRootsBody: (parentDir) =>
+    parentDir
+      ? `Worktree создаются вне основного репозитория, чтобы не засорять его статус Git. Добавьте ${parentDir} в разрешённые корни Worker и повторите попытку:`
+      : 'Worktree создаются вне основного репозитория, чтобы не засорять его статус Git. Добавьте родительский каталог репозитория в разрешённые корни Worker и повторите попытку:',
+  worktreeCopyCommand: 'Копировать команду',
+  worktreeCommandCopied: 'Команда скопирована',
+  worktreeInvalidBranchName: 'Введите корректное имя ветки Git.',
+  worktreeInvalidBaseRef: 'Введите корректную базовую ссылку Git.',
+  worktreeNoExistingBranches: 'Не найдено локальных веток для переключения.',
+  worktreeCreateSubmit: 'Создать worktree',
+  worktreeCreating: 'Создание worktree…',
+  worktreeCreateFailed: 'Не удалось создать worktree.',
+  worktreeBranchConflict:
+    'Эта ветка уже существует или уже открыта в другом worktree.',
+  worktreePathConflict:
+    'Целевой каталог worktree уже существует на удалённом Worker.',
+  worktreeInvalidRef: 'Недопустимое имя ветки или базовая ссылка.',
+  worktreeBusy:
+    'В этом репозитории уже выполняется другая операция worktree. Повторите попытку позже.',
+  worktreeWorkerOffline: 'Удалённый узел Worker не в сети.',
+  worktreeRegistrationRollbackCleaned:
+    'Регистрация рабочей области не удалась; новый каталог worktree автоматически удалён.',
+  worktreeRegistrationRollbackFailed:
+    'Регистрация рабочей области не удалась, и автоматический откат не завершился. Проверьте удалённый каталог worktree перед повтором.',
+  removeWorktreeTitle: 'Удалить worktree и отвязать рабочую область',
+  removeWorktreeDescription:
+    'Отвязать эту рабочую область и удалить каталог связанного Git worktree на удалённом Worker.',
+  removeWorktreePreflightLoading: 'Проверка состояния worktree…',
+  removeWorktreePreflightFailed:
+    'Не удалось проверить состояние worktree перед удалением.',
+  removeWorktreePathLabel: 'Путь worktree',
+  removeWorktreeBranchLabel: 'Ветка',
+  removeWorktreeCleanNotice:
+    'Worktree чист и безопасен для удаления. Локальная ветка в основном репозитории сохраняется по умолчанию.',
+  removeWorktreeAlreadyRemovedNotice:
+    'Удалённый каталог worktree уже отсутствует. Подтверждение очистит устаревшие метаданные Git и отвяжет рабочую область.',
+  removeWorktreeBlockedTitle: 'Невозможно удалить этот worktree',
+  removeWorktreeForceWarningTitle:
+    'Принудительное удаление может привести к потере данных',
+  removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
+    [
+      `изменённых файлов: ${dirty ?? '?'}`,
+      `неотслеживаемых файлов: ${untracked ?? '?'}`,
+      `неотправленных коммитов: ${unpushed ?? '?'}`,
+      `игнорируемых файлов: ${ignored ?? '?'}`,
+    ].join(' · '),
+  removeWorktreeForceConfirm:
+    'Я понимаю, что могу безвозвратно потерять незафиксированные изменения, неотслеживаемые и игнорируемые файлы, а также неотправленные коммиты.',
+  removeWorktreeDeleteBranchLabel: (branch) =>
+    `Также удалить локальную ветку «${branch}» (только если слита)`,
+  removeWorktreeForceDeleteBranchLabel: (branch) =>
+    `Принудительно удалить локальную ветку «${branch}», даже если не слита`,
+  removeWorktreeSubmit: 'Удалить worktree и отвязать',
+  removeWorktreeForceSubmit: 'Принудительно удалить worktree и отвязать',
+  removeWorktreeRemoving: 'Удаление worktree…',
+  removeWorktreeUnbindOnly: 'Только отвязать (сохранить файлы)',
+  worktreeWorkspaceBound:
+    'Рабочая область уже привязана. Обновите список рабочих областей, не создавайте её заново.',
+  removeWorktreeScanIncomplete:
+    'Сканирование не завершено. Данные могут быть неполными.',
+  removeWorktreeScanUnknown: 'Неизвестно, завершено ли сканирование.',
+  removeWorktreeAbsent: 'Удаление каталога не подтверждено.',
+  removeWorktreeUnbound: 'Рабочая область отвязана.',
+  removeWorktreeChanged:
+    'Состояние worktree изменилось. Проверьте ветку и подтвердите ещё раз.',
+  removeWorktreeRecheck: 'Проверить worktree ещё раз',
+  removeWorktreeClose: 'Закрыть',
+  removeWorktreeBranchKeptTitle: 'Worktree удалён; локальная ветка сохранена',
+  removeWorktreeBranchNotMerged: (branch) =>
+    `Локальная ветка «${branch}» содержит неслитые коммиты и была сохранена в основном репозитории.`,
+  removeWorktreeBranchDeleteFailed: (branch) =>
+    `Worktree удалён, но локальную ветку «${branch}» удалить не удалось.`,
+  removeWorktreeFailed: 'Не удалось удалить worktree.',
+  worktreeBlockerMessage: (code, fallback) => {
+    switch (code) {
+      case 'worktree_not_linked':
+        return 'Основной репозиторий нельзя удалить здесь; удаляются только связанные Git worktree.';
+      case 'worktree_scope_invalid':
+        return 'Путь worktree или метаданные Git не прошли проверку разрешённых корней.';
+      case 'worktree_active_lease':
+        return 'У этой рабочей области есть активная аренда выполнения. Остановите активные задачи перед удалением.';
+      case 'workspace_conflict':
+        return 'У этой рабочей области есть активный сеанс, выполняемый инструмент или расписание. Остановите их перед удалением.';
+      case 'worktree_git_busy':
+        return 'В этом worktree выполняется операция Git (merge, rebase, cherry-pick или блокировка).';
+      case 'worktree_nested_repository':
+        return 'Внутри этого worktree обнаружен вложенный репозиторий Git.';
+      case 'worktree_submodule_unsupported':
+        return 'Этот worktree содержит подмодули Git и не может быть удалён автоматически.';
+      case 'worktree_dirty':
+        return 'Перед удалением проверьте локальные изменения, неотслеживаемые и игнорируемые файлы.';
+      case 'worktree_unpushed_commits':
+        return 'В текущей ветке есть коммиты, не отправленные в upstream.';
+      case 'worktree_unretained_commit':
+        return 'HEAD содержит коммиты, недостижимые из других веток, тегов или удалённых ссылок.';
+      default:
+        return fallback;
+    }
+  },
 };
 
 const AR_MESSAGES: WorkerWorkspaceMessages = {
@@ -522,6 +1206,127 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   executionEnvironment: 'بيئة التنفيذ',
   modelShell: 'Shell النموذج',
   approvalRequired: 'تتطلب موافقة',
+  createWorktreeAction: 'إنشاء worktree معزول…',
+  removeWorktreeAction: 'حذف worktree وفك الربط…',
+  createWorktreeTitle: 'إنشاء worktree معزول',
+  createWorktreeDescription:
+    'إنشاء Git linked worktree مستقل على Worker البعيد وربطه كمساحة عمل منفصلة للجلسات المتوازية.',
+  worktreeMainRepoLabel: 'المستودع الرئيسي',
+  worktreeCurrentBranchLabel: 'الفرع الحالي',
+  worktreeBranchModeLabel: 'وضع الفرع',
+  worktreeModeNewBranch: 'فرع جديد',
+  worktreeModeExistingBranch: 'فرع موجود',
+  worktreeBranchNameLabel: 'اسم الفرع الجديد',
+  worktreeExistingBranchLabel: 'الفرع المحلي',
+  worktreeBranchPlaceholder: 'مثال: \u2066feat/my-task\u2069',
+  worktreeBaseRefLabel: 'المرجع الأساسي',
+  worktreeBaseRefPlaceholder: '\u2066HEAD\u2069 أو اسم الفرع',
+  worktreeDisplayNameLabel: 'اسم عرض مساحة العمل (اختياري)',
+  worktreeTargetParentLabel: 'الجذر المسموح المستهدف',
+  worktreeTargetParentPlaceholder: 'اختر جذرًا مسموحًا…',
+  worktreeTargetPathLabel: 'معاينة المسار المستهدف',
+  worktreeInspectLoading: 'جارٍ فحص مستودع Git البعيد…',
+  worktreeInspectFailed: 'تعذر فحص المستودع البعيد.',
+  worktreeNotGitRepo:
+    'مساحة العمل هذه ليست مستودع Git، لذا لا يمكن إنشاء worktree معزول.',
+  worktreeUnsupported:
+    'إصدار Worker البعيد هذا لا يدعم عمليات worktree بعد. حدّث Worker وأعد الاتصال.',
+  worktreeParentOutsideRootsTitle: 'المجلد الأب خارج الجذور المسموح بها',
+  worktreeParentOutsideRootsBody: (parentDir) =>
+    parentDir
+      ? `يُنشأ worktree خارج المستودع الرئيسي لتجنّب تلويث حالة Git. أضف \u2066${parentDir}\u2069 إلى الجذور المسموح بها على Worker ثم أعد المحاولة:`
+      : 'يُنشأ worktree خارج المستودع الرئيسي لتجنّب تلويث حالة Git. أضف المجلد الأب للمستودع إلى الجذور المسموح بها على Worker ثم أعد المحاولة:',
+  worktreeCopyCommand: 'نسخ الأمر',
+  worktreeCommandCopied: 'تم نسخ الأمر',
+  worktreeInvalidBranchName: 'أدخل اسم فرع Git صالحًا.',
+  worktreeInvalidBaseRef: 'أدخل مرجع Git أساسيًا صالحًا.',
+  worktreeNoExistingBranches: 'لم يُعثر على فروع محلية قابلة للسحب.',
+  worktreeCreateSubmit: 'إنشاء worktree',
+  worktreeCreating: 'جارٍ إنشاء worktree…',
+  worktreeCreateFailed: 'فشل إنشاء worktree.',
+  worktreeBranchConflict:
+    'هذا الفرع موجود بالفعل أو مسحوب بالفعل في worktree آخر.',
+  worktreePathConflict:
+    'مجلد worktree المستهدف موجود بالفعل على Worker البعيد.',
+  worktreeInvalidRef: 'اسم الفرع أو المرجع الأساسي غير صالح.',
+  worktreeBusy:
+    'توجد عملية worktree أخرى قيد التشغيل على هذا المستودع. أعد المحاولة قريبًا.',
+  worktreeWorkerOffline: 'عقدة Worker البعيدة غير متصلة.',
+  worktreeRegistrationRollbackCleaned:
+    'فشل تسجيل مساحة العمل، وتمت إزالة مجلد worktree المُنشأ تلقائيًا.',
+  worktreeRegistrationRollbackFailed:
+    'فشل تسجيل مساحة العمل ولم يكتمل التراجع التلقائي. تحقّق من مجلد worktree البعيد قبل إعادة المحاولة.',
+  removeWorktreeTitle: 'حذف worktree وفك ربط مساحة العمل',
+  removeWorktreeDescription:
+    'فك ربط مساحة العمل هذه وحذف مجلد Git linked worktree على Worker البعيد.',
+  removeWorktreePreflightLoading: 'جارٍ فحص حالة worktree…',
+  removeWorktreePreflightFailed: 'فشل فحص حالة worktree قبل الحذف.',
+  removeWorktreePathLabel: 'مسار worktree',
+  removeWorktreeBranchLabel: 'الفرع',
+  removeWorktreeCleanNotice:
+    'هذا الـ worktree نظيف وآمن للحذف. يُحتفظ بالفرع المحلي في المستودع الرئيسي افتراضيًا.',
+  removeWorktreeAlreadyRemovedNotice:
+    'مجلد worktree البعيد غير موجود بالفعل. سيؤدي التأكيد إلى تنظيف بيانات Git القديمة وفك ربط مساحة العمل.',
+  removeWorktreeBlockedTitle: 'لا يمكن حذف هذا الـ worktree',
+  removeWorktreeForceWarningTitle: 'قد يؤدي الحذف القسري إلى فقدان البيانات',
+  removeWorktreeCountsSummary: (dirty, untracked, unpushed, ignored) =>
+    [
+      `ملفات معدّلة: ${dirty ?? '?'}`,
+      `ملفات غير متتبعة: ${untracked ?? '?'}`,
+      `إيداعات لم تُرفع: ${unpushed ?? '?'}`,
+      `ملفات متجاهلة: ${ignored ?? '?'}`,
+    ].join(' · '),
+  removeWorktreeForceConfirm:
+    'أفهم أنني قد أفقد نهائيًا التغييرات غير المودعة والملفات غير المتتبعة أو المتجاهلة والإيداعات التي لم تُرفع.',
+  removeWorktreeDeleteBranchLabel: (branch) =>
+    `حذف الفرع المحلي «\u2066${branch}\u2069» أيضًا (إن كان مدمجًا فقط)`,
+  removeWorktreeForceDeleteBranchLabel: (branch) =>
+    `فرض حذف الفرع المحلي «\u2066${branch}\u2069» حتى لو لم يكن مدمجًا`,
+  removeWorktreeSubmit: 'حذف worktree وفك الربط',
+  removeWorktreeForceSubmit: 'فرض حذف worktree وفك الربط',
+  removeWorktreeRemoving: 'جارٍ حذف worktree…',
+  removeWorktreeUnbindOnly: 'فك الربط فقط (الاحتفاظ بالملفات)',
+  worktreeWorkspaceBound:
+    'مساحة العمل مرتبطة بالفعل. حدّث قائمة مساحات العمل بدلًا من إنشائها مرة أخرى.',
+  removeWorktreeScanIncomplete: 'الفحص غير مكتمل. قد تكون الأعداد ناقصة.',
+  removeWorktreeScanUnknown: 'لا يُعرف ما إذا كان الفحص قد اكتمل.',
+  removeWorktreeAbsent: 'لم يتأكد حذف المجلد.',
+  removeWorktreeUnbound: 'تم فك ربط مساحة العمل.',
+  removeWorktreeChanged: 'تغيّرت حالة شجرة العمل. راجع الفرع وأكّد مجددًا.',
+  removeWorktreeRecheck: 'إعادة فحص worktree',
+  removeWorktreeClose: 'إغلاق',
+  removeWorktreeBranchKeptTitle: 'تم حذف worktree والاحتفاظ بالفرع المحلي',
+  removeWorktreeBranchNotMerged: (branch) =>
+    `يحتوي الفرع المحلي «\u2066${branch}\u2069» على إيداعات غير مدمجة، فتم الاحتفاظ به بأمان في المستودع الرئيسي.`,
+  removeWorktreeBranchDeleteFailed: (branch) =>
+    `تم حذف worktree، لكن تعذر حذف الفرع المحلي «\u2066${branch}\u2069».`,
+  removeWorktreeFailed: 'فشل حذف worktree.',
+  worktreeBlockerMessage: (code, fallback) => {
+    switch (code) {
+      case 'worktree_not_linked':
+        return 'لا يمكن حذف المستودع الرئيسي من هنا؛ يمكن حذف Git linked worktree فقط.';
+      case 'worktree_scope_invalid':
+        return 'فشل مسار worktree أو بيانات Git في التحقق من أمان الجذور المسموح بها.';
+      case 'worktree_active_lease':
+        return 'لدى مساحة العمل هذه عقد تشغيل نشط حاليًا. أوقف المهام النشطة قبل الحذف.';
+      case 'workspace_conflict':
+        return 'لدى مساحة العمل هذه جلسة نشطة أو أداة قيد التشغيل أو مهمة مجدولة. أوقفها قبل الحذف.';
+      case 'worktree_git_busy':
+        return 'توجد عملية Git قيد التنفيذ (دمج أو إعادة أساس أو انتقاء أو قفل) في هذا الـ worktree.';
+      case 'worktree_nested_repository':
+        return 'تم العثور على مستودع Git متداخل داخل هذا الـ worktree.';
+      case 'worktree_submodule_unsupported':
+        return 'يحتوي هذا الـ worktree على وحدات فرعية لـ Git ولا يمكن حذفه تلقائيًا.';
+      case 'worktree_dirty':
+        return 'تحقّق من التغييرات المحلية والملفات غير المتتبعة أو المتجاهلة قبل الحذف.';
+      case 'worktree_unpushed_commits':
+        return 'يحتوي هذا الفرع على إيداعات لم تُدفع إلى المصدر البعيد.';
+      case 'worktree_unretained_commit':
+        return 'يحتوي \u2066HEAD\u2069 على إيداعات لا يمكن الوصول إليها من أي فرع أو وسم أو مستودع بعيد آخر.';
+      default:
+        return fallback;
+    }
+  },
 };
 
 export function getWorkerWorkspaceMessages(

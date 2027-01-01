@@ -53,9 +53,14 @@ export interface PersonalWorkerCatalogValue {
   readonly client: WorkerGatewayClient | null;
   readonly readWorkspaceGit?: WorkerGatewayClient['readWorkspaceGit'];
   readonly manageWorkspace?: WorkerGatewayClient['manageWorkspace'];
+  readonly inspectWorktree?: WorkerGatewayClient['inspectWorktree'];
+  readonly createWorktree?: WorkerGatewayClient['createWorktree'];
+  readonly preflightRemoveWorktree?: WorkerGatewayClient['preflightRemoveWorktree'];
+  readonly removeWorktree?: WorkerGatewayClient['removeWorktree'];
   readonly scopeKey?: string;
   readonly refresh: () => void;
-  readonly notifyWorkspaceBound: (workspace: PersonalWorkspaceRecord) => void;
+  readonly notifyWorkspaceBound: (workspace?: PersonalWorkspaceRecord) => void;
+  readonly notifyWorkspaceRemoved?: (workspaceId?: string) => void;
 }
 
 export function hasWorkerWorkspaceContext(
@@ -332,20 +337,38 @@ export function usePersonalWorkerCatalogController({
   }, [effectiveEnabled]);
 
   const notifyWorkspaceBound = useCallback(
-    (workspace: PersonalWorkspaceRecord) => {
-      optimisticBoundRef.current.set(workspace.workspaceId, {
-        record: workspace,
-        addedAt: Date.now(),
-      });
-      setSupported((current) => (current === false ? current : true));
-      setWorkspaces((current) => [
-        ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
-        workspace,
-      ]);
+    (workspace?: PersonalWorkspaceRecord) => {
+      if (workspace) {
+        optimisticBoundRef.current.set(workspace.workspaceId, {
+          record: workspace,
+          addedAt: Date.now(),
+        });
+        setSupported((current) => (current === false ? current : true));
+        setWorkspaces((current) => [
+          ...current.filter(
+            (item) => item.workspaceId !== workspace.workspaceId,
+          ),
+          workspace,
+        ]);
+      }
       if (managedProviderStorageKey) {
         notifyManagedWorkspaceRefresh(managedProviderStorageKey);
       }
       notifyPersonalWorkerCatalogRefresh();
+    },
+    [managedProviderStorageKey],
+  );
+
+  const notifyWorkspaceRemoved = useCallback(
+    (workspaceId?: string) => {
+      if (workspaceId) {
+        optimisticBoundRef.current.delete(workspaceId);
+        setWorkspaces((current) =>
+          current.filter((item) => item.workspaceId !== workspaceId),
+        );
+      }
+      notifyPersonalWorkerCatalogRefresh();
+      notifyManagedWorkspaceRemoval(managedProviderStorageKey, workspaceId);
     },
     [managedProviderStorageKey],
   );
@@ -397,10 +420,15 @@ export function usePersonalWorkerCatalogController({
       getWorkspaceMeta,
       readWorkspaceGit: client?.readWorkspaceGit,
       manageWorkspace,
+      inspectWorktree: client?.inspectWorktree,
+      createWorktree: client?.createWorktree,
+      preflightRemoveWorktree: client?.preflightRemoveWorktree,
+      removeWorktree: client?.removeWorktree,
       client,
       scopeKey,
       refresh,
       notifyWorkspaceBound,
+      notifyWorkspaceRemoved,
     };
   }, [
     effectiveEnabled,
@@ -416,6 +444,7 @@ export function usePersonalWorkerCatalogController({
     scopeKey,
     refresh,
     notifyWorkspaceBound,
+    notifyWorkspaceRemoved,
   ]);
 
   return hasActiveParent ? outerCatalog : localValue;

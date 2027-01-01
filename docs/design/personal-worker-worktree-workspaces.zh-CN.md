@@ -291,6 +291,14 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
 4. **六语言完整覆盖**：全部新增文案统一收口至 `packages/web-shell/client/components/managed/compute-nodes/worker-workspace-messages.ts`，完整覆盖全部 6 种 `WebShellLanguage`（`en`、`zh-CN`、`zh-TW`、`ja`、`ru`、`ar`）。
 5. **棘轮合规**：**`ManagedSessionsPage.tsx` 净增 0 行**。
 
+### 5.3 B2 对接 B1 的验收条件
+
+- 客户端与清理弹窗在冲突时替换全部四项计数（含忽略文件）和扫描状态。缺值为未知。即使计数为零也展示扫描未完整或未知。硬阻断始终优先。重新预检只读并清空强制删除与分支确认，不重放删除。
+- 仅字面量 `workspaceUnbound: true` 确认解绑。仅 `worktreeRemoved: true` 且无 `alreadyRemoved` 确认磁盘删除。目录缺席（含旧双标记）不表示已删除。普通仅解绑入口独立保留。
+- 创建失败时，`workspaceBound: true` 优先触发目录刷新并阻止重建。否则按 `compensation` 展示清理成功或失败，不依赖错误码，包括 `java_workspace_materialization_failed`。
+- 删除分支前再次预检，快照变化则清空两个分支复选框。B1 只接受布尔开关，不接受预期分支名，因此只能缩小竞态窗口。Serve 在 Java 确认后自身同步能力失败时也可能丢失 `workspaceBound`，不能从通用错误推断绑定状态。
+- 用模拟路由在 Chromium 验证菜单 → 创建 → 清理，覆盖窄屏。不据此断言真实 Worker 行为。B2 不改后端。
+
 ## 6. 实施切片拆解与切片 1 详细计划
 
 ### 6.1 三切片落地路线
