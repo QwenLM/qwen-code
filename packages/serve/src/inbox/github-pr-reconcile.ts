@@ -76,7 +76,7 @@ export function createGitHubPrReconciler({
       started: number;
       completed: number;
       active: number;
-      rejected: { sequence: number; headSha: string } | undefined;
+      openHead: { sequence: number; headSha: string } | undefined;
     }
   >();
 
@@ -90,7 +90,7 @@ export function createGitHubPrReconciler({
       started: 0,
       completed: 0,
       active: 0,
-      rejected: undefined,
+      openHead: undefined,
     };
     reads.set(key, cursor);
     const sequence = ++cursor.started;
@@ -108,24 +108,37 @@ export function createGitHubPrReconciler({
       const resident = last.get(key);
       if (resident) remember(last, key, resident);
       const previous = latestAdmission(resident);
-      // A rejected webhook still fences other heads, but cannot admit its own snapshot.
+      const { openHead } = cursor;
       if (
         sequence < cursor.completed ||
-        (cursor.rejected &&
-          sequence < cursor.rejected.sequence &&
-          (closed || cursor.rejected.headSha !== current.headSha))
+        (openHead &&
+          sequence < openHead.sequence &&
+          (closed || openHead.headSha !== current.headSha))
       )
         return previous?.done;
-      if (
+      const staleHook =
         !closed &&
         hook &&
-        (hook.kind === 'pr_closed' || current.headSha !== hook.headSha)
-      ) {
-        if (!cursor.rejected || sequence > cursor.rejected.sequence)
-          cursor.rejected = { sequence, headSha: current.headSha };
-        return;
+        (hook.kind === 'pr_closed' || current.headSha !== hook.headSha);
+      const sameSnapshot =
+        previous?.state === current.state && previous.sha === current.headSha;
+      const reopened =
+        !closed &&
+        (hook?.kind === 'pr_reopened' ||
+          (!hook && previous?.state === 'closed'));
+      const confirmsReopen =
+        !hook && sameSnapshot && previous.kind === 'pr_reopened';
+      // These reads confirm the open head without consuming a matching push.
+      if (staleHook || reopened || confirmsReopen) {
+        if (!openHead || sequence > openHead.sequence) {
+          if (openHead && openHead.headSha !== current.headSha)
+            cursor.completed = Math.max(cursor.completed, openHead.sequence);
+          cursor.openHead = { sequence, headSha: current.headSha };
+        }
+        if (staleHook) return;
+      } else {
+        cursor.completed = sequence;
       }
-      cursor.completed = sequence;
       if (previous?.state === 'merged') return previous.done;
       if (previous?.state === 'closed') {
         if (current.state === 'closed') return previous.done;
@@ -145,11 +158,8 @@ export function createGitHubPrReconciler({
           return previous.done;
         }
       }
-      const wasClosed = previous?.state === 'closed';
       if (
-        !(wasClosed && !closed) &&
-        previous?.state === current.state &&
-        previous.sha === current.headSha &&
+        sameSnapshot &&
         !(previous.kind === 'pr_reopened' && hook?.kind === 'pr_push')
       ) {
         return previous.done;
@@ -157,11 +167,7 @@ export function createGitHubPrReconciler({
       const event: GitHubPrObservation = {
         repository,
         prNumber,
-        kind: closed
-          ? 'pr_closed'
-          : (!hook && wasClosed) || hook?.kind === 'pr_reopened'
-            ? 'pr_reopened'
-            : 'pr_push',
+        kind: closed ? 'pr_closed' : reopened ? 'pr_reopened' : 'pr_push',
         headSha: current.headSha,
         deliveryId: hook?.deliveryId ?? `poll:${randomUUID()}`,
       };

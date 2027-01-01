@@ -139,6 +139,74 @@ it('re-admits a push following a reopen even at the same SHA', async () => {
   expect(observe).toHaveBeenLastCalledWith(followUp);
 });
 
+it.each(['webhook', 'poll'])(
+  'keeps a delayed push when a faster poll confirms a %s reopen',
+  async (source) => {
+    const { poll, webhook, read, observe } = fixture();
+    read.mockResolvedValueOnce({ ...open, state: 'closed' });
+    await webhook(close);
+    const headSha = source === 'webhook' ? a : b;
+    if (source === 'webhook') {
+      await webhook({ ...push, kind: 'pr_reopened', deliveryId: randomUUID() });
+    }
+    const current = { ...open, headSha };
+    const slow = deferred<typeof current>();
+    read.mockReturnValueOnce(slow.promise).mockResolvedValue(current);
+    const update = { ...push, headSha };
+    const pending = webhook(update);
+    await poll(identity);
+    slow.resolve(current);
+    await pending;
+    expect(observe).toHaveBeenLastCalledWith(update);
+    await webhook(update);
+    await poll(identity);
+    expect(observe.mock.calls).toEqual([
+      [close],
+      [expect.objectContaining({ kind: 'pr_reopened', headSha })],
+      [update],
+    ]);
+  },
+);
+
+it.each([false, true])(
+  'fences a push behind a different reopened head (later stale close: %s)',
+  async (staleClose) => {
+    const { poll, webhook, read, observe } = fixture();
+    const slow = deferred<typeof open>();
+    read
+      .mockResolvedValueOnce({ ...open, state: 'closed' })
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce({ ...open, headSha: b });
+    await webhook(close);
+    const pending = webhook(push);
+    await poll(identity);
+    if (staleClose) await webhook({ ...close, deliveryId: randomUUID() });
+    slow.resolve(open);
+    await pending;
+    expect(observe.mock.calls).toEqual([
+      [close],
+      [expect.objectContaining({ kind: 'pr_reopened', headSha: b })],
+    ]);
+  },
+);
+
+it('fences a push that started before a close even if the same head reopens', async () => {
+  const { poll, webhook, read, observe } = fixture();
+  const slow = deferred<typeof open>();
+  read
+    .mockReturnValueOnce(slow.promise)
+    .mockResolvedValueOnce({ ...open, state: 'closed' });
+  const pending = webhook(push);
+  await webhook(close);
+  await poll(identity);
+  slow.resolve(open);
+  await pending;
+  expect(observe.mock.calls.map(([event]) => event.kind)).toEqual([
+    'pr_closed',
+    'pr_reopened',
+  ]);
+});
+
 it('fences a delayed open read after a newer terminal observation', async () => {
   const { poll, webhook, read, observe } = fixture();
   const slow = deferred<typeof open>();
