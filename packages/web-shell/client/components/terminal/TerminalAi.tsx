@@ -31,7 +31,7 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 
-interface Targets {
+export interface Targets {
   tabs: Array<{ id: string; title: string }>;
   current?: string;
   stage(command: string, id?: string): void;

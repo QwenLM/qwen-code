@@ -342,10 +342,10 @@ import type {
 } from './chat-core/contract';
 import { ChatSurface } from './chat-core/ChatSurface';
 import {
-  TerminalTargets,
-  terminalAiComposer,
-  useTerminalAi,
-} from './components/terminal/TerminalAi';
+  AppTerminalTargets,
+  useAppTerminalAi,
+  useRestartTerminalTab,
+} from './App-terminal-ai';
 import type { TableComposer } from './components/table-selection/TableSelectionAction';
 import {
   isAnalysisTarget,
@@ -6513,20 +6513,10 @@ export function App({
     },
     [],
   );
-  const restartTerminalTab = useCallback((oldId: string) => {
-    const id = `terminal:${randomUUID()}`;
-    releaseWebTerminal(oldId);
-    setArtifactPanelTabs((tabs) =>
-      tabs.map((tab) =>
-        tab.kind === 'terminal' && tab.id === oldId
-          ? { ...tab, id, initialized: true, unavailable: false }
-          : tab,
-      ),
-    );
-    setActiveArtifactPanelTabId((current) =>
-      current === oldId ? id : current,
-    );
-  }, []);
+  const restartTerminalTab = useRestartTerminalTab(
+    setArtifactPanelTabs,
+    setActiveArtifactPanelTabId,
+  );
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -28584,28 +28574,22 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
-  const terminalComposer = terminalAiComposer(tableComposer, {
+  const terminalAi = useAppTerminalAi({
+    tableComposer,
     webTerminalAvailable,
     dialogOpen,
     restoring: artifactPanelRestoring,
     restoredSessionKey: artifactPanelRestoredSessionKeyRef.current,
     sessionKey: panelStateKey,
-  });
-  const terminalAi = useTerminalAi(
-    terminalComposer && {
-      ...terminalComposer,
-      reveal: revealPanelComposer,
-    },
-    panelWorkspaceCwd,
-    artifactPanelTabs,
-    activeArtifactPanelTabId ?? undefined,
+    reveal: revealPanelComposer,
+    cwd: panelWorkspaceCwd,
+    tabs: artifactPanelTabs,
+    activeTabId: activeArtifactPanelTabId ?? undefined,
     createTerminalTab,
-    (id) => {
-      selectArtifactPanelTab(id);
-      setArtifactPanelOpen(true);
-    },
-    connection.sessionId,
-  );
+    selectTab: selectArtifactPanelTab,
+    setPanelOpen: setArtifactPanelOpen,
+    sessionId: connection.sessionId,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -31713,7 +31697,7 @@ export function App({
                   )}
                   <WebShellCustomizationProvider value={mainChatCustomization}>
                     <McpAppVisibilityContext.Provider value={chatActive && !showMissingSessionState}>
-                      <TerminalTargets.Provider value={terminalAi.menu}>
+                      <AppTerminalTargets menu={terminalAi.menu}>
                       <ChatSurface
                         controller={mainSurfaceController}
                         tableComposer={tableComposer}
@@ -32881,7 +32865,7 @@ export function App({
                           </>
                         }
                       />
-                      </TerminalTargets.Provider>
+                      </AppTerminalTargets>
                     </McpAppVisibilityContext.Provider>
                   </WebShellCustomizationProvider>
                 </div>
