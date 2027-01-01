@@ -197,7 +197,8 @@ it.each([true, false])(
       .mockReturnValue(true);
     const panel = inbox.mock.lastCall![0];
     act(() => panel.onSettingsDirtyChange!(true));
-    act(() => panel.onOpenModelSettings!());
+    const onClick: (event: MouseEvent) => void = panel.onOpenModelSettings!;
+    act(() => onClick(new MouseEvent('click')));
     expect(confirm).toHaveBeenCalledTimes(1);
     if (!accept) {
       expect(

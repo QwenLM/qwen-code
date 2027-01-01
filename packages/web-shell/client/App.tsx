@@ -29297,7 +29297,7 @@ export function App({
             onSettingsDirtyChange={onSettingsDirtyChange}
             onOpenModelSettings={
               standalone && projectFeaturesAvailable && canOpenModelManagement
-                ? handleOpenModelSettings
+                ? () => handleOpenModelSettings()
                 : undefined
             }
           />
