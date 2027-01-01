@@ -2603,6 +2603,7 @@ export class HostedWorkspaceToolTurn {
     // board commands — resolved once, both declarations follow it.
     const memberCommands = await this.memberCommandsDeclared();
     const skill = this.skills?.declaration();
+    const delegation = this.delegationsAdmitted() && this.delegationTool();
     const todoTool = this.declaresTodoTool();
     const recordArtifactTool = this.declaresRecordArtifactTool();
     const clientFilesTools = this.clientFilesDeclarations();
@@ -2714,7 +2715,7 @@ export class HostedWorkspaceToolTurn {
       // Agent tool, behind its own kind reader — a child Session neither
       // advertises it nor may admit it (#13803 decision 5).
       ...(this.workflowsAdmitted() ? [HOSTED_WORKFLOW_TOOL] : []),
-      ...(this.delegationsAdmitted() ? [this.delegationTool()] : []),
+      ...(delegation ? [delegation] : []),
       ...(this.canListDelegations() ? [HOSTED_DELEGATION_LIST_TOOL] : []),
       ...(this.canListDelegations(true) ? [HOSTED_DELEGATION_WAIT_TOOL] : []),
     ];

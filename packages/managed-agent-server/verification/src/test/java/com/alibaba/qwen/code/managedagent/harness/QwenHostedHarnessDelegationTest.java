@@ -72,6 +72,18 @@ class QwenHostedHarnessDelegationTest {
     }
 
     @Test
+    void storageRootOnlyOffersCrossWorkspaceDelegation() {
+        local = new ContextBinding(TENANT, "ws-a", 1, "storage", ".", "config", 1);
+        session(SHELL);
+        when(delegations.localProject(TENANT, SESSION_ID)).thenReturn(local);
+        var features = List.of(FEATURE, "same-workspace-worktree-delegation/1");
+        var connector = connector(true, client(features));
+        var parent = sessions.requireSession(TENANT, SESSION_ID);
+        assertThat((Boolean) ReflectionTestUtils.invokeMethod(connector, "mayDelegateWorktree", parent)).isFalse();
+        assertThat((Boolean) ReflectionTestUtils.invokeMethod(connector, "mayDelegate", parent)).isTrue();
+    }
+
+    @Test
     void theSettingAndTheHarnessBothDecide() {
         assertThat(created(false, List.of(FEATURE))).doesNotContainKey("crossWorkspaceDelegation");
         assertThat(created(true, List.of())).doesNotContainKey("crossWorkspaceDelegation");

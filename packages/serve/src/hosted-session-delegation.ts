@@ -97,8 +97,8 @@ export const HOSTED_DELEGATION_TOOL: FunctionDeclaration = {
 export function hostedDelegationTool(
   cross: boolean,
   local: boolean,
-): FunctionDeclaration {
-  if (!local) return HOSTED_DELEGATION_TOOL;
+): FunctionDeclaration | undefined {
+  if (!local) return cross ? HOSTED_DELEGATION_TOOL : undefined;
   const { properties } = HOSTED_DELEGATION_TOOL.parametersJsonSchema as {
     properties: Record<string, unknown>;
   };
