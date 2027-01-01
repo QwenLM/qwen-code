@@ -56,6 +56,12 @@ const confirmationSchema = z.strictObject({
 });
 
 const credentialName = new RegExp(REPORT_CREDENTIAL_NAME_SOURCE, 'iu');
+const explicitCredential = new RegExp(
+  `^(?:${REPORT_CREDENTIAL_NAME_SOURCE})$`,
+  'iu',
+);
+const markupTag = /<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/gi;
+const leadingTag = new RegExp('^' + markupTag.source, 'i');
 // Match the whole label so "Password Value Policy" still identifies a value.
 const metadataWord =
   '(?:policy|policies|strength|requirements?|manager|management|scanning|results?|store|name|owner|expiry|expiration|expires?|lifetime|ttl|issuer|refresh|interval|rotation|usage|budget|status|count|limit|length|timeout|window|mode|type|source|format|version|notes?|logs?|settings|scope|description|total|history|audit|schedule|details|age|state|provider|backend|location|config(?:uration)?|vault|prefix|suffix|created|updated|changed|last|at|alerts?|reports?|summary|info(?:rmation)?|permissions?|algorithm|algs?|protocol|encoding|scheme|engine|hash[ _-]?(?:algorithm|function|length|type)|estimated|consumption|consumed|spend|quota|remaining|rate|allowance|rules?|guidance|complexity|checklist|best|practices?|standard|category|handling|score|breakdown|average|growth|trend|cap|threshold|attempts|revocation|escrow|hygiene|fingerprint|lineage|provenance|classification|environment|region|endpoint|latency|errors|failures|samples|records|metric|target|ceiling|floor|median|health|grade|level|retention|entropy|custodian|posture|velocity|tier|drift)';
@@ -159,7 +165,7 @@ function matchingText(value: string): string {
   // One extra comparison verifies that the eighth pass finished decoding.
   for (let pass = 0; pass <= 8; pass++) {
     const decoded = stripComments(normalizedText(value))
-      .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/gi, '')
+      .replace(markupTag, '')
       .replace(/(?<!\\)\\+(['":=])/g, '$1');
     if (decoded === value) return value;
     value = decoded;
@@ -191,13 +197,24 @@ function isPolicyLine(line: string, name: string) {
   );
 }
 
+function headerLabel(raw: string): string {
+  const name = raw
+    .trim()
+    .replace(/^[A-Z]+ ·(?: |$)/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const colon = name.indexOf(':');
+  if (colon < 0) return name;
+  const label = name.slice(0, colon).trim();
+  return isPolicyLine(name.slice(colon + 1), label) ? label : name;
+}
+
 function isMetadataLabel(name: string): boolean {
   const colon = name.indexOf(':');
   if (colon >= 0) {
     const label = name.slice(0, colon);
     const note = name.slice(colon + 1).trim();
     if (isTokenColumn(label) && metricValue.test(note)) return true;
-    if (isPolicyLine(note, label)) name = label;
   }
   const normalized = name.trim().replace(/\s+/g, ' ');
   const withoutParens = normalized
@@ -444,6 +461,8 @@ function neutralizeMarkup(value: string): {
 } {
   let text = '';
   let joined = '';
+  let inline = '';
+  const tagEnds: Array<{ name: string; end: number }> = [];
   let tokenPrefix = '';
   const commentSpans: CommentSpan[] = [];
   const fragments: string[] = [];
@@ -481,26 +500,17 @@ function neutralizeMarkup(value: string): {
       }
     }
     if (value[offset] === '<') {
-      const tag = value
-        .slice(offset)
-        .match(/^<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/i);
+      const tag = value.slice(offset).match(leadingTag);
       if (tag) {
         const attributes = tagAttributes(tag[0]);
         text += ' ';
         for (const { name, value: attrValue } of attributes) {
           fragments.push(attrValue ? `${name}=${attrValue}` : name);
+          inline += attrValue;
         }
+        tagEnds.push({ name: tag[1], end: inline.length });
         const after = offset + tag[0].length;
         const suffix = value.slice(after, after + 64).split(/[\s<]/, 1)[0];
-        // A visible token can start inside the tag name and end in adjacent text.
-        const token = suffix && issuedToken.exec(tag[1] + suffix);
-        if (
-          token &&
-          token.index < tag[1].length &&
-          token.index + token[0].length > tag[1].length
-        ) {
-          throw new Error('report-credential');
-        }
         if (tokenPrefix) {
           const prefix = tokenPrefix.slice(-64);
           for (const { value: attrValue } of attributes) {
@@ -516,9 +526,21 @@ function neutralizeMarkup(value: string): {
     const character = value[offset];
     text += character === '<' || character === '>' ? ' ' : character;
     joined += character;
+    if (tagEnds.length) inline += character;
     if (/\s/.test(character)) tokenPrefix = '';
     else tokenPrefix += character;
     offset++;
+  }
+  // Check only matches that span a tag name and following text or attributes.
+  for (const { name, end } of tagEnds) {
+    const token = issuedToken.exec(name + inline.slice(end, end + 64));
+    if (
+      token &&
+      token.index < name.length &&
+      token.index + token[0].length > name.length
+    ) {
+      throw new Error('report-credential');
+    }
   }
   return { text, commentSpans, joined, fragments, splitCandidates };
 }
@@ -676,6 +698,32 @@ function rejectChartMetadata(dataUri: string) {
   }
 }
 
+function headerCandidates({ value, neutralized, decoded }: TextVariants) {
+  const visible = headerLabel(value);
+  const candidates = [visible, headerLabel(neutralized)];
+  for (const [tag] of stripComments(decoded).matchAll(markupTag)) {
+    for (const { name, value: attribute } of tagAttributes(tag)) {
+      candidates.push(name);
+      if (!attribute) continue;
+      // A help URL may mention credentials without naming the column.
+      if (/^(?:href|src)$/i.test(name)) {
+        const path = attribute.split(/[?#]/, 1)[0];
+        const leaf = path.slice(path.lastIndexOf('/') + 1);
+        if (explicitCredential.test(leaf)) candidates.push(leaf);
+        continue;
+      }
+      const label = headerLabel(attribute);
+      const hint =
+        (visible && /^title$/i.test(name) && label.includes(' ')) ||
+        (/^alt$/i.test(name) && isTokenColumn(label));
+      if (!hint || explicitCredential.test(label) || isMetadataLabel(label)) {
+        candidates.push(label);
+      }
+    }
+  }
+  return candidates.filter(Boolean);
+}
+
 function inspectBlock(block: ReportBlock) {
   const fields = [block.title];
   const sensitiveColumns: number[] = [];
@@ -689,22 +737,8 @@ function inspectBlock(block: ReportBlock) {
       block.columns.forEach(({ key, label }, index) => {
         const preparedHeaders = [key, label].map(textVariants);
         const candidates = [
-          ...new Set(
-            preparedHeaders.flatMap(({ value, neutralized, fragments }) => [
-              value,
-              neutralized,
-              ...fragments.flatMap((fragment) => fragment.split(/[=/]/)),
-            ]),
-          ),
-        ]
-          .map((header) =>
-            header
-              .trim()
-              .replace(/^[A-Z]+ · /, '')
-              .replace(/\s+/g, ' ')
-              .trim(),
-          )
-          .filter(Boolean);
+          ...new Set(preparedHeaders.flatMap(headerCandidates)),
+        ];
         const credentials = candidates.filter(isReportCredential);
         const metric =
           credentials.length > 0 &&
