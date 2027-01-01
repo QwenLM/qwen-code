@@ -1600,6 +1600,26 @@ export function WebShellSidebar({
     sessionContent === undefined &&
     selectedSessionSource === 'channel' &&
     channelManagementEnabled;
+  // useChannels targets the provider cwd, independent of the selected session.
+  // App normalizes an omitted legacy registry to [] in the sidebar props.
+  const registry = workspace.capabilities?.workspaces;
+  const channelCatalogTrusted =
+    Boolean(workspace.workspaceCwd) &&
+    [registry, providedWorkspaces].every((entries) =>
+      entries === undefined || (registry === undefined && !entries.length)
+        ? true
+        : entries.find((entry) => entry.cwd === workspace.workspaceCwd)
+            ?.trusted === true,
+    );
+  const channelCatalogEnabled = channelGroupingEnabled && channelCatalogTrusted;
+  const channelCatalogScope = useMemo(
+    () => ({
+      client: workspace.client,
+      cwd: workspace.workspaceCwd,
+      trusted: channelCatalogTrusted,
+    }),
+    [workspace.client, workspace.workspaceCwd, channelCatalogTrusted],
+  );
   const {
     data: channelCatalogData,
     catalog: channelTypeCatalog,
@@ -1607,8 +1627,9 @@ export function WebShellSidebar({
     reload: reloadChannelCatalog,
     error: channelCatalogError,
   } = useChannels({
-    autoLoad: channelGroupingEnabled,
-    enabled: channelGroupingEnabled,
+    autoLoad: channelCatalogEnabled,
+    enabled: channelCatalogEnabled,
+    catalogScope: channelCatalogScope,
   });
   const sessionArchiveEnabled = Boolean(
     connection.capabilities?.features?.includes('session_archive'),
@@ -4038,9 +4059,10 @@ export function WebShellSidebar({
   // Channel grouping rides the session poll cadence: instances added or
   // removed while the channel source is active must reach the grouping logic
   // without a source switch.
-  const channelCatalogPollInFlightRef = useRef(false);
-  useEffect(() => {
-    if (!daemonAvailable || !channelGroupingEnabled) return;
+  const channelCatalogPollInFlightRef = useRef<object | undefined>(undefined);
+  // Stop the old interval at commit when its workspace or trust changes.
+  useLayoutEffect(() => {
+    if (!daemonAvailable || !channelCatalogEnabled) return;
     // Back off on the channels hook's OWN failures too — a persistently
     // failing channels endpoint must not be re-requested every 2s.
     const pollInterval =
@@ -4048,17 +4070,24 @@ export function WebShellSidebar({
         ? ACTIVE_SESSION_POLL_INTERVAL_MS
         : IDLE_SESSION_POLL_INTERVAL_MS;
     const intervalId = window.setInterval(() => {
-      if (document.hidden || channelCatalogPollInFlightRef.current) return;
-      channelCatalogPollInFlightRef.current = true;
+      if (
+        document.hidden ||
+        channelCatalogPollInFlightRef.current === channelCatalogScope
+      )
+        return;
+      channelCatalogPollInFlightRef.current = channelCatalogScope;
       void reloadChannelCatalog().finally(() => {
-        channelCatalogPollInFlightRef.current = false;
+        if (channelCatalogPollInFlightRef.current === channelCatalogScope) {
+          channelCatalogPollInFlightRef.current = undefined;
+        }
       });
     }, pollInterval);
     return () => window.clearInterval(intervalId);
   }, [
     daemonAvailable,
     channelCatalogError,
-    channelGroupingEnabled,
+    channelCatalogEnabled,
+    channelCatalogScope,
     error,
     reloadChannelCatalog,
   ]);
@@ -6333,7 +6362,8 @@ export function WebShellSidebar({
     isTouchActions,
     isSessionUnread,
   });
-  const channelCatalogLoaded = channelCatalogData !== undefined;
+  const channelCatalogLoaded =
+    channelCatalogEnabled && channelCatalogData !== undefined;
   const channelSessionSections = useMemo(
     () =>
       selectedSessionSource === 'channel' && channelCatalogLoaded
@@ -7169,9 +7199,10 @@ export function WebShellSidebar({
           data-web-shell-session-stack={`${stackInfo.stackPosition}/${stackInfo.stackSize}`}
           role="img"
           aria-label={stackPositionLabel}
-          title={stackPositionLabel}
         >
-          {stackInfo.stackPosition}/{stackInfo.stackSize}
+          <span aria-hidden="true" title={stackPositionLabel}>
+            {stackInfo.stackPosition}/{stackInfo.stackSize}
+          </span>
         </span>
       ) : null;
       const prBadge = (

@@ -244,7 +244,7 @@ final class AgentSessionAdmissions {
         if (command.delegation() != null) {
             command.delegation().otherPeople().forEach(person -> workspaces.resolveForCreation(tenantId, person, selection));
             JdbcSessionDelegationStore.requireSource(jdbc, tenantId, command.delegation(), actorId,
-                    resolvedPin.approvalMode());
+                    resolvedPin.approvalMode(), worktree);
         }
         boolean external = workspaces.isExternal(workspace.binding());
         AgentSessionPolicies.AgentPin pin = ExternalWorkspaceSessionPolicies.creationPin(external, workspaces, workspace.binding(), resolvedPin, command);

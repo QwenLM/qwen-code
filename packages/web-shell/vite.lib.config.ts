@@ -470,6 +470,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/artifact-list-messages.ts',
+      './client/components/artifacts/artifact-list-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/workspace-tool-scope-messages.ts',
       './client/components/workspace-tool-scope-messages.transcript-stub.ts',
     ],

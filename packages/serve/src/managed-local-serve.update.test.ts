@@ -275,6 +275,9 @@ describe('runManagedLocalServe update restart wiring', () => {
     vi.stubEnv(delegationEnv, 'true');
     vi.stubEnv(delegationEnv.toLowerCase(), 'true');
     recordWorkspaceSourcedEnvKeys([delegationEnv]);
+    const worktree =
+      'QWEN_MANAGED_LOCAL_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED';
+    vi.stubEnv(worktree, 'TRUE');
     vi.stubEnv('QWEN_MANAGED_LOCAL_DB_PASSWORD', 'mysql-secret-from-env');
     const handle = await runManagedLocalServe(
       {
@@ -335,6 +338,7 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(execArgs).not.toContain('--reset-local-storage');
     expect(execArgs).not.toContain('--open');
     expect(execEnv['QWEN_SERVER_TOKEN']).toBe('persisted-public-token');
+    expect(execEnv[worktree]).toBe('false');
     expect(execEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe(
       'mysql-secret-from-env',
     );
