@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import type { QwenDaemonExitInfo } from '../../services/qwenDaemonProcess.js';
 import type {
   NativeSubscriptionActionOptions,
   NativeSubscriptionActionResult,
@@ -162,7 +163,7 @@ const daemonMocks = vi.hoisted(() => {
   class FakeQwenDaemonProcess {
     boundCwd: string | null = null;
     runtimeCount = 0;
-    exitListeners = new Set<() => void>();
+    exitListeners = new Set<(info: QwenDaemonExitInfo) => void>();
     supersededListeners = new Set<() => void>();
 
     async start(_cliEntryPath: string, workspaceCwd: string) {
@@ -177,7 +178,7 @@ const daemonMocks = vi.hoisted(() => {
       };
     }
 
-    addExitListener(listener: () => void) {
+    addExitListener(listener: (info: QwenDaemonExitInfo) => void) {
       this.exitListeners.add(listener);
       return {
         dispose: () => {
@@ -204,14 +205,21 @@ const daemonMocks = vi.hoisted(() => {
   };
 });
 
-vi.mock('../../services/qwenDaemonProcess.js', () => ({
-  QwenDaemonProcess: class extends daemonMocks.FakeQwenDaemonProcess {
-    constructor() {
-      super();
-      daemonMocks.instances.push(this);
-    }
-  },
-}));
+vi.mock('../../services/qwenDaemonProcess.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../../services/qwenDaemonProcess.js')
+    >();
+  return {
+    ...actual,
+    QwenDaemonProcess: class extends daemonMocks.FakeQwenDaemonProcess {
+      constructor() {
+        super();
+        daemonMocks.instances.push(this);
+      }
+    },
+  };
+});
 
 // The probe's classification is pinned by preAuthHostGateProbe.test.ts
 // against a real node:http server; here it is mocked at the module boundary
@@ -3326,7 +3334,9 @@ describe('WebViewProvider web-shell daemon bootstrap', () => {
     // the hosts still alive.
     first.provider.dispose();
     const daemon = daemonMocks.instances[0];
-    for (const listener of [...daemon.exitListeners]) listener();
+    for (const listener of [...daemon.exitListeners]) {
+      listener({ code: 1, signal: null, stderr: '' });
+    }
 
     expect(second.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'webShellBootstrapError' }),
@@ -3522,7 +3532,9 @@ describe('WebViewProvider web-shell daemon bootstrap', () => {
             fetchSpy.mock.calls[0]?.[1]?.headers as Headers
           ).get('authorization');
           expect(authHeader).toBe('Bearer token-1');
-          daemonMocks.instances[0].exitListeners.forEach((fn) => fn());
+          daemonMocks.instances[0].exitListeners.forEach((fn) =>
+            fn({ code: 1, signal: null, stderr: '' }),
+          );
           await send('req-2');
           expect(setup.postMessage).toHaveBeenCalledWith(
             expect.objectContaining({ type: 'daemonProxyError' }),

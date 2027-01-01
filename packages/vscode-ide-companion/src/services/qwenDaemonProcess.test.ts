@@ -11,13 +11,25 @@ const spawnMock = vi.hoisted(() => vi.fn());
 const getCliNodeExecutableMock = vi.hoisted(() =>
   vi.fn(() => process.execPath),
 );
+const loggerMock = vi.hoisted(() => ({
+  log: vi.fn(),
+  error: vi.fn(),
+  warn: vi.fn(),
+}));
 
 vi.mock('node:child_process', () => ({ spawn: spawnMock }));
 vi.mock('../utils/nodeRuntime.js', () => ({
   getCliNodeExecutable: getCliNodeExecutableMock,
 }));
+vi.mock('../utils/logger.js', () => ({
+  logger: loggerMock,
+}));
 
-import { QwenDaemonProcess } from './qwenDaemonProcess.js';
+import {
+  QwenDaemonProcess,
+  QwenDaemonStartupError,
+  type QwenDaemonExitInfo,
+} from './qwenDaemonProcess.js';
 
 type Listener = (...args: unknown[]) => void;
 
@@ -25,7 +37,8 @@ interface FakeChild {
   process: ChildProcess;
   kill: ReturnType<typeof vi.fn>;
   emitStdout: (text: string) => void;
-  emitExit: (code: number, signal: string | null) => void;
+  emitStderr: (text: string) => void;
+  emitExit: (code: number | null, signal: NodeJS.Signals | null) => void;
   listenerCount: (key: string) => number;
 }
 
@@ -67,7 +80,12 @@ function createFakeChild(): FakeChild {
         callback(Buffer.from(text));
       }
     },
-    emitExit(code: number, signal: string | null) {
+    emitStderr(text: string) {
+      for (const callback of [...(listeners.get('stderr:data') ?? [])]) {
+        callback(Buffer.from(text));
+      }
+    },
+    emitExit(code: number | null, signal: NodeJS.Signals | null) {
       for (const callback of [...(listeners.get('exit') ?? [])]) {
         callback(code, signal);
       }
@@ -213,17 +231,233 @@ describe('QwenDaemonProcess exit notification', () => {
     expect(onSuperseded).not.toHaveBeenCalled();
   });
 
-  it('stops retaining daemon output once startup settles', async () => {
+  it('detaches stdout on startup settle while keeping a bounded stderr listener until exit', async () => {
+    const childA = createFakeChild();
+    spawnMock.mockReturnValueOnce(childA.process);
+
+    const daemon = new QwenDaemonProcess();
+    const onExit = vi.fn();
+    daemon.addExitListener(onExit);
+    await settle(daemon, childA, '/workspace-a', 4101);
+
+    // stdout is only needed to match LISTENING_URL; stderr stays attached with
+    // a 4KB ring buffer so post-startup crashes report their stderr and logs.
+    expect(childA.listenerCount('stdout:data')).toBe(0);
+    expect(childA.listenerCount('stderr:data')).toBe(1);
+
+    childA.emitStderr('x'.repeat(5000));
+    childA.emitStderr('\nFatal error: hook failed\n');
+    childA.emitExit(1, null);
+
+    expect(childA.listenerCount('stderr:data')).toBe(0);
+    expect(loggerMock.error).toHaveBeenCalledWith(
+      '[QwenDaemon]',
+      '\nFatal error: hook failed',
+    );
+    expect(onExit).toHaveBeenCalledWith({
+      code: 1,
+      signal: null,
+      stderr: expect.stringContaining('Fatal error: hook failed'),
+    });
+    const reportedStderr = onExit.mock.calls[0]?.[0]?.stderr as string;
+    expect(Buffer.byteLength(reportedStderr, 'utf8')).toBeLessThanOrEqual(4096);
+  });
+
+  it('detaches stderr listener when dispose() is called', async () => {
     const childA = createFakeChild();
     spawnMock.mockReturnValueOnce(childA.process);
 
     const daemon = new QwenDaemonProcess();
     await settle(daemon, childA, '/workspace-a', 4101);
+    expect(childA.listenerCount('stderr:data')).toBe(1);
 
-    // The daemon logs continuously for the whole IDE session; keeping the
-    // data handlers attached would retain every byte in the extension host.
-    expect(childA.listenerCount('stdout:data')).toBe(0);
+    daemon.dispose();
     expect(childA.listenerCount('stderr:data')).toBe(0);
+  });
+
+  it('rejects with structured QwenDaemonStartupError when exiting before startup', async () => {
+    const child = createFakeChild();
+    spawnMock.mockReturnValueOnce(child.process);
+
+    const daemon = new QwenDaemonProcess();
+    const start = daemon.start('/cli.js', '/workspace-a');
+    child.emitStdout('booting...\n');
+    child.emitStderr(
+      'Invalid hook tool name "run_shell_command" in ~/.qwen/settings.json\n',
+    );
+    child.emitExit(1, null);
+
+    const error = await start.catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(QwenDaemonStartupError);
+    const startupError = error as QwenDaemonStartupError;
+    expect(startupError.code).toBe(1);
+    expect(startupError.signal).toBeNull();
+    expect(startupError.stderr).toBe(
+      'Invalid hook tool name "run_shell_command" in ~/.qwen/settings.json',
+    );
+    expect(startupError.stderr).not.toContain('booting...');
+    expect(startupError.message).toContain('code=1');
+    expect(child.listenerCount('stdout:data')).toBe(0);
+    expect(child.listenerCount('stderr:data')).toBe(0);
+  });
+
+  it('rejects with QwenDaemonStartupError including stderr on startup timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = createFakeChild();
+      spawnMock.mockReturnValueOnce(child.process);
+
+      const daemon = new QwenDaemonProcess();
+      const start = daemon.start('/cli.js', '/workspace-a');
+      child.emitStderr('waiting on config migration...\n');
+      void start.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const error = await start.catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(QwenDaemonStartupError);
+      expect((error as QwenDaemonStartupError).message).toContain('Timed out');
+      expect((error as QwenDaemonStartupError).stderr).toBe(
+        'waiting on config migration...',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('waits briefly for trailing stderr flush when exit fires before stderr end', async () => {
+    const listeners = new Map<string, Listener[]>();
+    const on = (key: string, cb: Listener) => {
+      const list = listeners.get(key) ?? [];
+      list.push(cb);
+      listeners.set(key, list);
+    };
+    const removeListener = (key: string, cb: Listener) => {
+      const list = listeners.get(key);
+      if (!list) return;
+      listeners.set(
+        key,
+        list.filter((entry) => entry !== cb),
+      );
+    };
+    const stderr = {
+      readableEnded: false,
+      on: (event: string, cb: Listener) => on(`stderr:${event}`, cb),
+      once: (event: string, cb: Listener) => on(`stderr:${event}`, cb),
+      removeListener: (event: string, cb: Listener) =>
+        removeListener(`stderr:${event}`, cb),
+    };
+    const child = {
+      stdout: {
+        on: (event: string, cb: Listener) => on(`stdout:${event}`, cb),
+        removeListener: (event: string, cb: Listener) =>
+          removeListener(`stdout:${event}`, cb),
+      },
+      stderr,
+      once: (event: string, cb: Listener) => on(event, cb),
+      kill: vi.fn(),
+      exitCode: null,
+    } as unknown as ChildProcess;
+    spawnMock.mockReturnValueOnce(child);
+
+    const daemon = new QwenDaemonProcess();
+    const start = daemon.start('/cli.js', '/workspace-a');
+
+    // Simulate Node's exit-before-stderr-end ordering.
+    for (const cb of [...(listeners.get('exit') ?? [])]) {
+      cb(1, null);
+    }
+    for (const cb of [...(listeners.get('stderr:data') ?? [])]) {
+      cb(Buffer.from('Late stderr: run_shell_command rejected\n'));
+    }
+    stderr.readableEnded = true;
+    for (const cb of [...(listeners.get('stderr:end') ?? [])]) {
+      cb();
+    }
+
+    const error = await start.catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(QwenDaemonStartupError);
+    expect((error as QwenDaemonStartupError).stderr).toBe(
+      'Late stderr: run_shell_command rejected',
+    );
+    expect((error as QwenDaemonStartupError).code).toBe(1);
+  });
+
+  it('notifies exit listeners with structured exit info', async () => {
+    const childA = createFakeChild();
+    spawnMock.mockReturnValueOnce(childA.process);
+
+    const daemon = new QwenDaemonProcess();
+    const received: QwenDaemonExitInfo[] = [];
+    daemon.addExitListener((info) => received.push(info));
+
+    await settle(daemon, childA, '/workspace-a', 4101);
+    childA.emitStderr('crash detail\n');
+    childA.emitExit(null, 'SIGABRT');
+
+    expect(received).toEqual([
+      { code: null, signal: 'SIGABRT', stderr: 'crash detail' },
+    ]);
+  });
+
+  it('does not notify listeners added after exit while stderr is draining', async () => {
+    const listeners = new Map<string, Listener[]>();
+    const on = (key: string, cb: Listener) => {
+      const list = listeners.get(key) ?? [];
+      list.push(cb);
+      listeners.set(key, list);
+    };
+    const removeListener = (key: string, cb: Listener) => {
+      const list = listeners.get(key);
+      if (!list) return;
+      listeners.set(
+        key,
+        list.filter((entry) => entry !== cb),
+      );
+    };
+    const stderr = {
+      readableEnded: false,
+      on: (event: string, cb: Listener) => on(`stderr:${event}`, cb),
+      once: (event: string, cb: Listener) => on(`stderr:${event}`, cb),
+      removeListener: (event: string, cb: Listener) =>
+        removeListener(`stderr:${event}`, cb),
+    };
+    const child = {
+      stdout: {
+        on: (event: string, cb: Listener) => on(`stdout:${event}`, cb),
+        removeListener: (event: string, cb: Listener) =>
+          removeListener(`stdout:${event}`, cb),
+      },
+      stderr,
+      once: (event: string, cb: Listener) => on(event, cb),
+      kill: vi.fn(),
+      exitCode: null,
+    } as unknown as ChildProcess;
+    spawnMock.mockReturnValueOnce(child);
+
+    const daemon = new QwenDaemonProcess();
+    const oldListener = vi.fn();
+    daemon.addExitListener(oldListener);
+
+    const start = daemon.start('/cli.js', '/workspace-a');
+    for (const cb of [...(listeners.get('stdout:data') ?? [])]) {
+      cb(Buffer.from('qwen serve listening on http://127.0.0.1:4101\n'));
+    }
+    await start;
+
+    // Exit fires while stderr is still open; a new listener registered after
+    // exit (e.g., for a replacement daemon) must not receive the old crash.
+    for (const cb of [...(listeners.get('exit') ?? [])]) {
+      cb(1, null);
+    }
+    const newListener = vi.fn();
+    daemon.addExitListener(newListener);
+
+    stderr.readableEnded = true;
+    for (const cb of [...(listeners.get('stderr:end') ?? [])]) {
+      cb();
+    }
+
+    expect(oldListener).toHaveBeenCalledTimes(1);
+    expect(newListener).not.toHaveBeenCalled();
   });
 });
 

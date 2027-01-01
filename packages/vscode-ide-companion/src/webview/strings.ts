@@ -71,6 +71,9 @@ const EN = {
   'time.now': 'now',
   'boot.starting': 'Starting Qwen Code...',
   'boot.failed': 'Qwen Code failed to start.',
+  'boot.retry': 'Retry',
+  'boot.reload': 'Reload',
+  'boot.viewLogs': 'View Logs',
   'boot.noFolder': 'Open a folder to use Qwen Code.',
   'boot.preAuthHostGate':
     'The local port you connect through must be the same port number the Qwen daemon listens on (for example ssh -L 4170:localhost:4170). The pre-auth Host gate of the daemon only accepts a Host header carrying its own bound port, and --allow-origin cannot override it. Alternatively, run the daemon on a non-loopback bind.',
@@ -163,6 +166,9 @@ const ZH: Record<ChromeStringKey, string> = {
   'time.now': '刚刚',
   'boot.starting': '正在启动 Qwen Code…',
   'boot.failed': 'Qwen Code 启动失败。',
+  'boot.retry': '重试',
+  'boot.reload': '重新加载',
+  'boot.viewLogs': '查看日志',
   'boot.noFolder': '请先打开一个文件夹以使用 Qwen Code。',
   'boot.preAuthHostGate':
     '你连接所用的本地转发端口必须与 Qwen 守护进程实际监听的端口号一致（例如 ssh -L 4170:localhost:4170）。守护进程的预鉴权 Host 检查只接受携带其自身绑定端口的 Host 头，--allow-origin 无法绕过。也可以改为让守护进程绑定到非 loopback 地址。',
@@ -250,6 +256,9 @@ const ZH_TW: Record<ChromeStringKey, string> = {
   'time.now': '剛剛',
   'boot.starting': '正在啟動 Qwen Code…',
   'boot.failed': 'Qwen Code 啟動失敗。',
+  'boot.retry': '重試',
+  'boot.reload': '重新載入',
+  'boot.viewLogs': '檢視日誌',
   'boot.noFolder': '請先開啟一個資料夾以使用 Qwen Code。',
   'boot.preAuthHostGate':
     '你連線所用的本地轉發埠必須與 Qwen 守護程序實際監聽的埠號一致（例如 ssh -L 4170:localhost:4170）。守護程序的預鑑權 Host 檢查只接受攜帶其自身繫結埠的 Host 頭，--allow-origin 無法繞過。也可以改為讓守護程序繫結到非 loopback 地址。',

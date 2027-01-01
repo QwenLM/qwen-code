@@ -11,9 +11,11 @@ import { createLogger, isLogLevel, logger, resetLoggerSink } from './logger.js';
 
 function createOutputChannel() {
   const appendLine = vi.fn();
+  const show = vi.fn();
   return {
     appendLine,
-    outputChannel: { appendLine } as unknown as vscode.OutputChannel,
+    show,
+    outputChannel: { appendLine, show } as unknown as vscode.OutputChannel,
   };
 }
 
@@ -95,5 +97,36 @@ describe('logger', () => {
     expect(line).toContain('Authorization: <redacted>');
     expect(line).not.toContain('secret');
     expect(line).not.toContain('live-token-1234567890');
+  });
+
+  it('reveals the bound output channel via logger.show()', () => {
+    const { show, outputChannel } = createOutputChannel();
+
+    // No-op before createLogger is called.
+    expect(() => logger.show()).not.toThrow();
+
+    createLogger(outputChannel);
+    logger.show();
+    expect(show).toHaveBeenCalledWith(true);
+
+    logger.show(false);
+    expect(show).toHaveBeenCalledWith(false);
+
+    resetLoggerSink();
+    show.mockClear();
+    logger.show();
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it('swallows errors when revealing a disposed output channel', () => {
+    const outputChannel = {
+      appendLine: vi.fn(),
+      show: vi.fn(() => {
+        throw new Error('disposed');
+      }),
+    } as unknown as vscode.OutputChannel;
+
+    createLogger(outputChannel);
+    expect(() => logger.show()).not.toThrow();
   });
 });

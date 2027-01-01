@@ -6,6 +6,7 @@
 
 import { logger } from '../utils/logger.js';
 import { getCliNodeExecutable } from '../utils/nodeRuntime.js';
+import { StderrBuffer } from '../utils/stderrBuffer.js';
 import {
   ClientSideConnection,
   ndJsonStream,
@@ -139,7 +140,7 @@ export class AcpConnection {
 
   private async setupChildProcessHandlers(): Promise<void> {
     let spawnError: Error | null = null;
-    const stderrChunks: string[] = [];
+    const stderrBuffer = new StderrBuffer();
     const ownChild = this.child!;
     let ownExitCode: number | null = null;
     let ownExitSignal: string | null = null;
@@ -151,8 +152,8 @@ export class AcpConnection {
     void processExitPromise.catch(() => {});
 
     ownChild.stderr?.on('data', (data: Buffer) => {
+      stderrBuffer.append(data);
       const message = data.toString();
-      stderrChunks.push(message);
       if (
         message.toLowerCase().includes('error') &&
         !message.includes('Loaded cached')
@@ -174,10 +175,8 @@ export class AcpConnection {
       ownExitCode = code;
       ownExitSignal = signal;
 
-      const stderrOutput = stderrChunks.join('').trim();
-      const stderrSuffix = stderrOutput
-        ? `\nCLI stderr: ${stderrOutput.slice(-500)}`
-        : '';
+      const stderrOutput = stderrBuffer.toString();
+      const stderrSuffix = stderrOutput ? `\nCLI stderr: ${stderrOutput}` : '';
       rejectOnExit?.(
         new Error(
           `Qwen ACP process exited unexpectedly (exit code: ${code}, signal: ${signal})${stderrSuffix}`,
@@ -201,10 +200,8 @@ export class AcpConnection {
     if (this.child !== ownChild || ownChild.killed) {
       const code = ownExitCode ?? ownChild.exitCode ?? null;
       const signal = ownExitSignal ?? ownChild.signalCode ?? null;
-      const stderrOutput = stderrChunks.join('').trim();
-      const stderrSuffix = stderrOutput
-        ? `\nCLI stderr: ${stderrOutput.slice(-500)}`
-        : '';
+      const stderrOutput = stderrBuffer.toString();
+      const stderrSuffix = stderrOutput ? `\nCLI stderr: ${stderrOutput}` : '';
       throw new Error(
         `Qwen ACP process failed to start (exit code: ${code}, signal: ${signal})${stderrSuffix}`,
       );

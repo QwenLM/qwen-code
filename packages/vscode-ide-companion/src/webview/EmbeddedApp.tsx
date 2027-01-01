@@ -241,6 +241,51 @@ const SHELL_STYLE: CSSProperties = {
   height: '100%',
 };
 
+const STDERR_PRE_STYLE: CSSProperties = {
+  margin: 0,
+  padding: '8px 10px',
+  maxHeight: 220,
+  overflowY: 'auto',
+  overflowX: 'auto',
+  borderRadius: 4,
+  border: '1px solid var(--vscode-panel-border)',
+  background:
+    'var(--vscode-textBlockQuote-background, var(--vscode-editor-background))',
+  color: 'var(--vscode-foreground)',
+  fontFamily:
+    'var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, monospace)',
+  fontSize: 11,
+  lineHeight: 1.45,
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-word',
+  userSelect: 'text',
+  boxSizing: 'border-box',
+  width: '100%',
+  textAlign: 'left',
+};
+
+const PRIMARY_ACTION_BUTTON_STYLE: CSSProperties = {
+  flex: '0 0 auto',
+  padding: '4px 10px',
+  border: 0,
+  borderRadius: 3,
+  background: 'var(--vscode-button-background)',
+  color: 'var(--vscode-button-foreground)',
+  font: 'inherit',
+  cursor: 'pointer',
+};
+
+const SECONDARY_ACTION_BUTTON_STYLE: CSSProperties = {
+  flex: '0 0 auto',
+  padding: '4px 10px',
+  border: 0,
+  borderRadius: 3,
+  background: 'var(--vscode-button-secondaryBackground)',
+  color: 'var(--vscode-button-secondaryForeground)',
+  font: 'inherit',
+  cursor: 'pointer',
+};
+
 const VSCODE_EMBEDDED_CSS = `
   @keyframes qwen-vscode-spin { to { transform: rotate(360deg); } }
   .qwen-vscode-header-button:hover,
@@ -321,9 +366,16 @@ interface ActiveFileContext {
   selection?: { startLine: number; endLine: number };
 }
 
+interface BootstrapErrorState {
+  message: string;
+  stderr?: string;
+}
+
 interface HostNotice {
   tone: 'info' | 'error';
   text: string;
+  stderr?: string;
+  showDaemonActions?: boolean;
   action?: { label: string; path: string };
 }
 
@@ -415,7 +467,7 @@ export function EmbeddedApp() {
 
   const runtimeRef = useRef(runtime);
   runtimeRef.current = runtime;
-  const [runtimeError, setRuntimeError] = useState<string>();
+  const [runtimeError, setRuntimeError] = useState<BootstrapErrorState>();
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [signedOut, setSignedOut] = useState(false);
   const authStateRef = useRef({ authenticated, signedOut });
@@ -1138,24 +1190,38 @@ export function EmbeddedApp() {
         setSessionListLoading(false);
         setSessionListError(undefined);
         setSessionListNotice(undefined);
+        setRuntimeError(undefined);
+        setHostNotice(undefined);
         setBootstrapGeneration((current) => current + 1);
         setRuntime(nextRuntime);
       } else if (message.type === 'webShellBootstrapError') {
         const errorData = message.data as {
           message?: unknown;
           reason?: unknown;
+          stderr?: unknown;
         } | null;
         const text =
           errorData?.reason === 'daemonPreAuthHostGate'
             ? t('boot.preAuthHostGate')
-            : typeof errorData?.message === 'string'
+            : typeof errorData?.message === 'string' && errorData.message.trim()
               ? errorData.message
               : t('boot.failed');
-        setRuntimeError(text);
+        const stderr =
+          typeof errorData?.stderr === 'string' && errorData.stderr.trim()
+            ? errorData.stderr
+            : undefined;
+        setRuntimeError({ message: text, ...(stderr ? { stderr } : {}) });
         // Before bootstrap this renders as the full-panel startup state. After
         // it, `runtime` is set and that branch is gone, so the same failure
         // would be invisible — show it over the transcript instead.
-        if (runtimeRef.current) setHostNotice({ tone: 'error', text });
+        if (runtimeRef.current) {
+          setHostNotice({
+            tone: 'error',
+            text,
+            ...(stderr ? { stderr } : {}),
+            showDaemonActions: true,
+          });
+        }
       } else if (message.type === 'permissionDiffClosed') {
         const requestId = (message.data as { requestId?: unknown } | null)
           ?.requestId;
@@ -1459,6 +1525,17 @@ export function EmbeddedApp() {
     vscode,
   ]);
 
+  const retryBootstrap = useCallback(() => {
+    setRuntime(null);
+    setRuntimeError(undefined);
+    setHostNotice(undefined);
+    vscode.postMessage({ type: 'webShellReady', data: {} });
+  }, [vscode]);
+
+  const showOutputLogs = useCallback(() => {
+    vscode.postMessage({ type: 'webShellShowOutput', data: {} });
+  }, [vscode]);
+
   const sessionTransitionLabel = creatingSession
     ? t('session.creating')
     : switchingSessionId
@@ -1466,6 +1543,74 @@ export function EmbeddedApp() {
       : undefined;
 
   if (!runtime) {
+    if (runtimeError) {
+      return (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            flex: '1 1 auto',
+            minWidth: 0,
+            minHeight: 0,
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+            overflowY: 'auto',
+            boxSizing: 'border-box',
+            color: 'var(--vscode-foreground)',
+            fontSize: 13,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              width: '100%',
+              maxWidth: 640,
+              minWidth: 0,
+            }}
+          >
+            <div
+              style={{
+                color: 'var(--vscode-errorForeground)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                lineHeight: 1.45,
+              }}
+            >
+              {runtimeError.message}
+            </div>
+            {runtimeError.stderr && (
+              <pre
+                data-testid="bootstrap-error-stderr"
+                style={STDERR_PRE_STYLE}
+              >
+                {runtimeError.stderr}
+              </pre>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                type="button"
+                onClick={retryBootstrap}
+                style={PRIMARY_ACTION_BUTTON_STYLE}
+              >
+                {t('boot.retry')}
+              </button>
+              <button
+                type="button"
+                onClick={showOutputLogs}
+                style={SECONDARY_ACTION_BUTTON_STYLE}
+              >
+                {t('boot.viewLogs')}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div
         role="status"
@@ -1480,19 +1625,15 @@ export function EmbeddedApp() {
           color: 'var(--vscode-descriptionForeground)',
         }}
       >
-        {!runtimeError && (
-          <>
-            <style>
-              {'@keyframes qwen-vscode-spin{to{transform:rotate(360deg)}}'}
-            </style>
-            <LoaderCircle
-              size={18}
-              aria-hidden="true"
-              style={{ animation: 'qwen-vscode-spin 0.8s linear infinite' }}
-            />
-          </>
-        )}
-        <span>{runtimeError ?? t('boot.starting')}</span>
+        <style>
+          {'@keyframes qwen-vscode-spin{to{transform:rotate(360deg)}}'}
+        </style>
+        <LoaderCircle
+          size={18}
+          aria-hidden="true"
+          style={{ animation: 'qwen-vscode-spin 0.8s linear infinite' }}
+        />
+        <span>{t('boot.starting')}</span>
       </div>
     );
   }
@@ -1766,81 +1907,172 @@ export function EmbeddedApp() {
           <Plus size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
       </div>
-      {hostNotice && (
-        <div
-          role={hostNotice.tone === 'error' ? 'alert' : 'status'}
-          style={{
-            display: 'flex',
-            minWidth: 0,
-            alignItems: 'center',
-            gap: 8,
-            padding: '6px 10px',
-            borderBottom: '1px solid var(--vscode-panel-border)',
-            color:
-              hostNotice.tone === 'error'
-                ? 'var(--vscode-errorForeground)'
-                : 'var(--vscode-foreground)',
-            background: 'var(--vscode-sideBarSectionHeader-background)',
-            fontSize: 12,
-          }}
-        >
-          <span
+      {hostNotice &&
+        (hostNotice.stderr || hostNotice.showDaemonActions ? (
+          <div
+            role={hostNotice.tone === 'error' ? 'alert' : 'status'}
             style={{
+              display: 'flex',
+              flexDirection: 'column',
               minWidth: 0,
-              flex: 1,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
+              alignItems: 'stretch',
+              gap: 8,
+              padding: '8px 10px',
+              borderBottom: '1px solid var(--vscode-panel-border)',
+              color:
+                hostNotice.tone === 'error'
+                  ? 'var(--vscode-errorForeground)'
+                  : 'var(--vscode-foreground)',
+              background: 'var(--vscode-sideBarSectionHeader-background)',
+              fontSize: 12,
             }}
-            title={hostNotice.text}
           >
-            {hostNotice.text}
-          </span>
-          {hostNotice.action && (
+            <div
+              style={{
+                display: 'flex',
+                minWidth: 0,
+                alignItems: 'flex-start',
+                gap: 8,
+              }}
+            >
+              <span
+                style={{
+                  minWidth: 0,
+                  flex: 1,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  lineHeight: 1.4,
+                }}
+              >
+                {hostNotice.text}
+              </span>
+              <button
+                type="button"
+                title={t('notice.dismiss')}
+                aria-label={t('notice.dismiss')}
+                onClick={() => setHostNotice(undefined)}
+                style={{
+                  display: 'inline-flex',
+                  flex: '0 0 auto',
+                  width: 20,
+                  height: 20,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 0,
+                  border: 0,
+                  background: 'transparent',
+                  color: 'inherit',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+            {hostNotice.stderr && (
+              <pre
+                data-testid="host-notice-stderr"
+                style={{ ...STDERR_PRE_STYLE, maxHeight: 160 }}
+              >
+                {hostNotice.stderr}
+              </pre>
+            )}
+            {hostNotice.showDaemonActions && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <button
+                  type="button"
+                  onClick={retryBootstrap}
+                  style={{ ...PRIMARY_ACTION_BUTTON_STYLE, padding: '2px 8px' }}
+                >
+                  {t('boot.reload')}
+                </button>
+                <button
+                  type="button"
+                  onClick={showOutputLogs}
+                  style={{
+                    ...SECONDARY_ACTION_BUTTON_STYLE,
+                    padding: '2px 8px',
+                  }}
+                >
+                  {t('boot.viewLogs')}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            role={hostNotice.tone === 'error' ? 'alert' : 'status'}
+            style={{
+              display: 'flex',
+              minWidth: 0,
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderBottom: '1px solid var(--vscode-panel-border)',
+              color:
+                hostNotice.tone === 'error'
+                  ? 'var(--vscode-errorForeground)'
+                  : 'var(--vscode-foreground)',
+              background: 'var(--vscode-sideBarSectionHeader-background)',
+              fontSize: 12,
+            }}
+          >
+            <span
+              style={{
+                minWidth: 0,
+                flex: 1,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+              title={hostNotice.text}
+            >
+              {hostNotice.text}
+            </span>
+            {hostNotice.action && (
+              <button
+                type="button"
+                onClick={() =>
+                  vscode.postMessage({
+                    type: 'openFile',
+                    data: { path: hostNotice.action?.path },
+                  })
+                }
+                style={{
+                  flex: '0 0 auto',
+                  padding: '2px 6px',
+                  border: 0,
+                  borderRadius: 3,
+                  background: 'var(--vscode-button-secondaryBackground)',
+                  color: 'var(--vscode-button-secondaryForeground)',
+                  font: 'inherit',
+                  cursor: 'pointer',
+                }}
+              >
+                {hostNotice.action.label}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() =>
-                vscode.postMessage({
-                  type: 'openFile',
-                  data: { path: hostNotice.action?.path },
-                })
-              }
+              title={t('notice.dismiss')}
+              aria-label={t('notice.dismiss')}
+              onClick={() => setHostNotice(undefined)}
               style={{
-                flex: '0 0 auto',
-                padding: '2px 6px',
+                display: 'inline-flex',
+                width: 20,
+                height: 20,
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 0,
                 border: 0,
-                borderRadius: 3,
-                background: 'var(--vscode-button-secondaryBackground)',
-                color: 'var(--vscode-button-secondaryForeground)',
-                font: 'inherit',
+                background: 'transparent',
+                color: 'inherit',
                 cursor: 'pointer',
               }}
             >
-              {hostNotice.action.label}
+              <X size={13} aria-hidden="true" />
             </button>
-          )}
-          <button
-            type="button"
-            title={t('notice.dismiss')}
-            aria-label={t('notice.dismiss')}
-            onClick={() => setHostNotice(undefined)}
-            style={{
-              display: 'inline-flex',
-              width: 20,
-              height: 20,
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 0,
-              border: 0,
-              background: 'transparent',
-              color: 'inherit',
-              cursor: 'pointer',
-            }}
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
-      )}
+          </div>
+        ))}
       {(insightProgress || insightReportPath) && (
         <div
           data-testid="insight-status"
