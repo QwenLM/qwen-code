@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.session.LeaseRenewalRunner;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -136,11 +137,20 @@ public class SessionWorktreeService {
     }
 
     public Plan preflight(String tenant, String actor, WorkspaceSelection selection, Request request) {
+        return preflight(tenant, actor, selection, request, null);
+    }
+
+    public Plan preflight(String tenant, String actor, WorkspaceSelection selection, Request request,
+            ContextBinding project) {
         if (!enabled() && !sshEnabled()) {
             throw SessionWorktreeOperations.error("worktree_unsupported",
                     "Session worktrees require a supported local or SSH Runtime.");
         }
         var source = store.source(tenant, actor, selection);
+        if (project != null && (!enabled() || source.isSsh() || request.baseRef() != null
+                || !project.equals(source.resolved().binding()))) {
+            throw SessionWorktreeOperations.error("worktree_source_changed", "LOCAL project binding is unavailable.");
+        }
         if (source.isSsh()) {
             if (!sshEnabled() || !sshPlatformSupported(source.sshPlatform())) {
                 throw SessionWorktreeOperations.error("worktree_unsupported",

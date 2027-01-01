@@ -38,6 +38,7 @@ import {
   inspectManagedLocalStorageState,
   type ManagedLocalStorageState,
 } from '../../managed-local-storage-doctor.js';
+import { scrubFileSourcedDelegation } from '../../managed-local-delegation-env.js';
 import {
   MANAGED_SECURITY_PROFILE_KEY,
   resolveManagedLocalSecurityProfile,
@@ -454,6 +455,7 @@ export async function prepareManagedStartChildEnv(
   childCwd: string = process.cwd(),
   deps: ResolveManagedLocalDatabaseDeps = {},
 ): Promise<void> {
+  scrubFileSourcedDelegation(env);
   if (token === undefined) {
     // An inherited empty/whitespace QWEN_SERVER_TOKEN would make
     // `serve --managed` fail explicit-token validation instead of reusing
@@ -987,6 +989,7 @@ export function buildManagedLocalRestartPlan(
   );
 
   const env = { ...baseEnv };
+  scrubFileSourcedDelegation(env);
   if (token) {
     env['QWEN_SERVER_TOKEN'] = token;
   } else {

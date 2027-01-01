@@ -19,6 +19,7 @@ import type {
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import { isAbortError } from '../../utils/errorDetail';
 import { hasLiveWork } from '../../session-catalog/session-live-work';
 import {
   getBulkMoveTargets,
@@ -26,6 +27,13 @@ import {
   type SessionMoveTarget,
 } from '../../utils/session-move-targets';
 import { requestToast } from '../ToastHost';
+import {
+  captureNavigationApproval,
+  hasUnsavedNavigationGuard,
+  isNavigationApprovalCurrent,
+  runNavigationWithGuardAsync,
+  type NavigationApproval,
+} from '../../unsaved-navigation-guard';
 
 export interface SidebarBulkMoveCandidate {
   readonly sessions: readonly DaemonSessionSummary[];
@@ -59,6 +67,7 @@ export interface SidebarMoveFollowState {
     workspaceCwd?: string,
     extra?: undefined,
     historyMode?: 'replace',
+    approvedNavigation?: boolean,
   ) => void;
 }
 
@@ -103,6 +112,47 @@ export interface UseSidebarBulkMoveOptions {
   readonly t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
+async function followMovedSession(
+  starting: SidebarMoveFollowState,
+  stateRef: RefObject<SidebarMoveFollowState>,
+  stillActive: () => boolean,
+  workspaceCwd: string,
+  releaseSource: ((follow: boolean) => boolean) | undefined,
+  approval: NavigationApproval | undefined,
+) {
+  const { currentSessionId, currentSessionIdentity, navigation } = starting;
+  const canFollow = () => {
+    const current = stateRef.current;
+    return (
+      stillActive() &&
+      !current.lockedWorkspaceCwd &&
+      (!navigation || current.navigation?.revision === navigation.revision) &&
+      current.navigation?.historyRevision === navigation?.historyRevision &&
+      (current.currentSessionIdentity === currentSessionIdentity ||
+        !current.currentSessionId)
+    );
+  };
+  if (!currentSessionId || !canFollow()) return;
+
+  // A declined follow must leave the deferred close for the caller's finally.
+  const follow = () => {
+    if (!canFollow() || (releaseSource && !releaseSource(true))) return;
+    stateRef.current.handleLoadSession(
+      currentSessionId,
+      workspaceCwd,
+      undefined,
+      releaseSource ? 'replace' : undefined,
+      true,
+    );
+  };
+  if (approval && isNavigationApprovalCurrent(approval)) return follow();
+  try {
+    await runNavigationWithGuardAsync(follow);
+  } catch (error) {
+    if (!isAbortError(error)) throw error;
+  }
+}
+
 export async function executeSidebarSingleMove(params: {
   session: DaemonSessionSummary;
   targetCwd: string;
@@ -142,14 +192,18 @@ export async function executeSidebarSingleMove(params: {
   } = params;
   const sessionId = session.sessionId;
   const sourceCwd = getSessionWorkspaceCwd(session);
+  const starting = moveFollowStateRef.current;
   const {
     client,
     navigation,
     currentSessionId: startingId,
     currentSessionIdentity: startingIdentity,
-  } = moveFollowStateRef.current;
+  } = starting;
   const daemon = getDaemonBaseUrl();
-  const navigationRevision = navigation?.revision;
+  const stillActive = () =>
+    sidebarMountedRef.current &&
+    moveFollowStateRef.current.client === client &&
+    getDaemonBaseUrl() === daemon;
   // The daemon can close an open descendant before reporting which IDs moved.
   const openInSource =
     startingId &&
@@ -159,11 +213,20 @@ export async function executeSidebarSingleMove(params: {
     : undefined;
   setMoveSubmitting(true);
   setMoveError(undefined);
+  let approval: NavigationApproval | undefined;
   try {
-    const result = await client.moveSession(sessionId, {
-      targetCwd,
-      ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
-    });
+    const move = () =>
+      client.moveSession(sessionId, {
+        targetCwd,
+        ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
+      });
+    const result =
+      openInSource && hasUnsavedNavigationGuard()
+        ? await runNavigationWithGuardAsync(async () => {
+            approval = captureNavigationApproval();
+            return move();
+          })
+        : await move();
     setMoveCandidate(null);
     const current = moveFollowStateRef.current;
     if (current.client !== client || getDaemonBaseUrl() !== daemon) return;
@@ -192,25 +255,21 @@ export async function executeSidebarSingleMove(params: {
         navigation.trackSessionMove(id, from)(to);
       }
     }
-    if (
-      openInSource &&
-      movedIds.includes(startingId) &&
-      sidebarMountedRef.current &&
-      !current.lockedWorkspaceCwd &&
-      (!navigation || current.navigation?.revision === navigationRevision) &&
-      current.navigation?.historyRevision === navigation?.historyRevision &&
-      (current.currentSessionIdentity === startingIdentity ||
-        !current.currentSessionId) &&
-      (!releaseSource || releaseSource(true))
-    ) {
-      current.handleLoadSession(
-        startingId,
+    if (openInSource && movedIds.includes(startingId)) {
+      await followMovedSession(
+        starting,
+        moveFollowStateRef,
+        stillActive,
         result.workspaceCwd,
-        undefined,
-        releaseSource ? 'replace' : undefined,
+        releaseSource,
+        approval,
       );
     }
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      setMoveCandidate(session);
+      return;
+    }
     setMoveCandidate(session);
     const body = (err as { body?: { code?: unknown } } | null)?.body;
     setMoveError(
@@ -333,18 +392,18 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       const snapshot = candidate;
       setBulkWorking(true);
       setError(undefined);
+      const starting = moveFollowStateRef.current;
       const {
         client,
         navigation,
         currentSessionId: startingId,
         currentSessionIdentity: startingIdentity,
-      } = moveFollowStateRef.current;
+      } = starting;
       const daemon = getDaemonBaseUrl();
       const stillActive = () =>
         sidebarMountedRef.current &&
         moveFollowStateRef.current.client === client &&
         getDaemonBaseUrl() === daemon;
-      const navigationRevision = navigation?.revision;
       const affectedCwds = new Set<string>([targetCwd]);
       const movedIdentities = new Set<string>();
       const movedSessionIdsBySourceCwd = new Map<string, Set<string>>();
@@ -352,6 +411,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       let movedCount = 0;
       const failed = new Set<DaemonSessionSummary>();
       let firstError: string | undefined;
+      let cancelled = false;
       const recordMovedGroup = (
         sourceCwd: string | undefined,
         movedIds: readonly string[],
@@ -404,11 +464,20 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
           const releaseSource = openInSource
             ? navigation?.holdSessionForMove(startingId)
             : undefined;
+          let approval: NavigationApproval | undefined;
           try {
-            const result = await client.moveSession(session.sessionId, {
-              targetCwd,
-              ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
-            });
+            const move = () =>
+              client.moveSession(session.sessionId, {
+                targetCwd,
+                ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
+              });
+            const result =
+              openInSource && hasUnsavedNavigationGuard()
+                ? await runNavigationWithGuardAsync(async () => {
+                    approval = captureNavigationApproval();
+                    return move();
+                  })
+                : await move();
             const movedIds = result.movedSessionIds ?? [session.sessionId];
             recordMovedGroup(sourceCwd, movedIds);
             if (sourceCwd) affectedCwds.add(sourceCwd);
@@ -418,7 +487,6 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
                 outcome: result.worktreeOutcome,
               });
             }
-            const current = moveFollowStateRef.current;
             if (!stillActive()) break;
             const source = workspaces.find((entry) => entry.cwd === sourceCwd);
             const targetEntry = workspaces.find(
@@ -431,27 +499,21 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
                 navigation.trackSessionMove(id, from)(to);
               }
             }
-            if (
-              openInSource &&
-              movedIds.includes(startingId) &&
-              sidebarMountedRef.current &&
-              !current.lockedWorkspaceCwd &&
-              (!navigation ||
-                current.navigation?.revision === navigationRevision) &&
-              current.navigation?.historyRevision ===
-                navigation?.historyRevision &&
-              (current.currentSessionIdentity === startingIdentity ||
-                !current.currentSessionId) &&
-              (!releaseSource || releaseSource(true))
-            ) {
-              current.handleLoadSession(
-                startingId,
+            if (openInSource && movedIds.includes(startingId)) {
+              await followMovedSession(
+                starting,
+                moveFollowStateRef,
+                stillActive,
                 result.workspaceCwd,
-                undefined,
-                releaseSource ? 'replace' : undefined,
+                releaseSource,
+                approval,
               );
             }
           } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              cancelled = true;
+              break;
+            }
             failed.add(session);
             if (!firstError) {
               const body = (err as { body?: { code?: unknown } } | null)?.body;
@@ -492,6 +554,22 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
           ),
           root,
         );
+      }
+      if (cancelled) {
+        setSelectedSessions((previous) => {
+          const next = new Map(previous);
+          for (const identity of movedIdentities) next.delete(identity);
+          return next;
+        });
+        const remainingSessions = snapshot.sessions.filter(
+          (session) => !movedIdentities.has(getIdentityForSession(session)),
+        );
+        setCandidate(
+          remainingSessions.length > 0
+            ? { ...snapshot, sessions: remainingSessions }
+            : null,
+        );
+        return;
       }
       if (failed.size > 0) {
         setSelectedSessions((previous) => {

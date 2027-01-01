@@ -226,7 +226,23 @@ const managedTasks = [
   },
 ];
 
-async function openManagedTasks(page: Page, width: number) {
+async function openManagedTasks(page: Page, width: number, delegation = false) {
+  const rows = delegation
+    ? ['completed', 'running'].map((state, index) => ({
+        sessionId: 'managed-tasks-session',
+        kind: 'session_delegation',
+        taskId: `task_review-${index}`,
+        targetWorkspaceId: 'ws-a',
+        targetSessionId: 'review-session',
+        targetTurnId: `review-${index}`,
+        state,
+        createdAt: Date.now() - 60000,
+        artifactRefs: [],
+        actionCapabilities: [],
+      }))
+    : managedTasks;
+  let granted = true;
+  const reads: string[] = [];
   const summary = {
     sessionId: 'managed-tasks-session',
     agentId: 'agent-a',
@@ -272,8 +288,33 @@ async function openManagedTasks(page: Page, width: number) {
       });
     if (path.endsWith('/runtime-nodes/query'))
       return route.fulfill({ json: { supported: false, data: [] } });
-    if (path.endsWith('/sessions/query'))
-      return route.fulfill({ json: { data: [summary], hasMore: false } });
+    if (path.endsWith('/sessions/query') || path.endsWith('/sessions/get')) {
+      const target = {
+        ...summary,
+        sessionId: 'review-session',
+        activeTurn: undefined,
+        worktree: {
+          sessionId: 'review-session',
+          workspaceId: 'ws-a',
+          id: 'wt',
+          operationId: 'op',
+          revision: 1,
+          state: 'ready',
+          branch: 'feature/review',
+          cwdRelative: 'src/review',
+          baseCommit: 'a'.repeat(40),
+        },
+      };
+      const data = delegation && granted ? [summary, target] : [summary];
+      if (path.endsWith('/sessions/get')) {
+        reads.push(body.sessionId);
+        const session = data.find((row) => row.sessionId === body.sessionId);
+        return session
+          ? route.fulfill({ json: session })
+          : route.fulfill({ status: 403 });
+      }
+      return route.fulfill({ json: { data, hasMore: false } });
+    }
     if (path.endsWith('/workspaces/query'))
       return route.fulfill({
         json: {
@@ -310,7 +351,10 @@ async function openManagedTasks(page: Page, width: number) {
           replayed: false,
         },
       });
-    if (path.endsWith('/sessions/get')) return route.fulfill({ json: summary });
+    if (path.endsWith('/session-options/query'))
+      return route.fulfill({
+        json: { approvalMode: 'default', availableApprovalModes: ['default'] },
+      });
     if (path.endsWith('/transcript/query'))
       return route.fulfill({
         json: {
@@ -326,13 +370,13 @@ async function openManagedTasks(page: Page, width: number) {
     if (path.endsWith('/tasks/query'))
       return route.fulfill({
         json: {
-          data: managedTasks,
+          data: rows,
           hasMore: false,
           activeChildCount: 1,
         },
       });
     if (path.endsWith('/tasks/get')) {
-      const task = managedTasks.find((t) => t.taskId === body.taskId);
+      const task = rows.find((t) => t.taskId === body.taskId);
       return route.fulfill({ json: task ?? managedTasks[0] });
     }
     if (path.endsWith('/tasks/events/query'))
@@ -353,23 +397,139 @@ async function openManagedTasks(page: Page, width: number) {
     });
   });
   await page.setViewportSize({ width, height: 844 });
-  await page.goto('/e2e/fixtures/managed-usability.html?language=en');
-  await expect(page.locator('[data-managed-standard-chat]')).toContainText(
-    'Welcome to',
-  );
-  // Open the seeded session from the sidebar rather than driving the
-  // creation flow; its summary advertises capabilities.tasks.
-  await page
-    .getByRole('button', { name: /managed-tasks-session/ })
-    .first()
-    .click();
+  if (delegation) {
+    await installMockDaemon(page, createWebShellDaemonScenario());
+    await page.route('**/?managed=1*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body: (await response.text()).replace(
+          '<head>',
+          '<head><meta name="qwen-managed-app" content="true">',
+        ),
+      });
+    });
+    await page.route('**/managed/boot', (route) =>
+      route.fulfill({
+        json: {
+          mode: 'managed',
+          productScope: 'local:tasks',
+          agentId: 'agent-a',
+          enableWorkspaceBinding: true,
+          managedOnly: true,
+        },
+      }),
+    );
+    await page.goto('/?managed=1&managedSession=managed-tasks-session&lang=en');
+  } else {
+    await page.goto('/e2e/fixtures/managed-usability.html?language=en');
+    await expect(page.locator('[data-managed-standard-chat]')).toContainText(
+      'Welcome to',
+    );
+    await page
+      .getByRole('button', { name: /managed-tasks-session/ })
+      .first()
+      .click();
+  }
   const tasksButton = page.locator('[data-web-shell-environment-toggle]');
   await expect(tasksButton).toBeVisible();
   await tasksButton.click();
   await expect(page.locator('[data-managed-task-panel]')).toBeVisible();
+  return {
+    revoke: () => {
+      granted = false;
+    },
+    reads,
+  };
+}
+
+async function expectReviewDetail(page: Page) {
+  const panel = page.locator('[data-managed-task-panel]');
+  await expect(
+    panel.getByRole('button', { name: 'Back to tasks' }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole('group', { name: 'Destination Turn' }),
+  ).toContainText('review-1');
+  await expect(panel).toContainText('task_review-1');
 }
 
 for (const width of [1280, 390]) {
+  test.describe(`Managed delegation tree ${width}px`, () => {
+    test.use({ hasTouch: width === 390, isMobile: width === 390 });
+    test('@smoke restores the selected delegation only while open', async ({
+      page,
+    }) => {
+      const { reads } = await openManagedTasks(page, width, true);
+      const panel = page.locator('[data-managed-task-panel]');
+      await panel.getByRole('button', { name: /review-1/ }).click();
+      await expectReviewDetail(page);
+      await page.reload();
+      await expectReviewDetail(page);
+      await expect(panel).toContainText('feature/review');
+      expect(reads).not.toContain('review-session');
+      await shot(page, `a6-restored-${width}`);
+      await panel.getByRole('button', { name: 'Close tasks' }).click();
+      await expect(panel).toHaveCount(0);
+      await page.reload();
+      await expect(
+        page.locator('[data-web-shell-environment-toggle]'),
+      ).toBeVisible();
+      await expect(panel).toHaveCount(0);
+    });
+    test('opens the authorized group and restores its Session on reload', async ({
+      page,
+    }) => {
+      const { reads } = await openManagedTasks(page, width, true);
+      const link = page
+        .locator('[data-managed-task-panel]')
+        .getByRole('button', { name: 'View delegated Session' });
+      await expect(link).toBeVisible();
+      expect(reads).not.toContain('review-session');
+      if (width === 390) await link.tap();
+      else await link.press('Enter');
+      await expect(page).toHaveURL(/managedSession=review-session(?:&|$)/);
+      await expect.poll(() => reads.at(-1)).toBe('review-session');
+      await expect(page.locator('[data-managed-task-panel]')).toHaveCount(0);
+      reads.length = 0;
+      await page.reload();
+      await expect.poll(() => reads.at(-1)).toBe('review-session');
+      await expect(
+        page.locator('[data-web-shell-environment-toggle]'),
+      ).toBeVisible();
+      await shot(page, `a6-target-${width}`);
+    });
+    test('removes destination context on revocation', async ({ page }) => {
+      const { revoke, reads } = await openManagedTasks(page, width, true);
+      const panel = page.locator('[data-managed-task-panel]');
+      await expect(
+        panel.getByRole('heading', { name: /review-session/ }),
+      ).toHaveCount(1);
+      await expect(panel).toContainText('src/review');
+      await expect(panel).toContainText('feature/review');
+      await expect(panel).toContainText('Delivery unknown');
+      await expect(panel).not.toContainText('a'.repeat(7));
+      await expect(panel.locator('[data-status="completed"]')).toHaveCount(1);
+      await expect(panel.locator('[data-status="running"]')).toHaveCount(1);
+      await shot(page, `a6-tree-${width}`);
+      await panel.getByRole('button', { name: /review-1/ }).click();
+      await expectReviewDetail(page);
+      await shot(page, `a6-detail-${width}`);
+      revoke();
+      await panel.getByRole('button', { name: 'Refresh' }).click();
+      await expect(panel).toContainText(
+        'Destination Session summary unavailable',
+      );
+      await expect(
+        panel.getByRole('button', { name: 'View delegated Session' }),
+      ).toHaveCount(0);
+      expect(reads.includes('review-session')).toBe(false);
+      await expect(panel).not.toContainText('feature/review');
+      await expect(panel).not.toContainText('src/review');
+      await expectReviewDetail(page);
+      await shot(page, `a6-revoked-${width}`);
+    });
+  });
   test(`Managed task panel list ${width}px`, async ({ page }) => {
     await openManagedTasks(page, width);
     const panel = page.locator('[data-managed-task-panel]');

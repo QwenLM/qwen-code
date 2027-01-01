@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Source;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,6 +41,7 @@ class QwenHostedHarnessDelegationTest {
     private static final String SHELL = WorkspaceToolProfiles.SHELL;
     private static final Source ALLOWED = source("ACTIVE", "ws-a", SHELL, false, false, false);
 
+    private ContextBinding local;
     private final AgentStateStore sessions = mock(AgentStateStore.class);
     private final SessionDelegationStore delegations = mock(SessionDelegationStore.class);
 
@@ -53,6 +55,32 @@ class QwenHostedHarnessDelegationTest {
     void createAndLoadSayThatTheSessionMayDelegate() {
         assertThat(created(true, List.of(FEATURE))).containsEntry("crossWorkspaceDelegation", true);
         assertThat(loaded(true, List.of(FEATURE))).containsEntry("crossWorkspaceDelegation", true);
+    }
+
+    @Test
+    void localWorktreesRequireTheirOwnFeatureAndBinding() {
+        local = new ContextBinding(TENANT, "ws-a", 1, "storage", "project", "config", 1);
+        session(SHELL);
+        var features = List.of("same-workspace-worktree-delegation/1");
+        var parent = sessions.requireSession(TENANT, SESSION_ID);
+        var connector = connector(false, client(features));
+        assertThat((Boolean) ReflectionTestUtils.invokeMethod(connector, "mayDelegateWorktree", parent)).isFalse();
+        when(delegations.localProject(TENANT, SESSION_ID)).thenReturn(local);
+        assertThat((Boolean) ReflectionTestUtils.invokeMethod(connector, "mayDelegateWorktree", parent)).isTrue();
+        var old = connector(false, client(List.of(FEATURE)));
+        assertThat((Boolean) ReflectionTestUtils.invokeMethod(old, "mayDelegateWorktree", parent)).isFalse();
+    }
+
+    @Test
+    void storageRootOnlyOffersCrossWorkspaceDelegation() {
+        local = new ContextBinding(TENANT, "ws-a", 1, "storage", ".", "config", 1);
+        session(SHELL);
+        when(delegations.localProject(TENANT, SESSION_ID)).thenReturn(local);
+        var features = List.of(FEATURE, "same-workspace-worktree-delegation/1");
+        var connector = connector(true, client(features));
+        var parent = sessions.requireSession(TENANT, SESSION_ID);
+        assertThat((Boolean) ReflectionTestUtils.invokeMethod(connector, "mayDelegateWorktree", parent)).isFalse();
+        assertThat((Boolean) ReflectionTestUtils.invokeMethod(connector, "mayDelegate", parent)).isTrue();
     }
 
     @Test
@@ -113,6 +141,15 @@ class QwenHostedHarnessDelegationTest {
         properties.getHarness().setToken("token");
         properties.getHarness().setCapabilityDigest("sha256:" + "a".repeat(64));
         properties.getHarness().setCrossWorkspaceDelegationEnabled(enabled);
+        if (local != null) {
+            properties.getHarness().setSameWorkspaceWorktreeDelegationEnabled(true);
+            var broker = properties.getRuntimeBroker();
+            broker.setSessionWorktreesEnabled(true);
+            broker.setEnabled(true);
+            broker.setDurableLocalProcess(true);
+            broker.setProvisioner("local-process");
+            broker.setBoundSessionIsolationClass("session");
+        }
         var connector = new QwenHostedHarnessConnector(properties, sessions, mock(JdbcWorkspaceExecutionStore.class));
         connector.configureSessionDelegations(delegations);
         ReflectionTestUtils.setField(connector, "client", client);
@@ -136,7 +173,7 @@ class QwenHostedHarnessDelegationTest {
 
     private void session(String toolProfile) {
         var session = new SessionRecord(TENANT, SESSION_ID, "qwen-code", null, null, "ACTIVE", null, null,
-                0L, 0L, 0L, 0L, 0L, null, 0L, null, "default", toolProfile, null, 0,
+                0L, 0L, 0L, 0L, 0L, null, 0L, local, "default", toolProfile, null, 0,
                 null, null, false, null, null, false, true, false);
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(session);
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(session));

@@ -72,8 +72,8 @@ it('cancels queued previews on scope change, disable, removal and unmount', () =
 
 it('ignores pointer movement without hover capability or while a button is held', () => {
   vi.useFakeTimers();
-  let matches = false;
-  const matchMedia = vi.fn(() => ({ matches }));
+  const capability = { matches: false };
+  const matchMedia = vi.fn(() => capability);
   vi.stubGlobal('matchMedia', matchMedia);
   const button = document.createElement('button');
   document.body.append(button);
@@ -104,7 +104,7 @@ it('ignores pointer movement without hover capability or while a button is held'
   expect(result.current.modelDropdownOpen).toBe(false);
   expect(matchMedia).toHaveBeenCalledWith('(hover: hover) and (pointer: fine)');
 
-  matches = true;
+  capability.matches = true;
   enter(1);
   advance();
   expect(result.current.modelDropdownOpen).toBe(false);
@@ -112,6 +112,8 @@ it('ignores pointer movement without hover capability or while a button is held'
   enter();
   advance();
   expect(result.current.modelDropdownOpen).toBe(true);
+  enter();
+  expect(matchMedia).toHaveBeenCalledTimes(1);
 });
 
 it('waits for pointer movement to settle before opening the preview', () => {
