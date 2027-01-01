@@ -382,21 +382,23 @@ function RetargetBar({
   onSentChangeRef.current = onSentChange;
   const decisionKeyRef = useRef<string | undefined>(decisionKey);
   decisionKeyRef.current = decisionKey;
-  const updateDecisionSent = useCallback((sent: boolean) => {
-    const key = decisionKeyRef.current;
-    if (!key) return;
-    if (sentKeysRef.current !== undefined) {
-      onSentChangeRef.current?.(key, sent);
-      return;
-    }
-    setLocalSentKeys((previous) => {
-      if (previous.has(key) === sent) return previous;
-      const next = new Set(previous);
-      if (sent) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-  }, []);
+  const updateDecisionSent = useCallback(
+    (sent: boolean, key = decisionKeyRef.current) => {
+      if (!key) return;
+      if (sentKeysRef.current !== undefined) {
+        onSentChangeRef.current?.(key, sent);
+        return;
+      }
+      setLocalSentKeys((previous) => {
+        if (previous.has(key) === sent) return previous;
+        const next = new Set(previous);
+        if (sent) next.add(key);
+        else next.delete(key);
+        return next;
+      });
+    },
+    [],
+  );
   const workspace = useOptionalWorkspaceRuntime();
   const { refreshWorkspace } = useSessionCatalogController(client);
   const capabilities = workspace?.capabilities;
@@ -672,7 +674,7 @@ function RetargetBar({
           : current,
       );
     const onRemoved = () => {
-      updateDecisionSent(false);
+      updateDecisionSent(false, decisionKey);
       setRequest((current) =>
         current?.attempt === attempt && current.phase !== 'confirmed'
           ? { ...current, phase: 'failed' }
