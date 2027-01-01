@@ -1907,7 +1907,7 @@ test('mobile stop remains reachable with a queued draft @smoke', async ({
   const stop = page.locator('[data-web-shell-composer-stop]');
   await expect(stop).toBeVisible();
   const square = stop.locator('span');
-  const ring = square.locator('svg');
+  const ring = square.locator('[data-running-ring]');
   const ringAnimation = () =>
     ring.evaluate((el) => getComputedStyle(el).animationName);
   await expect(square).toHaveCSS('animation-name', 'none');

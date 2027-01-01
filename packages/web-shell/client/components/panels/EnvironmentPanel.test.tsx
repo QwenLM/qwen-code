@@ -430,7 +430,7 @@ describe('EnvironmentPanel', () => {
       monitorItem?.querySelector(
         '[data-status="running"] [data-running-ring][aria-hidden="true"]',
       ),
-    ).toBeTruthy();
+    ).not.toBeNull();
     const settledToggle = view.querySelector<HTMLButtonElement>(
       '[data-testid="environment-tasks-settled-toggle"]',
     );

@@ -38,10 +38,9 @@ async function openRunning(page: Page, testInfo: TestInfo) {
   await page.locator('[data-web-shell-composer-submit]').click();
   const submit = page.locator('[data-web-shell-composer-submit]');
   const icon = submit.locator('span[class*=stopIcon]');
-  const ring = icon.locator('svg');
+  const ring = icon.locator('[data-running-ring]');
   await expect(icon).toBeVisible();
   await expect(ring).toBeVisible();
-  await expect(ring).toHaveAttribute('data-running-ring', '');
   return { submit, icon, ring };
 }
 

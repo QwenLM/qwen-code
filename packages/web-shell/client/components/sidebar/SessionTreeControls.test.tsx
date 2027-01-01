@@ -1078,8 +1078,7 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
     const runningDot = container!.querySelector(
       '[data-child-status="running"] .dot',
     );
-    expect(runningDot?.querySelector('svg circle')).not.toBeNull();
-    expect(runningDot?.querySelector('svg path')).not.toBeNull();
+    expect(runningDot?.querySelector('[data-running-ring]')).not.toBeNull();
 
     const errorDot = container!.querySelector(
       '[data-child-status="error"] .dot',
