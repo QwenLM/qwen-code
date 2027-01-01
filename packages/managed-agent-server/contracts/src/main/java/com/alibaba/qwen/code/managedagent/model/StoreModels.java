@@ -518,11 +518,11 @@ public final class StoreModels {
     /** The fields of a Turn that its public view shows, without its input. */
     public record TurnSummary(String sessionId, String turnId, String status,
             long createdAt, Long completedAt, String errorCode,
-            int retryCount, int consecutiveFailures, Long retryAfter) {
+            int consecutiveFailures, Long retryAfter) {
         public TurnSummary(String sessionId, String turnId, String status,
                 long createdAt, Long completedAt, String errorCode) {
             this(sessionId, turnId, status, createdAt, completedAt, errorCode,
-                    0, 0, null);
+                    0, null);
         }
     }
 

@@ -1,0 +1,91 @@
+// @vitest-environment jsdom
+
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Row-level completion marker for Managed sessions.
+ *
+ * Local rows show an unread dot the moment a background session finishes;
+ * hover-only rendering would leave the sidebar unchanged until the pointer
+ * happens to pass over the row.
+ */
+
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+function session(
+  overrides: Partial<ManagedAgentSessionSummary> = {},
+): ManagedAgentSessionSummary {
+  return {
+    sessionId: 's1',
+    title: 'Task',
+    phase: 'completed',
+    lifecycleStatus: 'active',
+    createdAt: 1,
+    updatedAt: 2,
+    runtimeReady: true,
+    workspace: { workspaceId: 'ws', cwdRelative: '.' },
+    ...overrides,
+  } as ManagedAgentSessionSummary;
+}
+
+async function renderRow(row: ManagedAgentSessionSummary, unread: boolean) {
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <ManagedSessionNavigationRow
+          session={row}
+          active={false}
+          workspaceLabel="Repo"
+          completedUnread={unread}
+          onSelect={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+  });
+  return { container, root };
+}
+
+it('marks a finished row unread without waiting for hover', async () => {
+  const { container, root } = await renderRow(session(), true);
+  try {
+    const dot = container.querySelector(
+      '[data-web-shell-session-completed-unread]',
+    );
+    expect(dot).not.toBeNull();
+    expect(dot?.closest('[data-managed-session-id="s1"]')).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('keeps the running ring instead of the unread dot while the turn runs', async () => {
+  const { container, root } = await renderRow(
+    session({ phase: 'agent_running' }),
+    true,
+  );
+  try {
+    expect(
+      container.querySelector('[data-web-shell-session-completed-unread]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-session-running]'),
+    ).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
+});

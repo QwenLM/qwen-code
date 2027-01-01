@@ -21406,9 +21406,20 @@
             "items": { "$ref": "#/components/schemas/WebShellSessionPr" },
             "description": "GitHub pull requests bound to the Session, projected from durable Session records."
           },
-          "queuedMessageCount": { "type": "integer", "minimum": 1 },
-          "hasRunningBackgroundTasks": { "type": "boolean" },
-          "childSessionCount": { "type": "integer", "minimum": 1 }
+          "queuedMessageCount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Prompts admitted but not yet started for this Session. Absent when zero or when the Session is not ACTIVE."
+          },
+          "hasRunningBackgroundTasks": {
+            "type": "boolean",
+            "description": "True while a background shell, monitor, child agent or workflow record is pending, running, waiting or degraded. Absent when false or when the Session is not ACTIVE."
+          },
+          "childSessionCount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Visible public child Sessions this actor may open. Absent when zero."
+          }
         }
       },
       "WebShellSessionApproval": {
@@ -23029,11 +23040,13 @@
           },
           "retryCount": {
             "type": ["integer", "null"],
-            "minimum": 1
+            "minimum": 1,
+            "description": "Consecutive failed attempts of an active, not recovery-blocked, not action-parked Turn. This is consecutive_failures, not the cumulative retry_count pacing counter reported by the status resource."
           },
           "retryAfter": {
             "type": ["integer", "null"],
-            "format": "int64"
+            "format": "int64",
+            "description": "Epoch milliseconds of the next retry while the Turn backs off. Absent once that moment has passed; the retry may already be in flight."
           },
           "operationId": {
             "type": "string",

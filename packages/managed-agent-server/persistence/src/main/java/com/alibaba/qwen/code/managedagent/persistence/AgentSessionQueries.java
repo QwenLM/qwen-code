@@ -53,7 +53,7 @@ final class AgentSessionQueries {
 
     static final String TURN_SUMMARY_COLUMNS = "session_id,"
             + " turn_id, status, gmt_create, completed_at, error_code,"
-            + " retry_count, consecutive_failures, retry_after";
+            + " consecutive_failures, retry_after";
 
     // findLatestTurns joins ma_public_event, so the same projection
     // must be table-qualified there.
@@ -450,7 +450,8 @@ final class AgentSessionQueries {
                     + " AND domain IN ('child_run', 'monitor_run')"
                     + " AND record_kind = 'DOMAIN'"
                     + " AND task_kind IN ('background_shell', 'monitor', 'child_agent', 'workflow')"
-                    + " AND task_state IN ('pending', 'running', 'waiting', 'degraded')"
+                    + " AND task_state NOT IN"
+                    + " ('completed', 'failed', 'cancelled', 'recovery_blocked')"
                     + " GROUP BY session_id"
                     + " UNION ALL "
                     + "SELECT 'children' AS metric, parent_session_id AS session_id, COUNT(*) AS cnt"

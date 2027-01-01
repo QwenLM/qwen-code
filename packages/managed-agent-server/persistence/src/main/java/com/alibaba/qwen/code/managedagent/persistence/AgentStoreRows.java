@@ -106,7 +106,6 @@ final class AgentStoreRows {
                                 result.getLong("gmt_create"),
                                 nullableLong(result, "completed_at"),
                                 result.getString("error_code"),
-                                result.getInt("retry_count"),
                                 additiveInt(result, "consecutive_failures"),
                                 nullableLong(result, "retry_after"));
         this.turnMapper = (result, row) ->

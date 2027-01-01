@@ -104,14 +104,20 @@ export function ManagedSessionNavigationRow({
         className={attention ? styles.sessionRowTwoLine : undefined}
         data-managed-session-id={session.sessionId}
         status={
-          running && (
+          running ? (
             <SessionStatusIcon
               kind="running"
               label={t('sidebar.running')}
               rowHooks
               hasActivePrompt
             />
-          )
+          ) : completedUnread ? (
+            <SessionStatusIcon
+              kind="unread"
+              label={t('sidebar.completedUnread')}
+              rowHooks
+            />
+          ) : null
         }
         onClick={onSelect}
         onKeyDown={(event) => {

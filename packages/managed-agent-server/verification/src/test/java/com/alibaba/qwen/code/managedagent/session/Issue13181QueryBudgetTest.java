@@ -426,7 +426,7 @@ class Issue13181QueryBudgetTest {
                 .isZero();
         assertThat(fixture.ledger.count("session_id, turn_id, status,"
                 + " gmt_create, completed_at, error_code,"
-                + " retry_count, consecutive_failures, retry_after"
+                + " consecutive_failures, retry_after"
                 + " from ma_turn")).isEqualTo(1);
         // Every row carries its own title, its own active turn, and its own
         // message coverage: session 7 is the one without an active turn,
@@ -465,7 +465,7 @@ class Issue13181QueryBudgetTest {
         assertThat(fixture.ledger.count("turn_record.session_id,"
                 + " turn_record.turn_id, turn_record.status,"
                 + " turn_record.gmt_create, turn_record.completed_at,"
-                + " turn_record.error_code, turn_record.retry_count,"
+                + " turn_record.error_code,"
                 + " turn_record.consecutive_failures, turn_record.retry_after"
                 + " from ma_turn")).isEqualTo(1);
         assertThat(fixture.ledger.count("select 'queued' as metric", "union all")).isEqualTo(1);

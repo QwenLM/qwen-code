@@ -11,7 +11,9 @@ import type {
 import type { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { formatDateTime } from '../../utils/formatDateTime';
+import { inferStandaloneBasePath } from '../../utils/sessionPath';
 import { requestToast } from '../ToastHost';
+import { managedSessionStateLabel } from './ManagedSessionLifecycleStatus';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import {
   isManagedSessionRunning,
@@ -47,12 +49,7 @@ export function formatManagedSessionStatusLabel(
   session: ManagedAgentSessionSummary,
   t: ManagedTranslator,
 ): string {
-  const lifecycleDisplay = managedSessionDisplayLifecycleState(session);
-  return t(
-    lifecycleDisplay
-      ? `managed.sessionState.${lifecycleDisplay}`
-      : `managed.phase.${session.phase}`,
-  );
+  return managedSessionStateLabel(session, undefined, t);
 }
 
 export function formatManagedSessionFolder(
@@ -95,6 +92,10 @@ export function buildManagedSessionDetailsModel({
       : undefined;
   const effectiveCompletedUnread =
     activeLifecycle && Boolean(completedUnread) && !running;
+  // Local counts admitted-but-unfinished prompts, so the running turn is part
+  // of the number, not only the queued tail.
+  const pendingPromptCount =
+    (session.queuedMessageCount ?? 0) + (running ? 1 : 0);
 
   const summary: DaemonSessionSummary = {
     sessionId: session.sessionId,
@@ -115,10 +116,8 @@ export function buildManagedSessionDetailsModel({
       : {}),
     ...(hasTurnError ? { hasTurnError: true } : {}),
     ...(retryStatus ? { retryStatus } : {}),
-    ...(activeLifecycle &&
-    session.queuedMessageCount &&
-    session.queuedMessageCount > 0
-      ? { pendingPromptCount: session.queuedMessageCount }
+    ...(activeLifecycle && pendingPromptCount > 0
+      ? { pendingPromptCount }
       : {}),
     ...(hasRunningBackgroundTasks ? { hasRunningBackgroundTasks: true } : {}),
   };
@@ -171,7 +170,8 @@ export function buildManagedSessionDeepLink(
     ) {
       return undefined;
     }
-    const url = new URL('/', page.origin);
+    const basePath = inferStandaloneBasePath(page.pathname);
+    const url = new URL(basePath ? `${basePath}/` : '/', page.origin);
     url.searchParams.set('managed', '1');
     const managedProvider = page.searchParams.get('managedProvider');
     if (managedProvider && ALLOWED_MANAGED_PROVIDERS.has(managedProvider)) {

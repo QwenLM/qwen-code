@@ -47,6 +47,7 @@ class WebShellSessionSummaryDetailsTest {
         String completed = fixture.createSession(tenant, "completed");
         String cancelled = fixture.createSession(tenant, "cancelled");
         String failed = fixture.createSession(tenant, "failed");
+        String inFlight = fixture.createSession(tenant, "in-flight");
 
         long now = System.currentTimeMillis();
         // Distinct cumulative retryCount (5) vs consecutiveFailures (2) verifies projection uses consecutiveFailures.
@@ -70,6 +71,9 @@ class WebShellSessionSummaryDetailsTest {
                 null, 2, 2, now + 5_000);
         fixture.insertTurn(tenant, failed, "turn-failed", "FAILED", now - 1_000, now,
                 "provider_error", 3, 3, null);
+        // A claimed retry keeps its elapsed earliest-retry time; it must not surface as a past retryAfter.
+        fixture.insertTurn(tenant, inFlight, "turn-in-flight", "RUNNING", now - 500, null,
+                "upstream_503", 4, 2, now - 5_000);
 
         List<WebShellSession> page = fixture.service.listWebShellSessions(tenant, "actor", null, 30).data();
         WebShellSession retryingRow = byId(page, retrying);
@@ -87,10 +91,13 @@ class WebShellSessionSummaryDetailsTest {
         }
         assertThat(byId(page, harnessBlocked).activeTurn().status()).isEqualTo("recovery_blocked");
         assertThat(byId(page, parked).activeTurn().errorCode()).isNull();
+        assertThat(byId(page, inFlight).activeTurn().retryCount()).isEqualTo(2);
+        assertThat(byId(page, inFlight).activeTurn().retryAfter()).isNull();
     }
 
     @Test
-    void projectsActorScopedSummaryMetricsAndSuppressesActiveMetricsOnNonActiveSessions() {
+    void projectsActorScopedSummaryMetricsAndSuppressesActiveMetricsOnNonActiveSessions()
+            throws Exception {
         Fixture fixture = new Fixture();
         String tenant = UUID.randomUUID().toString();
         String busy = fixture.createSession(tenant, "busy");
@@ -105,6 +112,7 @@ class WebShellSessionSummaryDetailsTest {
         fixture.insertQueuedMessage(tenant, busy, "msg-q1", 1, "queued");
         fixture.insertQueuedMessage(tenant, busy, "msg-q2", 2, "queued");
         fixture.insertQueuedMessage(tenant, busy, "msg-consumed", 3, "consumed");
+        fixture.insertQueuedMessage(tenant, busy, "msg-claimed", 4, "claimed");
         fixture.insertQueuedMessage(tenant, quiet, "msg-withdrawn", 1, "withdrawn");
         fixture.insertQueuedMessage(tenant, closed, "msg-closed", 1, "queued");
 
@@ -169,6 +177,16 @@ class WebShellSessionSummaryDetailsTest {
         WebShellSession closedRow = byId(alicePage, closed);
         assertThat(closedRow.queuedMessageCount()).isNull();
         assertThat(closedRow.hasRunningBackgroundTasks()).isNull();
+
+        // Zero and false must be absent on the wire, not present as values that violate minimum: 1.
+        String quietJson = JSON.writeValueAsString(quietRow);
+        assertThat(quietJson).doesNotContain("queuedMessageCount");
+        assertThat(quietJson).doesNotContain("hasRunningBackgroundTasks");
+        assertThat(quietJson).doesNotContain("childSessionCount");
+        String busyJson = JSON.writeValueAsString(aliceBusy);
+        assertThat(busyJson).contains("\"queuedMessageCount\":2");
+        assertThat(busyJson).contains("\"hasRunningBackgroundTasks\":true");
+        assertThat(busyJson).contains("\"childSessionCount\":2");
     }
 
     private static WebShellSession byId(List<WebShellSession> sessions, String sessionId) {

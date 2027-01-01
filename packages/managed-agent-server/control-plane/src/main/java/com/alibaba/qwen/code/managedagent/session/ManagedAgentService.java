@@ -2826,7 +2826,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         boolean retrying = active && !recoveryBlocked && !actionParked
                 && turn.consecutiveFailures() > 0;
         Integer retryCount = retrying ? turn.consecutiveFailures() : null;
-        Long retryAfter = retrying ? turn.retryAfter() : null;
+        // retry_after is the earliest retry time and survives a claim, so a
+        // retry already in flight must not surface a time in the past.
+        Long retryAfter = retrying && turn.retryAfter() != null
+                && turn.retryAfter() > System.currentTimeMillis()
+                        ? turn.retryAfter()
+                        : null;
         return new WebShellTurn(turn.turnId(), turn.sessionId(), status, turn.createdAt(),
                 turn.completedAt(), visibleErrorCode(turn), retryCount, retryAfter);
     }

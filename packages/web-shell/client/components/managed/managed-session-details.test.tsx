@@ -281,6 +281,23 @@ describe('managed session details parity', () => {
     expect(adopted.retryStatus?.attempt).toBe(1);
   });
 
+  it('counts the running turn as a pending prompt, like Local sessions', () => {
+    const model = (
+      phase: ManagedAgentSessionSummary['phase'],
+      queued?: number,
+    ) =>
+      buildManagedSessionDetailsModel({
+        session: makeSession({ phase, queuedMessageCount: queued }),
+        label: 'Task',
+        folder: undefined,
+        statusLabel: 'Running',
+      });
+    expect(model('agent_running', 2).session.pendingPromptCount).toBe(3);
+    expect(model('agent_running').session.pendingPromptCount).toBe(1);
+    expect(model('completed', 1).session.pendingPromptCount).toBe(1);
+    expect(model('completed').session.pendingPromptCount).toBeUndefined();
+  });
+
   it('builds details model with non-active lifecycle guards, zero-timestamp fallback, archiving i18n, and hardened deep links', async () => {
     const base = makeSession({
       prs: [SAMPLE_PR],
@@ -298,6 +315,8 @@ describe('managed session details parity', () => {
     });
     expect(model.session.recencyAt).toBe('2026-12-20T10:00:00.000Z');
     expect(model.session.lastUserPromptAt).toBe('2026-12-20T10:00:00.000Z');
+    // Local counts admitted-but-unfinished prompts; a completed session only
+    // shows the queued tail.
     expect(model.session.pendingPromptCount).toBe(2);
     expect(model.session.hasRunningBackgroundTasks).toBe(true);
     expect(model.session.isWaitingForPermission).toBe(true);
@@ -390,6 +409,19 @@ describe('managed session details parity', () => {
         'https://host.example/settings?managedProvider=evil',
       ),
     ).toBe('https://host.example/?managed=1&managedSession=sess-99');
+    // A shell mounted under a sub-path keeps its base so the copied link lands
+    // on the same deployment instead of the host root.
+    expect(
+      buildManagedSessionDeepLink(
+        'sess-99',
+        'https://host.example/app/session/local-123?managedProvider=java',
+      ),
+    ).toBe(
+      'https://host.example/app/?managed=1&managedProvider=java&managedSession=sess-99',
+    );
+    expect(
+      buildManagedSessionDeepLink('sess-99', 'https://host.example/app/'),
+    ).toBe('https://host.example/app/?managed=1&managedSession=sess-99');
     expect(
       buildManagedSessionDeepLink(
         'sess-99',
@@ -605,7 +637,7 @@ describe('managed session details parity', () => {
     const popover = portal.querySelector('[role="dialog"]');
     expect(popover).not.toBeNull();
     expect(popover?.textContent).toContain('Latest turn started');
-    expect(popover?.textContent).toContain('2 pending prompts');
+    expect(popover?.textContent).toContain('3 pending prompts');
     expect(popover?.textContent).toContain('Retrying (#2 · upstream_503)');
     expect(popover?.textContent).not.toContain('2/0');
     expect(popover?.textContent).toContain('Background tasks running');
@@ -719,9 +751,25 @@ describe('managed session details parity', () => {
     const deleteItem = items.find((el) => el.textContent === 'Delete session');
     expect(deleteItem?.getAttribute('data-variant')).toBe('destructive');
 
+    // The copy entry must actually run its action, not only exist in the menu.
     await act(async () => {
       (
-        items.find((el) => el.textContent === 'Session details') as
+        items.find((el) => el.textContent === 'Copy session link') as
+          | HTMLElement
+          | undefined
+      )?.click();
+    });
+    expect(onCopyLink).toHaveBeenCalledWith(trigger);
+
+    await act(async () => {
+      trigger.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const reopened = Array.from(portal.querySelectorAll('[role="menuitem"]'));
+    await act(async () => {
+      (
+        reopened.find((el) => el.textContent === 'Session details') as
           | HTMLElement
           | undefined
       )?.click();
@@ -926,5 +974,13 @@ describe('managed session details parity', () => {
     );
     expect(copyBtn).not.toBeNull();
     expect(copyBtn?.getAttribute('tabindex')).not.toBe('-1');
+    // Archived rows run in the Local host shell but must not surface the
+    // local-daemon PR write actions.
+    expect(
+      popover?.querySelector('[data-testid="autofix-pr-action"]'),
+    ).toBeNull();
+    expect(
+      popover?.querySelector('[data-web-shell-pr-watch-summary]'),
+    ).toBeNull();
   });
 });
