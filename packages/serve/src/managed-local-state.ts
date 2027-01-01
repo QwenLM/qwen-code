@@ -367,7 +367,15 @@ async function freePort(preferred = 0): Promise<number> {
         reject(new Error('Cannot allocate a local service port'));
         return;
       }
-      server.close((error) => (error ? reject(error) : resolve(address.port)));
+      server.close((error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        // The persisted schema only accepts 1024-65535, so a host with a wider
+        // ephemeral range must not produce state that fails its own validator.
+        resolve(address.port >= 1024 ? address.port : freePort());
+      });
     });
   });
 }

@@ -5,6 +5,7 @@
  */
 
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -204,6 +205,37 @@ describe.skipIf(process.platform === 'win32')(
         serverUrl: origin(54321),
         running: false,
       });
+    });
+
+    it('recovers the pairing when a reallocated port was persisted before startup aborted', async () => {
+      const first = await restart();
+      await seedWorker(first);
+      const busy = createServer();
+      await new Promise<void>((resolve, reject) =>
+        busy
+          .once('error', reject)
+          .listen(Number(new URL(first).port), '127.0.0.1', resolve),
+      );
+      try {
+        const aborted = await openManagedLocalState(directory, {
+          gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+        });
+        const next = aborted.state.workerGatewayPorts!.publicPort!;
+        expect(origin(next)).not.toBe(first);
+        // Persisted the new port but never reached syncBundledGateway.
+        await aborted.release();
+        await new Promise<void>((resolve) => busy.close(() => resolve()));
+        const current = await restart();
+        expect(current).toBe(origin(next));
+        expect(await worker.status()).toMatchObject({
+          serverUrl: current,
+          enabled: true,
+        });
+      } finally {
+        if (busy.listening) {
+          await new Promise<void>((resolve) => busy.close(() => resolve()));
+        }
+      }
     });
   },
 );
