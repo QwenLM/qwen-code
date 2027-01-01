@@ -208,6 +208,57 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
     });
   });
 
+  it('suppresses scheduled tick when prLink.coveredUntil on disk covers the slot without advancing lastFiredAt', async () => {
+    await inRuntime(async () => {
+      const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+      await writeCronTasks(projectRoot, [
+        {
+          id: 'cov00001',
+          cron: '* * * * *',
+          prompt: 'pr-covered recurring',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-cov',
+        },
+      ]);
+
+      const scheduler = new CronScheduler(projectRoot, undefined, {
+        durableOwnerMode: 'workspace',
+        confirmBeforeFire: true,
+      });
+      const fired: CronJob[] = [];
+      await scheduler.enableDurable('daemon:covered-race');
+      scheduler.start((job) => fired.push(job));
+
+      const coveredUntil = Date.UTC(2027, 0, 1, 10, 5, 0);
+      await updateCronTasks(projectRoot, (list) =>
+        list.map((t) =>
+          t.id === 'cov00001'
+            ? {
+                ...t,
+                prLink: {
+                  url: 'https://github.com/QwenLM/qwen-code/pull/23653',
+                  owner: 'sess-cov',
+                  changedAt: createdAt,
+                  state: 'active',
+                  coveredUntil,
+                },
+              }
+            : t,
+        ),
+      );
+
+      scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+      await scheduler.stopAndRelease();
+
+      expect(fired).toHaveLength(0);
+      const after = await readCronTasks(projectRoot);
+      expect(after[0]?.lastFiredAt).toBe(createdAt);
+    });
+  });
+
   it('groups missed one-shot notifications per bound session and skips gated tasks untouched', async () => {
     await inRuntime(async () => {
       const pastCreatedAt = Date.now() - 10 * 60_000;

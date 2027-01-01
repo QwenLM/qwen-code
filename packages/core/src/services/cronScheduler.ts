@@ -1594,7 +1594,11 @@ export class CronScheduler {
             (t.enabled === false ||
               taskHasLegacyCondition(t) ||
               (t.lastFiredAt ?? 0) >= stamp ||
-              stamp < coverageEnd(t.prLink?.coveredUntil, 0))
+              stamp <
+                coverageEnd(
+                  t.prLink?.coveredUntil,
+                  t.lastFiredAt ?? t.createdAt,
+                ))
           ) {
             return t;
           }
@@ -2601,7 +2605,11 @@ export class CronScheduler {
                   (t.enabled === false ||
                     taskHasLegacyCondition(t) ||
                     (t.lastFiredAt ?? 0) >= stamp ||
-                    stamp < coverageEnd(t.prLink?.coveredUntil, 0))
+                    stamp <
+                      coverageEnd(
+                        t.prLink?.coveredUntil,
+                        t.lastFiredAt ?? t.createdAt,
+                      ))
                 ) {
                   return t;
                 }
