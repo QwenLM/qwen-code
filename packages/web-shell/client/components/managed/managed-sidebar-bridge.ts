@@ -130,6 +130,13 @@ export interface ManagedSidebarSnapshot {
   readonly onRetrySearch?: () => void;
   readonly onSearchScopeChange?: (scope: ManagedNavigationSearchScope) => void;
   readonly activeWorkspaceId?: string;
+  readonly activeWorkspaceCwdRelative?: string;
+  readonly activeSessionTitle?: string;
+  readonly artifactLibraryAvailable?: boolean;
+  readonly sessionTitles?: ReadonlyArray<{
+    readonly sessionId: string;
+    readonly title: string;
+  }>;
 }
 
 export function collectManagedSearchHits(
@@ -601,6 +608,10 @@ export function useManagedSidebarBridge({
   onSearchScopeChange,
   activeWorkspaceId,
   workspaceOrder,
+  activeWorkspaceCwdRelative,
+  activeSessionTitle,
+  artifactLibraryAvailable,
+  sessionTitles,
 }: {
   sessions: readonly ManagedAgentSessionSummary[];
   unfilteredSessions: readonly ManagedAgentSessionSummary[];
@@ -619,6 +630,13 @@ export function useManagedSidebarBridge({
   onSearchScopeChange?: (scope: ManagedNavigationSearchScope) => void;
   activeWorkspaceId?: string;
   workspaceOrder?: ManagedSidebarWorkspaceOrder;
+  activeWorkspaceCwdRelative?: string;
+  activeSessionTitle?: string;
+  artifactLibraryAvailable?: boolean;
+  sessionTitles?: ReadonlyArray<{
+    readonly sessionId: string;
+    readonly title: string;
+  }>;
 }) {
   const [knownWorkspaces, setKnownWorkspaces] = useState<
     ManagedAgentWorkspace[]
@@ -806,6 +824,14 @@ export function useManagedSidebarBridge({
         ? { onSearchScopeChange: stableSearchScopeChange }
         : {}),
       ...(activeWorkspaceId !== undefined ? { activeWorkspaceId } : {}),
+      ...(activeWorkspaceCwdRelative !== undefined
+        ? { activeWorkspaceCwdRelative }
+        : {}),
+      ...(activeSessionTitle !== undefined ? { activeSessionTitle } : {}),
+      ...(artifactLibraryAvailable !== undefined
+        ? { artifactLibraryAvailable }
+        : {}),
+      ...(sessionTitles !== undefined ? { sessionTitles } : {}),
     });
   }, [
     hasCallback,
@@ -821,6 +847,10 @@ export function useManagedSidebarBridge({
     hasSearchScopeChange,
     stableSearchScopeChange,
     activeWorkspaceId,
+    activeWorkspaceCwdRelative,
+    activeSessionTitle,
+    artifactLibraryAvailable,
+    sessionTitles,
   ]);
   const filter = sidebarHostFilters?.workspaceFilter ?? 'all';
   const managedWorkspaceFilterId =
