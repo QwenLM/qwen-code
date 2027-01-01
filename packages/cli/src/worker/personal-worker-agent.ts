@@ -35,6 +35,10 @@ import {
 } from './personal-worker-policy.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
 import {
+  handleWorkspaceGit as handleLegacyWorkspaceGit,
+  workspaceIdentity,
+} from './personal-worker-git-legacy.js';
+import {
   diskFreeBytes,
   WorkerResourceSampler,
 } from './personal-worker-resources.js';
@@ -856,17 +860,26 @@ export class PersonalWorkerAgent {
       allowed: true,
       canonicalRoot: access.canonicalPath,
       displayName: displayName || path.basename(access.canonicalPath),
+      markerId: (await workspaceIdentity(access.canonicalPath)).markerId,
     });
   }
 
   async #handleWorkspaceGit(
     req: RelayedWorkerRequest,
   ): Promise<RelayedWorkerReply> {
-    const reply = await runPersonalWorkerWorkspaceGit({
-      body: parseJsonObject(req.body),
-      allowedRoots: this.#config.allowedRoots,
-      clientVersion: this.#clientVersion,
-    });
+    const body = parseJsonObject(req.body);
+    if (body && typeof body['protocolVersion'] === 'number') {
+      const reply = await runPersonalWorkerWorkspaceGit({
+        body,
+        allowedRoots: this.#config.allowedRoots,
+        clientVersion: this.#clientVersion,
+      });
+      return this.#jsonReply(reply.status, reply.body, reply.errorCode);
+    }
+    const reply = await handleLegacyWorkspaceGit(
+      req,
+      this.#config.allowedRoots,
+    );
     return this.#jsonReply(reply.status, reply.body, reply.errorCode);
   }
 
