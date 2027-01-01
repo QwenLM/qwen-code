@@ -3958,6 +3958,16 @@ export function App({
   const managedWorkspaceCreationOpenRef = useRef(managedWorkspaceCreationOpen);
   managedWorkspaceCreationOpenRef.current = managedWorkspaceCreationOpen;
   const managedProviderKey = managedAgentProvider?.storageKey;
+  // A snapshot published by the previous provider must not drive the new one,
+  // but only its workspaceOrder is provider-scoped: keep rows and search intact.
+  const scopedManagedSidebarSnapshot = useMemo(() => {
+    if (!managedSidebarSnapshot) return undefined;
+    const order = managedSidebarSnapshot.workspaceOrder;
+    if (!order || order.scope === managedProviderKey) {
+      return managedSidebarSnapshot;
+    }
+    return { ...managedSidebarSnapshot, workspaceOrder: undefined };
+  }, [managedProviderKey, managedSidebarSnapshot]);
   const [managedWorkspaceCatalog, setManagedWorkspaceCatalog] = useState<{
     providerKey: string;
     workspaces: ManagedAgentWorkspace[];
@@ -30278,7 +30288,9 @@ export function App({
                   }
                   managedWorkspaceImport={managedImport.sidebarActions}
                   managedSidebarSnapshot={
-                    managedAgentProvider && (!managedSidebarSnapshot?.workspaceOrder || managedSidebarSnapshot.workspaceOrder.scope === managedProviderKey) ? managedSidebarSnapshot : undefined
+                    managedAgentProvider
+                      ? scopedManagedSidebarSnapshot
+                      : undefined
                   }
                   onManagedHostFiltersChange={
                     managedAgentProvider

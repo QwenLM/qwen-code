@@ -363,6 +363,36 @@ class ManagedWorkspaceOrderStoreTest {
         assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-1");
     }
 
+    @Test
+    void reportsConflictWhenTheRetryLosesToADifferentPayload() {
+        seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        seedWorkspace("tenant-a", "ws-2", "actor-a", "READER");
+        var race = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public int update(String sql, Object... arguments) {
+                if (sql.startsWith("UPDATE ma_actor_workspace_order")) {
+                    // useAffectedRows=true: every rewrite reports zero.
+                    return 0;
+                }
+                if (sql.startsWith("INSERT INTO ma_actor_workspace_order")) {
+                    // The losing writer lands a different order right before this insert.
+                    store.set("tenant-a", "actor-a", List.of("ws-2"));
+                    throw new DuplicateKeyException("another writer inserted first");
+                }
+                return super.update(sql, arguments);
+            }
+        };
+        var racing = new ManagedWorkspaceOrderStore(race,
+                new JdbcManagedWorkspaceRegistry(race));
+
+        assertThatThrownBy(() -> racing.set("tenant-a", "actor-a", List.of("ws-1")))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(e -> ((ManagedAgentException) e).getStatus(),
+                        e -> ((ManagedAgentException) e).getCode())
+                .containsExactly(409, "workspace_order_conflict");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-2");
+    }
+
     private void seedWorkspace(String tenantId, String workspaceId, String actorId, String role) {
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, display_name, workspace_generation,"
