@@ -419,6 +419,10 @@ class WorkspaceGitLocalRunnerTest {
             byte[] bytes = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", missing));
             assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(bytes, true, true))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+            if (required.contains("Refs")) {
+                assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(bytes, false, true))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+            }
             if ("workspaceGitSwitchPlan".equals(required)) {
                 WorkspaceGitLocalRunner.requireCapabilities(bytes, true);
                 assertThatThrownBy(() -> WorkspaceGitLocalRunner.requireCapabilities(bytes, false, true))
