@@ -103,31 +103,26 @@ export function workspaceBuildProgress() {
   let lastReportedSize = 0;
   let invalid = false;
 
+  const validEvent = ({ path, action }: BuildEvent) => {
+    if (action === 'done') return started.has(path);
+    return (
+      action === 'start' &&
+      !done.has(path) &&
+      (started.has(path) || started.size < (total || installedProjects))
+    );
+  };
+
   const current = () => {
-    if (
-      !started.size ||
-      pending.startsWith('Scope:') ||
-      pending.endsWith(' build: Failed')
-    )
-      return;
+    if (pending.startsWith('Scope:')) return;
     const last = parseBuildEvent(pending);
-    const pendingStart =
-      last?.action === 'start' &&
-      started.size < total &&
-      !started.has(last.path) &&
-      !done.has(last.path)
-        ? 1
-        : 0;
-    return {
-      done:
-        done.size +
-        (last?.action === 'done' &&
-        started.has(last.path) &&
-        !done.has(last.path)
-          ? 1
-          : 0),
-      total: started.size + pendingStart,
-    };
+    if (last && !validEvent(last)) return;
+    // The runtime trims the final newline. Project the last event without
+    // committing it until another line confirms the boundary.
+    let count = started.size;
+    let built = done.size;
+    if (last?.action === 'start' && !started.has(last.path)) count++;
+    if (last?.action === 'done' && !done.has(last.path)) built++;
+    if (count) return { done: built, total: count };
   };
 
   return (runtime: DaemonSessionShellTaskRuntime) => {
@@ -242,13 +237,10 @@ export function workspaceBuildProgress() {
         total = installedProjects;
         projects = installedProjects;
       }
-      if (!total || action === 'failed') return;
+      if (!validEvent(event)) return;
       if (action === 'done') {
-        if (!started.has(path)) return;
         done.add(path);
       } else {
-        if (done.has(path) || (!started.has(path) && started.size === total))
-          return;
         started.add(path);
       }
     }
