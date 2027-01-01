@@ -34,6 +34,11 @@ import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { diagnoseBackup } from './backup-doctor.js';
+import {
+  PreviewPolicyError,
+  previewPrune,
+  type PruneRetentionPolicy,
+} from './backup-prune.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { backupStatus, configuredStatus } from './backup-status.js';
 import { commandMetadata } from './command-metadata.js';
@@ -310,6 +315,7 @@ type Options = {
       managedDataDir?: string;
     }
   | { action: 'list'; from: string; stats?: boolean }
+  | { action: 'prune'; from: string; policy: PruneRetentionPolicy }
   | { action: 'status'; from: string }
   | { action: 'doctor'; from: string; restoreParent?: string }
   | {
@@ -595,6 +601,10 @@ async function execute(options: Options) {
         );
         if (!result.ok) process.exitCode = 1;
         break;
+      case 'prune':
+        step = 'preview retention from all listed manifests';
+        result = await previewPrune(service, options.policy);
+        break;
       case 'status':
         return backupStatus(service);
       case 'list':
@@ -659,12 +669,31 @@ async function execute(options: Options) {
     // a credential or provider text. Argument validation is composed here from
     // the operator's own flags, so hiding it leaves them with no reason at all
     // — and the documented OSS command line is exactly that case.
-    if (oss && step !== 'validate --restore-parent')
+    if (
+      oss &&
+      step !== 'validate --restore-parent' &&
+      !(cause instanceof PreviewPolicyError)
+    )
       throw new Error(`Backup failed to ${step}.`);
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
   }
+}
+
+function parsePositiveSafeInt(
+  flag: string,
+  value: unknown,
+): number | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    !/^[1-9]\d*$/.test(value) ||
+    !Number.isSafeInteger(Number(value))
+  ) {
+    throw new Error(`Pass ${flag} once with a positive safe integer`);
+  }
+  return Number(value);
 }
 
 const location = {
@@ -729,6 +758,90 @@ export const backupCommand: CommandModule = {
               'Report logical bytes, growth and total from all listed manifests; no block verification, physical usage or OSS billing estimate',
           }),
         (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'prune',
+        'Preview retention from manifests only; never delete or verify data blocks',
+        (y) =>
+          common(y)
+            .parserConfiguration({
+              'camel-case-expansion': false,
+              'boolean-negation': false,
+              'dot-notation': false,
+            })
+            .option('from', location)
+            // A yargs boolean silently overwrites earlier occurrences.
+            .option('dry-run', {
+              demandOption: true,
+              describe: 'Required once; preview only',
+            })
+            .option('keep-last', {
+              type: 'string',
+              describe:
+                'Keep at least this many recent snapshots, including ties and the latest per source',
+            })
+            .option('keep-daily', {
+              type: 'string',
+              describe:
+                'Keep the latest snapshot and ties in each of the N most recent populated UTC days (YYYY-MM-DD)',
+            })
+            .option('keep-weekly', {
+              type: 'string',
+              describe:
+                'Keep the latest snapshot and ties in each of the N most recent populated UTC ISO weeks (YYYY-Www)',
+            })
+            .option('keep-monthly', {
+              type: 'string',
+              describe:
+                'Keep the latest snapshot and ties in each of the N most recent populated UTC months (YYYY-MM)',
+            }),
+        (argv) => {
+          if (argv._.length !== 2)
+            throw new Error('Unexpected prune arguments');
+          const dryRun = argv['dry-run'];
+          if (dryRun !== true && dryRun !== 'true')
+            throw new Error('Pass --dry-run once and only as true');
+          const keepLast = parsePositiveSafeInt(
+            '--keep-last',
+            argv['keep-last'],
+          );
+          const keepDaily = parsePositiveSafeInt(
+            '--keep-daily',
+            argv['keep-daily'],
+          );
+          const keepWeekly = parsePositiveSafeInt(
+            '--keep-weekly',
+            argv['keep-weekly'],
+          );
+          const keepMonthly = parsePositiveSafeInt(
+            '--keep-monthly',
+            argv['keep-monthly'],
+          );
+          if (
+            keepLast === undefined &&
+            keepDaily === undefined &&
+            keepWeekly === undefined &&
+            keepMonthly === undefined
+          )
+            throw new Error(
+              'Pass at least one of --keep-last, --keep-daily, --keep-weekly or --keep-monthly',
+            );
+          const policy: PruneRetentionPolicy = {
+            ...(keepLast !== undefined ? { keepLast } : {}),
+            ...(keepDaily !== undefined ? { keepDaily } : {}),
+            ...(keepWeekly !== undefined ? { keepWeekly } : {}),
+            ...(keepMonthly !== undefined ? { keepMonthly } : {}),
+          };
+          return run({
+            action: 'prune',
+            from: argv.from,
+            repositoryId: argv['repository-id'],
+            keyFile: argv['key-file'],
+            ossRegion: argv['oss-region'],
+            ossCredentialsFile: argv['oss-credentials-file'],
+            policy,
+          });
+        },
       )
       .command(
         'status',
