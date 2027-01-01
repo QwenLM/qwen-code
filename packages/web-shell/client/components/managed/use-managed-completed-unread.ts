@@ -64,6 +64,12 @@ export function useManagedCompletedUnread(
       }
     }
 
+    // A snapshot can omit a session for reasons other than deletion (the
+    // Archived/Active filter clears the list), so absence neither clears the
+    // marker nor erases the phase baseline it depends on.
+    for (const [id, phase] of previousPhases) {
+      if (!nextPhases.has(id)) nextPhases.set(id, phase);
+    }
     previousPhasesRef.current = nextPhases;
 
     setUnreadIds((current) => {
@@ -73,7 +79,7 @@ export function useManagedCompletedUnread(
       let changed = false;
       const next = new Set<string>();
       for (const id of current) {
-        if (!nextPhases.has(id) || cleared.has(id)) {
+        if (cleared.has(id)) {
           changed = true;
         } else {
           next.add(id);

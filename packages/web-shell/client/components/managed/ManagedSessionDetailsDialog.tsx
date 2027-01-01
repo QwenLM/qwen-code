@@ -61,6 +61,8 @@ export function resolveManagedDetailsSession(
   return catalogRow;
 }
 
+const OPEN_TARGET_MISSING_GRACE_MS = 8_000;
+
 interface OpenDetailsTarget {
   sessionId: string;
   scopeToken: object;
@@ -161,6 +163,27 @@ export function useManagedSessionDetails(props: {
         ? { ...current, snapshot: liveSession }
         : current,
     );
+  }, [activeTarget, liveSession, scopeToken]);
+
+  // The snapshot bridges a transient remount, not a permanent removal: close
+  // once the session has stayed absent from every list long enough that a
+  // refetched page would have carried it.
+  const liveSessionRef = useRef(liveSession);
+  liveSessionRef.current = liveSession;
+  useEffect(() => {
+    if (!activeTarget || liveSession) return;
+    const missingId = activeTarget.sessionId;
+    const timer = setTimeout(() => {
+      setOpenTarget((current) =>
+        current &&
+        current.scopeToken === scopeToken &&
+        current.sessionId === missingId &&
+        !liveSessionRef.current
+          ? null
+          : current,
+      );
+    }, OPEN_TARGET_MISSING_GRACE_MS);
+    return () => clearTimeout(timer);
   }, [activeTarget, liveSession, scopeToken]);
 
   const openDetails = useCallback(

@@ -79,6 +79,7 @@ import {
   lifecycleCodeText,
   managedSessionStateLabel,
 } from './ManagedSessionLifecycleStatus';
+import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
 import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { downloadManagedSession } from './managed-session-export';
@@ -3470,12 +3471,14 @@ function ManagedSessionsContent({
               summary?.sessionId === session.sessionId
                 ? withManagedListAttention(summary, session)
                 : session;
+            const rowActive =
+              navigationActive && sessionId === session.sessionId;
             if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
                   key={session.sessionId}
                   session={current}
-                  active={navigationActive && sessionId === session.sessionId}
+                  active={rowActive}
                   completedUnread={sessionDetails.unread.has(session.sessionId)}
                   onRefreshPrs={sessionDetails.getRefreshPrsAction(current)}
                   onSelect={() =>
@@ -3494,17 +3497,9 @@ function ManagedSessionsContent({
                 className="flex min-w-0 items-center"
               >
                 <Button
-                  variant={
-                    navigationActive && sessionId === session.sessionId
-                      ? 'secondary'
-                      : 'ghost'
-                  }
+                  variant={rowActive ? 'secondary' : 'ghost'}
                   className="h-auto min-w-0 flex-1 shrink justify-start py-2 text-start"
-                  aria-current={
-                    navigationActive && sessionId === session.sessionId
-                      ? 'page'
-                      : undefined
-                  }
+                  aria-current={rowActive ? 'page' : undefined}
                   onClick={() =>
                     openSession(
                       session.sessionId,
@@ -3512,6 +3507,12 @@ function ManagedSessionsContent({
                     )
                   }
                 >
+                  {sessionDetails.unread.has(session.sessionId) && (
+                    <SessionStatusIcon
+                      kind="unread"
+                      label={t('sidebar.completedUnread')}
+                    />
+                  )}
                   <span className="min-w-0">
                     <span className="block truncate">
                       {current.title || session.sessionId}
@@ -3525,7 +3526,7 @@ function ManagedSessionsContent({
                     </span>
                   </span>
                 </Button>
-                {sessionActions(current)}
+                {sessionActions(current, true)}
               </div>
             );
           })

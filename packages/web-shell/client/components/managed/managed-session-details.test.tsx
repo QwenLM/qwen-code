@@ -178,7 +178,9 @@ describe('managed session details parity', () => {
       baseUrl: 'http://managed.test',
       fetch: fetchImpl,
     });
-    const { sessions: list } = await provider.listSessions('client-1');
+    const { sessions: list } = await provider.listSessions({
+      clientId: 'client-1',
+    });
     const retrying = list.find((s) => s.sessionId === 'sess-retrying')!;
     const fresh = list.find((s) => s.sessionId === 'sess-empty')!;
 

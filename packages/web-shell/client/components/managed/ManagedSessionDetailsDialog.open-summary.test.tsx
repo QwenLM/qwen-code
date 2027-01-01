@@ -18,7 +18,7 @@
 
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import { useManagedSessionDetails } from './ManagedSessionDetailsDialog';
@@ -116,6 +116,84 @@ it('settles the snapshot for an open session instead of looping, and still track
   } finally {
     act(() => root.unmount());
     container.remove();
+  }
+});
+
+it('closes once the session stays gone past the grace window', async () => {
+  vi.useFakeTimers();
+  let details: ReturnType<typeof useManagedSessionDetails> | undefined;
+  function Probe({ rows }: { rows: ManagedAgentSessionSummary[] }) {
+    details = useManagedSessionDetails({
+      sessions: rows,
+      searchSessions: rows,
+      archivedSessions: [],
+      // A target that is not the selected session has no open summary, so the
+      // lists are its only source of truth.
+      openSummary: undefined,
+      activeSessionId: undefined,
+      provider: STABLE_PROVIDER,
+      clientId: 'c1',
+      workspaceLabels: STABLE_LABELS,
+      portalRoot: null,
+      getPrActions: () => ({}),
+    });
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => details?.openDetails(rows[0]!, null)}
+        >
+          open
+        </button>
+        {details.dialog}
+      </>
+    );
+  }
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <Probe rows={[summary()]} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container
+        .querySelector('button')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-details-dialog]'),
+    ).not.toBeNull();
+
+    // Both lists lose the session; a refetch would finish well inside the grace.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <Probe rows={[]} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-details-dialog]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(8_000);
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-details-dialog]'),
+    ).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.useRealTimers();
   }
 });
 

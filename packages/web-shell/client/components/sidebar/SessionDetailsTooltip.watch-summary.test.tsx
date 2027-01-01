@@ -25,6 +25,7 @@ import {
   type AutofixPrContextValue,
 } from '../autofixPr/AutofixPrContext';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import { StackCatalogSessionsContext } from './session-pr-stack-context';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -147,6 +148,62 @@ describe('SessionDetailsTooltip PR watch summary', () => {
       expect(
         document.querySelector('[data-web-shell-pr-watch-summary]'),
       ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('does not subscribe the popover to the local session catalogue when PR actions are disabled', async () => {
+    vi.useFakeTimers();
+    const peek = vi.fn(() => []);
+    const catalogue = {
+      subscribe: () => () => {},
+      getRevision: () => 0,
+      peek,
+    };
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (disablePrActions: boolean) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <StackCatalogSessionsContext.Provider value={catalogue}>
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'session-pr',
+                  workspaceCwd: '/work/qwen-code',
+                  clientCount: 1,
+                  prs: [
+                    {
+                      number: 77,
+                      url: 'https://github.com/o/r/pull/77',
+                      state: 'open',
+                    },
+                  ],
+                }}
+                label="Fix CI"
+                time=""
+                completedUnread={false}
+                sidebarRow
+                disablePrActions={disablePrActions}
+              >
+                <button type="button">Fix CI</button>
+              </SessionDetailsTooltip>
+            </StackCatalogSessionsContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    try {
+      render(true);
+      await openDetails(container);
+      expect(peek).not.toHaveBeenCalled();
+
+      // Positive control: a Local row without the flag does read the catalogue.
+      render(false);
+      await openDetails(container);
+      expect(peek).toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
       container.remove();

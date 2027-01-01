@@ -302,7 +302,7 @@ function isCurrentBackgroundRead(
   );
 }
 
-function mergeManagedBackgroundSession(
+export function mergeManagedBackgroundSession(
   row: ManagedAgentSessionSummary,
   detail: ManagedAgentSessionSummary | undefined,
   list: ManagedAgentSessionSummary | undefined,

@@ -697,9 +697,14 @@ export function SessionDetailsContent({
   const resolvedSendSyncFollowUp = session.isArchived
     ? undefined
     : (onSendSyncFollowUp ?? contextSendSyncFollowUp);
+  // Managed surfaces disable local PR actions without being read-only, so both
+  // flags must gate the local daemon catalogue.
+  const localDaemonPrContextDisabled = readOnly || disablePrActions;
   const cachedCatalogSessions = useStackCatalogSessions(
     session.workspaceCwd,
-    !readOnly && stackSessions === undefined && (session.prs?.length ?? 0) > 0,
+    !localDaemonPrContextDisabled &&
+      stackSessions === undefined &&
+      (session.prs?.length ?? 0) > 0,
   );
   const effectiveStackSessions = stackSessions ?? cachedCatalogSessions;
   const workspaceRuntime = useOptionalWorkspaceRuntime();
@@ -1091,7 +1096,7 @@ export function SessionDetailsContent({
       catalogPr={catalogPr}
       pr={pr}
       variant={variant}
-      readOnly={readOnly || disablePrActions}
+      readOnly={localDaemonPrContextDisabled}
       disablePrActions={disablePrActions}
       openPrLinks={openPrLinks}
       onOpenPrConsole={openPrConsole}

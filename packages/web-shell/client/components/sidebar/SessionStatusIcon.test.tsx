@@ -264,6 +264,25 @@ describe('formatRetryShortLabel', () => {
         en,
       ),
     ).toBe('2/5');
+    // A daemon that reports a non-finite attempt must not reach the badge as
+    // the literal string "NaN/5".
+    expect(
+      formatRetryShortLabel(
+        { attempt: Number.NaN, maxRetries: 5, delayMs: 1000, retryAt: 0 },
+        en,
+      ),
+    ).toBe('0/5');
+    expect(
+      formatRetryShortLabel(
+        {
+          attempt: Number.POSITIVE_INFINITY,
+          maxRetries: 5,
+          delayMs: 1000,
+          retryAt: 0,
+        },
+        en,
+      ),
+    ).toBe('0/5');
     expect(
       formatRetryShortLabel(
         { attempt: 2, maxRetries: 5, delayMs: 1000, retryAt: 0 },
