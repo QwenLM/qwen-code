@@ -168,8 +168,14 @@ it.each([
     'Node capabilities',
     'Declared',
     'Not declared',
-    'Workspace file preview',
-    'Foreground Shell',
+    [
+      'Files',
+      'Directory listing',
+      'Workspace file preview',
+      'Workspace Git',
+      'Foreground Shell',
+      'Terminal',
+    ],
     'Declarations do not guarantee availability or grant workspace or session access.',
   ],
   [
@@ -177,8 +183,7 @@ it.each([
     '节点能力声明',
     '已声明',
     '未声明',
-    '工作区文件预览',
-    '前台 Shell',
+    ['文件', '列出目录', '工作区文件预览', '工作区 Git', '前台 Shell', '终端'],
     '节点声明不代表当前可用，也不等于工作区或会话授权。',
   ],
   [
@@ -186,8 +191,14 @@ it.each([
     '節點能力宣告',
     '已宣告',
     '未宣告',
-    '工作區檔案預覽',
-    '前臺 Shell',
+    [
+      '檔案',
+      '列出目錄',
+      '工作區檔案預覽',
+      '工作區 Git',
+      '前臺 Shell',
+      '終端機',
+    ],
     '節點宣告不代表目前可用，也不等於工作區或會話授權。',
   ],
   [
@@ -195,8 +206,14 @@ it.each([
     'ノードの機能宣言',
     '宣言済み',
     '未宣言',
-    'ワークスペースのファイルプレビュー',
-    'フォアグラウンドシェル',
+    [
+      'ファイル',
+      'ディレクトリ一覧',
+      'ワークスペースのファイルプレビュー',
+      'ワークスペースの Git',
+      'フォアグラウンドシェル',
+      'ターミナル',
+    ],
     '宣言は現在の利用可否やワークスペースまたはセッションのアクセス権を保証しません。',
   ],
   [
@@ -204,8 +221,14 @@ it.each([
     'Возможности узла',
     'Заявлено',
     'Не заявлено',
-    'Просмотр файлов рабочей области',
-    'Оболочка переднего плана',
+    [
+      'Файлы',
+      'Просмотр каталогов',
+      'Просмотр файлов рабочей области',
+      'Git рабочей области',
+      'Оболочка переднего плана',
+      'Терминал',
+    ],
     'Заявленные возможности не гарантируют доступность и не дают прав на рабочую область или сеанс.',
   ],
   [
@@ -213,13 +236,19 @@ it.each([
     'إمكانات العقدة',
     'معلنة',
     'غير معلنة',
-    'معاينة ملفات مساحة العمل',
-    'الصدفة الأمامية',
+    [
+      'الملفات',
+      'عرض محتويات المجلد',
+      'معاينة ملفات مساحة العمل',
+      'Git لمساحة العمل',
+      'الصدفة الأمامية',
+      'الطرفية',
+    ],
     'الإمكانات المعلنة لا تضمن التوفر ولا تمنح صلاحيات في مساحة العمل أو الجلسة.',
   ],
 ] as const)(
   'renders declared and absent states in %s',
-  async (language, title, declared, absent, preview, shell, note) => {
+  async (language, title, declared, absent, labels, note) => {
     await renderPage(
       async (path) =>
         Response.json(
@@ -243,14 +272,9 @@ it.each([
     expect(trigger.textContent).toBe(title);
     await act(async () => trigger.click());
     const rows = [...host.querySelectorAll('li dl > div')];
-    expect(rows.map((row) => row.querySelector('dt')?.textContent)).toEqual([
-      expect.any(String),
-      expect.any(String),
-      preview,
-      expect.any(String),
-      shell,
-      expect.any(String),
-    ]);
+    expect(rows.map((row) => row.querySelector('dt')?.textContent)).toEqual(
+      labels,
+    );
     expect(rows.map((row) => row.querySelector('dd')?.textContent)).toEqual([
       absent,
       absent,

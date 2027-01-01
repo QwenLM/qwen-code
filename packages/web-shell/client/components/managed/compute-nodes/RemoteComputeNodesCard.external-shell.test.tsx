@@ -96,16 +96,20 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
       }),
       makeNode({ nodeId: 'revoked', status: 'REVOKED' }),
     ];
-    const request = vi.fn(async (path: string) =>
-      jsonResponse(
-        path.includes('/nodes')
-          ? { nodes }
-          : {
-              workspaces: [],
-              workerGateway: { enabled: true, externalShellEnabled: false },
-            },
-      ),
-    );
+    const request = vi.fn(async (path: string) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [] });
+      }
+      if (path === '/managed/local/ops/status') {
+        return jsonResponse({
+          workerGateway: { enabled: true, externalShellEnabled: false },
+        });
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
     await renderInShell(
       <RemoteComputeNodesCard request={request} pollingPaused />,
     );
